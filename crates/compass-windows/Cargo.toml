@@ -1,0 +1,11 @@
+[package]
+name = "compass-windows"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+
+[dependencies]
+anyhow = "1"
+compass-core = { path = "../compass-core" }
+notify = "7"
+walkdir = "2.5"

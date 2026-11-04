@@ -1,0 +1,7 @@
+/target/
+/.tools/
+/.compass-dev/
+*.db
+*.db-wal
+*.db-shm
+

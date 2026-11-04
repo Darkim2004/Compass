@@ -1,0 +1,237 @@
+# Compass: guide for future development sessions
+
+## Purpose and source of truth
+
+Compass is a Rust terminal file finder. Windows filename/path/metadata indexing
+comes first; Linux and local embedding-based content search are future goals.
+Performance and correct incremental updates are central requirements.
+
+Read `README.md` for usage and `BENCHMARKS.md` for measured workloads. Inspect
+the code before assuming a feature from the original plan is implemented.
+This guide describes the implementation inspected on 2026-11-04, not a claim
+that every planned capability is complete. Update it when architecture changes.
+
+## Current architecture
+
+Cargo workspace, edition 2021, four crates:
+
+| Component | Responsibilities |
+| --- | --- |
+| `compass-core` | Serializable records, query validation/matching, in-memory index, SQLite store. No Windows API dependencies. |
+| `compass-windows` | Fixed-drive discovery, portable recursive scan, metadata collection, NTFS enumeration/journal APIs, notification wrapper. Windows code is gated with `cfg(windows)`. |
+| `compass-service` | Windows SCM integration, foreground host, indexing worker, recovery, configuration, named-pipe client/server and installation. Non-Windows service functions currently return unsupported errors. |
+| `compass-cli` | `compass` binary: Clap arguments, local query validation, IPC requests, path/JSON/NUL output and exit codes. It delegates management to the service crate. |
+
+The other binary is `compass-service`. Both must be built and kept together for
+installation. Release settings use thin LTO, one codegen unit, and stripping.
+There is no separate filesystem-provider trait or Linux daemon yet.
+
+### Records, search, and persistence
+
+- `Entry` contains Unicode `String` path/name, optional size and creation/
+  modification timestamps (Unix seconds), directory kind, and Windows-style
+  attribute bits. Unknown metadata is distinct from zero and fails metadata
+  predicates. Non-Unicode native filenames are currently skipped with warnings.
+- `SearchRequest` and `Response` are shared by CLI and service; responses carry
+  completeness and warnings. Preserve documented CLI behavior and exit codes.
+  Plain queries are case-insensitive filename substrings; fuzzy search is opt-in.
+- `SearchIndex` owns entry slots, active flags/tombstones, a sorted path map,
+  folded exact-name lookup, and packed trigram postings. Candidates are verified
+  by the real matcher. Fuzzy matching uses OSA edit distance, with length/gram
+  pruning. Updates mutate postings incrementally; compaction removes tombstones.
+  `entries()` exposes backing slots; use `active_entries()` for live records.
+- The index's path identity currently replaces backslashes with `/` and folds
+  case unconditionally. Search case sensitivity does NOT change this identity
+  rule. This must change before supporting case-sensitive Linux filesystems or
+  Windows directories containing distinct names differing only in case.
+- `Store` uses bundled SQLite through `rusqlite`, schema version 1 guarded by
+  `PRAGMA user_version`. Its `entries` table uses a text path primary key.
+  Snapshot replacement and delta updates are transactional. WAL is **not**
+  currently configured; do not assume the planned WAL behavior already exists.
+
+### Indexing and request flow
+
+1. CLI builds/validates a request, connects to the local pipe, and formats results.
+2. Service loads persisted entries into `Arc<RwLock<State>>`, serves cached results
+   as incomplete during initialization, and starts the indexing worker.
+3. Installed service mode attempts NTFS enumeration with file/parent references,
+   publishes names before the metadata walk, then enriches size/timestamps.
+   USN timestamps describe journal events; never use them as file modification
+   times. Querying the in-memory index does not stat each returned file.
+4. The worker polls USN changes, handles directory moves/deletes and applies
+   persistent/in-memory deltas. Notifications support the fallback scanner;
+   overflow/errors request reconciliation. A full scan also runs every 15 minutes.
+5. Foreground mode intentionally uses scan/watch rather than the privileged NTFS
+   path. Its smoke test does not validate the NTFS service backend.
+
+Current persistence stores paths, not a durable volume/file-ID graph. In-memory
+NTFS mappings are rebuilt at startup. `usn-cursors.json` is a checkpoint artifact,
+not sufficient for restart replay without enumeration. Some updates still clone
+or traverse large entry collections. Do not describe all updates as constant-time.
+
+### Host, IPC, and permissions
+
+- Installed service: `CompassIndexService`, LocalSystem, automatic startup and
+  failure recovery. Binaries go under Program Files; database/configuration under
+  `%ProgramData%\Compass`. Do not install/start it merely to run ordinary tests.
+- `config.json` specifies roots/exclusions. Default discovery covers fixed drives
+  with drive letters, not every mount-point-only volume or network share.
+- Foreground defaults: current directory and `.compass-dev` data. Overrides:
+  `COMPASS_ROOTS`, `COMPASS_DATA_DIR`, `COMPASS_EXCLUSIONS`, `COMPASS_PIPE_NAME`.
+  Root/exclusion lists use semicolons. The client must use the same pipe override.
+- Pipe `\\.\pipe\Compass.Index.v1` is local-only. Four-byte little-endian lengths
+  frame JSON messages. Search replies use start/chunk/end frames; 4 MiB is a
+  per-frame/request limit, not a total result limit. Clients currently assemble
+  all returned entries in memory before formatting; end-to-end streaming is future work.
+- Every local account may search indexed filenames/metadata, including restricted
+  paths. This was an explicit user decision. File reads remain governed by the
+  OS. Rebuild/installation require administrative rights. Do not add content-read
+  or arbitrary command-execution operations to this privileged IPC surface.
+- Keep explicit pipe ACLs and first-instance protection. Ordinary clients must
+  not receive pipe-instance creation rights. Owner rights support foreground
+  hosts. Byte pipes already use byte read mode: do not reintroduce
+  `SetNamedPipeHandleState` without the required rights; it previously caused
+  `Access is denied` on every query.
+
+## Development priorities
+
+### 1. Stabilize the Windows index and installation
+
+- **Immediate known defect:** `install_service` registers `--service` as a launch
+  argument, while `compass-service/src/main.rs` currently enters SCM mode only
+  with no arguments and rejects `--service`. Align these entrypoints and add a
+  regression test before claiming installed service startup is validated.
+- Test install/start/stop/recovery/uninstall and privileged NTFS replay on a
+  controlled fixture/volume. Foreground success alone does not establish these.
+- Persist volume identity, file identity, directory entries/hard links, parent
+  relationships, and change revisions. Commit checkpoints with indexed changes
+  and define migrations/rebuild behavior. Cover journal replacement/truncation,
+  initial-scan races, directory moves, ID reuse, disconnected drives and crashes.
+- Make readiness distinguish name coverage, metadata enrichment, update lag,
+  and inaccessible scopes. Recovery should clear resolved transient conditions.
+- Reduce duplicated entry storage and whole-index work under write locks.
+  Measure real process memory, update throughput, cold startup, and larger data
+  sets before changing algorithms. The existing benchmark is synthetic, not an
+  NTFS indexing benchmark or a measured service-memory guarantee.
+
+### 2. Build Linux support through explicit platform boundaries
+
+- First split the large service module into reusable indexing orchestration,
+  protocol/query handling, storage, and platform host/transport modules. Move the
+  portable scanner out of the Windows-named crate when it gains a second consumer.
+  Introduce small snapshot/change-provider interfaces where concrete reuse needs
+  them; keep raw OS handles and journal structures in platform adapters.
+- Define lossless native-name storage, display/search keys, and platform-specific
+  path identity. Unix names can contain non-UTF-8 bytes and literal backslashes;
+  Windows names can contain unpaired UTF-16. Case folding is matching policy,
+  not a universal file identity. Include volume/device identity and file-ID reuse
+  semantics; do not identify files solely by inode or drive letter.
+- Start a Linux backend with bounded walking plus inotify-backed notifications,
+  explicit overflow recovery and restart reconciliation. Do not assume Linux has
+  a generally available NTFS-equivalent persistent journal or instant whole-disk
+  enumeration. Begin with user-configured roots and ordinary user permissions.
+- Add Unix-domain-socket transport and a foreground/user-daemon host; add systemd
+  integration separately. Make socket access and any metadata sharing explicit
+  rather than copying LocalSystem/machine-wide Windows defaults automatically.
+- Preserve the CLI contract, extend Linux CI beyond core tests, and cover native
+  names, case-distinct paths, hard links, symlinks, mount boundaries, exclusions,
+  overflow, restart recovery, and permission failures.
+
+### 3. Add content indexing after ordinary indexing is reliable
+
+- Create an independent extraction/chunking/embedding pipeline keyed by stable
+  file identity and content revision. File events enqueue bounded background
+  work; expensive extraction/inference must not block filename search.
+- Version extractors, chunking, embedding models and vector dimensions; define
+  invalidation, deletion, retries, unsupported formats, and model migration.
+  Benchmark a small local model before selecting a permanent vector backend.
+- Keep semantic queries optional and separate from ordinary filename matching.
+  Do not silently change default search ranking or require model downloads to
+  search filenames. Add lexical/content/vector retrieval composition deliberately.
+- Revisit authorization: machine-wide filename visibility is authorized, but does
+  **not** authorize exposing privileged document text, chunks, or embeddings to
+  every local user. Prefer extraction outside the privileged indexer and enforce
+  content access with the caller's permissions.
+
+## Build and validation
+
+From the workspace root, with a working native Rust toolchain:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --workspace --release
+powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target/release
+```
+
+Use `--offline` when dependencies are already cached and network is restricted.
+Do not treat a failed dependency download as a code failure. Keep `Cargo.lock`.
+The smoke test starts a hidden, isolated foreground process, cleans it up, and
+leaves fixture/logs under `.tools/smoke-*`. It tests search/fuzzy/filters,
+create/rename/delete and reconciliation after downtime. It needs local pipe
+access, which a restricted tool sandbox may block.
+
+Manual tests:
+
+```powershell
+cargo test -p compass-core --release benchmark_one_million_entries -- --ignored --nocapture
+cargo test -p compass-windows live_ntfs -- --ignored --nocapture
+```
+
+The live NTFS test requires an administrator token and NTFS temporary directory;
+it creates/removes its own files and does not modify journal configuration.
+Last verified: 23 automated tests passed, release build and release smoke passed,
+formatting/Clippy passed. Live raw-volume NTFS test returned Win32 error 5 even
+outside the sandbox; installed SCM lifecycle remains untested. Revalidate after
+changes instead of relying on these historical results.
+
+## Environment lessons for a new session
+
+- Initial workspace was empty and was not a Git checkout. Check current state
+  before assuming Git metadata, a remote, or an installed service exists.
+- Rust/Cargo were initially absent from PATH. This machine now has a local GNU
+  toolchain in `.tools/cargo` and `.tools/rustup`, and a portable 64-bit compiler
+  in `.tools/mingw64`. These are ignored local artifacts, not clone prerequisites.
+  `scripts/dev-env.ps1` selects them without permanently changing the system.
+  Fresh machines can instead use stable Rust MSVC plus C++ Build Tools.
+- If PowerShell script policy prevents dot-sourcing, set variables directly:
+
+  ```powershell
+  $env:CARGO_HOME = "$PWD\.tools\cargo"
+  $env:RUSTUP_HOME = "$PWD\.tools\rustup"
+  $env:PATH = "$PWD\.tools\cargo\bin;$PWD\.tools\mingw64\bin;$env:PATH"
+  ```
+
+  Put 64-bit MinGW first. The pre-existing `C:\MinGW` compiler was 32-bit and
+  caused `64-bit mode not compiled in` / `Invalid bfd target` linker errors.
+  Bundled SQLite needs a functioning native C compiler as well as Rust.
+- `An Application Control policy has blocked this file` / OS error **4551** is
+  an execution/load restriction, not a compiler diagnostic or a Defender-only
+  issue. It affected generated build scripts, procedural-macro DLLs, tests and
+  Compass binaries. Defender folder exclusion and antivirus deactivation alone
+  initially did not resolve it. The user later changed the machine policy and
+  native tests/build/smoke succeeded. Check the current state; do not assume it
+  remains blocked, repeatedly reinstall Rust, or disable security settings.
+  Report the exact blocked artifact if it recurs. Cached-artifact cleaning once
+  helped a dependency rebuild, but did not generally resolve policy restrictions.
+- Win32 error **5** is distinct: raw volume access/SCM may require genuine UAC
+  elevation. Tool `require_escalated` means outside the sandbox, not necessarily
+  an administrator token. `fsutil usn queryjournal C:` succeeding did not prove
+  the NTFS backend could open its required raw-volume handle.
+- Network downloads and named-pipe/WSL access sometimes failed in the sandbox
+  and worked through the normal tool approval mechanism. Inspect the error;
+  don't conflate sandbox, UAC, firewall/network, script policy, and Application
+  Control. Do not work around an approval rejection through another tool.
+- Existing WSL Ubuntu has Rust and GCC and successfully ran core tests/benchmarks.
+  It is an optional fallback, not evidence that the Linux service is implemented.
+  Some sessions required outside-sandbox permission to access WSL. Example:
+
+  ```powershell
+  wsl -d Ubuntu -- bash -lc 'cd /mnt/c/Universita/compass && CARGO_TARGET_DIR=target/linux cargo test -p compass-core'
+  ```
+
+  Keep Linux build artifacts separate and let Linux use its own Cargo/Rustup;
+  do not point it at the Windows `.tools/cargo` executable installation.
+- A documentation-only change does not require recompiling the entire workspace.
+  Run targeted checks for code changes, then the relevant acceptance checks.

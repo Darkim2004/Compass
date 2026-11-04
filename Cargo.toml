@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/compass-core", "crates/compass-windows", "crates/compass-service", "crates/compass-cli"]
+resolver = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+

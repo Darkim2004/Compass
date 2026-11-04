@@ -1,0 +1,36 @@
+[package]
+name = "compass-service"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "compass_service"
+path = "src/lib.rs"
+
+[[bin]]
+name = "compass-service"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+compass-core = { path = "../compass-core" }
+compass-windows = { path = "../compass-windows" }
+notify = "8"
+ctrlc = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.7"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_System_IO",
+] }
