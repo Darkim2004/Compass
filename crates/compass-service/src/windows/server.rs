@@ -1,7 +1,7 @@
 //! Named-pipe listener and per-client request handling.
 
 use super::scanner::{ScanSignal, ScanTrigger};
-use super::security::client_is_administrator;
+use super::security::{client_is_administrator, security_descriptor};
 use super::state::SharedState;
 use super::{wide, Handle};
 use crate::log;
@@ -15,10 +15,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    GetLastError, LocalFree, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
-};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    GetLastError, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
@@ -107,26 +104,16 @@ fn create_pipe(pipe_name: &str, first_instance: bool) -> Result<Handle> {
     // Authenticated Users can query; client-token authorization below
     // limits rebuild to elevated Administrators. Remote clients are also
     // rejected by PIPE_REJECT_REMOTE_CLIENTS.
-    let mut descriptor = null_mut();
     // Local authenticated users can read and write the pipe data only.
     // Rebuild authorization is checked separately against the caller token.
     // Foreground hosts must be able to create subsequent pipe instances
     // as the object owner; clients receive data access without instance creation.
-    let sddl = wide("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x0012008b;;;AU)");
-    if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            null_mut(),
-        )
-    } == 0
-    {
-        return Err(std::io::Error::last_os_error()).context("build named pipe ACL");
-    }
+    let descriptor =
+        security_descriptor("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x0012008b;;;AU)")
+            .context("build named pipe ACL")?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor,
+        lpSecurityDescriptor: descriptor.as_ptr(),
         bInheritHandle: 0,
     };
     let name = wide(pipe_name);
@@ -147,7 +134,6 @@ fn create_pipe(pipe_name: &str, first_instance: bool) -> Result<Handle> {
             &attributes,
         )
     };
-    unsafe { LocalFree(descriptor as _) };
     if raw == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error()).context("create named pipe");
     }
