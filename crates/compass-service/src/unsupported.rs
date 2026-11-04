@@ -1,0 +1,20 @@
+//! Stand-ins for platforms without a Compass host yet.
+
+use crate::{Reply, Request};
+use anyhow::{anyhow, Result};
+
+fn unsupported() -> anyhow::Error {
+    anyhow!("Compass service host is supported only on Windows")
+}
+pub(super) fn request(_: Request) -> Result<Reply> {
+    Err(unsupported())
+}
+pub(super) fn manage_service(_: &str) -> Result<()> {
+    Err(unsupported())
+}
+pub(super) fn run_foreground() -> Result<()> {
+    Err(unsupported())
+}
+pub(super) fn run_service() -> Result<()> {
+    Err(unsupported())
+}

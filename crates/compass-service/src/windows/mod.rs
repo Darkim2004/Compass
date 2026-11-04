@@ -1,0 +1,49 @@
+//! Windows host: SCM service, named-pipe IPC and the NTFS/portable indexer.
+
+mod client;
+mod config;
+mod delta;
+mod host;
+mod install;
+mod journal;
+mod metadata;
+mod persistence;
+mod scanner;
+mod scope;
+mod security;
+mod seed;
+mod server;
+mod state;
+mod volume;
+mod watch;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) use client::request;
+pub(crate) use host::{run_foreground, run_service};
+pub(crate) use install::manage_service;
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+
+const PIPE_NAME: &str = r"\\.\pipe\Compass.Index.v1";
+
+const SERVICE_NAME: &str = "CompassIndexService";
+const SERVICE_DISPLAY_NAME: &str = "Compass Index Service";
+
+struct Handle(HANDLE);
+// Ownership of each pipe HANDLE moves to exactly one client thread; the
+// Win32 handle itself is safe to transfer between threads.
+unsafe impl Send for Handle {}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
+    value.as_ref().encode_wide().chain(Some(0)).collect()
+}

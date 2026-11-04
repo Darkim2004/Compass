@@ -1,5 +1,34 @@
-use super::*;
-use compass_windows::NtfsRecord;
+use super::client::{connect_wakeup_pipe, open_pipe_client, request_on};
+use super::delta::Delta;
+use super::journal::{apply_usn_change, VolumeJournal};
+use super::persistence::Persistence;
+use super::scanner::{start_scanner, ScanTrigger};
+use super::scope::{identity, path_eq, Scope};
+use super::security::verify_server_owner;
+use super::seed::publish_partial_volume;
+use super::server::{accept_client, create_pipe, pipe_server};
+use super::state::State;
+use super::volume::{Unresolved, VolumeTree};
+use super::watch::watch_targets;
+use crate::protocol::{read_reply_frames, write_frame, write_reply, WireReply, MAX_MESSAGE};
+use crate::{Reply, Request};
+use anyhow::Result;
+use compass_core::{attribute, path_identity_key, Entry, Store};
+use compass_windows::{usn_reason, NtfsRecord, UsnChange, UsnCursor, VolumeSnapshot};
+use std::collections::HashSet;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, RwLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::Foundation::{LocalFree, HANDLE};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+use windows_sys::Win32::Security::{
+    IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid, OWNER_SECURITY_INFORMATION,
+    PSID,
+};
 
 fn entry(path: &str) -> Entry {
     Entry {
