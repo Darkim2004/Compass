@@ -8,7 +8,7 @@ use super::scope::path_eq;
 use super::security::protect_directory;
 use super::server::pipe_server;
 use super::state::State;
-use super::{PIPE_NAME, SERVICE_NAME};
+use super::{pipe_name_from_env, PIPE_NAME, SERVICE_NAME};
 use crate::log;
 use anyhow::{anyhow, Context, Result};
 use compass_core::Store;
@@ -152,7 +152,7 @@ fn host(
     let _ = scan_tx.send(ScanTrigger::Full);
 
     let pipe_name = if foreground {
-        std::env::var("COMPASS_PIPE_NAME").unwrap_or_else(|_| PIPE_NAME.to_string())
+        pipe_name_from_env()
     } else {
         PIPE_NAME.to_string()
     };

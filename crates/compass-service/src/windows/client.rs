@@ -1,7 +1,7 @@
 //! Named-pipe client: connecting to the host and exchanging one request.
 
 use super::security::verify_server_owner;
-use super::{wide, PIPE_NAME};
+use super::{pipe_name_from_env, wide, PIPE_NAME};
 use crate::protocol::{read_reply_frames, write_request};
 use crate::{Reply, Request};
 use anyhow::{Context, Result};
@@ -19,8 +19,7 @@ use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 const CLIENT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) fn request(request: Request) -> Result<Reply> {
-    let pipe_name = std::env::var("COMPASS_PIPE_NAME").unwrap_or_else(|_| PIPE_NAME.to_string());
-    request_on(&pipe_name, request)
+    request_on(&pipe_name_from_env(), request)
 }
 
 pub(super) fn request_on(pipe_name: &str, request: Request) -> Result<Reply> {

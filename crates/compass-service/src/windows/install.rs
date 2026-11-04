@@ -6,7 +6,7 @@ use super::{SERVICE_DISPLAY_NAME, SERVICE_NAME};
 use crate::service_launch_arguments;
 use anyhow::{anyhow, bail, Context, Result};
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 use windows_service::service::{
@@ -23,28 +23,17 @@ pub(crate) fn manage_service(action: &str) -> Result<()> {
             | ServiceManagerAccess::ENUMERATE_SERVICE,
     )
     .context("connect to Service Control Manager")?;
+    let open = |access: ServiceAccess| {
+        manager
+            .open_service(SERVICE_NAME, access)
+            .context("open Compass service")
+    };
     match action.to_ascii_lowercase().as_str() {
         "install" => install_service(&manager),
-        "start" => {
-            let service = manager
-                .open_service(
-                    SERVICE_NAME,
-                    ServiceAccess::START | ServiceAccess::QUERY_STATUS,
-                )
-                .context("open Compass service")?;
-            service
-                .start(&[] as &[&OsStr])
-                .context("start Compass service")
-        }
-        "stop" => {
-            let service = manager
-                .open_service(
-                    SERVICE_NAME,
-                    ServiceAccess::STOP | ServiceAccess::QUERY_STATUS,
-                )
-                .context("open Compass service")?;
-            stop_service(&service)
-        }
+        "start" => open(ServiceAccess::START | ServiceAccess::QUERY_STATUS)?
+            .start(&[] as &[&OsStr])
+            .context("start Compass service"),
+        "stop" => stop_service(&open(ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)?),
         "uninstall" => {
             if let Ok(service) = manager.open_service(
                 SERVICE_NAME,
@@ -85,6 +74,19 @@ fn stop_service(service: &windows_service::service::Service) -> Result<()> {
     }
 }
 
+/// `current` when it is the executable `name`, otherwise the `name` next to
+/// it in the same distribution directory.
+fn distribution_executable(current: &Path, name: &str) -> Option<PathBuf> {
+    if current
+        .file_name()
+        .is_some_and(|file| file.eq_ignore_ascii_case(name))
+    {
+        Some(current.to_path_buf())
+    } else {
+        current.parent().map(|dir| dir.join(name))
+    }
+}
+
 fn install_service(manager: &ServiceManager) -> Result<()> {
     if manager
         .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS)
@@ -98,17 +100,8 @@ fn install_service(manager: &ServiceManager) -> Result<()> {
     std::fs::create_dir_all(&install_dir)
         .with_context(|| format!("create {}", install_dir.display()))?;
     let current = std::env::current_exe().context("find current executable")?;
-    let source_service = if current
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("compass-service.exe"))
-    {
-        current.clone()
-    } else {
-        current
-            .parent()
-            .ok_or_else(|| anyhow!("current executable has no parent directory"))?
-            .join("compass-service.exe")
-    };
+    let source_service = distribution_executable(&current, "compass-service.exe")
+        .ok_or_else(|| anyhow!("current executable has no parent directory"))?;
     if !source_service.is_file() {
         bail!(
             "service executable not found at {}; install from the Compass distribution directory",
@@ -124,17 +117,8 @@ fn install_service(manager: &ServiceManager) -> Result<()> {
         std::fs::copy(&source_service, &service_exe)
             .with_context(|| format!("copy service to {}", service_exe.display()))?;
     }
-    let source_cli = if current
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("compass.exe"))
-    {
-        Some(current.clone())
-    } else {
-        current
-            .parent()
-            .map(|p| p.join("compass.exe"))
-            .filter(|p| p.is_file())
-    };
+    // The CLI is optional: a distribution may ship only the service.
+    let source_cli = distribution_executable(&current, "compass.exe").filter(|cli| cli.is_file());
     if let Some(cli) = source_cli {
         let target = install_dir.join("compass.exe");
         if cli != target {

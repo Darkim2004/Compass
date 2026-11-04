@@ -30,6 +30,12 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
 const PIPE_NAME: &str = r"\\.\pipe\Compass.Index.v1";
 
+/// The pipe name with the `COMPASS_PIPE_NAME` override applied, which
+/// foreground hosts and their clients share.
+fn pipe_name_from_env() -> String {
+    std::env::var("COMPASS_PIPE_NAME").unwrap_or_else(|_| PIPE_NAME.to_string())
+}
+
 const SERVICE_NAME: &str = "CompassIndexService";
 const SERVICE_DISPLAY_NAME: &str = "Compass Index Service";
 
