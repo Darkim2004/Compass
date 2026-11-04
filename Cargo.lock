@@ -240,6 +240,7 @@ name = "compass-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "compass-core",
  "compass-windows",
  "ctrlc",

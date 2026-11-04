@@ -14,11 +14,16 @@ use compass_core::Entry;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
 use walkdir::WalkDir;
 
-/// A recursive scan result. Per-entry failures are retained as warnings.
+/// A recursive scan result. Per-entry failures are retained as warnings;
+/// entries deliberately skipped (non-Unicode names) are reported as notices,
+/// which describe a policy rather than a coverage failure.
 #[derive(Debug, Default)]
 pub struct ScanResult {
     pub entries: Vec<Entry>,
     pub warnings: Vec<String>,
+    pub notices: Vec<String>,
+    /// The walk stopped early because cancellation was requested.
+    pub cancelled: bool,
 }
 
 /// Find mounted fixed disks on Windows; returns no roots on other platforms.
@@ -37,6 +42,16 @@ pub fn discover_roots() -> Vec<PathBuf> {
 /// The walker reads directory entries and metadata only; it never opens file
 /// contents, so indexing does not request hydration of placeholder file data.
 pub fn scan(roots: &[PathBuf], exclusions: &[PathBuf]) -> Result<ScanResult> {
+    scan_with_cancel(roots, exclusions, &AtomicBool::new(false))
+}
+
+/// [`scan`] that checks `cancel` between entries and returns early, with
+/// `cancelled` set and a partial result, once it is raised.
+pub fn scan_with_cancel(
+    roots: &[PathBuf],
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Result<ScanResult> {
     let exclusions = exclusions
         .iter()
         .map(|p| lexical_absolute(p))
@@ -47,11 +62,15 @@ pub fn scan(roots: &[PathBuf], exclusions: &[PathBuf]) -> Result<ScanResult> {
         if is_excluded(&root, &exclusions) {
             continue;
         }
-        let walker = WalkDir::new(&root)
+        let mut walker = WalkDir::new(&root)
             .follow_links(false)
             .into_iter()
             .filter_entry(|entry| !is_excluded(&lexical_absolute(entry.path()), &exclusions));
-        for item in walker {
+        while let Some(item) = walker.next() {
+            if cancel.load(Ordering::Relaxed) {
+                result.cancelled = true;
+                return Ok(result);
+            }
             let entry = match item {
                 Ok(entry) => entry,
                 // A descendant removed during the walk is a normal race, not a
@@ -67,25 +86,24 @@ pub fn scan(roots: &[PathBuf], exclusions: &[PathBuf]) -> Result<ScanResult> {
                 }
             };
             let path = entry.path();
-            let path_text = match strict_os_string(path.as_os_str()) {
-                Some(value) => value,
-                None => {
-                    result.warnings.push(format!(
-                        "skipping path with non-Unicode native text: {}",
-                        path.display()
-                    ));
-                    continue;
+            let (Some(path_text), Some(name)) = (
+                strict_os_string(path.as_os_str()),
+                strict_os_string(entry.file_name()),
+            ) else {
+                // Every descendant shares the unrepresentable component.
+                if entry.file_type().is_dir() {
+                    walker.skip_current_dir();
                 }
-            };
-            let name = match strict_os_string(entry.file_name()) {
-                Some(value) => value,
-                None => {
-                    result.warnings.push(format!(
-                        "skipping entry with non-Unicode native name under {}",
-                        path.parent().unwrap_or(path).display()
-                    ));
-                    continue;
-                }
+                result.notices.push(format!(
+                    "skipped {} with a non-Unicode name under {}",
+                    if entry.file_type().is_dir() {
+                        "a directory (and its contents)"
+                    } else {
+                        "an entry"
+                    },
+                    path.parent().unwrap_or(path).display()
+                ));
+                continue;
             };
             match fs::symlink_metadata(path) {
                 Ok(metadata) => result
@@ -228,7 +246,10 @@ pub struct UsnChange {
     pub usn: i64,
     pub reason: u32,
     pub file_attributes: u32,
+    /// The file name, with unpaired UTF-16 surrogates replaced by U+FFFD.
     pub name: String,
+    /// False when `name` was lossily converted and cannot name the file.
+    pub name_is_unicode: bool,
 }
 
 /// An NTFS seed entry paired with its stable file reference numbers.
@@ -244,7 +265,10 @@ pub struct NtfsEntry {
 pub struct NtfsRecord {
     pub file_reference_number: u64,
     pub parent_file_reference_number: u64,
+    /// The file name, with unpaired UTF-16 surrogates replaced by U+FFFD.
     pub name: String,
+    /// False when `name` was lossily converted and cannot name the file.
+    pub name_is_unicode: bool,
     pub attributes: u32,
 }
 
@@ -271,14 +295,15 @@ pub fn volume_root(path: &Path) -> Result<PathBuf> {
 }
 
 /// Enumerate every named record of the NTFS volume containing `path`.
-pub fn enumerate_volume(path: &Path) -> Result<VolumeSnapshot> {
+/// Fails early with an error once `cancel` is raised.
+pub fn enumerate_volume(path: &Path, cancel: &AtomicBool) -> Result<VolumeSnapshot> {
     #[cfg(windows)]
     {
-        windows::enumerate_volume(path)
+        windows::enumerate_volume(path, cancel)
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
+        let _ = (path, cancel);
         anyhow::bail!("NTFS enumeration is available only on Windows")
     }
 }
@@ -365,7 +390,9 @@ pub fn query_usn_cursor(root: &Path) -> Result<UsnCursor> {
     }
 }
 
-/// Return journal records after cursor and advance it.
+/// Return the next buffer of journal records after `cursor` and advance it.
+/// One call returns at most one buffer (1 MiB); call again while the cursor
+/// keeps advancing to drain the journal.
 pub fn replay_usn_journal(root: &Path, cursor: &mut UsnCursor) -> Result<Vec<UsnChange>> {
     #[cfg(windows)]
     {
@@ -455,6 +482,7 @@ mod windows {
     use std::mem::size_of;
     use std::path::{Path, PathBuf};
     use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     type Handle = *mut c_void;
     const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
@@ -569,6 +597,7 @@ mod windows {
         reason: u32,
         attributes: u32,
         name: String,
+        name_is_unicode: bool,
     }
 
     pub fn discover_roots() -> Vec<PathBuf> {
@@ -586,15 +615,16 @@ mod windows {
             .collect()
     }
 
-    pub fn enumerate_volume(path: &Path) -> Result<super::VolumeSnapshot> {
+    pub fn enumerate_volume(path: &Path, cancel: &AtomicBool) -> Result<super::VolumeSnapshot> {
         let volume_path = volume_root(path)?;
         let root_id = file_reference(open_path(&volume_path)?.0)?;
-        let records = enumerate_records(&volume_path)?
+        let records = enumerate_records(&volume_path, cancel)?
             .into_iter()
             .map(|record| super::NtfsRecord {
                 file_reference_number: record.id,
                 parent_file_reference_number: record.parent,
                 name: record.name,
+                name_is_unicode: record.name_is_unicode,
                 attributes: record.attributes,
             })
             .collect();
@@ -609,16 +639,21 @@ mod windows {
         let volume_path = volume_root(root)?;
         let root_handle = open_path(root)?;
         let root_id = file_reference(root_handle.0)?;
-        let records = enumerate_records(&volume_path)?;
+        let records = enumerate_records(&volume_path, &AtomicBool::new(false))?;
         build_subtree_entries(root, root_id, records)
     }
 
-    fn enumerate_records(volume_path: &Path) -> Result<Vec<Record>> {
+    fn enumerate_records(volume_path: &Path, cancel: &AtomicBool) -> Result<Vec<Record>> {
         let volume = open_volume(volume_path)?;
         let mut start = 0u64;
         let mut buffer = vec![0u8; BUFFER_SIZE];
         let mut records = Vec::new();
         loop {
+            ensure!(
+                !cancel.load(Ordering::Relaxed),
+                "NTFS enumeration of {} was cancelled",
+                volume_path.display()
+            );
             let mut input = MftEnumData {
                 start,
                 low: 0,
@@ -729,6 +764,11 @@ mod windows {
             return None;
         }
         let record = records.get(&id)?;
+        if !record.name_is_unicode {
+            // Neither this record nor its descendants have a Unicode path.
+            cache.insert(id, None);
+            return None;
+        }
         let parent = record_path(record.parent, root_id, root, records, cache, depth + 1);
         let path = parent.map(|parent| parent.join(&record.name));
         cache.insert(id, path.clone());
@@ -804,6 +844,7 @@ mod windows {
                 reason: record.reason,
                 file_attributes: record.attributes,
                 name: record.name,
+                name_is_unicode: record.name_is_unicode,
             })
             .collect();
         cursor.next_usn = next;
@@ -851,14 +892,21 @@ mod windows {
                     .chunks_exact(2)
                     .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
                     .collect::<Vec<_>>();
+                // One unrepresentable name must not fail the whole buffer:
+                // keep the record (its ID and parent still matter for path
+                // resolution) and let callers skip indexing it.
+                let (name, name_is_unicode) = match String::from_utf16(&units) {
+                    Ok(name) => (name, true),
+                    Err(_) => (String::from_utf16_lossy(&units), false),
+                };
                 output.push(Record {
                     id: get_u64(record, 8)?,
                     parent: get_u64(record, 16)?,
                     usn: get_i64(record, 24)?,
                     reason: get_u32(record, 40)?,
                     attributes: get_u32(record, 52)?,
-                    name: String::from_utf16(&units)
-                        .map_err(|_| anyhow!("USN record contains an invalid UTF-16 filename"))?,
+                    name,
+                    name_is_unicode,
                 });
             }
             offset += len;
@@ -1043,6 +1091,18 @@ mod windows {
         }
 
         #[test]
+        fn keeps_a_record_with_an_unpaired_surrogate_name() {
+            let mut bytes = sample();
+            // Replace the first UTF-16 unit of "a.txt" with a lone surrogate.
+            bytes[V2_HEADER..V2_HEADER + 2].copy_from_slice(&0xD800u16.to_le_bytes());
+            let records = parse_records(&bytes).unwrap();
+            assert_eq!(records.len(), 1);
+            assert!(!records[0].name_is_unicode);
+            assert_eq!(records[0].name, "\u{FFFD}.txt");
+            assert_eq!(records[0].id, 22);
+        }
+
+        #[test]
         fn resolves_a_directory_path_from_its_file_reference() {
             let nonce = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1207,6 +1267,16 @@ mod scan_tests {
             .any(|warning| warning.contains("missing")));
     }
 
+    #[test]
+    fn cancelled_scan_stops_and_reports_it() {
+        let temp = TempTree::new();
+        fs::write(temp.path().join("a.txt"), "a").unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let result = super::scan_with_cancel(&[temp.path().to_path_buf()], &[], &cancel).unwrap();
+        assert!(result.cancelled);
+        assert!(result.entries.is_empty());
+    }
+
     #[cfg(unix)]
     #[test]
     fn scan_does_not_follow_symlinks_and_can_exclude_them() {
@@ -1277,7 +1347,7 @@ mod scan_tests {
 
     #[cfg(windows)]
     #[test]
-    fn scan_skips_unpaired_utf16_names_with_a_warning() {
+    fn scan_skips_unpaired_utf16_names_with_a_notice() {
         use std::os::windows::ffi::OsStringExt;
 
         let temp = TempTree::new();
@@ -1290,16 +1360,20 @@ mod scan_tests {
         }
 
         let result = scan(&[root], &[]).unwrap();
-        assert!(result.entries.iter().all(|entry| entry.name != "�"));
         assert!(result
-            .warnings
+            .entries
             .iter()
-            .any(|warning| warning.contains("non-Unicode")));
+            .all(|entry| entry.name != "ÃƒÆ’Ã‚Â¯Ãƒâ€šÃ‚Â¿Ãƒâ€šÃ‚Â½"));
+        assert!(result
+            .notices
+            .iter()
+            .any(|notice| notice.contains("non-Unicode")));
+        assert!(result.warnings.is_empty());
     }
 
     #[cfg(unix)]
     #[test]
-    fn scan_skips_non_unicode_native_names_with_a_warning() {
+    fn scan_skips_non_unicode_native_names_with_a_notice() {
         use std::os::unix::ffi::OsStringExt;
 
         let temp = TempTree::new();
@@ -1308,10 +1382,14 @@ mod scan_tests {
         fs::write(root.join(std::ffi::OsString::from_vec(vec![0xff])), "file").unwrap();
 
         let result = scan(&[root], &[]).unwrap();
-        assert!(result.entries.iter().all(|entry| entry.name != "�"));
         assert!(result
-            .warnings
+            .entries
             .iter()
-            .any(|warning| warning.contains("non-Unicode")));
+            .all(|entry| entry.name != "ÃƒÆ’Ã‚Â¯Ãƒâ€šÃ‚Â¿Ãƒâ€šÃ‚Â½"));
+        assert!(result
+            .notices
+            .iter()
+            .any(|notice| notice.contains("non-Unicode")));
+        assert!(result.warnings.is_empty());
     }
 }

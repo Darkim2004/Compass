@@ -31,7 +31,10 @@ There is no separate filesystem-provider trait or Linux daemon yet.
 - `Entry` contains Unicode `String` path/name, optional size and creation/
   modification timestamps (Unix seconds), directory kind, and Windows-style
   attribute bits. Unknown metadata is distinct from zero and fails metadata
-  predicates. Non-Unicode native filenames are currently skipped with warnings.
+  predicates. Non-Unicode native filenames are skipped and reported as
+  *notices* (shown with warnings, but they never make the index incomplete);
+  journal/MFT records keep a lossy name plus `name_is_unicode` so their IDs
+  still resolve paths. Lossless native-name storage remains future work.
 - `SearchRequest` and `Response` are shared by CLI and service; responses carry
   completeness and warnings. Preserve documented CLI behavior and exit codes.
   Plain queries are case-insensitive filename substrings; fuzzy search is opt-in.
@@ -64,13 +67,16 @@ There is no separate filesystem-provider trait or Linux daemon yet.
 4. The worker polls USN changes per volume (one enumeration/journal per volume,
    however many roots it holds) and applies ordered deltas (`Delta`: a removal
    discards earlier pending upserts beneath it) to the store, then the index.
-   Each volume keeps a compact whole-volume `VolumeTree` (ID → parent, name);
+   Each volume keeps a compact whole-volume `VolumeTree` (ID â†’ parent, name);
    paths are derived on demand and metadata lives in the search index. Nodes
    stay mapped until a delete record, even if stat fails, so records beneath
    short-lived or renamed directories still resolve. Unknown ancestors are
    resolved with `OpenFileById`; failures are counted as a journal issue, not
    a rescan. Out-of-scope records are never stat-ed. A moved directory is
    rescanned at its destination. Only journal read failures force a rescan.
+   Each poll drains up to 64 journal buffers (1 MiB each), committing per
+   buffer; repeated records for an unmoved file within one buffer share one
+   metadata read.
 5. Notifications cover only roots without an active journal (all roots in
    foreground mode); the watch set is re-synced after each full scan. Watcher
    overflow/errors request reconciliation. A full scan also runs every 15 minutes.
@@ -89,8 +95,16 @@ Current persistence stores paths, not a durable volume/file-ID graph. In-memory
 NTFS mappings are rebuilt at startup. `usn-cursors.json` is a checkpoint artifact,
 not sufficient for restart replay without enumeration. Full scans and the
 partial NTFS seed still rebuild the whole index; do not describe all updates as
-constant-time. The partial seed is built under the write lock and temporarily
-hides other volumes' cached results.
+constant-time. The partial NTFS seed of each volume is built outside the lock
+and keeps every other volume's cached results until that volume is seeded.
+
+Shutdown uses an explicit stop flag (not channel disconnection): scans, MFT
+enumeration and journal draining are cancellable, the SCM sees `StopPending`
+with checkpoints, and failures end with a service-specific exit code so
+recovery actions apply. Pipe client threads hold nothing shutdown waits for.
+Host messages go to `logs\service.log` in the data directory (about 1 MiB, one
+rotated copy; foreground also mirrors to stderr). Configured roots,
+exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
 
 ### Host, IPC, and permissions
 
@@ -118,7 +132,12 @@ hides other volumes' cached results.
 - Only a failure to create the *first* pipe instance stops the listener (that is
   the squatting protection). `ERROR_NO_DATA` from `ConnectNamedPipe` (a client
   left before the wait) and other per-instance failures are retried with backoff.
-  Clients still do not retry `ERROR_PIPE_BUSY`; concurrent CLI calls can fail.
+  Clients wait (up to 5 s, `WaitNamedPipeW`) on `ERROR_PIPE_BUSY`.
+- Clients open the pipe with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`
+  (the server can identify, never impersonate, callers; the rebuild admin
+  check works at that level) and refuse a pipe whose owner is not SYSTEM or
+  Administrators. With a `COMPASS_PIPE_NAME` override the current user is also
+  accepted, because foreground hosts run as that user.
 
 ## Development priorities
 
@@ -207,7 +226,7 @@ cargo test -p compass-windows live_ntfs -- --ignored --nocapture
 
 The live NTFS test requires an administrator token and NTFS temporary directory;
 it creates/removes its own files and does not modify journal configuration.
-Last verified (2026-11-04): 39 automated tests passed, release build and release
+Last verified (2026-11-04): 51 automated tests passed, release build and release
 smoke passed, formatting/Clippy passed. Journal replay logic is unit-tested with
 synthetic records against real temporary directories, but the live raw-volume
 NTFS test previously returned Win32 error 5 and was not rerun; installed SCM

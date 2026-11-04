@@ -3,13 +3,21 @@
 //! The pipe is restricted to authenticated local users and rejects remote pipe
 //! clients. Search and status are available to local users; rebuild requests
 //! are additionally checked against the client's effective Administrators
-//! token while impersonating it.
+//! token while identifying it. Clients connect at identification level (the
+//! server cannot act as them) and refuse a pipe not owned by SYSTEM or
+//! Administrators, so a process squatting the pipe name cannot pose as Compass.
 
-use anyhow::{anyhow, Context, Result};
-use compass_core::{Entry, SearchRequest};
+use anyhow::{anyhow, Result};
+#[cfg(windows)]
+use compass_core::Entry;
+use compass_core::SearchRequest;
 use serde::{Deserialize, Serialize};
+#[cfg(any(windows, test))]
 use std::path::PathBuf;
 
+mod log;
+
+#[cfg(windows)]
 const PIPE_NAME: &str = r"\\.\pipe\Compass.Index.v1";
 
 /// Argument the installer registers with the Service Control Manager. The
@@ -61,6 +69,7 @@ pub enum Reply {
     Error(String),
 }
 
+#[cfg(windows)]
 #[derive(Debug, Serialize, Deserialize)]
 enum WireReply {
     Single(Reply),
@@ -111,34 +120,27 @@ pub fn run_service() -> Result<()> {
     platform::run_service()
 }
 
-fn data_dir(foreground: bool) -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        if foreground {
-            if let Some(path) = std::env::var_os("COMPASS_DATA_DIR") {
-                return Ok(PathBuf::from(path));
-            }
-            return Ok(std::env::current_dir()?.join(".compass-dev"));
-        }
-        let program_data = std::env::var_os("ProgramData")
-            .ok_or_else(|| anyhow!("ProgramData environment variable is unavailable"))?;
-        Ok(PathBuf::from(program_data).join("Compass"))
-    }
-    #[cfg(not(windows))]
-    {
-        if foreground {
-            if let Some(path) = std::env::var_os("COMPASS_DATA_DIR") {
-                return Ok(PathBuf::from(path));
-            }
-            return Ok(std::env::current_dir()?.join(".compass-dev"));
-        }
-        let data = std::env::var_os("LOCALAPPDATA")
-            .or_else(|| std::env::var_os("HOME"))
-            .ok_or_else(|| anyhow!("neither LOCALAPPDATA nor HOME is available"))?;
-        Ok(PathBuf::from(data).join("Compass"))
-    }
+/// Resolve a configured path once against the current directory, so that
+/// exclusion and event filtering always compare absolute paths.
+#[cfg(any(windows, test))]
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
 }
 
+#[cfg(windows)]
+fn data_dir(foreground: bool) -> Result<PathBuf> {
+    if foreground {
+        if let Some(path) = std::env::var_os("COMPASS_DATA_DIR") {
+            return Ok(absolute(PathBuf::from(path)));
+        }
+        return Ok(std::env::current_dir()?.join(".compass-dev"));
+    }
+    let program_data = std::env::var_os("ProgramData")
+        .ok_or_else(|| anyhow!("ProgramData environment variable is unavailable"))?;
+    Ok(PathBuf::from(program_data).join("Compass"))
+}
+
+#[cfg(windows)]
 fn store_path(dir: &std::path::Path) -> PathBuf {
     dir.join("index.db")
 }
@@ -170,23 +172,31 @@ mod launch_tests {
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["--service", "--foreground"]).is_err());
     }
+
+    #[test]
+    fn relative_configured_paths_become_absolute() {
+        let resolved = absolute(PathBuf::from("data"));
+        assert!(resolved.is_absolute());
+        assert_eq!(resolved, std::env::current_dir().unwrap().join("data"));
+    }
 }
 
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use anyhow::bail;
+    use anyhow::{bail, Context};
     use compass_core::{attribute, descendant_key_range, path_identity_key, SearchIndex, Store};
     use compass_windows::{
         discover_roots, enumerate_volume, path_from_file_reference, query_usn_cursor,
-        replay_usn_journal, scan, usn_reason, volume_root, UsnChange, UsnCursor, VolumeSnapshot,
+        replay_usn_journal, scan_with_cancel, usn_reason, volume_root, UsnChange, UsnCursor,
+        VolumeSnapshot,
     };
     use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::{BTreeMap, HashMap, HashSet};
     use std::ffi::OsStr;
     use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
     use std::path::Path;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -198,29 +208,37 @@ mod platform {
         ServiceErrorControl, ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod,
         ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
     };
-    use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+    use windows_service::service_control_handler::{
+        self, ServiceControlHandlerResult, ServiceStatusHandle,
+    };
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
     use windows_service::{define_windows_service, service_dispatcher};
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE,
+        CloseHandle, GetLastError, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
         INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
-        SDDL_REVISION_1, SE_FILE_OBJECT,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        GetSecurityInfo, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        CheckTokenMembership, CreateWellKnownSid, RevertToSelf, WinBuiltinAdministratorsSid,
-        DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
+        CheckTokenMembership, CreateWellKnownSid, EqualSid, GetTokenInformation, IsWellKnownSid,
+        RevertToSelf, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_READ,
+        FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
+        SECURITY_SQOS_PRESENT,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, ImpersonateNamedPipeClient, WaitNamedPipeW,
+        PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+        PIPE_WAIT,
     };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     const SERVICE_NAME: &str = "CompassIndexService";
     const SERVICE_DISPLAY_NAME: &str = "Compass Index Service";
@@ -228,16 +246,23 @@ mod platform {
     const MAX_STATUS_WARNINGS: usize = 32;
     const RESCAN_INTERVAL: Duration = Duration::from_secs(15 * 60);
     const JOURNAL_POLL_INTERVAL: Duration = Duration::from_secs(2);
+    /// Upper bound on journal buffers (1 MiB each) drained per poll, so stop
+    /// requests, rebuilds and watcher events are still serviced during bursts.
+    const MAX_JOURNAL_READS_PER_POLL: usize = 64;
     const PERSIST_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+    /// How long a client waits for a free pipe instance.
+    const CLIENT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+    const STOP_WAIT_HINT: Duration = Duration::from_secs(30);
     const SECURITY_MAX_SID_SIZE: usize = 68;
     /// Deeper parent chains than this are treated as corrupt (or cyclic).
     const MAX_PATH_DEPTH: usize = 1024;
 
-    // Keys for conditions in `State::issues`.
+    // Keys for conditions in `State::issues` and `State::notices`.
     const WATCH_ISSUE: &str = "watch:";
     const JOURNAL_ISSUE: &str = "journal:";
     const PERSIST_ISSUE: &str = "persist";
     const CURSOR_ISSUE: &str = "cursors";
+    const NON_UNICODE_NOTICE: &str = "non-unicode:";
 
     type SharedState = Arc<RwLock<State>>;
     type ScanSignal = mpsc::Sender<ScanTrigger>;
@@ -266,7 +291,9 @@ mod platform {
     /// Completeness combines the last full scan with unresolved conditions
     /// found since. Per-path conditions clear when that path is later indexed
     /// or removed; other conditions clear when their cause succeeds, and every
-    /// non-watch condition is reconciled by the next full scan.
+    /// non-watch condition is reconciled by the next full scan. Notices (such
+    /// as skipped non-Unicode names) are reported but never make the index
+    /// incomplete: they describe policy, not a coverage gap.
     struct State {
         search: SearchIndex,
         last_scan_unix: Option<i64>,
@@ -274,10 +301,15 @@ mod platform {
         scan_in_progress: bool,
         scan_complete: bool,
         scan_warnings: Vec<String>,
+        scan_notices: Vec<String>,
         /// Keyed by path identity.
         path_issues: BTreeMap<String, String>,
         /// Keyed by category (see the `*_ISSUE` constants).
         issues: BTreeMap<String, String>,
+        /// Keyed by path identity.
+        path_notices: BTreeMap<String, String>,
+        /// Keyed by category (see the `*_NOTICE` constants).
+        notices: BTreeMap<String, String>,
     }
 
     impl State {
@@ -289,8 +321,11 @@ mod platform {
                 scan_in_progress: false,
                 scan_complete: false,
                 scan_warnings: Vec::new(),
+                scan_notices: Vec::new(),
                 path_issues: BTreeMap::new(),
                 issues: BTreeMap::new(),
+                path_notices: BTreeMap::new(),
+                notices: BTreeMap::new(),
             }
         }
 
@@ -302,12 +337,20 @@ mod platform {
         }
 
         fn warnings(&self) -> Vec<String> {
-            let total = self.scan_warnings.len() + self.issues.len() + self.path_issues.len();
+            let total = self.scan_warnings.len()
+                + self.issues.len()
+                + self.path_issues.len()
+                + self.scan_notices.len()
+                + self.notices.len()
+                + self.path_notices.len();
             let all = self
                 .scan_warnings
                 .iter()
                 .chain(self.issues.values())
-                .chain(self.path_issues.values());
+                .chain(self.path_issues.values())
+                .chain(self.scan_notices.iter())
+                .chain(self.notices.values())
+                .chain(self.path_notices.values());
             if total <= MAX_STATUS_WARNINGS {
                 return all.cloned().collect();
             }
@@ -331,26 +374,54 @@ mod platform {
         }
 
         fn set_issue(&mut self, key: impl Into<String>, message: Option<String>) {
-            let key = key.into();
-            match message {
-                Some(message) => {
-                    self.issues.insert(key, message);
-                }
-                None => {
-                    self.issues.remove(&key);
-                }
-            }
+            set_condition(&mut self.issues, key.into(), message, log::Level::Warn);
+        }
+
+        fn set_notice(&mut self, key: impl Into<String>, message: Option<String>) {
+            set_condition(&mut self.notices, key.into(), message, log::Level::Info);
         }
 
         fn apply_delta(&mut self, delta: DeltaParts) {
             for path in &delta.removals {
-                remove_key_subtree(&mut self.path_issues, &path_identity_key(path));
+                let key = path_identity_key(path);
+                remove_key_subtree(&mut self.path_issues, &key);
+                remove_key_subtree(&mut self.path_notices, &key);
             }
             for entry in &delta.upserts {
-                self.path_issues.remove(&path_identity_key(&entry.path));
+                let key = path_identity_key(&entry.path);
+                self.path_issues.remove(&key);
+                self.path_notices.remove(&key);
             }
             self.search.apply_changes(delta.upserts, &delta.removals);
-            self.path_issues.extend(delta.path_issues);
+            for (key, message) in delta.path_issues {
+                if self.path_issues.get(&key) != Some(&message) {
+                    log::warn(&message);
+                }
+                self.path_issues.insert(key, message);
+            }
+            self.path_notices.extend(delta.path_notices);
+        }
+    }
+
+    /// Insert or clear a keyed condition, logging only actual changes.
+    fn set_condition(
+        map: &mut BTreeMap<String, String>,
+        key: String,
+        message: Option<String>,
+        level: log::Level,
+    ) {
+        match message {
+            Some(message) => {
+                if map.get(&key) != Some(&message) {
+                    log::write(level, &message);
+                    map.insert(key, message);
+                }
+            }
+            None => {
+                if map.remove(&key).is_some() {
+                    log::info(&format!("resolved: {key}"));
+                }
+            }
         }
     }
 
@@ -369,21 +440,23 @@ mod platform {
     /// Index changes accumulated in observation order.
     ///
     /// The index and the store apply all removals before all upserts. A
-    /// removal therefore discards pending upserts and issues under the removed
-    /// path, which makes that batched application equal to applying every
-    /// operation in sequence (a file created and then deleted within one batch
-    /// is not resurrected).
+    /// removal therefore discards pending upserts and conditions under the
+    /// removed path, which makes that batched application equal to applying
+    /// every operation in sequence (a file created and then deleted within one
+    /// batch is not resurrected).
     #[derive(Default)]
     struct Delta {
         removals: Vec<String>,
         upserts: BTreeMap<String, Entry>,
         path_issues: BTreeMap<String, String>,
+        path_notices: BTreeMap<String, String>,
     }
 
     struct DeltaParts {
         removals: Vec<String>,
         upserts: Vec<Entry>,
         path_issues: BTreeMap<String, String>,
+        path_notices: BTreeMap<String, String>,
     }
 
     impl Delta {
@@ -392,22 +465,30 @@ mod platform {
             let key = path_identity_key(&text);
             remove_key_subtree(&mut self.upserts, &key);
             remove_key_subtree(&mut self.path_issues, &key);
+            remove_key_subtree(&mut self.path_notices, &key);
             self.removals.push(text);
         }
 
         fn upsert(&mut self, entry: Entry) {
             let key = path_identity_key(&entry.path);
             self.path_issues.remove(&key);
+            self.path_notices.remove(&key);
             self.upserts.insert(key, entry);
         }
 
         fn issue(&mut self, path: &Path, message: String) {
-            self.path_issues
-                .insert(path_identity_key(&path.to_string_lossy()), message);
+            self.path_issues.insert(identity(path), message);
+        }
+
+        fn notice(&mut self, path: &Path, message: String) {
+            self.path_notices.insert(identity(path), message);
         }
 
         fn is_empty(&self) -> bool {
-            self.removals.is_empty() && self.upserts.is_empty() && self.path_issues.is_empty()
+            self.removals.is_empty()
+                && self.upserts.is_empty()
+                && self.path_issues.is_empty()
+                && self.path_notices.is_empty()
         }
 
         fn finish(self) -> DeltaParts {
@@ -415,7 +496,25 @@ mod platform {
                 removals: self.removals,
                 upserts: self.upserts.into_values().collect(),
                 path_issues: self.path_issues,
+                path_notices: self.path_notices,
             }
+        }
+    }
+
+    /// What is indexed, plus the cancellation flag for long walks.
+    struct Scope<'a> {
+        roots: &'a [PathBuf],
+        exclusions: &'a [PathBuf],
+        cancel: &'a AtomicBool,
+    }
+
+    impl Scope<'_> {
+        fn contains(&self, path: &Path) -> bool {
+            is_index_path(path, self.roots, self.exclusions)
+        }
+
+        fn cancelled(&self) -> bool {
+            self.cancel.load(Ordering::SeqCst)
         }
     }
 
@@ -475,11 +574,23 @@ mod platform {
     struct Node {
         parent: u64,
         name: Box<str>,
+        /// False when `name` is a lossy stand-in for a non-Unicode name.
+        unicode: bool,
     }
 
     enum Unresolved {
         Missing(u64),
         TooDeep,
+        NonUnicode,
+    }
+
+    /// Why a journal record could not be given a path.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Unplaced {
+        /// A component is not valid Unicode; skipped by policy.
+        NonUnicode,
+        /// An ancestor is unknown even to the file system's ID lookup.
+        Unknown,
     }
 
     /// Compact namespace of one NTFS volume: each file reference number maps
@@ -505,11 +616,13 @@ mod platform {
             }
         }
 
-        /// Build the tree and return name-only entries for in-scope paths.
+        /// Build the tree. Returns name-only entries for in-scope paths and
+        /// the number of in-scope non-Unicode names skipped (each with its
+        /// contents).
         fn from_snapshot(
             snapshot: VolumeSnapshot,
             mut in_scope: impl FnMut(&Path) -> bool,
-        ) -> (Self, Vec<Entry>) {
+        ) -> (Self, Vec<Entry>, usize) {
             let mut tree = Self::new(snapshot.volume_root, snapshot.root_file_reference_number);
             tree.nodes.reserve(snapshot.records.len());
             let mut attributes = Vec::with_capacity(snapshot.records.len());
@@ -520,11 +633,13 @@ mod platform {
                     Node {
                         parent: record.parent_file_reference_number,
                         name: record.name.into_boxed_str(),
+                        unicode: record.name_is_unicode,
                     },
                 );
             }
             let mut directories = HashMap::new();
             let mut entries = Vec::new();
+            let mut skipped = 0;
             for (id, attributes) in attributes {
                 if id == tree.root_id {
                     continue;
@@ -539,6 +654,10 @@ mod platform {
                 if !in_scope(&path) {
                     continue;
                 }
+                if !node.unicode {
+                    skipped += 1;
+                    continue;
+                }
                 entries.push(Entry {
                     path: path.to_string_lossy().into_owned(),
                     name: node.name.to_string(),
@@ -551,10 +670,11 @@ mod platform {
                     attributes,
                 });
             }
-            (tree, entries)
+            (tree, entries, skipped)
         }
 
         /// Path of a directory, memoized for bulk resolution during seeding.
+        /// Directories below a non-Unicode name have no path.
         fn cached_directory_path(
             &self,
             id: u64,
@@ -573,11 +693,11 @@ mod platform {
                     break None;
                 }
                 match self.nodes.get(&current) {
-                    Some(node) => {
+                    Some(node) if node.unicode => {
                         chain.push(current);
                         current = node.parent;
                     }
-                    None => break None,
+                    _ => break None,
                 }
             };
             for id in chain.into_iter().rev() {
@@ -595,6 +715,9 @@ mod platform {
                     break self.root.clone();
                 }
                 if let Some(node) = self.nodes.get(&current) {
+                    if !node.unicode {
+                        return Err(Unresolved::NonUnicode);
+                    }
                     if names.len() >= MAX_PATH_DEPTH {
                         return Err(Unresolved::TooDeep);
                     }
@@ -616,27 +739,30 @@ mod platform {
         /// Like `path_of`, but asks the file system for the path of an
         /// unknown ancestor (for example a system directory absent from the
         /// enumeration) and remembers it.
-        fn resolve(&mut self, id: u64, volume: &Path) -> Option<PathBuf> {
+        fn resolve(&mut self, id: u64, volume: &Path) -> std::result::Result<PathBuf, Unplaced> {
             for _ in 0..8 {
                 match self.path_of(id) {
-                    Ok(path) => return Some(path),
+                    Ok(path) => return Ok(path),
                     Err(Unresolved::Missing(missing)) => {
-                        let path = path_from_file_reference(volume, missing).ok()?;
+                        let path = path_from_file_reference(volume, missing)
+                            .map_err(|_| Unplaced::Unknown)?;
                         self.anchors.insert(missing, path);
                     }
-                    Err(Unresolved::TooDeep) => return None,
+                    Err(Unresolved::TooDeep) => return Err(Unplaced::Unknown),
+                    Err(Unresolved::NonUnicode) => return Err(Unplaced::NonUnicode),
                 }
             }
-            None
+            Err(Unplaced::Unknown)
         }
 
-        fn insert(&mut self, id: u64, parent: u64, name: &str) {
+        fn insert(&mut self, id: u64, parent: u64, name: &str, unicode: bool) {
             self.anchors.remove(&id);
             self.nodes.insert(
                 id,
                 Node {
                     parent,
                     name: name.into(),
+                    unicode,
                 },
             );
         }
@@ -651,8 +777,22 @@ mod platform {
         volume: PathBuf,
         cursor: UsnCursor,
         tree: VolumeTree,
-        /// Records since the last full scan whose path could not be resolved.
-        unresolved: usize,
+        /// IDs since the last full scan whose path could not be resolved.
+        unresolved: HashSet<u64>,
+        /// IDs since the last full scan skipped for non-Unicode names.
+        non_unicode: HashSet<u64>,
+    }
+
+    impl VolumeJournal {
+        fn new(volume: PathBuf, cursor: UsnCursor, tree: VolumeTree) -> Self {
+            Self {
+                volume,
+                cursor,
+                tree,
+                unresolved: HashSet::new(),
+                non_unicode: HashSet::new(),
+            }
+        }
     }
 
     #[derive(Serialize, Deserialize)]
@@ -741,38 +881,136 @@ mod platform {
     }
 
     fn request_on(pipe_name: &str, request: Request) -> Result<Reply> {
-        use windows_sys::Win32::Storage::FileSystem::{
-            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_WRITE_DATA, OPEN_EXISTING,
-        };
-
-        let name = wide(pipe_name);
-        let raw = unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                FILE_GENERIC_READ | FILE_WRITE_DATA,
-                0,
-                null(),
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-            )
-        };
-        if raw == INVALID_HANDLE_VALUE {
-            return Err(std::io::Error::last_os_error()).context("connect to Compass service pipe");
-        }
+        let mut stream = open_pipe_client(pipe_name)?;
+        // A foreground host (reached through a pipe-name override) runs as the
+        // user, so its pipe is owned by that user rather than by SYSTEM.
+        verify_server_owner(
+            stream.as_raw_handle() as HANDLE,
+            pipe_name != PIPE_NAME,
+            pipe_name,
+        )?;
         // Byte-mode pipes already use byte read mode. Changing handle state
         // would require extra attribute-write rights that search clients do not need.
         let payload = serde_json::to_vec(&request).context("serialize service request")?;
         if payload.len() > MAX_MESSAGE {
-            unsafe { CloseHandle(raw) };
             bail!("request exceeds the service protocol limit");
         }
-        let mut stream = unsafe { std::fs::File::from_raw_handle(raw as RawHandle) };
         stream
             .write_all(&(payload.len() as u32).to_le_bytes())
             .and_then(|_| stream.write_all(&payload))
             .context("write service request")?;
         read_reply_frames(&mut stream)
+    }
+
+    /// Open a client end of the pipe, waiting up to `CLIENT_BUSY_TIMEOUT`
+    /// while every instance is serving another client. The connection is at
+    /// identification level: the server may check who the caller is (for
+    /// rebuild authorization) but cannot act as the caller.
+    fn open_pipe_client(pipe_name: &str) -> Result<std::fs::File> {
+        let name = wide(pipe_name);
+        let deadline = Instant::now() + CLIENT_BUSY_TIMEOUT;
+        loop {
+            let raw = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    FILE_GENERIC_READ | FILE_WRITE_DATA,
+                    0,
+                    null(),
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                    null_mut(),
+                )
+            };
+            if raw != INVALID_HANDLE_VALUE {
+                return Ok(unsafe { std::fs::File::from_raw_handle(raw as RawHandle) });
+            }
+            let error = std::io::Error::last_os_error();
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && !remaining.is_zero() {
+                let wait = u32::try_from(remaining.as_millis())
+                    .unwrap_or(u32::MAX)
+                    .max(1);
+                unsafe { WaitNamedPipeW(name.as_ptr(), wait) };
+                continue;
+            }
+            return Err(error).context("connect to Compass service pipe");
+        }
+    }
+
+    /// Refuse a server whose pipe is not owned by SYSTEM or Administrators
+    /// (or, when `allow_current_user`, by the calling user).
+    fn verify_server_owner(pipe: HANDLE, allow_current_user: bool, pipe_name: &str) -> Result<()> {
+        let mut owner: PSID = null_mut();
+        let mut descriptor = null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                pipe,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != 0 {
+            return Err(std::io::Error::from_raw_os_error(status as i32))
+                .context("read the owner of the Compass service pipe");
+        }
+        let trusted = unsafe {
+            IsWellKnownSid(owner, WinLocalSystemSid) != 0
+                || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+        } || (allow_current_user && is_current_user(owner));
+        let owner_text = if trusted {
+            String::new()
+        } else {
+            sid_string(owner)
+        };
+        unsafe { LocalFree(descriptor as _) };
+        if !trusted {
+            bail!(
+                "refusing to use {pipe_name}: it is owned by {owner_text}, not by SYSTEM or \
+                 Administrators, so it may not be the Compass service"
+            );
+        }
+        Ok(())
+    }
+
+    fn is_current_user(sid: PSID) -> bool {
+        let mut token = null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return false;
+        }
+        let token = Handle(token);
+        // u64 storage keeps TOKEN_USER suitably aligned.
+        let mut buffer = vec![0u64; 64];
+        let mut needed = 0u32;
+        let ok = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * 8) as u32,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return false;
+        }
+        let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
+        unsafe { EqualSid(user.User.Sid, sid) != 0 }
+    }
+
+    fn sid_string(sid: PSID) -> String {
+        let mut text = null_mut();
+        if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+            return "an unknown account".into();
+        }
+        let length = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+        let value = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
+        unsafe { LocalFree(text as _) };
+        value
     }
 
     pub(super) fn run_foreground() -> Result<()> {
@@ -787,25 +1025,33 @@ mod platform {
     define_windows_service!(ffi_service_main, service_main);
 
     fn service_main(_args: Vec<std::ffi::OsString>) {
-        if let Err(err) = run_host(Some(SERVICE_NAME), false) {
-            eprintln!("Compass service failed: {err:#}");
-        }
+        // run_host logs failures and reports them to the SCM.
+        let _ = run_host(Some(SERVICE_NAME), false);
     }
 
+    /// Run the host until stopped. With an SCM status handle, the final
+    /// status carries a service-specific exit code on failure, so Windows
+    /// records it and applies the configured restart actions.
     fn run_host(service_name: Option<&str>, foreground: bool) -> Result<()> {
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let status_handle = if let Some(name) = service_name {
             let tx = stop_tx.clone();
-            Some(
-                service_control_handler::register(name, move |control| match control {
-                    ServiceControl::Stop | ServiceControl::Shutdown => {
-                        let _ = tx.send(());
-                        ServiceControlHandlerResult::NoError
-                    }
-                    _ => ServiceControlHandlerResult::NotImplemented,
-                })
-                .context("register SCM control handler")?,
-            )
+            let handle = service_control_handler::register(name, move |control| match control {
+                ServiceControl::Stop | ServiceControl::Shutdown => {
+                    let _ = tx.send(());
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+                _ => ServiceControlHandlerResult::NotImplemented,
+            });
+            match handle {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    let err = anyhow!(err).context("register SCM control handler");
+                    log::error(&format!("{err:#}"));
+                    return Err(err);
+                }
+            }
         } else {
             let tx = stop_tx.clone();
             ctrlc::set_handler(move || {
@@ -819,23 +1065,67 @@ mod platform {
                 handle,
                 ServiceState::StartPending,
                 ServiceControlAccept::empty(),
+                ServiceExitCode::Win32(0),
+                1,
+                Duration::from_secs(10),
             );
         }
+        let result = host(status_handle.as_ref(), stop_tx, stop_rx, foreground);
+        if let Err(err) = &result {
+            log::error(&format!("Compass host failed: {err:#}"));
+        }
+        if let Some(handle) = &status_handle {
+            let exit_code = match result {
+                Ok(()) => ServiceExitCode::Win32(0),
+                Err(_) => ServiceExitCode::ServiceSpecific(1),
+            };
+            set_service_status(
+                handle,
+                ServiceState::Stopped,
+                ServiceControlAccept::empty(),
+                exit_code,
+                0,
+                Duration::ZERO,
+            );
+        }
+        result
+    }
 
+    fn host(
+        status_handle: Option<&ServiceStatusHandle>,
+        stop_tx: mpsc::Sender<()>,
+        stop_rx: mpsc::Receiver<()>,
+        foreground: bool,
+    ) -> Result<()> {
         let dir = data_dir(foreground)?;
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         if !foreground {
             protect_directory(&dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
         }
+        if let Err(err) = log::init(&dir.join("logs"), foreground) {
+            log::warn(&format!("cannot open the service log: {err}"));
+        }
+        log::info(&format!(
+            "Compass {} host starting (version {}, data directory {})",
+            if foreground { "foreground" } else { "service" },
+            env!("CARGO_PKG_VERSION"),
+            dir.display()
+        ));
         let store = Store::open(store_path(&dir)).context("open service index store")?;
         let entries = store.load_entries().context("load service index")?;
         let shared = Arc::new(RwLock::new(State::new(entries)));
         let (scan_tx, scan_rx) = mpsc::channel::<ScanTrigger>();
         let config = load_config(&dir, foreground)?;
         let (roots, mut exclusions) = resolve_scopes(config, foreground)?;
-        if !exclusions.contains(&dir) {
+        if !exclusions.iter().any(|excluded| path_eq(excluded, &dir)) {
             exclusions.push(dir.clone());
         }
+        log::info(&format!(
+            "roots: {}; exclusions: {}",
+            display_paths(&roots),
+            display_paths(&exclusions)
+        ));
+        let stop = Arc::new(AtomicBool::new(false));
         let scanner_thread = start_scanner(
             Arc::clone(&shared),
             Persistence::new(store),
@@ -844,6 +1134,7 @@ mod platform {
             exclusions,
             dir.clone(),
             !foreground,
+            Arc::clone(&stop),
         )?;
         let _ = scan_tx.send(ScanTrigger::Full);
 
@@ -853,44 +1144,72 @@ mod platform {
             PIPE_NAME.to_string()
         };
 
-        if let Some(handle) = &status_handle {
-            set_service_status(
-                handle,
-                ServiceState::Running,
-                ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-            );
-        }
-
-        let pipe_stop = Arc::new(AtomicBool::new(false));
         let pipe_thread = {
             let state = Arc::clone(&shared);
-            let scan = scan_tx;
             let pipe_name = pipe_name.clone();
-            let stop = Arc::clone(&pipe_stop);
+            let stop = Arc::clone(&stop);
             thread::Builder::new()
                 .name("compass-pipe".to_string())
                 .spawn(move || {
-                    if let Err(err) = pipe_server(state, scan, stop, pipe_name) {
-                        eprintln!("Compass pipe server stopped: {err:#}");
+                    let result = pipe_server(state, scan_tx, stop, pipe_name);
+                    if result.is_err() {
+                        // Without IPC the host is useless: stop it with an error.
+                        let _ = stop_tx.send(());
                     }
+                    result
                 })
                 .context("start named pipe listener")?
         };
 
-        let _ = stop_rx.recv();
-        pipe_stop.store(true, Ordering::SeqCst);
-        // Wake ConnectNamedPipe so the listener can observe the stop flag.
-        let _ = connect_wakeup_pipe(&pipe_name);
-        let _ = pipe_thread.join();
-        let _ = scanner_thread.join();
         if let Some(handle) = status_handle {
             set_service_status(
-                &handle,
-                ServiceState::Stopped,
-                ServiceControlAccept::empty(),
+                handle,
+                ServiceState::Running,
+                ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+                ServiceExitCode::Win32(0),
+                0,
+                Duration::ZERO,
             );
         }
-        Ok(())
+
+        let _ = stop_rx.recv();
+        log::info("stop requested");
+        let report_stopping = |checkpoint| {
+            if let Some(handle) = status_handle {
+                set_service_status(
+                    handle,
+                    ServiceState::StopPending,
+                    ServiceControlAccept::empty(),
+                    ServiceExitCode::Win32(0),
+                    checkpoint,
+                    STOP_WAIT_HINT,
+                );
+            }
+        };
+        report_stopping(1);
+        // Scans and journal replay observe this flag and return promptly;
+        // client threads hold nothing the shutdown waits for.
+        stop.store(true, Ordering::SeqCst);
+        // Wake ConnectNamedPipe so the listener can observe the stop flag.
+        let _ = connect_wakeup_pipe(&pipe_name);
+        let pipe_result = pipe_thread
+            .join()
+            .unwrap_or_else(|_| Err(anyhow!("pipe listener panicked")));
+        report_stopping(2);
+        let _ = scanner_thread.join();
+        log::info("stopped");
+        pipe_result.context("named pipe listener failed")
+    }
+
+    fn display_paths(paths: &[PathBuf]) -> String {
+        if paths.is_empty() {
+            return "(none)".into();
+        }
+        paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     fn load_config(dir: &Path, foreground: bool) -> Result<ServiceConfig> {
@@ -911,6 +1230,8 @@ mod platform {
                     .extend(split_paths(exclusions.to_string_lossy().as_ref()));
             }
         }
+        config.roots = config.roots.into_iter().map(absolute).collect();
+        config.exclusions = config.exclusions.into_iter().map(absolute).collect();
         Ok(config)
     }
 
@@ -936,6 +1257,7 @@ mod platform {
         Ok((roots, config.exclusions))
     }
 
+    #[allow(clippy::too_many_arguments)] // Hands the worker its channels and configuration.
     fn start_scanner(
         shared: SharedState,
         persistence: Persistence,
@@ -944,6 +1266,7 @@ mod platform {
         exclusions: Vec<PathBuf>,
         data_directory: PathBuf,
         ntfs_enabled: bool,
+        stop: Arc<AtomicBool>,
     ) -> Result<thread::JoinHandle<()>> {
         let (watch_tx, watch_rx) = mpsc::channel::<WatchSignal>();
         let excluded_for_callback = data_directory.clone();
@@ -1002,6 +1325,7 @@ mod platform {
                     watches,
                     scan_rx,
                     watch_rx,
+                    stop,
                 });
             })
             .context("start scan worker")?;
@@ -1018,22 +1342,62 @@ mod platform {
         watches: WatchSet,
         scan_rx: mpsc::Receiver<ScanTrigger>,
         watch_rx: mpsc::Receiver<WatchSignal>,
+        stop: Arc<AtomicBool>,
     }
 
     impl Scanner {
-        fn full_scan(&mut self, reason: Option<String>) -> Vec<VolumeJournal> {
+        fn stopping(&self) -> bool {
+            self.stop.load(Ordering::SeqCst)
+        }
+
+        /// `None` when the scan was cancelled by a stop request.
+        fn full_scan(&mut self, reason: Option<String>) -> Option<Vec<VolumeJournal>> {
+            let scope = Scope {
+                roots: &self.roots,
+                exclusions: &self.exclusions,
+                cancel: &self.stop,
+            };
             let journals = scan_all(
                 &self.shared,
                 &mut self.persistence,
-                &self.roots,
-                &self.exclusions,
+                &scope,
                 &self.data_directory,
                 self.ntfs_enabled,
                 reason,
-            );
+            )?;
             let targets = watch_targets(&self.roots, &journals, self.ntfs_enabled);
             self.watches.sync(&targets, &self.shared);
-            journals
+            Some(journals)
+        }
+
+        /// Drain the journals in bounded steps, committing each buffer. An
+        /// error means a journal could not be read and a rescan is needed.
+        fn drain_journals(&mut self, journals: &mut [VolumeJournal]) -> Result<()> {
+            let scope = Scope {
+                roots: &self.roots,
+                exclusions: &self.exclusions,
+                cancel: &self.stop,
+            };
+            let mut cursors_moved = false;
+            for _ in 0..MAX_JOURNAL_READS_PER_POLL {
+                if scope.cancelled() {
+                    break;
+                }
+                let (delta, moved) = replay_journals(journals, &scope)?;
+                commit_delta(&self.shared, &mut self.persistence, delta);
+                cursors_moved |= moved;
+                if !moved {
+                    break;
+                }
+            }
+            record_journal_counts(&self.shared, journals);
+            if cursors_moved {
+                record_cursor_save(
+                    &self.shared,
+                    save_journal_cursors(&self.data_directory, journals),
+                );
+            }
+            Ok(())
         }
     }
 
@@ -1042,6 +1406,9 @@ mod platform {
         let mut next_journal_poll = Instant::now();
         let mut journals = Vec::new();
         loop {
+            if scanner.stopping() {
+                return;
+            }
             let mut full_scan = false;
             let mut rescan_reasons = Vec::new();
             let mut changed_paths = Vec::new();
@@ -1074,83 +1441,94 @@ mod platform {
                 changed_paths.clear();
                 next_periodic = Instant::now() + RESCAN_INTERVAL;
                 let reason = (!rescan_reasons.is_empty()).then(|| rescan_reasons.join("; "));
-                journals = scanner.full_scan(reason);
+                match scanner.full_scan(reason) {
+                    Some(fresh) => journals = fresh,
+                    None => return,
+                }
                 next_journal_poll = Instant::now();
             }
             if !journals.is_empty() && Instant::now() >= next_journal_poll {
                 next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
-                match replay_journals(&mut journals, &scanner.roots, &scanner.exclusions) {
-                    Ok((delta, cursors_moved)) => {
-                        commit_delta(&scanner.shared, &mut scanner.persistence, delta);
-                        record_unresolved(&scanner.shared, &journals);
-                        if cursors_moved {
-                            record_cursor_save(
-                                &scanner.shared,
-                                save_journal_cursors(&scanner.data_directory, &journals),
-                            );
-                        }
+                if let Err(err) = scanner.drain_journals(&mut journals) {
+                    // A replaced or truncated journal invalidates its cursor.
+                    match scanner.full_scan(Some(format!(
+                        "USN journal replay failed; index rescanned: {err:#}"
+                    ))) {
+                        Some(fresh) => journals = fresh,
+                        None => return,
                     }
-                    Err(err) => {
-                        // A replaced or truncated journal invalidates its cursor.
-                        journals = scanner.full_scan(Some(format!(
-                            "USN journal replay failed; index rescanned: {err:#}"
-                        )));
-                        next_periodic = Instant::now() + RESCAN_INTERVAL;
-                        next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
-                    }
+                    next_periodic = Instant::now() + RESCAN_INTERVAL;
+                    next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
                 }
             }
             if !changed_paths.is_empty() {
+                let scope = Scope {
+                    roots: &scanner.roots,
+                    exclusions: &scanner.exclusions,
+                    cancel: &scanner.stop,
+                };
                 incremental_scan(
                     &scanner.shared,
                     &mut scanner.persistence,
                     &changed_paths,
-                    &scanner.roots,
-                    &scanner.exclusions,
+                    &scope,
                 );
             }
             scanner.persistence.retry_snapshot(&scanner.shared);
         }
     }
 
+    #[derive(Default)]
     struct Seed {
         entries: Vec<Entry>,
         warnings: Vec<String>,
+        notices: Vec<String>,
         journals: Vec<VolumeJournal>,
         incomplete: bool,
     }
 
+    /// Rebuild the whole index. Returns `None`, publishing nothing, when a
+    /// stop request cancelled the scan.
     fn scan_all(
         shared: &SharedState,
         persistence: &mut Persistence,
-        roots: &[PathBuf],
-        exclusions: &[PathBuf],
+        scope: &Scope,
         data_directory: &Path,
         ntfs_enabled: bool,
         rescan_reason: Option<String>,
-    ) -> Vec<VolumeJournal> {
+    ) -> Option<Vec<VolumeJournal>> {
+        let started = Instant::now();
+        match &rescan_reason {
+            Some(reason) => log::info(&format!("full scan started: {reason}")),
+            None => log::info("full scan started"),
+        }
         if let Ok(mut state) = shared.write() {
             state.scan_in_progress = true;
         }
         let mut seed = if ntfs_enabled {
-            seed_ntfs(shared, roots, exclusions)
+            seed_ntfs(shared, scope)
         } else {
-            match scan(roots, exclusions) {
+            // Walk order is kept, so results list in a stable order.
+            match scan_with_cancel(scope.roots, scope.exclusions, scope.cancel) {
                 Ok(result) => Seed {
                     incomplete: !result.warnings.is_empty(),
                     entries: result.entries,
                     warnings: result.warnings,
+                    notices: result.notices,
                     journals: Vec::new(),
                 },
                 Err(err) => Seed {
-                    entries: Vec::new(),
                     warnings: vec![format!("scan failed: {err:#}")],
-                    journals: Vec::new(),
                     incomplete: true,
+                    ..Seed::default()
                 },
             }
         };
-        if roots.is_empty() {
+        if scope.cancelled() {
+            log::info("full scan cancelled by stop request");
+            return None;
+        }
+        if scope.roots.is_empty() {
             seed.warnings
                 .push("no scan roots are configured or available".into());
             seed.incomplete = true;
@@ -1159,6 +1537,8 @@ mod platform {
             .replace_all(&seed.entries)
             .err()
             .map(|err| format!("failed to persist index; will retry: {err:#}"));
+        let indexed = seed.entries.len();
+        let warning_count = seed.warnings.len();
         let search = SearchIndex::new(seed.entries);
         if let Ok(mut state) = shared.write() {
             state.search = search;
@@ -1167,27 +1547,38 @@ mod platform {
                 state.last_rescan_reason = rescan_reason;
             }
             state.scan_warnings = bounded_warnings(seed.warnings);
+            state.scan_notices = bounded_warnings(seed.notices);
             state.scan_in_progress = false;
             state.scan_complete = !seed.incomplete;
             // A full scan reconciles every per-path and journal condition.
             // Watch conditions are re-evaluated by the caller's watch sync.
             state.path_issues.clear();
+            state.path_notices.clear();
+            state.notices.clear();
             state.issues.retain(|key, _| key.starts_with(WATCH_ISSUE));
             state.set_issue(PERSIST_ISSUE, persist_error);
         }
+        log::info(&format!(
+            "full scan finished in {:.1?}: {indexed} entries, {warning_count} warnings, \
+             coverage {}",
+            started.elapsed(),
+            if seed.incomplete {
+                "incomplete"
+            } else {
+                "complete"
+            }
+        ));
         record_cursor_save(shared, save_journal_cursors(data_directory, &seed.journals));
-        seed.journals
+        Some(seed.journals)
     }
 
-    fn seed_ntfs(shared: &SharedState, roots: &[PathBuf], exclusions: &[PathBuf]) -> Seed {
+    fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
         let mut by_key = HashMap::<String, Entry>::new();
-        let mut warnings = Vec::new();
-        let mut journals = Vec::new();
-        let mut incomplete = false;
+        let mut seed = Seed::default();
 
         // One enumeration and one journal per volume, however many roots it has.
         let mut volumes: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
-        for root in roots {
+        for root in scope.roots {
             match volume_root(root) {
                 Ok(volume) => match volumes
                     .iter_mut()
@@ -1197,68 +1588,73 @@ mod platform {
                     None => volumes.push((volume, vec![root.clone()])),
                 },
                 Err(err) => {
-                    warnings.push(format!(
+                    seed.warnings.push(format!(
                         "USN unavailable for {}; using watcher and periodic scans: {err:#}",
                         root.display()
                     ));
-                    incomplete |= seed_portable(
-                        std::slice::from_ref(root),
-                        exclusions,
-                        &mut by_key,
-                        &mut warnings,
-                    );
+                    seed_portable(std::slice::from_ref(root), scope, &mut by_key, &mut seed);
                 }
             }
         }
 
         for (volume, volume_roots) in volumes {
+            if scope.cancelled() {
+                break;
+            }
             let cursor = match query_usn_cursor(&volume) {
                 Ok(cursor) => cursor,
                 Err(err) => {
-                    warnings.push(format!(
+                    seed.warnings.push(format!(
                         "USN unavailable for {}; using watcher and periodic scans: {err:#}",
                         volume.display()
                     ));
-                    incomplete |=
-                        seed_portable(&volume_roots, exclusions, &mut by_key, &mut warnings);
+                    seed_portable(&volume_roots, scope, &mut by_key, &mut seed);
                     continue;
                 }
             };
-            let snapshot = match enumerate_volume(&volume) {
+            let snapshot = match enumerate_volume(&volume, scope.cancel) {
                 Ok(snapshot) => snapshot,
+                Err(_) if scope.cancelled() => break,
                 Err(err) => {
-                    warnings.push(format!(
+                    seed.warnings.push(format!(
                         "NTFS seed failed for {}; using filesystem scan: {err:#}",
                         volume.display()
                     ));
-                    incomplete |=
-                        seed_portable(&volume_roots, exclusions, &mut by_key, &mut warnings);
+                    seed_portable(&volume_roots, scope, &mut by_key, &mut seed);
                     continue;
                 }
             };
-            let (tree, named) =
-                VolumeTree::from_snapshot(snapshot, |path| is_index_path(path, roots, exclusions));
+            let (tree, named, skipped) =
+                VolumeTree::from_snapshot(snapshot, |path| scope.contains(path));
+            if skipped > 0 {
+                seed.notices.push(format!(
+                    "skipped {skipped} NTFS entries with non-Unicode names (and their contents) \
+                     under {}",
+                    volume.display()
+                ));
+            }
 
             // Publish names and attributes before the separate metadata walk so
             // large NTFS volumes become searchable while metadata is collected.
-            for entry in &named {
-                by_key.insert(path_identity_key(&entry.path), entry.clone());
-            }
-            publish_partial_seed(shared, by_key.values().cloned().collect());
+            publish_partial_volume(shared, &volume_roots, &named);
 
             // The MFT pass supplies names and stable IDs. A separate metadata
             // pass enriches size and timestamps without opening file contents.
-            let metadata = match scan(&volume_roots, exclusions) {
+            // Its non-Unicode notices duplicate the count above.
+            let metadata = match scan_with_cancel(&volume_roots, scope.exclusions, scope.cancel) {
                 Ok(result) => result,
                 Err(err) => {
-                    warnings.push(format!(
+                    seed.warnings.push(format!(
                         "metadata scan failed for {}: {err:#}",
                         volume.display()
                     ));
                     compass_windows::ScanResult::default()
                 }
             };
-            warnings.extend(metadata.warnings);
+            if metadata.cancelled {
+                break;
+            }
+            seed.warnings.extend(metadata.warnings);
             let mut metadata_by_key = metadata
                 .entries
                 .into_iter()
@@ -1266,16 +1662,16 @@ mod platform {
                 .collect::<HashMap<_, _>>();
             let mut unknown_metadata = 0usize;
             for mut entry in named {
+                if scope.cancelled() {
+                    break;
+                }
                 let key = path_identity_key(&entry.path);
                 let enriched = match metadata_by_key.remove(&key) {
                     Some(enriched) => Some(enriched),
                     None => match entry_from_path(Path::new(&entry.path), &entry.name, 0) {
                         Ok(enriched) => Some(enriched),
                         // Removed since the enumeration; the journal confirms it.
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            by_key.remove(&key);
-                            continue;
-                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(_) => None,
                     },
                 };
@@ -1293,69 +1689,77 @@ mod platform {
                 by_key.insert(key, entry);
             }
             if unknown_metadata > 0 {
-                incomplete = true;
-                warnings.push(format!(
+                seed.incomplete = true;
+                seed.warnings.push(format!(
                     "metadata is unavailable for {unknown_metadata} NTFS files under {}",
                     volume.display()
                 ));
             }
             for (key, entry) in metadata_by_key {
-                if is_index_path(Path::new(&entry.path), roots, exclusions) {
+                if scope.contains(Path::new(&entry.path)) {
                     by_key.insert(key, entry);
                 }
             }
-            journals.push(VolumeJournal {
-                volume,
-                cursor,
-                tree,
-                unresolved: 0,
-            });
+            seed.journals.push(VolumeJournal::new(volume, cursor, tree));
         }
-        Seed {
-            entries: by_key.into_values().collect(),
-            warnings,
-            journals,
-            incomplete,
-        }
+        seed.entries = by_key.into_values().collect();
+        seed
     }
 
-    fn publish_partial_seed(shared: &SharedState, entries: Vec<Entry>) {
+    /// Make one volume's names searchable while keeping every other cached
+    /// or already-seeded result. The new index is built without holding the
+    /// lock; only the scanner thread modifies the index, so the snapshot
+    /// taken under the read lock is still current when it is swapped in.
+    fn publish_partial_volume(shared: &SharedState, volume_roots: &[PathBuf], named: &[Entry]) {
+        let mut entries: Vec<Entry> = match shared.read() {
+            Ok(state) => state
+                .search
+                .active_entries()
+                .filter(|entry| {
+                    !volume_roots
+                        .iter()
+                        .any(|root| path_is_under(Path::new(&entry.path), root))
+                })
+                .cloned()
+                .collect(),
+            Err(_) => return,
+        };
+        entries.extend(named.iter().cloned());
+        let search = SearchIndex::new(entries);
         if let Ok(mut state) = shared.write() {
-            state.search = SearchIndex::new(entries);
+            state.search = search;
             state.scan_in_progress = true;
             state.scan_warnings = vec!["NTFS names loaded; metadata scan is in progress".into()];
         }
     }
 
-    /// Returns whether coverage is incomplete.
+    /// Walk `roots` (fallback for volumes without a journal) into `entries`,
+    /// recording warnings, notices and incomplete coverage in `seed`.
     fn seed_portable(
         roots: &[PathBuf],
-        exclusions: &[PathBuf],
+        scope: &Scope,
         entries: &mut HashMap<String, Entry>,
-        warnings: &mut Vec<String>,
-    ) -> bool {
-        match scan(roots, exclusions) {
+        seed: &mut Seed,
+    ) {
+        match scan_with_cancel(roots, scope.exclusions, scope.cancel) {
             Ok(result) => {
-                let incomplete = !result.warnings.is_empty();
+                seed.incomplete |= !result.warnings.is_empty();
                 for entry in result.entries {
                     entries.insert(path_identity_key(&entry.path), entry);
                 }
-                warnings.extend(result.warnings);
-                incomplete
+                seed.warnings.extend(result.warnings);
+                seed.notices.extend(result.notices);
             }
             Err(err) => {
-                warnings.push(format!("scan failed: {err:#}"));
-                true
+                seed.warnings.push(format!("scan failed: {err:#}"));
+                seed.incomplete = true;
             }
         }
     }
 
-    /// Replay every journal; returns the delta and whether any cursor moved.
-    fn replay_journals(
-        journals: &mut [VolumeJournal],
-        roots: &[PathBuf],
-        exclusions: &[PathBuf],
-    ) -> Result<(Delta, bool)> {
+    /// Read one buffer from every journal; returns the delta and whether any
+    /// cursor moved (more records may follow).
+    fn replay_journals(journals: &mut [VolumeJournal], scope: &Scope) -> Result<(Delta, bool)> {
         let mut delta = Delta::default();
         let mut cursors_moved = false;
         for journal in journals {
@@ -1363,8 +1767,11 @@ mod platform {
             let changes = replay_usn_journal(&journal.volume, &mut journal.cursor)
                 .with_context(|| format!("replay USN journal for {}", journal.volume.display()))?;
             cursors_moved |= journal.cursor != before;
+            // Every record in one buffer was written before the buffer was
+            // read, so one metadata read per unmoved file reflects them all.
+            let mut stat_cache = HashSet::new();
             for change in changes {
-                apply_usn_change(journal, &change, roots, exclusions, &mut delta);
+                apply_usn_change(journal, &change, scope, &mut delta, &mut stat_cache);
             }
         }
         Ok((delta, cursors_moved))
@@ -1376,9 +1783,9 @@ mod platform {
     fn apply_usn_change(
         journal: &mut VolumeJournal,
         change: &UsnChange,
-        roots: &[PathBuf],
-        exclusions: &[PathBuf],
+        scope: &Scope,
         delta: &mut Delta,
+        stat_cache: &mut HashSet<u64>,
     ) {
         let id = change.file_reference_number;
         let reason = change.reason;
@@ -1393,35 +1800,53 @@ mod platform {
                 journal
                     .tree
                     .resolve(change.parent_file_reference_number, &journal.volume)
+                    .ok()
                     .map(|parent| parent.join(&change.name))
             });
             if let Some(path) = path {
-                if is_index_path(&path, roots, exclusions) {
+                if scope.contains(&path) {
                     delta.remove(&path);
                 }
             }
             journal.tree.remove(id);
+            stat_cache.remove(&id);
+            journal.non_unicode.remove(&id);
             return;
         }
 
-        journal
-            .tree
-            .insert(id, change.parent_file_reference_number, &change.name);
-        let Some(path) = journal.tree.resolve(id, &journal.volume) else {
-            journal.unresolved += 1;
-            if let Some(previous) = previous.filter(|path| is_index_path(path, roots, exclusions)) {
-                delta.remove(&previous);
+        journal.tree.insert(
+            id,
+            change.parent_file_reference_number,
+            &change.name,
+            change.name_is_unicode,
+        );
+        let path = match journal.tree.resolve(id, &journal.volume) {
+            Ok(path) => path,
+            Err(unplaced) => {
+                match unplaced {
+                    Unplaced::NonUnicode => journal.non_unicode.insert(id),
+                    Unplaced::Unknown => journal.unresolved.insert(id),
+                };
+                if let Some(previous) = previous.filter(|path| scope.contains(path)) {
+                    delta.remove(&previous);
+                }
+                stat_cache.remove(&id);
+                return;
             }
-            return;
         };
+        journal.non_unicode.remove(&id);
         // Exact comparison, so a case-only rename also re-paths descendants.
         let moved_from = previous.filter(|previous| *previous != path);
         if let Some(previous) = &moved_from {
-            if is_index_path(previous, roots, exclusions) {
+            stat_cache.remove(&id);
+            if scope.contains(previous) {
                 delta.remove(previous);
             }
         }
-        if !is_index_path(&path, roots, exclusions) {
+        if !scope.contains(&path) {
+            return;
+        }
+        if !stat_cache.insert(id) && moved_from.is_none() {
             return;
         }
         match entry_from_path(&path, &change.name, change.file_attributes) {
@@ -1430,7 +1855,7 @@ mod platform {
                 delta.upsert(entry);
                 if is_dir && moved_from.is_some() {
                     // Descendants' paths changed (or entered the scope).
-                    rescan_into(&path, exclusions, delta);
+                    rescan_into(&path, scope, delta);
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => delta.remove(&path),
@@ -1445,39 +1870,57 @@ mod platform {
     }
 
     /// Index the current contents of `path` (inclusive) into `delta`.
-    fn rescan_into(path: &Path, exclusions: &[PathBuf], delta: &mut Delta) {
-        match scan(&[path.to_path_buf()], exclusions) {
+    fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
+        match scan_with_cancel(&[path.to_path_buf()], scope.exclusions, scope.cancel) {
+            // Shutting down: the partial walk is discarded with the process.
+            Ok(result) if result.cancelled => {}
             Ok(result) => {
                 for entry in result.entries {
                     delta.upsert(entry);
                 }
-                if let Some(summary) = summarize_warnings(&result.warnings) {
+                if let Some(summary) = summarize(&result.warnings) {
                     delta.issue(path, summary);
+                }
+                if let Some(summary) = summarize(&result.notices) {
+                    delta.notice(path, summary);
                 }
             }
             Err(err) => delta.issue(path, format!("scan {} failed: {err:#}", path.display())),
         }
     }
 
-    fn summarize_warnings(warnings: &[String]) -> Option<String> {
-        let first = warnings.first()?;
-        Some(match warnings.len() {
+    fn summarize(messages: &[String]) -> Option<String> {
+        let first = messages.first()?;
+        Some(match messages.len() {
             1 => first.clone(),
             count => format!("{first} (and {} more)", count - 1),
         })
     }
 
-    fn record_unresolved(shared: &SharedState, journals: &[VolumeJournal]) {
+    fn record_journal_counts(shared: &SharedState, journals: &[VolumeJournal]) {
         if let Ok(mut state) = shared.write() {
-            for journal in journals.iter().filter(|journal| journal.unresolved > 0) {
-                let message = format!(
-                    "{} USN records under {} could not be placed; the next periodic scan will reconcile them",
-                    journal.unresolved,
-                    journal.volume.display()
-                );
+            for journal in journals {
+                let volume = identity(&journal.volume);
                 state.set_issue(
-                    format!("{JOURNAL_ISSUE}{}", identity(&journal.volume)),
-                    Some(message),
+                    format!("{JOURNAL_ISSUE}{volume}"),
+                    (!journal.unresolved.is_empty()).then(|| {
+                        format!(
+                            "{} changed entries under {} could not be placed; the next periodic \
+                             scan will reconcile them",
+                            journal.unresolved.len(),
+                            journal.volume.display()
+                        )
+                    }),
+                );
+                state.set_notice(
+                    format!("{NON_UNICODE_NOTICE}{volume}"),
+                    (!journal.non_unicode.is_empty()).then(|| {
+                        format!(
+                            "skipped {} changed entries with non-Unicode names under {}",
+                            journal.non_unicode.len(),
+                            journal.volume.display()
+                        )
+                    }),
                 );
             }
         }
@@ -1597,11 +2040,13 @@ mod platform {
         shared: &SharedState,
         persistence: &mut Persistence,
         changed_paths: &[PathBuf],
-        roots: &[PathBuf],
-        exclusions: &[PathBuf],
+        scope: &Scope,
     ) {
         let mut delta = Delta::default();
-        for path in dedupe_paths(changed_paths, roots, exclusions) {
+        for path in dedupe_paths(changed_paths, scope.roots, scope.exclusions) {
+            if scope.cancelled() {
+                return;
+            }
             match std::fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     delta.remove(&path);
@@ -1614,7 +2059,7 @@ mod platform {
                 Ok(_) => {}
             }
             delta.remove(&path);
-            rescan_into(&path, exclusions, &mut delta);
+            rescan_into(&path, scope, &mut delta);
         }
         commit_delta(shared, persistence, delta);
     }
@@ -1656,27 +2101,10 @@ mod platform {
         warnings
     }
 
+    /// Connect and immediately disconnect, waking a listener blocked in
+    /// `ConnectNamedPipe`.
     fn connect_wakeup_pipe(pipe_name: &str) -> Result<()> {
-        use windows_sys::Win32::Storage::FileSystem::{
-            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_WRITE_DATA, OPEN_EXISTING,
-        };
-        let name = wide(pipe_name);
-        let raw = unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                FILE_GENERIC_READ | FILE_WRITE_DATA,
-                0,
-                null(),
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-            )
-        };
-        if raw == INVALID_HANDLE_VALUE {
-            return Err(std::io::Error::last_os_error()).context("wake named pipe listener");
-        }
-        unsafe { CloseHandle(raw) };
-        Ok(())
+        open_pipe_client(pipe_name).map(drop)
     }
 
     /// Wait for a client on `pipe`. `Ok(false)` means a client connected and
@@ -1749,7 +2177,9 @@ mod platform {
     /// process; back off (up to about 1.6 s) and keep serving.
     fn listener_backoff(failures: &mut u32, error: &anyhow::Error) {
         *failures = failures.saturating_add(1);
-        eprintln!("Compass pipe listener error (attempt {failures}): {error:#}");
+        log::warn(&format!(
+            "pipe listener error (attempt {failures}): {error:#}"
+        ));
         thread::sleep(Duration::from_millis(50u64 << (*failures).min(5)));
     }
 
@@ -1850,6 +2280,7 @@ mod platform {
             }
             Request::Rebuild => match client_is_administrator(pipe_handle_from_file(&stream)) {
                 Ok(true) => {
+                    log::info("rebuild requested by an administrator");
                     let _ = scan_tx.send(ScanTrigger::Full);
                     Reply::Ack
                 }
@@ -1863,10 +2294,11 @@ mod platform {
     // File::as_raw_handle is exposed through this helper to keep ownership in
     // the File while Windows APIs use the underlying named pipe handle.
     fn pipe_handle_from_file(file: &std::fs::File) -> HANDLE {
-        use std::os::windows::io::AsRawHandle;
         file.as_raw_handle() as HANDLE
     }
 
+    /// Check the client's token for Administrators membership. Clients connect
+    /// at identification level, which is sufficient for this check.
     fn client_is_administrator(pipe: HANDLE) -> Result<bool> {
         let mut sid = [0u8; SECURITY_MAX_SID_SIZE];
         let mut sid_len = sid.len() as u32;
@@ -1882,7 +2314,7 @@ mod platform {
             return Err(std::io::Error::last_os_error()).context("create Administrators SID");
         }
         if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
-            return Err(std::io::Error::last_os_error()).context("impersonate pipe client");
+            return Err(std::io::Error::last_os_error()).context("identify pipe client");
         }
         let mut is_member = 0;
         let result =
@@ -2042,17 +2474,20 @@ mod platform {
     }
 
     fn set_service_status(
-        handle: &windows_service::service_control_handler::ServiceStatusHandle,
+        handle: &ServiceStatusHandle,
         state: ServiceState,
         controls: ServiceControlAccept,
+        exit_code: ServiceExitCode,
+        checkpoint: u32,
+        wait_hint: Duration,
     ) {
         let _ = handle.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
             current_state: state,
             controls_accepted: controls,
-            exit_code: ServiceExitCode::Win32(0),
-            checkpoint: 0,
-            wait_hint: Duration::from_secs(5),
+            exit_code,
+            checkpoint,
+            wait_hint,
             process_id: None,
         });
     }

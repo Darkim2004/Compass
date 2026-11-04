@@ -67,7 +67,9 @@ compass index rebuild
 compass service uninstall
 ```
 
-Uninstall preserves the stored index. The service exposes search/status through a local-only named pipe and checks administrative rights for rebuild requests. Restricted filenames may appear in results; no file contents are exposed through IPC.
+Uninstall preserves the stored index. The service exposes search/status through a local-only named pipe and checks administrative rights for rebuild requests. Restricted filenames may appear in results; no file contents are exposed through IPC. The CLI refuses to talk to a pipe that is not owned by SYSTEM or Administrators, so another program cannot pose as the service.
+
+The service logs to `%ProgramData%\Compass\logs\service.log` (readable by administrators; about 1 MB, with one older copy kept as `service.log.1`). Files whose names are not valid Unicode are skipped and mentioned in `compass status` warnings, but do not make results incomplete.
 
 ## Development
 
