@@ -54,6 +54,10 @@ pub fn scan(roots: &[PathBuf], exclusions: &[PathBuf]) -> Result<ScanResult> {
         for item in walker {
             let entry = match item {
                 Ok(entry) => entry,
+                // A descendant removed during the walk is a normal race, not a
+                // coverage gap: the path no longer exists to be indexed. A
+                // missing root is still reported.
+                Err(error) if error.depth() > 0 && is_not_found(error.io_error()) => continue,
                 Err(error) => {
                     result.warnings.push(match error.path() {
                         Some(path) => format!("cannot scan {}: {error}", path.display()),
@@ -87,6 +91,7 @@ pub fn scan(roots: &[PathBuf], exclusions: &[PathBuf]) -> Result<ScanResult> {
                 Ok(metadata) => result
                     .entries
                     .push(entry_from_metadata(path_text, name, &metadata)),
+                Err(error) if entry.depth() > 0 && is_not_found(Some(&error)) => {}
                 Err(error) => result.warnings.push(format!(
                     "metadata unavailable for {}: {error}",
                     path.display()
@@ -95,6 +100,10 @@ pub fn scan(roots: &[PathBuf], exclusions: &[PathBuf]) -> Result<ScanResult> {
         }
     }
     Ok(result)
+}
+
+fn is_not_found(error: Option<&std::io::Error>) -> bool {
+    error.is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn lexical_absolute(path: &Path) -> PathBuf {
@@ -228,6 +237,64 @@ pub struct NtfsEntry {
     pub entry: Entry,
     pub file_reference_number: u64,
     pub parent_file_reference_number: u64,
+}
+
+/// One MFT record from a whole-volume enumeration: a name and its parent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NtfsRecord {
+    pub file_reference_number: u64,
+    pub parent_file_reference_number: u64,
+    pub name: String,
+    pub attributes: u32,
+}
+
+/// Every named record on an NTFS volume plus the file reference number of
+/// the volume's root directory, from which all reachable paths descend.
+#[derive(Clone, Debug, Default)]
+pub struct VolumeSnapshot {
+    pub volume_root: PathBuf,
+    pub root_file_reference_number: u64,
+    pub records: Vec<NtfsRecord>,
+}
+
+/// The drive-letter root (`C:\`) of a local path.
+pub fn volume_root(path: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        windows::volume_root(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        anyhow::bail!("drive-letter volumes are available only on Windows")
+    }
+}
+
+/// Enumerate every named record of the NTFS volume containing `path`.
+pub fn enumerate_volume(path: &Path) -> Result<VolumeSnapshot> {
+    #[cfg(windows)]
+    {
+        windows::enumerate_volume(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        anyhow::bail!("NTFS enumeration is available only on Windows")
+    }
+}
+
+/// Resolve the current DOS path of a file reference on the volume containing
+/// `volume_path` by opening it by ID (no content access is requested).
+pub fn path_from_file_reference(volume_path: &Path, file_reference_number: u64) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        windows::path_from_file_reference(volume_path, file_reference_number)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (volume_path, file_reference_number);
+        anyhow::bail!("file-ID lookup is available only on Windows")
+    }
 }
 
 /// USN reason bits carried by UsnChange::reason.
@@ -435,6 +502,30 @@ mod windows {
         fn CloseHandle(handle: Handle) -> i32;
         fn GetLastError() -> u32;
         fn GetFileInformationByHandle(handle: Handle, info: *mut FileInformation) -> i32;
+        fn OpenFileById(
+            volume_hint: Handle,
+            file_id: *const FileIdDescriptor,
+            access: u32,
+            share: u32,
+            security: *mut c_void,
+            flags: u32,
+        ) -> Handle;
+        fn GetFinalPathNameByHandleW(
+            handle: Handle,
+            path: *mut u16,
+            length: u32,
+            flags: u32,
+        ) -> u32;
+    }
+
+    /// FILE_ID_DESCRIPTOR with the 64-bit `FileIdType` member of its union.
+    /// The union is 16 bytes (FILE_ID_128), hence the trailing padding.
+    #[repr(C)]
+    struct FileIdDescriptor {
+        size: u32,
+        kind: u32,
+        file_id: u64,
+        _union_tail: u64,
     }
 
     #[repr(C)]
@@ -495,11 +586,35 @@ mod windows {
             .collect()
     }
 
+    pub fn enumerate_volume(path: &Path) -> Result<super::VolumeSnapshot> {
+        let volume_path = volume_root(path)?;
+        let root_id = file_reference(open_path(&volume_path)?.0)?;
+        let records = enumerate_records(&volume_path)?
+            .into_iter()
+            .map(|record| super::NtfsRecord {
+                file_reference_number: record.id,
+                parent_file_reference_number: record.parent,
+                name: record.name,
+                attributes: record.attributes,
+            })
+            .collect();
+        Ok(super::VolumeSnapshot {
+            volume_root: volume_path,
+            root_file_reference_number: root_id,
+            records,
+        })
+    }
+
     pub fn enumerate_ntfs_with_ids(root: &Path) -> Result<Vec<NtfsEntry>> {
         let volume_path = volume_root(root)?;
-        let volume = open_volume(&volume_path)?;
         let root_handle = open_path(root)?;
         let root_id = file_reference(root_handle.0)?;
+        let records = enumerate_records(&volume_path)?;
+        build_subtree_entries(root, root_id, records)
+    }
+
+    fn enumerate_records(volume_path: &Path) -> Result<Vec<Record>> {
+        let volume = open_volume(volume_path)?;
         let mut start = 0u64;
         let mut buffer = vec![0u8; BUFFER_SIZE];
         let mut records = Vec::new();
@@ -541,7 +656,14 @@ mod windows {
             records.extend(page);
             start = next;
         }
+        Ok(records)
+    }
 
+    fn build_subtree_entries(
+        root: &Path,
+        root_id: u64,
+        records: Vec<Record>,
+    ) -> Result<Vec<NtfsEntry>> {
         let map = records
             .into_iter()
             .map(|record| (record.id, record))
@@ -778,6 +900,52 @@ mod windows {
             Ok(OwnedHandle(handle))
         }
     }
+    pub fn path_from_file_reference(volume_path: &Path, id: u64) -> Result<PathBuf> {
+        let hint = open_path(&volume_root(volume_path)?)?;
+        let descriptor = FileIdDescriptor {
+            size: size_of::<FileIdDescriptor>() as u32,
+            kind: 0, // FileIdType
+            file_id: id,
+            _union_tail: 0,
+        };
+        let handle = unsafe {
+            OpenFileById(
+                hint.0,
+                &descriptor,
+                0,
+                SHARE_READ_WRITE | 4, // read, write and delete sharing
+                null_mut(),
+                FILE_FLAG_BACKUP_SEMANTICS,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(last_error("OpenFileById"));
+        }
+        let handle = OwnedHandle(handle);
+        let mut buffer = vec![0u16; 512];
+        loop {
+            let length = unsafe {
+                GetFinalPathNameByHandleW(handle.0, buffer.as_mut_ptr(), buffer.len() as u32, 0)
+            } as usize;
+            if length == 0 {
+                return Err(last_error("GetFinalPathNameByHandleW"));
+            }
+            if length < buffer.len() {
+                buffer.truncate(length);
+                break;
+            }
+            // On truncation the return value is the required size, including NUL.
+            buffer.resize(length, 0);
+        }
+        let text = String::from_utf16(&buffer)
+            .map_err(|_| anyhow!("file ID {id} resolves to a non-Unicode path"))?;
+        let path = text
+            .strip_prefix(r"\\?\")
+            .filter(|path| !path.starts_with(r"UNC\"))
+            .ok_or_else(|| anyhow!("file ID {id} resolved to an unexpected path form {text}"))?;
+        Ok(PathBuf::from(path))
+    }
+
     fn file_reference(handle: Handle) -> Result<u64> {
         let mut info = FileInformation::default();
         if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
@@ -785,7 +953,7 @@ mod windows {
         }
         Ok(((info.index_high as u64) << 32) | info.index_low as u64)
     }
-    fn volume_root(root: &Path) -> Result<PathBuf> {
+    pub fn volume_root(root: &Path) -> Result<PathBuf> {
         Ok(PathBuf::from(format!("{}:\\", drive_letter(root)?)))
     }
     fn drive_letter(root: &Path) -> Result<char> {
@@ -872,6 +1040,36 @@ mod windows {
             let mut bytes = sample();
             bytes[56..58].copy_from_slice(&512u16.to_le_bytes());
             assert!(parse_records(&bytes).is_err());
+        }
+
+        #[test]
+        fn resolves_a_directory_path_from_its_file_reference() {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("compass-frn-{nonce}"));
+            std::fs::create_dir(&dir).unwrap();
+            let result = (|| -> anyhow::Result<std::path::PathBuf> {
+                let id = super::file_reference(super::open_path(&dir)?.0)?;
+                super::path_from_file_reference(&dir, id)
+            })();
+            let expected = std::fs::canonicalize(&dir).unwrap();
+            std::fs::remove_dir(&dir).unwrap();
+            let expected = expected.to_string_lossy();
+            let expected = expected.strip_prefix(r"\\?\").unwrap_or(&expected);
+            assert_eq!(
+                compass_core::path_identity_key(&result.unwrap().to_string_lossy()),
+                compass_core::path_identity_key(expected)
+            );
+        }
+
+        #[test]
+        fn unknown_file_reference_is_an_error() {
+            assert!(
+                super::path_from_file_reference(&std::env::temp_dir(), 0x0000_ffff_ffff_fff0)
+                    .is_err()
+            );
         }
 
         #[test]

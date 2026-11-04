@@ -44,8 +44,11 @@ There is no separate filesystem-provider trait or Linux daemon yet.
   case unconditionally. Search case sensitivity does NOT change this identity
   rule. This must change before supporting case-sensitive Linux filesystems or
   Windows directories containing distinct names differing only in case.
-- `Store` uses bundled SQLite through `rusqlite`, schema version 1 guarded by
-  `PRAGMA user_version`. Its `entries` table uses a text path primary key.
+- `Store` uses bundled SQLite through `rusqlite`, schema version 2 guarded by
+  `PRAGMA user_version`. Its `entries` table is keyed by `path_identity_key`
+  (the same identity as the in-memory index), so subtree deletes are primary-key
+  range scans via `descendant_key_range`. The store is a startup cache: older
+  schemas are discarded and rebuilt by the first scan, not migrated.
   Snapshot replacement and delta updates are transactional. WAL is **not**
   currently configured; do not assume the planned WAL behavior already exists.
 
@@ -58,16 +61,36 @@ There is no separate filesystem-provider trait or Linux daemon yet.
    publishes names before the metadata walk, then enriches size/timestamps.
    USN timestamps describe journal events; never use them as file modification
    times. Querying the in-memory index does not stat each returned file.
-4. The worker polls USN changes, handles directory moves/deletes and applies
-   persistent/in-memory deltas. Notifications support the fallback scanner;
+4. The worker polls USN changes per volume (one enumeration/journal per volume,
+   however many roots it holds) and applies ordered deltas (`Delta`: a removal
+   discards earlier pending upserts beneath it) to the store, then the index.
+   Each volume keeps a compact whole-volume `VolumeTree` (ID → parent, name);
+   paths are derived on demand and metadata lives in the search index. Nodes
+   stay mapped until a delete record, even if stat fails, so records beneath
+   short-lived or renamed directories still resolve. Unknown ancestors are
+   resolved with `OpenFileById`; failures are counted as a journal issue, not
+   a rescan. Out-of-scope records are never stat-ed. A moved directory is
+   rescanned at its destination. Only journal read failures force a rescan.
+5. Notifications cover only roots without an active journal (all roots in
+   foreground mode); the watch set is re-synced after each full scan. Watcher
    overflow/errors request reconciliation. A full scan also runs every 15 minutes.
-5. Foreground mode intentionally uses scan/watch rather than the privileged NTFS
+6. Foreground mode intentionally uses scan/watch rather than the privileged NTFS
    path. Its smoke test does not validate the NTFS service backend.
+
+Completeness (`State::complete`) = last full scan complete, no scan in progress,
+and no unresolved conditions. Per-path issues clear when that path is later
+indexed or removed; category issues (`watch:`, `journal:`, `persist`,
+`cursors`) clear when their cause succeeds; a full scan reconciles all but watch
+issues. Files that vanish before they are read are silent removals, not
+warnings. A failed store write leaves the live index updated and rewrites the
+store from it later (at most once a minute).
 
 Current persistence stores paths, not a durable volume/file-ID graph. In-memory
 NTFS mappings are rebuilt at startup. `usn-cursors.json` is a checkpoint artifact,
-not sufficient for restart replay without enumeration. Some updates still clone
-or traverse large entry collections. Do not describe all updates as constant-time.
+not sufficient for restart replay without enumeration. Full scans and the
+partial NTFS seed still rebuild the whole index; do not describe all updates as
+constant-time. The partial seed is built under the write lock and temporarily
+hides other volumes' cached results.
 
 ### Host, IPC, and permissions
 
@@ -92,15 +115,18 @@ or traverse large entry collections. Do not describe all updates as constant-tim
   hosts. Byte pipes already use byte read mode: do not reintroduce
   `SetNamedPipeHandleState` without the required rights; it previously caused
   `Access is denied` on every query.
+- Only a failure to create the *first* pipe instance stops the listener (that is
+  the squatting protection). `ERROR_NO_DATA` from `ConnectNamedPipe` (a client
+  left before the wait) and other per-instance failures are retried with backoff.
+  Clients still do not retry `ERROR_PIPE_BUSY`; concurrent CLI calls can fail.
 
 ## Development priorities
 
 ### 1. Stabilize the Windows index and installation
 
-- **Immediate known defect:** `install_service` registers `--service` as a launch
-  argument, while `compass-service/src/main.rs` currently enters SCM mode only
-  with no arguments and rejects `--service`. Align these entrypoints and add a
-  regression test before claiming installed service startup is validated.
+- The installer and `main.rs` share `parse_launch_args`/`service_launch_arguments`
+  (`--service` or no arguments select SCM mode), covered by a unit test. This
+  does not by itself validate installed startup.
 - Test install/start/stop/recovery/uninstall and privileged NTFS replay on a
   controlled fixture/volume. Foreground success alone does not establish these.
 - Persist volume identity, file identity, directory entries/hard links, parent
@@ -181,10 +207,12 @@ cargo test -p compass-windows live_ntfs -- --ignored --nocapture
 
 The live NTFS test requires an administrator token and NTFS temporary directory;
 it creates/removes its own files and does not modify journal configuration.
-Last verified: 23 automated tests passed, release build and release smoke passed,
-formatting/Clippy passed. Live raw-volume NTFS test returned Win32 error 5 even
-outside the sandbox; installed SCM lifecycle remains untested. Revalidate after
-changes instead of relying on these historical results.
+Last verified (2026-11-04): 39 automated tests passed, release build and release
+smoke passed, formatting/Clippy passed. Journal replay logic is unit-tested with
+synthetic records against real temporary directories, but the live raw-volume
+NTFS test previously returned Win32 error 5 and was not rerun; installed SCM
+lifecycle remains untested. Revalidate after changes instead of relying on these
+historical results.
 
 ## Environment lessons for a new session
 

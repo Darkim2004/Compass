@@ -6,11 +6,45 @@
 //! token while impersonating it.
 
 use anyhow::{anyhow, Context, Result};
-use compass_core::{Entry, SearchIndex, SearchRequest, Store};
+use compass_core::{Entry, SearchRequest};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const PIPE_NAME: &str = r"\\.\pipe\Compass.Index.v1";
+
+/// Argument the installer registers with the Service Control Manager. The
+/// service binary also accepts no arguments as SCM mode.
+pub const SERVICE_LAUNCH_ARGUMENT: &str = "--service";
+
+/// What a `compass-service` invocation should do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    Service,
+    Foreground,
+    Manage(String),
+}
+
+/// Parse `compass-service` arguments (excluding the program name).
+pub fn parse_launch_args(args: &[String]) -> Result<Launch> {
+    match args {
+        [] => Ok(Launch::Service),
+        [flag] if flag == SERVICE_LAUNCH_ARGUMENT => Ok(Launch::Service),
+        [flag] if flag == "--foreground" => Ok(Launch::Foreground),
+        [action]
+            if ["--install", "--start", "--stop", "--uninstall"].contains(&action.as_str()) =>
+        {
+            Ok(Launch::Manage(action[2..].to_string()))
+        }
+        _ => Err(anyhow!(
+            "usage: compass-service [--service|--foreground|--install|--start|--stop|--uninstall]"
+        )),
+    }
+}
+
+/// Launch arguments registered for the installed service.
+pub fn service_launch_arguments() -> Vec<std::ffi::OsString> {
+    vec![SERVICE_LAUNCH_ARGUMENT.into()]
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Request {
@@ -47,39 +81,10 @@ pub struct Status {
     pub last_scan_unix: Option<i64>,
     pub scan_in_progress: bool,
     pub warnings: Vec<String>,
-}
-
-struct State {
-    entries: Vec<Entry>,
-    search: SearchIndex,
-    last_scan_unix: Option<i64>,
-    scan_in_progress: bool,
-    complete: bool,
-    warnings: Vec<String>,
-}
-
-impl State {
-    fn new(entries: Vec<Entry>) -> Self {
-        let search = SearchIndex::new(entries.clone());
-        Self {
-            entries,
-            search,
-            last_scan_unix: None,
-            scan_in_progress: false,
-            complete: false,
-            warnings: Vec::new(),
-        }
-    }
-
-    fn status(&self) -> Status {
-        Status {
-            indexed_entries: self.entries.len(),
-            complete: self.complete && !self.scan_in_progress,
-            last_scan_unix: self.last_scan_unix,
-            scan_in_progress: self.scan_in_progress,
-            warnings: self.warnings.clone(),
-        }
-    }
+    /// Why the most recent recovery rescan ran. The rescan itself resolves the
+    /// condition, so this is informational and does not affect `complete`.
+    #[serde(default)]
+    pub last_rescan_reason: Option<String>,
 }
 
 /// Send a request to the service's local named pipe and decode one response.
@@ -138,20 +143,51 @@ fn store_path(dir: &std::path::Path) -> PathBuf {
     dir.join("index.db")
 }
 
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[test]
+    fn installer_launch_arguments_select_service_mode() {
+        let args: Vec<String> = service_launch_arguments()
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect();
+        assert_eq!(parse_launch_args(&args).unwrap(), Launch::Service);
+    }
+
+    #[test]
+    fn launch_arguments_cover_every_mode() {
+        let parse = |args: &[&str]| {
+            parse_launch_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(parse(&[]).unwrap(), Launch::Service);
+        assert_eq!(parse(&["--foreground"]).unwrap(), Launch::Foreground);
+        assert_eq!(
+            parse(&["--uninstall"]).unwrap(),
+            Launch::Manage("uninstall".into())
+        );
+        assert!(parse(&["--bogus"]).is_err());
+        assert!(parse(&["--service", "--foreground"]).is_err());
+    }
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
     use anyhow::bail;
+    use compass_core::{attribute, descendant_key_range, path_identity_key, SearchIndex, Store};
     use compass_windows::{
-        discover_roots, enumerate_ntfs_with_ids, query_usn_cursor, replay_usn_journal, scan,
-        usn_reason, UsnChange, UsnCursor,
+        discover_roots, enumerate_volume, path_from_file_reference, query_usn_cursor,
+        replay_usn_journal, scan, usn_reason, volume_root, UsnChange, UsnCursor, VolumeSnapshot,
     };
     use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeMap, HashMap};
     use std::ffi::OsStr;
     use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{FromRawHandle, RawHandle};
+    use std::path::Path;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, RwLock};
@@ -167,7 +203,8 @@ mod platform {
     use windows_service::{define_windows_service, service_dispatcher};
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+        CloseHandle, GetLastError, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE,
+        INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
@@ -190,7 +227,17 @@ mod platform {
     const MAX_MESSAGE: usize = 4 * 1024 * 1024;
     const MAX_STATUS_WARNINGS: usize = 32;
     const RESCAN_INTERVAL: Duration = Duration::from_secs(15 * 60);
+    const JOURNAL_POLL_INTERVAL: Duration = Duration::from_secs(2);
+    const PERSIST_RETRY_INTERVAL: Duration = Duration::from_secs(60);
     const SECURITY_MAX_SID_SIZE: usize = 68;
+    /// Deeper parent chains than this are treated as corrupt (or cyclic).
+    const MAX_PATH_DEPTH: usize = 1024;
+
+    // Keys for conditions in `State::issues`.
+    const WATCH_ISSUE: &str = "watch:";
+    const JOURNAL_ISSUE: &str = "journal:";
+    const PERSIST_ISSUE: &str = "persist";
+    const CURSOR_ISSUE: &str = "cursors";
 
     type SharedState = Arc<RwLock<State>>;
     type ScanSignal = mpsc::Sender<ScanTrigger>;
@@ -214,17 +261,398 @@ mod platform {
         Rescan(String),
     }
 
-    #[derive(Clone)]
-    struct SeedRecord {
-        entry: Entry,
-        path: PathBuf,
+    /// Live index plus the conditions that decide whether it is complete.
+    ///
+    /// Completeness combines the last full scan with unresolved conditions
+    /// found since. Per-path conditions clear when that path is later indexed
+    /// or removed; other conditions clear when their cause succeeds, and every
+    /// non-watch condition is reconciled by the next full scan.
+    struct State {
+        search: SearchIndex,
+        last_scan_unix: Option<i64>,
+        last_rescan_reason: Option<String>,
+        scan_in_progress: bool,
+        scan_complete: bool,
+        scan_warnings: Vec<String>,
+        /// Keyed by path identity.
+        path_issues: BTreeMap<String, String>,
+        /// Keyed by category (see the `*_ISSUE` constants).
+        issues: BTreeMap<String, String>,
+    }
+
+    impl State {
+        fn new(entries: Vec<Entry>) -> Self {
+            Self {
+                search: SearchIndex::new(entries),
+                last_scan_unix: None,
+                last_rescan_reason: None,
+                scan_in_progress: false,
+                scan_complete: false,
+                scan_warnings: Vec::new(),
+                path_issues: BTreeMap::new(),
+                issues: BTreeMap::new(),
+            }
+        }
+
+        fn complete(&self) -> bool {
+            self.scan_complete
+                && !self.scan_in_progress
+                && self.path_issues.is_empty()
+                && self.issues.is_empty()
+        }
+
+        fn warnings(&self) -> Vec<String> {
+            let total = self.scan_warnings.len() + self.issues.len() + self.path_issues.len();
+            let all = self
+                .scan_warnings
+                .iter()
+                .chain(self.issues.values())
+                .chain(self.path_issues.values());
+            if total <= MAX_STATUS_WARNINGS {
+                return all.cloned().collect();
+            }
+            let mut warnings: Vec<String> = all.take(MAX_STATUS_WARNINGS - 1).cloned().collect();
+            warnings.push(format!(
+                "{} additional warnings omitted",
+                total - (MAX_STATUS_WARNINGS - 1)
+            ));
+            warnings
+        }
+
+        fn status(&self) -> Status {
+            Status {
+                indexed_entries: self.search.len(),
+                complete: self.complete(),
+                last_scan_unix: self.last_scan_unix,
+                scan_in_progress: self.scan_in_progress,
+                warnings: self.warnings(),
+                last_rescan_reason: self.last_rescan_reason.clone(),
+            }
+        }
+
+        fn set_issue(&mut self, key: impl Into<String>, message: Option<String>) {
+            let key = key.into();
+            match message {
+                Some(message) => {
+                    self.issues.insert(key, message);
+                }
+                None => {
+                    self.issues.remove(&key);
+                }
+            }
+        }
+
+        fn apply_delta(&mut self, delta: DeltaParts) {
+            for path in &delta.removals {
+                remove_key_subtree(&mut self.path_issues, &path_identity_key(path));
+            }
+            for entry in &delta.upserts {
+                self.path_issues.remove(&path_identity_key(&entry.path));
+            }
+            self.search.apply_changes(delta.upserts, &delta.removals);
+            self.path_issues.extend(delta.path_issues);
+        }
+    }
+
+    fn remove_key_subtree<V>(map: &mut BTreeMap<String, V>, key: &str) {
+        map.remove(key);
+        let (lower, upper) = descendant_key_range(key);
+        let doomed: Vec<String> = map
+            .range(lower..upper)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in doomed {
+            map.remove(&key);
+        }
+    }
+
+    /// Index changes accumulated in observation order.
+    ///
+    /// The index and the store apply all removals before all upserts. A
+    /// removal therefore discards pending upserts and issues under the removed
+    /// path, which makes that batched application equal to applying every
+    /// operation in sequence (a file created and then deleted within one batch
+    /// is not resurrected).
+    #[derive(Default)]
+    struct Delta {
+        removals: Vec<String>,
+        upserts: BTreeMap<String, Entry>,
+        path_issues: BTreeMap<String, String>,
+    }
+
+    struct DeltaParts {
+        removals: Vec<String>,
+        upserts: Vec<Entry>,
+        path_issues: BTreeMap<String, String>,
+    }
+
+    impl Delta {
+        fn remove(&mut self, path: &Path) {
+            let text = path.to_string_lossy().into_owned();
+            let key = path_identity_key(&text);
+            remove_key_subtree(&mut self.upserts, &key);
+            remove_key_subtree(&mut self.path_issues, &key);
+            self.removals.push(text);
+        }
+
+        fn upsert(&mut self, entry: Entry) {
+            let key = path_identity_key(&entry.path);
+            self.path_issues.remove(&key);
+            self.upserts.insert(key, entry);
+        }
+
+        fn issue(&mut self, path: &Path, message: String) {
+            self.path_issues
+                .insert(path_identity_key(&path.to_string_lossy()), message);
+        }
+
+        fn is_empty(&self) -> bool {
+            self.removals.is_empty() && self.upserts.is_empty() && self.path_issues.is_empty()
+        }
+
+        fn finish(self) -> DeltaParts {
+            DeltaParts {
+                removals: self.removals,
+                upserts: self.upserts.into_values().collect(),
+                path_issues: self.path_issues,
+            }
+        }
+    }
+
+    /// The SQLite cache plus whether it has fallen behind the live index.
+    struct Persistence {
+        store: Store,
+        dirty: bool,
+        retry_at: Instant,
+    }
+
+    impl Persistence {
+        fn new(store: Store) -> Self {
+            Self {
+                store,
+                dirty: false,
+                retry_at: Instant::now(),
+            }
+        }
+
+        fn replace_all(&mut self, entries: &[Entry]) -> Result<()> {
+            let result = self.store.save_entries(entries);
+            self.set_dirty(result.is_err());
+            result
+        }
+
+        fn set_dirty(&mut self, dirty: bool) {
+            self.dirty = dirty;
+            if dirty {
+                self.retry_at = Instant::now() + PERSIST_RETRY_INTERVAL;
+            }
+        }
+
+        /// After a failed write the store no longer mirrors memory, so later
+        /// deltas cannot be applied to it incrementally. Rewrite it from the
+        /// live index, at most once per retry interval.
+        fn retry_snapshot(&mut self, shared: &SharedState) {
+            if !self.dirty || Instant::now() < self.retry_at {
+                return;
+            }
+            let snapshot: Vec<Entry> = match shared.read() {
+                Ok(state) => state.search.active_entries().cloned().collect(),
+                Err(_) => return,
+            };
+            let result = self.store.save_entries(&snapshot);
+            self.set_dirty(result.is_err());
+            if let Ok(mut state) = shared.write() {
+                state.set_issue(
+                    PERSIST_ISSUE,
+                    result
+                        .err()
+                        .map(|err| format!("cannot persist index updates; will retry: {err:#}")),
+                );
+            }
+        }
+    }
+
+    struct Node {
+        parent: u64,
+        name: Box<str>,
+    }
+
+    enum Unresolved {
+        Missing(u64),
+        TooDeep,
+    }
+
+    /// Compact namespace of one NTFS volume: each file reference number maps
+    /// to its parent and name. Paths are derived on demand, so renaming a
+    /// directory is a single update; metadata lives in the search index.
+    /// Nodes stay mapped until a delete record arrives, even when their
+    /// metadata cannot be read, so later records under them still resolve.
+    struct VolumeTree {
+        root: PathBuf,
+        root_id: u64,
+        nodes: HashMap<u64, Node>,
+        /// Paths of directories missing from `nodes`, resolved by file ID.
+        anchors: HashMap<u64, PathBuf>,
+    }
+
+    impl VolumeTree {
+        fn new(root: PathBuf, root_id: u64) -> Self {
+            Self {
+                root,
+                root_id,
+                nodes: HashMap::new(),
+                anchors: HashMap::new(),
+            }
+        }
+
+        /// Build the tree and return name-only entries for in-scope paths.
+        fn from_snapshot(
+            snapshot: VolumeSnapshot,
+            mut in_scope: impl FnMut(&Path) -> bool,
+        ) -> (Self, Vec<Entry>) {
+            let mut tree = Self::new(snapshot.volume_root, snapshot.root_file_reference_number);
+            tree.nodes.reserve(snapshot.records.len());
+            let mut attributes = Vec::with_capacity(snapshot.records.len());
+            for record in snapshot.records {
+                attributes.push((record.file_reference_number, record.attributes));
+                tree.nodes.insert(
+                    record.file_reference_number,
+                    Node {
+                        parent: record.parent_file_reference_number,
+                        name: record.name.into_boxed_str(),
+                    },
+                );
+            }
+            let mut directories = HashMap::new();
+            let mut entries = Vec::new();
+            for (id, attributes) in attributes {
+                if id == tree.root_id {
+                    continue;
+                }
+                let node = &tree.nodes[&id];
+                let Some(path) = tree
+                    .cached_directory_path(node.parent, &mut directories)
+                    .map(|parent| parent.join(&*node.name))
+                else {
+                    continue;
+                };
+                if !in_scope(&path) {
+                    continue;
+                }
+                entries.push(Entry {
+                    path: path.to_string_lossy().into_owned(),
+                    name: node.name.to_string(),
+                    // USN timestamps describe journal events, not file
+                    // modification times. Metadata is enriched separately.
+                    size: None,
+                    created: None,
+                    modified: None,
+                    is_dir: attributes & attribute::DIRECTORY != 0,
+                    attributes,
+                });
+            }
+            (tree, entries)
+        }
+
+        /// Path of a directory, memoized for bulk resolution during seeding.
+        fn cached_directory_path(
+            &self,
+            id: u64,
+            cache: &mut HashMap<u64, Option<PathBuf>>,
+        ) -> Option<PathBuf> {
+            let mut chain = Vec::new();
+            let mut current = id;
+            let mut path = loop {
+                if current == self.root_id {
+                    break Some(self.root.clone());
+                }
+                if let Some(cached) = cache.get(&current) {
+                    break cached.clone();
+                }
+                if chain.len() >= MAX_PATH_DEPTH {
+                    break None;
+                }
+                match self.nodes.get(&current) {
+                    Some(node) => {
+                        chain.push(current);
+                        current = node.parent;
+                    }
+                    None => break None,
+                }
+            };
+            for id in chain.into_iter().rev() {
+                path = path.map(|parent| parent.join(&*self.nodes[&id].name));
+                cache.insert(id, path.clone());
+            }
+            path
+        }
+
+        fn path_of(&self, id: u64) -> std::result::Result<PathBuf, Unresolved> {
+            let mut names = Vec::new();
+            let mut current = id;
+            let mut path = loop {
+                if current == self.root_id {
+                    break self.root.clone();
+                }
+                if let Some(node) = self.nodes.get(&current) {
+                    if names.len() >= MAX_PATH_DEPTH {
+                        return Err(Unresolved::TooDeep);
+                    }
+                    names.push(&*node.name);
+                    current = node.parent;
+                    continue;
+                }
+                if let Some(anchor) = self.anchors.get(&current) {
+                    break anchor.clone();
+                }
+                return Err(Unresolved::Missing(current));
+            };
+            for name in names.into_iter().rev() {
+                path.push(name);
+            }
+            Ok(path)
+        }
+
+        /// Like `path_of`, but asks the file system for the path of an
+        /// unknown ancestor (for example a system directory absent from the
+        /// enumeration) and remembers it.
+        fn resolve(&mut self, id: u64, volume: &Path) -> Option<PathBuf> {
+            for _ in 0..8 {
+                match self.path_of(id) {
+                    Ok(path) => return Some(path),
+                    Err(Unresolved::Missing(missing)) => {
+                        let path = path_from_file_reference(volume, missing).ok()?;
+                        self.anchors.insert(missing, path);
+                    }
+                    Err(Unresolved::TooDeep) => return None,
+                }
+            }
+            None
+        }
+
+        fn insert(&mut self, id: u64, parent: u64, name: &str) {
+            self.anchors.remove(&id);
+            self.nodes.insert(
+                id,
+                Node {
+                    parent,
+                    name: name.into(),
+                },
+            );
+        }
+
+        fn remove(&mut self, id: u64) {
+            self.nodes.remove(&id);
+            self.anchors.remove(&id);
+        }
     }
 
     struct VolumeJournal {
-        root: PathBuf,
-        cursor: Option<UsnCursor>,
-        by_id: HashMap<u64, SeedRecord>,
-        pending_renames: HashSet<u64>,
+        volume: PathBuf,
+        cursor: UsnCursor,
+        tree: VolumeTree,
+        /// Records since the last full scan whose path could not be resolved.
+        unresolved: usize,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -234,14 +662,90 @@ mod platform {
         next_usn: i64,
     }
 
+    /// Filesystem notifications for roots the USN journal does not cover.
+    struct WatchSet {
+        watcher: RecommendedWatcher,
+        watched: Vec<PathBuf>,
+    }
+
+    impl WatchSet {
+        fn sync(&mut self, targets: &[PathBuf], shared: &SharedState) {
+            for root in std::mem::take(&mut self.watched) {
+                if targets.iter().any(|target| path_eq(target, &root)) {
+                    self.watched.push(root);
+                } else {
+                    let _ = self.watcher.unwatch(&root);
+                }
+            }
+            let mut updates = Vec::new();
+            for target in targets {
+                let key = watch_issue_key(target);
+                if self.watched.iter().any(|root| path_eq(root, target)) {
+                    updates.push((key, None));
+                    continue;
+                }
+                match self.watcher.watch(target, RecursiveMode::Recursive) {
+                    Ok(()) => {
+                        self.watched.push(target.clone());
+                        updates.push((key, None));
+                    }
+                    Err(err) => updates.push((
+                        key,
+                        Some(format!("cannot watch {}: {err}", target.display())),
+                    )),
+                }
+            }
+            if let Ok(mut state) = shared.write() {
+                state.issues.retain(|key, _| {
+                    !key.starts_with(WATCH_ISSUE)
+                        || targets.iter().any(|target| *key == watch_issue_key(target))
+                });
+                for (key, message) in updates {
+                    state.set_issue(key, message);
+                }
+            }
+        }
+
+        fn covers(&self, path: &Path) -> bool {
+            self.watched.iter().any(|root| path_is_under(path, root))
+        }
+    }
+
+    fn watch_issue_key(root: &Path) -> String {
+        format!("{WATCH_ISSUE}{}", identity(root))
+    }
+
+    /// Roots that need notifications: every root without the NTFS backend,
+    /// otherwise only roots on volumes without an active journal.
+    fn watch_targets(
+        roots: &[PathBuf],
+        journals: &[VolumeJournal],
+        ntfs_enabled: bool,
+    ) -> Vec<PathBuf> {
+        roots
+            .iter()
+            .filter(|root| {
+                !ntfs_enabled
+                    || !journals.iter().any(|journal| {
+                        volume_root(root).is_ok_and(|volume| path_eq(&volume, &journal.volume))
+                    })
+            })
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn request(request: Request) -> Result<Reply> {
+        let pipe_name =
+            std::env::var("COMPASS_PIPE_NAME").unwrap_or_else(|_| PIPE_NAME.to_string());
+        request_on(&pipe_name, request)
+    }
+
+    fn request_on(pipe_name: &str, request: Request) -> Result<Reply> {
         use windows_sys::Win32::Storage::FileSystem::{
             CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_WRITE_DATA, OPEN_EXISTING,
         };
 
-        let pipe_name =
-            std::env::var("COMPASS_PIPE_NAME").unwrap_or_else(|_| PIPE_NAME.to_string());
-        let name = wide(&pipe_name);
+        let name = wide(pipe_name);
         let raw = unsafe {
             CreateFileW(
                 name.as_ptr(),
@@ -334,7 +838,7 @@ mod platform {
         }
         let scanner_thread = start_scanner(
             Arc::clone(&shared),
-            store,
+            Persistence::new(store),
             scan_rx,
             roots,
             exclusions,
@@ -389,7 +893,7 @@ mod platform {
         Ok(())
     }
 
-    fn load_config(dir: &std::path::Path, foreground: bool) -> Result<ServiceConfig> {
+    fn load_config(dir: &Path, foreground: bool) -> Result<ServiceConfig> {
         let path = dir.join("config.json");
         let mut config = if path.is_file() {
             let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
@@ -434,7 +938,7 @@ mod platform {
 
     fn start_scanner(
         shared: SharedState,
-        store: Store,
+        persistence: Persistence,
         scan_rx: mpsc::Receiver<ScanTrigger>,
         roots: Vec<PathBuf>,
         exclusions: Vec<PathBuf>,
@@ -443,7 +947,7 @@ mod platform {
     ) -> Result<thread::JoinHandle<()>> {
         let (watch_tx, watch_rx) = mpsc::channel::<WatchSignal>();
         let excluded_for_callback = data_directory.clone();
-        let mut watcher: RecommendedWatcher =
+        let watcher: RecommendedWatcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
                 Err(err) => {
                     let _ = watch_tx.send(WatchSignal::Rescan(format!(
@@ -467,44 +971,73 @@ mod platform {
                 }
             })
             .context("create filesystem watcher")?;
-        let mut watch_setup_warnings = Vec::new();
-        for root in &roots {
-            if let Err(err) = watcher.watch(root, RecursiveMode::Recursive) {
-                watch_setup_warnings.push(format!("cannot watch {}: {err}", root.display()));
-            }
-        }
+        let mut watches = WatchSet {
+            watcher,
+            watched: Vec::new(),
+        };
+        // Watch before the first scan so changes during it are not missed.
+        // Journaled volumes need no watch: replay starts at a cursor taken
+        // before their enumeration.
+        let initial_targets: Vec<PathBuf> = roots
+            .iter()
+            .filter(|root| {
+                !ntfs_enabled
+                    || volume_root(root)
+                        .and_then(|volume| query_usn_cursor(&volume))
+                        .is_err()
+            })
+            .cloned()
+            .collect();
+        watches.sync(&initial_targets, &shared);
         let thread = thread::Builder::new()
             .name("compass-scanner".into())
             .spawn(move || {
-                scanner_loop(
+                scanner_loop(Scanner {
                     shared,
-                    store,
+                    persistence,
                     roots,
                     exclusions,
-                    scan_rx,
-                    watch_rx,
                     data_directory,
                     ntfs_enabled,
-                    watch_setup_warnings,
-                );
-                drop(watcher);
+                    watches,
+                    scan_rx,
+                    watch_rx,
+                });
             })
             .context("start scan worker")?;
         Ok(thread)
     }
 
-    #[allow(clippy::too_many_arguments)] // Owns the worker's channels and backend configuration.
-    fn scanner_loop(
+    struct Scanner {
         shared: SharedState,
-        mut store: Store,
+        persistence: Persistence,
         roots: Vec<PathBuf>,
         exclusions: Vec<PathBuf>,
-        scan_rx: mpsc::Receiver<ScanTrigger>,
-        watch_rx: mpsc::Receiver<WatchSignal>,
         data_directory: PathBuf,
         ntfs_enabled: bool,
-        watch_setup_warnings: Vec<String>,
-    ) {
+        watches: WatchSet,
+        scan_rx: mpsc::Receiver<ScanTrigger>,
+        watch_rx: mpsc::Receiver<WatchSignal>,
+    }
+
+    impl Scanner {
+        fn full_scan(&mut self, reason: Option<String>) -> Vec<VolumeJournal> {
+            let journals = scan_all(
+                &self.shared,
+                &mut self.persistence,
+                &self.roots,
+                &self.exclusions,
+                &self.data_directory,
+                self.ntfs_enabled,
+                reason,
+            );
+            let targets = watch_targets(&self.roots, &journals, self.ntfs_enabled);
+            self.watches.sync(&targets, &self.shared);
+            journals
+        }
+    }
+
+    fn scanner_loop(mut scanner: Scanner) {
         let mut next_periodic = Instant::now() + RESCAN_INTERVAL;
         let mut next_journal_poll = Instant::now();
         let mut journals = Vec::new();
@@ -512,15 +1045,15 @@ mod platform {
             let mut full_scan = false;
             let mut rescan_reasons = Vec::new();
             let mut changed_paths = Vec::new();
-            match scan_rx.recv_timeout(Duration::from_millis(200)) {
+            match scanner.scan_rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(ScanTrigger::Full) => full_scan = true,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            while matches!(scan_rx.try_recv(), Ok(ScanTrigger::Full)) {
+            while matches!(scanner.scan_rx.try_recv(), Ok(ScanTrigger::Full)) {
                 full_scan = true;
             }
-            for signal in watch_rx.try_iter() {
+            for signal in scanner.watch_rx.try_iter() {
                 match signal {
                     WatchSignal::Paths(paths) => changed_paths.extend(paths),
                     WatchSignal::Rescan(reason) => {
@@ -529,487 +1062,441 @@ mod platform {
                     }
                 }
             }
-            changed_paths.retain(|path| !path.starts_with(&data_directory));
+            // Events queued before a root was unwatched (for example once its
+            // journal became available) are covered by the journal instead.
+            changed_paths.retain(|path| {
+                !path.starts_with(&scanner.data_directory) && scanner.watches.covers(path)
+            });
             if Instant::now() >= next_periodic {
                 full_scan = true;
             }
             if full_scan {
                 changed_paths.clear();
                 next_periodic = Instant::now() + RESCAN_INTERVAL;
-                journals = scan_all(
-                    &shared,
-                    &mut store,
-                    &roots,
-                    &exclusions,
-                    &data_directory,
-                    ntfs_enabled,
-                    &watch_setup_warnings,
-                    &rescan_reasons,
-                );
+                let reason = (!rescan_reasons.is_empty()).then(|| rescan_reasons.join("; "));
+                journals = scanner.full_scan(reason);
                 next_journal_poll = Instant::now();
             }
-            if ntfs_enabled && !journals.is_empty() && Instant::now() >= next_journal_poll {
-                next_journal_poll = Instant::now() + Duration::from_secs(2);
-                let previous_cursors = journals
-                    .iter()
-                    .map(|journal| journal.cursor)
-                    .collect::<Vec<_>>();
-                match replay_journals(&mut journals, &roots, &exclusions) {
-                    Ok(delta) => {
-                        let current_cursors = journals
-                            .iter()
-                            .map(|journal| journal.cursor)
-                            .collect::<Vec<_>>();
-                        if !delta.upserts.is_empty()
-                            || !delta.removals.is_empty()
-                            || !delta.warnings.is_empty()
-                        {
-                            let persisted = apply_journal_delta(
-                                &shared,
-                                &mut store,
-                                delta,
-                                &watch_setup_warnings,
+            if !journals.is_empty() && Instant::now() >= next_journal_poll {
+                next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
+                match replay_journals(&mut journals, &scanner.roots, &scanner.exclusions) {
+                    Ok((delta, cursors_moved)) => {
+                        commit_delta(&scanner.shared, &mut scanner.persistence, delta);
+                        record_unresolved(&scanner.shared, &journals);
+                        if cursors_moved {
+                            record_cursor_save(
+                                &scanner.shared,
+                                save_journal_cursors(&scanner.data_directory, &journals),
                             );
-                            if !persisted {
-                                for (journal, cursor) in
-                                    journals.iter_mut().zip(previous_cursors.iter())
-                                {
-                                    journal.cursor = *cursor;
-                                }
-                            } else if current_cursors != previous_cursors {
-                                if let Err(error) = save_journal_cursors(&data_directory, &journals)
-                                {
-                                    if let Ok(mut state) = shared.write() {
-                                        state.complete = false;
-                                        state
-                                            .warnings
-                                            .push(format!("cannot save USN cursors: {error:#}"));
-                                    }
-                                }
-                            }
                         }
                     }
                     Err(err) => {
                         // A replaced or truncated journal invalidates its cursor.
-                        journals = scan_all(
-                            &shared,
-                            &mut store,
-                            &roots,
-                            &exclusions,
-                            &data_directory,
-                            ntfs_enabled,
-                            &watch_setup_warnings,
-                            &[format!(
-                                "USN journal replay failed; index rescanned: {err:#}"
-                            )],
-                        );
+                        journals = scanner.full_scan(Some(format!(
+                            "USN journal replay failed; index rescanned: {err:#}"
+                        )));
                         next_periodic = Instant::now() + RESCAN_INTERVAL;
-                        next_journal_poll = Instant::now() + Duration::from_secs(2);
+                        next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
                     }
                 }
             }
             if !changed_paths.is_empty() {
                 incremental_scan(
-                    &shared,
-                    &mut store,
+                    &scanner.shared,
+                    &mut scanner.persistence,
                     &changed_paths,
-                    &roots,
-                    &exclusions,
-                    &watch_setup_warnings,
+                    &scanner.roots,
+                    &scanner.exclusions,
                 );
             }
+            scanner.persistence.retry_snapshot(&scanner.shared);
         }
     }
 
-    #[allow(clippy::too_many_arguments)] // Coordinates snapshot, storage and backend recovery.
+    struct Seed {
+        entries: Vec<Entry>,
+        warnings: Vec<String>,
+        journals: Vec<VolumeJournal>,
+        incomplete: bool,
+    }
+
     fn scan_all(
         shared: &SharedState,
-        store: &mut Store,
+        persistence: &mut Persistence,
         roots: &[PathBuf],
         exclusions: &[PathBuf],
-        data_directory: &std::path::Path,
+        data_directory: &Path,
         ntfs_enabled: bool,
-        watch_setup_warnings: &[String],
-        rescan_reasons: &[String],
+        rescan_reason: Option<String>,
     ) -> Vec<VolumeJournal> {
         if let Ok(mut state) = shared.write() {
             state.scan_in_progress = true;
-            state.complete = false;
         }
-        let (entries, mut warnings, journals, coverage_incomplete) = if ntfs_enabled {
+        let mut seed = if ntfs_enabled {
             seed_ntfs(shared, roots, exclusions)
         } else {
             match scan(roots, exclusions) {
-                Ok(result) => {
-                    let incomplete = !result.warnings.is_empty();
-                    (result.entries, result.warnings, Vec::new(), incomplete)
-                }
-                Err(err) => (
-                    Vec::new(),
-                    vec![format!("scan failed: {err:#}")],
-                    Vec::new(),
-                    true,
-                ),
+                Ok(result) => Seed {
+                    incomplete: !result.warnings.is_empty(),
+                    entries: result.entries,
+                    warnings: result.warnings,
+                    journals: Vec::new(),
+                },
+                Err(err) => Seed {
+                    entries: Vec::new(),
+                    warnings: vec![format!("scan failed: {err:#}")],
+                    journals: Vec::new(),
+                    incomplete: true,
+                },
             }
         };
-        let mut coverage_incomplete = coverage_incomplete;
         if roots.is_empty() {
-            warnings.push("no scan roots are configured or available".into());
-            coverage_incomplete = true;
+            seed.warnings
+                .push("no scan roots are configured or available".into());
+            seed.incomplete = true;
         }
-        if !watch_setup_warnings.is_empty() || !rescan_reasons.is_empty() {
-            coverage_incomplete = true;
-        }
-        warnings.extend(watch_setup_warnings.iter().cloned());
-        warnings.extend(rescan_reasons.iter().cloned());
-        let new_search = SearchIndex::new(entries.clone());
-        if let Err(err) = store.save_entries(&entries) {
-            warnings.push(format!("failed to persist index: {err:#}"));
-            if let Ok(mut state) = shared.write() {
-                state.warnings = bounded_warnings(warnings);
-                state.scan_in_progress = false;
-                state.complete = false;
-            }
-            return journals;
-        }
+        let persist_error = persistence
+            .replace_all(&seed.entries)
+            .err()
+            .map(|err| format!("failed to persist index; will retry: {err:#}"));
+        let search = SearchIndex::new(seed.entries);
         if let Ok(mut state) = shared.write() {
-            state.entries = entries;
-            state.search = new_search;
+            state.search = search;
             state.last_scan_unix = now_unix();
-            state.warnings = bounded_warnings(warnings.clone());
-            state.scan_in_progress = false;
-            state.complete = !coverage_incomplete;
-        }
-        if let Err(err) = save_journal_cursors(data_directory, &journals) {
-            if let Ok(mut state) = shared.write() {
-                state
-                    .warnings
-                    .push(format!("cannot save USN cursors: {err:#}"));
-                state.warnings = bounded_warnings(std::mem::take(&mut state.warnings));
-                state.complete = false;
+            if rescan_reason.is_some() {
+                state.last_rescan_reason = rescan_reason;
             }
+            state.scan_warnings = bounded_warnings(seed.warnings);
+            state.scan_in_progress = false;
+            state.scan_complete = !seed.incomplete;
+            // A full scan reconciles every per-path and journal condition.
+            // Watch conditions are re-evaluated by the caller's watch sync.
+            state.path_issues.clear();
+            state.issues.retain(|key, _| key.starts_with(WATCH_ISSUE));
+            state.set_issue(PERSIST_ISSUE, persist_error);
         }
-        journals
+        record_cursor_save(shared, save_journal_cursors(data_directory, &seed.journals));
+        seed.journals
     }
 
-    fn seed_ntfs(
-        shared: &SharedState,
-        roots: &[PathBuf],
-        exclusions: &[PathBuf],
-    ) -> (Vec<Entry>, Vec<String>, Vec<VolumeJournal>, bool) {
-        let mut entries_by_path = HashMap::<String, Entry>::new();
+    fn seed_ntfs(shared: &SharedState, roots: &[PathBuf], exclusions: &[PathBuf]) -> Seed {
+        let mut by_key = HashMap::<String, Entry>::new();
         let mut warnings = Vec::new();
         let mut journals = Vec::new();
-        let mut coverage_incomplete = false;
+        let mut incomplete = false;
+
+        // One enumeration and one journal per volume, however many roots it has.
+        let mut volumes: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
         for root in roots {
-            let cursor = match query_usn_cursor(root) {
-                Ok(cursor) => cursor,
+            match volume_root(root) {
+                Ok(volume) => match volumes
+                    .iter_mut()
+                    .find(|(known, _)| path_eq(known, &volume))
+                {
+                    Some((_, volume_roots)) => volume_roots.push(root.clone()),
+                    None => volumes.push((volume, vec![root.clone()])),
+                },
                 Err(err) => {
                     warnings.push(format!(
                         "USN unavailable for {}; using watcher and periodic scans: {err:#}",
                         root.display()
                     ));
-                    if seed_portable_root(root, exclusions, &mut entries_by_path, &mut warnings) {
-                        coverage_incomplete = true;
-                    }
+                    incomplete |= seed_portable(
+                        std::slice::from_ref(root),
+                        exclusions,
+                        &mut by_key,
+                        &mut warnings,
+                    );
+                }
+            }
+        }
+
+        for (volume, volume_roots) in volumes {
+            let cursor = match query_usn_cursor(&volume) {
+                Ok(cursor) => cursor,
+                Err(err) => {
+                    warnings.push(format!(
+                        "USN unavailable for {}; using watcher and periodic scans: {err:#}",
+                        volume.display()
+                    ));
+                    incomplete |=
+                        seed_portable(&volume_roots, exclusions, &mut by_key, &mut warnings);
                     continue;
                 }
             };
-            let items = match enumerate_ntfs_with_ids(root) {
-                Ok(items) => items,
+            let snapshot = match enumerate_volume(&volume) {
+                Ok(snapshot) => snapshot,
                 Err(err) => {
                     warnings.push(format!(
                         "NTFS seed failed for {}; using filesystem scan: {err:#}",
-                        root.display()
+                        volume.display()
                     ));
-                    if seed_portable_root(root, exclusions, &mut entries_by_path, &mut warnings) {
-                        coverage_incomplete = true;
-                    }
+                    incomplete |=
+                        seed_portable(&volume_roots, exclusions, &mut by_key, &mut warnings);
                     continue;
                 }
             };
+            let (tree, named) =
+                VolumeTree::from_snapshot(snapshot, |path| is_index_path(path, roots, exclusions));
 
             // Publish names and attributes before the separate metadata walk so
             // large NTFS volumes become searchable while metadata is collected.
-            for item in &items {
-                if is_index_path(PathBuf::from(&item.entry.path).as_path(), roots, exclusions) {
-                    entries_by_path.insert(path_key(&item.entry.path), item.entry.clone());
-                }
+            for entry in &named {
+                by_key.insert(path_identity_key(&entry.path), entry.clone());
             }
-            publish_partial_seed(shared, entries_by_path.values().cloned().collect());
+            publish_partial_seed(shared, by_key.values().cloned().collect());
 
             // The MFT pass supplies names and stable IDs. A separate metadata
             // pass enriches size and timestamps without opening file contents.
-            let metadata = match scan(std::slice::from_ref(root), exclusions) {
+            let metadata = match scan(&volume_roots, exclusions) {
                 Ok(result) => result,
                 Err(err) => {
                     warnings.push(format!(
                         "metadata scan failed for {}: {err:#}",
-                        root.display()
+                        volume.display()
                     ));
                     compass_windows::ScanResult::default()
                 }
             };
             warnings.extend(metadata.warnings);
-            let mut metadata_by_path = metadata
+            let mut metadata_by_key = metadata
                 .entries
                 .into_iter()
-                .map(|entry| (path_key(&entry.path), entry))
+                .map(|entry| (path_identity_key(&entry.path), entry))
                 .collect::<HashMap<_, _>>();
-            let mut by_id = HashMap::with_capacity(items.len());
             let mut unknown_metadata = 0usize;
-            for item in items {
-                let mut entry = item.entry;
-                if let Some(enriched) = metadata_by_path.remove(&path_key(&entry.path)) {
-                    entry.size = enriched.size;
-                    entry.created = enriched.created;
-                    entry.modified = enriched.modified;
-                    entry.attributes = enriched.attributes;
-                    entry.is_dir = enriched.is_dir;
-                }
-                let path = PathBuf::from(&entry.path);
-                let in_scope = is_index_path(&path, roots, exclusions);
-                if in_scope
-                    && !entry.is_dir
-                    && (entry.size.is_none() || entry.created.is_none() || entry.modified.is_none())
-                {
-                    unknown_metadata += 1;
-                }
-                by_id.insert(
-                    item.file_reference_number,
-                    SeedRecord {
-                        entry: entry.clone(),
-                        path: path.clone(),
+            for mut entry in named {
+                let key = path_identity_key(&entry.path);
+                let enriched = match metadata_by_key.remove(&key) {
+                    Some(enriched) => Some(enriched),
+                    None => match entry_from_path(Path::new(&entry.path), &entry.name, 0) {
+                        Ok(enriched) => Some(enriched),
+                        // Removed since the enumeration; the journal confirms it.
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            by_key.remove(&key);
+                            continue;
+                        }
+                        Err(_) => None,
                     },
-                );
-                if in_scope {
-                    entries_by_path.insert(path_key(&entry.path), entry);
+                };
+                match enriched {
+                    Some(enriched) => {
+                        entry.size = enriched.size;
+                        entry.created = enriched.created;
+                        entry.modified = enriched.modified;
+                        entry.attributes = enriched.attributes;
+                        entry.is_dir = enriched.is_dir;
+                    }
+                    None if !entry.is_dir => unknown_metadata += 1,
+                    None => {}
                 }
+                by_key.insert(key, entry);
             }
             if unknown_metadata > 0 {
-                coverage_incomplete = true;
+                incomplete = true;
                 warnings.push(format!(
                     "metadata is unavailable for {unknown_metadata} NTFS files under {}",
-                    root.display()
+                    volume.display()
                 ));
             }
-            for entry in metadata_by_path.into_values() {
-                if is_index_path(PathBuf::from(&entry.path).as_path(), roots, exclusions) {
-                    entries_by_path.insert(path_key(&entry.path), entry);
+            for (key, entry) in metadata_by_key {
+                if is_index_path(Path::new(&entry.path), roots, exclusions) {
+                    by_key.insert(key, entry);
                 }
             }
             journals.push(VolumeJournal {
-                root: root.clone(),
-                cursor: Some(cursor),
-                by_id,
-                pending_renames: HashSet::new(),
+                volume,
+                cursor,
+                tree,
+                unresolved: 0,
             });
         }
-        (
-            entries_by_path.into_values().collect(),
+        Seed {
+            entries: by_key.into_values().collect(),
             warnings,
             journals,
-            coverage_incomplete,
-        )
+            incomplete,
+        }
     }
 
     fn publish_partial_seed(shared: &SharedState, entries: Vec<Entry>) {
         if let Ok(mut state) = shared.write() {
-            state.search = SearchIndex::new(entries.clone());
-            state.entries = entries;
-            state.complete = false;
+            state.search = SearchIndex::new(entries);
             state.scan_in_progress = true;
-            state.warnings = vec!["NTFS names loaded; metadata scan is in progress".into()];
+            state.scan_warnings = vec!["NTFS names loaded; metadata scan is in progress".into()];
         }
     }
 
-    fn seed_portable_root(
-        root: &std::path::Path,
+    /// Returns whether coverage is incomplete.
+    fn seed_portable(
+        roots: &[PathBuf],
         exclusions: &[PathBuf],
         entries: &mut HashMap<String, Entry>,
         warnings: &mut Vec<String>,
     ) -> bool {
-        match scan(&[root.to_path_buf()], exclusions) {
+        match scan(roots, exclusions) {
             Ok(result) => {
                 let incomplete = !result.warnings.is_empty();
                 for entry in result.entries {
-                    entries.insert(path_key(&entry.path), entry);
+                    entries.insert(path_identity_key(&entry.path), entry);
                 }
                 warnings.extend(result.warnings);
                 incomplete
             }
             Err(err) => {
-                warnings.push(format!("scan {} failed: {err:#}", root.display()));
+                warnings.push(format!("scan failed: {err:#}"));
                 true
             }
         }
     }
 
-    struct JournalDelta {
-        upserts: Vec<Entry>,
-        removals: Vec<String>,
-        warnings: Vec<String>,
-    }
-
+    /// Replay every journal; returns the delta and whether any cursor moved.
     fn replay_journals(
         journals: &mut [VolumeJournal],
         roots: &[PathBuf],
         exclusions: &[PathBuf],
-    ) -> Result<JournalDelta> {
-        let mut delta = JournalDelta {
-            upserts: Vec::new(),
-            removals: Vec::new(),
-            warnings: Vec::new(),
-        };
+    ) -> Result<(Delta, bool)> {
+        let mut delta = Delta::default();
+        let mut cursors_moved = false;
         for journal in journals {
-            let Some(cursor) = journal.cursor.as_mut() else {
-                continue;
-            };
-            let changes = replay_usn_journal(&journal.root, cursor)
-                .with_context(|| format!("replay USN journal for {}", journal.root.display()))?;
+            let before = journal.cursor;
+            let changes = replay_usn_journal(&journal.volume, &mut journal.cursor)
+                .with_context(|| format!("replay USN journal for {}", journal.volume.display()))?;
+            cursors_moved |= journal.cursor != before;
             for change in changes {
-                apply_usn_change(journal, &change, roots, exclusions, &mut delta)?;
-            }
-            if !journal.pending_renames.is_empty() {
-                delta.warnings.push(format!(
-                    "{} NTFS rename records are waiting for their new names under {}",
-                    journal.pending_renames.len(),
-                    journal.root.display()
-                ));
+                apply_usn_change(journal, &change, roots, exclusions, &mut delta);
             }
         }
-        Ok(delta)
+        Ok((delta, cursors_moved))
     }
 
+    /// Translate one journal record into tree and index changes. Records are
+    /// processed some time after they were written, so the file may already
+    /// be gone or renamed; that is normal and later records describe it.
     fn apply_usn_change(
         journal: &mut VolumeJournal,
         change: &UsnChange,
         roots: &[PathBuf],
         exclusions: &[PathBuf],
-        delta: &mut JournalDelta,
-    ) -> Result<()> {
-        let old = journal.by_id.get(&change.file_reference_number).cloned();
-        let event_path = journal
-            .by_id
-            .get(&change.parent_file_reference_number)
-            .map(|parent| parent.path.join(&change.name));
-        let old_rename = change.reason & usn_reason::RENAME_OLD_NAME != 0;
-        let new_rename = change.reason & usn_reason::RENAME_NEW_NAME != 0;
-        let deleted = change.reason & usn_reason::FILE_DELETE != 0;
-
-        if deleted {
-            let path = old
-                .as_ref()
-                .map(|record| record.path.clone())
-                .or(event_path);
+        delta: &mut Delta,
+    ) {
+        let id = change.file_reference_number;
+        let reason = change.reason;
+        if reason & usn_reason::RENAME_OLD_NAME != 0 && reason & usn_reason::RENAME_NEW_NAME == 0 {
+            // The matching new-name record carries the destination. Until it
+            // arrives the tree keeps the source path, which move handling needs.
+            return;
+        }
+        let previous = journal.tree.path_of(id).ok();
+        if reason & usn_reason::FILE_DELETE != 0 {
+            let path = previous.or_else(|| {
+                journal
+                    .tree
+                    .resolve(change.parent_file_reference_number, &journal.volume)
+                    .map(|parent| parent.join(&change.name))
+            });
             if let Some(path) = path {
                 if is_index_path(&path, roots, exclusions) {
-                    delta.removals.push(path.to_string_lossy().into_owned());
-                }
-                remove_mapping_subtree(&mut journal.by_id, &path);
-            }
-            journal
-                .pending_renames
-                .remove(&change.file_reference_number);
-            return Ok(());
-        }
-        if old_rename && !new_rename {
-            if let Some(record) = &old {
-                if is_index_path(&record.path, roots, exclusions) {
-                    delta
-                        .removals
-                        .push(record.path.to_string_lossy().into_owned());
-                }
-                journal.pending_renames.insert(change.file_reference_number);
-            } else if let Some(path) = &event_path {
-                if is_index_path(path, roots, exclusions) {
-                    delta.removals.push(path.to_string_lossy().into_owned());
+                    delta.remove(&path);
                 }
             }
-            return Ok(());
+            journal.tree.remove(id);
+            return;
         }
-        let path = if new_rename {
-            event_path.or_else(|| old.as_ref().map(|record| record.path.clone()))
-        } else {
-            old.as_ref()
-                .map(|record| record.path.clone())
-                .or(event_path)
-        };
-        let Some(path) = path else {
-            anyhow::bail!(
-                "USN record {} references unknown parent ID {}",
-                change.file_reference_number,
-                change.parent_file_reference_number
-            );
-        };
-        if let Some(previous) = &old {
-            if previous.entry.is_dir && new_rename && previous.path != path {
-                rebase_mapping(journal, &previous.path, &path, roots, exclusions, delta);
-            }
-            if !path_eq(&previous.path.to_string_lossy(), &path)
-                && is_index_path(&previous.path, roots, exclusions)
-            {
-                delta
-                    .removals
-                    .push(previous.path.to_string_lossy().into_owned());
-            }
-        }
+
         journal
-            .pending_renames
-            .remove(&change.file_reference_number);
+            .tree
+            .insert(id, change.parent_file_reference_number, &change.name);
+        let Some(path) = journal.tree.resolve(id, &journal.volume) else {
+            journal.unresolved += 1;
+            if let Some(previous) = previous.filter(|path| is_index_path(path, roots, exclusions)) {
+                delta.remove(&previous);
+            }
+            return;
+        };
+        // Exact comparison, so a case-only rename also re-paths descendants.
+        let moved_from = previous.filter(|previous| *previous != path);
+        if let Some(previous) = &moved_from {
+            if is_index_path(previous, roots, exclusions) {
+                delta.remove(previous);
+            }
+        }
+        if !is_index_path(&path, roots, exclusions) {
+            return;
+        }
         match entry_from_path(&path, &change.name, change.file_attributes) {
             Ok(entry) => {
-                if is_index_path(&path, roots, exclusions) {
-                    delta.upserts.push(entry.clone());
-                }
-                journal
-                    .by_id
-                    .insert(change.file_reference_number, SeedRecord { entry, path });
-            }
-            Err(err) => {
-                if is_index_path(&path, roots, exclusions) {
-                    delta.removals.push(path.to_string_lossy().into_owned());
-                    delta.warnings.push(format!(
-                        "metadata unavailable for journal path {}: {err:#}",
-                        path.display()
-                    ));
-                }
-                if change.file_attributes & 0x10 != 0 {
-                    remove_mapping_subtree(&mut journal.by_id, &path);
-                } else {
-                    journal.by_id.remove(&change.file_reference_number);
+                let is_dir = entry.is_dir;
+                delta.upsert(entry);
+                if is_dir && moved_from.is_some() {
+                    // Descendants' paths changed (or entered the scope).
+                    rescan_into(&path, exclusions, delta);
                 }
             }
-        }
-        Ok(())
-    }
-
-    fn rebase_mapping(
-        journal: &mut VolumeJournal,
-        old: &std::path::Path,
-        new: &std::path::Path,
-        roots: &[PathBuf],
-        exclusions: &[PathBuf],
-        delta: &mut JournalDelta,
-    ) {
-        for record in journal.by_id.values_mut() {
-            if let Ok(relative) = record.path.strip_prefix(old) {
-                if relative.as_os_str().is_empty() {
-                    continue;
-                }
-                record.path = new.join(relative);
-                record.entry.path = record.path.to_string_lossy().into_owned();
-                if is_index_path(&record.path, roots, exclusions) {
-                    delta.upserts.push(record.entry.clone());
-                }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => delta.remove(&path),
+            Err(error) => {
+                delta.remove(&path);
+                delta.issue(
+                    &path,
+                    format!("metadata unavailable for {}: {error}", path.display()),
+                );
             }
         }
     }
 
-    fn entry_from_path(path: &std::path::Path, name: &str, attributes: u32) -> Result<Entry> {
+    /// Index the current contents of `path` (inclusive) into `delta`.
+    fn rescan_into(path: &Path, exclusions: &[PathBuf], delta: &mut Delta) {
+        match scan(&[path.to_path_buf()], exclusions) {
+            Ok(result) => {
+                for entry in result.entries {
+                    delta.upsert(entry);
+                }
+                if let Some(summary) = summarize_warnings(&result.warnings) {
+                    delta.issue(path, summary);
+                }
+            }
+            Err(err) => delta.issue(path, format!("scan {} failed: {err:#}", path.display())),
+        }
+    }
+
+    fn summarize_warnings(warnings: &[String]) -> Option<String> {
+        let first = warnings.first()?;
+        Some(match warnings.len() {
+            1 => first.clone(),
+            count => format!("{first} (and {} more)", count - 1),
+        })
+    }
+
+    fn record_unresolved(shared: &SharedState, journals: &[VolumeJournal]) {
+        if let Ok(mut state) = shared.write() {
+            for journal in journals.iter().filter(|journal| journal.unresolved > 0) {
+                let message = format!(
+                    "{} USN records under {} could not be placed; the next periodic scan will reconcile them",
+                    journal.unresolved,
+                    journal.volume.display()
+                );
+                state.set_issue(
+                    format!("{JOURNAL_ISSUE}{}", identity(&journal.volume)),
+                    Some(message),
+                );
+            }
+        }
+    }
+
+    fn record_cursor_save(shared: &SharedState, result: Result<()>) {
+        if let Ok(mut state) = shared.write() {
+            state.set_issue(
+                CURSOR_ISSUE,
+                result
+                    .err()
+                    .map(|err| format!("cannot save USN cursors: {err:#}")),
+            );
+        }
+    }
+
+    fn entry_from_path(path: &Path, name: &str, attributes: u32) -> std::io::Result<Entry> {
         use std::os::windows::fs::MetadataExt;
-        let metadata = std::fs::symlink_metadata(path)
-            .with_context(|| format!("read metadata for {}", path.display()))?;
+        let metadata = std::fs::symlink_metadata(path)?;
         let is_dir = metadata.is_dir();
         Ok(Entry {
             path: path.to_string_lossy().into_owned(),
@@ -1035,37 +1522,40 @@ mod platform {
         }
     }
 
-    fn remove_mapping_subtree(by_id: &mut HashMap<u64, SeedRecord>, root: &std::path::Path) {
-        by_id.retain(|_, record| !path_is_under(&record.path.to_string_lossy(), root));
+    fn identity(path: &Path) -> String {
+        path_identity_key(&path.to_string_lossy())
     }
 
-    fn is_index_path(path: &std::path::Path, roots: &[PathBuf], exclusions: &[PathBuf]) -> bool {
-        roots
-            .iter()
-            .any(|root| path_is_under(&path.to_string_lossy(), root))
+    fn key_is_under(key: &str, root: &str) -> bool {
+        key == root
+            || key
+                .strip_prefix(root)
+                .is_some_and(|rest| rest.starts_with('/') || root.ends_with('/'))
+    }
+
+    fn is_index_path(path: &Path, roots: &[PathBuf], exclusions: &[PathBuf]) -> bool {
+        let key = identity(path);
+        roots.iter().any(|root| key_is_under(&key, &identity(root)))
             && !exclusions
                 .iter()
-                .any(|excluded| path_is_under(&path.to_string_lossy(), excluded))
+                .any(|excluded| key_is_under(&key, &identity(excluded)))
     }
 
-    fn path_key(path: &str) -> String {
-        path.replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_lowercase()
+    fn path_eq(left: &Path, right: &Path) -> bool {
+        identity(left) == identity(right)
     }
 
-    fn save_journal_cursors(
-        data_directory: &std::path::Path,
-        journals: &[VolumeJournal],
-    ) -> Result<()> {
+    fn path_is_under(path: &Path, root: &Path) -> bool {
+        key_is_under(&identity(path), &identity(root))
+    }
+
+    fn save_journal_cursors(data_directory: &Path, journals: &[VolumeJournal]) -> Result<()> {
         let cursors = journals
             .iter()
-            .filter_map(|journal| {
-                journal.cursor.map(|cursor| SavedCursor {
-                    volume: journal.root.to_string_lossy().into_owned(),
-                    journal_id: cursor.journal_id,
-                    next_usn: cursor.next_usn,
-                })
+            .map(|journal| SavedCursor {
+                volume: journal.volume.to_string_lossy().into_owned(),
+                journal_id: journal.cursor.journal_id,
+                next_usn: journal.cursor.next_usn,
             })
             .collect::<Vec<_>>();
         let bytes = serde_json::to_vec(&cursors).context("serialize USN cursors")?;
@@ -1076,164 +1566,78 @@ mod platform {
         Ok(())
     }
 
-    fn apply_journal_delta(
-        shared: &SharedState,
-        store: &mut Store,
-        delta: JournalDelta,
-        watch_setup_warnings: &[String],
-    ) -> bool {
-        let mut warnings = watch_setup_warnings.to_vec();
-        warnings.extend(delta.warnings);
-        if let Err(err) = store.apply_changes(&delta.upserts, &delta.removals) {
-            warnings.push(format!("failed to persist journal update: {err:#}"));
-            if let Ok(mut state) = shared.write() {
-                state.warnings.extend(warnings);
-                state.warnings = bounded_warnings(std::mem::take(&mut state.warnings));
-                state.complete = false;
+    /// Persist a delta, then apply it to the live index. The live index is
+    /// updated even when persistence fails; the store is then rewritten from
+    /// it by `Persistence::retry_snapshot`.
+    fn commit_delta(shared: &SharedState, persistence: &mut Persistence, delta: Delta) {
+        if delta.is_empty() {
+            return;
+        }
+        let delta = delta.finish();
+        let mut persist_error = None;
+        if !persistence.dirty {
+            if let Err(err) = persistence
+                .store
+                .apply_changes(&delta.upserts, &delta.removals)
+            {
+                persistence.set_dirty(true);
+                persist_error = Some(format!("cannot persist index updates; will retry: {err:#}"));
             }
-            return false;
         }
         if let Ok(mut state) = shared.write() {
-            state
-                .search
-                .apply_changes(delta.upserts.clone(), &delta.removals);
-            let removals = delta
-                .removals
-                .iter()
-                .map(|path| path_key(path))
-                .collect::<HashSet<_>>();
-            state.entries.retain(|entry| {
-                !removals.iter().any(|root| {
-                    let key = path_key(&entry.path);
-                    key == *root || key.starts_with(&format!("{}\\", root))
-                })
-            });
-            for entry in delta.upserts {
-                let key = path_key(&entry.path);
-                state.entries.retain(|old| path_key(&old.path) != key);
-                state.entries.push(entry);
-            }
+            state.apply_delta(delta);
             state.last_scan_unix = now_unix();
-            if !warnings.is_empty() {
-                state.warnings.extend(warnings);
-                state.warnings = bounded_warnings(std::mem::take(&mut state.warnings));
-                state.complete = false;
+            if persist_error.is_some() {
+                state.set_issue(PERSIST_ISSUE, persist_error);
             }
         }
-        true
     }
 
     fn incremental_scan(
         shared: &SharedState,
-        store: &mut Store,
+        persistence: &mut Persistence,
         changed_paths: &[PathBuf],
         roots: &[PathBuf],
         exclusions: &[PathBuf],
-        watch_setup_warnings: &[String],
     ) {
-        let mut paths = dedupe_paths(changed_paths, roots, exclusions);
-        if paths.is_empty() {
-            return;
-        }
-        if let Ok(mut state) = shared.write() {
-            state.scan_in_progress = true;
-        }
-        let (mut entries, previous_warnings, was_complete) = match shared.read() {
-            Ok(state) => (
-                state.entries.clone(),
-                state.warnings.clone(),
-                state.complete,
-            ),
-            Err(_) => return,
-        };
-        let mut upserts = Vec::new();
-        let mut removals = Vec::new();
-        let mut warnings = watch_setup_warnings.to_vec();
-        if !was_complete {
-            warnings.extend(previous_warnings);
-        }
-        for path in paths.drain(..) {
-            let path_text = path.to_string_lossy().to_string();
-            let existing_is_dir = entries
-                .iter()
-                .any(|entry| path_eq(&entry.path, &path) && entry.is_dir);
-            if !path.exists() {
-                if existing_is_dir {
-                    entries.retain(|entry| !path_is_under(&entry.path, &path));
-                    removals.push(path_text);
-                } else {
-                    entries.retain(|entry| !path_eq(&entry.path, &path));
-                    removals.push(path_text);
+        let mut delta = Delta::default();
+        for path in dedupe_paths(changed_paths, roots, exclusions) {
+            match std::fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    delta.remove(&path);
+                    continue;
                 }
-                continue;
-            }
-            let is_dir = path.is_dir();
-            match scan(std::slice::from_ref(&path), exclusions) {
-                Ok(result) => {
-                    if is_dir || existing_is_dir {
-                        entries.retain(|entry| !path_is_under(&entry.path, &path));
-                    } else {
-                        entries.retain(|entry| !path_eq(&entry.path, &path));
-                    }
-                    removals.push(path_text);
-                    upserts.extend(result.entries.iter().cloned());
-                    entries.extend(result.entries);
-                    warnings.extend(result.warnings);
+                Err(error) => {
+                    delta.issue(&path, format!("cannot read {}: {error}", path.display()));
+                    continue;
                 }
-                Err(err) => warnings.push(format!("scan {} failed: {err:#}", path.display())),
+                Ok(_) => {}
             }
+            delta.remove(&path);
+            rescan_into(&path, exclusions, &mut delta);
         }
-        if let Err(err) = store.apply_changes(&upserts, &removals) {
-            warnings.push(format!("failed to persist update: {err:#}"));
-            if let Ok(mut state) = shared.write() {
-                state.warnings = bounded_warnings(warnings);
-                state.scan_in_progress = false;
-                state.complete = false;
-            }
-            return;
-        }
-        if let Ok(mut state) = shared.write() {
-            state.search.apply_changes(upserts, &removals);
-            state.entries = entries;
-            state.last_scan_unix = now_unix();
-            state.warnings = bounded_warnings(warnings);
-            state.scan_in_progress = false;
-            state.complete = was_complete && state.warnings.is_empty();
-        }
+        commit_delta(shared, persistence, delta);
     }
 
     fn dedupe_paths(paths: &[PathBuf], roots: &[PathBuf], exclusions: &[PathBuf]) -> Vec<PathBuf> {
         let mut sorted: Vec<_> = paths
             .iter()
             .filter(|path| {
-                !exclusions.iter().any(|excluded| path.starts_with(excluded))
-                    && !roots
-                        .iter()
-                        .any(|root| path_eq(&path.to_string_lossy(), root))
+                !exclusions
+                    .iter()
+                    .any(|excluded| path_is_under(path, excluded))
+                    && !roots.iter().any(|root| path_eq(path, root))
             })
             .cloned()
             .collect();
         sorted.sort_by_key(|path| path.components().count());
         let mut result: Vec<PathBuf> = Vec::new();
         for path in sorted {
-            if !result
-                .iter()
-                .any(|parent| path_is_under(&path.to_string_lossy(), parent))
-            {
+            if !result.iter().any(|parent| path_is_under(&path, parent)) {
                 result.push(path);
             }
         }
         result
-    }
-
-    fn path_eq(left: &str, right: &std::path::Path) -> bool {
-        path_key(left) == path_key(&right.to_string_lossy())
-    }
-
-    fn path_is_under(value: &str, root: &std::path::Path) -> bool {
-        let value = path_key(value);
-        let root = path_key(&root.to_string_lossy());
-        value == root || value.starts_with(&format!("{root}\\"))
     }
 
     fn now_unix() -> Option<i64> {
@@ -1275,6 +1679,20 @@ mod platform {
         Ok(())
     }
 
+    /// Wait for a client on `pipe`. `Ok(false)` means a client connected and
+    /// closed before the wait began (ERROR_NO_DATA): the instance is unusable
+    /// but the listener is healthy.
+    fn accept_client(pipe: &Handle) -> std::io::Result<bool> {
+        if unsafe { ConnectNamedPipe(pipe.0, null_mut()) } != 0 {
+            return Ok(true);
+        }
+        match unsafe { GetLastError() } {
+            ERROR_PIPE_CONNECTED => Ok(true),
+            ERROR_NO_DATA => Ok(false),
+            code => Err(std::io::Error::from_raw_os_error(code as i32)),
+        }
+    }
+
     fn pipe_server(
         shared: SharedState,
         scan_tx: ScanSignal,
@@ -1282,29 +1700,57 @@ mod platform {
         pipe_name: String,
     ) -> Result<()> {
         let mut first_instance = true;
+        let mut failures = 0u32;
         while !stop.load(Ordering::SeqCst) {
-            let pipe = create_pipe(&pipe_name, first_instance)?;
-            first_instance = false;
-            let connected = unsafe { ConnectNamedPipe(pipe.0, null_mut()) } != 0
-                || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-            if !connected {
-                let err = std::io::Error::last_os_error();
-                drop(pipe);
-                if stop.load(Ordering::SeqCst) {
-                    break;
+            let pipe = match create_pipe(&pipe_name, first_instance) {
+                Ok(pipe) => pipe,
+                // The first instance fails when another process owns the name;
+                // refusing to continue is the squatting protection.
+                Err(err) if first_instance => return Err(err),
+                Err(err) => {
+                    listener_backoff(&mut failures, &err);
+                    continue;
                 }
-                return Err(err).context("connect named pipe client");
+            };
+            first_instance = false;
+            match accept_client(&pipe) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    listener_backoff(
+                        &mut failures,
+                        &anyhow!(err).context("connect named pipe client"),
+                    );
+                    continue;
+                }
             }
             let state = Arc::clone(&shared);
             let scan = scan_tx.clone();
-            thread::Builder::new()
+            let spawned = thread::Builder::new()
                 .name("compass-pipe-client".into())
                 .spawn(move || {
                     let _ = serve_client(pipe, state, scan);
-                })
-                .context("spawn pipe client handler")?;
+                });
+            match spawned {
+                Ok(_) => failures = 0,
+                Err(err) => listener_backoff(
+                    &mut failures,
+                    &anyhow!(err).context("spawn pipe client handler"),
+                ),
+            }
         }
         Ok(())
+    }
+
+    /// Transient listener failures must not stop IPC for the life of the
+    /// process; back off (up to about 1.6 s) and keep serving.
+    fn listener_backoff(failures: &mut u32, error: &anyhow::Error) {
+        *failures = failures.saturating_add(1);
+        eprintln!("Compass pipe listener error (attempt {failures}): {error:#}");
+        thread::sleep(Duration::from_millis(50u64 << (*failures).min(5)));
     }
 
     fn create_pipe(pipe_name: &str, first_instance: bool) -> Result<Handle> {
@@ -1390,8 +1836,8 @@ mod platform {
                 match state.search.search(&query) {
                     Ok(entries) => Reply::Search(compass_core::Response {
                         entries,
-                        complete: state.complete && !state.scan_in_progress,
-                        warnings: state.warnings.clone(),
+                        complete: state.complete(),
+                        warnings: state.warnings(),
                     }),
                     Err(err) => Reply::Error(format!("search failed: {err:#}")),
                 }
@@ -1550,7 +1996,7 @@ mod platform {
         }
     }
 
-    fn protect_directory(dir: &std::path::Path, sddl: &str) -> Result<()> {
+    fn protect_directory(dir: &Path, sddl: &str) -> Result<()> {
         let path = wide(dir.as_os_str());
         let sddl = wide(sddl);
         let mut descriptor = null_mut();
@@ -1741,7 +2187,7 @@ mod platform {
             start_type: ServiceStartType::AutoStart,
             error_control: ServiceErrorControl::Normal,
             executable_path: service_exe,
-            launch_arguments: vec!["--service".into()],
+            launch_arguments: service_launch_arguments(),
             dependencies: vec![],
             account_name: None,
             account_password: None,
@@ -1801,96 +2247,7 @@ mod platform {
     }
 
     #[cfg(test)]
-    mod tests {
-        use super::*;
-        fn entry(path: &str) -> Entry {
-            Entry {
-                path: path.into(),
-                name: "report.txt".into(),
-                size: Some(12),
-                created: None,
-                modified: None,
-                is_dir: false,
-                attributes: 0,
-            }
-        }
-        #[test]
-        fn large_search_round_trips_across_frames() {
-            let entries = (0..25_000)
-                .map(|i| {
-                    entry(&format!(
-                        "C:\\{}\\{i}\\report.txt",
-                        "long-directory".repeat(15)
-                    ))
-                })
-                .collect::<Vec<_>>();
-            let expected = entries.clone();
-            let mut bytes = Vec::new();
-            write_reply(
-                &mut bytes,
-                &Reply::Search(compass_core::Response::new(entries)),
-            )
-            .unwrap();
-            assert!(bytes.len() > MAX_MESSAGE);
-            let Reply::Search(response) =
-                read_reply_frames(&mut std::io::Cursor::new(bytes)).unwrap()
-            else {
-                panic!("expected search");
-            };
-            assert_eq!(response.entries, expected);
-            assert!(response.complete);
-        }
-        #[test]
-        fn malformed_frame_order_is_rejected() {
-            let mut bytes = Vec::new();
-            write_frame(&mut bytes, &WireReply::SearchEnd).unwrap();
-            assert!(read_reply_frames(&mut std::io::Cursor::new(bytes)).is_err());
-        }
-        #[test]
-        fn directory_mapping_rebases_descendants_only() {
-            let root = PathBuf::from("C:\\work");
-            let mut journal = VolumeJournal {
-                root: root.clone(),
-                cursor: None,
-                by_id: HashMap::new(),
-                pending_renames: HashSet::new(),
-            };
-            for (id, path) in [
-                (1, "C:\\work\\old\\child.txt"),
-                (2, "C:\\work\\old-other\\keep.txt"),
-            ] {
-                journal.by_id.insert(
-                    id,
-                    SeedRecord {
-                        entry: entry(path),
-                        path: PathBuf::from(path),
-                    },
-                );
-            }
-            let mut delta = JournalDelta {
-                upserts: vec![],
-                removals: vec![],
-                warnings: vec![],
-            };
-            rebase_mapping(
-                &mut journal,
-                PathBuf::from("C:\\work\\old").as_path(),
-                PathBuf::from("C:\\work\\new").as_path(),
-                &[root],
-                &[],
-                &mut delta,
-            );
-            assert_eq!(delta.upserts.len(), 1);
-            assert_eq!(journal.by_id[&1].entry.path, "C:\\work\\new\\child.txt");
-            assert_eq!(
-                journal.by_id[&2].entry.path,
-                "C:\\work\\old-other\\keep.txt"
-            );
-            remove_mapping_subtree(&mut journal.by_id, PathBuf::from("C:\\work\\new").as_path());
-            assert!(!journal.by_id.contains_key(&1));
-            assert!(journal.by_id.contains_key(&2));
-        }
-    }
+    mod tests;
 }
 
 #[cfg(not(windows))]

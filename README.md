@@ -15,10 +15,10 @@ Both executables are produced in `target\release`. The optional workspace-local 
 
 ## Install
 
-Known issue: the installer currently registers a `--service` argument that the
-service executable rejects. Align those entrypoints before using installed
-service mode. Foreground mode is validated; see [AGENTS.md](AGENTS.md) for the
-architecture, development priorities, and environment troubleshooting.
+Installed service mode has not yet been validated end to end (install, start,
+NTFS journal replay, stop); foreground mode is validated by the smoke test. See
+[AGENTS.md](AGENTS.md) for the architecture, development priorities, and
+environment troubleshooting.
 
 Run in an administrator terminal from the build directory, keeping both executables together:
 

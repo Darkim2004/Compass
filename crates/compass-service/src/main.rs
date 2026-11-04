@@ -1,17 +1,11 @@
-use anyhow::{anyhow, Result};
+use anyhow::Result;
+use compass_service::Launch;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [flag] if flag == "--foreground" => compass_service::run_foreground(),
-        [action]
-            if ["--install", "--start", "--stop", "--uninstall"].contains(&action.as_str()) =>
-        {
-            compass_service::manage_service(&action[2..])
-        }
-        [] => compass_service::run_service(),
-        _ => Err(anyhow!(
-            "usage: compass-service [--foreground|--install|--start|--stop|--uninstall]"
-        )),
+    match compass_service::parse_launch_args(&args)? {
+        Launch::Service => compass_service::run_service(),
+        Launch::Foreground => compass_service::run_foreground(),
+        Launch::Manage(action) => compass_service::manage_service(&action),
     }
 }

@@ -116,6 +116,15 @@ impl SearchIndex {
             .filter_map(|(entry, active)| active.then_some(entry))
     }
 
+    /// Number of live records, excluding tombstoned backing slots.
+    pub fn len(&self) -> usize {
+        self.entries.len() - self.inactive_count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Apply watcher changes without rebuilding the index. Removed paths also
     /// remove separator-bounded descendants. Upserts for an existing path
     /// replace the old record.
@@ -154,17 +163,13 @@ impl SearchIndex {
     fn remove_subtree(&mut self, path: &str) {
         let root = path_identity_key(path);
         // Fetch the exact path separately, then scan only the separator-bounded
-        // descendant prefix. A similarly named sibling can sort between the
+        // descendant range. A similarly named sibling can sort between the
         // root and its descendants (for example, `work-old` before `work/a`).
         let mut indexes: Vec<u32> = self.sorted_paths.get(&root).copied().into_iter().collect();
-        let mut descendant_prefix = root.clone();
-        if !descendant_prefix.ends_with('/') {
-            descendant_prefix.push('/');
-        }
+        let (lower, upper) = descendant_key_range(&root);
         indexes.extend(
             self.sorted_paths
-                .range(descendant_prefix.clone()..)
-                .take_while(|(candidate, _)| candidate.starts_with(&descendant_prefix))
+                .range(lower..upper)
                 .map(|(_, index)| *index),
         );
         for index in indexes {
@@ -638,12 +643,30 @@ fn normalize_path(path: &str) -> String {
     path.replace('\\', "/")
 }
 
-fn path_identity_key(path: &str) -> String {
+/// The identity key used by the index and the store: separators become `/`,
+/// trailing separators are removed, and case is folded. Two paths with the
+/// same key are treated as the same record.
+pub fn path_identity_key(path: &str) -> String {
     let mut path = normalize_path(path);
     while path.len() > 1 && path.ends_with('/') {
         path.pop();
     }
     path.to_lowercase()
+}
+
+/// Half-open `[lower, upper)` range containing exactly the identity keys of
+/// the descendants of `key` (itself an identity key; for `/` the range also
+/// contains `/`). `/` and `0` are adjacent code points, so every key beginning
+/// with `key/` sorts inside it, in both Rust and SQLite binary collation.
+pub fn descendant_key_range(key: &str) -> (String, String) {
+    let mut lower = key.to_owned();
+    if !lower.ends_with('/') {
+        lower.push('/');
+    }
+    let mut upper = lower.clone();
+    upper.pop();
+    upper.push('0');
+    (lower, upper)
 }
 
 fn is_under(path: &str, root: &str, case_sensitive: bool) -> bool {
@@ -854,9 +877,14 @@ fn parse_attribute_filter(value: &str) -> Result<AttributeFilter> {
     })
 }
 
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// SQLite-backed entry store. Schema upgrades are guarded by `user_version`.
+///
+/// Rows are keyed by [`path_identity_key`], the same identity the in-memory
+/// index uses, so subtree deletes are indexed range scans. The store is a
+/// startup cache rebuilt by the first full scan: databases from an older
+/// schema are discarded rather than migrated.
 pub struct Store {
     connection: Connection,
 }
@@ -877,20 +905,24 @@ impl Store {
         if version > SCHEMA_VERSION {
             bail!("database schema version {version} is newer than supported version {SCHEMA_VERSION}");
         }
-        if version == 0 {
+        if version < SCHEMA_VERSION {
+            // Version 1 keyed rows by the raw path, so its rows cannot satisfy
+            // the identity-key invariant. The cache is rebuilt by the next scan.
             connection.execute_batch(
                 "BEGIN IMMEDIATE;
-                 CREATE TABLE IF NOT EXISTS entries (
-                    path TEXT PRIMARY KEY NOT NULL,
+                 DROP INDEX IF EXISTS entries_name_idx;
+                 DROP TABLE IF EXISTS entries;
+                 CREATE TABLE entries (
+                    key TEXT PRIMARY KEY NOT NULL,
+                    path TEXT NOT NULL,
                     name TEXT NOT NULL,
                     size INTEGER,
                     created INTEGER,
                     modified INTEGER,
                     is_dir INTEGER NOT NULL,
                     attributes INTEGER NOT NULL
-                 );
-                 CREATE INDEX IF NOT EXISTS entries_name_idx ON entries(name);
-                 PRAGMA user_version = 1;
+                 ) WITHOUT ROWID;
+                 PRAGMA user_version = 2;
                  COMMIT;",
             )?;
         }
@@ -899,7 +931,7 @@ impl Store {
 
     pub fn load_entries(&self) -> Result<Vec<Entry>> {
         let mut statement = self.connection.prepare(
-            "SELECT path, name, size, created, modified, is_dir, attributes FROM entries ORDER BY path",
+            "SELECT path, name, size, created, modified, is_dir, attributes FROM entries ORDER BY key",
         )?;
         let entries = statement
             .query_map([], |row| {
@@ -968,12 +1000,12 @@ impl Store {
 
 fn insert_entries(transaction: &Transaction<'_>, entries: &[Entry]) -> Result<()> {
     let mut statement = transaction.prepare_cached(
-        "INSERT INTO entries (path, name, size, created, modified, is_dir, attributes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(path) DO UPDATE SET
-           name=excluded.name, size=excluded.size, created=excluded.created,
-           modified=excluded.modified, is_dir=excluded.is_dir,
-           attributes=excluded.attributes",
+        "INSERT INTO entries (key, path, name, size, created, modified, is_dir, attributes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(key) DO UPDATE SET
+           path=excluded.path, name=excluded.name, size=excluded.size,
+           created=excluded.created, modified=excluded.modified,
+           is_dir=excluded.is_dir, attributes=excluded.attributes",
     )?;
     for entry in entries {
         let size: Option<i64> = entry
@@ -981,6 +1013,7 @@ fn insert_entries(transaction: &Transaction<'_>, entries: &[Entry]) -> Result<()
             .map(|value| i64::try_from(value).context("file size exceeds SQLite integer range"))
             .transpose()?;
         statement.execute(params![
+            path_identity_key(&entry.path),
             entry.path,
             entry.name,
             size,
@@ -994,18 +1027,16 @@ fn insert_entries(transaction: &Transaction<'_>, entries: &[Entry]) -> Result<()
 }
 
 fn delete_subtree_in(transaction: &Transaction<'_>, path: &str) -> Result<()> {
-    let mut normalized = normalize_path(path);
-    while normalized.len() > 1 && normalized.ends_with('/') {
-        normalized.pop();
-    }
-    transaction.execute(
-        "DELETE FROM entries
-         WHERE lower(replace(path, char(92), '/')) = lower(?1)
-            OR (?1 = '/' AND substr(replace(path, char(92), '/'), 1, 1) = '/')
-            OR (substr(lower(replace(path, char(92), '/')), 1, length(?1)) = lower(?1)
-                AND substr(replace(path, char(92), '/'), length(?1) + 1, 1) = '/')",
-        [normalized],
-    )?;
+    let key = path_identity_key(path);
+    let (lower, upper) = descendant_key_range(&key);
+    // Separate primary-key lookup and range statements, so a delete costs the
+    // size of the removed subtree rather than a scan of the whole table.
+    transaction
+        .prepare_cached("DELETE FROM entries WHERE key = ?1")?
+        .execute([&key])?;
+    transaction
+        .prepare_cached("DELETE FROM entries WHERE key >= ?1 AND key < ?2")?
+        .execute([&lower, &upper])?;
     Ok(())
 }
 
@@ -1355,6 +1386,90 @@ mod tests {
                 "C:/work/project2/c.rs".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn sqlite_uses_index_identity_for_upserts_and_subtree_deletes() {
+        let mut store = Store::in_memory().unwrap();
+        store
+            .save_entries(&[
+                entry("C:\\Été", "Été", None, true, attribute::DIRECTORY),
+                entry("C:\\Été\\a.txt", "a.txt", Some(1), false, 0),
+                entry("C:\\Été-old\\b.txt", "b.txt", Some(1), false, 0),
+            ])
+            .unwrap();
+        // Same identity (slashes and Unicode case differ): replaces, not duplicates.
+        store
+            .upsert_entries(&[entry("c:/été/A.TXT", "A.TXT", Some(2), false, 0)])
+            .unwrap();
+        let loaded = store.load_entries().unwrap();
+        assert_eq!(loaded.len(), 3);
+        assert!(loaded.iter().any(|entry| entry.path == "c:/été/A.TXT"));
+
+        store.delete_subtree("c:/ÉTÉ/").unwrap();
+        let paths: Vec<_> = store
+            .load_entries()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        assert_eq!(paths, vec!["C:\\Été-old\\b.txt".to_owned()]);
+    }
+
+    #[test]
+    fn sqlite_subtree_delete_is_an_indexed_range_not_a_table_scan() {
+        let store = Store::in_memory().unwrap();
+        for sql in [
+            "DELETE FROM entries WHERE key = 'c:/x'",
+            "DELETE FROM entries WHERE key >= 'c:/x/' AND key < 'c:/x0'",
+        ] {
+            let plan: Vec<String> = store
+                .connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(
+                plan.iter().any(|step| step.contains("PRIMARY KEY")),
+                "{sql} does not use the primary key: {plan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sqlite_discards_version_one_cache() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE entries (path TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+                   size INTEGER, created INTEGER, modified INTEGER, is_dir INTEGER NOT NULL,
+                   attributes INTEGER NOT NULL);
+                 CREATE INDEX entries_name_idx ON entries(name);
+                 INSERT INTO entries VALUES ('C:/old', 'old', 1, NULL, NULL, 0, 0);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        let mut store = Store::from_connection(connection).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        assert!(store.load_entries().unwrap().is_empty());
+        store
+            .save_entries(&[entry("C:/new", "new", Some(1), false, 0)])
+            .unwrap();
+        assert_eq!(store.load_entries().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn index_len_counts_live_records_only() {
+        let mut index = SearchIndex::new(vec![
+            entry("/a/x", "x", Some(1), false, 0),
+            entry("/a/y", "y", Some(1), false, 0),
+        ]);
+        index.apply_changes(vec![entry("/A/X", "X", Some(2), false, 0)], &[]);
+        assert_eq!(index.len(), 2);
+        index.delete_subtree("/a");
+        assert!(index.is_empty());
     }
 
     /// Manual release-mode benchmark: `cargo test -p compass-core --release
