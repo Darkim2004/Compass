@@ -8,7 +8,7 @@ use super::state::{FullScan, SharedState};
 use super::volume::VolumeTree;
 use crate::log;
 use compass_core::{path_identity_key, Entry, SearchIndex};
-use compass_windows::{enumerate_volume, query_usn_cursor, scan_with_cancel, volume_root};
+use compass_windows::{enumerate_volume, query_usn_cursor, volume_root};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -44,7 +44,7 @@ pub(super) fn scan_all(
         seed_ntfs(shared, scope)
     } else {
         // Walk order is kept, so results list in a stable order.
-        match scan_with_cancel(scope.roots, scope.exclusions, scope.cancel) {
+        match scope.walk(scope.roots) {
             Ok(result) => Seed {
                 incomplete: !result.warnings.is_empty(),
                 entries: result.entries,
@@ -168,7 +168,7 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
         // The MFT pass supplies names and stable IDs. A separate metadata
         // pass enriches size and timestamps without opening file contents.
         // Its non-Unicode notices duplicate the count above.
-        let metadata = match scan_with_cancel(&volume_roots, scope.exclusions, scope.cancel) {
+        let metadata = match scope.walk(&volume_roots) {
             Ok(result) => result,
             Err(err) => {
                 seed.warnings.push(format!(
@@ -265,7 +265,7 @@ fn seed_portable(
     entries: &mut HashMap<String, Entry>,
     seed: &mut Seed,
 ) {
-    match scan_with_cancel(roots, scope.exclusions, scope.cancel) {
+    match scope.walk(roots) {
         Ok(result) => {
             seed.incomplete |= !result.warnings.is_empty();
             for entry in result.entries {

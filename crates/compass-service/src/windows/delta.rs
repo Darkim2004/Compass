@@ -2,7 +2,6 @@
 
 use super::scope::{identity, remove_key_subtree, Scope};
 use compass_core::{path_identity_key, Entry};
-use compass_windows::scan_with_cancel;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -72,7 +71,7 @@ impl Delta {
 
 /// Index the current contents of `path` (inclusive) into `delta`.
 pub(super) fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
-    match scan_with_cancel(&[path.to_path_buf()], scope.exclusions, scope.cancel) {
+    match scope.walk(&[path.to_path_buf()]) {
         // Shutting down: the partial walk is discarded with the process.
         Ok(result) if result.cancelled => {}
         Ok(result) => {

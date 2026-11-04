@@ -5,14 +5,14 @@ use super::journal::{
     record_cursor_save, record_journal_counts, replay_journals, save_journal_cursors, VolumeJournal,
 };
 use super::persistence::{commit_delta, Persistence};
-use super::scope::{path_eq, path_is_under, Scope};
+use super::scope::{path_eq, path_is_under, OwnedScope, Scope};
 use super::seed::scan_all;
 use super::state::SharedState;
 use super::watch::{watch_targets, WatchSet, WatchSignal};
 use anyhow::{Context, Result};
 use compass_windows::{query_usn_cursor, volume_root};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -62,14 +62,16 @@ pub(super) fn start_scanner(
             scanner_loop(Scanner {
                 shared,
                 persistence,
-                roots,
-                exclusions,
+                coverage: OwnedScope {
+                    roots,
+                    exclusions,
+                    stop,
+                },
                 data_directory,
                 ntfs_enabled,
                 watches,
                 scan_rx,
                 watch_rx,
-                stop,
             });
         })
         .context("start scan worker")?;
@@ -79,37 +81,30 @@ pub(super) fn start_scanner(
 struct Scanner {
     shared: SharedState,
     persistence: Persistence,
-    roots: Vec<PathBuf>,
-    exclusions: Vec<PathBuf>,
+    coverage: OwnedScope,
     data_directory: PathBuf,
     ntfs_enabled: bool,
     watches: WatchSet,
     scan_rx: mpsc::Receiver<ScanTrigger>,
     watch_rx: mpsc::Receiver<WatchSignal>,
-    stop: Arc<AtomicBool>,
 }
 
 impl Scanner {
     fn stopping(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        self.coverage.scope().cancelled()
     }
 
     /// `None` when the scan was cancelled by a stop request.
     fn full_scan(&mut self, reason: Option<String>) -> Option<Vec<VolumeJournal>> {
-        let scope = Scope {
-            roots: &self.roots,
-            exclusions: &self.exclusions,
-            cancel: &self.stop,
-        };
         let journals = scan_all(
             &self.shared,
             &mut self.persistence,
-            &scope,
+            &self.coverage.scope(),
             &self.data_directory,
             self.ntfs_enabled,
             reason,
         )?;
-        let targets = watch_targets(&self.roots, &journals, self.ntfs_enabled);
+        let targets = watch_targets(&self.coverage.roots, &journals, self.ntfs_enabled);
         self.watches.sync(&targets, &self.shared);
         Some(journals)
     }
@@ -117,11 +112,7 @@ impl Scanner {
     /// Drain the journals in bounded steps, committing each buffer. An
     /// error means a journal could not be read and a rescan is needed.
     fn drain_journals(&mut self, journals: &mut [VolumeJournal]) -> Result<()> {
-        let scope = Scope {
-            roots: &self.roots,
-            exclusions: &self.exclusions,
-            cancel: &self.stop,
-        };
+        let scope = self.coverage.scope();
         let mut cursors_moved = false;
         for _ in 0..MAX_JOURNAL_READS_PER_POLL {
             if scope.cancelled() {
@@ -206,16 +197,11 @@ fn scanner_loop(mut scanner: Scanner) {
             }
         }
         if !changed_paths.is_empty() {
-            let scope = Scope {
-                roots: &scanner.roots,
-                exclusions: &scanner.exclusions,
-                cancel: &scanner.stop,
-            };
             incremental_scan(
                 &scanner.shared,
                 &mut scanner.persistence,
                 &changed_paths,
-                &scope,
+                &scanner.coverage.scope(),
             );
         }
         scanner.persistence.retry_snapshot(&scanner.shared);
@@ -277,6 +263,7 @@ mod tests {
     use crate::windows::state::State;
     use crate::windows::test_support::TempDir;
     use compass_core::Store;
+    use std::sync::atomic::Ordering;
     use std::sync::RwLock;
 
     #[test]

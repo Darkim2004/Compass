@@ -1,9 +1,12 @@
 //! What is indexed, and the path-identity comparisons that decide it.
 
+use anyhow::Result;
 use compass_core::{descendant_key_range, path_identity_key};
+use compass_windows::{scan_with_cancel, ScanResult};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// What is indexed, plus the cancellation flag for long walks.
 pub(super) struct Scope<'a> {
@@ -19,6 +22,29 @@ impl Scope<'_> {
 
     pub(super) fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Walk `roots` with this scope's exclusions, stopping on cancellation.
+    pub(super) fn walk(&self, roots: &[PathBuf]) -> Result<ScanResult> {
+        scan_with_cancel(roots, self.exclusions, self.cancel)
+    }
+}
+
+/// The indexing worker's own roots, exclusions and stop flag, lent out as a
+/// `Scope` for each pass.
+pub(super) struct OwnedScope {
+    pub(super) roots: Vec<PathBuf>,
+    pub(super) exclusions: Vec<PathBuf>,
+    pub(super) stop: Arc<AtomicBool>,
+}
+
+impl OwnedScope {
+    pub(super) fn scope(&self) -> Scope<'_> {
+        Scope {
+            roots: &self.roots,
+            exclusions: &self.exclusions,
+            cancel: &self.stop,
+        }
     }
 }
 
