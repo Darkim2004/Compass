@@ -111,15 +111,7 @@ impl State {
             .chain(self.scan_notices.iter())
             .chain(self.notices.values())
             .chain(self.path_notices.values());
-        if total <= MAX_STATUS_WARNINGS {
-            return all.cloned().collect();
-        }
-        let mut warnings: Vec<String> = all.take(MAX_STATUS_WARNINGS - 1).cloned().collect();
-        warnings.push(format!(
-            "{} additional warnings omitted",
-            total - (MAX_STATUS_WARNINGS - 1)
-        ));
-        warnings
+        bounded(total, all.cloned())
     }
 
     pub(super) fn status(&self) -> Status {
@@ -235,13 +227,20 @@ fn now_unix() -> Option<i64> {
         .map(|d| d.as_secs() as i64)
 }
 
-fn bounded_warnings(mut warnings: Vec<String>) -> Vec<String> {
-    if warnings.len() > MAX_STATUS_WARNINGS {
-        let omitted = warnings.len() - (MAX_STATUS_WARNINGS - 1);
-        warnings.truncate(MAX_STATUS_WARNINGS - 1);
-        warnings.push(format!("{omitted} additional warnings omitted"));
+fn bounded_warnings(warnings: Vec<String>) -> Vec<String> {
+    bounded(warnings.len(), warnings.into_iter())
+}
+
+/// At most `MAX_STATUS_WARNINGS` of the `total` warnings, the last one
+/// replaced by a count of those omitted. Takes no more than it keeps.
+fn bounded(total: usize, warnings: impl Iterator<Item = String>) -> Vec<String> {
+    if total <= MAX_STATUS_WARNINGS {
+        return warnings.collect();
     }
-    warnings
+    let kept = MAX_STATUS_WARNINGS - 1;
+    let mut bounded: Vec<String> = warnings.take(kept).collect();
+    bounded.push(format!("{} additional warnings omitted", total - kept));
+    bounded
 }
 
 #[cfg(test)]
@@ -287,5 +286,26 @@ mod tests {
         state.apply_delta(delta.finish());
         assert!(state.complete());
         assert_eq!(state.warnings().len(), 3);
+    }
+
+    #[test]
+    fn warnings_beyond_the_limit_are_counted_instead_of_listed() {
+        let many: Vec<String> = (0..40).map(|i| format!("warning {i}")).collect();
+        let scan = bounded_warnings(many.clone());
+        assert_eq!(scan.len(), MAX_STATUS_WARNINGS);
+        assert_eq!(
+            scan[..MAX_STATUS_WARNINGS - 1],
+            many[..MAX_STATUS_WARNINGS - 1]
+        );
+        assert_eq!(scan.last().unwrap(), "9 additional warnings omitted");
+        assert_eq!(bounded_warnings(many[..32].to_vec()), many[..32]);
+
+        // Status warnings combine sources under the same limit.
+        let mut state = State::new(Vec::new());
+        state.scan_warnings = scan;
+        state.set_issue("persist", Some("cannot persist".into()));
+        let warnings = state.warnings();
+        assert_eq!(warnings.len(), MAX_STATUS_WARNINGS);
+        assert_eq!(warnings.last().unwrap(), "2 additional warnings omitted");
     }
 }
