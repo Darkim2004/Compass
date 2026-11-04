@@ -35,3 +35,32 @@ pub fn parse_launch_args(args: &[String]) -> Result<Launch> {
 pub fn service_launch_arguments() -> Vec<std::ffi::OsString> {
     vec![SERVICE_LAUNCH_ARGUMENT.into()]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installer_launch_arguments_select_service_mode() {
+        let args: Vec<String> = service_launch_arguments()
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect();
+        assert_eq!(parse_launch_args(&args).unwrap(), Launch::Service);
+    }
+
+    #[test]
+    fn launch_arguments_cover_every_mode() {
+        let parse = |args: &[&str]| {
+            parse_launch_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(parse(&[]).unwrap(), Launch::Service);
+        assert_eq!(parse(&["--foreground"]).unwrap(), Launch::Foreground);
+        assert_eq!(
+            parse(&["--uninstall"]).unwrap(),
+            Launch::Manage("uninstall".into())
+        );
+        assert!(parse(&["--bogus"]).is_err());
+        assert!(parse(&["--service", "--foreground"]).is_err());
+    }
+}

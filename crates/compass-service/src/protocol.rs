@@ -150,3 +150,42 @@ pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::entry;
+
+    #[test]
+    fn large_search_round_trips_across_frames() {
+        let entries = (0..25_000)
+            .map(|i| {
+                entry(&format!(
+                    "C:\\{}\\{i}\\report.txt",
+                    "long-directory".repeat(15)
+                ))
+            })
+            .collect::<Vec<_>>();
+        let expected = entries.clone();
+        let mut bytes = Vec::new();
+        write_reply(
+            &mut bytes,
+            &Reply::Search(compass_core::Response::new(entries)),
+        )
+        .unwrap();
+        assert!(bytes.len() > MAX_MESSAGE);
+        let Reply::Search(response) = read_reply_frames(&mut std::io::Cursor::new(bytes)).unwrap()
+        else {
+            panic!("expected search");
+        };
+        assert_eq!(response.entries, expected);
+        assert!(response.complete);
+    }
+
+    #[test]
+    fn malformed_frame_order_is_rejected() {
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &WireReply::SearchEnd).unwrap();
+        assert!(read_reply_frames(&mut std::io::Cursor::new(bytes)).is_err());
+    }
+}

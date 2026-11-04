@@ -177,3 +177,50 @@ pub(super) fn protect_directory(dir: &Path, sddl: &str) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::client::open_pipe_client;
+    use crate::windows::test_support::{start_test_server, stop_test_server};
+    use std::os::windows::io::AsRawHandle;
+
+    #[test]
+    fn clients_refuse_pipes_owned_by_untrusted_accounts() {
+        let (name, stop, server) = start_test_server(Vec::new());
+        let client = open_pipe_client(&name).unwrap();
+        let handle = client.as_raw_handle() as HANDLE;
+        // Foreground overrides accept a pipe owned by the current user.
+        verify_server_owner(handle, true, &name).unwrap();
+
+        // Without that allowance only SYSTEM or Administrators may own the pipe.
+        // This test process owns it, so the outcome depends on its elevation.
+        let mut owner: PSID = null_mut();
+        let mut descriptor = null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        assert_eq!(status, 0);
+        let privileged_owner = unsafe {
+            IsWellKnownSid(owner, WinLocalSystemSid) != 0
+                || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+        };
+        unsafe { LocalFree(descriptor as _) };
+        let strict = verify_server_owner(handle, false, &name);
+        assert_eq!(strict.is_ok(), privileged_owner, "{strict:?}");
+        if let Err(err) = strict {
+            assert!(err.to_string().contains("refusing to use"));
+        }
+        drop(client);
+        stop_test_server(&name, &stop, server);
+    }
+}

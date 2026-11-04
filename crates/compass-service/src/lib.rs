@@ -12,6 +12,8 @@ use anyhow::Result;
 mod launch;
 mod log;
 mod protocol;
+#[cfg(test)]
+mod test_support;
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg(windows)]
@@ -47,33 +49,4 @@ pub fn run_foreground() -> Result<()> {
 /// Dispatch the process to the Windows Service Control Manager.
 pub fn run_service() -> Result<()> {
     platform::run_service()
-}
-
-#[cfg(test)]
-mod launch_tests {
-    use super::*;
-
-    #[test]
-    fn installer_launch_arguments_select_service_mode() {
-        let args: Vec<String> = service_launch_arguments()
-            .into_iter()
-            .map(|arg| arg.into_string().unwrap())
-            .collect();
-        assert_eq!(parse_launch_args(&args).unwrap(), Launch::Service);
-    }
-
-    #[test]
-    fn launch_arguments_cover_every_mode() {
-        let parse = |args: &[&str]| {
-            parse_launch_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
-        };
-        assert_eq!(parse(&[]).unwrap(), Launch::Service);
-        assert_eq!(parse(&["--foreground"]).unwrap(), Launch::Foreground);
-        assert_eq!(
-            parse(&["--uninstall"]).unwrap(),
-            Launch::Manage("uninstall".into())
-        );
-        assert!(parse(&["--bogus"]).is_err());
-        assert!(parse(&["--service", "--foreground"]).is_err());
-    }
 }

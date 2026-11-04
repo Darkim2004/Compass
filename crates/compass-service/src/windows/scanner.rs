@@ -300,3 +300,55 @@ fn dedupe_paths(paths: &[PathBuf], roots: &[PathBuf], exclusions: &[PathBuf]) ->
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::state::State;
+    use crate::windows::test_support::TempDir;
+    use compass_core::Store;
+    use std::sync::RwLock;
+
+    #[test]
+    fn scanner_stops_promptly_while_a_client_still_holds_a_rebuild_sender() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        for index in 0..20 {
+            std::fs::write(root.join(format!("{index}.txt")), "x").unwrap();
+        }
+        let shared = Arc::new(RwLock::new(State::new(Vec::new())));
+        let (scan_tx, scan_rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let scanner = start_scanner(
+            Arc::clone(&shared),
+            Persistence::new(Store::in_memory().unwrap()),
+            scan_rx,
+            vec![root.clone()],
+            Vec::new(),
+            temp.0.join("data"),
+            false,
+            Arc::clone(&stop),
+        )
+        .unwrap();
+        scan_tx.send(ScanTrigger::Full).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while shared.read().unwrap().search.len() < 21 {
+            assert!(Instant::now() < deadline, "initial scan never finished");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // `scan_tx` stays alive, like a pipe client thread blocked on a read.
+        stop.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !scanner.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "scanner ignored the stop request"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        scanner.join().unwrap();
+        drop(scan_tx);
+    }
+}

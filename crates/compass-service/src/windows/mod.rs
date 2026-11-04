@@ -18,7 +18,7 @@ mod volume;
 mod watch;
 
 #[cfg(test)]
-mod tests;
+mod test_support;
 
 pub(crate) use client::request;
 pub(crate) use host::{run_foreground, run_service};

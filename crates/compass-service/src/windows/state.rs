@@ -174,3 +174,49 @@ pub(super) fn bounded_warnings(mut warnings: Vec<String>) -> Vec<String> {
     }
     warnings
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::entry;
+    use crate::windows::delta::Delta;
+    use std::path::Path;
+
+    #[test]
+    fn path_issues_clear_when_the_path_is_indexed_or_removed() {
+        let mut state = State::new(vec![entry("C:\\w\\a.txt"), entry("C:\\w\\b.txt")]);
+        state.scan_complete = true;
+        assert!(state.complete());
+
+        let mut delta = Delta::default();
+        delta.issue(Path::new("C:\\w\\a.txt"), "access denied".into());
+        delta.issue(Path::new("C:\\w\\b.txt"), "access denied".into());
+        state.apply_delta(delta.finish());
+        assert!(!state.complete());
+        assert_eq!(state.warnings().len(), 2);
+
+        let mut delta = Delta::default();
+        delta.upsert(entry("C:\\W\\A.TXT"));
+        state.apply_delta(delta.finish());
+        assert_eq!(state.warnings(), vec!["access denied".to_string()]);
+
+        let mut delta = Delta::default();
+        delta.remove(Path::new("C:\\w"));
+        state.apply_delta(delta.finish());
+        assert!(state.complete());
+        assert_eq!(state.search.len(), 0);
+    }
+
+    #[test]
+    fn notices_are_reported_without_making_the_index_incomplete() {
+        let mut state = State::new(vec![entry("C:\\w\\a.txt")]);
+        state.scan_complete = true;
+        state.scan_notices = vec!["skipped 1 entry with a non-Unicode name".into()];
+        state.set_notice("non-unicode:c:", Some("skipped 2 changed entries".into()));
+        let mut delta = Delta::default();
+        delta.notice(Path::new("C:\\w"), "skipped an entry under C:\\w".into());
+        state.apply_delta(delta.finish());
+        assert!(state.complete());
+        assert_eq!(state.warnings().len(), 3);
+    }
+}

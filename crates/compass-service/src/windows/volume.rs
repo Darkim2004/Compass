@@ -213,3 +213,69 @@ impl VolumeTree {
         self.anchors.remove(&id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use compass_windows::NtfsRecord;
+
+    fn record(id: u64, parent: u64, name: &str, attributes: u32) -> NtfsRecord {
+        NtfsRecord {
+            file_reference_number: id,
+            parent_file_reference_number: parent,
+            name: name.into(),
+            name_is_unicode: true,
+            attributes,
+        }
+    }
+
+    #[test]
+    fn volume_tree_derives_paths_and_rejects_orphans_and_cycles() {
+        let snapshot = VolumeSnapshot {
+            volume_root: PathBuf::from("C:\\"),
+            root_file_reference_number: 5,
+            records: vec![
+                record(10, 5, "docs", attribute::DIRECTORY),
+                record(11, 10, "a.txt", attribute::ARCHIVE),
+                record(12, 99, "orphan.txt", 0),
+                record(20, 21, "loop-a", attribute::DIRECTORY),
+                record(21, 20, "loop-b", attribute::DIRECTORY),
+            ],
+        };
+        let (mut tree, mut entries, skipped) = VolumeTree::from_snapshot(snapshot, |_| true);
+        entries.sort_by(|left, right| left.path.cmp(&right.path));
+        let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, vec!["C:\\docs", "C:\\docs\\a.txt"]);
+        assert_eq!(skipped, 0);
+        assert!(entries[0].is_dir && !entries[1].is_dir);
+        assert!(matches!(tree.path_of(20), Err(Unresolved::TooDeep)));
+        assert!(matches!(tree.path_of(12), Err(Unresolved::Missing(99))));
+
+        // Renaming a directory is one update; descendants follow automatically.
+        tree.insert(10, 5, "papers", true);
+        assert_eq!(
+            tree.path_of(11).ok(),
+            Some(PathBuf::from("C:\\papers\\a.txt"))
+        );
+    }
+
+    #[test]
+    fn non_unicode_names_are_skipped_when_building_the_tree() {
+        let mut bad = record(10, 5, "\u{FFFD}dir", attribute::DIRECTORY);
+        bad.name_is_unicode = false;
+        let snapshot = VolumeSnapshot {
+            volume_root: PathBuf::from("C:\\"),
+            root_file_reference_number: 5,
+            records: vec![
+                bad,
+                record(11, 10, "inside.txt", 0),
+                record(12, 5, "fine.txt", 0),
+            ],
+        };
+        let (tree, entries, skipped) = VolumeTree::from_snapshot(snapshot, |_| true);
+        let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, vec!["C:\\fine.txt"]);
+        assert_eq!(skipped, 1);
+        assert!(matches!(tree.path_of(11), Err(Unresolved::NonUnicode)));
+    }
+}

@@ -84,3 +84,29 @@ pub(super) fn watch_targets(
         .cloned()
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::volume::VolumeTree;
+    use compass_windows::UsnCursor;
+
+    #[test]
+    fn watch_targets_skip_roots_on_journaled_volumes() {
+        let journals = vec![VolumeJournal::new(
+            PathBuf::from("C:\\"),
+            UsnCursor {
+                journal_id: 0,
+                next_usn: 0,
+            },
+            VolumeTree::new(PathBuf::from("C:\\"), 5),
+        )];
+        let roots = vec![PathBuf::from("c:\\Users"), PathBuf::from("D:\\data")];
+        assert_eq!(
+            watch_targets(&roots, &journals, true),
+            vec![PathBuf::from("D:\\data")]
+        );
+        assert_eq!(watch_targets(&roots, &journals, false), roots);
+        assert_eq!(watch_targets(&roots, &[], true), roots);
+    }
+}

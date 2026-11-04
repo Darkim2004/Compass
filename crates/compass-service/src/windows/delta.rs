@@ -97,3 +97,29 @@ fn summarize(messages: &[String]) -> Option<String> {
         count => format!("{first} (and {} more)", count - 1),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::entry;
+
+    #[test]
+    fn delta_batches_match_sequential_application() {
+        let mut delta = Delta::default();
+        delta.upsert(entry("C:\\w\\a.txt"));
+        delta.issue(Path::new("C:\\w\\b.txt"), "denied".into());
+        delta.remove(Path::new("C:\\W"));
+        delta.upsert(entry("C:\\w\\c.txt"));
+        delta.upsert(entry("C:\\w-old\\d.txt"));
+        let parts = delta.finish();
+        let paths: Vec<_> = parts
+            .upserts
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        // a.txt was created then removed with its parent: it must not come back.
+        assert_eq!(paths, vec!["C:\\w-old\\d.txt", "C:\\w\\c.txt"]);
+        assert_eq!(parts.removals, vec!["C:\\W".to_string()]);
+        assert!(parts.path_issues.is_empty());
+    }
+}

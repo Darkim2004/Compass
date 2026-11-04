@@ -295,3 +295,33 @@ fn seed_portable(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::entry;
+    use crate::windows::state::State;
+    use std::sync::{Arc, RwLock};
+
+    #[test]
+    fn partial_publish_keeps_other_volumes_cached_results() {
+        let shared = Arc::new(RwLock::new(State::new(vec![
+            entry("C:\\old\\stale.txt"),
+            entry("D:\\keep\\cached.txt"),
+        ])));
+        publish_partial_volume(
+            &shared,
+            &[PathBuf::from("C:\\")],
+            &[entry("C:\\fresh\\named.txt")],
+        );
+        let state = shared.read().unwrap();
+        let mut paths: Vec<_> = state
+            .search
+            .active_entries()
+            .map(|entry| entry.path.clone())
+            .collect();
+        paths.sort();
+        assert_eq!(paths, vec!["C:\\fresh\\named.txt", "D:\\keep\\cached.txt"]);
+        assert!(state.scan_in_progress);
+    }
+}
