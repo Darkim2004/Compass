@@ -5,10 +5,9 @@ use super::security::client_is_administrator;
 use super::state::SharedState;
 use super::{wide, Handle};
 use crate::log;
-use crate::protocol::{write_reply, MAX_MESSAGE};
+use crate::protocol::{read_request, write_reply};
 use crate::{Reply, Request};
 use anyhow::{anyhow, Context, Result};
-use std::io::Read;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,25 +158,9 @@ fn serve_client(pipe: Handle, shared: SharedState, scan_tx: ScanSignal) -> Resul
     let raw = pipe.0;
     std::mem::forget(pipe);
     let mut stream = unsafe { std::fs::File::from_raw_handle(raw as RawHandle) };
-    let mut size = [0u8; 4];
-    stream.read_exact(&mut size).context("read request size")?;
-    let size = u32::from_le_bytes(size) as usize;
-    if size > MAX_MESSAGE {
-        return write_reply(
-            &mut stream,
-            &Reply::Error("request exceeds protocol limit".into()),
-        );
-    }
-    let mut body = vec![0; size];
-    stream.read_exact(&mut body).context("read request")?;
-    let request: Request = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(err) => {
-            return write_reply(
-                &mut stream,
-                &Reply::Error(format!("invalid request: {err}")),
-            )
-        }
+    let request = match read_request(&mut stream)? {
+        Ok(request) => request,
+        Err(rejection) => return write_reply(&mut stream, &rejection),
     };
     let reply = match request {
         Request::Search(query) => {

@@ -12,7 +12,7 @@ use compass_core::{Entry, SearchRequest};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
-pub(crate) const MAX_MESSAGE: usize = 4 * 1024 * 1024;
+const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Request {
@@ -53,6 +53,29 @@ enum WireReply {
         entries: Vec<Entry>,
     },
     SearchEnd,
+}
+
+/// Client side: send one request.
+pub(crate) fn write_request(stream: &mut impl Write, request: &Request) -> Result<()> {
+    let payload = serde_json::to_vec(request).context("serialize service request")?;
+    if payload.len() > MAX_MESSAGE {
+        bail!("request exceeds the service protocol limit");
+    }
+    write_payload(stream, &payload).context("write service request")
+}
+
+/// Server side: read one request. A request the server cannot accept
+/// yields the error reply to send instead.
+pub(crate) fn read_request(stream: &mut impl Read) -> Result<std::result::Result<Request, Reply>> {
+    let size = read_size(stream).context("read request size")?;
+    if size > MAX_MESSAGE {
+        return Ok(Err(Reply::Error("request exceeds protocol limit".into())));
+    }
+    let body = read_payload(stream, size).context("read request")?;
+    Ok(
+        serde_json::from_slice(&body)
+            .map_err(|err| Reply::Error(format!("invalid request: {err}"))),
+    )
 }
 
 pub(crate) fn write_reply(stream: &mut impl Write, reply: &Reply) -> Result<()> {
@@ -103,26 +126,18 @@ fn write_frame(stream: &mut impl Write, frame: &WireReply) -> Result<()> {
     if payload.len() > MAX_MESSAGE {
         return Err(anyhow!("service reply frame exceeds the protocol limit"));
     }
-    stream.write_all(&(payload.len() as u32).to_le_bytes())?;
-    stream.write_all(&payload)?;
+    write_payload(stream, &payload)?;
     Ok(())
 }
 
 pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
     let mut search: Option<(Vec<Entry>, bool, Vec<String>)> = None;
     loop {
-        let mut size = [0u8; 4];
-        stream
-            .read_exact(&mut size)
-            .context("read service reply size")?;
-        let size = u32::from_le_bytes(size) as usize;
+        let size = read_size(stream).context("read service reply size")?;
         if size > MAX_MESSAGE {
             bail!("service reply frame exceeds the protocol limit");
         }
-        let mut data = vec![0; size];
-        stream
-            .read_exact(&mut data)
-            .context("read service reply frame")?;
+        let data = read_payload(stream, size).context("read service reply frame")?;
         let frame: WireReply =
             serde_json::from_slice(&data).context("decode service reply frame")?;
         match frame {
@@ -149,6 +164,24 @@ pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
             _ => bail!("invalid service reply frame sequence"),
         }
     }
+}
+
+/// Callers check `payload` against `MAX_MESSAGE` first.
+fn write_payload(stream: &mut impl Write, payload: &[u8]) -> std::io::Result<()> {
+    stream.write_all(&(payload.len() as u32).to_le_bytes())?;
+    stream.write_all(payload)
+}
+
+fn read_size(stream: &mut impl Read) -> std::io::Result<usize> {
+    let mut size = [0u8; 4];
+    stream.read_exact(&mut size)?;
+    Ok(u32::from_le_bytes(size) as usize)
+}
+
+fn read_payload(stream: &mut impl Read, size: usize) -> std::io::Result<Vec<u8>> {
+    let mut data = vec![0; size];
+    stream.read_exact(&mut data)?;
+    Ok(data)
 }
 
 #[cfg(test)]
@@ -187,5 +220,25 @@ mod tests {
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &WireReply::SearchEnd).unwrap();
         assert!(read_reply_frames(&mut std::io::Cursor::new(bytes)).is_err());
+    }
+
+    #[test]
+    fn requests_round_trip_and_unacceptable_ones_get_an_error_reply() {
+        let mut bytes = Vec::new();
+        write_request(&mut bytes, &Request::Status).unwrap();
+        let request = read_request(&mut std::io::Cursor::new(bytes)).unwrap();
+        assert!(matches!(request, Ok(Request::Status)));
+
+        let oversized = ((MAX_MESSAGE + 1) as u32).to_le_bytes();
+        let rejected = read_request(&mut std::io::Cursor::new(oversized)).unwrap();
+        assert!(matches!(rejected, Err(Reply::Error(message)) if message.contains("limit")));
+
+        let mut garbage = Vec::new();
+        write_payload(&mut garbage, b"not json").unwrap();
+        let rejected = read_request(&mut std::io::Cursor::new(garbage)).unwrap();
+        assert!(matches!(rejected, Err(Reply::Error(message)) if message.starts_with("invalid")));
+
+        // A truncated stream is a transport failure, not a reply.
+        assert!(read_request(&mut std::io::Cursor::new([1u8, 0])).is_err());
     }
 }

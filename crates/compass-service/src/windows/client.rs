@@ -2,10 +2,9 @@
 
 use super::security::verify_server_owner;
 use super::{wide, PIPE_NAME};
-use crate::protocol::{read_reply_frames, MAX_MESSAGE};
+use crate::protocol::{read_reply_frames, write_request};
 use crate::{Reply, Request};
-use anyhow::{bail, Context, Result};
-use std::io::Write;
+use anyhow::{Context, Result};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -35,14 +34,7 @@ pub(super) fn request_on(pipe_name: &str, request: Request) -> Result<Reply> {
     )?;
     // Byte-mode pipes already use byte read mode. Changing handle state
     // would require extra attribute-write rights that search clients do not need.
-    let payload = serde_json::to_vec(&request).context("serialize service request")?;
-    if payload.len() > MAX_MESSAGE {
-        bail!("request exceeds the service protocol limit");
-    }
-    stream
-        .write_all(&(payload.len() as u32).to_le_bytes())
-        .and_then(|_| stream.write_all(&payload))
-        .context("write service request")?;
+    write_request(&mut stream, &request)?;
     read_reply_frames(&mut stream)
 }
 
