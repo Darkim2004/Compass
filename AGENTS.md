@@ -26,6 +26,32 @@ The other binary is `compass-service`. Both must be built and kept together for
 installation. Release settings use thin LTO, one codegen unit, and stripping.
 There is no separate filesystem-provider trait or Linux daemon yet.
 
+### Service crate layout
+
+`lib.rs` is only the public facade (re-exports plus `request`,
+`manage_service`, `run_foreground`, `run_service`) and picks a platform module.
+Portable modules: `launch` (argument parsing), `protocol` (IPC types and the
+length-prefixed framing for both requests and replies; its tests run on Linux),
+`log`, and `unsupported` (non-Windows stubs). Everything else lives in
+`windows/`, one file per responsibility:
+
+- host lifecycle: `host` (SCM/foreground startup and shutdown), `config`
+  (data directory, `config.json`, environment overrides), `install` (SCM
+  commands);
+- IPC: `client`, `server`, `security` (pipe-owner checks, client
+  authorization, ACLs, `LocalMemory`/`security_descriptor` helpers);
+- index state: `state` (`State` and its conditions; fields are private and
+  every transition is a method), `delta`, `scope` (path identity, `Scope`,
+  `OwnedScope`), `persistence`;
+- indexing: `scanner` (worker loop), `seed` (full scans), `journal` (USN
+  replay), `volume` (`VolumeTree`), `watch` (notify watcher and watch issues),
+  `metadata`.
+
+Unit tests live in each module's `#[cfg(test)] mod tests`. Shared fixtures are
+in `test_support.rs` and `windows/test_support.rs`. `state`, `delta`, `scope`
+and `persistence` have no Windows API dependencies, but they still sit under
+`windows/` until a second platform needs them.
+
 ### Records, search, and persistence
 
 - `Entry` contains Unicode `String` path/name, optional size and creation/
@@ -161,8 +187,10 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
 
 ### 2. Build Linux support through explicit platform boundaries
 
-- First split the large service module into reusable indexing orchestration,
-  protocol/query handling, storage, and platform host/transport modules. Move the
+- The service is split into per-responsibility modules (see "Service crate
+  layout"), and `protocol` is already portable. Next, move the platform-neutral
+  index modules (`state`, `delta`, `scope`, `persistence`) out of `windows/`
+  into shared orchestration, keeping host/transport code per platform. Move the
   portable scanner out of the Windows-named crate when it gains a second consumer.
   Introduce small snapshot/change-provider interfaces where concrete reuse needs
   them; keep raw OS handles and journal structures in platform adapters.
@@ -226,8 +254,10 @@ cargo test -p compass-windows live_ntfs -- --ignored --nocapture
 
 The live NTFS test requires an administrator token and NTFS temporary directory;
 it creates/removes its own files and does not modify journal configuration.
-Last verified (2026-11-04): 51 automated tests passed, release build and release
-smoke passed, formatting/Clippy passed. Journal replay logic is unit-tested with
+Last verified (2026-11-04, after the service module split): 54 automated tests
+passed, release build and release smoke passed, formatting/Clippy passed; in WSL,
+`cargo clippy -p compass-service --all-targets -- -D warnings` and the portable
+service tests passed. Journal replay logic is unit-tested with
 synthetic records against real temporary directories, but the live raw-volume
 NTFS test previously returned Win32 error 5 and was not rerun; installed SCM
 lifecycle remains untested. Revalidate after changes instead of relying on these
