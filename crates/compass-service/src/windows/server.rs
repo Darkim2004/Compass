@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Pipes::{
 /// Wait for a client on `pipe`. `Ok(false)` means a client connected and
 /// closed before the wait began (ERROR_NO_DATA): the instance is unusable
 /// but the listener is healthy.
-pub(super) fn accept_client(pipe: &Handle) -> std::io::Result<bool> {
+fn accept_client(pipe: &Handle) -> std::io::Result<bool> {
     if unsafe { ConnectNamedPipe(pipe.0, null_mut()) } != 0 {
         return Ok(true);
     }
@@ -104,7 +104,7 @@ fn listener_backoff(failures: &mut u32, error: &anyhow::Error) {
     thread::sleep(Duration::from_millis(50u64 << (*failures).min(5)));
 }
 
-pub(super) fn create_pipe(pipe_name: &str, first_instance: bool) -> Result<Handle> {
+fn create_pipe(pipe_name: &str, first_instance: bool) -> Result<Handle> {
     // Authenticated Users can query; client-token authorization below
     // limits rebuild to elevated Administrators. Remote clients are also
     // rejected by PIPE_REJECT_REMOTE_CLIENTS.
@@ -184,12 +184,8 @@ fn serve_client(pipe: Handle, shared: SharedState, scan_tx: ScanSignal) -> Resul
             let state = shared
                 .read()
                 .map_err(|_| anyhow!("service state lock poisoned"))?;
-            match state.search.search(&query) {
-                Ok(entries) => Reply::Search(compass_core::Response {
-                    entries,
-                    complete: state.complete(),
-                    warnings: state.warnings(),
-                }),
+            match state.query(&query) {
+                Ok(response) => Reply::Search(response),
                 Err(err) => Reply::Error(format!("search failed: {err:#}")),
             }
         }

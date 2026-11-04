@@ -11,7 +11,6 @@ use super::state::SharedState;
 use super::watch::{watch_targets, WatchSet, WatchSignal};
 use anyhow::{Context, Result};
 use compass_windows::{query_usn_cursor, volume_root};
-use notify::RecommendedWatcher;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -42,36 +41,7 @@ pub(super) fn start_scanner(
     ntfs_enabled: bool,
     stop: Arc<AtomicBool>,
 ) -> Result<thread::JoinHandle<()>> {
-    let (watch_tx, watch_rx) = mpsc::channel::<WatchSignal>();
-    let excluded_for_callback = data_directory.clone();
-    let watcher: RecommendedWatcher =
-        notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
-            Err(err) => {
-                let _ = watch_tx.send(WatchSignal::Rescan(format!(
-                    "filesystem watcher error: {err}"
-                )));
-            }
-            Ok(event) => {
-                if matches!(event.kind, notify::EventKind::Other) {
-                    let _ = watch_tx.send(WatchSignal::Rescan(
-                        "filesystem watcher reported possible event loss".into(),
-                    ));
-                }
-                let paths: Vec<_> = event
-                    .paths
-                    .into_iter()
-                    .filter(|path| !path.starts_with(&excluded_for_callback))
-                    .collect();
-                if !paths.is_empty() {
-                    let _ = watch_tx.send(WatchSignal::Paths(paths));
-                }
-            }
-        })
-        .context("create filesystem watcher")?;
-    let mut watches = WatchSet {
-        watcher,
-        watched: Vec::new(),
-    };
+    let (mut watches, watch_rx) = WatchSet::new(data_directory.clone())?;
     // Watch before the first scan so changes during it are not missed.
     // Journaled volumes need no watch: replay starts at a cursor taken
     // before their enumeration.
@@ -333,7 +303,7 @@ mod tests {
         .unwrap();
         scan_tx.send(ScanTrigger::Full).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while shared.read().unwrap().search.len() < 21 {
+        while shared.read().unwrap().status().indexed_entries < 21 {
             assert!(Instant::now() < deadline, "initial scan never finished");
             thread::sleep(Duration::from_millis(10));
         }

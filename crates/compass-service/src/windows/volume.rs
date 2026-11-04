@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 /// Deeper parent chains than this are treated as corrupt (or cyclic).
 const MAX_PATH_DEPTH: usize = 1024;
 
-pub(super) struct Node {
+struct Node {
     parent: u64,
     name: Box<str>,
     /// False when `name` is a lossy stand-in for a non-Unicode name.
     unicode: bool,
 }
 
-pub(super) enum Unresolved {
+enum Unresolved {
     Missing(u64),
     TooDeep,
     NonUnicode,
@@ -38,7 +38,7 @@ pub(super) enum Unplaced {
 pub(super) struct VolumeTree {
     root: PathBuf,
     root_id: u64,
-    pub(super) nodes: HashMap<u64, Node>,
+    nodes: HashMap<u64, Node>,
     /// Paths of directories missing from `nodes`, resolved by file ID.
     anchors: HashMap<u64, PathBuf>,
 }
@@ -144,7 +144,17 @@ impl VolumeTree {
         path
     }
 
-    pub(super) fn path_of(&self, id: u64) -> std::result::Result<PathBuf, Unresolved> {
+    /// The path of `id` if every ancestor is known and named in Unicode.
+    pub(super) fn known_path(&self, id: u64) -> Option<PathBuf> {
+        self.path_of(id).ok()
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains(&self, id: u64) -> bool {
+        self.nodes.contains_key(&id)
+    }
+
+    fn path_of(&self, id: u64) -> std::result::Result<PathBuf, Unresolved> {
         let mut names = Vec::new();
         let mut current = id;
         let mut path = loop {

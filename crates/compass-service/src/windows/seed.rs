@@ -4,7 +4,7 @@ use super::journal::{record_cursor_save, save_journal_cursors, VolumeJournal};
 use super::metadata::entry_from_path;
 use super::persistence::Persistence;
 use super::scope::{path_eq, path_is_under, Scope};
-use super::state::{bounded_warnings, now_unix, SharedState, PERSIST_ISSUE, WATCH_ISSUE};
+use super::state::{FullScan, SharedState};
 use super::volume::VolumeTree;
 use crate::log;
 use compass_core::{path_identity_key, Entry, SearchIndex};
@@ -38,7 +38,7 @@ pub(super) fn scan_all(
         None => log::info("full scan started"),
     }
     if let Ok(mut state) = shared.write() {
-        state.scan_in_progress = true;
+        state.begin_full_scan();
     }
     let mut seed = if ntfs_enabled {
         seed_ntfs(shared, scope)
@@ -74,24 +74,16 @@ pub(super) fn scan_all(
         .map(|err| format!("failed to persist index; will retry: {err:#}"));
     let indexed = seed.entries.len();
     let warning_count = seed.warnings.len();
-    let search = SearchIndex::new(seed.entries);
+    let scan = FullScan {
+        index: SearchIndex::new(seed.entries),
+        warnings: seed.warnings,
+        notices: seed.notices,
+        complete: !seed.incomplete,
+        rescan_reason,
+        persist_error,
+    };
     if let Ok(mut state) = shared.write() {
-        state.search = search;
-        state.last_scan_unix = now_unix();
-        if rescan_reason.is_some() {
-            state.last_rescan_reason = rescan_reason;
-        }
-        state.scan_warnings = bounded_warnings(seed.warnings);
-        state.scan_notices = bounded_warnings(seed.notices);
-        state.scan_in_progress = false;
-        state.scan_complete = !seed.incomplete;
-        // A full scan reconciles every per-path and journal condition.
-        // Watch conditions are re-evaluated by the caller's watch sync.
-        state.path_issues.clear();
-        state.path_notices.clear();
-        state.notices.clear();
-        state.issues.retain(|key, _| key.starts_with(WATCH_ISSUE));
-        state.set_issue(PERSIST_ISSUE, persist_error);
+        state.finish_full_scan(scan);
     }
     log::info(&format!(
         "full scan finished in {:.1?}: {indexed} entries, {warning_count} warnings, \
@@ -245,14 +237,9 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
 /// or already-seeded result. The new index is built without holding the
 /// lock; only the scanner thread modifies the index, so the snapshot
 /// taken under the read lock is still current when it is swapped in.
-pub(super) fn publish_partial_volume(
-    shared: &SharedState,
-    volume_roots: &[PathBuf],
-    named: &[Entry],
-) {
+fn publish_partial_volume(shared: &SharedState, volume_roots: &[PathBuf], named: &[Entry]) {
     let mut entries: Vec<Entry> = match shared.read() {
         Ok(state) => state
-            .search
             .active_entries()
             .filter(|entry| {
                 !volume_roots
@@ -264,11 +251,9 @@ pub(super) fn publish_partial_volume(
         Err(_) => return,
     };
     entries.extend(named.iter().cloned());
-    let search = SearchIndex::new(entries);
+    let index = SearchIndex::new(entries);
     if let Ok(mut state) = shared.write() {
-        state.search = search;
-        state.scan_in_progress = true;
-        state.scan_warnings = vec!["NTFS names loaded; metadata scan is in progress".into()];
+        state.publish_partial(index);
     }
 }
 
@@ -316,12 +301,11 @@ mod tests {
         );
         let state = shared.read().unwrap();
         let mut paths: Vec<_> = state
-            .search
             .active_entries()
             .map(|entry| entry.path.clone())
             .collect();
         paths.sort();
         assert_eq!(paths, vec!["C:\\fresh\\named.txt", "D:\\keep\\cached.txt"]);
-        assert!(state.scan_in_progress);
+        assert!(state.status().scan_in_progress);
     }
 }

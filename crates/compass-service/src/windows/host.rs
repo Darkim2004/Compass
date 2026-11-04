@@ -1,7 +1,7 @@
 //! Host lifecycle: SCM or foreground startup, worker threads and shutdown.
 
 use super::client::connect_wakeup_pipe;
-use super::config::{data_dir, load_config, resolve_scopes, store_path};
+use super::config::{configured_scopes, data_dir, store_path};
 use super::persistence::Persistence;
 use super::scanner::{start_scanner, ScanTrigger};
 use super::scope::path_eq;
@@ -129,8 +129,7 @@ fn host(
     let entries = store.load_entries().context("load service index")?;
     let shared = Arc::new(RwLock::new(State::new(entries)));
     let (scan_tx, scan_rx) = mpsc::channel::<ScanTrigger>();
-    let config = load_config(&dir, foreground)?;
-    let (roots, mut exclusions) = resolve_scopes(config, foreground)?;
+    let (roots, mut exclusions) = configured_scopes(&dir, foreground)?;
     if !exclusions.iter().any(|excluded| path_eq(excluded, &dir)) {
         exclusions.push(dir.clone());
     }

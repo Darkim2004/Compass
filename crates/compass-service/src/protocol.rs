@@ -43,7 +43,7 @@ pub struct Status {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) enum WireReply {
+enum WireReply {
     Single(Reply),
     SearchStart {
         complete: bool,
@@ -98,7 +98,7 @@ pub(crate) fn write_reply(stream: &mut impl Write, reply: &Reply) -> Result<()> 
     }
 }
 
-pub(crate) fn write_frame(stream: &mut impl Write, frame: &WireReply) -> Result<()> {
+fn write_frame(stream: &mut impl Write, frame: &WireReply) -> Result<()> {
     let payload = serde_json::to_vec(frame).context("serialize service reply frame")?;
     if payload.len() > MAX_MESSAGE {
         return Err(anyhow!("service reply frame exceeds the protocol limit"));

@@ -4,7 +4,8 @@ use super::delta::DeltaParts;
 use super::scope::remove_key_subtree;
 use crate::log;
 use crate::Status;
-use compass_core::{path_identity_key, Entry, SearchIndex};
+use anyhow::Result;
+use compass_core::{path_identity_key, Entry, Response, SearchIndex, SearchRequest};
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,6 +21,17 @@ pub(super) const NON_UNICODE_NOTICE: &str = "non-unicode:";
 
 pub(super) type SharedState = Arc<RwLock<State>>;
 
+/// What a finished full scan publishes; see `State::finish_full_scan`.
+pub(super) struct FullScan {
+    pub(super) index: SearchIndex,
+    pub(super) warnings: Vec<String>,
+    pub(super) notices: Vec<String>,
+    pub(super) complete: bool,
+    /// Recorded as the last rescan reason when present.
+    pub(super) rescan_reason: Option<String>,
+    pub(super) persist_error: Option<String>,
+}
+
 /// Live index plus the conditions that decide whether it is complete.
 ///
 /// Completeness combines the last full scan with unresolved conditions
@@ -29,21 +41,21 @@ pub(super) type SharedState = Arc<RwLock<State>>;
 /// as skipped non-Unicode names) are reported but never make the index
 /// incomplete: they describe policy, not a coverage gap.
 pub(super) struct State {
-    pub(super) search: SearchIndex,
-    pub(super) last_scan_unix: Option<i64>,
-    pub(super) last_rescan_reason: Option<String>,
-    pub(super) scan_in_progress: bool,
-    pub(super) scan_complete: bool,
-    pub(super) scan_warnings: Vec<String>,
-    pub(super) scan_notices: Vec<String>,
+    search: SearchIndex,
+    last_scan_unix: Option<i64>,
+    last_rescan_reason: Option<String>,
+    scan_in_progress: bool,
+    scan_complete: bool,
+    scan_warnings: Vec<String>,
+    scan_notices: Vec<String>,
     /// Keyed by path identity.
-    pub(super) path_issues: BTreeMap<String, String>,
+    path_issues: BTreeMap<String, String>,
     /// Keyed by category (see the `*_ISSUE` constants).
-    pub(super) issues: BTreeMap<String, String>,
+    issues: BTreeMap<String, String>,
     /// Keyed by path identity.
-    pub(super) path_notices: BTreeMap<String, String>,
+    path_notices: BTreeMap<String, String>,
     /// Keyed by category (see the `*_NOTICE` constants).
-    pub(super) notices: BTreeMap<String, String>,
+    notices: BTreeMap<String, String>,
 }
 
 impl State {
@@ -63,14 +75,28 @@ impl State {
         }
     }
 
-    pub(super) fn complete(&self) -> bool {
+    /// Live (not tombstoned) entries.
+    pub(super) fn active_entries(&self) -> impl Iterator<Item = &Entry> {
+        self.search.active_entries()
+    }
+
+    /// Run a search, reporting the index's current completeness with it.
+    pub(super) fn query(&self, request: &SearchRequest) -> Result<Response> {
+        Ok(Response {
+            entries: self.search.search(request)?,
+            complete: self.complete(),
+            warnings: self.warnings(),
+        })
+    }
+
+    fn complete(&self) -> bool {
         self.scan_complete
             && !self.scan_in_progress
             && self.path_issues.is_empty()
             && self.issues.is_empty()
     }
 
-    pub(super) fn warnings(&self) -> Vec<String> {
+    fn warnings(&self) -> Vec<String> {
         let total = self.scan_warnings.len()
             + self.issues.len()
             + self.path_issues.len()
@@ -115,6 +141,48 @@ impl State {
         set_condition(&mut self.notices, key.into(), message, log::Level::Info);
     }
 
+    /// Replace the watch conditions with `updates`, one per watched root.
+    /// Conditions of roots that are no longer watched are dropped.
+    pub(super) fn replace_watch_issues(&mut self, updates: Vec<(String, Option<String>)>) {
+        self.issues.retain(|key, _| {
+            !key.starts_with(WATCH_ISSUE) || updates.iter().any(|(watched, _)| watched == key)
+        });
+        for (key, message) in updates {
+            self.set_issue(key, message);
+        }
+    }
+
+    pub(super) fn begin_full_scan(&mut self) {
+        self.scan_in_progress = true;
+    }
+
+    /// Make one volume's names searchable before its metadata is known.
+    pub(super) fn publish_partial(&mut self, index: SearchIndex) {
+        self.search = index;
+        self.scan_in_progress = true;
+        self.scan_warnings = vec!["NTFS names loaded; metadata scan is in progress".into()];
+    }
+
+    pub(super) fn finish_full_scan(&mut self, scan: FullScan) {
+        self.search = scan.index;
+        self.last_scan_unix = now_unix();
+        if scan.rescan_reason.is_some() {
+            self.last_rescan_reason = scan.rescan_reason;
+        }
+        self.scan_warnings = bounded_warnings(scan.warnings);
+        self.scan_notices = bounded_warnings(scan.notices);
+        self.scan_in_progress = false;
+        self.scan_complete = scan.complete;
+        // A full scan reconciles every per-path and journal condition.
+        // Watch conditions are re-evaluated by the caller's watch sync.
+        self.path_issues.clear();
+        self.path_notices.clear();
+        self.notices.clear();
+        self.issues.retain(|key, _| key.starts_with(WATCH_ISSUE));
+        self.set_issue(PERSIST_ISSUE, scan.persist_error);
+    }
+
+    /// Apply an incremental update and record it as the latest one.
     pub(super) fn apply_delta(&mut self, delta: DeltaParts) {
         for path in &delta.removals {
             let key = path_identity_key(path);
@@ -134,6 +202,7 @@ impl State {
             self.path_issues.insert(key, message);
         }
         self.path_notices.extend(delta.path_notices);
+        self.last_scan_unix = now_unix();
     }
 }
 
@@ -159,14 +228,14 @@ fn set_condition(
     }
 }
 
-pub(super) fn now_unix() -> Option<i64> {
+fn now_unix() -> Option<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|d| d.as_secs() as i64)
 }
 
-pub(super) fn bounded_warnings(mut warnings: Vec<String>) -> Vec<String> {
+fn bounded_warnings(mut warnings: Vec<String>) -> Vec<String> {
     if warnings.len() > MAX_STATUS_WARNINGS {
         let omitted = warnings.len() - (MAX_STATUS_WARNINGS - 1);
         warnings.truncate(MAX_STATUS_WARNINGS - 1);

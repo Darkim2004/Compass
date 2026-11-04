@@ -12,13 +12,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub(super) struct VolumeJournal {
-    pub(super) volume: PathBuf,
-    pub(super) cursor: UsnCursor,
-    pub(super) tree: VolumeTree,
+    volume: PathBuf,
+    cursor: UsnCursor,
+    tree: VolumeTree,
     /// IDs since the last full scan whose path could not be resolved.
-    pub(super) unresolved: HashSet<u64>,
+    unresolved: HashSet<u64>,
     /// IDs since the last full scan skipped for non-Unicode names.
-    pub(super) non_unicode: HashSet<u64>,
+    non_unicode: HashSet<u64>,
 }
 
 impl VolumeJournal {
@@ -30,6 +30,11 @@ impl VolumeJournal {
             unresolved: HashSet::new(),
             non_unicode: HashSet::new(),
         }
+    }
+
+    /// Root of the volume this journal belongs to.
+    pub(super) fn volume(&self) -> &Path {
+        &self.volume
     }
 }
 
@@ -66,7 +71,7 @@ pub(super) fn replay_journals(
 /// Translate one journal record into tree and index changes. Records are
 /// processed some time after they were written, so the file may already
 /// be gone or renamed; that is normal and later records describe it.
-pub(super) fn apply_usn_change(
+fn apply_usn_change(
     journal: &mut VolumeJournal,
     change: &UsnChange,
     scope: &Scope,
@@ -80,7 +85,7 @@ pub(super) fn apply_usn_change(
         // arrives the tree keeps the source path, which move handling needs.
         return;
     }
-    let previous = journal.tree.path_of(id).ok();
+    let previous = journal.tree.known_path(id);
     if reason & usn_reason::FILE_DELETE != 0 {
         let path = previous.or_else(|| {
             journal
@@ -325,9 +330,9 @@ mod tests {
             .removals
             .iter()
             .any(|path| path_eq(Path::new(path), &root.join("tmp"))));
-        assert!(!journal.tree.nodes.contains_key(&20));
+        assert!(!journal.tree.contains(20));
         assert_eq!(
-            journal.tree.path_of(11).ok(),
+            journal.tree.known_path(11),
             Some(root.join("final").join("a.txt"))
         );
     }

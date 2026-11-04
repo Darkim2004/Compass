@@ -3,9 +3,11 @@
 use super::journal::VolumeJournal;
 use super::scope::{identity, path_eq, path_is_under};
 use super::state::{SharedState, WATCH_ISSUE};
+use anyhow::{Context, Result};
 use compass_windows::volume_root;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 #[derive(Debug)]
 pub(super) enum WatchSignal {
@@ -15,11 +17,46 @@ pub(super) enum WatchSignal {
 
 /// Filesystem notifications for roots the USN journal does not cover.
 pub(super) struct WatchSet {
-    pub(super) watcher: RecommendedWatcher,
-    pub(super) watched: Vec<PathBuf>,
+    watcher: RecommendedWatcher,
+    watched: Vec<PathBuf>,
 }
 
 impl WatchSet {
+    /// A watcher with nothing watched yet. Events under `data_directory`
+    /// (the host's own database and logs) are dropped at the source.
+    pub(super) fn new(data_directory: PathBuf) -> Result<(Self, mpsc::Receiver<WatchSignal>)> {
+        let (watch_tx, watch_rx) = mpsc::channel::<WatchSignal>();
+        let watcher: RecommendedWatcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
+                Err(err) => {
+                    let _ = watch_tx.send(WatchSignal::Rescan(format!(
+                        "filesystem watcher error: {err}"
+                    )));
+                }
+                Ok(event) => {
+                    if matches!(event.kind, notify::EventKind::Other) {
+                        let _ = watch_tx.send(WatchSignal::Rescan(
+                            "filesystem watcher reported possible event loss".into(),
+                        ));
+                    }
+                    let paths: Vec<_> = event
+                        .paths
+                        .into_iter()
+                        .filter(|path| !path.starts_with(&data_directory))
+                        .collect();
+                    if !paths.is_empty() {
+                        let _ = watch_tx.send(WatchSignal::Paths(paths));
+                    }
+                }
+            })
+            .context("create filesystem watcher")?;
+        let watches = Self {
+            watcher,
+            watched: Vec::new(),
+        };
+        Ok((watches, watch_rx))
+    }
+
     pub(super) fn sync(&mut self, targets: &[PathBuf], shared: &SharedState) {
         for root in std::mem::take(&mut self.watched) {
             if targets.iter().any(|target| path_eq(target, &root)) {
@@ -47,13 +84,7 @@ impl WatchSet {
             }
         }
         if let Ok(mut state) = shared.write() {
-            state.issues.retain(|key, _| {
-                !key.starts_with(WATCH_ISSUE)
-                    || targets.iter().any(|target| *key == watch_issue_key(target))
-            });
-            for (key, message) in updates {
-                state.set_issue(key, message);
-            }
+            state.replace_watch_issues(updates);
         }
     }
 
@@ -78,7 +109,7 @@ pub(super) fn watch_targets(
         .filter(|root| {
             !ntfs_enabled
                 || !journals.iter().any(|journal| {
-                    volume_root(root).is_ok_and(|volume| path_eq(&volume, &journal.volume))
+                    volume_root(root).is_ok_and(|volume| path_eq(&volume, journal.volume()))
                 })
         })
         .cloned()

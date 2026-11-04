@@ -1,7 +1,7 @@
 //! The SQLite startup cache and how index changes reach it.
 
 use super::delta::Delta;
-use super::state::{now_unix, SharedState, PERSIST_ISSUE};
+use super::state::{SharedState, PERSIST_ISSUE};
 use anyhow::Result;
 use compass_core::{Entry, Store};
 use std::time::{Duration, Instant};
@@ -45,7 +45,7 @@ impl Persistence {
             return;
         }
         let snapshot: Vec<Entry> = match shared.read() {
-            Ok(state) => state.search.active_entries().cloned().collect(),
+            Ok(state) => state.active_entries().cloned().collect(),
             Err(_) => return,
         };
         let result = self.store.save_entries(&snapshot);
@@ -81,7 +81,6 @@ pub(super) fn commit_delta(shared: &SharedState, persistence: &mut Persistence, 
     }
     if let Ok(mut state) = shared.write() {
         state.apply_delta(delta);
-        state.last_scan_unix = now_unix();
         if persist_error.is_some() {
             state.set_issue(PERSIST_ISSUE, persist_error);
         }

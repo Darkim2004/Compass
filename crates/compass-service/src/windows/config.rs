@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 /// Resolve a configured path once against the current directory, so that
 /// exclusion and event filtering always compare absolute paths.
-pub(super) fn absolute(path: PathBuf) -> PathBuf {
+fn absolute(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
 
@@ -28,14 +28,25 @@ pub(super) fn store_path(dir: &Path) -> PathBuf {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub(super) struct ServiceConfig {
+struct ServiceConfig {
     #[serde(default)]
     roots: Vec<PathBuf>,
     #[serde(default)]
     exclusions: Vec<PathBuf>,
 }
 
-pub(super) fn load_config(dir: &Path, foreground: bool) -> Result<ServiceConfig> {
+/// Absolute roots and exclusions from `config.json` in `dir` (plus the
+/// environment overrides in foreground mode). Without configured roots,
+/// foreground mode indexes the current directory and the service every
+/// fixed drive.
+pub(super) fn configured_scopes(
+    dir: &Path,
+    foreground: bool,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    resolve_scopes(load_config(dir, foreground)?, foreground)
+}
+
+fn load_config(dir: &Path, foreground: bool) -> Result<ServiceConfig> {
     let path = dir.join("config.json");
     let mut config = if path.is_file() {
         let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
@@ -66,10 +77,7 @@ fn split_paths(value: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-pub(super) fn resolve_scopes(
-    config: ServiceConfig,
-    foreground: bool,
-) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+fn resolve_scopes(config: ServiceConfig, foreground: bool) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let roots = if !config.roots.is_empty() {
         config.roots
     } else if foreground {
