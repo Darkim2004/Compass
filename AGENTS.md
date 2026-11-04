@@ -6,7 +6,9 @@ Compass is a Rust terminal file finder. Windows filename/path/metadata indexing
 comes first; Linux and local embedding-based content search are future goals.
 Performance and correct incremental updates are central requirements.
 
-Read `README.md` for usage and `BENCHMARKS.md` for measured workloads. Inspect
+Read `README.md` for usage, `ARCHITECTURE.md` for a module-by-module
+explanation (keep it in sync when the design changes), and `BENCHMARKS.md` for
+measured workloads. Inspect
 the code before assuming a feature from the original plan is implemented.
 This guide describes the implementation inspected on 2026-11-04, not a claim
 that every planned capability is complete. Update it when architecture changes.

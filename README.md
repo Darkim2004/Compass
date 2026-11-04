@@ -17,8 +17,9 @@ Both executables are produced in `target\release`. The optional workspace-local 
 
 Installed service mode has not yet been validated end to end (install, start,
 NTFS journal replay, stop); foreground mode is validated by the smoke test. See
-[AGENTS.md](AGENTS.md) for the architecture, development priorities, and
-environment troubleshooting.
+[ARCHITECTURE.md](ARCHITECTURE.md) for how Compass works, and
+[AGENTS.md](AGENTS.md) for development priorities and environment
+troubleshooting.
 
 Run in an administrator terminal from the build directory, keeping both executables together:
 
@@ -43,7 +44,7 @@ Plain text matches a case-insensitive filename substring. Wildcards support `*`,
 
 Fuzzy matching tolerates insertions, deletions, substitutions, and adjacent transpositions. It compares the filename stem unless the query contains a dot, defaults to one edit for queries up to five characters and two otherwise, and sorts by distance/name/path. Override with `--max-edits 0`, `1`, or `2`. Fuzzy filename queries cannot contain wildcards or use `--exact`.
 
-Other filters include `--created`, `--modified`, `--type file|dir|any`, and `--attr hidden,readonly,system`. Different filters combine with AND; extensions combine with OR. Sizes accept comparison operators and units such as B, KB, MB, KiB, and MiB. Dates accept ISO calendar dates (local midnight) or RFC 3339 timestamps. Directory sizes are unknown.
+Other filters include `--created`, `--modified`, `--type file|dir|any`, and `--attr hidden,readonly,system` (prefix an attribute with `!` to exclude it, for example `--attr '!hidden'`). Different filters combine with AND; extensions combine with OR. Sizes accept comparison operators and units such as B, KB, MB, KiB, and MiB. Dates accept ISO calendar dates (local midnight) or RFC 3339 timestamps. Directory sizes are unknown.
 
 Output is one absolute path per line. `--json` includes metadata and completeness; `--print0` produces NUL-separated paths. `--limit N` limits results. Exit codes are 0 for matches, 1 for no matches, 2 for errors, and 3 when coverage is incomplete. Unknown metadata never satisfies a metadata filter.
 
@@ -91,11 +92,11 @@ cargo test -p compass-core --release benchmark_one_million_entries -- --ignored 
 
 The smoke test runs an isolated foreground host and verifies searches, fuzzy matching, combined filters, creation, directory rename, and deletion. Its fixture/logs remain under `.tools` for inspection.
 
-The workspace separates portable search/storage (`compass-core`), filesystem adapters (`compass-windows`), service/IPC (`compass-service`), and CLI (`compass-cli`). Linux service support and embedding-based content search are future work. Core tests run on Windows and Linux in CI.
+The workspace separates portable search/storage (`compass-core`), filesystem adapters (`compass-windows`), service/IPC (`compass-service`), and CLI (`compass-cli`). Inside the service, the crate root and the IPC protocol are portable, and the Windows host lives under `src/windows/` with one module per responsibility. [ARCHITECTURE.md](ARCHITECTURE.md) explains each piece. Linux service support and embedding-based content search are future work. Core tests run on Windows and Linux in CI.
 
 ## Validation and current limits
 
-The Windows workspace passes all 23 automated tests, formatting, and Clippy with warnings denied. The optimized release build succeeds. The release foreground smoke test passes search, fuzzy matching, filters, creation, directory rename, deletion, and restart reconciliation. Earlier Application Control blocks have been resolved. The installed SCM service lifecycle has not been tested on this machine.
+The Windows workspace passes all 54 automated tests, formatting, and Clippy with warnings denied. On Linux (checked in WSL), the service crate also passes Clippy and its portable tests. The optimized release build succeeds. The release foreground smoke test passes search, fuzzy matching, filters, creation, directory rename, deletion, and restart reconciliation. Earlier Application Control blocks have been resolved. The installed SCM service lifecycle has not been tested on this machine.
 
 Run the live NTFS backend check from an administrator terminal on an NTFS drive:
 
