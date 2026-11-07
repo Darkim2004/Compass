@@ -1,33 +1,87 @@
-//! Launch modes of the `compass-service` binary.
+//! Launch modes of the `compass-service` binary, and the service management
+//! commands shared with `compass service ...`.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 
 /// Argument the installer registers with the Service Control Manager. The
 /// service binary also accepts no arguments as SCM mode.
 pub const SERVICE_LAUNCH_ARGUMENT: &str = "--service";
+
+/// Usage of the management commands, without the program prefix. The CLI's
+/// help text repeats it, because Clap attributes need a literal.
+const SERVICE_COMMAND_USAGE: &str = "install [--no-start] | start | stop | uninstall [--purge]";
 
 /// What a `compass-service` invocation should do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Launch {
     Service,
     Foreground,
-    Manage(String),
+    Manage(ServiceCommand),
+}
+
+/// A service management command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceCommand {
+    /// Copy the binaries, register the service and, unless `start` is false,
+    /// start it.
+    Install {
+        start: bool,
+    },
+    Start,
+    Stop,
+    /// Stop and delete the service. With `purge`, also delete the installed
+    /// binaries and the data directory (index, cursors, configuration, logs).
+    Uninstall {
+        purge: bool,
+    },
+}
+
+/// Parse a management command: an action followed by its options, such as
+/// `["install", "--no-start"]`.
+pub fn parse_service_command(args: &[String]) -> Result<ServiceCommand> {
+    let usage = || anyhow!("usage: compass service {SERVICE_COMMAND_USAGE}");
+    let (action, options) = args.split_first().ok_or_else(usage)?;
+    let mut start = true;
+    let mut purge = false;
+    let action = action.to_ascii_lowercase();
+    for option in options {
+        match (action.as_str(), option.as_str()) {
+            ("install", "--no-start") => start = false,
+            ("uninstall", "--purge") => purge = true,
+            _ => bail!("unexpected `{option}` for `{action}`; usage: compass service {SERVICE_COMMAND_USAGE}"),
+        }
+    }
+    match action.as_str() {
+        "install" => Ok(ServiceCommand::Install { start }),
+        "start" => Ok(ServiceCommand::Start),
+        "stop" => Ok(ServiceCommand::Stop),
+        "uninstall" => Ok(ServiceCommand::Uninstall { purge }),
+        _ => Err(usage()),
+    }
 }
 
 /// Parse `compass-service` arguments (excluding the program name).
 pub fn parse_launch_args(args: &[String]) -> Result<Launch> {
+    let usage = || {
+        anyhow!(
+            "usage: compass-service [--service|--foreground|--install [--no-start]|--start|--stop|--uninstall [--purge]]"
+        )
+    };
     match args {
         [] => Ok(Launch::Service),
         [flag] if flag == SERVICE_LAUNCH_ARGUMENT => Ok(Launch::Service),
         [flag] if flag == "--foreground" => Ok(Launch::Foreground),
-        [action]
-            if ["--install", "--start", "--stop", "--uninstall"].contains(&action.as_str()) =>
-        {
-            Ok(Launch::Manage(action[2..].to_string()))
+        [action, options @ ..] => {
+            let action = action
+                .strip_prefix("--")
+                .filter(|action| ["install", "start", "stop", "uninstall"].contains(action))
+                .ok_or_else(usage)?;
+            let mut command = vec![action.to_string()];
+            command.extend(options.iter().cloned());
+            parse_service_command(&command)
+                .map(Launch::Manage)
+                .map_err(|_| usage())
         }
-        _ => Err(anyhow!(
-            "usage: compass-service [--service|--foreground|--install|--start|--stop|--uninstall]"
-        )),
     }
 }
 
@@ -40,6 +94,10 @@ pub fn service_launch_arguments() -> Vec<std::ffi::OsString> {
 mod tests {
     use super::*;
 
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+
     #[test]
     fn installer_launch_arguments_select_service_mode() {
         let args: Vec<String> = service_launch_arguments()
@@ -51,16 +109,48 @@ mod tests {
 
     #[test]
     fn launch_arguments_cover_every_mode() {
-        let parse = |args: &[&str]| {
-            parse_launch_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
-        };
+        let parse = |args: &[&str]| parse_launch_args(&strings(args));
         assert_eq!(parse(&[]).unwrap(), Launch::Service);
         assert_eq!(parse(&["--foreground"]).unwrap(), Launch::Foreground);
         assert_eq!(
             parse(&["--uninstall"]).unwrap(),
-            Launch::Manage("uninstall".into())
+            Launch::Manage(ServiceCommand::Uninstall { purge: false })
+        );
+        assert_eq!(
+            parse(&["--install", "--no-start"]).unwrap(),
+            Launch::Manage(ServiceCommand::Install { start: false })
+        );
+        assert_eq!(
+            parse(&["--uninstall", "--purge"]).unwrap(),
+            Launch::Manage(ServiceCommand::Uninstall { purge: true })
         );
         assert!(parse(&["--bogus"]).is_err());
+        assert!(parse(&["install"]).is_err());
         assert!(parse(&["--service", "--foreground"]).is_err());
+        assert!(parse(&["--foreground", "--purge"]).is_err());
+    }
+
+    #[test]
+    fn service_commands_accept_only_their_own_options() {
+        let parse = |args: &[&str]| parse_service_command(&strings(args));
+        assert_eq!(
+            parse(&["install"]).unwrap(),
+            ServiceCommand::Install { start: true }
+        );
+        assert_eq!(
+            parse(&["INSTALL", "--no-start"]).unwrap(),
+            ServiceCommand::Install { start: false }
+        );
+        assert_eq!(parse(&["start"]).unwrap(), ServiceCommand::Start);
+        assert_eq!(parse(&["stop"]).unwrap(), ServiceCommand::Stop);
+        assert_eq!(
+            parse(&["uninstall", "--purge"]).unwrap(),
+            ServiceCommand::Uninstall { purge: true }
+        );
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["restart"]).is_err());
+        assert!(parse(&["install", "--purge"]).is_err());
+        assert!(parse(&["uninstall", "--no-start"]).is_err());
+        assert!(parse(&["start", "--no-start"]).is_err());
     }
 }

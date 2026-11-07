@@ -33,7 +33,11 @@ pub enum Reply {
 pub struct Status {
     pub indexed_entries: usize,
     pub complete: bool,
-    pub last_scan_unix: Option<i64>,
+    /// When the last full scan finished (Unix seconds), whatever its coverage.
+    pub last_full_scan_unix: Option<i64>,
+    /// When the index last changed: a full scan, an early NTFS name publish,
+    /// or an incremental journal/watcher update (Unix seconds).
+    pub last_update_unix: Option<i64>,
     pub scan_in_progress: bool,
     pub warnings: Vec<String>,
     /// Why the most recent recovery rescan ran. The rescan itself resolves the

@@ -9,7 +9,7 @@ use std::io::{self, Write};
     name = "compass",
     version,
     about = "Fast indexed file search for Windows",
-    after_help = "Management: compass service install|uninstall|start|stop\nStatus: compass status\nRebuild: compass index rebuild\nUse compass search <query> to search for a reserved command name.\nQuote wildcard patterns and comparisons in PowerShell."
+    after_help = "Management: compass service install [--no-start] | start | stop | uninstall [--purge]\nStatus: compass status\nRebuild: compass index rebuild\nUse compass search <query> to search for a reserved command name.\nQuote wildcard patterns and comparisons in PowerShell."
 )]
 struct Args {
     query: Option<String>,
@@ -59,10 +59,14 @@ fn run() -> Result<i32> {
     let mut raw: Vec<_> = std::env::args_os().collect();
     match raw.get(1).and_then(|s| s.to_str()) {
         Some("service") => {
-            if raw.len() != 3 {
-                bail!("usage: compass service install|uninstall|start|stop");
+            let args: Vec<String> = raw[2..]
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let command = compass_service::parse_service_command(&args)?;
+            for message in compass_service::manage_service(command)? {
+                println!("{message}");
             }
-            compass_service::manage_service(raw[2].to_str().unwrap_or(""))?;
             return Ok(0);
         }
         Some("status") => {

@@ -1,6 +1,6 @@
 //! Stand-ins for platforms without a Compass host yet.
 
-use crate::{Reply, Request};
+use crate::{Reply, Request, ServiceCommand};
 use anyhow::{anyhow, Result};
 
 fn unsupported() -> anyhow::Error {
@@ -9,7 +9,7 @@ fn unsupported() -> anyhow::Error {
 pub(super) fn request(_: Request) -> Result<Reply> {
     Err(unsupported())
 }
-pub(super) fn manage_service(_: &str) -> Result<()> {
+pub(super) fn manage_service(_: ServiceCommand) -> Result<Vec<String>> {
     Err(unsupported())
 }
 pub(super) fn run_foreground() -> Result<()> {

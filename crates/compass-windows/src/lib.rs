@@ -1370,10 +1370,11 @@ mod scan_tests {
         }
 
         let result = scan(&[root], &[]).unwrap();
+        // A lossy conversion would have produced U+FFFD REPLACEMENT CHARACTER.
         assert!(result
             .entries
             .iter()
-            .all(|entry| entry.name != "ÃƒÆ’Ã‚Â¯Ãƒâ€šÃ‚Â¿Ãƒâ€šÃ‚Â½"));
+            .all(|entry| !entry.name.contains('\u{FFFD}')));
         assert!(result
             .notices
             .iter()
@@ -1392,10 +1393,11 @@ mod scan_tests {
         fs::write(root.join(std::ffi::OsString::from_vec(vec![0xff])), "file").unwrap();
 
         let result = scan(&[root], &[]).unwrap();
+        // A lossy conversion would have produced U+FFFD REPLACEMENT CHARACTER.
         assert!(result
             .entries
             .iter()
-            .all(|entry| entry.name != "ÃƒÆ’Ã‚Â¯Ãƒâ€šÃ‚Â¿Ãƒâ€šÃ‚Â½"));
+            .all(|entry| !entry.name.contains('\u{FFFD}')));
         assert!(result
             .notices
             .iter()

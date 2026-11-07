@@ -24,7 +24,10 @@ use self::unsupported as platform;
 #[cfg(windows)]
 use self::windows as platform;
 
-pub use launch::{parse_launch_args, service_launch_arguments, Launch, SERVICE_LAUNCH_ARGUMENT};
+pub use launch::{
+    parse_launch_args, parse_service_command, service_launch_arguments, Launch, ServiceCommand,
+    SERVICE_LAUNCH_ARGUMENT,
+};
 pub use protocol::{Reply, Request, Status};
 
 /// Send a request to the service's local named pipe and decode one response.
@@ -33,11 +36,10 @@ pub fn request(request: Request) -> Result<Reply> {
     platform::request(request)
 }
 
-/// Install, start, stop, or uninstall the Windows service.
-///
-/// Supported actions are `install`, `start`, `stop`, and `uninstall`.
-pub fn manage_service(action: &str) -> Result<()> {
-    platform::manage_service(action)
+/// Install, start, stop, or uninstall the Windows service. Returns messages
+/// for the user, such as the next step after `install --no-start`.
+pub fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
+    platform::manage_service(command)
 }
 
 /// Run the host as a foreground process. This is useful for diagnostics and

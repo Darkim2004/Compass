@@ -42,7 +42,8 @@ pub(super) struct FullScan {
 /// incomplete: they describe policy, not a coverage gap.
 pub(super) struct State {
     search: SearchIndex,
-    last_scan_unix: Option<i64>,
+    last_full_scan_unix: Option<i64>,
+    last_update_unix: Option<i64>,
     last_rescan_reason: Option<String>,
     scan_in_progress: bool,
     scan_complete: bool,
@@ -62,7 +63,8 @@ impl State {
     pub(super) fn new(entries: Vec<Entry>) -> Self {
         Self {
             search: SearchIndex::new(entries),
-            last_scan_unix: None,
+            last_full_scan_unix: None,
+            last_update_unix: None,
             last_rescan_reason: None,
             scan_in_progress: false,
             scan_complete: false,
@@ -118,7 +120,8 @@ impl State {
         Status {
             indexed_entries: self.search.len(),
             complete: self.complete(),
-            last_scan_unix: self.last_scan_unix,
+            last_full_scan_unix: self.last_full_scan_unix,
+            last_update_unix: self.last_update_unix,
             scan_in_progress: self.scan_in_progress,
             warnings: self.warnings(),
             last_rescan_reason: self.last_rescan_reason.clone(),
@@ -151,13 +154,15 @@ impl State {
     /// Make one volume's names searchable before its metadata is known.
     pub(super) fn publish_partial(&mut self, index: SearchIndex) {
         self.search = index;
+        self.last_update_unix = now_unix();
         self.scan_in_progress = true;
         self.scan_warnings = vec!["NTFS names loaded; metadata scan is in progress".into()];
     }
 
     pub(super) fn finish_full_scan(&mut self, scan: FullScan) {
         self.search = scan.index;
-        self.last_scan_unix = now_unix();
+        self.last_full_scan_unix = now_unix();
+        self.last_update_unix = self.last_full_scan_unix;
         if scan.rescan_reason.is_some() {
             self.last_rescan_reason = scan.rescan_reason;
         }
@@ -194,7 +199,7 @@ impl State {
             self.path_issues.insert(key, message);
         }
         self.path_notices.extend(delta.path_notices);
-        self.last_scan_unix = now_unix();
+        self.last_update_unix = now_unix();
     }
 }
 
@@ -273,6 +278,31 @@ mod tests {
         state.apply_delta(delta.finish());
         assert!(state.complete());
         assert_eq!(state.search.len(), 0);
+    }
+
+    #[test]
+    fn deltas_update_the_index_time_but_not_the_full_scan_time() {
+        let mut state = State::new(Vec::new());
+        assert_eq!(state.status().last_full_scan_unix, None);
+        assert_eq!(state.status().last_update_unix, None);
+
+        let mut delta = Delta::default();
+        delta.upsert(entry("C:\\w\\a.txt"));
+        state.apply_delta(delta.finish());
+        assert_eq!(state.status().last_full_scan_unix, None);
+        assert!(state.status().last_update_unix.is_some());
+
+        state.finish_full_scan(FullScan {
+            index: SearchIndex::new(Vec::new()),
+            warnings: Vec::new(),
+            notices: Vec::new(),
+            complete: true,
+            rescan_reason: None,
+            persist_error: None,
+        });
+        let status = state.status();
+        assert!(status.last_full_scan_unix.is_some());
+        assert_eq!(status.last_update_unix, status.last_full_scan_unix);
     }
 
     #[test]
