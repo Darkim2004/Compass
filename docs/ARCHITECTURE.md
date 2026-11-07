@@ -811,12 +811,19 @@ disposable VM, as described in [DEVELOPMENT.md §6](DEVELOPMENT.md#6-testing-the
 
 ## 12. Known limits and direction
 
-- **The installed service is validated only at small scale.** Install, SCM
-  start/stop/crash recovery, live NTFS replay, rebuild, uninstall and purge
-  passed on a disposable VM with one small root. Whole-drive scale, automatic
-  start after a reboot, searches from a non-administrator account, and journal
-  truncation are untested, and none of it is automated: the smoke test covers
-  foreground mode only.
+- **Hard links are not tracked between full scans.** `VolumeTree` keeps one
+  (parent, name) per file ID, so a journal record naming a file's other link
+  is treated as a move, and the previous name is removed from the index until
+  the next full scan. Most System32 files are hard-linked into WinSxS. MFT
+  enumeration likewise reports one name per record, so the early name publish
+  (§7.2) lacks the other names until the metadata walk finds them.
+- **The installed service is validated by hand, not automatically.** A
+  whole-drive run on a VM (392k entries; see [BENCHMARKS.md](BENCHMARKS.md))
+  covered install, NTFS replay, update bursts, restarts, crashes, a reboot,
+  standard-user access, journal replacement and purge. The smoke test covers
+  foreground mode only. Journal truncation and multiple volumes are untested.
+- **Live updates wait for a running full scan** to finish (about 36 s for a
+  400k-entry drive), and every start re-enumerates the MFT.
 - **Persistence stores paths, not file identity.** The NTFS `VolumeTree` is
   rebuilt from a fresh enumeration at every start, and `usn-cursors.json` is
   not used to replay changes made while the service was down; the startup

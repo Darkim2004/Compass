@@ -193,13 +193,32 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
 - The installer and `main.rs` share `parse_launch_args`/`service_launch_arguments`
   (`--service` or no arguments select SCM mode), covered by a unit test. This
   does not by itself validate installed startup.
-- Install (including `--no-start`), start, stop, crash recovery, rebuild,
-  uninstall (including `--purge`) and live NTFS journal replay passed on a
-  disposable VM with a single small fixture root (see "Build and validation").
-  Still untested: whole-drive roots at realistic scale, automatic start after
-  a reboot (and the reboot-time deletion of a purged running CLI), searches
-  from a standard (non-admin) account, journal truncation/replacement, and the
-  second recovery action.
+- The installed service passed a whole-drive test on a disposable VM
+  (2026-11-07; numbers in `BENCHMARKS.md`, details under "Build and
+  validation"). Still untested: journal *truncation* (a cursor older than the
+  journal's first USN), a sustained journal-less volume (Windows recreated a
+  deleted C: journal within a second), multiple volumes, and drives well
+  beyond 400k entries.
+- **Hard links break live updates (confirmed bug, highest priority).**
+  `VolumeTree` stores one (parent, name) per file ID, so a journal record
+  that names a file's *other* link looks like a move: `apply_usn_change`
+  removes the previous link's path (`moved_from`). On the VM, adding a link
+  dropped the original name, writing through one link dropped the other, and
+  removing one link emptied both, all while `complete` stayed true, until
+  the next 15-minute full scan. 396 of 400 sampled System32 DLLs have more
+  than one name (WinSxS), so Windows servicing triggers it. MFT enumeration
+  also reports one name per record, which is why the early publish lacks
+  about 42k names. A fix needs several links per ID (files only;
+  directories cannot have hard links). Add a link on `HARD_LINK_CHANGE` when
+  it exists on disk and drop it when it does not, pair `RENAME_OLD_NAME` with
+  `RENAME_NEW_NAME` to rename one link, refresh metadata on every known link,
+  and remove every link only on `FILE_DELETE`.
+- Changes during a full scan are applied only when it finishes (about 36 s on
+  the VM), and every start re-enumerates the MFT (about 25 s). Searches fail
+  for the first seconds after a cold boot while the cached index loads (the
+  pipe starts after `load_entries`; about 6 s for 392k entries).
+- Non-admin `compass service ...` fails with a raw "connect to Service Control
+  Manager ... os error 5"; a hint to use an administrator terminal would help.
 - Persist volume identity, file identity, directory entries/hard links, parent
   relationships, and change revisions. Commit checkpoints with indexed changes
   and define migrations/rebuild behavior. Cover journal replacement/truncation,
@@ -207,9 +226,11 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
 - Make readiness distinguish name coverage, metadata enrichment, update lag,
   and inaccessible scopes. Recovery should clear resolved transient conditions.
 - Reduce duplicated entry storage and whole-index work under write locks.
-  Measure real process memory, update throughput, cold startup, and larger data
-  sets before changing algorithms. The existing benchmark is synthetic, not an
-  NTFS indexing benchmark or a measured service-memory guarantee.
+  The service measured about 1 KiB per entry at idle (about 400 MiB for 392k
+  entries, a 505 MiB plateau after repeated in-process scans, a 550 MiB peak
+  while a scan builds the new index beside the old one). That suggests
+  1–1.4 GiB for a million entries, so memory is the main scale risk. Measure
+  again on larger data sets before changing algorithms.
 
 ### 2. Build Linux support through explicit platform boundaries
 
@@ -303,6 +324,25 @@ session, Pacific time zone):
     executable was parked in `%TEMP%` with a pending restart deletion), and
     a reinstall straight afterwards was unaffected.
 
+Whole-drive test on the same VM (commit `d8d8396`, default configuration, all
+of C:, 392k entries; measurements in `BENCHMARKS.md`):
+
+- the first scan completed in 32 s with no warnings; searches took 5–100 ms
+  for typical queries;
+- bursts of 10,000 creates, a rename of their parent, 1,000 resizes and
+  10,000 deletes were each reflected within about 2 s;
+- stop/start, two consecutive crashes (restarts after 5 s, then 30 s),
+  a clean stop at reboot and automatic start after it all worked, and the
+  file parked by a self-purge was deleted at boot;
+- a standard user (Medium integrity) could search, including names in
+  another user's profile that it cannot list. Rebuild, service management,
+  reading `index.db` or the log, and writing to the install directory were
+  all refused;
+- a deleted and recreated C: journal was detected ("USN journal changed"),
+  rescanned, and followed afterwards;
+- memory did not grow across repeated full scans;
+- **hard links failed**: see the bug under "Development priorities".
+
 Locally on Windows: `cargo test --workspace` (61 tests), formatting and
 Clippy passed. In WSL: `cargo clippy -p compass-service --all-targets -- -D
 warnings` and the portable service tests passed.
@@ -360,7 +400,10 @@ instead of relying on these historical results.
   line to 8191 characters (a longer `-EncodedCommand` silently produced no
   output). Upload a `.ps1` with `scp` and run it with
   `powershell -NoProfile -ExecutionPolicy Bypass -File`. An administrator's
-  SSH session there has a full (High integrity) token. To test uncommitted
+  SSH session there has a full (High integrity) token. A temporary standard
+  account can SSH in too, but files it should run must grant it read access
+  explicitly: `C:\Users\Public` only grants interactive logons, and SSH is a
+  network logon. Its profile stays loaded until a reboot. To test uncommitted
   changes without dirtying the VM's checkout, copy it (excluding `target` and
   `.git`) to a scratch folder and `scp` the changed files on top. Install with
   `--no-start`, and finish with `uninstall --purge`.

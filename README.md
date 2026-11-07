@@ -48,8 +48,9 @@ never reads or exposes file contents.
    running you already get results, but they are flagged as incomplete
    (exit code 3).
 
-> The installed service has been validated end to end on a test machine with
-> a small indexed folder, not yet at whole-drive scale. See
+> The installed service has been validated end to end on a test machine,
+> including a whole drive of about 400,000 files. Hard-linked files are not
+> yet tracked correctly between full scans. See
 > [Validation and current limits](#validation-and-current-limits).
 
 ## Searching
@@ -376,18 +377,28 @@ smoke test covers search, fuzzy matching, filters, creation, directory rename,
 deletion and restart reconciliation.
 
 The installed service was validated by hand on a disposable Windows 11 VM,
-indexing one small folder:
+first with one small folder and then with the whole C: drive (about 400,000
+files; see [BENCHMARKS.md](BENCHMARKS.md) for the measurements):
 
 - install (with and without `--no-start`) and a scan through the NTFS MFT and
-  change journal;
-- live updates from the journal within about 2 seconds, including directory
-  moves into, within and out of the indexed folder;
+  change journal: names searchable after 2 seconds, a complete index after
+  about 30;
+- live updates from the journal within about 2 seconds, including bursts of
+  10,000 files and directory moves into, within and out of indexed folders;
 - stop and start (picking up changes made while it was stopped), automatic
-  restart after a crash, and `compass index rebuild`;
+  restart after crashes, automatic start after a reboot, and
+  `compass index rebuild`;
+- searching from a standard account, while rebuilding and service management
+  are refused;
+- recovery when the drive's change journal is deleted and recreated;
 - uninstall, with and without `--purge`.
 
-Not yet tested: indexing whole drives at realistic scale, automatic start
-after a reboot, and searching from a standard (non-administrator) account.
+**Known problem:** a file with several names (hard links, which Windows uses
+for most files in `C:\Windows\System32`) can temporarily disappear from
+results under one of its names after it changes. The index corrects itself at
+the next full scan, within 15 minutes. Memory use is about 1 KiB per indexed
+entry (roughly 400 MiB for 400,000 files).
+
 The live NTFS check can be run from an administrator terminal on an NTFS
 drive; it creates and removes its own temporary files:
 
