@@ -493,15 +493,18 @@ mod windows {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const DRIVE_FIXED: u32 = 3;
     const FILE_DEVICE_FILE_SYSTEM: u32 = 9;
+    const METHOD_BUFFERED: u32 = 0;
     const METHOD_NEITHER: u32 = 3;
-    const FSCTL_ENUM_USN_DATA: u32 = ctl_code(44);
-    const FSCTL_READ_USN_JOURNAL: u32 = ctl_code(46);
-    const FSCTL_QUERY_USN_JOURNAL: u32 = ctl_code(61);
+    // The transfer method is part of each code and must match the SDK
+    // (winioctl.h); NTFS rejects any other value with ERROR_INVALID_FUNCTION.
+    const FSCTL_ENUM_USN_DATA: u32 = ctl_code(44, METHOD_NEITHER);
+    const FSCTL_READ_USN_JOURNAL: u32 = ctl_code(46, METHOD_NEITHER);
+    const FSCTL_QUERY_USN_JOURNAL: u32 = ctl_code(61, METHOD_BUFFERED);
     const V2_HEADER: usize = 60;
     const BUFFER_SIZE: usize = 1024 * 1024;
 
-    const fn ctl_code(function: u32) -> u32 {
-        (FILE_DEVICE_FILE_SYSTEM << 16) | (function << 2) | METHOD_NEITHER
+    const fn ctl_code(function: u32, method: u32) -> u32 {
+        (FILE_DEVICE_FILE_SYSTEM << 16) | (function << 2) | method
     }
 
     #[link(name = "kernel32")]
@@ -1122,6 +1125,13 @@ mod windows {
                 compass_core::path_identity_key(&result.unwrap().to_string_lossy()),
                 compass_core::path_identity_key(expected)
             );
+        }
+
+        #[test]
+        fn fsctl_codes_match_the_windows_sdk() {
+            assert_eq!(super::FSCTL_ENUM_USN_DATA, 0x0009_00B3);
+            assert_eq!(super::FSCTL_READ_USN_JOURNAL, 0x0009_00BB);
+            assert_eq!(super::FSCTL_QUERY_USN_JOURNAL, 0x0009_00F4);
         }
 
         #[test]
