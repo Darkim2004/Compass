@@ -1,0 +1,296 @@
+# Developing Compass
+
+This guide is for people working on Compass itself: setting up a machine,
+the everyday build and test loop, running the indexer locally, testing the
+installed service safely, and the checklists for common kinds of change.
+
+Related documents:
+
+| Document | Read it for |
+| --- | --- |
+| [README.md](README.md) | What Compass does and how to use it (the user-facing contract). |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | How it works, crate by crate and module by module. |
+| [BENCHMARKS.md](BENCHMARKS.md) | The search benchmark and its measured results. |
+| [AGENTS.md](AGENTS.md) | Priorities, known gaps, validation history and environment lessons. Written for AI coding agents, but useful to anyone. |
+
+## 1. Setting up a machine
+
+Compass is developed on Windows 10/11 x64. You need:
+
+- **Rust stable with the MSVC toolchain** (`rustup default stable-x86_64-pc-windows-msvc`),
+  with the `rustfmt` and `clippy` components.
+- **Visual Studio C++ Build Tools.** The SQLite library is compiled from its
+  bundled C sources, so a working C compiler is required, not just Rust.
+- **Git**.
+
+Optional:
+
+- **A workspace-local GNU toolchain.** If Rust is not installed system-wide,
+  a toolchain can live in the ignored `.tools\` folder (`.tools\cargo`,
+  `.tools\rustup`, and a 64-bit MinGW in `.tools\mingw64`). Select it for the
+  current PowerShell session with `. .\scripts\dev-env.ps1`. The 64-bit MinGW
+  must come first on `PATH`; a 32-bit `C:\MinGW` earlier on `PATH` causes
+  `64-bit mode not compiled in` / `Invalid bfd target` link errors.
+- **WSL Ubuntu with Rust and GCC**, to check that the portable crates still
+  build and pass their tests on Linux (§7).
+- **A disposable Windows VM or Windows Sandbox**, to test the installed
+  service (§6).
+
+## 2. Repository layout
+
+```
+Cargo.toml              workspace (edition 2021, release: thin LTO, 1 codegen unit, stripped)
+crates/
+  compass-core/         records, query parsing and matching, SearchIndex, SQLite Store (portable)
+  compass-windows/      directory walker, drive discovery, raw NTFS APIs (Windows code behind cfg)
+  compass-service/      service host, indexing worker, IPC, installation; compass-service.exe
+  compass-cli/          the compass.exe command
+scripts/
+  dev-env.ps1           select the optional workspace-local toolchain
+  smoke-test.ps1        end-to-end test of a foreground host through the real CLI
+.github/workflows/ci.yml
+```
+
+`compass.exe` and `compass-service.exe` are always built, shipped and
+installed together; mixing versions is not supported.
+[ARCHITECTURE.md §5](ARCHITECTURE.md#5-compass-service-the-host) maps every
+module of the service crate.
+
+## 3. The everyday loop
+
+From the workspace root:
+
+```powershell
+cargo fmt --all                                     # format
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+While iterating, narrow it down: `cargo test -p compass-core`, or a filter such
+as `cargo test -p compass-service journal`. Add `--offline` when dependencies
+are already downloaded and the network is unavailable; a failed download is an
+environment problem, not a code failure.
+
+Before pushing, run what CI runs on Windows:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --workspace --release
+powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target/release
+```
+
+CI also runs `cargo test -p compass-core` on Ubuntu. Keep `Cargo.lock`
+committed.
+
+## 4. Running the indexer locally
+
+You never need to install the service for ordinary development. Foreground
+mode runs the same host in your terminal, as your user, with no SCM and no
+privileges:
+
+```powershell
+cargo build --workspace
+$env:COMPASS_ROOTS     = 'C:\TestFiles'                  # ';'-separated; default: current directory
+$env:COMPASS_DATA_DIR  = "$PWD\.compass-dev"             # default: .\.compass-dev
+$env:COMPASS_PIPE_NAME = '\\.\pipe\Compass.Development'  # keeps clear of an installed service
+.\target\debug\compass-service.exe --foreground          # Ctrl+C stops it
+```
+
+In a second terminal, set the **same** `COMPASS_PIPE_NAME` and use the CLI:
+
+```powershell
+$env:COMPASS_PIPE_NAME = '\\.\pipe\Compass.Development'
+.\target\debug\compass.exe status
+.\target\debug\compass.exe report --type any
+```
+
+`COMPASS_EXCLUSIONS` (also `;`-separated) adds excluded subtrees. Logs go to
+`<data dir>\logs\service.log` and are mirrored to the terminal. The data
+directory is always excluded from indexing.
+
+Foreground mode uses a directory walk plus filesystem notifications, **not**
+the NTFS MFT and USN journal path the installed service uses. A working
+foreground host therefore says nothing about the NTFS backend; see §6.
+
+## 5. Tests
+
+### Where tests live
+
+Unit tests sit next to the code, in each module's `#[cfg(test)] mod tests`.
+Shared fixtures:
+
+- `compass-service/src/test_support.rs`: `entry(path)` builds a test `Entry`.
+- `compass-service/src/windows/test_support.rs`: `TempDir` (a unique
+  temporary directory removed on drop), unique test pipe names, and a test
+  pipe server.
+
+Tests create everything they touch under the temporary directory and clean it
+up. Several use real filesystem features: junctions (via `mklink /J`, which
+does not need elevation), renames and deletes. Tests must not depend on the
+machine's time zone, locale, or existing files. Date filters mean *local*
+midnight; build expected timestamps with the same local-time helpers instead
+of hard-coding UTC values.
+
+### Ignored (manual) tests
+
+| Command | Needs | Checks |
+| --- | --- | --- |
+| `cargo test -p compass-core --release benchmark_one_million_entries -- --ignored --nocapture` | Release mode, a few hundred MiB of RAM | Search latency on one million generated records; see [BENCHMARKS.md](BENCHMARKS.md). |
+| `cargo test -p compass-windows live_ntfs -- --ignored --nocapture` | An **elevated** terminal, NTFS `%TEMP%` | Real MFT enumeration and USN journal replay of a create, rename and delete. It only reads the volume and journal, and removes its own files. |
+
+### The smoke test
+
+`scripts/smoke-test.ps1 [-BuildDir target\release]` starts a hidden foreground
+host on a private pipe and data directory, then drives the real CLI through
+search, fuzzy matching, filters, file creation, a directory rename, deletion,
+and reconciliation after the host was down while files changed. It cleans up
+the process and leaves its fixture and logs under `.tools\smoke-*` for
+inspection. It needs local named-pipe access, which some sandboxes block.
+
+## 6. Testing the installed service
+
+The installed service runs as LocalSystem, starts automatically, reads raw
+volumes, and lets every local user search every indexed name. Test it on a
+**disposable machine**: a VM or Windows Sandbox (NTFS, administrator rights,
+and everything is discarded when it closes). Do not install it on your
+development machine just to run tests.
+
+A typical run, from an **elevated** terminal in the folder holding both
+release binaries:
+
+```powershell
+.\compass.exe service install --no-start            # register, but index nothing yet
+@{ roots = @('C:\CompassTest') } | ConvertTo-Json |
+    Set-Content -Encoding ascii "$env:ProgramData\Compass\config.json"
+.\compass.exe service start
+& "$env:ProgramFiles\Compass\compass.exe" status     # wait for "complete": true
+Get-Content "$env:ProgramData\Compass\logs\service.log"
+# ... exercise it ...
+.\compass.exe service uninstall --purge             # remove the service, binaries and data
+```
+
+Notes:
+
+- **Without `--no-start`, install starts the service at once**, and with no
+  `config.json` it indexes every fixed drive. Use `--no-start` (or write
+  `config.json` first) whenever the roots must be limited. The service is
+  still registered for automatic start, so it also starts at the next boot.
+- **Check which backend ran.** A `compass status` warning like
+  `USN unavailable for C:\; using watcher and periodic scans: ...` means the
+  NTFS path failed and the service fell back to walking and notifications.
+  No such warning, and live changes appearing within about 2 s, means the
+  journal is in use.
+- **`compass status`** shows `last_full_scan_unix` (the last full scan) and
+  `last_update_unix` (the last change of any kind). Watching the second one
+  move is a quick way to see that live updates arrive.
+- **Crash recovery** can be checked by killing the process
+  (`Stop-Process -Id (Get-CimInstance Win32_Service -Filter "Name='CompassIndexService'").ProcessId -Force`).
+  The SCM restarts it after 5 s, then after 30 s on a second failure.
+- **`uninstall` without `--purge`** deliberately keeps
+  `%ProgramFiles%\Compass` and `%ProgramData%\Compass` (index, cursors,
+  configuration, logs). `--purge` removes both. When the running CLI is the
+  installed copy, it is moved to `%TEMP%` and deleted at the next restart.
+
+### Driving a VM over SSH
+
+Windows' OpenSSH server works well for scripted VM tests. Two things to know:
+the remote default shell is `cmd`, and `cmd` limits a command line to 8191
+characters. Instead of passing long scripts inline, copy a `.ps1` file over
+with `scp` and run
+`ssh user@vm "powershell -NoProfile -ExecutionPolicy Bypass -File C:\path\script.ps1"`.
+An administrator's SSH session runs with a full (High integrity) token, so the
+live NTFS test and service management work without a UAC prompt. Keep VM
+credentials out of the repository.
+
+## 7. Checking Linux
+
+The service is Windows-only for now, but `compass-core` and the portable
+service modules (`launch`, `protocol`, `log`) must keep building and passing
+their tests on Linux. In WSL, use a separate target directory so Linux and
+Windows artifacts do not mix, and the Linux Rust toolchain rather than the
+Windows `.tools` one:
+
+```bash
+cd /mnt/c/path/to/compass
+CARGO_TARGET_DIR=target/linux cargo test -p compass-core
+CARGO_TARGET_DIR=target/linux cargo clippy -p compass-service --all-targets -- -D warnings
+CARGO_TARGET_DIR=target/linux cargo test -p compass-service
+```
+
+## 8. Checklists for common changes
+
+**A new search option or filter**
+
+1. Add the field to `SearchRequest` in `compass-core`. The struct is
+   `#[serde(default)]`, so the field's `Default` value must mean "no filter".
+   Parse and validate it in the index, so the CLI's local validation and the
+   service agree.
+2. Add the Clap argument in `compass-cli/src/main.rs` and map it into the
+   request.
+3. Cover parsing, matching, and the "unknown metadata never matches" rule with
+   core tests.
+4. Document it in the README's filter section and option table.
+
+**A new IPC request**
+
+1. Add the `Request` and `Reply` variants in `compass-service/src/protocol.rs`,
+   handle them in `windows/server.rs`, and add a pipe test.
+2. Decide who may call it. Searches and status are open to every local user;
+   anything that changes state checks `client_is_administrator`. Never add
+   file-content reads or command execution to this privileged surface.
+
+**A new service management command or option**
+
+1. Extend `ServiceCommand` and `parse_service_command` in
+   `compass-service/src/launch.rs` (the CLI and `compass-service.exe --<action>`
+   share it) and its tests.
+2. Implement it in `windows/install.rs`.
+3. Update the CLI's `after_help` text (a literal, so it does not pick up the
+   change automatically) and the README's management table.
+
+**Changing the `Status` or search JSON**
+
+These are printed to users and parsed by scripts. Update the README tables
+alongside the change. Missing optional fields deserialize as `None`, so
+additions are compatible.
+
+**Changing the SQLite schema**
+
+Bump the version in `PRAGMA user_version`. The store is a startup cache: an
+older schema is discarded and rebuilt by the next full scan, so no migration
+is needed, but cover the replacement in a test.
+
+**Win32 FFI**
+
+Prefer `windows-sys` definitions. Where a constant has to be written by hand,
+check it against the Windows SDK headers and pin the value in a unit test.
+For example, `fsctl_codes_match_the_windows_sdk` exists because a wrong
+transfer-method bit made `FSCTL_QUERY_USN_JOURNAL` fail with Win32 error 1,
+which silently pushed the service onto its slower fallback.
+
+## 9. Conventions
+
+- Clippy runs with warnings denied, and code is formatted with `rustfmt`.
+- Gate Windows-only code with `cfg(windows)`. The non-Windows build must still
+  compile; `unsupported.rs` provides the stubs.
+- In the service, `State` fields are private and every transition is a method.
+  Build large structures (new indexes) *outside* the write lock and only swap
+  them in under it.
+- Unknown metadata is `None`, never zero, and fails metadata filters.
+- USN timestamps describe journal events. Never use them as file times.
+- Files that vanish mid-scan are silent removals, not warnings.
+- When behaviour or structure changes, update [ARCHITECTURE.md](ARCHITECTURE.md),
+  the README (for anything user-visible), and [AGENTS.md](AGENTS.md).
+
+## 10. Troubleshooting
+
+| Symptom | Meaning and fix |
+| --- | --- |
+| `An Application Control policy has blocked this file` / OS error **4551** | A machine policy blocks running freshly built binaries (build scripts, proc-macro DLLs, tests). It is not a compiler error, and reinstalling Rust does not help. Fix the policy, or build where it allows local binaries. |
+| Win32 error **5** opening `\\.\C:` or managing the service | The terminal is not elevated. Raw volume access and SCM changes need a real administrator token. `fsutil usn queryjournal C:` working does not prove the raw handle can be opened. |
+| Win32 error **1** from an `FSCTL_*` call | NTFS did not recognize the control code; check it against the SDK (§8). |
+| `64-bit mode not compiled in` / `Invalid bfd target` | A 32-bit MinGW is first on `PATH`; put `.tools\mingw64\bin` first. |
+| CLI exit code **3** | Not an error: the index is incomplete (scan in progress, or an unresolved warning), so results may be missing entries. `compass status` lists why. |
+| CLI cannot connect to a foreground host | The CLI and the host must use the same `COMPASS_PIPE_NAME`. |

@@ -3,9 +3,10 @@
 This document walks through Compass piece by piece: what each crate and module
 is responsible for, the data structures behind it, and how the pieces
 cooperate when you search, when files change, and when the service starts and
-stops. It describes the code as of 2026-11-04. [AGENTS.md](AGENTS.md) holds the
-development priorities, environment notes and known gaps; this file is the
-explanation.
+stops. It describes the code as of 2026-11-07. [DEVELOPMENT.md](DEVELOPMENT.md)
+covers setup, the build and test loop, and change checklists;
+[AGENTS.md](AGENTS.md) holds the development priorities, validation history
+and known gaps. This file is the explanation.
 
 ## Contents
 
@@ -60,7 +61,8 @@ graph TD
 The host runs in one of two modes:
 
 - **Installed service**: registered with the Windows Service Control Manager
-  (SCM), running as LocalSystem, indexing every fixed drive. Because it is
+  (SCM), running as LocalSystem, indexing the roots in `config.json` (every
+  fixed drive by default). Because it is
   privileged it can read the NTFS Master File Table and USN change journal
   directly, which is much faster than walking directories.
 - **Foreground**: started by hand with `compass-service --foreground` for
@@ -322,17 +324,24 @@ src/
 ### 5.1 Crate root and portable modules
 
 - **`lib.rs`** exposes the whole public API: `Request`, `Reply`, `Status`,
-  `Launch`, `parse_launch_args`, `service_launch_arguments`,
-  `SERVICE_LAUNCH_ARGUMENT`, `request`, `manage_service`, `run_foreground` and
-  `run_service`. It picks the platform implementation with
-  `use self::windows as platform` (or `unsupported` elsewhere), and each
-  public function forwards to it.
-- **`main.rs`** is ten lines: parse the arguments, then run the service, run in
-  the foreground, or manage the service.
-- **`launch.rs`**: `--service` or no arguments mean SCM mode (the installer
-  registers `--service`, and a unit test ties the two together);
-  `--foreground`, `--install`, `--start`, `--stop` and `--uninstall` are the
-  others.
+  `Launch`, `ServiceCommand`, `parse_launch_args`, `parse_service_command`,
+  `service_launch_arguments`, `SERVICE_LAUNCH_ARGUMENT`, `request`,
+  `manage_service`, `run_foreground` and `run_service`. It picks the platform
+  implementation with `use self::windows as platform` (or `unsupported`
+  elsewhere), and each public function forwards to it.
+- **`main.rs`** parses the arguments, then runs the service, runs in the
+  foreground, or runs a management command and prints its messages.
+- **`launch.rs`** owns both argument grammars:
+  - `parse_launch_args` for `compass-service.exe`: `--service` or no arguments
+    mean SCM mode (the installer registers `--service`, and a unit test ties
+    the two together); `--foreground` runs the foreground host; `--install`,
+    `--start`, `--stop` and `--uninstall` (with their options) manage the
+    service.
+  - `parse_service_command` turns `install [--no-start]`, `start`, `stop` or
+    `uninstall [--purge]` into a `ServiceCommand`
+    (`Install { start }`, `Start`, `Stop`, `Uninstall { purge }`). The CLI's
+    `compass service ...` and the service binary's `--<action>` flags share
+    it, and an option given to the wrong action is rejected.
 - **`protocol.rs`** defines the messages and the framing both sides use:
   - `Request` is `Search(Box<SearchRequest>)`, `Status` or `Rebuild`.
   - `Reply` is `Search(Response)`, `Status(Status)`, `Ack` or `Error(String)`.
@@ -379,7 +388,8 @@ src/
 - The host always adds its own data directory to the exclusions, so it never
   indexes its own database and log.
 
-**`install.rs`** implements `compass service install|start|stop|uninstall`.
+**`install.rs`** implements `manage_service(ServiceCommand)`, which returns
+messages for the caller to print.
 
 - **Install** requires that the service does not exist yet. It creates
   `C:\Program Files\Compass` with an ACL (SYSTEM and Administrators full
@@ -388,9 +398,23 @@ src/
   them). It then registers an auto-start LocalSystem service launched with
   `--service`, and configures recovery (restart after 5 s, then after 30 s,
   failure count reset daily, also on non-crash failures). Finally it creates
-  and protects the data directory, and starts the service.
+  and protects the data directory, and starts the service, unless
+  `--no-start` was given. In that case it returns a message naming
+  `config.json`, so the roots can be set before anything is indexed. An
+  existing `config.json` is left alone.
 - **Stop** sends a stop and polls for up to 30 s.
-- **Uninstall** stops and deletes the service, keeping the data directory.
+- **Uninstall** stops and deletes the service if it exists (so it succeeds
+  when the service is already gone), keeping the install and data
+  directories.
+- **Uninstall `--purge`** then deletes both directories (`purge_directory`).
+  Deletion never follows junctions or symlinks out of them, and retries for
+  about 3 s while the stopping service still holds its files. A running
+  executable cannot be deleted, so when the CLI doing the purge is the
+  installed copy, it is renamed into `%TEMP%` (renaming a running image is
+  allowed) and scheduled for deletion at the next restart with
+  `MoveFileExW(MOVEFILE_DELAY_UNTIL_REBOOT)`. The install directory is then
+  removed at once, so an immediate reinstall is unaffected. Only if that
+  rename fails are the executable and directory scheduled in place.
 
 ### 5.3 IPC: `client.rs`, `server.rs`, `security.rs`
 
@@ -441,7 +465,9 @@ None of these four call Windows APIs; they model the index and its health.
 
 - `search`: the `SearchIndex`;
 - the last full scan's outcome: `scan_complete`, `scan_in_progress`,
-  `scan_warnings`, `scan_notices`, `last_scan_unix`, `last_rescan_reason`;
+  `scan_warnings`, `scan_notices`, `last_full_scan_unix`, `last_rescan_reason`;
+- `last_update_unix`, the time of the last change of any kind (a full scan, a
+  partial NTFS publish, or an incremental delta);
 - four condition maps, which together decide completeness (§8): `path_issues`
   and `path_notices` keyed by path identity, and `issues` and `notices` keyed
   by category (`watch:<root>`, `journal:<volume>`, `persist`, `cursors`,
@@ -570,7 +596,7 @@ Clap parsing:
 
 | Command | Action |
 | --- | --- |
-| `compass service install\|uninstall\|start\|stop` | `compass_service::manage_service` (needs an administrator terminal). |
+| `compass service install [--no-start]\|start\|stop\|uninstall [--purge]` | `parse_service_command`, then `compass_service::manage_service`, printing any messages it returns (needs an administrator terminal). |
 | `compass status` | `Request::Status`, printed as pretty JSON. |
 | `compass index rebuild` | `Request::Rebuild` (the service checks for administrator rights). |
 | `compass search <query> …` | Search for a name that collides with a reserved word, such as `status`. |
@@ -762,9 +788,10 @@ module):
 | Area | What is covered |
 | --- | --- |
 | core | Substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, SQLite round trips, identity-keyed upserts, range deletes, schema replacement. Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
-| windows | USN record parsing (including malformed and unpaired-surrogate records), file-ID resolution, walker exclusions, symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus an ignored live NTFS test that needs elevation. |
+| windows | USN record parsing (including malformed and unpaired-surrogate records), the `FSCTL_*` codes against the Windows SDK, file-ID resolution, walker exclusions, symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus an ignored live NTFS test that needs elevation. |
 | service | Frame round trips and malformed sequences, request framing, delta ordering, completeness rules, warning limits, tree derivation, journal replay against real temporary directories (short-lived and renamed directories, unknown parents, scope, stat caching, non-Unicode names), partial publishes, watch targets, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). |
-| launch | Argument parsing and the installer/launcher contract. |
+| launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
+| install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. |
 
 `scripts/smoke-test.ps1` uses already-built binaries (`-BuildDir`, by default
 `target\debug`). It starts an isolated, hidden
@@ -776,14 +803,20 @@ CI (`.github/workflows/ci.yml`) runs formatting, Clippy with warnings denied,
 the tests, a release build and the smoke test on Windows, and the core tests
 on Ubuntu.
 
+The installed service (install, NTFS journal replay, stop and restart,
+crash recovery, rebuild, uninstall and purge) is checked by hand on a
+disposable VM, as described in [DEVELOPMENT.md §6](DEVELOPMENT.md#6-testing-the-installed-service).
+
 ---
 
 ## 12. Known limits and direction
 
-- **The installed service is not validated end to end.** Installation, SCM
-  start/stop/recovery and live NTFS replay have not been exercised on a real
-  installed service (the live NTFS test needs a genuinely elevated token). The
-  smoke test covers foreground mode only.
+- **The installed service is validated only at small scale.** Install, SCM
+  start/stop/crash recovery, live NTFS replay, rebuild, uninstall and purge
+  passed on a disposable VM with one small root. Whole-drive scale, automatic
+  start after a reboot, searches from a non-administrator account, and journal
+  truncation are untested, and none of it is automated: the smoke test covers
+  foreground mode only.
 - **Persistence stores paths, not file identity.** The NTFS `VolumeTree` is
   rebuilt from a fresh enumeration at every start, and `usn-cursors.json` is
   not used to replay changes made while the service was down; the startup

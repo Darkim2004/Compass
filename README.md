@@ -38,16 +38,18 @@ never reads or exposes file contents.
    This copies both programs to `C:\Program Files\Compass`, registers the
    `CompassIndexService` Windows service (automatic start, restarts on
    failure) and starts it. By default every fixed drive with a drive letter is
-   indexed.
+   indexed. To index only some folders, install with
+   `.\compass.exe service install --no-start`, write
+   [`config.json`](#configuration-and-management), then run
+   `compass service start`.
 3. Add `C:\Program Files\Compass` to your user `PATH` so `compass` works from
    any terminal. Searching does not need administrator rights.
 4. Run `compass status` to see indexing progress. While the first scan is
    running you already get results, but they are flagged as incomplete
    (exit code 3).
 
-> Installed service mode has not yet been validated end to end on real
-> hardware (install, start, NTFS journal replay, stop). Foreground mode, used
-> for development, is validated by the smoke test. See
+> The installed service has been validated end to end on a test machine with
+> a small indexed folder, not yet at whole-drive scale. See
 > [Validation and current limits](#validation-and-current-limits).
 
 ## Searching
@@ -284,7 +286,8 @@ Exit codes, useful in scripts:
 | --- | --- |
 | `indexed_entries` | number of files and folders in the index |
 | `complete` | whether the index currently covers everything (same meaning as in search results) |
-| `last_scan_unix` | when the last full scan finished (Unix seconds) |
+| `last_full_scan_unix` | when the last full scan finished (Unix seconds) |
+| `last_update_unix` | when the index last changed, including live updates (Unix seconds) |
 | `scan_in_progress` | `true` while a full scan is running |
 | `warnings` | open problems, e.g. inaccessible folders or skipped names |
 | `last_rescan_reason` | why the most recent recovery rescan happened, if any (informational) |
@@ -318,10 +321,16 @@ administrator terminal:
 | Command | Effect |
 | --- | --- |
 | `compass service install` | install, configure and start the service |
+| `compass service install --no-start` | install and configure, but do not start, so you can write `config.json` first (it still starts automatically at the next boot) |
 | `compass service start` / `stop` | start or stop the service |
-| `compass service uninstall` | remove the service (the stored index is kept) |
+| `compass service uninstall` | remove the service; the programs in `C:\Program Files\Compass` and the data in `%ProgramData%\Compass` (index, configuration, logs) are kept |
+| `compass service uninstall --purge` | remove the service, the programs and all its data |
 | `compass index rebuild` | discard the current index and rescan everything |
 | `compass status` | show index status (no elevation needed) |
+
+If you run `uninstall --purge` with the installed `compass.exe` itself, that
+file is still running and cannot be deleted. It is moved to your temporary
+folder and Windows deletes it at the next restart.
 
 Security notes: the service listens only on a local named pipe; it serves
 searches, status and (for administrators) rebuilds, and nothing else. Names of
@@ -348,66 +357,43 @@ Both executables are produced in `target\release`. The optional
 workspace-local GNU toolchain can be selected with `. .\scripts\dev-env.ps1` in
 a PowerShell session that permits local scripts.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for how Compass works, and
-[AGENTS.md](AGENTS.md) for development priorities and environment
-troubleshooting.
-
 ## Development
 
-Foreground mode runs the indexer in your terminal without registering a
-service. It uses the current directory as its default root and `.compass-dev`
-as its data directory:
-
-```powershell
-$env:COMPASS_ROOTS = 'C:\TestFiles'
-$env:COMPASS_DATA_DIR = "$PWD\.compass-dev"
-$env:COMPASS_PIPE_NAME = '\\.\pipe\Compass.Development'
-.\target\debug\compass-service.exe --foreground
-```
-
-Run the CLI with the same `COMPASS_PIPE_NAME` in another terminal.
-Foreground-only overrides also include semicolon-separated
-`COMPASS_EXCLUSIONS` (and `COMPASS_ROOTS` also accepts several
-semicolon-separated roots). Keep the data directory outside indexed roots or
-let the built-in exclusion prune it.
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1
-cargo test -p compass-core --release benchmark_one_million_entries -- --ignored --nocapture
-```
-
-The smoke test runs an isolated foreground host and verifies searches, fuzzy
-matching, combined filters, creation, directory rename, and deletion. Its
-fixture/logs remain under `.tools` for inspection.
-
-The workspace separates portable search/storage (`compass-core`), filesystem
-adapters (`compass-windows`), service/IPC (`compass-service`), and CLI
-(`compass-cli`). Inside the service, the crate root and the IPC protocol are
-portable, and the Windows host lives under `src/windows/` with one module per
-responsibility. [ARCHITECTURE.md](ARCHITECTURE.md) explains each piece. Linux
-service support and embedding-based content search are future work. Core tests
-run on Windows and Linux in CI.
+[DEVELOPMENT.md](DEVELOPMENT.md) covers setting up a machine, the build and
+test loop, running the indexer in your terminal (foreground mode, no
+installation needed), testing the installed service safely on a disposable
+machine, and checklists for common changes. [ARCHITECTURE.md](ARCHITECTURE.md)
+explains how every piece works, and [AGENTS.md](AGENTS.md) records priorities,
+validation history and environment lessons. Linux service support and
+embedding-based content search are future work.
 
 ## Validation and current limits
 
-The Windows workspace passes all 54 automated tests, formatting, and Clippy
-with warnings denied. On Linux (checked in WSL), the service crate also passes
-Clippy and its portable tests. The optimized release build succeeds. The
-release foreground smoke test passes search, fuzzy matching, filters, creation,
-directory rename, deletion, and restart reconciliation. Earlier Application
-Control blocks have been resolved. The installed SCM service lifecycle has not
-been tested on this machine.
+All 61 automated tests pass on Windows, with formatting and Clippy (warnings
+denied) clean. On Linux (checked in WSL), the service crate also passes Clippy
+and its portable tests, and CI runs the core tests on Ubuntu. The foreground
+smoke test covers search, fuzzy matching, filters, creation, directory rename,
+deletion and restart reconciliation.
 
-Run the live NTFS backend check from an administrator terminal on an NTFS
-drive:
+The installed service was validated by hand on a disposable Windows 11 VM,
+indexing one small folder:
+
+- install (with and without `--no-start`) and a scan through the NTFS MFT and
+  change journal;
+- live updates from the journal within about 2 seconds, including directory
+  moves into, within and out of the indexed folder;
+- stop and start (picking up changes made while it was stopped), automatic
+  restart after a crash, and `compass index rebuild`;
+- uninstall, with and without `--purge`.
+
+Not yet tested: indexing whole drives at realistic scale, automatic start
+after a reboot, and searching from a standard (non-administrator) account.
+The live NTFS check can be run from an administrator terminal on an NTFS
+drive; it creates and removes its own temporary files:
 
 ```powershell
 cargo test -p compass-windows live_ntfs -- --ignored --nocapture
 ```
-
-This test creates and removes its own temporary fixture. The current tool
-session could query journal settings but could not open the raw volume handle,
-so live NTFS enumeration/replay remains unverified here.
 
 The primary database currently identifies entries by normalized path. NTFS
 file-ID mappings are reconstructed at startup; saved journal cursors are

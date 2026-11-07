@@ -7,11 +7,12 @@ comes first; Linux and local embedding-based content search are future goals.
 Performance and correct incremental updates are central requirements.
 
 Read `README.md` for usage, `ARCHITECTURE.md` for a module-by-module
-explanation (keep it in sync when the design changes), and `BENCHMARKS.md` for
-measured workloads. Inspect
-the code before assuming a feature from the original plan is implemented.
-This guide describes the implementation inspected on 2026-11-04, not a claim
-that every planned capability is complete. Update it when architecture changes.
+explanation, `DEVELOPMENT.md` for the human contributor workflow (setup, test
+loop, installed-service testing, change checklists), and `BENCHMARKS.md` for
+measured workloads. Keep them in sync when the design changes. Inspect the
+code before assuming a feature from the original plan is implemented. This
+guide describes the implementation inspected on 2026-11-07, not a claim that
+every planned capability is complete. Update it when architecture changes.
 
 ## Current architecture
 
@@ -95,7 +96,7 @@ and `persistence` have no Windows API dependencies, but they still sit under
 4. The worker polls USN changes per volume (one enumeration/journal per volume,
    however many roots it holds) and applies ordered deltas (`Delta`: a removal
    discards earlier pending upserts beneath it) to the store, then the index.
-   Each volume keeps a compact whole-volume `VolumeTree` (ID â†’ parent, name);
+   Each volume keeps a compact whole-volume `VolumeTree` (ID → parent, name);
    paths are derived on demand and metadata lives in the search index. Nodes
    stay mapped until a delete record, even if stat fails, so records beneath
    short-lived or renamed directories still resolve. Unknown ancestors are
@@ -117,7 +118,11 @@ indexed or removed; category issues (`watch:`, `journal:`, `persist`,
 `cursors`) clear when their cause succeeds; a full scan reconciles all but watch
 issues. Files that vanish before they are read are silent removals, not
 warnings. A failed store write leaves the live index updated and rewrites the
-store from it later (at most once a minute).
+store from it later (at most once a minute). `Status` reports two times:
+`last_full_scan_unix` (set only when a full scan finishes) and
+`last_update_unix` (any index change: full scan, partial NTFS publish, or
+delta). They replaced `last_scan_unix`, which deltas also refreshed despite
+its name.
 
 Current persistence stores paths, not a durable volume/file-ID graph. In-memory
 NTFS mappings are rebuilt at startup. `usn-cursors.json` is a checkpoint artifact,
@@ -139,6 +144,20 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
 - Installed service: `CompassIndexService`, LocalSystem, automatic startup and
   failure recovery. Binaries go under Program Files; database/configuration under
   `%ProgramData%\Compass`. Do not install/start it merely to run ordinary tests.
+- Management grammar: `compass service install [--no-start] | start | stop |
+  uninstall [--purge]`, parsed by `launch::parse_service_command` into a
+  `ServiceCommand` and shared with `compass-service --<action> [option]`.
+  `manage_service` returns messages for the caller to print.
+  - `install` starts the service at once; with no `config.json` it indexes
+    every fixed drive. `--no-start` registers without starting and prints the
+    `config.json` path. The service is still auto-start, so it starts at the
+    next boot regardless.
+  - `uninstall` stops and deletes the service (and succeeds when it is
+    absent), keeping `%ProgramFiles%\Compass` and the data directory.
+    `--purge` deletes both, never following junctions out of them. If the
+    purging CLI is the installed copy, it is renamed into `%TEMP%` and
+    scheduled for deletion at restart (`MoveFileExW`), so the install
+    directory is removed at once and an immediate reinstall is unaffected.
 - `config.json` specifies roots/exclusions. Default discovery covers fixed drives
   with drive letters, not every mount-point-only volume or network share.
 - Foreground defaults: current directory and `.compass-dev` data. Overrides:
@@ -174,8 +193,13 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
 - The installer and `main.rs` share `parse_launch_args`/`service_launch_arguments`
   (`--service` or no arguments select SCM mode), covered by a unit test. This
   does not by itself validate installed startup.
-- Test install/start/stop/recovery/uninstall and privileged NTFS replay on a
-  controlled fixture/volume. Foreground success alone does not establish these.
+- Install (including `--no-start`), start, stop, crash recovery, rebuild,
+  uninstall (including `--purge`) and live NTFS journal replay passed on a
+  disposable VM with a single small fixture root (see "Build and validation").
+  Still untested: whole-drive roots at realistic scale, automatic start after
+  a reboot (and the reboot-time deletion of a purged running CLI), searches
+  from a standard (non-admin) account, journal truncation/replacement, and the
+  second recovery action.
 - Persist volume identity, file identity, directory entries/hard links, parent
   relationships, and change revisions. Commit checkpoints with indexed changes
   and define migrations/rebuild behavior. Cover journal replacement/truncation,
@@ -256,14 +280,36 @@ cargo test -p compass-windows live_ntfs -- --ignored --nocapture
 
 The live NTFS test requires an administrator token and NTFS temporary directory;
 it creates/removes its own files and does not modify journal configuration.
-Last verified (2026-11-04, after the service module split): 54 automated tests
-passed, release build and release smoke passed, formatting/Clippy passed; in WSL,
-`cargo clippy -p compass-service --all-targets -- -D warnings` and the portable
-service tests passed. Journal replay logic is unit-tested with
-synthetic records against real temporary directories, but the live raw-volume
-NTFS test previously returned Win32 error 5 and was not rerun; installed SCM
-lifecycle remains untested. Revalidate after changes instead of relying on these
-historical results.
+Last verified on 2026-11-07. On a disposable Windows 11 VM (elevated SSH
+session, Pacific time zone):
+
+- `cargo test --workspace` passed (55 tests at the time).
+- The live NTFS test passed, the first successful live run.
+- Installed service against one small fixture root:
+  - install registered LocalSystem, auto-start and both restart actions;
+  - the first scan completed with no "USN unavailable" warning;
+  - journal-only updates (create, rename, resize, delete, directory moves
+    within, out of and back into the root) appeared within about 2 s;
+  - exclusions and changes outside the root stayed out of results;
+  - stop took about 0.2 s, and changes made while stopped were reconciled
+    on the next start;
+  - after the process was killed, the SCM restarted it after 5 s;
+  - the admin rebuild ran, and uninstall removed the service and pipe;
+  - `install --no-start` left the service stopped until `config.json` was
+    written and `service start` ran; `status` showed `last_update_unix`
+    advancing past `last_full_scan_unix` after a live change;
+  - `uninstall --purge` removed both directories, both from the
+    distribution folder and when run by the installed CLI itself (its
+    executable was parked in `%TEMP%` with a pending restart deletion), and
+    a reinstall straight afterwards was unaffected.
+
+Locally on Windows: `cargo test --workspace` (61 tests), formatting and
+Clippy passed. In WSL: `cargo clippy -p compass-service --all-targets -- -D
+warnings` and the portable service tests passed.
+
+Earlier results (2026-11-04): release build and release smoke passed; the
+smoke test has not been rerun since. Revalidate after changes
+instead of relying on these historical results.
 
 ## Environment lessons for a new session
 
@@ -298,6 +344,32 @@ historical results.
   elevation. Tool `require_escalated` means outside the sandbox, not necessarily
   an administrator token. `fsutil usn queryjournal C:` succeeding did not prove
   the NTFS backend could open its required raw-volume handle.
+- Win32 error **1** (`ERROR_INVALID_FUNCTION`) from an `FSCTL_*` call means NTFS
+  did not recognize the control code. The transfer method is part of each code:
+  `FSCTL_QUERY_USN_JOURNAL` is `METHOD_BUFFERED` (`0x000900F4`), while the
+  enumerate/read codes are `METHOD_NEITHER`. A wrong method silently pushed the
+  installed service onto watch/rescan until 2026-11-07;
+  `fsctl_codes_match_the_windows_sdk` now pins all three codes to SDK values.
+- Date filters (`--created`, `--modified`) use local midnight. Test fixtures
+  must not assume a particular time zone. A test written against UTC timestamps
+  passed in Italy (UTC+1) and failed on a Pacific-time VM.
+- Privileged and installed-service tests have been run on a disposable Windows
+  VM over SSH. Ask the user whether it is still available, and for its address
+  and credentials; never store credentials in the repository. The remote
+  default shell is `cmd`, which mangles nested quotes and limits a command
+  line to 8191 characters (a longer `-EncodedCommand` silently produced no
+  output). Upload a `.ps1` with `scp` and run it with
+  `powershell -NoProfile -ExecutionPolicy Bypass -File`. An administrator's
+  SSH session there has a full (High integrity) token. To test uncommitted
+  changes without dirtying the VM's checkout, copy it (excluding `target` and
+  `.git`) to a scratch folder and `scp` the changed files on top. Install with
+  `--no-start`, and finish with `uninstall --purge`.
+- Text files have been damaged by repeated re-encoding (UTF-8 read as a
+  legacy code page and saved again). It produced `â†’` in this file, and turned
+  a `"\u{FFFD}"` literal in two `compass-windows` tests into multi-character
+  garbage, so those assertions silently passed without checking anything. Use
+  `\u{...}` escapes for non-ASCII characters in Rust literals, and check
+  edited files for sequences like `Ã`, `Â` or `â€`.
 - Network downloads and named-pipe/WSL access sometimes failed in the sandbox
   and worked through the normal tool approval mechanism. Inspect the error;
   don't conflate sandbox, UAC, firewall/network, script policy, and Application
