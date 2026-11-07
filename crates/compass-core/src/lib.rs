@@ -1147,7 +1147,7 @@ mod tests {
         ]);
         let request = SearchRequest {
             size: Some(">=1KiB".into()),
-            created: Some(">=2025-01-01".into()),
+            created: Some(">=2024-12-01".into()),
             kind: "file".into(),
             attributes: vec!["hidden".into()],
             ..Default::default()
