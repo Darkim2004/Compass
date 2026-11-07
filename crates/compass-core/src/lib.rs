@@ -75,6 +75,44 @@ impl Response {
     }
 }
 
+/// Heap bytes held by each part of a `SearchIndex`, from string and vector
+/// capacities and map slots. It excludes allocator overhead and approximates
+/// B-tree nodes, so it is a breakdown for analysis, not a process total.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryReport {
+    /// Backing slots, including tombstoned ones.
+    pub slots: usize,
+    /// `Entry` structs themselves (`slots` × the size of an `Entry`).
+    pub entry_structs: usize,
+    pub path_strings: usize,
+    pub name_strings: usize,
+    /// The identity-keyed path map: key strings plus approximate nodes.
+    pub path_keys: usize,
+    /// The folded exact-name map: key strings, posting lists and slots.
+    pub exact_names: usize,
+    /// The trigram map: posting lists and slots.
+    pub trigrams: usize,
+    /// Number of distinct trigrams.
+    pub trigram_count: usize,
+    /// Total slot IDs stored across all trigram posting lists.
+    pub trigram_postings: usize,
+    pub active_flags: usize,
+    /// Separate heap blocks, each of which also costs allocator overhead.
+    pub allocations: usize,
+}
+
+impl MemoryReport {
+    pub fn total(&self) -> usize {
+        self.entry_structs
+            + self.path_strings
+            + self.name_strings
+            + self.path_keys
+            + self.exact_names
+            + self.trigrams
+            + self.active_flags
+    }
+}
+
 /// An incrementally maintained index over file records. Search results are
 /// returned in insertion order except for fuzzy queries, which are ranked by
 /// edit distance then name and path.
@@ -119,6 +157,49 @@ impl SearchIndex {
     /// Number of live records, excluding tombstoned backing slots.
     pub fn len(&self) -> usize {
         self.entries.len() - self.inactive_count
+    }
+
+    /// Where this index's heap memory goes; see `MemoryReport`.
+    pub fn memory_report(&self) -> MemoryReport {
+        use std::mem::size_of;
+        // A hashbrown table holds `capacity` slots plus one control byte each.
+        fn table<K, V>(map: &HashMap<K, V>) -> usize {
+            map.capacity() * (size_of::<(K, V)>() + 1)
+        }
+        let nonempty = |capacity: usize| usize::from(capacity > 0);
+        let mut report = MemoryReport {
+            slots: self.entries.len(),
+            entry_structs: self.entries.capacity() * size_of::<Entry>(),
+            active_flags: self.active.capacity(),
+            allocations: 2,
+            ..MemoryReport::default()
+        };
+        for entry in &self.entries {
+            report.path_strings += entry.path.capacity();
+            report.name_strings += entry.name.capacity();
+            report.allocations += nonempty(entry.path.capacity()) + nonempty(entry.name.capacity());
+        }
+        // B-tree leaves hold up to 11 pairs and run about two-thirds full.
+        let pair = size_of::<(String, u32)>();
+        report.path_keys = self.sorted_paths.len() * pair * 3 / 2;
+        report.allocations += self.sorted_paths.len().div_ceil(7);
+        for key in self.sorted_paths.keys() {
+            report.path_keys += key.capacity();
+            report.allocations += nonempty(key.capacity());
+        }
+        report.exact_names = table(&self.exact_folded);
+        for (key, slots) in &self.exact_folded {
+            report.exact_names += key.capacity() + slots.capacity() * size_of::<u32>();
+            report.allocations += nonempty(key.capacity()) + nonempty(slots.capacity());
+        }
+        report.trigrams = table(&self.trigrams_folded);
+        report.trigram_count = self.trigrams_folded.len();
+        for slots in self.trigrams_folded.values() {
+            report.trigrams += slots.capacity() * size_of::<u32>();
+            report.trigram_postings += slots.len();
+            report.allocations += nonempty(slots.capacity());
+        }
+        report
     }
 
     pub fn is_empty(&self) -> bool {

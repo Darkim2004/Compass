@@ -322,6 +322,20 @@ pub fn path_from_file_reference(volume_path: &Path, file_reference_number: u64) 
     }
 }
 
+/// The file reference number (NTFS file ID) of an existing file or directory.
+/// Opens it without requesting any access to its contents.
+pub fn file_reference_number(path: &Path) -> Result<u64> {
+    #[cfg(windows)]
+    {
+        windows::file_reference_number(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        anyhow::bail!("file references are available only on Windows")
+    }
+}
+
 /// USN reason bits carried by UsnChange::reason.
 pub mod usn_reason {
     pub const DATA_OVERWRITE: u32 = 0x0000_0001;
@@ -1003,6 +1017,9 @@ mod windows {
             return Err(last_error("GetFileInformationByHandle"));
         }
         Ok(((info.index_high as u64) << 32) | info.index_low as u64)
+    }
+    pub fn file_reference_number(path: &Path) -> Result<u64> {
+        file_reference(open_path(path)?.0)
     }
     pub fn volume_root(root: &Path) -> Result<PathBuf> {
         Ok(PathBuf::from(format!("{}:\\", drive_letter(root)?)))

@@ -308,4 +308,144 @@ mod tests {
         assert_eq!(paths, vec!["C:\\fresh\\named.txt", "D:\\keep\\cached.txt"]);
         assert!(state.status().scan_in_progress);
     }
+
+    /// Private bytes of this process, as Task Manager's "commit size".
+    fn private_bytes() -> usize {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Counters {
+            cb: u32,
+            page_faults: u32,
+            sizes: [usize; 8],
+            private_usage: usize,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn K32GetProcessMemoryInfo(
+                process: *mut std::ffi::c_void,
+                counters: *mut Counters,
+                size: u32,
+            ) -> i32;
+        }
+        let mut counters = Counters {
+            cb: std::mem::size_of::<Counters>() as u32,
+            ..Counters::default()
+        };
+        let ok =
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+        assert!(ok != 0, "K32GetProcessMemoryInfo failed");
+        counters.private_usage
+    }
+
+    /// Where the service's memory goes on a real volume, structure by
+    /// structure, following the NTFS full-scan pipeline. Run it alone so the
+    /// counting allocator sees nothing else:
+    ///
+    /// `cargo test -p compass-service --release live_memory_breakdown -- --ignored --nocapture --test-threads=1`
+    ///
+    /// `COMPASS_MEASURE_VOLUME` selects the volume (default `C:\`).
+    #[test]
+    #[ignore = "requires an administrator; reads a whole NTFS volume"]
+    fn live_memory_breakdown() {
+        use crate::test_support::live_heap;
+        use crate::windows::test_support::TempDir;
+        use compass_core::Store;
+        use std::sync::atomic::AtomicBool;
+
+        let volume = PathBuf::from(
+            std::env::var("COMPASS_MEASURE_VOLUME").unwrap_or_else(|_| "C:\\".into()),
+        );
+        let cancel = AtomicBool::new(false);
+        let roots = vec![volume.clone()];
+        let scope = Scope {
+            roots: &roots,
+            exclusions: &[],
+            cancel: &cancel,
+        };
+        let mib = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+        let mut last = live_heap();
+        let mut step = |label: &str| {
+            let now = live_heap();
+            eprintln!(
+                "{label:<40} live {:>7.1} MiB ({:>+7.1})  blocks {:>9} ({:>+9})  private {:>7.1} MiB",
+                mib(now.0),
+                mib(now.0) - mib(last.0),
+                now.1,
+                now.1 as isize - last.1 as isize,
+                mib(private_bytes())
+            );
+            last = now;
+        };
+        step("baseline");
+        let snapshot = enumerate_volume(&volume, &cancel).unwrap();
+        let records = snapshot.records.len();
+        step("MFT snapshot (transient)");
+        let (tree, named, _) = VolumeTree::from_snapshot(snapshot, |path| scope.contains(path));
+        let named_count = named.len();
+        step("tree + early-publish entries");
+        drop(named);
+        step("tree only (kept for live updates)");
+        let walk = scope.walk(&roots).unwrap();
+        step("+ metadata walk entries (transient)");
+        let entries = walk.entries;
+        let count = entries.len();
+        let path_bytes: usize = entries.iter().map(|entry| entry.path.len()).sum();
+        let name_bytes: usize = entries.iter().map(|entry| entry.name.len()).sum();
+        let index = SearchIndex::new(entries);
+        step("tree + search index (steady state)");
+        {
+            let dir = TempDir::new();
+            let mut store = Store::open(dir.0.join("index.db")).unwrap();
+            let copy: Vec<Entry> = index.active_entries().cloned().collect();
+            store.save_entries(&copy).unwrap();
+            drop(copy);
+            step("+ open SQLite store after a full save");
+        }
+
+        let report = index.memory_report();
+        let (tree_bytes, nodes, multi, extra) = tree.memory_estimate();
+        eprintln!();
+        eprintln!(
+            "volume {}: {records} MFT records, {named_count} early-publish names, {count} walked entries",
+            volume.display()
+        );
+        eprintln!(
+            "average path {:.1} bytes, average name {:.1} bytes",
+            path_bytes as f64 / count as f64,
+            name_bytes as f64 / count as f64
+        );
+        eprintln!(
+            "tree: {nodes} nodes ({multi} with extra names, {extra} extra names), about {:.1} MiB",
+            mib(tree_bytes)
+        );
+        eprintln!(
+            "index estimate {:.1} MiB over {} slots and {} heap blocks:",
+            mib(report.total()),
+            report.slots,
+            report.allocations
+        );
+        for (label, bytes) in [
+            ("Entry structs", report.entry_structs),
+            ("path strings", report.path_strings),
+            ("name strings", report.name_strings),
+            ("path keys (B-tree)", report.path_keys),
+            ("exact-name map", report.exact_names),
+            ("trigram map", report.trigrams),
+            ("active flags", report.active_flags),
+        ] {
+            eprintln!(
+                "  {label:<20} {:>7.1} MiB  {:>5.1}%",
+                mib(bytes),
+                100.0 * bytes as f64 / report.total() as f64
+            );
+        }
+        eprintln!(
+            "  ({} distinct trigrams, {} postings, {:.1} per entry)",
+            report.trigram_count,
+            report.trigram_postings,
+            report.trigram_postings as f64 / count as f64
+        );
+        drop((tree, index));
+    }
 }
