@@ -9,8 +9,8 @@ Related documents:
 | Document | Read it for |
 | --- | --- |
 | [README.md](README.md) | What Compass does and how to use it (the user-facing contract). |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | How it works, crate by crate and module by module. |
-| [BENCHMARKS.md](BENCHMARKS.md) | The search benchmark and its measured results. |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works, crate by crate and module by module. |
+| [BENCHMARKS.md](docs/BENCHMARKS.md) | The search benchmark and its measured results. |
 | [AGENTS.md](AGENTS.md) | Priorities, known gaps, validation history and environment lessons. Written for AI coding agents, but useful to anyone. |
 
 ## 1. Setting up a machine
@@ -53,7 +53,7 @@ scripts/
 
 `compass.exe` and `compass-service.exe` are always built, shipped and
 installed together; mixing versions is not supported.
-[ARCHITECTURE.md §5](ARCHITECTURE.md#5-compass-service-the-host) maps every
+[ARCHITECTURE.md §5](docs/ARCHITECTURE.md#5-compass-service-the-host) maps every
 module of the service crate.
 
 ## 3. The everyday loop
@@ -137,8 +137,15 @@ of hard-coding UTC values.
 
 | Command | Needs | Checks |
 | --- | --- | --- |
-| `cargo test -p compass-core --release benchmark_one_million_entries -- --ignored --nocapture` | Release mode, a few hundred MiB of RAM | Search latency on one million generated records; see [BENCHMARKS.md](BENCHMARKS.md). |
+| `cargo test -p compass-core --release benchmark_one_million_entries -- --ignored --nocapture` | Release mode, a few hundred MiB of RAM | Search latency and index size on one million generated records; see [BENCHMARKS.md](docs/BENCHMARKS.md). |
 | `cargo test -p compass-windows live_ntfs -- --ignored --nocapture` | An **elevated** terminal, NTFS `%TEMP%` | Real MFT enumeration and USN journal replay of a create, rename and delete. It only reads the volume and journal, and removes its own files. |
+| `cargo test -p compass-service live_hard_links -- --ignored --nocapture` | An **elevated** terminal, NTFS `%TEMP%` | Nine hard-link steps replayed from the real journal, each checked against the disk. |
+| `cargo test -p compass-service --release live_memory_breakdown -- --ignored --nocapture --test-threads=1` | An **elevated** terminal; reads a whole volume (`COMPASS_MEASURE_VOLUME`, default `C:\`) | Exact live heap after each step of the NTFS full-scan pipeline, and where the index and tree memory goes. |
+| `cargo test -p compass-service --release scan_pipeline_memory_peak -- --ignored --nocapture --test-threads=1` | No elevation; walks a tree twice (`COMPASS_MEASURE_ROOT`, default `C:\Windows`) | Peak heap of a full scan after enumeration, and the final index breakdown, on real paths. |
+
+The memory tests use a counting global allocator that exists only in the
+service crate's test build. Run them alone (`--test-threads=1`), so nothing
+else allocates meanwhile.
 
 ### The smoke test
 
@@ -281,7 +288,7 @@ which silently pushed the service onto its slower fallback.
 - Unknown metadata is `None`, never zero, and fails metadata filters.
 - USN timestamps describe journal events. Never use them as file times.
 - Files that vanish mid-scan are silent removals, not warnings.
-- When behaviour or structure changes, update [ARCHITECTURE.md](ARCHITECTURE.md),
+- When behaviour or structure changes, update [ARCHITECTURE.md](docs/ARCHITECTURE.md),
   the README (for anything user-visible), and [AGENTS.md](AGENTS.md).
 
 ## 10. Troubleshooting

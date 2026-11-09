@@ -49,8 +49,7 @@ never reads or exposes file contents.
    (exit code 3).
 
 > The installed service has been validated end to end on a test machine,
-> including a whole drive of about 400,000 files. Hard-linked files are not
-> yet tracked correctly between full scans. See
+> including a whole drive of about 400,000 files. See
 > [Validation and current limits](#validation-and-current-limits).
 
 ## Searching
@@ -363,7 +362,7 @@ a PowerShell session that permits local scripts.
 [DEVELOPMENT.md](DEVELOPMENT.md) covers setting up a machine, the build and
 test loop, running the indexer in your terminal (foreground mode, no
 installation needed), testing the installed service safely on a disposable
-machine, and checklists for common changes. [ARCHITECTURE.md](ARCHITECTURE.md)
+machine, and checklists for common changes. [ARCHITECTURE.md](docs/ARCHITECTURE.md)
 explains how every piece works, and [AGENTS.md](AGENTS.md) records priorities,
 validation history and environment lessons. Linux service support and
 embedding-based content search are future work.
@@ -378,7 +377,7 @@ deletion and restart reconciliation.
 
 The installed service was validated by hand on a disposable Windows 11 VM,
 first with one small folder and then with the whole C: drive (about 400,000
-files; see [BENCHMARKS.md](BENCHMARKS.md) for the measurements):
+files; see [BENCHMARKS.md](docs/BENCHMARKS.md) for the measurements):
 
 - install (with and without `--no-start`) and a scan through the NTFS MFT and
   change journal: names searchable after 2 seconds, a complete index after
@@ -393,11 +392,15 @@ files; see [BENCHMARKS.md](BENCHMARKS.md) for the measurements):
 - recovery when the drive's change journal is deleted and recreated;
 - uninstall, with and without `--purge`.
 
-**Known problem:** a file with several names (hard links, which Windows uses
-for most files in `C:\Windows\System32`) can temporarily disappear from
-results under one of its names after it changes. The index corrects itself at
-the next full scan, within 15 minutes. Memory use is about 1 KiB per indexed
-entry (roughly 400 MiB for 400,000 files).
+Files with several names (hard links, which Windows uses for most files in
+`C:\Windows\System32`) are found under every name and kept up to date as
+names are added, renamed or removed. One limitation remains: a name Compass
+has only seen during a full scan may show an outdated size or date after the
+file changes through another of its names, until the next full scan (within
+15 minutes). The index stores each folder name once and rebuilds paths only
+for results, so it needs about 220 bytes per entry: on a drive with 465,000
+files the service holds about 110 MiB of index and change-tracking data (see
+[BENCHMARKS.md](docs/BENCHMARKS.md#memory-after-the-redesign-2026-11-09)).
 
 The live NTFS check can be run from an administrator terminal on an NTFS
 drive; it creates and removes its own temporary files:
@@ -414,5 +417,5 @@ Fixed drives with drive letters are discovered automatically. Native filenames
 that cannot be represented as Unicode are skipped with coverage warnings. These
 are v0.1 limitations to address before treating the index as a complete
 catalogue of every possible Windows filename. See
-[BENCHMARKS.md](BENCHMARKS.md) for measured query latency and memory-estimate
+[BENCHMARKS.md](docs/BENCHMARKS.md) for measured query latency and memory-estimate
 limits.

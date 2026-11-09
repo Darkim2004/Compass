@@ -6,9 +6,9 @@ Compass is a Rust terminal file finder. Windows filename/path/metadata indexing
 comes first; Linux and local embedding-based content search are future goals.
 Performance and correct incremental updates are central requirements.
 
-Read `README.md` for usage, `ARCHITECTURE.md` for a module-by-module
+Read `README.md` for usage, `docs/ARCHITECTURE.md` for a module-by-module
 explanation, `DEVELOPMENT.md` for the human contributor workflow (setup, test
-loop, installed-service testing, change checklists), and `BENCHMARKS.md` for
+loop, installed-service testing, change checklists), and `docs/BENCHMARKS.md` for
 measured workloads. Keep them in sync when the design changes. Inspect the
 code before assuming a feature from the original plan is implemented. This
 guide describes the implementation inspected on 2026-11-07, not a claim that
@@ -67,11 +67,16 @@ and `persistence` have no Windows API dependencies, but they still sit under
 - `SearchRequest` and `Response` are shared by CLI and service; responses carry
   completeness and warnings. Preserve documented CLI behavior and exit codes.
   Plain queries are case-insensitive filename substrings; fuzzy search is opt-in.
-- `SearchIndex` owns entry slots, active flags/tombstones, a sorted path map,
-  folded exact-name lookup, and packed trigram postings. Candidates are verified
-  by the real matcher. Fuzzy matching uses OSA edit distance, with length/gram
-  pruning. Updates mutate postings incrementally; compaction removes tombstones.
-  `entries()` exposes backing slots; use `active_entries()` for live records.
+- `SearchIndex` (`index.rs`) stores a tree of path components: `Node`s
+  (parent, name in a shared arena, flags) found through a hashbrown
+  `HashTable` keyed by parent and folded name, plus 32-byte metadata `Slot`s
+  and delta-compressed trigram postings with skip points (`postings.rs`).
+  Paths are rebuilt only for returned records, so `active_entries()` yields
+  owned `Entry` values built on demand. Candidates are verified by the real
+  matcher. Fuzzy matching uses OSA edit distance, with length/gram pruning.
+  A metadata refresh reuses its slot; removals prune nodes; compaction
+  renumbers in place once garbage reaches the live count. A returned path
+  uses the latest spelling of ancestors known only as ancestors.
 - The index's path identity currently replaces backslashes with `/` and folds
   case unconditionally. Search case sensitivity does NOT change this identity
   rule. This must change before supporting case-sensitive Linux filesystems or
@@ -199,20 +204,28 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   journal's first USN), a sustained journal-less volume (Windows recreated a
   deleted C: journal within a second), multiple volumes, and drives well
   beyond 400k entries.
-- **Hard links break live updates (confirmed bug, highest priority).**
-  `VolumeTree` stores one (parent, name) per file ID, so a journal record
-  that names a file's *other* link looks like a move: `apply_usn_change`
-  removes the previous link's path (`moved_from`). On the VM, adding a link
-  dropped the original name, writing through one link dropped the other, and
-  removing one link emptied both, all while `complete` stayed true, until
-  the next 15-minute full scan. 396 of 400 sampled System32 DLLs have more
-  than one name (WinSxS), so Windows servicing triggers it. MFT enumeration
-  also reports one name per record, which is why the early publish lacks
-  about 42k names. A fix needs several links per ID (files only;
-  directories cannot have hard links). Add a link on `HARD_LINK_CHANGE` when
-  it exists on disk and drop it when it does not, pair `RENAME_OLD_NAME` with
-  `RENAME_NEW_NAME` to rename one link, refresh metadata on every known link,
-  and remove every link only on `FILE_DELETE`.
+- **Hard links (fixed 2026-11-07).** `VolumeTree` used to keep one name per
+  file ID, so a journal record naming a file's other name looked like a move
+  and dropped the previous name from the index until the next full scan.
+  396 of 400 sampled System32 DLLs have a second name in WinSxS. Now:
+  - files keep every known name (`Link`s; extra names live in a separate,
+    rarely populated map);
+  - an unknown name without a rename record is an *additional* name, never
+    a move;
+  - `RENAME_OLD_NAME` is remembered so `RENAME_NEW_NAME` renames exactly
+    that name;
+  - `HARD_LINK_CHANGE` checks every known in-scope name against the disk,
+    because NTFS may journal it under any of the file's names (as the
+    Everything developer also reports);
+  - every write refreshes all names, and `FILE_DELETE` removes all of them.
+
+  Directories keep the single-name move logic. `live_hard_links_survive_journal_replay`
+  (ignored, elevated) checks nine steps against the real journal. Remaining
+  gap: MFT enumeration reports one name per file, so a second name found only
+  by the metadata walk is unknown to the tree. Its size and timestamps go
+  stale when the file is changed through another name, until that name
+  appears in a record or the next full scan. Registering those names at seed
+  time would need about 42k extra file-ID lookups on a Windows install.
 - Changes during a full scan are applied only when it finishes (about 36 s on
   the VM), and every start re-enumerates the MFT (about 25 s). Searches fail
   for the first seconds after a cold boot while the cached index loads (the
@@ -225,12 +238,21 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   initial-scan races, directory moves, ID reuse, disconnected drives and crashes.
 - Make readiness distinguish name coverage, metadata enrichment, update lag,
   and inaccessible scopes. Recovery should clear resolved transient conditions.
-- Reduce duplicated entry storage and whole-index work under write locks.
-  The service measured about 1 KiB per entry at idle (about 400 MiB for 392k
-  entries, a 505 MiB plateau after repeated in-process scans, a 550 MiB peak
-  while a scan builds the new index beside the old one). That suggests
-  1–1.4 GiB for a million entries, so memory is the main scale risk. Measure
-  again on larger data sets before changing algorithms.
+- **Memory (reduced 2026-11-09).** The index used to keep every path twice
+  and every name three times (about 850 bytes per entry; the service sat at
+  about 500 MiB private for 464k entries and peaked near 900 MiB during its
+  first scan). Now the index is a component tree (see "Records, search, and
+  persistence"), about 166 bytes per entry; the `VolumeTree` keeps its names
+  in an arena; scans stream the MFT names and the metadata walk into the
+  indexes being built; the store loads into and saves from the index without
+  copying it. On the VM (468k entries): first scan 21 s with a 214 MiB
+  private peak, then 184 MiB private idle (index plus tree is 108 MiB of
+  live heap; the rest is SQLite and heap the allocator kept after the scan).
+  Breakdown and history in `docs/BENCHMARKS.md`. Remaining ideas: merge the
+  `VolumeTree` into the index (Everything keeps one structure keyed by file
+  reference number), smaller trigram postings, and less whole-index work
+  under write locks (each partial publish and full scan still builds a new
+  index while the old one is live).
 
 ### 2. Build Linux support through explicit platform boundaries
 
@@ -341,11 +363,24 @@ of C:, 392k entries; measurements in `BENCHMARKS.md`):
 - a deleted and recreated C: journal was detected ("USN journal changed"),
   rescanned, and followed afterwards;
 - memory did not grow across repeated full scans;
-- **hard links failed**: see the bug under "Development priorities".
+- hard links failed at first. After the fix, the same scenario through the
+  installed service (add a link, write through each name, rename one, remove
+  them one by one) matched the disk at every step, and System32 files are
+  found under both of their names.
 
-Locally on Windows: `cargo test --workspace` (61 tests), formatting and
-Clippy passed. In WSL: `cargo clippy -p compass-service --all-targets -- -D
-warnings` and the portable service tests passed.
+Memory breakdown (`live_memory_breakdown`, ignored, elevated): see
+`docs/BENCHMARKS.md`.
+
+Memory pipeline (`scan_pipeline_memory_peak`, ignored, no elevation needed):
+see `docs/BENCHMARKS.md`.
+
+Locally on Windows (2026-11-09): `cargo test --workspace` (83 tests, plus 5
+ignored live, memory or benchmark tests), formatting and Clippy passed. In
+WSL: `cargo clippy -p compass-core -p compass-service --all-targets -- -D
+warnings`, the core tests and the portable service tests passed. On the VM
+the same day: the release tests, `live_ntfs`, `live_hard_links`, both memory
+tests on the whole of C:, the release smoke test, and the installed service
+(first scan, searches, hard links, bursts, restart, rebuild, purge).
 
 Earlier results (2026-11-04): release build and release smoke passed; the
 smoke test has not been rerun since. Revalidate after changes

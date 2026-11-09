@@ -3,9 +3,9 @@
 This document walks through Compass piece by piece: what each crate and module
 is responsible for, the data structures behind it, and how the pieces
 cooperate when you search, when files change, and when the service starts and
-stops. It describes the code as of 2026-11-07. [DEVELOPMENT.md](DEVELOPMENT.md)
+stops. It describes the code as of 2026-11-07. [DEVELOPMENT.md](../DEVELOPMENT.md)
 covers setup, the build and test loop, and change checklists;
-[AGENTS.md](AGENTS.md) holds the development priorities, validation history
+[AGENTS.md](../AGENTS.md) holds the development priorities, validation history
 and known gaps. This file is the explanation.
 
 ## Contents
@@ -149,51 +149,83 @@ the index, so the CLI and service always agree on their meaning.
 
 Two spellings of the same path must map to the same record.
 `path_identity_key` produces that key: backslashes become `/`, trailing
-separators are dropped, and the result is lower-cased. `C:\Work\` and
-`c:/work` are therefore one record.
+separators are dropped, and the result is case-folded (Unicode lowercase, one
+character at a time, with final sigma `ς` treated as `σ`, so that a single
+component can be folded on its own). `C:\Work\` and `c:/work` are therefore
+one record. The index applies the same rule component by component.
 
-The key is also what makes subtree operations cheap.
+The key is also what makes subtree operations cheap in the store.
 `descendant_key_range(key)` returns the half-open range `[key + "/", key +
 "0")`. Since `0` is the code point right after `/`, every descendant key
 (`c:/work/a`, `c:/work/b/c`) sorts inside the range and nothing else does. Note
 that a sibling like `c:/work-old` sorts *between* `c:/work` and `c:/work/`,
-which is why the root itself is looked up separately. The same trick works on
-the in-memory `BTreeMap` and as a SQLite primary-key range.
+which is why the root itself is looked up separately. SQLite deletes a subtree
+as a primary-key range this way; the in-memory index uses its tree instead.
 
 > Identity folds case unconditionally, even for `--case-sensitive` searches
 > (that flag changes matching, not identity). This is fine on Windows, but must
 > change before supporting case-sensitive filesystems such as Linux.
 
-### 3.3 `SearchIndex`
+### 3.3 `SearchIndex` (`index.rs`, `postings.rs`)
 
-The index is designed for very fast reads and cheap incremental updates:
+The index stores records the way a file system stores names: as a tree of
+path components, so each directory name is stored once however many entries
+it holds, and full paths are rebuilt only for the records a search returns.
+This is the design Everything uses. It replaced an earlier layout that kept
+every full path twice (once as text, once as a folded `BTreeMap` key), every
+name twice more, and uncompressed postings: about 850 bytes per entry, against
+about 220 now.
 
 | Field | Purpose |
 | --- | --- |
-| `entries: Vec<Entry>` | Backing *slots*. Records are appended; their position (a `u32`) is their ID. |
-| `active: Vec<bool>` + `inactive_count` | Tombstones. Removing a record only flips its flag. |
-| `sorted_paths: BTreeMap<identity key, slot>` | Live records by identity: finds the slot to replace on upsert, and gives ordered subtree ranges for removal. |
-| `exact_folded: HashMap<lower-case name, Vec<slot>>` | Exact filename lookup. |
-| `trigrams_folded: HashMap<trigram, Vec<slot>>` | Postings lists: every distinct 3-character window of each lower-cased name, packed into a `u64` (21 bits per character), mapped to the sorted slots that contain it. |
+| `nodes: Vec<Node>` | One per path component: parent node, name (offset and length in `names`), the record slot ending there (if any), live child count, flags (separator before it, trailing separator, directory, pruned). 24 bytes. Parents always have lower IDs than their children. |
+| `names: String` | Every component name, end to end. |
+| `slots: Vec<Slot>` | One per record: its node, size, created, modified and attributes, with sentinels for unknown values. 32 bytes. A slot's position (a `u32`) is the record's ID and gives insertion order. |
+| `odd_names` | The few record names that differ from their last path component, such as a scan root `C:\` (named `C:\` by the walker). |
+| `children: HashTable<u32>` | Finds a node from its parent and folded name, so a path resolves with one hash lookup per component (hashbrown's `HashTable`, a 4-byte bucket per node). |
+| `trigrams: HashMap<trigram, Postings>` | Every distinct 3-character window of each folded name, packed into a `u64` (21 bits per character), mapped to the slots containing it. |
+| `parent_cache` | The parent text and node of the last insertion. Scans insert directory by directory, so most insertions resolve only their last component. |
+
+`Postings` stores increasing slot IDs as variable-length deltas, about 1.6
+bytes per ID instead of 4, with a skip point every 64 IDs (byte offset and the
+preceding ID) so an intersection can seek through a long list instead of
+decoding it.
+
+A directory that is only an ancestor of records (not a record itself) is a
+node without a slot. Such a node takes the spelling of the latest path naming
+it; a record's own name takes the spelling of its latest upsert. Returned paths
+use the separators of the first insertion.
 
 **Updates.** `apply_changes(upserts, removed_paths)` first removes each path
-and its descendants (tombstoning slots found via `sorted_paths`), then inserts
-upserts. Inserting a path that already exists tombstones the old slot first, so
-an upsert is a replace. Postings lists only grow; stale slots inside them are
-skipped at query time by checking `active`. When at least 256 slots are dead
-*and* they are at least half of all slots, `maybe_compact` rebuilds the index
-from live entries, which reclaims memory and rebuilds the postings.
+and its descendants, then inserts upserts. Removing a node without children
+frees its slot and prunes it, and then each ancestor left with neither a slot
+nor children. Removing nodes with children (directories) is batched: one pass
+in ID order marks every descendant of every removed directory, since parents
+precede children. Upserting an existing record whose folded name is unchanged
+(a metadata refresh, the common journal case) overwrites its slot in place;
+otherwise the old slot is freed and a new one appended. Freed slots stay listed
+in the postings and are skipped at query time. When the garbage (freed slots
+plus pruned nodes) is at least 256 and at least the number of live records,
+`maybe_compact` renumbers the live nodes and slots in place and rebuilds the
+lookups, without copying records out as `Entry` values.
+
+`active_entries` builds each record (`Entry`) on demand; `Store::save_entries`
+accepts that iterator directly, and `Store::load_index` streams rows into an
+index, so neither saving nor loading needs a second copy of every record.
 
 **Search** (`SearchIndex::search`) runs in four phases:
 
 1. **Validate and parse.** `validate_query` rejects contradictory options
    (fuzzy without a query, fuzzy with wildcards or `--exact`, and so on). Size,
-   date, kind, attribute, extension and path filters are parsed once.
+   date, kind, attribute, extension and path filters are parsed once. A
+   case-insensitive `--under` is resolved to its node once (no node means no
+   results).
 2. **Pick candidates** (a superset of the answer):
-   - *exact* queries: the `exact_folded` bucket for that name;
-   - *substring* queries: intersect the postings of every query trigram,
-     shortest list first (any missing trigram means no results). Queries
-     shorter than three characters have no trigrams and fall back to all slots;
+   - *substring* and *exact* queries: intersect the postings of every query
+     trigram, shortest list first (any missing trigram means no results),
+     stopping once at most 32 candidates are left, because phase 3 checks
+     each anyway. Queries shorter than three characters have no trigrams
+     and fall back to all slots;
    - *fuzzy* queries: count, per slot, how many query trigrams it shares. An
      edit can destroy at most four distinct trigrams, so a slot sharing fewer
      than `grams - 4 × max_edits` cannot be within the edit limit and is
@@ -203,13 +235,16 @@ from live entries, which reclaims memory and rebuilds the postings.
 3. **Verify** each live candidate with the real matcher (`matches_query`:
    substring, glob via `globset`, or bounded OSA edit distance, which counts
    insertions, deletions, substitutions and adjacent swaps), then apply the
-   other filters in turn: `--path` (glob or substring on the full path),
-   `--under`, extensions (OR), type, size, created, modified, attributes. All
-   different filters are ANDed. Candidate selection only prunes; correctness
-   always comes from this phase.
-4. **Order and limit.** Non-fuzzy results keep slot order (insertion order).
-   Fuzzy results are ranked by edit distance, then name, then path. `limit`
-   truncates last.
+   other filters in turn: type, size, created, modified, extensions (OR),
+   attributes, `--under` (walking up from the record's node), and last
+   `--path` (glob or substring on the rebuilt path) and a case-sensitive
+   `--under`, the only ones that need the path text. All different filters
+   are ANDed. Candidate selection only prunes; correctness always comes from
+   this phase.
+4. **Order and limit.** Non-fuzzy results keep slot order (insertion order),
+   and matching stops once `limit` results are found. Fuzzy results are ranked
+   by edit distance, then name, then path, and then truncated. Paths are built
+   only for the returned records.
 
 Fuzzy matching compares the filename *stem* unless the query contains a dot,
 and defaults to 1 edit for queries of up to five characters, otherwise 2.
@@ -528,16 +563,28 @@ journal *before* the first scan (so nothing is missed during it), and spawns
 6. retries a dirty store.
 
 **`seed.rs`** performs full scans (§7.2). `scan_all` marks the scan in
-progress, builds a `Seed` (entries, warnings, notices, journals, incomplete)
-via `seed_ntfs` or a plain walk, persists it, swaps in a new `SearchIndex` with
-`finish_full_scan`, and saves the journal cursors.
+progress, builds a `Seed` (the new index itself, plus warnings, notices,
+journals and incompleteness) via `seed_ntfs` or a plain walk, persists it
+straight from the index (`publish_seed`), swaps it in with `finish_full_scan`,
+and saves the journal cursors. Walk results go directly into the seed's index;
+there is no intermediate map of every record.
 
 **`volume.rs`: `VolumeTree`** is a compact namespace for one NTFS volume:
-`file reference number → (parent ID, name)`.
+`file reference number → (parent ID, name)`. A node is 16 bytes; its name
+lives in a shared arena rather than its own allocation, and the arena is
+compacted once at least 1 MiB and half of it belongs to removed or renamed
+nodes.
 
 - Paths are not stored; they are derived by walking parents up to the root
   (`known_path`). Renaming a directory is therefore one map update, and every
   descendant's derived path follows automatically.
+- A file with hard links has several names (`Link`s). The first known one is
+  the node itself; the others live in a separate `extra_links` map, which
+  stays empty for the vast majority of files, so they cost nothing.
+  `add_link`, `remove_link` (which promotes another name when the first
+  goes) and `link_path` manage them. Directories always have exactly one name
+  (`insert`). MFT enumeration reports one name per file, so other names are
+  learned from journal records as they appear.
 - `from_snapshot` builds the tree from the MFT snapshot, and emits name-only
   `Entry`s for in-scope records. It memoizes directory paths, skips records
   under non-Unicode names (counting them), and rejects orphans and cycles
@@ -549,25 +596,43 @@ via `seed_ntfs` or a plain walk, persists it, swaps in a new `SearchIndex` with
   cannot be read, so later records beneath short-lived or renamed directories
   still resolve.
 
-**`journal.rs`: `VolumeJournal`** is one volume's cursor, tree, and the sets
-of IDs that could not be placed (`unresolved`) or were skipped for their names
-(`non_unicode`). `replay_journals` reads one buffer per volume, and
+**`journal.rs`: `VolumeJournal`** is one volume's cursor, tree, the sets of
+IDs that could not be placed (`unresolved`) or were skipped for their names
+(`non_unicode`), and the name each in-progress rename started from
+(`renaming`). `replay_journals` reads one buffer per volume, and
 `apply_usn_change` translates each record:
 
-- the *old-name* half of a rename is ignored; the *new-name* half carries the
-  destination, and until it arrives the tree keeps the source path;
-- a *delete* removes the path (from the tree, or else from its resolved parent)
-  and forgets the node;
-- anything else inserts or updates the node and resolves its path:
+- the *old-name* half of a rename is remembered in `renaming`; the
+  *new-name* half carries the destination, and until it arrives the tree
+  keeps the source path;
+- a *delete* (the file's last name is gone) removes every known name and the
+  record's own name from the index, and forgets the node;
+- a **directory** record has exactly one name, so (`apply_directory_change`)
+  it replaces the node's name and resolves its path:
   - *unresolved*: count it and remove its previous path if there was one;
   - *moved* (the path changed, including a case-only rename): remove the old
-    path and, for a directory, re-walk the destination;
+    path and re-walk the destination;
   - *out of scope*: ignore it, and never stat it;
   - otherwise stat it and upsert the entry. If it is gone it is removed; any
     other error is recorded as a path issue.
-- Within one buffer, an unmoved file is stat-ed once, however many records it
-  has (`stat_cache`): every record in the buffer was written before the buffer
-  was read, so one read reflects them all.
+- a **file** record (`apply_file_change`) is read with hard links in mind. A
+  record carries only one of the file's names, and NTFS may journal a change
+  under *any* of them, so:
+  - a *new-name* record renames exactly the name from the matching old-name
+    record, removing that old path even if the tree never knew it. Without
+    an old-name record, a file with one known name is moved from it;
+  - a `HARD_LINK_CHANGE` record adds its name, then every known in-scope name
+    is checked on disk: missing ones are removed from the index and the tree
+    (never the last name);
+  - any other record naming an unknown name *adds* it. It is never a move,
+    because moves always come with rename records;
+  - every in-scope name is then stat-ed and upserted (`refresh_links`),
+    because all names share one size and timestamps. A missing name is
+    removed from the index but stays in the tree, because a parent
+    directory may have been renamed since the record was written.
+- Within one buffer, a file is stat-ed once, however many records it has
+  (`stat_cache`), unless its names changed: every record in the buffer was
+  written before the buffer was read, so one read reflects them all.
 
 `record_journal_counts` turns the two ID sets into the `journal:` issue and the
 `non-unicode:` notice. `save_journal_cursors` writes `usn-cursors.json`
@@ -654,18 +719,22 @@ enumerated once):
    these names plus everything already known on other volumes. It is built
    outside the lock and only swapped in under it. Files on a large drive become
    findable by name in seconds, while the scan is still marked in progress.
-4. **Enrich metadata** with a scoped walk of the volume's roots, merged by
-   identity key. Names the walk missed are stat-ed individually; files that
-   vanished are dropped; files whose metadata is still unknown make the scan
-   incomplete.
+4. **Index from the metadata walk** (`seed_volume`). The scoped walk of the
+   volume's roots goes straight into the new index; it is authoritative for
+   what it reaches, including second hard-link names the MFT omits. Then the
+   names in the partial publish that the walk did not reach (in directories it
+   cannot list, say) are stat-ed individually; files that vanished are
+   dropped; files whose metadata is still unknown keep their MFT record and
+   make the scan incomplete. The early publish takes ownership of the MFT
+   names, so they are never held twice.
 5. Keep the `VolumeJournal` for live replay.
 
 If a volume has no usable journal or enumeration fails, Compass falls back to
 the portable walk for those roots, uses notifications for them, and adds a
 warning.
 
-**After either path:** the entries are written to the store, a new
-`SearchIndex` replaces the old one, the scan's warnings, notices and
+**After either path:** the new index is written to the store and then
+replaces the old one, the scan's warnings, notices and
 completeness are recorded, and every per-path, journal and notice condition is
 cleared, since the fresh scan reconciles them. Watch issues are re-evaluated by
 the following `WatchSet::sync`. A full scan is cancelled (publishing nothing)
@@ -787,9 +856,9 @@ module):
 
 | Area | What is covered |
 | --- | --- |
-| core | Substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, SQLite round trips, identity-keyed upserts, range deletes, schema replacement. Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
+| core | Substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, exact path rebuilding (separators, `C:\` and `/` roots, UNC), component identity (case, separators, final sigma), in-place metadata refreshes, pruning and compaction, batched directory removal and re-creation, tree-based and case-sensitive `--under`, early stop at the limit, posting-list encoding, seeking and intersection, SQLite round trips, identity-keyed upserts, range deletes, schema replacement. Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
 | windows | USN record parsing (including malformed and unpaired-surrogate records), the `FSCTL_*` codes against the Windows SDK, file-ID resolution, walker exclusions, symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus an ignored live NTFS test that needs elevation. |
-| service | Frame round trips and malformed sequences, request framing, delta ordering, completeness rules, warning limits, tree derivation, journal replay against real temporary directories (short-lived and renamed directories, unknown parents, scope, stat caching, non-Unicode names), partial publishes, watch targets, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). |
+| service | Frame round trips and malformed sequences, request framing, delta ordering, completeness rules, warning limits, tree derivation, hard-link bookkeeping and name-arena compaction, journal replay against real temporary directories (short-lived and renamed directories, unknown parents, scope, stat caching, non-Unicode names, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names added), watch targets, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
 | install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. |
 
@@ -805,18 +874,19 @@ on Ubuntu.
 
 The installed service (install, NTFS journal replay, stop and restart,
 crash recovery, rebuild, uninstall and purge) is checked by hand on a
-disposable VM, as described in [DEVELOPMENT.md §6](DEVELOPMENT.md#6-testing-the-installed-service).
+disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.md#6-testing-the-installed-service).
 
 ---
 
 ## 12. Known limits and direction
 
-- **Hard links are not tracked between full scans.** `VolumeTree` keeps one
-  (parent, name) per file ID, so a journal record naming a file's other link
-  is treated as a move, and the previous name is removed from the index until
-  the next full scan. Most System32 files are hard-linked into WinSxS. MFT
-  enumeration likewise reports one name per record, so the early name publish
-  (§7.2) lacks the other names until the metadata walk finds them.
+- **Hard-link names the tree has not seen yet can go stale.** MFT
+  enumeration reports one name per file, so a second name that only the
+  metadata walk found (most System32 files have one in WinSxS) is in the
+  index but not in the tree. When the file changes through another name, that
+  second name's size and timestamps are not refreshed until a journal record
+  mentions it or the next full scan runs. For the same reason, the early name
+  publish (§7.2) lacks those names until the metadata walk finishes.
 - **The installed service is validated by hand, not automatically.** A
   whole-drive run on a VM (392k entries; see [BENCHMARKS.md](BENCHMARKS.md))
   covered install, NTFS replay, update bursts, restarts, crashes, a reboot,
@@ -834,6 +904,15 @@ disposable VM, as described in [DEVELOPMENT.md §6](DEVELOPMENT.md#6-testing-the
   losslessly.
 - **Clients collect all results in memory** before printing; framing streams
   the reply, but the CLI does not.
+- **Memory.** The index costs about 220 bytes per entry and the `VolumeTree`
+  about 70 more per MFT record (measurements in [BENCHMARKS.md](BENCHMARKS.md)).
+  What remains is mostly the trigram postings (about a third of the index),
+  names, and the tree duplicating the names of indexed files. Merging the tree
+  into the index (Everything keeps one structure keyed by file reference
+  number) would remove that duplicate, at the cost of NTFS identity inside the
+  portable core. During a full scan the metadata walk is still collected as a
+  list of `Entry` values before indexing; streaming it would lower the scan
+  peak further.
 - **Toward Linux:** `protocol`, `launch` and `log` are already portable;
   `state`, `delta`, `scope` and `persistence` have no Windows dependencies and
   are the next to move out of `windows/`. A Linux backend would add an
@@ -842,4 +921,4 @@ disposable VM, as described in [DEVELOPMENT.md §6](DEVELOPMENT.md#6-testing-the
 - **Content search** (local embeddings) is a later, separate pipeline. Its
   authorization must not inherit the "everyone sees every filename" decision.
 
-See [AGENTS.md](AGENTS.md) for the full list of priorities.
+See [AGENTS.md](../AGENTS.md) for the full list of priorities.
