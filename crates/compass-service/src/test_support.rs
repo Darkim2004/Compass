@@ -11,12 +11,18 @@ struct CountingAllocator;
 
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static LIVE_BLOCKS: AtomicUsize = AtomicUsize::new(0);
+static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+fn grew(by: usize) {
+    let live = LIVE_BYTES.fetch_add(by, Ordering::Relaxed) + by;
+    PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+}
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let pointer = unsafe { System.alloc(layout) };
         if !pointer.is_null() {
-            LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            grew(layout.size());
             LIVE_BLOCKS.fetch_add(1, Ordering::Relaxed);
         }
         pointer
@@ -31,7 +37,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let moved = unsafe { System.realloc(pointer, layout, new_size) };
         if !moved.is_null() {
-            LIVE_BYTES.fetch_add(new_size, Ordering::Relaxed);
+            grew(new_size);
             LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
         }
         moved
@@ -49,6 +55,17 @@ pub(crate) fn live_heap() -> (usize, usize) {
         LIVE_BYTES.load(Ordering::Relaxed),
         LIVE_BLOCKS.load(Ordering::Relaxed),
     )
+}
+
+/// The most bytes allocated at once since the last `reset_peak_heap`.
+#[cfg(windows)]
+pub(crate) fn peak_heap() -> usize {
+    PEAK_BYTES.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+pub(crate) fn reset_peak_heap() {
+    PEAK_BYTES.store(LIVE_BYTES.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 pub(crate) fn entry(path: &str) -> Entry {
     Entry {

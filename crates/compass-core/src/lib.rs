@@ -1,7 +1,6 @@
 //! Shared records, search filtering, and SQLite persistence for Compass.
 
-use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::borrow::{Borrow, Cow};
 use std::path::Path as FsPath;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -75,386 +74,10 @@ impl Response {
     }
 }
 
-/// Heap bytes held by each part of a `SearchIndex`, from string and vector
-/// capacities and map slots. It excludes allocator overhead and approximates
-/// B-tree nodes, so it is a breakdown for analysis, not a process total.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MemoryReport {
-    /// Backing slots, including tombstoned ones.
-    pub slots: usize,
-    /// `Entry` structs themselves (`slots` × the size of an `Entry`).
-    pub entry_structs: usize,
-    pub path_strings: usize,
-    pub name_strings: usize,
-    /// The identity-keyed path map: key strings plus approximate nodes.
-    pub path_keys: usize,
-    /// The folded exact-name map: key strings, posting lists and slots.
-    pub exact_names: usize,
-    /// The trigram map: posting lists and slots.
-    pub trigrams: usize,
-    /// Number of distinct trigrams.
-    pub trigram_count: usize,
-    /// Total slot IDs stored across all trigram posting lists.
-    pub trigram_postings: usize,
-    pub active_flags: usize,
-    /// Separate heap blocks, each of which also costs allocator overhead.
-    pub allocations: usize,
-}
+mod index;
+mod postings;
 
-impl MemoryReport {
-    pub fn total(&self) -> usize {
-        self.entry_structs
-            + self.path_strings
-            + self.name_strings
-            + self.path_keys
-            + self.exact_names
-            + self.trigrams
-            + self.active_flags
-    }
-}
-
-/// An incrementally maintained index over file records. Search results are
-/// returned in insertion order except for fuzzy queries, which are ranked by
-/// edit distance then name and path.
-pub struct SearchIndex {
-    entries: Vec<Entry>,
-    active: Vec<bool>,
-    inactive_count: usize,
-    sorted_paths: BTreeMap<String, u32>,
-    exact_folded: HashMap<String, Vec<u32>>,
-    trigrams_folded: HashMap<u64, Vec<u32>>,
-}
-
-impl SearchIndex {
-    pub fn new(entries: Vec<Entry>) -> Self {
-        let mut index = Self {
-            entries: Vec::new(),
-            active: Vec::new(),
-            inactive_count: 0,
-            sorted_paths: BTreeMap::new(),
-            exact_folded: HashMap::new(),
-            trigrams_folded: HashMap::new(),
-        };
-        for entry in entries {
-            index.insert_entry(entry);
-        }
-        index
-    }
-
-    /// Returns the backing slots. Removed or superseded records may remain in
-    /// this slice until compaction; use `active_entries` for live records.
-    pub fn entries(&self) -> &[Entry] {
-        &self.entries
-    }
-
-    pub fn active_entries(&self) -> impl Iterator<Item = &Entry> {
-        self.entries
-            .iter()
-            .zip(self.active.iter())
-            .filter_map(|(entry, active)| active.then_some(entry))
-    }
-
-    /// Number of live records, excluding tombstoned backing slots.
-    pub fn len(&self) -> usize {
-        self.entries.len() - self.inactive_count
-    }
-
-    /// Where this index's heap memory goes; see `MemoryReport`.
-    pub fn memory_report(&self) -> MemoryReport {
-        use std::mem::size_of;
-        // A hashbrown table holds `capacity` slots plus one control byte each.
-        fn table<K, V>(map: &HashMap<K, V>) -> usize {
-            map.capacity() * (size_of::<(K, V)>() + 1)
-        }
-        let nonempty = |capacity: usize| usize::from(capacity > 0);
-        let mut report = MemoryReport {
-            slots: self.entries.len(),
-            entry_structs: self.entries.capacity() * size_of::<Entry>(),
-            active_flags: self.active.capacity(),
-            allocations: 2,
-            ..MemoryReport::default()
-        };
-        for entry in &self.entries {
-            report.path_strings += entry.path.capacity();
-            report.name_strings += entry.name.capacity();
-            report.allocations += nonempty(entry.path.capacity()) + nonempty(entry.name.capacity());
-        }
-        // B-tree leaves hold up to 11 pairs and run about two-thirds full.
-        let pair = size_of::<(String, u32)>();
-        report.path_keys = self.sorted_paths.len() * pair * 3 / 2;
-        report.allocations += self.sorted_paths.len().div_ceil(7);
-        for key in self.sorted_paths.keys() {
-            report.path_keys += key.capacity();
-            report.allocations += nonempty(key.capacity());
-        }
-        report.exact_names = table(&self.exact_folded);
-        for (key, slots) in &self.exact_folded {
-            report.exact_names += key.capacity() + slots.capacity() * size_of::<u32>();
-            report.allocations += nonempty(key.capacity()) + nonempty(slots.capacity());
-        }
-        report.trigrams = table(&self.trigrams_folded);
-        report.trigram_count = self.trigrams_folded.len();
-        for slots in self.trigrams_folded.values() {
-            report.trigrams += slots.capacity() * size_of::<u32>();
-            report.trigram_postings += slots.len();
-            report.allocations += nonempty(slots.capacity());
-        }
-        report
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Apply watcher changes without rebuilding the index. Removed paths also
-    /// remove separator-bounded descendants. Upserts for an existing path
-    /// replace the old record.
-    pub fn apply_changes(&mut self, upserts: Vec<Entry>, removed_paths: &[String]) {
-        for path in removed_paths {
-            self.remove_subtree(path);
-        }
-        for entry in upserts {
-            self.insert_entry(entry);
-        }
-        self.maybe_compact();
-    }
-
-    pub fn delete_subtree(&mut self, path: &str) {
-        self.remove_subtree(path);
-        self.maybe_compact();
-    }
-
-    fn insert_entry(&mut self, entry: Entry) {
-        let path_key = path_identity_key(&entry.path);
-        if let Some(previous) = self.sorted_paths.get(&path_key).copied() {
-            self.deactivate(previous);
-        }
-        let index = u32::try_from(self.entries.len())
-            .expect("Compass index supports up to u32::MAX backing entries");
-        self.exact_folded
-            .entry(entry.name.to_lowercase())
-            .or_default()
-            .push(index);
-        index_trigrams(&entry.name.to_lowercase(), index, &mut self.trigrams_folded);
-        self.sorted_paths.insert(path_key, index);
-        self.entries.push(entry);
-        self.active.push(true);
-    }
-
-    fn remove_subtree(&mut self, path: &str) {
-        let root = path_identity_key(path);
-        // Fetch the exact path separately, then scan only the separator-bounded
-        // descendant range. A similarly named sibling can sort between the
-        // root and its descendants (for example, `work-old` before `work/a`).
-        let mut indexes: Vec<u32> = self.sorted_paths.get(&root).copied().into_iter().collect();
-        let (lower, upper) = descendant_key_range(&root);
-        indexes.extend(
-            self.sorted_paths
-                .range(lower..upper)
-                .map(|(_, index)| *index),
-        );
-        for index in indexes {
-            self.deactivate(index);
-        }
-    }
-
-    fn deactivate(&mut self, index: u32) {
-        let slot = index as usize;
-        if !self.active.get(slot).copied().unwrap_or(false) {
-            return;
-        }
-        self.active[slot] = false;
-        self.inactive_count += 1;
-        let path_key = path_identity_key(&self.entries[slot].path);
-        if self.sorted_paths.get(&path_key) == Some(&index) {
-            self.sorted_paths.remove(&path_key);
-        }
-    }
-
-    fn maybe_compact(&mut self) {
-        if self.inactive_count >= 256 && self.inactive_count.saturating_mul(2) >= self.entries.len()
-        {
-            let live_entries = self.active_entries().cloned().collect();
-            *self = Self::new(live_entries);
-        }
-    }
-
-    pub fn search(&self, request: &SearchRequest) -> Result<Vec<Entry>> {
-        validate_query(request)?;
-        let kind = parse_kind(&request.kind)?;
-        let size = request.size.as_deref().map(parse_size_filter).transpose()?;
-        let created = request
-            .created
-            .as_deref()
-            .map(parse_date_filter)
-            .transpose()?;
-        let modified = request
-            .modified
-            .as_deref()
-            .map(parse_date_filter)
-            .transpose()?;
-        let attribute_filters = request
-            .attributes
-            .iter()
-            .map(|value| parse_attribute_filter(value))
-            .collect::<Result<Vec<_>>>()?;
-        let extensions = normalize_extensions(&request.extensions, request.case_sensitive);
-        let path_filter = request
-            .path
-            .as_deref()
-            .map(|pattern| -> Result<PathFilter> {
-                let pattern = normalize_path(pattern);
-                if contains_glob_meta(&pattern) {
-                    Ok(PathFilter::Glob(build_glob(
-                        &pattern,
-                        request.case_sensitive,
-                    )?))
-                } else {
-                    let pattern = if request.case_sensitive {
-                        pattern
-                    } else {
-                        pattern.to_lowercase()
-                    };
-                    Ok(PathFilter::Substring(pattern))
-                }
-            })
-            .transpose()?;
-        let under = request.under.as_deref().map(normalize_path);
-
-        let query = request.query.as_deref();
-        let query_is_glob = query.is_some_and(contains_glob_meta);
-        let query_glob = if query_is_glob {
-            query
-                .map(|pattern| build_glob(pattern, request.case_sensitive))
-                .transpose()?
-        } else {
-            None
-        };
-
-        // Exact name lookup avoids scanning the whole index. Trigram postings
-        // give substring searches a compact candidate set when a query is long
-        // enough to have at least one trigram.
-        let candidates = if let Some(query) = query {
-            if request.fuzzy {
-                let max_edits = request.max_edits.unwrap_or_else(|| {
-                    if query.chars().count() <= 5 {
-                        1
-                    } else {
-                        2
-                    }
-                });
-                fuzzy_candidates(query, max_edits, &self.trigrams_folded, self.entries.len())
-            } else if request.exact && !query_is_glob {
-                self.exact_folded
-                    .get(&query.to_lowercase())
-                    .into_iter()
-                    .flatten()
-                    .map(|index| *index as usize)
-                    .collect()
-            } else if !request.exact && !query_is_glob {
-                trigram_candidates(query, &self.trigrams_folded, self.entries.len())
-            } else {
-                (0..self.entries.len()).collect()
-            }
-        } else {
-            (0..self.entries.len()).collect()
-        };
-
-        let mut matched = Vec::new();
-        for index in candidates {
-            if !self.active.get(index).copied().unwrap_or(false) {
-                continue;
-            }
-            let entry = &self.entries[index];
-            if !matches_query(
-                entry,
-                query,
-                query_glob.as_ref(),
-                request.exact,
-                request.case_sensitive,
-                request.fuzzy,
-                request.max_edits,
-            )? {
-                continue;
-            }
-            if let Some(filter) = &path_filter {
-                if !filter.matches(&entry.path, request.case_sensitive) {
-                    continue;
-                }
-            }
-            if let Some(root) = &under {
-                if !is_under(&entry.path, root, request.case_sensitive) {
-                    continue;
-                }
-            }
-            if !extensions.is_empty() {
-                let extension = extension_of(&entry.name);
-                let ext_key = if request.case_sensitive {
-                    extension
-                } else {
-                    extension.to_lowercase()
-                };
-                if !extensions.iter().any(|allowed| allowed == &ext_key) {
-                    continue;
-                }
-            }
-            if let Some(kind) = kind {
-                if (kind == EntryKind::Directory) != entry.is_dir {
-                    continue;
-                }
-            }
-            if let Some(filter) = size {
-                if !entry.size.is_some_and(|value| filter.matches(value as f64)) {
-                    continue;
-                }
-            }
-            if let Some(filter) = created {
-                if !entry.created.is_some_and(|value| filter.matches(value)) {
-                    continue;
-                }
-            }
-            if let Some(filter) = modified {
-                if !entry.modified.is_some_and(|value| filter.matches(value)) {
-                    continue;
-                }
-            }
-            if !attribute_filters.iter().all(|filter| filter.matches(entry)) {
-                continue;
-            }
-            matched.push((index, entry.clone()));
-        }
-
-        let mut results: Vec<Entry> = if request.fuzzy {
-            let query = query.expect("validated fuzzy request always has a query");
-            let mut ranked: Vec<_> = matched
-                .into_iter()
-                .map(|(index, entry)| {
-                    (
-                        fuzzy_distance(query, &entry, request.case_sensitive),
-                        index,
-                        entry,
-                    )
-                })
-                .collect();
-            ranked.sort_by(
-                |(left_distance, left_index, left), (right_distance, right_index, right)| {
-                    left_distance
-                        .cmp(right_distance)
-                        .then_with(|| compare_names(left, right, request.case_sensitive))
-                        .then_with(|| left.path.cmp(&right.path))
-                        .then_with(|| left_index.cmp(right_index))
-                },
-            );
-            ranked.into_iter().map(|(_, _, entry)| entry).collect()
-        } else {
-            matched.into_iter().map(|(_, entry)| entry).collect()
-        };
-        if let Some(limit) = request.limit {
-            results.truncate(limit);
-        }
-        Ok(results)
-    }
-}
+pub use index::{MemoryReport, SearchIndex};
 
 enum PathFilter {
     Glob(GlobMatcher),
@@ -499,114 +122,73 @@ fn validate_query(request: &SearchRequest) -> Result<()> {
     Ok(())
 }
 
-fn index_trigrams(value: &str, index: u32, output: &mut HashMap<u64, Vec<u32>>) {
-    for gram in unique_trigrams(value) {
-        output.entry(gram).or_default().push(index);
-    }
-}
-
-fn unique_trigrams(value: &str) -> HashSet<u64> {
-    let chars: Vec<char> = value.chars().collect();
-    chars
+/// Distinct trigrams of `folded` (already case-folded), sorted. Each is
+/// three code points packed into one integer.
+fn trigram_keys(folded: &str) -> Vec<u64> {
+    let chars: Vec<char> = folded.chars().collect();
+    let mut grams: Vec<u64> = chars
         .windows(3)
         .map(|window| ((window[0] as u64) << 42) | ((window[1] as u64) << 21) | (window[2] as u64))
-        .collect()
+        .collect();
+    grams.sort_unstable();
+    grams.dedup();
+    grams
 }
 
-fn trigram_candidates(
-    query: &str,
-    index: &HashMap<u64, Vec<u32>>,
-    entry_count: usize,
-) -> Vec<usize> {
-    let query = query.to_lowercase();
-    let grams = unique_trigrams(&query);
-    if grams.is_empty() {
-        return (0..entry_count).collect();
+/// The default edit budget of a fuzzy query.
+fn default_max_edits(query: &str) -> usize {
+    if query.chars().count() <= 5 {
+        1
+    } else {
+        2
     }
-    let mut postings: Vec<&Vec<u32>> = grams.iter().filter_map(|gram| index.get(gram)).collect();
-    if postings.len() != grams.len() {
-        return Vec::new();
-    }
-    postings.sort_by_key(|ids| ids.len());
-    let mut candidates = postings[0].clone();
-    for ids in postings.iter().skip(1) {
-        candidates.retain(|candidate| ids.binary_search(candidate).is_ok());
-        if candidates.is_empty() {
-            break;
-        }
-    }
-    candidates.into_iter().map(|index| index as usize).collect()
-}
-
-/// A name within `k` OSA edits must retain all but at most four distinct query
-/// trigrams per edit. The filter therefore stays complete while skipping most
-/// entries for longer queries; short queries safely fall back to a full scan.
-fn fuzzy_candidates(
-    query: &str,
-    max_edits: usize,
-    index: &HashMap<u64, Vec<u32>>,
-    entry_count: usize,
-) -> Vec<usize> {
-    let grams = unique_trigrams(&query.to_lowercase());
-    let minimum_overlap = grams.len().saturating_sub(max_edits.saturating_mul(4));
-    if minimum_overlap == 0 {
-        return (0..entry_count).collect();
-    }
-
-    let mut overlaps = HashMap::<u32, usize>::new();
-    for gram in &grams {
-        if let Some(postings) = index.get(gram) {
-            for index in postings {
-                *overlaps.entry(*index).or_default() += 1;
-            }
-        }
-    }
-    overlaps
-        .into_iter()
-        .filter_map(|(index, overlap)| (overlap >= minimum_overlap).then_some(index as usize))
-        .collect()
 }
 
 fn matches_query(
-    entry: &Entry,
+    name: &str,
     query: Option<&str>,
     query_glob: Option<&GlobMatcher>,
     exact: bool,
     case_sensitive: bool,
     fuzzy: bool,
     max_edits: Option<usize>,
-) -> Result<bool> {
+) -> bool {
     let Some(query) = query else {
-        return Ok(true);
+        return true;
     };
     if let Some(matcher) = query_glob {
-        return Ok(matcher.is_match(&entry.name));
+        return matcher.is_match(name);
     }
     if fuzzy {
-        let threshold = max_edits.unwrap_or_else(|| if query.chars().count() <= 5 { 1 } else { 2 });
-        return Ok(fuzzy_distance_within(query, entry, case_sensitive, threshold).is_some());
+        let threshold = max_edits.unwrap_or_else(|| default_max_edits(query));
+        return fuzzy_distance_within(query, name, case_sensitive, threshold).is_some();
     }
-
-    let (candidate, query) = if case_sensitive {
-        (entry.name.clone(), query.to_owned())
-    } else {
-        (entry.name.to_lowercase(), query.to_lowercase())
-    };
+    if case_sensitive {
+        return if exact {
+            name == query
+        } else {
+            name.contains(query)
+        };
+    }
+    if exact && name.is_ascii() && query.is_ascii() {
+        return name.eq_ignore_ascii_case(query);
+    }
+    let (candidate, query) = (name.to_lowercase(), query.to_lowercase());
     if exact {
-        Ok(candidate == query)
+        candidate == query
     } else {
-        Ok(candidate.contains(query.as_str()))
+        candidate.contains(query.as_str())
     }
 }
 
-fn fuzzy_distance(query: &str, entry: &Entry, case_sensitive: bool) -> usize {
+fn fuzzy_distance(query: &str, name: &str, case_sensitive: bool) -> usize {
     let stem = if query.contains('.') {
-        entry.name.as_str()
+        name
     } else {
-        FsPath::new(&entry.name)
+        FsPath::new(name)
             .file_stem()
             .and_then(|stem| stem.to_str())
-            .unwrap_or(&entry.name)
+            .unwrap_or(name)
     };
     if case_sensitive {
         strsim::osa_distance(query, stem)
@@ -617,17 +199,17 @@ fn fuzzy_distance(query: &str, entry: &Entry, case_sensitive: bool) -> usize {
 
 fn fuzzy_distance_within(
     query: &str,
-    entry: &Entry,
+    name: &str,
     case_sensitive: bool,
     max_edits: usize,
 ) -> Option<usize> {
     let stem = if query.contains('.') {
-        entry.name.as_str()
+        name
     } else {
-        FsPath::new(&entry.name)
+        FsPath::new(name)
             .file_stem()
             .and_then(|stem| stem.to_str())
-            .unwrap_or(&entry.name)
+            .unwrap_or(name)
     };
     // OSA distance is at least the difference in Unicode scalar counts. This
     // inexpensive bound skips dynamic programming for most differently sized
@@ -732,7 +314,38 @@ pub fn path_identity_key(path: &str) -> String {
     while path.len() > 1 && path.ends_with('/') {
         path.pop();
     }
-    path.to_lowercase()
+    fold(&path)
+}
+
+/// The case folding behind path identity and the trigram index: Unicode
+/// lowercase, one character at a time, with final sigma (`ς`) treated as
+/// sigma (`σ`). Unlike `str::to_lowercase` it does not depend on context,
+/// so it can be applied to each path component on its own.
+fn fold_chars(value: &str) -> impl Iterator<Item = char> + '_ {
+    value.chars().flat_map(char::to_lowercase).map(|character| {
+        if character == '\u{3C2}' {
+            '\u{3C3}'
+        } else {
+            character
+        }
+    })
+}
+
+fn fold(value: &str) -> String {
+    if value.is_ascii() {
+        value.to_ascii_lowercase()
+    } else {
+        fold_chars(value).collect()
+    }
+}
+
+/// Whether two strings are equal after `fold`, without allocating.
+fn fold_eq(left: &str, right: &str) -> bool {
+    if left.is_ascii() && right.is_ascii() {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        fold_chars(left).eq(fold_chars(right))
+    }
 }
 
 /// Half-open `[lower, upper)` range containing exactly the identity keys of
@@ -918,15 +531,14 @@ struct AttributeFilter {
 }
 
 impl AttributeFilter {
-    fn matches(self, entry: &Entry) -> bool {
-        let present = (entry.attributes & self.mask) != 0
-            || (self.directory && entry.is_dir)
+    fn matches(self, attributes: u32, is_dir: bool, name: &str) -> bool {
+        let present = (attributes & self.mask) != 0
+            || (self.directory && is_dir)
             || (self.dotted_hidden
-                && entry
-                    .name
+                && name
                     .rsplit(['/', '\\'])
                     .next()
-                    .unwrap_or(&entry.name)
+                    .unwrap_or(name)
                     .starts_with('.'));
         present == self.set
     }
@@ -1011,27 +623,46 @@ impl Store {
     }
 
     pub fn load_entries(&self) -> Result<Vec<Entry>> {
-        let mut statement = self.connection.prepare(
-            "SELECT path, name, size, created, modified, is_dir, attributes FROM entries ORDER BY key",
-        )?;
-        let entries = statement
-            .query_map([], |row| {
-                Ok(Entry {
-                    path: row.get(0)?,
-                    name: row.get(1)?,
-                    size: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
-                    created: row.get(3)?,
-                    modified: row.get(4)?,
-                    is_dir: row.get::<_, i64>(5)? != 0,
-                    attributes: row.get::<_, i64>(6)? as u32,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut entries = Vec::new();
+        self.for_each_entry(|entry| entries.push(entry))?;
         Ok(entries)
     }
 
-    /// Atomically replace all indexed entries.
-    pub fn save_entries(&mut self, entries: &[Entry]) -> Result<()> {
+    /// Load the stored entries straight into a search index, without an
+    /// intermediate list of every record.
+    pub fn load_index(&self) -> Result<SearchIndex> {
+        let mut index = SearchIndex::default();
+        self.for_each_entry(|entry| index.insert(entry))?;
+        index.shrink_to_fit();
+        Ok(index)
+    }
+
+    fn for_each_entry(&self, mut visit: impl FnMut(Entry)) -> Result<()> {
+        let mut statement = self.connection.prepare(
+            "SELECT path, name, size, created, modified, is_dir, attributes FROM entries ORDER BY key",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            visit(Entry {
+                path: row.get(0)?,
+                name: row.get(1)?,
+                size: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
+                created: row.get(3)?,
+                modified: row.get(4)?,
+                is_dir: row.get::<_, i64>(5)? != 0,
+                attributes: row.get::<_, i64>(6)? as u32,
+            });
+        }
+        Ok(())
+    }
+
+    /// Atomically replace all indexed entries. Accepts any sequence of
+    /// entries or references, such as `SearchIndex::active_entries`, so a
+    /// caller need not copy the index first.
+    pub fn save_entries<E: Borrow<Entry>>(
+        &mut self,
+        entries: impl IntoIterator<Item = E>,
+    ) -> Result<()> {
         let transaction = self.connection.transaction()?;
         transaction.execute("DELETE FROM entries", [])?;
         insert_entries(&transaction, entries)?;
@@ -1079,7 +710,10 @@ impl Store {
     }
 }
 
-fn insert_entries(transaction: &Transaction<'_>, entries: &[Entry]) -> Result<()> {
+fn insert_entries<E: Borrow<Entry>>(
+    transaction: &Transaction<'_>,
+    entries: impl IntoIterator<Item = E>,
+) -> Result<()> {
     let mut statement = transaction.prepare_cached(
         "INSERT INTO entries (key, path, name, size, created, modified, is_dir, attributes)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -1089,6 +723,7 @@ fn insert_entries(transaction: &Transaction<'_>, entries: &[Entry]) -> Result<()
            is_dir=excluded.is_dir, attributes=excluded.attributes",
     )?;
     for entry in entries {
+        let entry = entry.borrow();
         let size: Option<i64> = entry
             .size
             .map(|value| i64::try_from(value).context("file size exceeds SQLite integer range"))
@@ -1301,7 +936,10 @@ mod tests {
         );
 
         let too_short = entry("/x/猫.txt", "猫.txt", Some(1), false, 0);
-        assert_eq!(fuzzy_distance_within("猫猫猫", &too_short, true, 1), None);
+        assert_eq!(
+            fuzzy_distance_within("猫猫猫", &too_short.name, true, 1),
+            None
+        );
     }
 
     #[test]
@@ -1420,7 +1058,7 @@ mod tests {
         index.delete_subtree("c:\\work\\");
 
         assert_eq!(index.active_entries().count(), 1);
-        assert_eq!(index.active_entries().next(), Some(&sibling));
+        assert_eq!(index.active_entries().next(), Some(sibling));
     }
 
     #[test]
@@ -1633,34 +1271,7 @@ mod tests {
             }
         }
 
-        let entry_heap: usize = index
-            .entries
-            .iter()
-            .map(|entry| entry.path.capacity() + entry.name.capacity())
-            .sum();
-        let sorted_path_heap: usize = index.sorted_paths.keys().map(String::capacity).sum();
-        let exact_heap: usize = index
-            .exact_folded
-            .iter()
-            .map(|(key, values)| key.capacity() + values.capacity() * std::mem::size_of::<u32>())
-            .sum();
-        let trigram_heap: usize = index
-            .trigrams_folded
-            .iter()
-            .map(|(key, values)| {
-                std::mem::size_of_val(key) + values.capacity() * std::mem::size_of::<u32>()
-            })
-            .sum();
-        let table_slots = index.exact_folded.capacity() * std::mem::size_of::<(String, Vec<u32>)>()
-            + index.trigrams_folded.capacity() * std::mem::size_of::<(u64, Vec<u32>)>()
-            + index.sorted_paths.len() * std::mem::size_of::<(String, u32)>();
-        let estimated_bytes = index.entries.capacity() * std::mem::size_of::<Entry>()
-            + index.active.capacity() * std::mem::size_of::<bool>()
-            + entry_heap
-            + sorted_path_heap
-            + exact_heap
-            + trigram_heap
-            + table_slots;
+        let estimated_bytes = index.memory_report().total();
         let p95 = |values: &[std::time::Duration]| {
             let mut sorted = values.to_vec();
             sorted.sort_unstable();
@@ -1668,7 +1279,7 @@ mod tests {
             sorted[rank - 1]
         };
         eprintln!(
-            "1M entries: build={:.2?}; 100 searches each: exact hits={} p95={:.2?}, substring hits={} p95={:.2?}, wildcard hits={} p95={:.2?}, fuzzy-short hits={} p95={:.2?}; estimated retained index payload={:.1} MiB (string/vector capacities and nominal map slots; excludes allocator, B-tree node, and hash control overhead)",
+            "1M entries: build={:.2?}; 100 searches each: exact hits={} p95={:.2?}, substring hits={} p95={:.2?}, wildcard hits={} p95={:.2?}, fuzzy-short hits={} p95={:.2?}; estimated retained index payload={:.1} MiB (array, arena and posting capacities plus hash table buckets; excludes allocator overhead)",
             build_elapsed,
             total_hits[0], p95(&samples[0]),
             total_hits[1], p95(&samples[1]),

@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use compass_core::{descendant_key_range, path_identity_key};
-use compass_windows::{scan_with_cancel, ScanResult};
+use compass_windows::{scan_each, scan_with_cancel, ScanResult};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +27,15 @@ impl Scope<'_> {
     /// Walk `roots` with this scope's exclusions, stopping on cancellation.
     pub(super) fn walk(&self, roots: &[PathBuf]) -> Result<ScanResult> {
         scan_with_cancel(roots, self.exclusions, self.cancel)
+    }
+
+    /// `walk`, handing each entry to `sink` instead of collecting them.
+    pub(super) fn walk_into(
+        &self,
+        roots: &[PathBuf],
+        sink: impl FnMut(compass_core::Entry),
+    ) -> Result<ScanResult> {
+        scan_each(roots, self.exclusions, self.cancel, sink)
     }
 }
 

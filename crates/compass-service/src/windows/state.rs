@@ -60,9 +60,15 @@ pub(super) struct State {
 }
 
 impl State {
+    #[cfg(test)]
     pub(super) fn new(entries: Vec<Entry>) -> Self {
+        Self::with_index(SearchIndex::new(entries))
+    }
+
+    /// State serving `search` (the cached index) until the first scan.
+    pub(super) fn with_index(search: SearchIndex) -> Self {
         Self {
-            search: SearchIndex::new(entries),
+            search,
             last_full_scan_unix: None,
             last_update_unix: None,
             last_rescan_reason: None,
@@ -77,8 +83,13 @@ impl State {
         }
     }
 
-    /// Live (not tombstoned) entries.
-    pub(super) fn active_entries(&self) -> impl Iterator<Item = &Entry> {
+    #[cfg(test)]
+    pub(super) fn index(&self) -> &SearchIndex {
+        &self.search
+    }
+
+    /// Live entries, each built on demand from the index.
+    pub(super) fn active_entries(&self) -> impl Iterator<Item = Entry> + '_ {
         self.search.active_entries()
     }
 

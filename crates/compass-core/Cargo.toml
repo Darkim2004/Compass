@@ -9,6 +9,7 @@ description = "Core search and storage types for Compass"
 anyhow = "1"
 chrono = { version = "0.4", features = ["clock"] }
 globset = "0.4"
+hashbrown = { version = "0.14", default-features = false, features = ["ahash"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 strsim = "0.11"

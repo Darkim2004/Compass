@@ -4,6 +4,7 @@ use super::delta::Delta;
 use super::state::{SharedState, PERSIST_ISSUE};
 use anyhow::Result;
 use compass_core::{Entry, Store};
+use std::borrow::Borrow;
 use std::time::{Duration, Instant};
 
 const PERSIST_RETRY_INTERVAL: Duration = Duration::from_secs(60);
@@ -24,7 +25,10 @@ impl Persistence {
         }
     }
 
-    pub(super) fn replace_all(&mut self, entries: &[Entry]) -> Result<()> {
+    pub(super) fn replace_all<E: Borrow<Entry>>(
+        &mut self,
+        entries: impl IntoIterator<Item = E>,
+    ) -> Result<()> {
         let result = self.store.save_entries(entries);
         self.set_dirty(result.is_err());
         result
@@ -44,11 +48,12 @@ impl Persistence {
         if !self.dirty || Instant::now() < self.retry_at {
             return;
         }
-        let snapshot: Vec<Entry> = match shared.read() {
-            Ok(state) => state.active_entries().cloned().collect(),
+        // Written under the read lock rather than from a copy: searches
+        // still run, and only this (scanner) thread ever takes the write lock.
+        let result = match shared.read() {
+            Ok(state) => self.store.save_entries(state.active_entries()),
             Err(_) => return,
         };
-        let result = self.store.save_entries(&snapshot);
         self.set_dirty(result.is_err());
         if let Ok(mut state) = shared.write() {
             state.set_issue(

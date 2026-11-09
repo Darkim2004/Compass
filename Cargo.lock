@@ -230,6 +230,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "globset",
+ "hashbrown",
  "rusqlite",
  "serde",
  "strsim",

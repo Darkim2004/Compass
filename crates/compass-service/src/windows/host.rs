@@ -126,8 +126,8 @@ fn host(
         dir.display()
     ));
     let store = Store::open(store_path(&dir)).context("open service index store")?;
-    let entries = store.load_entries().context("load service index")?;
-    let shared = Arc::new(RwLock::new(State::new(entries)));
+    let cached = store.load_index().context("load service index")?;
+    let shared = Arc::new(RwLock::new(State::with_index(cached)));
     let (scan_tx, scan_rx) = mpsc::channel::<ScanTrigger>();
     let (roots, mut exclusions) = configured_scopes(&dir, foreground)?;
     if !exclusions.iter().any(|excluded| path_eq(excluded, &dir)) {

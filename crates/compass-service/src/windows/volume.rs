@@ -154,8 +154,7 @@ impl VolumeTree {
     /// the number of in-scope non-Unicode names skipped (each with its
     /// contents). A file reported under several names gets one entry per
     /// name.
-    /// Build the tree and collect the name-only entries; see
-    /// rom_snapshot_into.
+    #[cfg(test)]
     pub(super) fn from_snapshot(
         snapshot: VolumeSnapshot,
         in_scope: impl FnMut(&Path) -> bool,
