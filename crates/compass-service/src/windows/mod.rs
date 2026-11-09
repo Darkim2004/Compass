@@ -7,6 +7,7 @@ mod host;
 mod install;
 mod journal;
 mod metadata;
+mod path_env;
 mod persistence;
 mod scanner;
 mod scope;

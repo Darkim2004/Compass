@@ -348,7 +348,7 @@ src/
 ├── test_support.rs   shared test fixtures
 └── windows/
     ├── mod.rs        module list, constants, Handle, wide()
-    │   host lifecycle ─ host.rs  config.rs  install.rs
+    │   host lifecycle ─ host.rs  config.rs  install.rs  path_env.rs
     │   IPC ──────────── client.rs  server.rs  security.rs
     │   index state ──── state.rs  delta.rs  scope.rs  persistence.rs
     │   indexing ─────── scanner.rs  seed.rs  journal.rs  volume.rs
@@ -397,7 +397,7 @@ src/
 - **`unsupported.rs`** makes every entry point return "supported only on
   Windows", so the crate still compiles (and its portable tests run) on Linux.
 
-### 5.2 Host lifecycle: `host.rs`, `config.rs`, `install.rs`
+### 5.2 Host lifecycle: `host.rs`, `config.rs`, `install.rs`, `path_env.rs`
 
 **`host.rs`** owns process start to process exit.
 
@@ -432,8 +432,9 @@ messages for the caller to print.
   when present, `compass.exe` next to it (`distribution_executable` finds
   them). It then registers an auto-start LocalSystem service launched with
   `--service`, and configures recovery (restart after 5 s, then after 30 s,
-  failure count reset daily, also on non-crash failures). Finally it creates
-  and protects the data directory, and starts the service, unless
+  failure count reset daily, also on non-crash failures). It creates and
+  protects the data directory, and adds the install directory to the
+  machine `PATH` (`path_env.rs`, below). Finally it starts the service, unless
   `--no-start` was given. In that case it returns a message naming
   `config.json`, so the roots can be set before anything is indexed. An
   existing `config.json` is left alone.
@@ -441,7 +442,9 @@ messages for the caller to print.
 - **Uninstall** stops and deletes the service if it exists (so it succeeds
   when the service is already gone), keeping the install and data
   directories.
-- **Uninstall `--purge`** then deletes both directories (`purge_directory`).
+- **Uninstall `--purge`** then deletes both directories (`purge_directory`)
+  and the `PATH` entry; a plain uninstall keeps the entry, since it keeps the
+  programs.
   Deletion never follows junctions or symlinks out of them, and retries for
   about 3 s while the stopping service still holds its files. A running
   executable cannot be deleted, so when the CLI doing the purge is the
@@ -450,6 +453,20 @@ messages for the caller to print.
   `MoveFileExW(MOVEFILE_DELAY_UNTIL_REBOOT)`. The install directory is then
   removed at once, so an immediate reinstall is unaffected. Only if that
   rename fails are the executable and directory scheduled in place.
+
+**`path_env.rs`** edits the machine `PATH` value under
+`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`. It
+reads and writes the raw value, keeping its type (`REG_EXPAND_SZ`) and
+unexpanded entries such as `%SystemRoot%`; refuses to rewrite a value that is
+not valid Unicode; and compares entries after expanding `%NAME%` references,
+ignoring case, quotes and trailing separators, so an existing
+`%ProgramFiles%\Compass` counts and nothing is added twice. Removal keeps every
+other entry, empty ones included. A change is announced with a
+`WM_SETTINGCHANGE` broadcast, so Explorer, and terminals started from it
+afterwards, pick it up. Terminals already open, and services (including an
+SSH server and its sessions), keep the environment they started with, until
+they restart or the machine reboots. A failure to edit `PATH` is reported as a
+message and does not fail the install or purge.
 
 ### 5.3 IPC: `client.rs`, `server.rs`, `security.rs`
 
@@ -860,7 +877,7 @@ module):
 | windows | USN record parsing (including malformed and unpaired-surrogate records), the `FSCTL_*` codes against the Windows SDK, file-ID resolution, walker exclusions, symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus an ignored live NTFS test that needs elevation. |
 | service | Frame round trips and malformed sequences, request framing, delta ordering, completeness rules, warning limits, tree derivation, hard-link bookkeeping and name-arena compaction, journal replay against real temporary directories (short-lived and renamed directories, unknown parents, scope, stat caching, non-Unicode names, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names added), watch targets, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
-| install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. |
+| install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). |
 
 `scripts/smoke-test.ps1` uses already-built binaries (`-BuildDir`, by default
 `target\debug`). It starts an isolated, hidden

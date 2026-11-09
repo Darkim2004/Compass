@@ -40,7 +40,7 @@ length-prefixed framing for both requests and replies; its tests run on Linux),
 
 - host lifecycle: `host` (SCM/foreground startup and shutdown), `config`
   (data directory, `config.json`, environment overrides), `install` (SCM
-  commands);
+  commands), `path_env` (the machine `PATH` entry);
 - IPC: `client`, `server`, `security` (pipe-owner checks, client
   authorization, ACLs, `LocalMemory`/`security_descriptor` helpers);
 - index state: `state` (`State` and its conditions; fields are private and
@@ -155,11 +155,16 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   `manage_service` returns messages for the caller to print.
   - `install` starts the service at once; with no `config.json` it indexes
     every fixed drive. `--no-start` registers without starting and prints the
-    `config.json` path. The service is still auto-start, so it starts at the
+    `config.json` path. Both add `%ProgramFiles%\Compass` to the machine
+    `PATH` (`path_env`; raw `REG_EXPAND_SZ` value kept, no duplicates,
+    `WM_SETTINGCHANGE` broadcast). Services, including the VM's SSH server,
+    only see the new `PATH` after a reboot, so `where compass` in a new SSH
+    session fails until then. The service is still auto-start, so it starts at the
     next boot regardless.
   - `uninstall` stops and deletes the service (and succeeds when it is
     absent), keeping `%ProgramFiles%\Compass` and the data directory.
-    `--purge` deletes both, never following junctions out of them. If the
+    `--purge` deletes both and the `PATH` entry, never following junctions
+    out of them. If the
     purging CLI is the installed copy, it is renamed into `%TEMP%` and
     scheduled for deletion at restart (`MoveFileExW`), so the install
     directory is removed at once and an immediate reinstall is unaffected.

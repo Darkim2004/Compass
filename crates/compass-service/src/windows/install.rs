@@ -1,6 +1,7 @@
 //! Service installation and SCM management commands.
 
 use super::config::data_dir;
+use super::path_env::{add_to_machine_path, remove_from_machine_path};
 use super::scope::path_eq;
 use super::security::protect_directory;
 use super::{wide, SERVICE_DISPLAY_NAME, SERVICE_NAME};
@@ -55,8 +56,22 @@ pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
             }
             let current = std::env::current_exe().ok();
             let mut messages = Vec::new();
-            for dir in [install_dir()?, data_dir(false)?] {
+            let install_dir = install_dir()?;
+            for dir in [install_dir.clone(), data_dir(false)?] {
                 messages.extend(purge_directory(&dir, current.as_deref())?);
+            }
+            // A plain uninstall keeps the programs, so their PATH entry
+            // stays valid; a purge removes both.
+            match remove_from_machine_path(&install_dir) {
+                Ok(true) => messages.push(format!(
+                    "removed {} from the system PATH",
+                    install_dir.display()
+                )),
+                Ok(false) => {}
+                Err(err) => messages.push(format!(
+                    "could not remove {} from the system PATH: {err:#}",
+                    install_dir.display()
+                )),
             }
             Ok(messages)
         }
@@ -284,16 +299,30 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
     let dir = data_dir(false)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     protect_directory(&dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
+    // The service works without it, so a failure is reported, not fatal.
+    let mut messages = Vec::new();
+    match add_to_machine_path(&install_dir) {
+        Ok(true) => messages.push(format!(
+            "Added {} to the system PATH; `compass` works in terminals opened from now on.",
+            install_dir.display()
+        )),
+        Ok(false) => {}
+        Err(err) => messages.push(format!(
+            "Could not add {} to the system PATH ({err:#}); add it yourself to run `compass` from anywhere.",
+            install_dir.display()
+        )),
+    }
     if !start {
-        return Ok(vec![format!(
+        messages.push(format!(
             "Compass service installed but not started. Set the indexed roots in {}, then run `compass service start`.",
             dir.join("config.json").display()
-        )]);
+        ));
+        return Ok(messages);
     }
     service
         .start(&[] as &[&OsStr])
         .context("start Compass service")?;
-    Ok(Vec::new())
+    Ok(messages)
 }
 
 #[cfg(test)]

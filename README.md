@@ -42,9 +42,11 @@ never reads or exposes file contents.
    `.\compass.exe service install --no-start`, write
    [`config.json`](#configuration-and-management), then run
    `compass service start`.
-3. Add `C:\Program Files\Compass` to your user `PATH` so `compass` works from
-   any terminal. Searching does not need administrator rights.
-4. Run `compass status` to see indexing progress. While the first scan is
+
+   It also adds `C:\Program Files\Compass` to the system `PATH`, so `compass`
+   works in any terminal you open afterwards (terminals already open keep
+   their old `PATH`). Searching does not need administrator rights.
+3. Open a new terminal and run `compass status` to see indexing progress. While the first scan is
    running you already get results, but they are flagged as incomplete
    (exit code 3).
 
@@ -320,11 +322,11 @@ administrator terminal:
 
 | Command | Effect |
 | --- | --- |
-| `compass service install` | install, configure and start the service |
+| `compass service install` | install, configure and start the service, and add `C:\Program Files\Compass` to the system `PATH` |
 | `compass service install --no-start` | install and configure, but do not start, so you can write `config.json` first (it still starts automatically at the next boot) |
 | `compass service start` / `stop` | start or stop the service |
-| `compass service uninstall` | remove the service; the programs in `C:\Program Files\Compass` and the data in `%ProgramData%\Compass` (index, configuration, logs) are kept |
-| `compass service uninstall --purge` | remove the service, the programs and all its data |
+| `compass service uninstall` | remove the service; the programs in `C:\Program Files\Compass` (and their `PATH` entry) and the data in `%ProgramData%\Compass` (index, configuration, logs) are kept |
+| `compass service uninstall --purge` | remove the service, the programs, their `PATH` entry and all its data |
 | `compass index rebuild` | discard the current index and rescan everything |
 | `compass status` | show index status (no elevation needed) |
 
