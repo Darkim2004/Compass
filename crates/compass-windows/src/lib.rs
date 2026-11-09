@@ -52,6 +52,21 @@ pub fn scan_with_cancel(
     exclusions: &[PathBuf],
     cancel: &AtomicBool,
 ) -> Result<ScanResult> {
+    let mut entries = Vec::new();
+    let mut result = scan_each(roots, exclusions, cancel, |entry| entries.push(entry))?;
+    result.entries = entries;
+    Ok(result)
+}
+
+/// [`scan_with_cancel`] that hands each entry to `sink` as soon as it is
+/// read instead of collecting them, so a caller building an index never
+/// holds the whole walk at once. The returned `entries` is empty.
+pub fn scan_each(
+    roots: &[PathBuf],
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+    mut sink: impl FnMut(Entry),
+) -> Result<ScanResult> {
     let exclusions = exclusions
         .iter()
         .map(|p| lexical_absolute(p))
@@ -106,9 +121,7 @@ pub fn scan_with_cancel(
                 continue;
             };
             match fs::symlink_metadata(path) {
-                Ok(metadata) => result
-                    .entries
-                    .push(entry_from_metadata(path_text, name, &metadata)),
+                Ok(metadata) => sink(entry_from_metadata(path_text, name, &metadata)),
                 Err(error) if entry.depth() > 0 && is_not_found(Some(&error)) => {}
                 Err(error) => result.warnings.push(format!(
                     "metadata unavailable for {}: {error}",
