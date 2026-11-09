@@ -32,7 +32,20 @@ impl Link {
     }
 }
 
-type Node = Link;
+/// The first known name of a file, stored compactly: the name itself lives
+/// in the tree's shared arena, so a node is not a separate allocation.
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    parent: u64,
+    name_start: u32,
+    /// NTFS names are at most 255 UTF-16 units, so 765 UTF-8 bytes.
+    name_len: u16,
+    unicode: bool,
+}
+
+/// Arena space freed by removed or renamed nodes is reclaimed once it is
+/// at least this large and half the arena.
+const MIN_NAME_GARBAGE: usize = 1 << 20;
 
 enum Unresolved {
     Missing(u64),
@@ -63,6 +76,10 @@ pub(super) struct VolumeTree {
     root: PathBuf,
     root_id: u64,
     nodes: HashMap<u64, Node>,
+    /// The names of `nodes`, end to end.
+    names: String,
+    /// Bytes of `names` no node refers to any more.
+    name_garbage: usize,
     extra_links: HashMap<u64, Vec<Link>>,
     /// Paths of directories missing from `nodes`, resolved by file ID.
     anchors: HashMap<u64, PathBuf>,
@@ -74,8 +91,62 @@ impl VolumeTree {
             root,
             root_id,
             nodes: HashMap::new(),
+            names: String::new(),
+            name_garbage: 0,
             extra_links: HashMap::new(),
             anchors: HashMap::new(),
+        }
+    }
+
+    fn name<'a>(&'a self, node: &Node) -> &'a str {
+        let start = node.name_start as usize;
+        &self.names[start..start + usize::from(node.name_len)]
+    }
+
+    fn link_of(&self, node: &Node) -> Link {
+        Link::new(node.parent, self.name(node), node.unicode)
+    }
+
+    fn node_is(&self, node: &Node, parent: u64, name: &str) -> bool {
+        node.parent == parent && self.name(node) == name
+    }
+
+    /// Make `link` the first known name of `id`, replacing any previous one.
+    fn set_node(&mut self, id: u64, link: &Link) {
+        let node = Node {
+            parent: link.parent,
+            name_start: u32::try_from(self.names.len()).expect("volume tree names exceed 4 GiB"),
+            name_len: u16::try_from(link.name.len())
+                .expect("NTFS names are at most 765 UTF-8 bytes"),
+            unicode: link.unicode,
+        };
+        self.names.push_str(&link.name);
+        if let Some(old) = self.nodes.insert(id, node) {
+            self.release(old);
+        }
+    }
+
+    fn drop_node(&mut self, id: u64) {
+        if let Some(node) = self.nodes.remove(&id) {
+            self.release(node);
+        }
+    }
+
+    /// Account for a node's name leaving the arena, compacting it once
+    /// enough is unused. A rewritten node keeps its name readable until
+    /// the next compaction, which happens only here.
+    fn release(&mut self, node: Node) {
+        self.name_garbage += usize::from(node.name_len);
+        if self.name_garbage >= MIN_NAME_GARBAGE && self.name_garbage * 2 >= self.names.len() {
+            let mut names = String::with_capacity(self.names.len() - self.name_garbage);
+            for node in self.nodes.values_mut() {
+                let start = node.name_start as usize;
+                let name = &self.names[start..start + usize::from(node.name_len)];
+                node.name_start = names.len() as u32;
+                names.push_str(name);
+            }
+            self.names = names;
+            self.name_garbage = 0;
         }
     }
 
@@ -83,10 +154,27 @@ impl VolumeTree {
     /// the number of in-scope non-Unicode names skipped (each with its
     /// contents). A file reported under several names gets one entry per
     /// name.
+    /// Build the tree and collect the name-only entries; see
+    /// rom_snapshot_into.
     pub(super) fn from_snapshot(
         snapshot: VolumeSnapshot,
-        mut in_scope: impl FnMut(&Path) -> bool,
+        in_scope: impl FnMut(&Path) -> bool,
     ) -> (Self, Vec<Entry>, usize) {
+        let mut entries = Vec::new();
+        let (tree, skipped) =
+            Self::from_snapshot_into(snapshot, in_scope, |entry| entries.push(entry));
+        (tree, entries, skipped)
+    }
+
+    /// Build the tree, handing a name-only entry for each in-scope path to
+    /// `emit` (a file reported under several names gets one per name).
+    /// Returns the tree and the number of in-scope non-Unicode names
+    /// skipped (each with its contents).
+    pub(super) fn from_snapshot_into(
+        snapshot: VolumeSnapshot,
+        mut in_scope: impl FnMut(&Path) -> bool,
+        mut emit: impl FnMut(Entry),
+    ) -> (Self, usize) {
         let mut tree = Self::new(snapshot.volume_root, snapshot.root_file_reference_number);
         tree.nodes.reserve(snapshot.records.len());
         let mut placed = Vec::with_capacity(snapshot.records.len());
@@ -96,11 +184,10 @@ impl VolumeTree {
                 name: record.name.into_boxed_str(),
                 unicode: record.name_is_unicode,
             };
-            tree.add_link(record.file_reference_number, link.clone());
+            tree.add_link_ref(record.file_reference_number, &link);
             placed.push((record.file_reference_number, link, record.attributes));
         }
         let mut directories = HashMap::new();
-        let mut entries = Vec::new();
         let mut skipped = 0;
         for (id, link, attributes) in placed {
             if id == tree.root_id {
@@ -119,9 +206,9 @@ impl VolumeTree {
                 skipped += 1;
                 continue;
             }
-            entries.push(Entry {
+            emit(Entry {
                 path: path.to_string_lossy().into_owned(),
-                name: link.name.to_string(),
+                name: link.name.into_string(),
                 // USN timestamps describe journal events, not file
                 // modification times. Metadata is enriched separately.
                 size: None,
@@ -131,7 +218,7 @@ impl VolumeTree {
                 attributes,
             });
         }
-        (tree, entries, skipped)
+        (tree, skipped)
     }
 
     /// Path of a directory, memoized for bulk resolution during seeding.
@@ -162,7 +249,7 @@ impl VolumeTree {
             }
         };
         for id in chain.into_iter().rev() {
-            path = path.map(|parent| parent.join(&*self.nodes[&id].name));
+            path = path.map(|parent| parent.join(self.name(&self.nodes[&id])));
             cache.insert(id, path.clone());
         }
         path
@@ -192,7 +279,7 @@ impl VolumeTree {
                 if names.len() >= MAX_PATH_DEPTH {
                     return Err(Unresolved::TooDeep);
                 }
-                names.push(&*node.name);
+                names.push(self.name(node));
                 current = node.parent;
                 continue;
             }
@@ -236,13 +323,9 @@ impl VolumeTree {
     pub(super) fn memory_estimate(&self) -> (usize, usize, usize, usize) {
         use std::mem::size_of;
         let mut bytes = self.nodes.capacity() * (size_of::<(u64, Node)>() + 1)
+            + self.names.capacity()
             + self.extra_links.capacity() * (size_of::<(u64, Vec<Link>)>() + 1)
             + self.anchors.capacity() * (size_of::<(u64, PathBuf)>() + 1);
-        bytes += self
-            .nodes
-            .values()
-            .map(|node| node.name.len())
-            .sum::<usize>();
         let mut extra = 0;
         for links in self.extra_links.values() {
             extra += links.len();
@@ -257,19 +340,24 @@ impl VolumeTree {
     pub(super) fn insert(&mut self, id: u64, parent: u64, name: &str, unicode: bool) {
         self.anchors.remove(&id);
         self.extra_links.remove(&id);
-        self.nodes.insert(id, Link::new(parent, name, unicode));
+        self.set_node(id, &Link::new(parent, name, unicode));
     }
 
     /// Forget `id` and all its names.
     pub(super) fn remove(&mut self, id: u64) {
-        self.nodes.remove(&id);
+        self.drop_node(id);
         self.extra_links.remove(&id);
         self.anchors.remove(&id);
     }
 
     /// Every known name of `id`, first known first.
     pub(super) fn links(&self, id: u64) -> Vec<Link> {
-        let mut links: Vec<Link> = self.nodes.get(&id).cloned().into_iter().collect();
+        let mut links: Vec<Link> = self
+            .nodes
+            .get(&id)
+            .map(|node| self.link_of(node))
+            .into_iter()
+            .collect();
         if let Some(extra) = self.extra_links.get(&id) {
             links.extend(extra.iter().cloned());
         }
@@ -279,7 +367,7 @@ impl VolumeTree {
     pub(super) fn has_link(&self, id: u64, parent: u64, name: &str) -> bool {
         self.nodes
             .get(&id)
-            .is_some_and(|node| node.is(parent, name))
+            .is_some_and(|node| self.node_is(node, parent, name))
             || self
                 .extra_links
                 .get(&id)
@@ -293,15 +381,24 @@ impl VolumeTree {
             return false;
         }
         self.anchors.remove(&id);
-        match self.nodes.entry(id) {
-            std::collections::hash_map::Entry::Vacant(vacant) => {
-                vacant.insert(link);
-            }
-            std::collections::hash_map::Entry::Occupied(_) => {
-                self.extra_links.entry(id).or_default().push(link);
-            }
+        if self.nodes.contains_key(&id) {
+            self.extra_links.entry(id).or_default().push(link);
+        } else {
+            self.set_node(id, &link);
         }
         true
+    }
+
+    /// `add_link` without giving up `link`; its name is copied into the
+    /// arena, or cloned in the rare case that it is an extra name.
+    fn add_link_ref(&mut self, id: u64, link: &Link) -> bool {
+        if self.nodes.contains_key(&id) {
+            self.add_link(id, link.clone())
+        } else {
+            self.anchors.remove(&id);
+            self.set_node(id, link);
+            true
+        }
     }
 
     /// Remove one name of `id`. The node itself goes when its last known
@@ -319,7 +416,7 @@ impl VolumeTree {
         if !self
             .nodes
             .get(&id)
-            .is_some_and(|node| node.is(parent, name))
+            .is_some_and(|node| self.node_is(node, parent, name))
         {
             return false;
         }
@@ -328,7 +425,7 @@ impl VolumeTree {
                 if self.extra_links.get(&id).is_some_and(Vec::is_empty) {
                     self.extra_links.remove(&id);
                 }
-                self.nodes.insert(id, promoted);
+                self.set_node(id, &promoted);
             }
             None => self.remove(id),
         }
@@ -414,6 +511,34 @@ mod tests {
         tree.add_link(31, Link::new(11, "y", true));
         tree.insert(31, 10, "z", true);
         assert_eq!(tree.links(31), vec![Link::new(10, "z", true)]);
+    }
+
+    #[test]
+    fn freed_names_are_reclaimed_without_changing_any_path() {
+        let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
+        tree.insert(10, 5, "docs", true);
+        tree.add_link(11, Link::new(10, "kept.txt", true));
+        let long = "x".repeat(700);
+        for round in 0..10_000u32 {
+            tree.insert(12, 10, &format!("{round}{long}"), true);
+        }
+        // 7 MB was written; compaction bounds the arena by the garbage it
+        // tolerates (about as much as the live names, or 1 MiB).
+        assert!(
+            tree.names.len() <= 2 * MIN_NAME_GARBAGE + 4_096,
+            "{} bytes",
+            tree.names.len()
+        );
+        assert_eq!(
+            tree.known_path(11),
+            Some(PathBuf::from("C:\\docs\\kept.txt"))
+        );
+        assert_eq!(
+            tree.known_path(12),
+            Some(PathBuf::from(format!("C:\\docs\\9999{long}")))
+        );
+        tree.remove(12);
+        assert!(!tree.contains(12));
     }
 
     #[test]
