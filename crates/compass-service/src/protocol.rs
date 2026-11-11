@@ -92,37 +92,51 @@ pub(crate) fn write_reply(stream: &mut impl Write, reply: &Reply) -> Result<()> 
                     warnings: response.warnings.clone(),
                 },
             )?;
-            let empty_size = serde_json::to_vec(&WireReply::SearchChunk { entries: vec![] })?.len();
-            let mut batch = Vec::new();
-            let mut batch_bytes = 0usize;
-            for entry in &response.entries {
-                let entry_bytes = serde_json::to_vec(entry)?.len();
-                let added = entry_bytes + usize::from(!batch.is_empty());
-                if empty_size + batch_bytes + added > MAX_MESSAGE {
-                    if batch.is_empty() {
-                        return Err(anyhow!("a search entry exceeds the IPC frame limit"));
-                    }
-                    write_frame(
-                        stream,
-                        &WireReply::SearchChunk {
-                            entries: std::mem::take(&mut batch),
-                        },
-                    )?;
-                    batch_bytes = 0;
-                }
-                if empty_size + entry_bytes > MAX_MESSAGE {
-                    return Err(anyhow!("a search entry exceeds the IPC frame limit"));
-                }
-                batch_bytes += entry_bytes + usize::from(!batch.is_empty());
-                batch.push(entry.clone());
-            }
-            if !batch.is_empty() {
-                write_frame(stream, &WireReply::SearchChunk { entries: batch })?;
-            }
+            write_search_chunks(stream, &response.entries)?;
             write_frame(stream, &WireReply::SearchEnd)
         }
         other => write_frame(stream, &WireReply::Single(other.clone())),
     }
+}
+
+/// The JSON of a `WireReply::SearchChunk` around its entries.
+const CHUNK_PREFIX: &[u8] = br#"{"SearchChunk":{"entries":["#;
+const CHUNK_SUFFIX: &[u8] = b"]}}";
+
+/// Send `entries` as chunk frames. Each entry is serialized once,
+/// straight into the frame being filled; one that would push the frame
+/// past the limit is moved to the start of the next frame instead.
+fn write_search_chunks(stream: &mut impl Write, entries: &[Entry]) -> Result<()> {
+    let mut frame = Vec::with_capacity(64 * 1024);
+    frame.extend_from_slice(CHUNK_PREFIX);
+    for entry in entries {
+        let start = frame.len();
+        let first = start == CHUNK_PREFIX.len();
+        if !first {
+            frame.push(b',');
+        }
+        serde_json::to_writer(&mut frame, entry).context("serialize search entry")?;
+        if frame.len() + CHUNK_SUFFIX.len() <= MAX_MESSAGE {
+            continue;
+        }
+        if first {
+            bail!("a search entry exceeds the IPC frame limit");
+        }
+        let moved = frame.split_off(start);
+        frame.extend_from_slice(CHUNK_SUFFIX);
+        write_payload(stream, &frame)?;
+        frame.truncate(CHUNK_PREFIX.len());
+        // Without the comma that joined it to the previous entry.
+        frame.extend_from_slice(&moved[1..]);
+        if frame.len() + CHUNK_SUFFIX.len() > MAX_MESSAGE {
+            bail!("a search entry exceeds the IPC frame limit");
+        }
+    }
+    if frame.len() > CHUNK_PREFIX.len() {
+        frame.extend_from_slice(CHUNK_SUFFIX);
+        write_payload(stream, &frame)?;
+    }
+    Ok(())
 }
 
 fn write_frame(stream: &mut impl Write, frame: &WireReply) -> Result<()> {
@@ -217,6 +231,63 @@ mod tests {
         };
         assert_eq!(response.entries, expected);
         assert!(response.complete);
+    }
+
+    /// The payload of every frame in `bytes`.
+    fn frames(mut bytes: &[u8]) -> Vec<&[u8]> {
+        let mut frames = Vec::new();
+        while !bytes.is_empty() {
+            let size = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+            frames.push(&bytes[4..4 + size]);
+            bytes = &bytes[4 + size..];
+        }
+        frames
+    }
+
+    #[test]
+    fn chunk_frames_are_the_json_of_the_chunk_message() {
+        // Chunks are assembled by hand around entries serialized once, so
+        // they must be exactly what the message type serializes to.
+        let entries = vec![entry("C:\\a\\one.txt"), entry("C:\\b\\\"two\".txt")];
+        let mut bytes = Vec::new();
+        write_search_chunks(&mut bytes, &entries).unwrap();
+        let expected = serde_json::to_vec(&WireReply::SearchChunk {
+            entries: entries.clone(),
+        })
+        .unwrap();
+        assert_eq!(frames(&bytes), vec![expected.as_slice()]);
+
+        // No entries, no chunk.
+        let mut bytes = Vec::new();
+        write_search_chunks(&mut bytes, &[]).unwrap();
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn chunks_fill_frames_up_to_the_limit_and_never_beyond() {
+        // Entries of about 1 MiB: three fit a frame, the fourth does not.
+        let big = |tag: usize| entry(&format!("C:\\{tag}\\{}", "x".repeat(1024 * 1024)));
+        let entries: Vec<_> = (0..7).map(big).collect();
+        let mut bytes = Vec::new();
+        write_reply(
+            &mut bytes,
+            &Reply::Search(compass_core::Response::new(entries.clone())),
+        )
+        .unwrap();
+        let frames = frames(&bytes);
+        // Start, three chunks (3 + 3 + 1 entries), end.
+        assert_eq!(frames.len(), 5);
+        assert!(frames.iter().all(|frame| frame.len() <= MAX_MESSAGE));
+        let Reply::Search(response) = read_reply_frames(&mut std::io::Cursor::new(bytes)).unwrap()
+        else {
+            panic!("expected search");
+        };
+        assert_eq!(response.entries, entries);
+
+        // An entry that cannot fit any frame is an error, not a broken frame.
+        let huge = entry(&"y".repeat(MAX_MESSAGE));
+        assert!(write_search_chunks(&mut Vec::new(), std::slice::from_ref(&huge)).is_err());
+        assert!(write_search_chunks(&mut Vec::new(), &[entry("C:\\ok"), huge]).is_err());
     }
 
     #[test]
