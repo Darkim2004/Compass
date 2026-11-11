@@ -1,14 +1,15 @@
 //! Full scans: seeding the index from NTFS enumeration or a filesystem walk.
 
-use super::journal::{record_cursor_save, save_journal_cursors, VolumeJournal};
+use super::journal::VolumeJournal;
 use super::metadata::entry_from_path;
-use super::persistence::Persistence;
+use super::persistence::{Notes, Persistence};
 use super::scope::{path_eq, path_is_under, Scope};
 use super::state::{FullScan, SharedState};
 use super::volume::VolumeTree;
+use super::watch::watch_targets;
 use crate::log;
-use compass_core::{Entry, SearchIndex};
-use compass_windows::{enumerate_volume, query_usn_cursor, volume_root};
+use compass_core::{attribute, Entry, SearchIndex};
+use compass_windows::{enumerate_volume, query_usn_cursor, volume_root, FileIdReader};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -29,7 +30,7 @@ pub(super) fn scan_all(
     shared: &SharedState,
     persistence: &mut Persistence,
     scope: &Scope,
-    data_directory: &Path,
+    scope_note: &str,
     ntfs_enabled: bool,
     rescan_reason: Option<String>,
 ) -> Option<Vec<VolumeJournal>> {
@@ -58,9 +59,27 @@ pub(super) fn scan_all(
             .push("no scan roots are configured or available".into());
         seed.incomplete = true;
     }
-    let journals = publish_seed(shared, persistence, seed, rescan_reason, started);
-    record_cursor_save(shared, save_journal_cursors(data_directory, &journals));
-    Some(journals)
+    // A later start may resume from this scan if it left nothing out and
+    // every root is followed through a journal from here on.
+    let resumable = !seed.incomplete
+        && !seed.journals.is_empty()
+        && watch_targets(scope.roots, &seed.journals, ntfs_enabled).is_empty();
+    let notes = Notes {
+        scope: scope_note,
+        resumable,
+        full_scan_unix: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|elapsed| elapsed.as_secs() as i64),
+    };
+    Some(publish_seed(
+        shared,
+        persistence,
+        seed,
+        &notes,
+        rescan_reason,
+        started,
+    ))
 }
 
 /// Persist and publish a finished scan, returning its journals.
@@ -68,16 +87,22 @@ fn publish_seed(
     shared: &SharedState,
     persistence: &mut Persistence,
     seed: Seed,
+    notes: &Notes<'_>,
     rescan_reason: Option<String>,
     started: Instant,
 ) -> Vec<VolumeJournal> {
     let mut seed = seed;
     // Built incrementally, the index has spare capacity to give back.
     seed.index.shrink_to_fit();
+    let persisting = Instant::now();
     let persist_error = persistence
-        .replace_all(seed.index.active_entries())
+        .replace_all(|| seed.index.active_entries(), &mut seed.journals, notes)
         .err()
         .map(|err| format!("failed to persist index; will retry: {err:#}"));
+    log::info(&format!(
+        "index written to the store in {:.1?}",
+        persisting.elapsed()
+    ));
     let indexed = seed.index.len();
     let warning_count = seed.warnings.len();
     let scan = FullScan {
@@ -143,6 +168,7 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
                 continue;
             }
         };
+        let enumeration = Instant::now();
         let snapshot = match enumerate_volume(&volume, scope.cancel) {
             Ok(snapshot) => snapshot,
             Err(_) if scope.cancelled() => break,
@@ -155,16 +181,24 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
                 continue;
             }
         };
+        let records = snapshot.records.len();
+        let enumerated = enumeration.elapsed();
         // Publish names and attributes before the separate metadata walk so
         // large NTFS volumes become searchable while metadata is collected.
         // The MFT names go straight into that index as the tree is built.
-        let (tree, skipped) = publish_partial_volume(shared, &volume_roots, |index| {
+        let (mut tree, skipped) = publish_partial_volume(shared, &volume_roots, |index| {
             VolumeTree::from_snapshot_into(
                 snapshot,
                 |path| scope.contains(path),
                 |entry| index.insert(entry),
             )
         });
+        log::info(&format!(
+            "{}: {records} MFT records enumerated in {enumerated:.1?}, names searchable after \
+             {:.1?}",
+            volume.display(),
+            enumeration.elapsed()
+        ));
         if skipped > 0 {
             seed.notices.push(format!(
                 "skipped {skipped} NTFS entries with non-Unicode names (and their contents) \
@@ -172,7 +206,7 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
                 volume.display()
             ));
         }
-        if !seed_volume(shared, scope, &volume, &volume_roots, &mut seed) {
+        if !seed_volume(shared, scope, &volume, &volume_roots, &mut tree, &mut seed) {
             break;
         }
         seed.journals.push(VolumeJournal::new(volume, cursor, tree));
@@ -187,11 +221,19 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
 /// names of hard links that MFT enumeration omits. A name the walk did not
 /// reach (in a directory it cannot list, say) keeps its MFT record, with
 /// its metadata read individually.
+///
+/// The walk reads directories, which give every entry's file ID along with
+/// its metadata. Each file's name is noted in `tree`, so the tree ends up
+/// knowing every name of a file with hard links, not just the one the
+/// enumeration reported, and journal records for the file refresh them
+/// all. Those files are then read individually (see
+/// `refresh_linked_files`).
 fn seed_volume(
     shared: &SharedState,
     scope: &Scope,
     volume: &Path,
     volume_roots: &[PathBuf],
+    tree: &mut VolumeTree,
     seed: &mut Seed,
 ) -> bool {
     // The MFT pass supplies names and stable IDs. A separate metadata
@@ -199,7 +241,20 @@ fn seed_volume(
     // streams them into the new index. Its non-Unicode notices duplicate
     // the count already reported.
     let index = &mut seed.index;
-    let metadata = match scope.walk_into(volume_roots, |entry| index.insert(entry)) {
+    let mut linked: Vec<u64> = Vec::new();
+    let walk = Instant::now();
+    let walked = scope.walk_with_refs(volume_roots, |entry, file| {
+        if let Some(file) = file {
+            // Directories have one name, which the enumeration gave.
+            if entry.attributes & attribute::DIRECTORY == 0
+                && tree.note_name(file.id, file.parent, &entry.name)
+            {
+                linked.push(file.id);
+            }
+        }
+        index.insert(entry);
+    });
+    let metadata = match walked {
         Ok(result) => result,
         Err(err) => {
             seed.warnings.push(format!(
@@ -212,6 +267,12 @@ fn seed_volume(
     if metadata.cancelled {
         return false;
     }
+    let walked = walk.elapsed();
+    let reading = Instant::now();
+    let Some(linked) = refresh_linked_files(scope, volume, tree, linked, &mut seed.index) else {
+        return false;
+    };
+    let read = reading.elapsed();
     seed.warnings.extend(metadata.warnings);
 
     // The partial publish holds exactly this volume's MFT names.
@@ -227,6 +288,13 @@ fn seed_volume(
             .collect(),
         Err(_) => Vec::new(),
     };
+    log::info(&format!(
+        "{}: {} entries listed in {walked:.1?}, {linked} files with several names read in \
+         {read:.1?}, {} names outside the listing",
+        volume.display(),
+        seed.index.len(),
+        unwalked.len()
+    ));
     let mut unknown_metadata = 0usize;
     for entry in unwalked {
         if scope.cancelled() {
@@ -250,6 +318,70 @@ fn seed_volume(
         ));
     }
     true
+}
+
+/// Give every name of each file in `linked` (files found under more than
+/// one name) the metadata of the file itself. Returns how many files that
+/// is, or `None` when cancelled.
+///
+/// A directory listing reports the directory's own copy of a file's size
+/// and timestamps, and NTFS only refreshes the copy in the directory the
+/// file was opened through. A file changed through one name therefore
+/// lists stale values under its other names, including the name the
+/// enumeration reported. The file's record holds the truth, and reading it
+/// by ID costs one open per file rather than one per name. Almost all such
+/// files are system files with a second name in the component store, about
+/// a tenth of a Windows installation.
+fn refresh_linked_files(
+    scope: &Scope,
+    volume: &Path,
+    tree: &mut VolumeTree,
+    mut linked: Vec<u64>,
+    index: &mut SearchIndex,
+) -> Option<usize> {
+    linked.sort_unstable();
+    linked.dedup();
+    let count = linked.len();
+    if linked.is_empty() {
+        return Some(0);
+    }
+    // Without the reader the listed values stay, as for any other file.
+    let Ok(reader) = FileIdReader::open(volume) else {
+        return Some(0);
+    };
+    for id in linked {
+        if scope.cancelled() {
+            return None;
+        }
+        // Gone since it was listed (its delete record follows), or not
+        // readable: the listed values stay.
+        let Ok(stat) = reader.metadata(id) else {
+            continue;
+        };
+        if stat.attributes & attribute::DIRECTORY != 0 {
+            continue;
+        }
+        for link in tree.links(id) {
+            let Ok(path) = tree.link_path(&link, volume) else {
+                continue;
+            };
+            let path = path.to_string_lossy();
+            // Only names the walk indexed: others are out of scope.
+            if !index.contains_path(&path) {
+                continue;
+            }
+            index.insert(Entry {
+                path: path.into_owned(),
+                name: link.name.into_string(),
+                size: Some(stat.size),
+                created: Some(stat.created),
+                modified: Some(stat.modified),
+                is_dir: false,
+                attributes: stat.attributes,
+            });
+        }
+    }
+    Some(count)
 }
 
 /// Make one volume's names searchable while keeping every other cached
@@ -354,7 +486,10 @@ mod tests {
         };
         publish_partial_volume(&shared, &roots, |index| index.extend(named));
         let mut seed = Seed::default();
-        assert!(seed_volume(&shared, &scope, &root, &roots, &mut seed));
+        let mut tree = VolumeTree::new(root.clone(), 0);
+        assert!(seed_volume(
+            &shared, &scope, &root, &roots, &mut tree, &mut seed
+        ));
         let mut found: Vec<(String, Option<u64>)> = seed
             .index
             .active_entries()
@@ -369,6 +504,72 @@ mod tests {
         assert!(!seed.incomplete);
     }
 
+    #[test]
+    fn hard_links_found_by_the_walk_are_registered_and_read_from_the_file() {
+        use crate::windows::test_support::TempDir;
+        use compass_windows::file_reference_number;
+        use std::sync::atomic::AtomicBool;
+
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        let (one, two) = (root.join("one"), root.join("two"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let (a, b) = (one.join("a.txt"), two.join("b.txt"));
+        std::fs::write(&a, "x").unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        std::fs::write(one.join("single.txt"), "single").unwrap();
+        // Written through `a`: the copy of the size that the directory
+        // `two` keeps for `b` is not refreshed.
+        std::fs::write(&a, "now eleven!").unwrap();
+
+        // The enumeration reported the file under one name only.
+        let root_id = file_reference_number(&root).unwrap();
+        let one_id = file_reference_number(&one).unwrap();
+        let two_id = file_reference_number(&two).unwrap();
+        let file_id = file_reference_number(&a).unwrap();
+        let mut tree = VolumeTree::new(root.clone(), root_id);
+        tree.insert(one_id, root_id, "one", true);
+        tree.insert(two_id, root_id, "two", true);
+        tree.note_name(file_id, one_id, "a.txt");
+
+        let shared = Arc::new(RwLock::new(State::new(Vec::new())));
+        let cancel = AtomicBool::new(false);
+        let roots = vec![root.clone()];
+        let scope = Scope {
+            roots: &roots,
+            exclusions: &[],
+            cancel: &cancel,
+        };
+        let mut seed = Seed::default();
+        assert!(seed_volume(
+            &shared, &scope, &root, &roots, &mut tree, &mut seed
+        ));
+        let mut sizes: Vec<(String, Option<u64>)> = seed
+            .index
+            .active_entries()
+            .filter(|entry| !entry.is_dir)
+            .map(|entry| (entry.name, entry.size))
+            .collect();
+        sizes.sort();
+        assert_eq!(
+            sizes,
+            vec![
+                ("a.txt".into(), Some(11)),
+                ("b.txt".into(), Some(11)),
+                ("single.txt".into(), Some(6)),
+            ]
+        );
+        assert_eq!(seed.index.len(), 6, "three directories and three files");
+        // The tree now knows both names, so journal records for the file
+        // refresh both; other files gained their one name.
+        assert!(tree.has_several_names(file_id));
+        assert_eq!(tree.links(file_id).len(), 2);
+        let single = file_reference_number(&one.join("single.txt")).unwrap();
+        assert_eq!(tree.links(single).len(), 1);
+        assert!(!seed.incomplete && seed.warnings.is_empty());
+    }
+
     /// What `seed_ntfs` does with one volume after enumerating it.
     fn run_volume_pipeline(
         shared: &SharedState,
@@ -379,8 +580,21 @@ mod tests {
     ) {
         publish_partial_volume(shared, scope.roots, |index| index.extend(named));
         let mut seed = Seed::default();
-        assert!(seed_volume(shared, scope, volume, scope.roots, &mut seed));
-        publish_seed(shared, persistence, seed, None, Instant::now());
+        let mut tree = VolumeTree::new(volume.to_path_buf(), 0);
+        assert!(seed_volume(
+            shared,
+            scope,
+            volume,
+            scope.roots,
+            &mut tree,
+            &mut seed
+        ));
+        let notes = Notes {
+            scope: "test",
+            resumable: false,
+            full_scan_unix: None,
+        };
+        publish_seed(shared, persistence, seed, &notes, None, Instant::now());
     }
 
     /// Peak heap of the full-scan pipeline after MFT enumeration (partial

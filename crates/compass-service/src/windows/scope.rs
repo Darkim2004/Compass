@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use compass_core::{descendant_key_range, path_identity_key};
-use compass_windows::{scan_each, scan_with_cancel, ScanResult};
+use compass_windows::{scan_each, scan_each_with_refs, scan_with_cancel, FileRef, ScanResult};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +36,16 @@ impl Scope<'_> {
         sink: impl FnMut(compass_core::Entry),
     ) -> Result<ScanResult> {
         scan_each(roots, self.exclusions, self.cancel, sink)
+    }
+
+    /// `walk_into`, with each entry's file reference where the file
+    /// system gives one.
+    pub(super) fn walk_with_refs(
+        &self,
+        roots: &[PathBuf],
+        sink: impl FnMut(compass_core::Entry, Option<FileRef>),
+    ) -> Result<ScanResult> {
+        scan_each_with_refs(roots, self.exclusions, self.cancel, sink)
     }
 }
 
@@ -94,4 +104,31 @@ pub(super) fn path_eq(left: &Path, right: &Path) -> bool {
 
 pub(super) fn path_is_under(path: &Path, root: &Path) -> bool {
     key_is_under(&identity(path), &identity(root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_compared_by_identity_not_by_spelling() {
+        // The same directory as the configuration and a change
+        // notification may spell it.
+        let data = Path::new("C:\\ProgramData\\Compass");
+        assert!(path_is_under(
+            Path::new("c:\\programdata\\COMPASS\\index.db-wal"),
+            data
+        ));
+        assert!(path_is_under(Path::new("C:/ProgramData/Compass/"), data));
+        assert!(path_eq(Path::new("c:\\PROGRAMDATA\\compass\\"), data));
+        // The standard library compares these components exactly.
+        assert!(!Path::new("c:\\programdata\\COMPASS\\index.db").starts_with(data));
+        assert!(!path_is_under(
+            Path::new("C:\\ProgramData\\Compass-old\\x"),
+            data
+        ));
+        assert!(!path_is_under(Path::new("C:\\ProgramData"), data));
+        // A volume root contains everything on it.
+        assert!(path_is_under(Path::new("c:\\Users"), Path::new("C:\\")));
+    }
 }
