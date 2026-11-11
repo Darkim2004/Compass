@@ -16,7 +16,11 @@ const MAX_STATUS_WARNINGS: usize = 32;
 pub(super) const WATCH_ISSUE: &str = "watch:";
 pub(super) const JOURNAL_ISSUE: &str = "journal:";
 pub(super) const PERSIST_ISSUE: &str = "persist";
-pub(super) const CURSOR_ISSUE: &str = "cursors";
+/// The saved index was resumed and the changes made since are still being
+/// replayed from the journal.
+pub(super) const REPLAY_ISSUE: &str = "replay";
+/// The cached index is still being read; nothing is searchable yet.
+pub(super) const LOADING_ISSUE: &str = "cache";
 pub(super) const NON_UNICODE_NOTICE: &str = "non-unicode:";
 
 pub(super) type SharedState = Arc<RwLock<State>>;
@@ -65,7 +69,52 @@ impl State {
         Self::with_index(SearchIndex::new(entries))
     }
 
-    /// State serving `search` (the cached index) until the first scan.
+    /// The state a host starts in: no results yet, because the cached
+    /// index is still being loaded. Requests are answered meanwhile, as
+    /// incomplete and with a warning that says why.
+    pub(super) fn loading() -> Self {
+        let mut state = Self::with_index(SearchIndex::default());
+        state.issues.insert(
+            LOADING_ISSUE.into(),
+            "loading the cached index; results are not available yet".into(),
+        );
+        state
+    }
+
+    /// Serve the cached index until the first scan replaces it.
+    pub(super) fn publish_cached(&mut self, index: SearchIndex) {
+        self.search = index;
+        self.issues.remove(LOADING_ISSUE);
+    }
+
+    /// Carry on from an index a previous run left complete (already
+    /// published by `publish_cached`): it counts as fully scanned, as of
+    /// that run's last full scan, but stays incomplete until the journal
+    /// has been replayed up to now.
+    pub(super) fn resume(&mut self, last_full_scan_unix: Option<i64>) {
+        self.scan_complete = true;
+        self.last_full_scan_unix = last_full_scan_unix;
+        self.issues.insert(
+            REPLAY_ISSUE.into(),
+            "replaying the changes made since Compass last ran".into(),
+        );
+    }
+
+    /// Whether something is outstanding that only a full scan settles: an
+    /// incomplete last scan, a path that could not be read, journal
+    /// records that could not be placed, or a root that cannot be watched.
+    /// A lagging store is not (it is retried on its own and says nothing
+    /// about the index), nor is a replay still catching up.
+    pub(super) fn needs_reconciliation(&self) -> bool {
+        !self.scan_complete
+            || !self.path_issues.is_empty()
+            || self
+                .issues
+                .keys()
+                .any(|key| key != PERSIST_ISSUE && key != REPLAY_ISSUE)
+    }
+
+    /// State serving `search` until the first scan.
     pub(super) fn with_index(search: SearchIndex) -> Self {
         Self {
             search,
@@ -289,6 +338,52 @@ mod tests {
         state.apply_delta(delta.finish());
         assert!(state.complete());
         assert_eq!(state.search.len(), 0);
+    }
+
+    #[test]
+    fn a_loading_state_answers_as_incomplete_until_the_cache_is_published() {
+        let mut state = State::loading();
+        let response = state.query(&SearchRequest::default()).unwrap();
+        assert!(response.entries.is_empty() && !response.complete);
+        assert_eq!(response.warnings.len(), 1);
+        assert!(response.warnings[0].contains("loading the cached index"));
+
+        state.publish_cached(SearchIndex::new(vec![entry("C:\\w\\a.txt")]));
+        let response = state.query(&SearchRequest::default()).unwrap();
+        assert_eq!(response.entries.len(), 1);
+        // Still incomplete: no scan has confirmed the cache yet.
+        assert!(!response.complete);
+        assert!(response.warnings.is_empty());
+    }
+
+    #[test]
+    fn only_conditions_a_scan_can_settle_ask_for_reconciliation() {
+        let mut state = State::new(vec![entry("C:\\w\\a.txt")]);
+        // No full scan has completed yet.
+        assert!(state.needs_reconciliation());
+        state.scan_complete = true;
+        assert!(!state.needs_reconciliation());
+
+        // The store is retried on its own, and a replay is under way.
+        state.set_issue(PERSIST_ISSUE, Some("cannot persist".into()));
+        state.set_issue(REPLAY_ISSUE, Some("replaying".into()));
+        assert!(!state.complete());
+        assert!(!state.needs_reconciliation());
+        // Notices describe policy, not a gap.
+        state.set_notice("non-unicode:c:", Some("skipped 2 entries".into()));
+        assert!(!state.needs_reconciliation());
+
+        state.set_issue(format!("{JOURNAL_ISSUE}c:"), Some("3 unplaced".into()));
+        assert!(state.needs_reconciliation());
+        state.set_issue(format!("{JOURNAL_ISSUE}c:"), None);
+        state.set_issue(format!("{WATCH_ISSUE}d:/data"), Some("cannot watch".into()));
+        assert!(state.needs_reconciliation());
+        state.set_issue(format!("{WATCH_ISSUE}d:/data"), None);
+
+        let mut delta = Delta::default();
+        delta.issue(Path::new("C:\\w\\b.txt"), "access denied".into());
+        state.apply_delta(delta.finish());
+        assert!(state.needs_reconciliation());
     }
 
     #[test]

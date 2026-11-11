@@ -1,22 +1,25 @@
 //! The indexing worker: full scans, journal polling and watcher updates.
 
 use super::delta::{rescan_into, Delta};
-use super::journal::{
-    record_cursor_save, record_journal_counts, replay_journals, save_journal_cursors, VolumeJournal,
-};
+use super::journal::{record_journal_counts, replay_journals, VolumeJournal};
 use super::persistence::{commit_delta, Persistence};
-use super::scope::{path_eq, path_is_under, OwnedScope, Scope};
+use super::scope::{identity, path_eq, path_is_under, OwnedScope, Scope};
 use super::seed::scan_all;
-use super::state::SharedState;
+use super::state::{SharedState, REPLAY_ISSUE};
 use super::watch::{watch_targets, WatchSet, WatchSignal};
+use crate::log;
 use anyhow::{Context, Result};
-use compass_windows::{query_usn_cursor, volume_root};
+use compass_windows::{
+    file_reference_number, query_usn_cursor, query_usn_journal, volume_root, UsnCursor,
+};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// How often the worker asks whether a full scan is due; see
+/// `Scanner::periodic_scan_is_due`.
 const RESCAN_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const JOURNAL_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Upper bound on journal buffers (1 MiB each) drained per poll, so stop
@@ -59,20 +62,38 @@ pub(super) fn start_scanner(
     let thread = thread::Builder::new()
         .name("compass-scanner".into())
         .spawn(move || {
-            scanner_loop(Scanner {
+            // Earlier versions kept the journal positions in this file;
+            // they are saved with the index now.
+            let _ = std::fs::remove_file(data_directory.join("usn-cursors.json"));
+            // First of all, serve what the previous run left in the cache.
+            let mut persistence = persistence;
+            let stop_requested = Arc::clone(&stop);
+            if !persistence.load_into(&shared, || !stop_requested.load(Ordering::SeqCst)) {
+                return;
+            }
+            let coverage = OwnedScope {
+                roots,
+                exclusions,
+                stop,
+            };
+            let mut scanner = Scanner {
+                scope_note: scope_note(&coverage, ntfs_enabled),
                 shared,
                 persistence,
-                coverage: OwnedScope {
-                    roots,
-                    exclusions,
-                    stop,
-                },
+                coverage,
                 data_directory,
                 ntfs_enabled,
                 watches,
                 scan_rx,
                 watch_rx,
-            });
+            };
+            // Then carry on from where the previous run stopped, if the
+            // cache allows it; otherwise scan.
+            let journals = scanner.resume();
+            if scanner.stopping() {
+                return;
+            }
+            scanner_loop(scanner, journals);
         })
         .context("start scan worker")?;
     Ok(thread)
@@ -87,11 +108,71 @@ struct Scanner {
     watches: WatchSet,
     scan_rx: mpsc::Receiver<ScanTrigger>,
     watch_rx: mpsc::Receiver<WatchSignal>,
+    /// What is indexed and how, as saved with the index; see `scope_note`.
+    scope_note: String,
+}
+
+/// Bumped when a change to indexing means a saved index must not be
+/// resumed by the new version (it is then rebuilt by a scan).
+const RESUME_FORMAT: u32 = 1;
+
+/// A description of what is indexed and how: the roots, the exclusions and
+/// the backend. A start may only resume from a saved index whose note is
+/// the same, since otherwise entries would be missing or left over.
+fn scope_note(coverage: &OwnedScope, ntfs_enabled: bool) -> String {
+    let list = |paths: &[PathBuf]| {
+        let mut keys: Vec<String> = paths.iter().map(|path| identity(path)).collect();
+        keys.sort();
+        keys.join("\n")
+    };
+    format!(
+        "format {RESUME_FORMAT}\nntfs {ntfs_enabled}\nroots\n{}\nexclusions\n{}",
+        list(&coverage.roots),
+        list(&coverage.exclusions)
+    )
 }
 
 impl Scanner {
     fn stopping(&self) -> bool {
         self.coverage.scope().cancelled()
+    }
+
+    /// Whether every root is followed through one of `journals`.
+    fn every_root_journaled(&self, journals: &[VolumeJournal]) -> bool {
+        !journals.is_empty()
+            && watch_targets(&self.coverage.roots, journals, self.ntfs_enabled).is_empty()
+    }
+
+    /// Carry on from the state the previous run saved, instead of scanning:
+    /// the cached index is already loaded, and each volume's saved tree and
+    /// journal position let the journal be replayed from where that run
+    /// stopped, which brings in everything that changed since, including
+    /// while no host was running. Returns the journals to replay, or
+    /// `None` when a full scan is needed (see `saved_journals`).
+    fn resume(&mut self) -> Option<Vec<VolumeJournal>> {
+        if !self.ntfs_enabled {
+            return None;
+        }
+        let started = Instant::now();
+        let saved = saved_journals(&mut self.persistence, &self.coverage, &self.scope_note);
+        let (journals, last_full_scan) = match saved {
+            Ok(saved) => saved,
+            Err(Some(reason)) => {
+                log::info(&format!("not resuming from the saved index: {reason}"));
+                return None;
+            }
+            // Nothing saved, or stopping.
+            Err(None) => return None,
+        };
+        log::info(&format!(
+            "resumed from the saved index in {:.1?}; replaying the changes since",
+            started.elapsed()
+        ));
+        self.watches.sync(&[], &self.shared);
+        if let Ok(mut state) = self.shared.write() {
+            state.resume(last_full_scan);
+        }
+        Some(journals)
     }
 
     /// `None` when the scan was cancelled by a stop request.
@@ -100,7 +181,7 @@ impl Scanner {
             &self.shared,
             &mut self.persistence,
             &self.coverage.scope(),
-            &self.data_directory,
+            &self.scope_note,
             self.ntfs_enabled,
             reason,
         )?;
@@ -109,45 +190,145 @@ impl Scanner {
         Some(journals)
     }
 
-    /// Drain the journals in bounded steps, committing each buffer. An
-    /// error means a journal could not be read and a rescan is needed.
-    fn drain_journals(&mut self, journals: &mut [VolumeJournal]) -> Result<()> {
+    /// Whether the periodic full scan should run. It is the only thing
+    /// that notices changes on roots no journal covers when a notification
+    /// is lost, and the only thing that settles outstanding conditions (a
+    /// journal record that could not be placed, an unreadable path, a
+    /// failed watch). When every root is followed through its journal and
+    /// nothing is outstanding it would find nothing new, at the price of
+    /// reading the whole volume again and holding back live updates
+    /// meanwhile, so it is skipped.
+    fn periodic_scan_is_due(&self, journals: &[VolumeJournal]) -> bool {
+        let uncovered =
+            !watch_targets(&self.coverage.roots, journals, self.ntfs_enabled).is_empty();
+        uncovered
+            || self
+                .shared
+                .read()
+                .map_or(true, |state| state.needs_reconciliation())
+    }
+
+    /// Drain the journals in bounded steps, committing each buffer with the
+    /// position it reached. Returns whether records remain to be read (the
+    /// bound was hit). An error means a journal could not be read and a
+    /// rescan is needed.
+    fn drain_journals(&mut self, journals: &mut [VolumeJournal]) -> Result<bool> {
+        let every_root_journaled = self.every_root_journaled(journals);
         let scope = self.coverage.scope();
-        let mut cursors_moved = false;
+        let mut more = true;
         for _ in 0..MAX_JOURNAL_READS_PER_POLL {
             if scope.cancelled() {
                 break;
             }
             let (delta, moved) = replay_journals(journals, &scope)?;
-            commit_delta(&self.shared, &mut self.persistence, delta);
-            cursors_moved |= moved;
+            commit_delta(
+                &self.shared,
+                &mut self.persistence,
+                delta,
+                journals,
+                every_root_journaled,
+            );
             if !moved {
+                more = false;
                 break;
             }
         }
         record_journal_counts(&self.shared, journals);
-        if cursors_moved {
-            record_cursor_save(
-                &self.shared,
-                save_journal_cursors(&self.data_directory, journals),
-            );
+        if !more {
+            // Caught up with everything written before this poll.
+            if let Ok(mut state) = self.shared.write() {
+                state.set_issue(REPLAY_ISSUE, None);
+            }
         }
-        Ok(())
+        Ok(more)
     }
 }
 
-fn scanner_loop(mut scanner: Scanner) {
+/// The journals to carry on from, rebuilt from what the store holds, with
+/// the time of the last full scan. An error is why the saved state cannot
+/// be resumed (`None` when there is none to speak of, or when stopping).
+///
+/// Resuming is only sound when the saved state says it is (see
+/// `persistence::Notes`), when it covers exactly what is to be indexed
+/// now, and when every volume's journal still holds every record since the
+/// saved position. Anything else, including any failure on the way, means a
+/// scan.
+fn saved_journals(
+    persistence: &mut Persistence,
+    coverage: &OwnedScope,
+    scope_note: &str,
+) -> std::result::Result<(Vec<VolumeJournal>, Option<i64>), Option<&'static str>> {
+    let saved = persistence.saved().ok_or(None)?;
+    if !saved.resumable {
+        return Err(Some("it was not left complete"));
+    }
+    if saved.scope != scope_note {
+        return Err(Some("the roots, exclusions or version changed"));
+    }
+    let mut volumes: Vec<PathBuf> = Vec::new();
+    for root in &coverage.roots {
+        let volume = volume_root(root).map_err(|_| Some("a root is not on a local volume"))?;
+        if !volumes.iter().any(|known| path_eq(known, &volume)) {
+            volumes.push(volume);
+        }
+    }
+    let mut journals = Vec::new();
+    for volume in volumes {
+        let key = VolumeJournal::volume_key(&volume);
+        let checkpoint = saved
+            .checkpoints
+            .iter()
+            .find(|saved| saved.volume == key)
+            .ok_or(Some("a volume has no saved journal position"))?;
+        let cursor = UsnCursor {
+            journal_id: checkpoint.journal_id,
+            next_usn: checkpoint.next_usn,
+        };
+        let journal =
+            query_usn_journal(&volume).map_err(|_| Some("a change journal cannot be read"))?;
+        if !journal.continues(&cursor) {
+            return Err(Some(
+                "a change journal was replaced, or no longer holds every change since the save",
+            ));
+        }
+        if file_reference_number(&volume).ok() != Some(checkpoint.root_id) {
+            return Err(Some("a volume is not the one that was indexed"));
+        }
+        let tree = persistence
+            .load_tree(checkpoint, volume.clone(), || !coverage.scope().cancelled())
+            .map_err(|_| Some("the saved file names cannot be read"))?
+            // Stopping.
+            .ok_or(None)?;
+        journals.push(VolumeJournal::resumed(volume, cursor, tree));
+    }
+    if journals.is_empty() || !watch_targets(&coverage.roots, &journals, true).is_empty() {
+        return Err(Some("a root is not covered by a change journal"));
+    }
+    Ok((journals, saved.full_scan_unix))
+}
+
+/// Run the worker. `resumed` holds the journals to carry on from when the
+/// saved index could be resumed; without them the first thing is a scan.
+fn scanner_loop(mut scanner: Scanner, resumed: Option<Vec<VolumeJournal>>) {
     let mut next_periodic = Instant::now() + RESCAN_INTERVAL;
     let mut next_journal_poll = Instant::now();
-    let mut journals = Vec::new();
+    let mut startup_scan = resumed.is_none();
+    let mut journals = resumed.unwrap_or_default();
+    // While a journal has more to give than one poll reads, do not wait.
+    let mut catching_up = !journals.is_empty();
     loop {
         if scanner.stopping() {
             return;
         }
-        let mut full_scan = false;
+        let mut full_scan = std::mem::take(&mut startup_scan);
         let mut rescan_reasons = Vec::new();
         let mut changed_paths = Vec::new();
-        match scanner.scan_rx.recv_timeout(Duration::from_millis(200)) {
+        let wait = if full_scan || catching_up {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(200)
+        };
+        match scanner.scan_rx.recv_timeout(wait) {
             Ok(ScanTrigger::Full) => full_scan = true,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -167,10 +348,11 @@ fn scanner_loop(mut scanner: Scanner) {
         // Events queued before a root was unwatched (for example once its
         // journal became available) are covered by the journal instead.
         changed_paths.retain(|path| {
-            !path.starts_with(&scanner.data_directory) && scanner.watches.covers(path)
+            !path_is_under(path, &scanner.data_directory) && scanner.watches.covers(path)
         });
         if Instant::now() >= next_periodic {
-            full_scan = true;
+            next_periodic = Instant::now() + RESCAN_INTERVAL;
+            full_scan |= scanner.periodic_scan_is_due(&journals);
         }
         if full_scan {
             changed_paths.clear();
@@ -182,19 +364,25 @@ fn scanner_loop(mut scanner: Scanner) {
             }
             next_journal_poll = Instant::now();
         }
-        if !journals.is_empty() && Instant::now() >= next_journal_poll {
+        if !journals.is_empty() && (catching_up || Instant::now() >= next_journal_poll) {
             next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
-            if let Err(err) = scanner.drain_journals(&mut journals) {
-                // A replaced or truncated journal invalidates its cursor.
-                match scanner.full_scan(Some(format!(
-                    "USN journal replay failed; index rescanned: {err:#}"
-                ))) {
-                    Some(fresh) => journals = fresh,
-                    None => return,
+            match scanner.drain_journals(&mut journals) {
+                Ok(more) => catching_up = more,
+                Err(err) => {
+                    // A replaced or truncated journal invalidates its cursor.
+                    catching_up = false;
+                    match scanner.full_scan(Some(format!(
+                        "USN journal replay failed; index rescanned: {err:#}"
+                    ))) {
+                        Some(fresh) => journals = fresh,
+                        None => return,
+                    }
+                    next_periodic = Instant::now() + RESCAN_INTERVAL;
+                    next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
                 }
-                next_periodic = Instant::now() + RESCAN_INTERVAL;
-                next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
             }
+        } else if journals.is_empty() {
+            catching_up = false;
         }
         if !changed_paths.is_empty() {
             incremental_scan(
@@ -204,7 +392,13 @@ fn scanner_loop(mut scanner: Scanner) {
                 &scanner.coverage.scope(),
             );
         }
-        scanner.persistence.retry_snapshot(&scanner.shared);
+        let every_root_journaled = scanner.every_root_journaled(&journals);
+        scanner.persistence.retry_snapshot(
+            &scanner.shared,
+            &mut journals,
+            &scanner.scope_note,
+            every_root_journaled,
+        );
     }
 }
 
@@ -233,7 +427,7 @@ fn incremental_scan(
         delta.remove(&path);
         rescan_into(&path, scope, &mut delta);
     }
-    commit_delta(shared, persistence, delta);
+    commit_delta(shared, persistence, delta, &mut [], false);
 }
 
 fn dedupe_paths(paths: &[PathBuf], roots: &[PathBuf], exclusions: &[PathBuf]) -> Vec<PathBuf> {
@@ -263,8 +457,159 @@ mod tests {
     use crate::windows::state::State;
     use crate::windows::test_support::TempDir;
     use compass_core::Store;
-    use std::sync::atomic::Ordering;
     use std::sync::RwLock;
+
+    #[test]
+    fn the_scope_note_tells_apart_what_is_indexed_but_not_how_it_is_spelled() {
+        let coverage = |roots: &[&str], exclusions: &[&str]| OwnedScope {
+            roots: roots.iter().map(PathBuf::from).collect(),
+            exclusions: exclusions.iter().map(PathBuf::from).collect(),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let note = scope_note(&coverage(&["C:\\", "D:\\Data"], &["C:\\Temp"]), true);
+        // Order, case and separators do not matter.
+        assert_eq!(
+            note,
+            scope_note(&coverage(&["d:/data/", "c:\\"], &["c:\\TEMP"]), true)
+        );
+        for other in [
+            scope_note(&coverage(&["C:\\"], &["C:\\Temp"]), true),
+            scope_note(&coverage(&["C:\\", "D:\\Data"], &[]), true),
+            scope_note(&coverage(&["C:\\", "D:\\Data"], &["C:\\Temp"]), false),
+            // A root is not an exclusion.
+            scope_note(&coverage(&["C:\\", "D:\\Data", "C:\\Temp"], &[]), true),
+        ] {
+            assert_ne!(note, other);
+        }
+    }
+
+    /// The whole restart path against the real journal: a scan is saved,
+    /// files change while nothing is running, and a second "run" resumes
+    /// from the store and replays the journal instead of scanning. The
+    /// index must then match the disk.
+    #[test]
+    #[ignore = "requires an administrator; enumerates the temporary directory's volume"]
+    fn live_resume_replays_what_changed_while_nothing_was_running() {
+        use crate::windows::persistence::Notes;
+        use crate::windows::volume::VolumeTree;
+        use compass_core::SearchIndex;
+        use compass_windows::enumerate_volume;
+        use std::path::Path;
+
+        let temp = TempDir::new();
+        let database = TempDir::new();
+        let root = std::fs::canonicalize(&temp.0).unwrap();
+        let root = root.to_string_lossy();
+        let root = PathBuf::from(root.strip_prefix(r"\\?\").unwrap_or(&root));
+        let write = |relative: &str, text: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("keep\\a.txt", "a");
+        write("gone\\b.txt", "b");
+        write("dir-old\\inner\\c.txt", "c");
+        write("keep\\rewritten.txt", "before");
+
+        let coverage = OwnedScope {
+            roots: vec![root.clone()],
+            exclusions: Vec::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let note = scope_note(&coverage, true);
+        let store_path = database.0.join("index.db");
+        let volume = volume_root(&root).unwrap();
+
+        // First run: a full scan, saved as one to resume from.
+        {
+            let scope = coverage.scope();
+            let cursor = query_usn_cursor(&volume).unwrap();
+            let snapshot = enumerate_volume(&volume, &coverage.stop).unwrap();
+            let (tree, _) =
+                VolumeTree::from_snapshot_into(snapshot, |path| scope.contains(path), |_| {});
+            let mut index = SearchIndex::default();
+            scope
+                .walk_into(&coverage.roots, |entry| index.insert(entry))
+                .unwrap();
+            let mut journals = vec![VolumeJournal::new(volume.clone(), cursor, tree)];
+            let notes = Notes {
+                scope: &note,
+                resumable: true,
+                full_scan_unix: Some(1_700_000_000),
+            };
+            Persistence::at(store_path.clone())
+                .replace_all(|| index.active_entries(), &mut journals, &notes)
+                .unwrap();
+        }
+
+        // Nothing is running; the files change.
+        write("new\\d.txt", "dd");
+        std::fs::rename(root.join("dir-old"), root.join("dir-new")).unwrap();
+        std::fs::remove_dir_all(root.join("gone")).unwrap();
+        std::fs::hard_link(root.join("keep\\a.txt"), root.join("keep\\a-again.txt")).unwrap();
+        write("keep\\rewritten.txt", "after, and longer");
+        write("new\\short-lived.txt", "x");
+        std::fs::remove_file(root.join("new\\short-lived.txt")).unwrap();
+
+        // Second run: load, resume, replay.
+        let shared = Arc::new(RwLock::new(State::loading()));
+        let mut persistence = Persistence::at(store_path.clone());
+        assert!(persistence.load_into(&shared, || true));
+        let (mut journals, last_full_scan) =
+            saved_journals(&mut persistence, &coverage, &note).expect("the saved state resumes");
+        assert_eq!(last_full_scan, Some(1_700_000_000));
+        let target = query_usn_cursor(&volume).unwrap().next_usn;
+        let scope = coverage.scope();
+        for _ in 0..4096 {
+            let (delta, _) = replay_journals(&mut journals, &scope).unwrap();
+            commit_delta(&shared, &mut persistence, delta, &mut journals, true);
+            if journals[0].checkpoint().next_usn >= target {
+                break;
+            }
+        }
+        let describe = |path: &str, size: Option<u64>| {
+            let relative = Path::new(path).strip_prefix(&root).unwrap();
+            (identity(relative), size)
+        };
+        let mut indexed: Vec<_> = shared
+            .read()
+            .unwrap()
+            .active_entries()
+            .map(|entry| describe(&entry.path, entry.size))
+            .collect();
+        let mut on_disk: Vec<_> = scope
+            .walk(&coverage.roots)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|entry| describe(&entry.path, entry.size))
+            .collect();
+        indexed.sort();
+        on_disk.sort();
+        assert_eq!(indexed, on_disk);
+        assert!(indexed
+            .iter()
+            .any(|(path, size)| path.ends_with("dir-new/inner/c.txt") && *size == Some(1)));
+
+        // The replay was saved as it went: a third run starts from its end,
+        // with the same index, and has nothing left to read.
+        drop(journals);
+        drop(persistence);
+        let again = Arc::new(RwLock::new(State::loading()));
+        let mut persistence = Persistence::at(store_path);
+        assert!(persistence.load_into(&again, || true));
+        assert_eq!(
+            again.read().unwrap().status().indexed_entries,
+            indexed.len()
+        );
+        let (journals, _) = saved_journals(&mut persistence, &coverage, &note).unwrap();
+        assert!(journals[0].checkpoint().next_usn >= target);
+        // Other roots, exclusions or versions do not resume from this state.
+        assert_eq!(
+            saved_journals(&mut persistence, &coverage, "another scope").err(),
+            Some(Some("the roots, exclusions or version changed"))
+        );
+    }
 
     #[test]
     fn scanner_stops_promptly_while_a_client_still_holds_a_rebuild_sender() {

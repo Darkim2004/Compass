@@ -11,7 +11,6 @@ use super::state::State;
 use super::{pipe_name_from_env, PIPE_NAME, SERVICE_NAME};
 use crate::log;
 use anyhow::{anyhow, Context, Result};
-use compass_core::Store;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
@@ -125,9 +124,13 @@ fn host(
         env!("CARGO_PKG_VERSION"),
         dir.display()
     ));
-    let store = Store::open(store_path(&dir)).context("open service index store")?;
-    let cached = store.load_index().context("load service index")?;
-    let shared = Arc::new(RwLock::new(State::with_index(cached)));
+    // The cached index is loaded by the scanner thread, after the pipe is
+    // up and the SCM has been told the service is running: loading a large
+    // index takes seconds, during which requests are answered (as
+    // incomplete) instead of failing to connect, and a slow disk cannot
+    // run into the SCM's start timeout. The cache is also never a reason
+    // not to start: see `Persistence`.
+    let shared = Arc::new(RwLock::new(State::loading()));
     let (scan_tx, scan_rx) = mpsc::channel::<ScanTrigger>();
     let (roots, mut exclusions) = configured_scopes(&dir, foreground)?;
     if !exclusions.iter().any(|excluded| path_eq(excluded, &dir)) {
@@ -141,7 +144,7 @@ fn host(
     let stop = Arc::new(AtomicBool::new(false));
     let scanner_thread = start_scanner(
         Arc::clone(&shared),
-        Persistence::new(store),
+        Persistence::at(store_path(&dir)),
         scan_rx,
         roots,
         exclusions,
@@ -149,7 +152,6 @@ fn host(
         !foreground,
         Arc::clone(&stop),
     )?;
-    let _ = scan_tx.send(ScanTrigger::Full);
 
     let pipe_name = if foreground {
         pipe_name_from_env()
