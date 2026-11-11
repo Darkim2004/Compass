@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use compass_core::Entry;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
+#[cfg(not(windows))]
 use walkdir::WalkDir;
 
 /// A recursive scan result. Per-entry failures are retained as warnings;
@@ -67,6 +68,40 @@ pub fn scan_each(
     cancel: &AtomicBool,
     mut sink: impl FnMut(Entry),
 ) -> Result<ScanResult> {
+    scan_each_with_refs(roots, exclusions, cancel, |entry, _| sink(entry))
+}
+
+/// Where a walked entry lives on its volume: its file ID and the ID of
+/// the directory listing it. On NTFS these are the file reference numbers
+/// that MFT enumeration and the USN journal use, so a file found under a
+/// second name (a hard link) is recognizable as the same file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileRef {
+    pub id: u64,
+    pub parent: u64,
+}
+
+/// [`scan_each`] that also reports each entry's [`FileRef`] when the file
+/// system provides one: on Windows for everything below a root, wherever
+/// directories can be listed with file IDs.
+///
+/// On Windows a directory is read in batches
+/// (`GetFileInformationByHandleEx` with `FileIdBothDirectoryInfo`): one
+/// call returns the names, sizes, timestamps, attributes and file IDs of
+/// as many entries as fit a 64 KiB buffer, and no entry is opened. That
+/// metadata is the directory's copy. NTFS refreshes it when a file is
+/// closed, and for a file with several names only in the directory the
+/// file was changed through, so a caller that needs the current values of
+/// such files must read them from the file itself.
+///
+/// Entries are reported directory by directory: everything in a
+/// directory, then the contents of each of its subdirectories in turn.
+pub fn scan_each_with_refs(
+    roots: &[PathBuf],
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+    mut sink: impl FnMut(Entry, Option<FileRef>),
+) -> Result<ScanResult> {
     let exclusions = exclusions
         .iter()
         .map(|p| lexical_absolute(p))
@@ -77,62 +112,90 @@ pub fn scan_each(
         if is_excluded(&root, &exclusions) {
             continue;
         }
-        let mut walker = WalkDir::new(&root)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|entry| !is_excluded(&lexical_absolute(entry.path()), &exclusions));
-        while let Some(item) = walker.next() {
-            if cancel.load(Ordering::Relaxed) {
-                result.cancelled = true;
-                return Ok(result);
-            }
-            let entry = match item {
-                Ok(entry) => entry,
-                // A descendant removed during the walk is a normal race, not a
-                // coverage gap: the path no longer exists to be indexed. A
-                // missing root is still reported.
-                Err(error) if error.depth() > 0 && is_not_found(error.io_error()) => continue,
-                Err(error) => {
-                    result.warnings.push(match error.path() {
-                        Some(path) => format!("cannot scan {}: {error}", path.display()),
-                        None => format!("cannot scan path: {error}"),
-                    });
-                    continue;
-                }
-            };
-            let path = entry.path();
-            let (Some(path_text), Some(name)) = (
-                strict_os_string(path.as_os_str()),
-                strict_os_string(entry.file_name()),
-            ) else {
-                // Every descendant shares the unrepresentable component.
-                if entry.file_type().is_dir() {
-                    walker.skip_current_dir();
-                }
-                result.notices.push(format!(
-                    "skipped {} with a non-Unicode name under {}",
-                    if entry.file_type().is_dir() {
-                        "a directory (and its contents)"
-                    } else {
-                        "an entry"
-                    },
-                    path.parent().unwrap_or(path).display()
-                ));
-                continue;
-            };
-            match fs::symlink_metadata(path) {
-                Ok(metadata) => sink(entry_from_metadata(path_text, name, &metadata)),
-                Err(error) if entry.depth() > 0 && is_not_found(Some(&error)) => {}
-                Err(error) => result.warnings.push(format!(
-                    "metadata unavailable for {}: {error}",
-                    path.display()
-                )),
-            }
+        #[cfg(windows)]
+        let finished = windows::walk_root(&root, &exclusions, cancel, &mut result, &mut sink);
+        #[cfg(not(windows))]
+        let finished = walk_root(&root, &exclusions, cancel, &mut result, &mut sink);
+        if !finished {
+            result.cancelled = true;
+            return Ok(result);
         }
     }
     Ok(result)
 }
 
+/// Walk one root with the portable directory iterator, one metadata read
+/// per entry. Returns false when cancelled.
+#[cfg(not(windows))]
+fn walk_root(
+    root: &Path,
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+    result: &mut ScanResult,
+    sink: &mut dyn FnMut(Entry, Option<FileRef>),
+) -> bool {
+    let mut walker = WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| !is_excluded(&lexical_absolute(entry.path()), exclusions));
+    while let Some(item) = walker.next() {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let entry = match item {
+            Ok(entry) => entry,
+            // A descendant removed during the walk is a normal race, not a
+            // coverage gap: the path no longer exists to be indexed. A
+            // missing root is still reported.
+            Err(error) if error.depth() > 0 && is_not_found(error.io_error()) => continue,
+            Err(error) => {
+                result.warnings.push(match error.path() {
+                    Some(path) => format!("cannot scan {}: {error}", path.display()),
+                    None => format!("cannot scan path: {error}"),
+                });
+                continue;
+            }
+        };
+        let path = entry.path();
+        let (Some(path_text), Some(name)) = (
+            strict_os_string(path.as_os_str()),
+            strict_os_string(entry.file_name()),
+        ) else {
+            // Every descendant shares the unrepresentable component.
+            if entry.file_type().is_dir() {
+                walker.skip_current_dir();
+            }
+            result.notices.push(non_unicode_notice(
+                entry.file_type().is_dir(),
+                path.parent().unwrap_or(path),
+            ));
+            continue;
+        };
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => sink(entry_from_metadata(path_text, name, &metadata), None),
+            Err(error) if entry.depth() > 0 && is_not_found(Some(&error)) => {}
+            Err(error) => result.warnings.push(format!(
+                "metadata unavailable for {}: {error}",
+                path.display()
+            )),
+        }
+    }
+    true
+}
+
+fn non_unicode_notice(is_dir: bool, parent: &Path) -> String {
+    format!(
+        "skipped {} with a non-Unicode name under {}",
+        if is_dir {
+            "a directory (and its contents)"
+        } else {
+            "an entry"
+        },
+        parent.display()
+    )
+}
+
+#[cfg(not(windows))]
 fn is_not_found(error: Option<&std::io::Error>) -> bool {
     error.is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
@@ -243,6 +306,9 @@ fn system_time_seconds(time: SystemTime) -> Option<i64> {
         Err(error) => i64::try_from(error.duration().as_secs()).ok().map(|s| -s),
     }
 }
+
+#[cfg(windows)]
+pub use windows::{FileIdReader, FileStat};
 
 /// USN journal position; a changed journal ID requires a fresh enumeration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -406,9 +472,38 @@ pub fn enumerate_ntfs_with_ids(root: &Path) -> Result<Vec<NtfsEntry>> {
 
 /// Query the active journal ID and next USN for the root's volume.
 pub fn query_usn_cursor(root: &Path) -> Result<UsnCursor> {
+    query_usn_journal(root).map(|journal| UsnCursor {
+        journal_id: journal.journal_id,
+        next_usn: journal.next_usn,
+    })
+}
+
+/// The records a volume's change journal currently holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UsnJournal {
+    pub journal_id: u64,
+    /// The oldest record still in the journal; older ones were discarded.
+    pub first_usn: i64,
+    /// Where the next record will be written.
+    pub next_usn: i64,
+}
+
+impl UsnJournal {
+    /// Whether reading can continue from `cursor` without missing a
+    /// record: it is this journal, and nothing from the cursor on has been
+    /// discarded (or written by a journal that started over).
+    pub fn continues(&self, cursor: &UsnCursor) -> bool {
+        cursor.journal_id == self.journal_id
+            && cursor.next_usn >= self.first_usn
+            && cursor.next_usn <= self.next_usn
+    }
+}
+
+/// Query the state of the change journal on the root's volume.
+pub fn query_usn_journal(root: &Path) -> Result<UsnJournal> {
     #[cfg(windows)]
     {
-        windows::query_usn_cursor(root)
+        windows::query_usn_journal(root)
     }
     #[cfg(not(windows))]
     {
@@ -500,12 +595,13 @@ impl ChangeWatcher {
 
 #[cfg(windows)]
 mod windows {
-    use super::{NtfsEntry, UsnChange, UsnCursor};
+    use super::{FileRef, NtfsEntry, ScanResult, UsnChange, UsnCursor};
     use anyhow::{anyhow, bail, ensure, Context, Result};
     use compass_core::Entry;
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::fs;
+    use std::io;
     use std::mem::size_of;
     use std::path::{Path, PathBuf};
     use std::ptr::null_mut;
@@ -805,7 +901,7 @@ mod windows {
         path
     }
 
-    pub fn query_usn_cursor(root: &Path) -> Result<UsnCursor> {
+    pub fn query_usn_journal(root: &Path) -> Result<super::UsnJournal> {
         let volume = open_volume(&volume_root(root)?)?;
         let mut output = [0u8; 80];
         let mut returned = 0u32;
@@ -825,15 +921,17 @@ mod windows {
             return Err(last_error("FSCTL_QUERY_USN_JOURNAL"));
         }
         ensure!(returned >= 24, "USN query returned a truncated buffer");
-        Ok(UsnCursor {
+        // USN_JOURNAL_DATA: UsnJournalID, FirstUsn, NextUsn, ...
+        Ok(super::UsnJournal {
             journal_id: get_u64(&output, 0)?,
+            first_usn: get_i64(&output, 8)?,
             next_usn: get_i64(&output, 16)?,
         })
     }
 
     pub fn replay_usn_journal(root: &Path, cursor: &mut UsnCursor) -> Result<Vec<UsnChange>> {
         let volume = open_volume(&volume_root(root)?)?;
-        let current = query_usn_cursor(root)?;
+        let current = query_usn_journal(root)?;
         ensure!(
             current.journal_id == cursor.journal_id,
             "USN journal changed; a fresh enumeration is required"
@@ -1082,6 +1180,487 @@ mod windows {
         Ok(get_u64(bytes, offset)? as i64)
     }
 
+    const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const SHARE_ALL: u32 = 7;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    /// Reparse tags with this bit stand in for another name (symbolic
+    /// links and junctions); the standard library calls exactly these
+    /// symlinks.
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    /// `FileIdBothDirectoryInfo`, a `FILE_INFO_BY_HANDLE_CLASS`.
+    const FILE_ID_BOTH_DIRECTORY_INFO: u32 = 10;
+    /// Bytes before the name in a `FILE_ID_BOTH_DIR_INFO` record.
+    const LISTED_HEADER: usize = 104;
+    const LISTING_BUFFER: usize = 64 * 1024;
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    const ERROR_NO_MORE_FILES: i32 = 18;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    /// 1970-01-01 in `FILETIME` units (100 ns since 1601-01-01).
+    const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandleEx(
+            handle: Handle,
+            class: u32,
+            buffer: *mut c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    /// Whole seconds since the Unix epoch, rounded toward it, as the
+    /// standard library's `SystemTime` conversion gives.
+    fn unix_seconds(filetime: i64) -> i64 {
+        (filetime - UNIX_EPOCH_FILETIME) / 10_000_000
+    }
+
+    /// A directory waiting to be listed.
+    struct Directory {
+        path: String,
+        /// Its file ID when the listing of its parent gave one.
+        id: Option<u64>,
+        depth: usize,
+        /// Some exclusion lies below it, so its entries must be checked.
+        guarded: bool,
+    }
+
+    /// One record of a directory listing, borrowed from the buffer.
+    struct Listed<'a> {
+        /// UTF-16, little-endian.
+        name: &'a [u8],
+        attributes: u32,
+        /// Only meaningful with `FILE_ATTRIBUTE_REPARSE_POINT`.
+        reparse_tag: u32,
+        size: u64,
+        created: i64,
+        modified: i64,
+        id: u64,
+    }
+
+    enum ListError {
+        /// The file system cannot list directories with file IDs.
+        Unsupported,
+        Io(io::Error),
+    }
+
+    fn open_directory(path: &str) -> io::Result<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Through the standard library, which also takes care of paths
+        // beyond MAX_PATH. Backup semantics is what lets CreateFile open a
+        // directory at all.
+        fs::OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY)
+            .share_mode(SHARE_ALL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+    }
+
+    /// Hand every record of the directory behind `handle` to `each` until
+    /// it returns false. Returns whether the listing ran to its end.
+    fn list_directory(
+        handle: &fs::File,
+        buffer: &mut [u64],
+        each: &mut dyn FnMut(Listed<'_>) -> bool,
+    ) -> std::result::Result<bool, ListError> {
+        use std::os::windows::io::AsRawHandle;
+        let size = std::mem::size_of_val(buffer);
+        let mut first = true;
+        loop {
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    handle.as_raw_handle() as Handle,
+                    FILE_ID_BOTH_DIRECTORY_INFO,
+                    buffer.as_mut_ptr().cast(),
+                    size as u32,
+                )
+            };
+            if ok == 0 {
+                let error = io::Error::last_os_error();
+                return match error.raw_os_error() {
+                    Some(ERROR_NO_MORE_FILES) => Ok(true),
+                    // The root of an empty volume has not even `.` entries.
+                    Some(ERROR_FILE_NOT_FOUND) if first => Ok(true),
+                    Some(
+                        ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER,
+                    ) if first => Err(ListError::Unsupported),
+                    _ => Err(ListError::Io(error)),
+                };
+            }
+            first = false;
+            // The call filled the buffer with records, each giving the
+            // offset of the next.
+            let bytes: &[u8] =
+                unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size) };
+            let mut offset = 0usize;
+            loop {
+                let truncated =
+                    || ListError::Io(io::Error::other("truncated directory listing record"));
+                let record = bytes
+                    .get(offset..)
+                    .filter(|record| record.len() >= LISTED_HEADER)
+                    .ok_or_else(truncated)?;
+                let u32_at = |at: usize| {
+                    u32::from_le_bytes(record[at..at + 4].try_into().expect("four bytes"))
+                };
+                let i64_at = |at: usize| {
+                    i64::from_le_bytes(record[at..at + 8].try_into().expect("eight bytes"))
+                };
+                let next = u32_at(0) as usize;
+                let name = record
+                    .get(LISTED_HEADER..LISTED_HEADER + u32_at(60) as usize)
+                    .ok_or_else(truncated)?;
+                let listed = Listed {
+                    name,
+                    attributes: u32_at(56),
+                    reparse_tag: u32_at(64),
+                    size: i64_at(40) as u64,
+                    created: i64_at(8),
+                    modified: i64_at(24),
+                    id: i64_at(96) as u64,
+                };
+                if !each(listed) {
+                    return Ok(false);
+                }
+                if next == 0 {
+                    break;
+                }
+                offset += next;
+            }
+        }
+    }
+
+    /// The name, unless it is not valid UTF-16.
+    fn utf16_name(bytes: &[u8]) -> Option<String> {
+        let units = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+        let mut name = String::with_capacity(bytes.len() / 2);
+        for character in char::decode_utf16(units) {
+            name.push(character.ok()?);
+        }
+        Some(name)
+    }
+
+    fn join(directory: &str, name: &str) -> String {
+        let mut path = String::with_capacity(directory.len() + 1 + name.len());
+        path.push_str(directory);
+        if !directory.ends_with(['\\', '/']) {
+            path.push('\\');
+        }
+        path.push_str(name);
+        path
+    }
+
+    /// Whether some exclusion (lowercase) lies below `directory`. Only
+    /// then can one of its entries be excluded, so most directories skip
+    /// the check altogether.
+    fn guards(directory: &str, exclusions: &[String]) -> bool {
+        if exclusions.is_empty() {
+            return false;
+        }
+        let mut prefix = directory.to_lowercase();
+        if !prefix.ends_with('\\') {
+            prefix.push('\\');
+        }
+        exclusions
+            .iter()
+            .any(|excluded| excluded.starts_with(&prefix))
+    }
+
+    /// Walk one root, reading directories in batches. Returns false when
+    /// cancelled. See `scan_each_with_refs` for what is reported.
+    pub(super) fn walk_root(
+        root: &Path,
+        exclusions: &[PathBuf],
+        cancel: &AtomicBool,
+        result: &mut ScanResult,
+        sink: &mut dyn FnMut(Entry, Option<FileRef>),
+    ) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let metadata = match fs::symlink_metadata(root) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                result
+                    .warnings
+                    .push(format!("cannot scan {}: {error}", root.display()));
+                return true;
+            }
+        };
+        let name = root.file_name().unwrap_or(root.as_os_str());
+        let (Some(root_text), Some(name)) = (
+            super::strict_os_string(root.as_os_str()),
+            super::strict_os_string(name),
+        ) else {
+            result.notices.push(super::non_unicode_notice(
+                metadata.is_dir(),
+                root.parent().unwrap_or(root),
+            ));
+            return true;
+        };
+        // A root that is a link to a directory is followed; links found
+        // below a root never are.
+        let listable = metadata.is_dir()
+            || (metadata.file_type().is_symlink()
+                && fs::metadata(root).is_ok_and(|target| target.is_dir()));
+        sink(
+            super::entry_from_metadata(root_text.clone(), name, &metadata),
+            None,
+        );
+        if !listable {
+            return true;
+        }
+
+        let lowered: Vec<String> = exclusions
+            .iter()
+            .filter_map(|excluded| super::strict_os_string(excluded.as_os_str()))
+            .map(|excluded| excluded.to_lowercase())
+            .collect();
+        // Eight-byte units keep the records aligned.
+        let mut buffer = vec![0u64; LISTING_BUFFER / 8];
+        let mut pending = vec![Directory {
+            guarded: guards(&root_text, &lowered),
+            path: root_text,
+            id: None,
+            depth: 0,
+        }];
+        while let Some(directory) = pending.pop() {
+            if cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+            let report = |error: io::Error, result: &mut ScanResult| {
+                // A directory removed during the walk is a normal race,
+                // not a coverage gap. A missing root is still reported.
+                if directory.depth == 0 || error.kind() != io::ErrorKind::NotFound {
+                    result
+                        .warnings
+                        .push(format!("cannot scan {}: {error}", directory.path));
+                }
+            };
+            let handle = match open_directory(&directory.path) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    report(error, result);
+                    continue;
+                }
+            };
+            let own_id = directory
+                .id
+                .or_else(|| file_reference(handle.as_raw_handle() as Handle).ok());
+            let mut subdirectories = Vec::new();
+            let listed = {
+                let mut each = |listed: Listed<'_>| -> bool {
+                    if cancel.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    if listed.name == [b'.', 0] || listed.name == [b'.', 0, b'.', 0] {
+                        return true;
+                    }
+                    let is_link = listed.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                        && listed.reparse_tag & NAME_SURROGATE != 0;
+                    let is_dir = listed.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_link;
+                    let Some(name) = utf16_name(listed.name) else {
+                        // Every descendant shares the unrepresentable
+                        // component, so the directory is not entered.
+                        result.notices.push(super::non_unicode_notice(
+                            is_dir,
+                            Path::new(&directory.path),
+                        ));
+                        return true;
+                    };
+                    let path = join(&directory.path, &name);
+                    if directory.guarded && super::is_excluded(Path::new(&path), exclusions) {
+                        return true;
+                    }
+                    if is_dir {
+                        subdirectories.push(Directory {
+                            guarded: directory.guarded && guards(&path, &lowered),
+                            path: path.clone(),
+                            id: Some(listed.id),
+                            depth: directory.depth + 1,
+                        });
+                    }
+                    sink(
+                        Entry {
+                            path,
+                            name,
+                            size: (!is_dir).then_some(listed.size),
+                            created: Some(unix_seconds(listed.created)),
+                            modified: Some(unix_seconds(listed.modified)),
+                            is_dir,
+                            attributes: listed.attributes,
+                        },
+                        own_id.map(|parent| FileRef {
+                            id: listed.id,
+                            parent,
+                        }),
+                    );
+                    true
+                };
+                list_directory(&handle, &mut buffer, &mut each)
+            };
+            drop(handle);
+            match listed {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(ListError::Io(error)) => report(error, result),
+                Err(ListError::Unsupported) => {
+                    match list_with_metadata_reads(
+                        &directory,
+                        exclusions,
+                        &lowered,
+                        cancel,
+                        result,
+                        sink,
+                        &mut subdirectories,
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => return false,
+                        Err(error) => report(error, result),
+                    }
+                }
+            }
+            // Popped from the end, so reversed to keep listing order.
+            pending.extend(subdirectories.into_iter().rev());
+        }
+        true
+    }
+
+    /// List one directory on a file system without file-ID listings: the
+    /// standard iterator and one metadata read per entry, as the portable
+    /// walk does. Returns false when cancelled.
+    fn list_with_metadata_reads(
+        directory: &Directory,
+        exclusions: &[PathBuf],
+        lowered: &[String],
+        cancel: &AtomicBool,
+        result: &mut ScanResult,
+        sink: &mut dyn FnMut(Entry, Option<FileRef>),
+        subdirectories: &mut Vec<Directory>,
+    ) -> io::Result<bool> {
+        for item in fs::read_dir(&directory.path)? {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            let item = match item {
+                Ok(item) => item,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    result
+                        .warnings
+                        .push(format!("cannot scan {}: {error}", directory.path));
+                    continue;
+                }
+            };
+            let path = item.path();
+            let is_dir = item.file_type().is_ok_and(|kind| kind.is_dir());
+            let (Some(path_text), Some(name)) = (
+                super::strict_os_string(path.as_os_str()),
+                super::strict_os_string(&item.file_name()),
+            ) else {
+                result.notices.push(super::non_unicode_notice(
+                    is_dir,
+                    Path::new(&directory.path),
+                ));
+                continue;
+            };
+            if directory.guarded && super::is_excluded(&path, exclusions) {
+                continue;
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) => {
+                    if is_dir {
+                        subdirectories.push(Directory {
+                            guarded: directory.guarded && guards(&path_text, lowered),
+                            path: path_text.clone(),
+                            id: None,
+                            depth: directory.depth + 1,
+                        });
+                    }
+                    sink(super::entry_from_metadata(path_text, name, &metadata), None);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => result.warnings.push(format!(
+                    "metadata unavailable for {}: {error}",
+                    path.display()
+                )),
+            }
+        }
+        Ok(true)
+    }
+
+    /// What a file's own record says about it, as opposed to the copy a
+    /// directory listing gives.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct FileStat {
+        pub attributes: u32,
+        pub size: u64,
+        /// Unix seconds.
+        pub created: i64,
+        /// Unix seconds.
+        pub modified: i64,
+        /// Number of names (hard links) the file has.
+        pub links: u32,
+    }
+
+    /// Reads file metadata by file ID on one volume, without resolving a
+    /// path for each file.
+    pub struct FileIdReader {
+        hint: OwnedHandle,
+    }
+
+    impl FileIdReader {
+        /// A reader for the volume containing `volume_path`.
+        pub fn open(volume_path: &Path) -> Result<Self> {
+            Ok(Self {
+                hint: open_path(&volume_root(volume_path)?)?,
+            })
+        }
+
+        /// The current metadata of the file with this ID. A link is not
+        /// followed, and no access to the file's contents is requested.
+        pub fn metadata(&self, id: u64) -> io::Result<FileStat> {
+            let descriptor = FileIdDescriptor {
+                size: size_of::<FileIdDescriptor>() as u32,
+                kind: 0, // FileIdType
+                file_id: id,
+                _union_tail: 0,
+            };
+            let handle = unsafe {
+                OpenFileById(
+                    self.hint.0,
+                    &descriptor,
+                    0,
+                    SHARE_ALL,
+                    null_mut(),
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            let handle = OwnedHandle(handle);
+            let mut info = FileInformation::default();
+            if unsafe { GetFileInformationByHandle(handle.0, &mut info) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let filetime = |time: &FileTime| (i64::from(time.high) << 32) | i64::from(time.low);
+            Ok(FileStat {
+                attributes: info.attributes,
+                size: (u64::from(info.size_high) << 32) | u64::from(info.size_low),
+                created: unix_seconds(filetime(&info.creation)),
+                modified: unix_seconds(filetime(&info.write)),
+                links: info.links,
+            })
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::{parse_records, V2_HEADER};
@@ -1158,6 +1737,30 @@ mod windows {
         }
 
         #[test]
+        fn a_cursor_continues_only_within_the_records_its_journal_still_holds() {
+            use crate::{UsnCursor, UsnJournal};
+            let journal = UsnJournal {
+                journal_id: 7,
+                first_usn: 1_000,
+                next_usn: 5_000,
+            };
+            let at = |journal_id, next_usn| UsnCursor {
+                journal_id,
+                next_usn,
+            };
+            assert!(journal.continues(&at(7, 1_000)));
+            assert!(journal.continues(&at(7, 3_000)));
+            // Nothing new since: still a valid place to wait.
+            assert!(journal.continues(&at(7, 5_000)));
+            // Records after the cursor were discarded.
+            assert!(!journal.continues(&at(7, 999)));
+            // The journal was deleted and recreated.
+            assert!(!journal.continues(&at(8, 3_000)));
+            // A cursor from the future: this journal started over.
+            assert!(!journal.continues(&at(7, 5_001)));
+        }
+
+        #[test]
         fn fsctl_codes_match_the_windows_sdk() {
             assert_eq!(super::FSCTL_ENUM_USN_DATA, 0x0009_00B3);
             assert_eq!(super::FSCTL_READ_USN_JOURNAL, 0x0009_00BB);
@@ -1186,7 +1789,7 @@ mod windows {
             let first = root.join(&first_name);
             let second = root.join(&second_name);
             let result = (|| -> anyhow::Result<()> {
-                let mut cursor = super::query_usn_cursor(&root)?;
+                let mut cursor = crate::query_usn_cursor(&root)?;
                 std::fs::write(&first, b"probe")?;
                 let entries = super::enumerate_ntfs_with_ids(&root)?;
                 anyhow::ensure!(
@@ -1197,7 +1800,7 @@ mod windows {
                 );
                 std::fs::rename(&first, &second)?;
                 std::fs::remove_file(&second)?;
-                let target = super::query_usn_cursor(&root)?.next_usn;
+                let target = crate::query_usn_cursor(&root)?.next_usn;
                 let mut reasons = 0u32;
                 for _ in 0..1024 {
                     for event in super::replay_usn_journal(&root, &mut cursor)? {
@@ -1383,6 +1986,163 @@ mod scan_tests {
         assert!(!excluded.entries.iter().any(|entry| {
             Path::new(&entry.path) == junction || Path::new(&entry.path).starts_with(&junction)
         }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn listed_entries_carry_file_references_and_the_metadata_of_the_files() {
+        use super::{file_reference_number, scan_each_with_refs, FileIdReader, FileRef};
+        use std::collections::HashMap;
+        use std::sync::atomic::AtomicBool;
+
+        let temp = TempTree::new();
+        let root = temp.path().join("root");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(root.join("a.txt"), "12345").unwrap();
+        fs::write(sub.join("b.txt"), "x").unwrap();
+        fs::hard_link(root.join("a.txt"), sub.join("a-again.txt")).unwrap();
+
+        let mut seen: HashMap<String, (compass_core::Entry, Option<FileRef>)> = HashMap::new();
+        let mut order = Vec::new();
+        let result = scan_each_with_refs(
+            std::slice::from_ref(&root),
+            &[],
+            &AtomicBool::new(false),
+            |entry, file| {
+                order.push(entry.name.clone());
+                seen.insert(entry.name.clone(), (entry, file));
+            },
+        )
+        .unwrap();
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(seen.len(), 5);
+        // A directory's entries come before the contents of its subdirectories.
+        assert_eq!(order[0], "root");
+        assert!(
+            order[1..3].contains(&"a.txt".to_owned()) && order[1..3].contains(&"sub".to_owned())
+        );
+
+        let root_id = file_reference_number(&root).unwrap();
+        let sub_id = file_reference_number(&sub).unwrap();
+        let reference = |name: &str| seen[name].1.expect("a file reference");
+        assert_eq!(seen["root"].1, None);
+        assert_eq!(
+            reference("sub"),
+            FileRef {
+                id: sub_id,
+                parent: root_id
+            }
+        );
+        assert_eq!(reference("a.txt").parent, root_id);
+        assert_eq!(reference("b.txt").parent, sub_id);
+        // Both names of the hard link are one file.
+        assert_eq!(reference("a.txt").id, reference("a-again.txt").id);
+        assert_eq!(
+            reference("a.txt").id,
+            file_reference_number(&root.join("a.txt")).unwrap()
+        );
+        assert_ne!(reference("a.txt").id, reference("b.txt").id);
+
+        // The listing agrees with a metadata read of each entry.
+        for (name, path) in [
+            ("a.txt", root.join("a.txt")),
+            ("b.txt", sub.join("b.txt")),
+            ("sub", sub.clone()),
+        ] {
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            let expected = super::entry_from_metadata(
+                path.to_string_lossy().into_owned(),
+                name.to_owned(),
+                &metadata,
+            );
+            assert_eq!(seen[name].0, expected, "{name}");
+        }
+
+        // The file's own record, read by ID.
+        let stat = FileIdReader::open(&root)
+            .unwrap()
+            .metadata(reference("a.txt").id)
+            .unwrap();
+        assert_eq!((stat.size, stat.links), (5, 2));
+        assert_eq!(Some(stat.modified), seen["a.txt"].0.modified);
+        assert_eq!(Some(stat.created), seen["a.txt"].0.created);
+        assert_eq!(stat.attributes, seen["a.txt"].0.attributes);
+        assert!(FileIdReader::open(&root)
+            .unwrap()
+            .metadata(0x0000_ffff_ffff_fff0)
+            .is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn large_and_deep_directories_are_listed_completely() {
+        let temp = TempTree::new();
+        let root = temp.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        // More names than one 64 KiB listing buffer holds.
+        let long = "n".repeat(120);
+        for file in 0..1_500 {
+            fs::write(root.join(format!("{file:04}-{long}.txt")), "").unwrap();
+        }
+        // Deeper than MAX_PATH.
+        let mut deep = root.clone();
+        for level in 0..12 {
+            deep.push(format!("level-{level:02}-{}", "d".repeat(30)));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("bottom.txt"), "deep").unwrap();
+        fs::create_dir(root.join("empty")).unwrap();
+
+        let result = scan(std::slice::from_ref(&root), &[]).unwrap();
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(result.entries.len(), 1 + 1_500 + 12 + 1 + 1);
+        let bottom = result
+            .entries
+            .iter()
+            .find(|entry| entry.name == "bottom.txt")
+            .unwrap();
+        assert!(bottom.path.len() > 260, "{} characters", bottom.path.len());
+        assert_eq!(bottom.size, Some(4));
+        assert_eq!(PathBuf::from(&bottom.path), deep.join("bottom.txt"));
+        let mut names: Vec<&str> = result
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(
+            names.len(),
+            result.entries.len(),
+            "an entry was listed twice"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exclusions_below_a_directory_are_matched_without_regard_to_case() {
+        let temp = TempTree::new();
+        let root = temp.path().join("Root");
+        let kept = root.join("Kept").join("Deeper");
+        let dropped = root.join("Kept").join("Private");
+        fs::create_dir_all(&kept).unwrap();
+        fs::create_dir_all(&dropped).unwrap();
+        fs::write(kept.join("in.txt"), "").unwrap();
+        fs::write(dropped.join("out.txt"), "").unwrap();
+        fs::write(root.join("Kept").join("skip.me"), "").unwrap();
+        let exclusions = [
+            PathBuf::from(dropped.to_string_lossy().to_uppercase()),
+            root.join("kept").join("SKIP.ME"),
+        ];
+        let result = scan(std::slice::from_ref(&root), &exclusions).unwrap();
+        let mut names: Vec<&str> = result
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, vec!["Deeper", "Kept", "Root", "in.txt"]);
     }
 
     #[cfg(windows)]
