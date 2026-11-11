@@ -1,6 +1,6 @@
 //! Shared records, search filtering, and SQLite persistence for Compass.
 
-use std::borrow::{Borrow, Cow};
+use std::borrow::Borrow;
 use std::path::Path as FsPath;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -75,26 +75,33 @@ impl Response {
 }
 
 mod index;
+mod matcher;
 mod postings;
 
 pub use index::{MemoryReport, SearchIndex};
 
 enum PathFilter {
     Glob(GlobMatcher),
+    /// Folded unless the search is case-sensitive.
     Substring(String),
 }
 
 impl PathFilter {
-    fn matches(&self, path: &str, case_sensitive: bool) -> bool {
-        let path = normalize_path(path);
+    /// `scratch` is reused between calls.
+    fn matches(&self, path: &str, case_sensitive: bool, scratch: &mut String) -> bool {
         match self {
-            Self::Glob(matcher) => matcher.is_match(path),
+            Self::Glob(matcher) => matcher.is_match(normalize_path(path)),
+            Self::Substring(pattern) if case_sensitive => {
+                normalize_path(path).contains(pattern.as_str())
+            }
             Self::Substring(pattern) => {
-                if case_sensitive {
-                    path.contains(pattern.as_str())
-                } else {
-                    path.to_lowercase().contains(pattern.as_str())
+                // Folding leaves separators alone, so they are normalized
+                // in the folded copy.
+                matcher::fold_into(path, scratch);
+                if scratch.contains('\\') {
+                    *scratch = scratch.replace('\\', "/");
                 }
+                scratch.contains(pattern.as_str())
             }
         }
     }
@@ -142,101 +149,6 @@ fn default_max_edits(query: &str) -> usize {
     } else {
         2
     }
-}
-
-fn matches_query(
-    name: &str,
-    query: Option<&str>,
-    query_glob: Option<&GlobMatcher>,
-    exact: bool,
-    case_sensitive: bool,
-    fuzzy: bool,
-    max_edits: Option<usize>,
-) -> bool {
-    let Some(query) = query else {
-        return true;
-    };
-    if let Some(matcher) = query_glob {
-        return matcher.is_match(name);
-    }
-    if fuzzy {
-        let threshold = max_edits.unwrap_or_else(|| default_max_edits(query));
-        return fuzzy_distance_within(query, name, case_sensitive, threshold).is_some();
-    }
-    if case_sensitive {
-        return if exact {
-            name == query
-        } else {
-            name.contains(query)
-        };
-    }
-    if exact && name.is_ascii() && query.is_ascii() {
-        return name.eq_ignore_ascii_case(query);
-    }
-    let (candidate, query) = (name.to_lowercase(), query.to_lowercase());
-    if exact {
-        candidate == query
-    } else {
-        candidate.contains(query.as_str())
-    }
-}
-
-fn fuzzy_distance(query: &str, name: &str, case_sensitive: bool) -> usize {
-    let stem = if query.contains('.') {
-        name
-    } else {
-        FsPath::new(name)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(name)
-    };
-    if case_sensitive {
-        strsim::osa_distance(query, stem)
-    } else {
-        strsim::osa_distance(&query.to_lowercase(), &stem.to_lowercase())
-    }
-}
-
-fn fuzzy_distance_within(
-    query: &str,
-    name: &str,
-    case_sensitive: bool,
-    max_edits: usize,
-) -> Option<usize> {
-    let stem = if query.contains('.') {
-        name
-    } else {
-        FsPath::new(name)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(name)
-    };
-    // OSA distance is at least the difference in Unicode scalar counts. This
-    // inexpensive bound skips dynamic programming for most differently sized
-    // names, especially when fuzzy queries are short.
-    let char_count = |value: &str| {
-        if case_sensitive {
-            value.chars().count()
-        } else {
-            value.chars().flat_map(char::to_lowercase).count()
-        }
-    };
-    if char_count(query).abs_diff(char_count(stem)) > max_edits {
-        return None;
-    }
-
-    let query = if case_sensitive {
-        Cow::Borrowed(query)
-    } else {
-        Cow::Owned(query.to_lowercase())
-    };
-    let stem = if case_sensitive {
-        Cow::Borrowed(stem)
-    } else {
-        Cow::Owned(stem.to_lowercase())
-    };
-    let distance = strsim::osa_distance(query.as_ref(), stem.as_ref());
-    (distance <= max_edits).then_some(distance)
 }
 
 fn compare_names(left: &Entry, right: &Entry, case_sensitive: bool) -> std::cmp::Ordering {
@@ -288,18 +200,10 @@ fn normalize_extensions(values: &[String], case_sensitive: bool) -> Vec<String> 
             if case_sensitive {
                 extension.to_owned()
             } else {
-                extension.to_lowercase()
+                fold(extension)
             }
         })
         .collect()
-}
-
-fn extension_of(name: &str) -> String {
-    FsPath::new(name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_owned()
 }
 
 fn normalize_path(path: &str) -> String {
@@ -570,7 +474,56 @@ fn parse_attribute_filter(value: &str) -> Result<AttributeFilter> {
     })
 }
 
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
+
+/// How far a volume's change journal has been applied to the stored
+/// entries. It is saved in the same transaction as the changes it covers,
+/// so after any interruption the store holds a consistent state to resume
+/// from: entries, file names and position all as of the same record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    /// Names the volume. The caller chooses the form and looks it up by it.
+    pub volume: String,
+    /// File ID of the volume's root directory.
+    pub root_id: u64,
+    /// Identifies the journal; a different one cannot be resumed.
+    pub journal_id: u64,
+    /// The first journal record not yet applied.
+    pub next_usn: i64,
+}
+
+/// One name of a file on a volume: the directory holding it, by file ID,
+/// and the name within it. A file with hard links has several.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileName {
+    pub parent: u64,
+    pub name: String,
+    /// False when `name` is a lossy stand-in for a name that is not valid
+    /// Unicode.
+    pub unicode: bool,
+}
+
+/// Receives one name of a file: the file's ID, its parent's, the name, and
+/// whether the name is valid Unicode.
+pub type NameVisitor<'a> = dyn FnMut(u64, u64, &str, bool) + 'a;
+
+/// A whole volume to save: its checkpoint and every name of every file.
+pub struct VolumeImage<'a> {
+    pub checkpoint: Checkpoint,
+    /// Hands every name to its argument, a file's names one after another,
+    /// first known first. It is run once.
+    pub names: &'a dyn Fn(&mut NameVisitor<'_>),
+}
+
+/// What a batch of journal records changed on a volume, besides entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VolumeChange {
+    /// The position after the batch.
+    pub checkpoint: Checkpoint,
+    /// Each file whose names changed, with all the names it has now (none
+    /// when the file is gone).
+    pub files: Vec<(u64, Vec<FileName>)>,
+}
 
 /// SQLite-backed entry store. Schema upgrades are guarded by `user_version`.
 ///
@@ -582,9 +535,86 @@ pub struct Store {
     connection: Connection,
 }
 
+/// Why a store's database file itself cannot be used, as opposed to a
+/// failure of the environment (a locked file, a full disk, an access
+/// check) that may pass. The store is a cache, so a faulty file is set
+/// aside and rebuilt; see [`store_fault`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreFault {
+    /// SQLite reports the file as corrupt or as not a database, or a row
+    /// holds a value of the wrong type.
+    Corrupt,
+    /// The file was written by a newer Compass (after a downgrade).
+    NewerSchema { found: i32 },
+}
+
+#[derive(Debug)]
+struct NewerSchema(i32);
+
+impl std::fmt::Display for NewerSchema {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "database schema version {} is newer than supported version {SCHEMA_VERSION}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for NewerSchema {}
+
+/// Whether `error`, returned by a [`Store`] operation, means that the
+/// database file is unusable. `None` for every other failure.
+pub fn store_fault(error: &anyhow::Error) -> Option<StoreFault> {
+    use rusqlite::{Error, ErrorCode};
+    for cause in error.chain() {
+        if let Some(newer) = cause.downcast_ref::<NewerSchema>() {
+            return Some(StoreFault::NewerSchema { found: newer.0 });
+        }
+        match cause.downcast_ref::<Error>() {
+            Some(Error::SqliteFailure(failure, _))
+                if matches!(
+                    failure.code,
+                    ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase
+                ) =>
+            {
+                return Some(StoreFault::Corrupt);
+            }
+            Some(
+                Error::InvalidColumnType(..)
+                | Error::FromSqlConversionFailure(..)
+                | Error::IntegralValueOutOfRange(..)
+                | Error::Utf8Error(..),
+            ) => return Some(StoreFault::Corrupt),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Rows read between two checks of a cancellable load.
+const LOAD_CHECK_INTERVAL: usize = 4096;
+
+/// The write-ahead log is truncated to this size once it is checkpointed.
+const WAL_SIZE_LIMIT: i64 = 16 * 1024 * 1024;
+
 impl Store {
+    /// Open (creating if needed) the database at `path` in write-ahead-log
+    /// mode: a commit appends to the log beside the database (`-wal`, with
+    /// its `-shm` index) instead of first saving the pages it replaces to
+    /// a rollback journal. With `synchronous = NORMAL` only checkpoints
+    /// wait for the disk, so after a power failure the latest commits can
+    /// be missing but the database stays consistent, which is all a cache
+    /// that every start reconciles needs.
     pub fn open(path: impl AsRef<FsPath>) -> Result<Self> {
         let connection = Connection::open(path).context("opening Compass SQLite database")?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        // The reply names the mode actually in use; a file system without
+        // shared memory keeps the rollback journal, which also works.
+        let _mode: String =
+            connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT)?;
         Self::from_connection(connection)
     }
 
@@ -596,15 +626,19 @@ impl Store {
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > SCHEMA_VERSION {
-            bail!("database schema version {version} is newer than supported version {SCHEMA_VERSION}");
+            return Err(NewerSchema(version).into());
         }
         if version < SCHEMA_VERSION {
             // Version 1 keyed rows by the raw path, so its rows cannot satisfy
-            // the identity-key invariant. The cache is rebuilt by the next scan.
+            // the identity-key invariant; version 2 had no volume state. The
+            // cache is rebuilt by the next scan.
             connection.execute_batch(
                 "BEGIN IMMEDIATE;
                  DROP INDEX IF EXISTS entries_name_idx;
                  DROP TABLE IF EXISTS entries;
+                 DROP TABLE IF EXISTS volumes;
+                 DROP TABLE IF EXISTS names;
+                 DROP TABLE IF EXISTS meta;
                  CREATE TABLE entries (
                     key TEXT PRIMARY KEY NOT NULL,
                     path TEXT NOT NULL,
@@ -615,7 +649,26 @@ impl Store {
                     is_dir INTEGER NOT NULL,
                     attributes INTEGER NOT NULL
                  ) WITHOUT ROWID;
-                 PRAGMA user_version = 2;
+                 CREATE TABLE volumes (
+                    volume TEXT PRIMARY KEY NOT NULL,
+                    root_id INTEGER NOT NULL,
+                    journal_id INTEGER NOT NULL,
+                    next_usn INTEGER NOT NULL
+                 ) WITHOUT ROWID;
+                 CREATE TABLE names (
+                    volume TEXT NOT NULL,
+                    id INTEGER NOT NULL,
+                    position INTEGER NOT NULL,
+                    parent INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    is_unicode INTEGER NOT NULL,
+                    PRIMARY KEY (volume, id, position)
+                 ) WITHOUT ROWID;
+                 CREATE TABLE meta (
+                    key TEXT PRIMARY KEY NOT NULL,
+                    value TEXT NOT NULL
+                 ) WITHOUT ROWID;
+                 PRAGMA user_version = 3;
                  COMMIT;",
             )?;
         }
@@ -624,26 +677,62 @@ impl Store {
 
     pub fn load_entries(&self) -> Result<Vec<Entry>> {
         let mut entries = Vec::new();
-        self.for_each_entry(|entry| entries.push(entry))?;
+        self.for_each_entry(|entry| {
+            entries.push(entry);
+            true
+        })?;
         Ok(entries)
     }
 
     /// Load the stored entries straight into a search index, without an
     /// intermediate list of every record.
     pub fn load_index(&self) -> Result<SearchIndex> {
-        let mut index = SearchIndex::default();
-        self.for_each_entry(|entry| index.insert(entry))?;
-        index.shrink_to_fit();
-        Ok(index)
+        Ok(self
+            .load_index_while(|| true)?
+            .expect("an unconditional load is never cancelled"))
     }
 
-    fn for_each_entry(&self, mut visit: impl FnMut(Entry)) -> Result<()> {
+    /// [`Store::load_index`] that asks `keep_going` every few thousand rows
+    /// and returns `None` as soon as it answers no, so a long load does
+    /// not hold up a shutdown.
+    pub fn load_index_while(
+        &self,
+        mut keep_going: impl FnMut() -> bool,
+    ) -> Result<Option<SearchIndex>> {
+        let mut index = SearchIndex::default();
+        // Sized from what the last full save counted, so that loading does
+        // not grow the index piece by piece. Later changes make the counts
+        // approximate, which costs nothing but a little growing or trimming.
+        let hint = |key| -> usize {
+            self.meta(key)
+                .ok()
+                .flatten()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0)
+        };
+        index.reserve(hint(ENTRY_COUNT), hint(NAME_BYTES));
+        let mut loaded = 0usize;
+        let finished = self.for_each_entry(|entry| {
+            index.insert(entry);
+            loaded += 1;
+            !loaded.is_multiple_of(LOAD_CHECK_INTERVAL) || keep_going()
+        })?;
+        if !finished {
+            return Ok(None);
+        }
+        index.shrink_to_fit();
+        Ok(Some(index))
+    }
+
+    /// Hand every stored entry to `visit` until it returns false. Returns
+    /// whether every entry was visited.
+    fn for_each_entry(&self, mut visit: impl FnMut(Entry) -> bool) -> Result<bool> {
         let mut statement = self.connection.prepare(
             "SELECT path, name, size, created, modified, is_dir, attributes FROM entries ORDER BY key",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            visit(Entry {
+            let wanted = visit(Entry {
                 path: row.get(0)?,
                 name: row.get(1)?,
                 size: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
@@ -652,20 +741,72 @@ impl Store {
                 is_dir: row.get::<_, i64>(5)? != 0,
                 attributes: row.get::<_, i64>(6)? as u32,
             });
+            if !wanted {
+                return Ok(false);
+            }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Atomically replace all indexed entries. Accepts any sequence of
     /// entries or references, such as `SearchIndex::active_entries`, so a
-    /// caller need not copy the index first.
+    /// caller need not copy the index first. Saved volume state and notes
+    /// described the entries replaced, so they are cleared.
     pub fn save_entries<E: Borrow<Entry>>(
         &mut self,
         entries: impl IntoIterator<Item = E>,
     ) -> Result<()> {
+        self.save_snapshot(entries, &[], &[])
+    }
+
+    /// Atomically replace everything the store holds: the entries, each
+    /// volume's checkpoint and file names, and the notes in `meta`.
+    pub fn save_snapshot<E: Borrow<Entry>>(
+        &mut self,
+        entries: impl IntoIterator<Item = E>,
+        volumes: &[VolumeImage<'_>],
+        meta: &[(&str, &str)],
+    ) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        transaction.execute("DELETE FROM entries", [])?;
-        insert_entries(&transaction, entries)?;
+        transaction.execute_batch(
+            "DELETE FROM entries; DELETE FROM volumes; DELETE FROM names; DELETE FROM meta;",
+        )?;
+        let (count, name_bytes) = insert_entries(&transaction, entries)?;
+        write_meta(
+            &transaction,
+            &[
+                (ENTRY_COUNT, &count.to_string()),
+                (NAME_BYTES, &name_bytes.to_string()),
+            ],
+        )?;
+        for volume in volumes {
+            write_checkpoint(&transaction, &volume.checkpoint)?;
+            let mut statement = transaction.prepare_cached(INSERT_NAME)?;
+            let mut failure = None;
+            // A file's names arrive together, so each gets the next position.
+            let (mut current, mut position) = (None, 0i64);
+            (volume.names)(&mut |id, parent, name, unicode| {
+                if failure.is_some() {
+                    return;
+                }
+                position = if current == Some(id) { position + 1 } else { 0 };
+                current = Some(id);
+                failure = statement
+                    .execute(params![
+                        volume.checkpoint.volume,
+                        id as i64,
+                        position,
+                        parent as i64,
+                        name,
+                        unicode
+                    ])
+                    .err();
+            });
+            if let Some(error) = failure {
+                return Err(error.into());
+            }
+        }
+        write_meta(&transaction, meta)?;
         transaction.commit()?;
         Ok(())
     }
@@ -682,13 +823,110 @@ impl Store {
     /// and any descendants at a path-separator boundary, then upserts are
     /// applied. This is useful for both file removals and removed directories.
     pub fn apply_changes(&mut self, upserts: &[Entry], removed_paths: &[String]) -> Result<()> {
+        self.apply_checkpointed(upserts, removed_paths, &[], &[])
+    }
+
+    /// [`Store::apply_changes`] for a batch of journal records: in the same
+    /// transaction, the names of the files the batch touched are replaced,
+    /// each volume's checkpoint moves past the batch, and the notes in
+    /// `meta` are set (others are kept).
+    pub fn apply_checkpointed(
+        &mut self,
+        upserts: &[Entry],
+        removed_paths: &[String],
+        volumes: &[VolumeChange],
+        meta: &[(&str, &str)],
+    ) -> Result<()> {
         let transaction = self.connection.transaction()?;
         for path in removed_paths {
             delete_subtree_in(&transaction, path)?;
         }
         insert_entries(&transaction, upserts)?;
+        for volume in volumes {
+            let key = &volume.checkpoint.volume;
+            write_checkpoint(&transaction, &volume.checkpoint)?;
+            let mut forget =
+                transaction.prepare_cached("DELETE FROM names WHERE volume = ?1 AND id = ?2")?;
+            let mut insert = transaction.prepare_cached(INSERT_NAME)?;
+            for (id, names) in &volume.files {
+                forget.execute(params![key, *id as i64])?;
+                for (position, name) in names.iter().enumerate() {
+                    insert.execute(params![
+                        key,
+                        *id as i64,
+                        position as i64,
+                        name.parent as i64,
+                        name.name,
+                        name.unicode
+                    ])?;
+                }
+            }
+        }
+        write_meta(&transaction, meta)?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// The saved checkpoint of every volume.
+    pub fn checkpoints(&self) -> Result<Vec<Checkpoint>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT volume, root_id, journal_id, next_usn FROM volumes ORDER BY volume")?;
+        let rows = statement.query_map([], |row| {
+            Ok(Checkpoint {
+                volume: row.get(0)?,
+                root_id: row.get::<_, i64>(1)? as u64,
+                journal_id: row.get::<_, i64>(2)? as u64,
+                next_usn: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Hand every saved name of every file on `volume` to `visit`, with the
+    /// file's ID: a file's names one after another, in the order they were
+    /// saved. Stops when `visit` returns false; returns whether it ran to
+    /// the end.
+    pub fn for_each_name(
+        &self,
+        volume: &str,
+        mut visit: impl FnMut(u64, FileName) -> bool,
+    ) -> Result<bool> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, parent, name, is_unicode FROM names WHERE volume = ?1
+             ORDER BY id, position",
+        )?;
+        let mut rows = statement.query([volume])?;
+        while let Some(row) = rows.next()? {
+            let name = FileName {
+                parent: row.get::<_, i64>(1)? as u64,
+                name: row.get(2)?,
+                unicode: row.get(3)?,
+            };
+            if !visit(row.get::<_, i64>(0)? as u64, name) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Set one note, keeping the others.
+    pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        write_meta(&transaction, &[(key, value)])?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// A note saved with the index, such as whether it can be resumed.
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .connection
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
     }
 
     pub fn delete_subtree(&mut self, path: &str) -> Result<()> {
@@ -699,8 +937,7 @@ impl Store {
     }
 
     pub fn clear(&mut self) -> Result<()> {
-        self.connection.execute("DELETE FROM entries", [])?;
-        Ok(())
+        self.save_entries(std::iter::empty::<Entry>())
     }
 
     pub fn schema_version(&self) -> Result<i32> {
@@ -710,10 +947,49 @@ impl Store {
     }
 }
 
+const INSERT_NAME: &str = "INSERT INTO names (volume, id, position, parent, name, is_unicode)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+
+fn write_checkpoint(transaction: &Transaction<'_>, checkpoint: &Checkpoint) -> Result<()> {
+    transaction
+        .prepare_cached(
+            "INSERT INTO volumes (volume, root_id, journal_id, next_usn)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(volume) DO UPDATE SET
+               root_id=excluded.root_id, journal_id=excluded.journal_id,
+               next_usn=excluded.next_usn",
+        )?
+        .execute(params![
+            checkpoint.volume,
+            checkpoint.root_id as i64,
+            checkpoint.journal_id as i64,
+            checkpoint.next_usn
+        ])?;
+    Ok(())
+}
+
+fn write_meta(transaction: &Transaction<'_>, meta: &[(&str, &str)]) -> Result<()> {
+    let mut statement = transaction.prepare_cached(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    )?;
+    for (key, value) in meta {
+        statement.execute(params![key, value])?;
+    }
+    Ok(())
+}
+
+/// Notes the store keeps for itself: how much the last full save held.
+const ENTRY_COUNT: &str = "store.entries";
+const NAME_BYTES: &str = "store.name_bytes";
+
+/// Insert or replace `entries`; returns how many there were and the total
+/// length of their names.
 fn insert_entries<E: Borrow<Entry>>(
     transaction: &Transaction<'_>,
     entries: impl IntoIterator<Item = E>,
-) -> Result<()> {
+) -> Result<(usize, usize)> {
+    let (mut count, mut name_bytes) = (0usize, 0usize);
     let mut statement = transaction.prepare_cached(
         "INSERT INTO entries (key, path, name, size, created, modified, is_dir, attributes)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -738,8 +1014,10 @@ fn insert_entries<E: Borrow<Entry>>(
             if entry.is_dir { 1_i64 } else { 0_i64 },
             i64::from(entry.attributes),
         ])?;
+        count += 1;
+        name_bytes += entry.name.len();
     }
-    Ok(())
+    Ok((count, name_bytes))
 }
 
 fn delete_subtree_in(transaction: &Transaction<'_>, path: &str) -> Result<()> {
@@ -937,9 +1215,292 @@ mod tests {
 
         let too_short = entry("/x/猫.txt", "猫.txt", Some(1), false, 0);
         assert_eq!(
-            fuzzy_distance_within("猫猫猫", &too_short.name, true, 1),
+            matcher::FuzzyMatcher::new("猫猫猫", 1, true).distance(&too_short.name),
             None
         );
+    }
+
+    fn named(names: &[&str]) -> SearchIndex {
+        names
+            .iter()
+            .enumerate()
+            // Its own directory each: names differing only in case would
+            // otherwise be one record.
+            .map(|(number, name)| {
+                entry(
+                    &format!("C:\\files\\{number}\\{name}"),
+                    name,
+                    Some(1),
+                    false,
+                    0,
+                )
+            })
+            .collect()
+    }
+
+    fn found(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
+        index
+            .search(request)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect()
+    }
+
+    /// What a search finds when every record is checked by the matcher
+    /// alone, with no trigram candidates.
+    fn found_by_matcher_alone(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
+        let (matcher, _) = matcher::NameMatcher::compile(request).unwrap();
+        let extensions = normalize_extensions(&request.extensions, request.case_sensitive);
+        let mut scratch = String::new();
+        index
+            .active_entries()
+            .filter(|entry| {
+                extensions.is_empty()
+                    || extensions
+                        .iter()
+                        .any(|allowed| fold_eq(allowed, matcher::extension_of(&entry.name)))
+            })
+            .filter(|entry| matcher.distance(&entry.name, &mut scratch).is_some())
+            .map(|entry| entry.name)
+            .collect()
+    }
+
+    #[test]
+    fn wildcard_and_extension_candidates_lose_no_match() {
+        let mut names: Vec<String> = Vec::new();
+        for stem in [
+            "report",
+            "Report-2024",
+            "annual report",
+            "rep",
+            "re",
+            "kernel32",
+            "KERNEL32",
+            "api-ms-win-core-file",
+            "api-ms-win-crt-heap",
+            "x",
+            "notes.final",
+            ".hidden",
+            "\u{c5}ngstr\u{f6}m",
+            "\u{39f}\u{394}\u{39f}\u{3a3}",
+            "\u{3bf}\u{3b4}\u{3bf}\u{3c2}",
+        ] {
+            for extension in ["dll", "DLL", "pdf", "docx", "c", "rs", "tar.gz", ""] {
+                names.push(if extension.is_empty() {
+                    stem.to_owned()
+                } else {
+                    format!("{stem}.{extension}")
+                });
+            }
+        }
+        // Enough records that trigram intersection does not stop early.
+        for filler in 0..200 {
+            names.push(format!("filler-{filler:03}.dll"));
+            names.push(format!("filler-{filler:03}.report.pdf"));
+        }
+        let index = named(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let globs = [
+            "*.dll",
+            "*.DLL",
+            "*.pdf",
+            "report*",
+            "*report*",
+            "*REPORT*.{pdf,docx}",
+            "api-ms-*core*.dll",
+            "*.{c,rs}",
+            "*.tar.gz",
+            "re?ort.*",
+            "[rR]eport*.pdf",
+            "kernel32.d[il]l",
+            "*",
+            "*.*",
+            "filler-0?[0-5].dll",
+            "{report,kernel32}.{dll,pdf}",
+            "*\u{3bf}\u{3b4}\u{3bf}\u{3c3}*",
+            "*\u{39f}\u{394}\u{39f}\u{3a3}.dll",
+            "\u{e5}ngs*",
+        ];
+        for case_sensitive in [false, true] {
+            for glob in globs {
+                let request = SearchRequest {
+                    query: Some(glob.into()),
+                    case_sensitive,
+                    kind: "any".into(),
+                    ..Default::default()
+                };
+                let expected = found_by_matcher_alone(&index, &request);
+                assert_eq!(
+                    found(&index, &request),
+                    expected,
+                    "{glob} (case-sensitive: {case_sensitive})"
+                );
+            }
+        }
+        // The patterns above are not vacuous.
+        let dll = SearchRequest {
+            query: Some("*.dll".into()),
+            ..Default::default()
+        };
+        assert_eq!(found(&index, &dll).len(), 15 * 2 + 200);
+        let either = SearchRequest {
+            query: Some("*REPORT*.{pdf,docx}".into()),
+            ..Default::default()
+        };
+        assert_eq!(found(&index, &either).len(), 3 * 2 + 200);
+
+        for extensions in [
+            vec!["dll"],
+            vec!["DLL", "pdf"],
+            vec!["c"],
+            vec!["c", "dll"],
+            vec!["gz"],
+            vec![".rs"],
+        ] {
+            for query in [None, Some("re"), Some("report"), Some("*port*")] {
+                let request = SearchRequest {
+                    query: query.map(str::to_owned),
+                    extensions: extensions.iter().map(|value| value.to_string()).collect(),
+                    kind: "any".into(),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    found(&index, &request),
+                    found_by_matcher_alone(&index, &request),
+                    "{query:?} with extensions {extensions:?}"
+                );
+            }
+        }
+        let by_extension = SearchRequest {
+            extensions: vec!["dll".into()],
+            limit: Some(20),
+            ..Default::default()
+        };
+        assert_eq!(found(&index, &by_extension).len(), 20);
+    }
+
+    #[test]
+    fn every_kind_of_query_folds_case_the_way_the_trigram_index_does() {
+        // Capital sigma lowercases to a final sigma at the end of a word
+        // and to a plain one elsewhere; all three are one letter here.
+        let index = named(&[
+            "\u{39f}\u{394}\u{39f}\u{3a3}",
+            "\u{3bf}\u{3b4}\u{3bf}\u{3c2}.txt",
+        ]);
+        let plain = "\u{3bf}\u{3b4}\u{3bf}\u{3c3}";
+        let search = |request: SearchRequest| found(&index, &request).len();
+        assert_eq!(
+            search(SearchRequest {
+                query: Some(plain.into()),
+                ..Default::default()
+            }),
+            2
+        );
+        assert_eq!(
+            search(SearchRequest {
+                query: Some(plain.into()),
+                exact: true,
+                ..Default::default()
+            }),
+            1
+        );
+        assert_eq!(
+            search(SearchRequest {
+                query: Some(format!("{plain}*")),
+                ..Default::default()
+            }),
+            2
+        );
+        assert_eq!(
+            search(SearchRequest {
+                query: Some(plain.into()),
+                fuzzy: true,
+                max_edits: Some(0),
+                ..Default::default()
+            }),
+            2
+        );
+        assert_eq!(
+            search(SearchRequest {
+                path: Some(format!("/{plain}")),
+                ..Default::default()
+            }),
+            2
+        );
+        // Case-sensitive searches still tell the spellings apart.
+        assert_eq!(
+            search(SearchRequest {
+                query: Some(plain.into()),
+                case_sensitive: true,
+                ..Default::default()
+            }),
+            0
+        );
+    }
+
+    #[test]
+    fn fuzzy_search_finds_exactly_the_names_within_the_edit_budget() {
+        let mut names: Vec<String> = Vec::new();
+        let stems = [
+            "notepad",
+            "notpad",
+            "ntoepad",
+            "notepadd",
+            "nodepad",
+            "notebook",
+            "note",
+            "pad",
+            "wordpad",
+            "NOTEPAD",
+            "notepad++",
+            "n0tep4d",
+            "keypad",
+            "notepads",
+            "onenote",
+            "microsoft-windows-shell",
+            "microsoft-windows-shel",
+            "microsoft-window-shell",
+            "micros0ft-windows-shell",
+            "microsoft-windows-kernel",
+            "mcirosoft-windows-shell",
+        ];
+        for stem in stems {
+            names.push(format!("{stem}.exe"));
+            names.push(stem.to_owned());
+        }
+        let index = named(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        for query in [
+            "notepad",
+            "notpad",
+            "pad",
+            "microsoft-windows-shell",
+            "wordpad.exe",
+        ] {
+            for max_edits in 0..=2 {
+                let request = SearchRequest {
+                    query: Some(query.into()),
+                    fuzzy: true,
+                    max_edits: Some(max_edits),
+                    ..Default::default()
+                };
+                let mut expected: Vec<String> = names
+                    .iter()
+                    .filter(|name| {
+                        let target = if query.contains('.') {
+                            name.as_str()
+                        } else {
+                            FsPath::new(name).file_stem().unwrap().to_str().unwrap()
+                        };
+                        strsim::osa_distance(query, &target.to_lowercase()) <= max_edits
+                    })
+                    .cloned()
+                    .collect();
+                let mut actual = found(&index, &request);
+                expected.sort();
+                actual.sort();
+                assert_eq!(actual, expected, "{query} within {max_edits}");
+            }
+        }
     }
 
     #[test]
@@ -1012,6 +1573,140 @@ mod tests {
     }
 
     #[test]
+    fn stored_stem_signatures_never_hide_a_fuzzy_match() {
+        // Random short names over few characters, so that near misses,
+        // swaps and repeats are common, plus the cases the signature has
+        // to get right: stems longer than it can count, characters outside
+        // ASCII, a character that folds to two, dots, and no stem at all.
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let alphabet = ['a', 'b', 'c', 'A', '1', '-', '\u{e9}', '\u{c9}', '\u{130}'];
+        let mut names: Vec<String> = (0..1_500)
+            .map(|_| {
+                let length = next() % 9;
+                let stem: String = (0..length)
+                    .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                    .collect();
+                match next() % 3 {
+                    0 => stem,
+                    1 => format!("{stem}.txt"),
+                    _ => format!("{stem}.a.b"),
+                }
+            })
+            .collect();
+        let long = "abc".repeat(30);
+        names.extend([
+            long.clone(),
+            format!("{long}x.txt"),
+            format!("{}.txt", &long[..62]),
+            format!("{}.txt", &long[..63]),
+            format!("{}.txt", &long[..64]),
+            ".hidden".into(),
+            "..".into(),
+        ]);
+        let mut index = named(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let check = |index: &SearchIndex, names: &[String]| {
+            for query in [
+                "a",
+                "ab",
+                "abc",
+                "ba1",
+                "a-b",
+                "\u{e9}a",
+                "i\u{307}b",
+                "abcab",
+                &long[..63],
+                &long,
+                ".hidden",
+            ] {
+                for max_edits in 0..=2 {
+                    let request = SearchRequest {
+                        query: Some(query.into()),
+                        fuzzy: true,
+                        max_edits: Some(max_edits),
+                        kind: "any".into(),
+                        ..Default::default()
+                    };
+                    let folded_query = fold(query);
+                    let mut expected: Vec<&String> = names
+                        .iter()
+                        .filter(|name| {
+                            let target = if query.contains('.') {
+                                name.as_str()
+                            } else {
+                                matcher::stem_of(name)
+                            };
+                            strsim::osa_distance(&folded_query, &fold(target)) <= max_edits
+                        })
+                        .collect();
+                    let mut actual = found(index, &request);
+                    expected.sort();
+                    actual.sort();
+                    assert_eq!(
+                        actual.iter().collect::<Vec<_>>(),
+                        expected,
+                        "{query:?} within {max_edits}"
+                    );
+                }
+            }
+        };
+        check(&index, &names);
+
+        // Signatures follow their records through removals and compaction.
+        let removed: Vec<String> = (0..names.len())
+            .filter(|number| number % 3 != 0)
+            .map(|number| format!("C:\\files\\{number}"))
+            .collect();
+        index.apply_changes(Vec::new(), &removed);
+        let kept: Vec<String> = names.iter().step_by(3).cloned().collect();
+        assert_eq!(index.len(), kept.len());
+        assert_eq!(index.memory_report().slots, kept.len(), "compacted");
+        check(&index, &kept);
+    }
+
+    #[test]
+    fn an_insertion_into_a_trimmed_index_does_not_double_its_memory() {
+        let mut index: SearchIndex = (0..50_000)
+            .map(|i| {
+                entry(
+                    &format!("C:\\data\\dir{}\\file-{i:06}.bin", i % 100),
+                    &format!("file-{i:06}.bin"),
+                    Some(1),
+                    false,
+                    0,
+                )
+            })
+            .collect();
+        let trimmed = index.memory_report();
+        index.apply_changes(
+            vec![entry(
+                "C:\\data\\dir0\\one-more.bin",
+                "one-more.bin",
+                Some(1),
+                false,
+                0,
+            )],
+            &[],
+        );
+        let grown = index.memory_report();
+        for (label, before, after) in [
+            ("slots", trimmed.slot_structs, grown.slot_structs),
+            ("nodes", trimmed.node_structs, grown.node_structs),
+            ("names", trimmed.names, grown.names),
+        ] {
+            assert!(
+                after > before && after <= before + before / 7,
+                "{label}: {before} bytes grew to {after}"
+            );
+        }
+    }
+
+    #[test]
     fn incremental_index_updates_remove_subtrees_and_replace_paths() {
         let mut index = SearchIndex::new(vec![
             entry("/work/project/a.rs", "old-a.rs", Some(1), false, 0),
@@ -1074,6 +1769,127 @@ mod tests {
         assert_eq!(store.load_entries().unwrap()[0].name, "renamed");
         store.clear().unwrap();
         assert!(store.load_entries().unwrap().is_empty());
+    }
+
+    fn file_name(parent: u64, name: &str) -> FileName {
+        FileName {
+            parent,
+            name: name.into(),
+            unicode: true,
+        }
+    }
+
+    fn saved_names(store: &Store, volume: &str) -> Vec<(u64, FileName)> {
+        let mut names = Vec::new();
+        assert!(store
+            .for_each_name(volume, |id, name| {
+                names.push((id, name));
+                true
+            })
+            .unwrap());
+        names
+    }
+
+    #[test]
+    fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
+        let mut store = Store::in_memory().unwrap();
+        let checkpoint = Checkpoint {
+            volume: "c:".into(),
+            root_id: 5,
+            journal_id: u64::MAX - 7,
+            next_usn: 1_000,
+        };
+        // A file ID with its top bit set must survive SQLite's signed integers.
+        let high = 0xFFFE_0000_0000_0010u64;
+        let image = |visit: &mut NameVisitor<'_>| {
+            visit(10, 5, "docs", true);
+            visit(11, 10, "a.txt", true);
+            visit(11, 5, "a-link.txt", true);
+            visit(high, 10, "\u{fffd}.bin", false);
+        };
+        store
+            .save_snapshot(
+                &[entry("C:\\docs\\a.txt", "a.txt", Some(1), false, 0)],
+                &[VolumeImage {
+                    checkpoint: checkpoint.clone(),
+                    names: &image,
+                }],
+                &[("resumable", "1"), ("scope", "c:")],
+            )
+            .unwrap();
+        assert_eq!(store.checkpoints().unwrap(), vec![checkpoint.clone()]);
+        assert_eq!(
+            saved_names(&store, "c:"),
+            // Stored as a signed integer, the high ID sorts first.
+            vec![
+                (
+                    high,
+                    FileName {
+                        parent: 10,
+                        name: "\u{fffd}.bin".into(),
+                        unicode: false
+                    }
+                ),
+                (10, file_name(5, "docs")),
+                (11, file_name(10, "a.txt")),
+                (11, file_name(5, "a-link.txt")),
+            ]
+        );
+        assert!(saved_names(&store, "d:").is_empty());
+        assert_eq!(store.meta("resumable").unwrap().as_deref(), Some("1"));
+        assert_eq!(store.meta("missing").unwrap(), None);
+
+        // A batch: one file loses a name, one is gone, one is new; the
+        // checkpoint moves; one note changes and the other stays.
+        let moved = Checkpoint {
+            next_usn: 2_000,
+            ..checkpoint
+        };
+        store
+            .apply_checkpointed(
+                &[entry("C:\\docs\\b.txt", "b.txt", Some(2), false, 0)],
+                &["C:\\docs\\a.txt".into()],
+                &[VolumeChange {
+                    checkpoint: moved.clone(),
+                    files: vec![
+                        (11, vec![file_name(5, "a-link.txt")]),
+                        (high, Vec::new()),
+                        (12, vec![file_name(10, "b.txt")]),
+                    ],
+                }],
+                &[("resumable", "0")],
+            )
+            .unwrap();
+        assert_eq!(store.checkpoints().unwrap(), vec![moved]);
+        assert_eq!(
+            saved_names(&store, "c:"),
+            vec![
+                (10, file_name(5, "docs")),
+                (11, file_name(5, "a-link.txt")),
+                (12, file_name(10, "b.txt")),
+            ]
+        );
+        assert_eq!(store.meta("resumable").unwrap().as_deref(), Some("0"));
+        assert_eq!(store.meta("scope").unwrap().as_deref(), Some("c:"));
+        assert_eq!(store.load_entries().unwrap().len(), 1);
+
+        // A stopped visit reports that it did not finish.
+        let mut seen = 0;
+        assert!(!store
+            .for_each_name("c:", |_, _| {
+                seen += 1;
+                false
+            })
+            .unwrap());
+        assert_eq!(seen, 1);
+
+        // Replacing the entries alone leaves nothing to resume from.
+        store
+            .save_entries(&[entry("C:\\other", "other", Some(1), false, 0)])
+            .unwrap();
+        assert!(store.checkpoints().unwrap().is_empty());
+        assert!(saved_names(&store, "c:").is_empty());
+        assert_eq!(store.meta("resumable").unwrap(), None);
     }
 
     #[test]
@@ -1155,6 +1971,154 @@ mod tests {
                 "{sql} does not use the primary key: {plan:?}"
             );
         }
+    }
+
+    struct TempFile(std::path::PathBuf);
+
+    impl TempFile {
+        fn new(label: &str) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            Self(std::env::temp_dir().join(format!(
+                "compass-core-{label}-{}-{nonce}.db",
+                std::process::id()
+            )))
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let mut name = self.0.clone().into_os_string();
+                name.push(suffix);
+                let _ = std::fs::remove_file(name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_store_uses_the_write_ahead_log_and_survives_reopening() {
+        let file = TempFile::new("wal");
+        let entries = vec![entry("/x/a", "a", Some(1), false, 0)];
+        {
+            let mut store = Store::open(&file.0).unwrap();
+            let mode: String = store
+                .connection
+                .pragma_query_value(None, "journal_mode", |row| row.get(0))
+                .unwrap();
+            assert_eq!(mode, "wal");
+            let synchronous: i64 = store
+                .connection
+                .pragma_query_value(None, "synchronous", |row| row.get(0))
+                .unwrap();
+            assert_eq!(synchronous, 1, "NORMAL");
+            store.save_entries(&entries).unwrap();
+        }
+        let store = Store::open(&file.0).unwrap();
+        assert_eq!(store.load_entries().unwrap(), entries);
+        assert_eq!(store.load_index().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_corrupt_database_is_reported_as_a_store_fault() {
+        // Not a database at all.
+        let garbage = TempFile::new("garbage");
+        std::fs::write(&garbage.0, vec![0x5a; 8192]).unwrap();
+        let error = Store::open(&garbage.0)
+            .err()
+            .expect("garbage must not open");
+        assert_eq!(store_fault(&error), Some(StoreFault::Corrupt), "{error:#}");
+
+        // A real database whose pages were overwritten: the header still
+        // opens, and reading the rows finds the damage.
+        let damaged = TempFile::new("damaged");
+        {
+            let mut store = Store::open(&damaged.0).unwrap();
+            let entries: Vec<Entry> = (0..2_000)
+                .map(|i| {
+                    entry(
+                        &format!("/x/file-{i:05}.txt"),
+                        "file.txt",
+                        Some(i),
+                        false,
+                        0,
+                    )
+                })
+                .collect();
+            store.save_entries(&entries).unwrap();
+            store
+                .connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
+        }
+        let mut bytes = std::fs::read(&damaged.0).unwrap();
+        assert!(bytes.len() > 16_384, "{} bytes", bytes.len());
+        for byte in &mut bytes[4096..] {
+            *byte = 0xa5;
+        }
+        std::fs::write(&damaged.0, bytes).unwrap();
+        let error = Store::open(&damaged.0)
+            .and_then(|store| store.load_index())
+            .err()
+            .expect("damaged pages must not load");
+        assert_eq!(store_fault(&error), Some(StoreFault::Corrupt), "{error:#}");
+    }
+
+    #[test]
+    fn a_database_from_a_newer_version_is_reported_as_a_store_fault() {
+        let file = TempFile::new("newer");
+        {
+            let connection = Connection::open(&file.0).unwrap();
+            connection
+                .execute_batch(&format!("PRAGMA user_version = {};", SCHEMA_VERSION + 1))
+                .unwrap();
+        }
+        let error = Store::open(&file.0)
+            .err()
+            .expect("newer schema must not open");
+        assert_eq!(
+            store_fault(&error),
+            Some(StoreFault::NewerSchema {
+                found: SCHEMA_VERSION + 1
+            })
+        );
+        assert!(format!("{error:#}").contains("newer than supported"));
+    }
+
+    #[test]
+    fn an_environment_failure_is_not_a_store_fault() {
+        // A directory where the database file should be cannot be opened,
+        // but nothing is wrong with a database.
+        let directory = TempFile::new("directory");
+        std::fs::create_dir(&directory.0).unwrap();
+        let error = Store::open(&directory.0)
+            .err()
+            .expect("a directory must not open");
+        assert_eq!(store_fault(&error), None, "{error:#}");
+        std::fs::remove_dir(&directory.0).unwrap();
+        assert_eq!(store_fault(&anyhow!("disk full")), None);
+    }
+
+    #[test]
+    fn a_cancelled_load_stops_early_and_returns_nothing() {
+        let mut store = Store::in_memory().unwrap();
+        let entries: Vec<Entry> = (0..LOAD_CHECK_INTERVAL * 3)
+            .map(|i| entry(&format!("/x/{i}"), "f", Some(1), false, 0))
+            .collect();
+        store.save_entries(&entries).unwrap();
+        let mut checks = 0;
+        let loaded = store
+            .load_index_while(|| {
+                checks += 1;
+                checks < 2
+            })
+            .unwrap();
+        assert!(loaded.is_none());
+        assert_eq!(checks, 2);
+        let loaded = store.load_index_while(|| true).unwrap().unwrap();
+        assert_eq!(loaded.len(), entries.len());
     }
 
     #[test]

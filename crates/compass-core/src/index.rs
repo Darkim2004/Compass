@@ -22,12 +22,12 @@
 //! about half of the stored slots and nodes are garbage. Updating the
 //! metadata of a record that keeps its name reuses its slot.
 
+use crate::matcher::{extension_of, stem_signature, NameMatcher, Required};
 use crate::postings::Postings;
 use crate::{
-    build_glob, compare_names, contains_glob_meta, default_max_edits, extension_of, fold,
-    fold_chars, fold_eq, fuzzy_distance, is_under, matches_query, normalize_extensions,
-    normalize_path, parse_attribute_filter, parse_date_filter, parse_kind, parse_size_filter,
-    trigram_keys, validate_query, Entry, EntryKind, PathFilter, SearchRequest,
+    build_glob, compare_names, contains_glob_meta, fold, fold_chars, fold_eq, is_under,
+    normalize_extensions, normalize_path, parse_attribute_filter, parse_date_filter, parse_kind,
+    parse_size_filter, trigram_keys, validate_query, Entry, EntryKind, PathFilter, SearchRequest,
 };
 use anyhow::Result;
 use hashbrown::hash_map::DefaultHashBuilder;
@@ -50,6 +50,8 @@ const TRAILING_BACKSLASH: u8 = 1 << 2;
 const DIRECTORY: u8 = 1 << 3;
 /// Pruned: no longer reachable, awaiting compaction.
 const DEAD: u8 = 1 << 4;
+/// The record at this node has an entry in `odd_names`.
+const ODD_NAME: u8 = 1 << 5;
 
 /// Trigram intersection stops narrowing once this few candidates are left.
 const ENOUGH_CANDIDATES: usize = 32;
@@ -126,6 +128,10 @@ impl MemoryReport {
 pub struct SearchIndex {
     nodes: Vec<Node>,
     slots: Vec<Slot>,
+    /// For each slot, a summary of its name's stem that lets a fuzzy
+    /// search reject most records without reading their names; see
+    /// `matcher::stem_signature`.
+    signatures: Vec<u32>,
     names: String,
     /// Entry names that differ from their path's last component, by slot.
     odd_names: HashMap<u32, Box<str>>,
@@ -154,8 +160,9 @@ impl Extend<Entry> for SearchIndex {
     fn extend<I: IntoIterator<Item = Entry>>(&mut self, entries: I) {
         let entries = entries.into_iter();
         let additional = entries.size_hint().0;
-        self.slots.reserve(additional);
-        self.nodes.reserve(additional);
+        make_room(&mut self.slots, additional);
+        make_room(&mut self.signatures, additional);
+        make_room(&mut self.nodes, additional);
         for entry in entries {
             self.insert(entry);
         }
@@ -203,8 +210,11 @@ impl SearchIndex {
             modified: entry.modified.unwrap_or(UNKNOWN_TIME),
         };
         let flags = &mut self.nodes[node as usize].flags;
-        *flags &= !(TRAILING_SLASH | TRAILING_BACKSLASH | DIRECTORY);
+        *flags &= !(TRAILING_SLASH | TRAILING_BACKSLASH | DIRECTORY | ODD_NAME);
         *flags |= trailing | if entry.is_dir { DIRECTORY } else { 0 };
+        if odd.is_some() {
+            *flags |= ODD_NAME;
+        }
 
         let existing = self.nodes[node as usize].slot;
         if existing != NONE {
@@ -228,10 +238,13 @@ impl SearchIndex {
             .ok()
             .filter(|&id| id != NONE)
             .expect("Compass index supports fewer than u32::MAX records");
+        make_room(&mut self.slots, 1);
+        make_room(&mut self.signatures, 1);
         self.slots.push(slot);
         self.nodes[node as usize].slot = id;
         self.live += 1;
         let folded = fold(odd.as_deref().unwrap_or(last));
+        self.signatures.push(stem_signature(&folded));
         if let Some(odd) = odd {
             self.odd_names.insert(id, odd);
         }
@@ -254,10 +267,21 @@ impl SearchIndex {
         self.maybe_compact();
     }
 
+    /// Make room for about `records` more records whose names total about
+    /// `name_bytes`, ahead of a bulk load of known size. Directories that
+    /// are only ancestors need nodes and names too, hence the margin.
+    pub fn reserve(&mut self, records: usize, name_bytes: usize) {
+        self.slots.reserve_exact(records);
+        self.signatures.reserve_exact(records);
+        self.nodes.reserve_exact(records + records / 8);
+        self.names.reserve_exact(name_bytes + name_bytes / 8);
+    }
+
     /// Release spare capacity, for example once a bulk build is finished.
     pub fn shrink_to_fit(&mut self) {
         self.nodes.shrink_to_fit();
         self.slots.shrink_to_fit();
+        self.signatures.shrink_to_fit();
         self.names.shrink_to_fit();
         self.odd_names.shrink_to_fit();
         self.trigrams.shrink_to_fit();
@@ -286,7 +310,8 @@ impl SearchIndex {
             slots: self.slots.len(),
             nodes: self.nodes.len(),
             node_structs: self.nodes.capacity() * size_of::<Node>(),
-            slot_structs: self.slots.capacity() * size_of::<Slot>(),
+            slot_structs: self.slots.capacity() * size_of::<Slot>()
+                + self.signatures.capacity() * size_of::<u32>(),
             names: self.names.capacity()
                 + buckets(self.odd_names.capacity(), size_of::<(u32, Box<str>)>())
                 + self
@@ -342,7 +367,7 @@ impl SearchIndex {
                     let pattern = if request.case_sensitive {
                         pattern
                     } else {
-                        pattern.to_lowercase()
+                        fold(&pattern)
                     };
                     Ok(PathFilter::Substring(pattern))
                 }
@@ -360,28 +385,25 @@ impl SearchIndex {
         };
         let under_text = under.filter(|_| request.case_sensitive);
 
-        let query = request.query.as_deref();
-        let query_is_glob = query.is_some_and(contains_glob_meta);
-        let query_glob = if query_is_glob {
-            query
-                .map(|pattern| build_glob(pattern, request.case_sensitive))
-                .transpose()?
-        } else {
-            None
-        };
+        // The query is prepared once; see `matcher`.
+        let (matcher, required) = NameMatcher::compile(request)?;
+        // A fuzzy query first checks each record's stored stem signature.
+        let admitted = matcher.as_fuzzy().and_then(|fuzzy| fuzzy.stem_filter());
 
-        // Trigram postings give a compact candidate set for any query with
-        // at least one trigram; shorter queries and wildcards check every
-        // record.
-        let candidates = match query {
-            Some(query) if request.fuzzy => {
-                let max_edits = request
-                    .max_edits
-                    .unwrap_or_else(|| default_max_edits(query));
-                self.fuzzy_candidates(query, max_edits)
+        // Trigram postings give a compact candidate set whenever the query
+        // requires some text of at least three characters: a substring or
+        // exact name, the literal parts of a wildcard, enough of a fuzzy
+        // query, or failing those the extensions asked for. Anything else
+        // checks every record.
+        let candidates = match matcher.as_fuzzy() {
+            Some(fuzzy) => self.fuzzy_candidates(&fuzzy.folded_query(), fuzzy.max_edits()),
+            None => self.required_candidates(&required),
+        };
+        let candidates = match candidates {
+            None if !extensions.is_empty() => {
+                self.required_candidates(&Required::extensions(&extensions))
             }
-            Some(query) if !query_is_glob => self.trigram_candidates(query),
-            _ => None,
+            other => other,
         };
         let mut listed;
         let mut every;
@@ -399,29 +421,26 @@ impl SearchIndex {
         // Without ranking, matching can stop at the limit.
         let stop_at = if request.fuzzy { None } else { request.limit };
         let mut path = String::new();
+        let mut scratch = String::new();
         let mut chain = Vec::new();
-        let mut matched = Vec::new();
+        // Matching slots, each with its fuzzy distance (zero otherwise).
+        let mut matched: Vec<(u32, usize)> = Vec::new();
         for id in candidates {
             if stop_at.is_some_and(|limit| matched.len() >= limit) {
                 break;
+            }
+            if let Some(filter) = &admitted {
+                if !filter.admits(self.signatures[id as usize]) {
+                    continue;
+                }
             }
             let slot = self.slots[id as usize];
             if slot.node == NONE {
                 continue;
             }
-            let name = self.entry_name(id);
+            // Cheapest first: the metadata in the slot, then the tree,
+            // then the name, then the rebuilt path.
             let is_dir = self.nodes[slot.node as usize].flags & DIRECTORY != 0;
-            if !matches_query(
-                name,
-                query,
-                query_glob.as_ref(),
-                request.exact,
-                request.case_sensitive,
-                request.fuzzy,
-                request.max_edits,
-            ) {
-                continue;
-            }
             if let Some(kind) = kind {
                 if (kind == EntryKind::Directory) != is_dir {
                     continue;
@@ -442,32 +461,38 @@ impl SearchIndex {
                     continue;
                 }
             }
-            if !extensions.is_empty() {
-                let extension = extension_of(name);
-                let extension = if request.case_sensitive {
-                    extension
-                } else {
-                    extension.to_lowercase()
-                };
-                if !extensions.iter().any(|allowed| allowed == &extension) {
+            if let Some(root) = under_node {
+                if !self.is_within(slot.node, root) {
                     continue;
                 }
             }
+            let name = self.entry_name(id);
             if !attribute_filters
                 .iter()
                 .all(|filter| filter.matches(slot.attributes, is_dir, name))
             {
                 continue;
             }
-            if let Some(root) = under_node {
-                if !self.is_within(slot.node, root) {
+            if !extensions.is_empty() {
+                let extension = extension_of(name);
+                let allowed = |allowed: &String| {
+                    if request.case_sensitive {
+                        allowed == extension
+                    } else {
+                        fold_eq(allowed, extension)
+                    }
+                };
+                if !extensions.iter().any(allowed) {
                     continue;
                 }
             }
+            let Some(distance) = matcher.distance(name, &mut scratch) else {
+                continue;
+            };
             if path_filter.is_some() || under_text.is_some() {
                 self.write_path(slot.node, &mut path, &mut chain);
                 if let Some(filter) = &path_filter {
-                    if !filter.matches(&path, request.case_sensitive) {
+                    if !filter.matches(&path, request.case_sensitive, &mut scratch) {
                         continue;
                     }
                 }
@@ -477,21 +502,13 @@ impl SearchIndex {
                     }
                 }
             }
-            matched.push(id);
+            matched.push((id, distance));
         }
 
         let mut results: Vec<Entry> = if request.fuzzy {
-            let query = query.expect("validated fuzzy request always has a query");
             let mut ranked: Vec<_> = matched
                 .into_iter()
-                .map(|id| {
-                    let entry = self.entry(id, &mut chain);
-                    (
-                        fuzzy_distance(query, &entry.name, request.case_sensitive),
-                        id,
-                        entry,
-                    )
-                })
+                .map(|(id, distance)| (distance, id, self.entry(id, &mut chain)))
                 .collect();
             ranked.sort_by(
                 |(left_distance, left_id, left), (right_distance, right_id, right)| {
@@ -506,7 +523,7 @@ impl SearchIndex {
         } else {
             matched
                 .into_iter()
-                .map(|id| self.entry(id, &mut chain))
+                .map(|(id, _)| self.entry(id, &mut chain))
                 .collect()
         };
         if let Some(limit) = request.limit {
@@ -515,60 +532,100 @@ impl SearchIndex {
         Ok(results)
     }
 
-    /// Slots whose folded names contain every trigram of the folded query,
-    /// in slot order; `None` (every slot) for queries under three characters.
-    fn trigram_candidates(&self, query: &str) -> Option<Vec<u32>> {
-        let grams = trigram_keys(&fold(query));
-        if grams.is_empty() {
-            return None;
-        }
-        let mut lists = Vec::with_capacity(grams.len());
-        for gram in &grams {
-            match self.trigrams.get(gram) {
-                Some(list) => lists.push(list),
-                None => return Some(Vec::new()),
+    /// Slots whose folded names contain the trigrams `required` asks for,
+    /// in slot order; `None` (every slot) when it asks for none. The list
+    /// may hold more slots than strictly qualify: every candidate is
+    /// checked by the matcher, so narrowing stops once the list is short.
+    fn required_candidates(&self, required: &Required) -> Option<Vec<u32>> {
+        let mut candidates = if required.grams.is_empty() {
+            None
+        } else {
+            let mut lists = Vec::with_capacity(required.grams.len());
+            for gram in &required.grams {
+                match self.trigrams.get(gram) {
+                    Some(list) => lists.push(list),
+                    None => return Some(Vec::new()),
+                }
             }
+            Some(Postings::intersect(&mut lists, ENOUGH_CANDIDATES))
+        };
+        for alternatives in &required.any_of {
+            if candidates
+                .as_ref()
+                .is_some_and(|list| list.len() <= ENOUGH_CANDIDATES)
+            {
+                break;
+            }
+            // A name satisfies the group through any one alternative.
+            let mut union: Vec<u32> = Vec::new();
+            let mut unconstrained = false;
+            for alternative in alternatives {
+                match self.required_candidates(alternative) {
+                    Some(list) => union = merge_sorted(&union, &list),
+                    None => {
+                        unconstrained = true;
+                        break;
+                    }
+                }
+            }
+            if unconstrained {
+                continue;
+            }
+            candidates = Some(match candidates {
+                Some(list) => intersect_sorted(&list, &union),
+                None => union,
+            });
         }
-        // Candidates are verified by the matcher, so a short list is enough.
-        Some(Postings::intersect(&mut lists, ENOUGH_CANDIDATES))
+        candidates
     }
 
     /// A name within `k` OSA edits must retain all but at most four
     /// distinct query trigrams per edit. The filter therefore stays complete
     /// while skipping most entries for longer queries; short queries safely
     /// fall back to every slot (`None`).
-    fn fuzzy_candidates(&self, query: &str, max_edits: usize) -> Option<Vec<u32>> {
-        let grams = trigram_keys(&fold(query));
+    fn fuzzy_candidates(&self, folded_query: &str, max_edits: usize) -> Option<Vec<u32>> {
+        let grams = trigram_keys(folded_query);
         let minimum_overlap = grams.len().saturating_sub(max_edits.saturating_mul(4));
         if minimum_overlap == 0 {
             return None;
         }
-        let mut overlaps = HashMap::<u32, usize>::new();
+        // One counter per slot: posting lists are read once each, in
+        // order, and the candidates come out sorted.
+        let mut shared = vec![0u8; self.slots.len()];
         for gram in &grams {
             if let Some(postings) = self.trigrams.get(gram) {
                 for id in postings.iter() {
-                    *overlaps.entry(id).or_default() += 1;
+                    let count = &mut shared[id as usize];
+                    *count = count.saturating_add(1);
                 }
             }
         }
-        let mut candidates: Vec<u32> = overlaps
-            .into_iter()
-            .filter_map(|(id, overlap)| (overlap >= minimum_overlap).then_some(id))
-            .collect();
-        candidates.sort_unstable();
-        Some(candidates)
+        // A saturated counter still passes, so the result stays complete.
+        let needed = minimum_overlap.min(usize::from(u8::MAX)) as u8;
+        Some(
+            shared
+                .iter()
+                .enumerate()
+                .filter(|(_, &count)| count >= needed)
+                .map(|(id, _)| id as u32)
+                .collect(),
+        )
     }
 
     fn name_of(&self, node: u32) -> &str {
         node_name(&self.names, &self.nodes[node as usize])
     }
 
-    /// The name of a live record.
+    /// The name of a live record. Few records have an odd name, and the
+    /// node flag spares the others a map lookup.
     fn entry_name(&self, slot: u32) -> &str {
-        match self.odd_names.get(&slot) {
-            Some(name) => name,
-            None => self.name_of(self.slots[slot as usize].node),
+        let node = &self.nodes[self.slots[slot as usize].node as usize];
+        if node.flags & ODD_NAME != 0 {
+            if let Some(name) = self.odd_names.get(&slot) {
+                return name;
+            }
         }
+        node_name(&self.names, node)
     }
 
     /// Build the record in a live slot. `chain` is scratch space.
@@ -706,7 +763,9 @@ impl SearchIndex {
             .filter(|&id| id != NONE)
             .expect("Compass index supports fewer than u32::MAX path components");
         let name_start = u32::try_from(self.names.len()).expect("Compass index names exceed 4 GiB");
+        make_text_room(&mut self.names, name.len());
         self.names.push_str(name);
+        make_room(&mut self.nodes, 1);
         self.nodes.push(Node {
             parent,
             name_start,
@@ -740,6 +799,7 @@ impl SearchIndex {
             record.name_start =
                 u32::try_from(self.names.len()).expect("Compass index names exceed 4 GiB");
             record.name_len = name.len() as u32;
+            make_text_room(&mut self.names, name.len());
             self.names.push_str(name);
         }
     }
@@ -866,6 +926,7 @@ impl SearchIndex {
             names.push_str(node_name(&self.names, node));
         }
         let mut slots = Vec::with_capacity(self.live);
+        let mut signatures = Vec::with_capacity(self.live);
         let mut odd_names = HashMap::new();
         for (old, slot) in self.slots.iter().enumerate() {
             if slot.node == NONE {
@@ -875,6 +936,7 @@ impl SearchIndex {
             let node = renumbered[slot.node as usize];
             nodes[node as usize].slot = id;
             slots.push(Slot { node, ..*slot });
+            signatures.push(self.signatures[old]);
             if let Some(name) = self.odd_names.remove(&(old as u32)) {
                 odd_names.insert(id, name);
             }
@@ -882,6 +944,7 @@ impl SearchIndex {
         drop(renumbered);
         self.nodes = nodes;
         self.slots = slots;
+        self.signatures = signatures;
         self.names = names;
         self.odd_names = odd_names;
         self.garbage = 0;
@@ -902,6 +965,59 @@ impl SearchIndex {
         }
         self.shrink_to_fit();
     }
+}
+
+/// The least a full vector grows by.
+const MIN_GROWTH: usize = 1024;
+
+/// Make room for `additional` more elements. A full vector grows by an
+/// eighth of its size rather than doubling: once a scan has trimmed the
+/// index to size, doubling on the first later insertion would hold as much
+/// spare memory as the records themselves.
+fn make_room<T>(vector: &mut Vec<T>, additional: usize) {
+    if vector.capacity() - vector.len() < additional {
+        vector.reserve_exact(additional.max(vector.capacity() / 8).max(MIN_GROWTH));
+    }
+}
+
+/// `make_room` for the name arena, in bytes.
+fn make_text_room(text: &mut String, additional: usize) {
+    if text.capacity() - text.len() < additional {
+        text.reserve_exact(additional.max(text.capacity() / 8).max(MIN_GROWTH));
+    }
+}
+
+/// The union of two increasing lists.
+fn merge_sorted(left: &[u32], right: &[u32]) -> Vec<u32> {
+    let mut merged = Vec::with_capacity(left.len() + right.len());
+    let (mut l, mut r) = (0, 0);
+    while l < left.len() && r < right.len() {
+        let next = left[l].min(right[r]);
+        l += usize::from(left[l] == next);
+        r += usize::from(right[r] == next);
+        merged.push(next);
+    }
+    merged.extend_from_slice(&left[l..]);
+    merged.extend_from_slice(&right[r..]);
+    merged
+}
+
+/// The IDs present in both of two increasing lists.
+fn intersect_sorted(left: &[u32], right: &[u32]) -> Vec<u32> {
+    let mut common = Vec::new();
+    let (mut l, mut r) = (0, 0);
+    while l < left.len() && r < right.len() {
+        match left[l].cmp(&right[r]) {
+            std::cmp::Ordering::Less => l += 1,
+            std::cmp::Ordering::Greater => r += 1,
+            std::cmp::Ordering::Equal => {
+                common.push(left[l]);
+                l += 1;
+                r += 1;
+            }
+        }
+    }
+    common
 }
 
 fn node_name<'a>(names: &'a str, node: &Node) -> &'a str {
