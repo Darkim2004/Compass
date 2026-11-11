@@ -3,7 +3,7 @@
 This document walks through Compass piece by piece: what each crate and module
 is responsible for, the data structures behind it, and how the pieces
 cooperate when you search, when files change, and when the service starts and
-stops. It describes the code as of 2026-11-07. [DEVELOPMENT.md](../DEVELOPMENT.md)
+stops. It describes the code as of 2026-11-11. [DEVELOPMENT.md](../DEVELOPMENT.md)
 covers setup, the build and test loop, and change checklists;
 [AGENTS.md](../AGENTS.md) holds the development priorities, validation history
 and known gaps. This file is the explanation.
@@ -110,7 +110,8 @@ sequenceDiagram
    `State` and calls `State::query`, which runs `SearchIndex::search` and
    attaches the index's current completeness and warnings.
 5. **The reply is streamed as frames**, so a huge result set never needs to fit
-   in one 4 MiB message.
+   in one 4 MiB message. Each entry is serialized once, straight into the frame
+   being filled.
 6. **The CLI prints** one path per line (or JSON, or NUL-separated), writes
    warnings to stderr, and exits with `0` (matches), `1` (no matches), `2`
    (error) or `3` (the index is incomplete, so results may be missing).
@@ -119,7 +120,9 @@ sequenceDiagram
 
 ## 3. `compass-core`: records, search and storage
 
-Everything here is in `crates/compass-core/src/lib.rs`.
+The data model, query validation, path identity and the SQLite store are in
+`crates/compass-core/src/lib.rs`; the index is in `index.rs`, the compiled
+query in `matcher.rs` and the posting lists in `postings.rs`.
 
 ### 3.1 The data model
 
@@ -174,19 +177,20 @@ it holds, and full paths are rebuilt only for the records a search returns.
 This is the design Everything uses. It replaced an earlier layout that kept
 every full path twice (once as text, once as a folded `BTreeMap` key), every
 name twice more, and uncompressed postings: about 850 bytes per entry, against
-about 220 now.
+about 170 now.
 
 | Field | Purpose |
 | --- | --- |
 | `nodes: Vec<Node>` | One per path component: parent node, name (offset and length in `names`), the record slot ending there (if any), live child count, flags (separator before it, trailing separator, directory, pruned). 24 bytes. Parents always have lower IDs than their children. |
 | `names: String` | Every component name, end to end. |
 | `slots: Vec<Slot>` | One per record: its node, size, created, modified and attributes, with sentinels for unknown values. 32 bytes. A slot's position (a `u32`) is the record's ID and gives insertion order. |
-| `odd_names` | The few record names that differ from their last path component, such as a scan root `C:\` (named `C:\` by the walker). |
+| `signatures: Vec<u32>` | One per slot: the length of the name's folded stem (6 bits) and which of 26 character classes occur in it. A fuzzy search rejects most records on these four bytes without reading their names (see Search below). |
+| `odd_names` | The few record names that differ from their last path component, such as a scan root `C:\` (named `C:\` by the walker). A node flag marks those records, so every other name is read without a map lookup. |
 | `children: HashTable<u32>` | Finds a node from its parent and folded name, so a path resolves with one hash lookup per component (hashbrown's `HashTable`, a 4-byte bucket per node). |
 | `trigrams: HashMap<trigram, Postings>` | Every distinct 3-character window of each folded name, packed into a `u64` (21 bits per character), mapped to the slots containing it. |
 | `parent_cache` | The parent text and node of the last insertion. Scans insert directory by directory, so most insertions resolve only their last component. |
 
-`Postings` stores increasing slot IDs as variable-length deltas, about 1.6
+`Postings` stores increasing slot IDs as variable-length deltas, about 1.5
 bytes per ID instead of 4, with a skip point every 64 IDs (byte offset and the
 preceding ID) so an intersection can seek through a long list instead of
 decoding it.
@@ -209,6 +213,11 @@ plus pruned nodes) is at least 256 and at least the number of live records,
 `maybe_compact` renumbers the live nodes and slots in place and rebuilds the
 lookups, without copying records out as `Entry` values.
 
+A scan ends by trimming the index to size (`shrink_to_fit`). A vector that is
+full then grows by an eighth rather than doubling, so the first insertion
+after a scan does not reserve as much spare memory as the records themselves
+(about 40 MiB of private bytes for half a million entries).
+
 `active_entries` builds each record (`Entry`) on demand; `Store::save_entries`
 accepts that iterator directly, and `Store::load_index` streams rows into an
 index, so neither saving nor loading needs a second copy of every record.
@@ -226,21 +235,33 @@ index, so neither saving nor loading needs a second copy of every record.
      stopping once at most 32 candidates are left, because phase 3 checks
      each anyway. Queries shorter than three characters have no trigrams
      and fall back to all slots;
-   - *fuzzy* queries: count, per slot, how many query trigrams it shares. An
-     edit can destroy at most four distinct trigrams, so a slot sharing fewer
+   - *fuzzy* queries: count, per slot, how many query trigrams it shares
+     (one byte per slot, filled by reading each posting list once). An edit
+     can destroy at most four distinct trigrams, so a slot sharing fewer
      than `grams - 4 × max_edits` cannot be within the edit limit and is
-     skipped. When that bound is zero (short queries), every slot is a
-     candidate;
-   - *wildcard* queries, or no query: all slots.
-3. **Verify** each live candidate with the real matcher (`matches_query`:
-   substring, glob via `globset`, or bounded OSA edit distance, which counts
-   insertions, deletions, substitutions and adjacent swaps), then apply the
-   other filters in turn: type, size, created, modified, extensions (OR),
-   attributes, `--under` (walking up from the record's node), and last
-   `--path` (glob or substring on the rebuilt path) and a case-sensitive
-   `--under`, the only ones that need the path text. All different filters
-   are ANDed. Candidate selection only prunes; correctness always comes from
-   this phase.
+     skipped. When that bound is zero (queries of up to ten characters at
+     two edits), every slot is a candidate, and the stored stem signatures
+     do the pruning instead (below);
+   - *wildcard* queries: the literal text the pattern requires
+     (`matcher::glob_requirements`, after Cox's trigram index for regular
+     expressions). A run of literal characters must appear in the name as
+     written, so every run of three or more contributes its trigrams; `*`,
+     `?` and `[...]` end a run, and `{a,b}` requires one of its branches, so
+     its candidates are the union of the branches'. `*.dll` intersects the
+     postings of `.dl` and `dll`; `*.{c,h}` and `a*b` require nothing and
+     fall back to all slots;
+   - no usable query text but an `--ext` filter: the trigrams of `.ext` for
+     each extension of at least two characters, united;
+   - otherwise all slots.
+3. **Verify** each live candidate, cheapest test first: the metadata in the
+   slot (type, size, created, modified), `--under` (walking up from the
+   record's node), attributes, extensions (OR), then the name against the
+   compiled query (`matcher::NameMatcher`: substring, exact, glob via
+   `globset`, or OSA edit distance, which counts insertions, deletions,
+   substitutions and adjacent swaps), and last `--path` (glob or substring
+   on the rebuilt path) and a case-sensitive `--under`, the only ones that
+   need the path text. All different filters are ANDed. Candidate selection
+   only prunes; correctness always comes from this phase.
 4. **Order and limit.** Non-fuzzy results keep slot order (insertion order),
    and matching stops once `limit` results are found. Fuzzy results are ranked
    by edit distance, then name, then path, and then truncated. Paths are built
@@ -248,6 +269,32 @@ index, so neither saving nor loading needs a second copy of every record.
 
 Fuzzy matching compares the filename *stem* unless the query contains a dot,
 and defaults to 1 edit for queries of up to five characters, otherwise 2.
+
+**The compiled query** (`matcher.rs`). The query is prepared once per search,
+so that checking a candidate allocates nothing:
+
+- *One folding rule.* Case-insensitive matching of every kind folds with
+  `fold`, the per-character folding behind path identity and the trigram
+  index (Unicode lowercase, final sigma as sigma). Substring and exact
+  queries are folded once and compared with ASCII names in place; other names
+  are folded into a buffer the search reuses. A case-insensitive wildcard is
+  folded too and compiled case-sensitively, then matched against the folded
+  name, rather than left to the pattern compiler's own case folding. This is
+  what makes the candidate filter complete: a name the matcher accepts always
+  contains the trigrams the filter asked for. (The pattern compiler would
+  also match the long s, U+017F, against `s`, which the index files under
+  different trigrams.)
+- *Fuzzy distance.* For queries of up to 64 characters the distance is
+  computed with Hyyro's bit-vector algorithm (2003): a column of the
+  dynamic-programming table is kept as a few machine words, updated with a
+  handful of word operations per character of the name, from one mask per
+  query character built once. Longer queries use the table (`strsim`).
+- *Stem signatures.* Before a name is read at all, a case-insensitive fuzzy
+  query on stems checks the record's stored signature: the stem's length must
+  be within the edit budget of the query's, and at most `max_edits` of the
+  query's character classes may be missing from it (each missing character
+  costs an edit wherever it stands in the query; a swap removes none). A
+  short fuzzy query over a million records then takes 2.6 ms instead of 45.
 
 ### 3.4 Filters
 
@@ -263,21 +310,53 @@ and defaults to 1 edit for queries of up to five characters, otherwise 2.
 
 ### 3.5 `Store`: the SQLite cache
 
-`Store` wraps a bundled SQLite database (`rusqlite`). There is one
-`WITHOUT ROWID` table, `entries`, whose primary key is the identity key from
-§3.2, plus the entry's columns.
+`Store` wraps a bundled SQLite database (`rusqlite`) with four `WITHOUT
+ROWID` tables:
 
-- **It is a startup cache, not the source of truth.** On startup the host loads
-  it so searches work immediately, while the first full scan rebuilds
-  everything. The schema version is stored in `PRAGMA user_version` (currently
-  2). An older version is dropped and recreated empty instead of migrated; a
-  newer one is refused.
-- `save_entries` replaces the whole table in one transaction (used after full
-  scans). `apply_changes` deletes subtrees and upserts in one transaction (used
-  for incremental updates). Subtree deletes are two statements: one by
-  primary key and one primary-key range from `descendant_key_range`. Each costs
-  in proportion to the subtree size, not the table size.
-- WAL mode is not configured.
+| Table | Holds |
+| --- | --- |
+| `entries` | The indexed records, keyed by the identity key from §3.2. |
+| `volumes` | Per volume, a `Checkpoint`: the root directory's file ID, the change journal's ID and the first journal record not yet applied. |
+| `names` | Per volume, every name of every file (`FileName`: parent file ID, name, whether it is valid Unicode), keyed by volume, file ID and position. This is the service's `VolumeTree`. |
+| `meta` | Notes about the saved state, such as whether a later start may resume from it (§7.1). |
+
+The core knows nothing about NTFS here: file IDs are opaque 64-bit numbers
+(stored as SQLite's signed integers) and a volume is named by whatever text
+the caller chooses.
+
+- **It is a cache, not the source of truth.** On startup the host loads it
+  so searches work immediately; it then either carries on from the saved
+  state or rebuilds everything with a full scan (§7.1). The schema version is
+  stored in `PRAGMA user_version` (currently 3). An older version is dropped and recreated empty instead of migrated; a
+  newer one is refused with an error that `store_fault` classifies, like
+  corruption, as a fault of the file itself (`StoreFault`), which the service
+  answers by setting the file aside and rebuilding (§7.4).
+- `save_snapshot` replaces everything in one transaction (used after full
+  scans): the entries, each volume's checkpoint and names (handed over by a
+  callback, so the tree is never copied), and the notes. `save_entries` is
+  the same with no volumes, which leaves nothing to resume from.
+- `apply_checkpointed` applies one batch of journal records in one
+  transaction: subtree deletes and upserts of entries, the new names of each
+  file whose names changed (none means the file is gone), and each volume's
+  checkpoint moved past the batch. So whatever interrupts the host, the
+  store holds entries, names and journal position that belong together.
+  `apply_changes` is the same for changes that come from no journal.
+  Subtree deletes are two statements: one by primary key and one primary-key
+  range from `descendant_key_range`. Each costs in proportion to the subtree
+  size, not the table size.
+- `checkpoints`, `for_each_name` and `meta` read the saved state back.
+- The database runs in write-ahead-log mode with `synchronous = NORMAL`: a
+  commit appends to `index.db-wal` (with its `index.db-shm` index) and only
+  checkpoints wait for the disk. After a power failure the latest commits can
+  be missing but the database stays consistent: an earlier state, with the
+  journal position that goes with it, which is all that resuming needs. The log is truncated to 16 MiB once
+  checkpointed (`journal_size_limit`). A full-table rewrite still goes
+  through the log and is then copied into the database, so WAL makes the
+  small journal commits cheap, not the full save.
+- `load_index_while` streams the rows into an index and asks a callback
+  every 4,096 rows whether to go on, so a stop request is not held up by a
+  long load. The index is sized beforehand from counts the last full save
+  left in `meta`, so it is not grown piece by piece.
 
 ---
 
@@ -287,16 +366,38 @@ Everything here is in `crates/compass-windows/src/lib.rs`. The public functions
 are portable signatures; the Win32 implementations live in an inner
 `cfg(windows)` module that declares its own FFI bindings.
 
-### 4.1 The portable walker
+### 4.1 The directory walker
 
-`scan_with_cancel(roots, exclusions, cancel) -> ScanResult` walks each root
-with `walkdir`:
+`scan_with_cancel(roots, exclusions, cancel) -> ScanResult` walks each root;
+`scan_each` hands every entry to a callback instead of collecting them, and
+`scan_each_with_refs` adds each entry's `FileRef` (its file ID and its
+directory's) where the file system gives one.
 
-- **It does not follow symlinks or junctions**, and excluded subtrees are
-  pruned before being entered (exclusions are compared as lexically absolute
-  paths).
-- **It reads metadata only** (`symlink_metadata`), never file contents, so it
-  does not trigger downloads of cloud placeholder files.
+On Windows a directory is read in batches: `GetFileInformationByHandleEx`
+with `FileIdBothDirectoryInfo` returns the names, sizes, timestamps,
+attributes and file IDs of as many entries as fit a 64 KiB buffer, and no
+entry is opened. (The previous walker opened every entry to read its
+metadata: about half a million opens on a Windows volume.) Entries are
+reported directory by directory: everything in a directory, then the
+contents of each subdirectory in turn. A file system that cannot list with
+file IDs falls back, per directory, to the standard iterator and one
+metadata read per entry, which is also what other platforms use (`walkdir`).
+
+The listed metadata is the directory's own copy. NTFS refreshes it when a
+file is closed, and for a file with several names only in the directory the
+file was changed through. So a file that stays open while it grows lists its
+size as of its last close, and a hard link changed through another name lists
+stale values; `FileIdReader::metadata` reads the file's own record by ID
+(`OpenFileById`), and the NTFS seed uses it for files with several names
+(§7.2).
+
+- **It does not follow symlinks or junctions** below a root (a root that is
+  itself a link to a directory is followed), and excluded subtrees are pruned
+  before being entered (exclusions are compared as lexically absolute paths,
+  ignoring case; only directories with an exclusion below them check their
+  entries at all).
+- **It reads metadata only**, never file contents, so it does not trigger
+  downloads of cloud placeholder files.
 - **Files that disappear mid-walk are silently skipped** (a normal race). A
   missing *root* is reported as a warning.
 - **Names that are not valid Unicode are skipped** (a whole directory when the
@@ -319,8 +420,11 @@ an elevated administrator:
 | `volume_root(path)` | Drive-letter parsing | Grouping roots by volume (`C:\`). |
 | `enumerate_volume(path, cancel)` | `FSCTL_ENUM_USN_DATA` over the volume, in 1 MiB buffers | Reading every MFT record: `(file reference number, parent reference, name, attributes)` for the whole volume in seconds. Returned as a `VolumeSnapshot`. |
 | `query_usn_cursor(path)` | `FSCTL_QUERY_USN_JOURNAL` | The journal's ID and next USN: a "you are here" bookmark. |
+| `query_usn_journal(path)` | `FSCTL_QUERY_USN_JOURNAL` | The same query with the oldest record still held as well (`UsnJournal`). `UsnJournal::continues(cursor)` says whether reading can go on from a saved cursor without missing a record: same journal ID, cursor not older than the first record and not beyond the next. Resuming at start (§7.1) relies on it. |
+| `file_reference_number(path)` | `GetFileInformationByHandle` on the path | A file's ID; used to check that a volume's root directory is still the one that was indexed. |
 | `replay_usn_journal(path, &mut cursor)` | `FSCTL_READ_USN_JOURNAL` | One buffer of change records after the cursor, and the advanced cursor. Fails if the journal ID changed (the journal was deleted or recreated), which forces a rescan. |
 | `path_from_file_reference(volume, id)` | `OpenFileById` + `GetFinalPathNameByHandleW` | Resolving a directory the in-memory tree does not know. |
+| `FileIdReader::metadata(id)` | `OpenFileById` + `GetFileInformationByHandle` | The current size, timestamps, attributes and link count of a file, from its own record. |
 
 USN record parsing (`parse_records`) bounds-checks every offset, and keeps
 names that are not valid UTF-16 as a lossy string with
@@ -329,7 +433,9 @@ though the names themselves are never indexed.
 
 Some exports (`scan`, `ChangeWatcher`, `enumerate_ntfs`,
 `enumerate_ntfs_with_ids`) are only used by this crate's own tests. The service
-uses `scan_with_cancel`, `enumerate_volume` and `notify` directly.
+uses `scan_with_cancel`, `scan_each`, `scan_each_with_refs`, `enumerate_volume`,
+`FileIdReader`, the journal functions and `file_reference_number`, and
+`notify` directly.
 
 ---
 
@@ -383,7 +489,8 @@ src/
   - Every frame is a 4-byte little-endian length followed by JSON, at most
     `MAX_MESSAGE` (4 MiB) per frame. Search replies are sent as one
     `SearchStart` frame (completeness and warnings), as many `SearchChunk`
-    frames as needed (each packed just under the limit), then `SearchEnd`; any
+    frames as needed (each entry serialized once, straight into the frame being
+    filled, which is closed just under the limit), then `SearchEnd`; any
     other reply is one `Single` frame. `read_reply_frames` rejects
     out-of-order frames.
   - `read_request` turns an oversized or malformed request into the error
@@ -522,12 +629,16 @@ None of these four call Windows APIs; they model the index and its health.
   partial NTFS publish, or an incremental delta);
 - four condition maps, which together decide completeness (§8): `path_issues`
   and `path_notices` keyed by path identity, and `issues` and `notices` keyed
-  by category (`watch:<root>`, `journal:<volume>`, `persist`, `cursors`,
-  `non-unicode:<volume>`).
+  by category (`watch:<root>`, `journal:<volume>`, `persist`, `cache`,
+  `replay`, `non-unicode:<volume>`).
 
 The fields are private: every change goes through a method that owns that
-transition (`begin_full_scan`, `publish_partial`, `finish_full_scan`,
-`apply_delta`, `set_issue`, `set_notice`, `replace_watch_issues`).
+transition (`loading`, `publish_cached`, `resume`, `begin_full_scan`,
+`publish_partial`, `finish_full_scan`, `apply_delta`, `set_issue`,
+`set_notice`, `replace_watch_issues`). A host starts in `State::loading()`:
+no results yet and a `cache` issue saying that the cached index is still
+being read, which `publish_cached` clears. `needs_reconciliation` tells the
+scanner whether anything is outstanding that only a full scan settles (§7.3).
 `set_condition` logs only real changes, both new problems and `resolved: …`.
 Warnings returned to clients are capped at 32, the last one replaced by
 "N additional warnings omitted".
@@ -545,35 +656,58 @@ summarized path issue.
 exclusions) plus the stop flag.
 
 - `contains(path)` is the in-scope test; `walk(roots)` is the scoped,
-  cancellable directory walk.
+  cancellable directory walk, `walk_into` the same walk handing each entry to
+  a callback, and `walk_with_refs` that walk reporting file references.
 - `OwnedScope` is the worker's owned copy that lends out `Scope`s.
 - The path helpers `identity`, `path_eq`, `path_is_under` and
   `remove_key_subtree` all compare by identity key, so they agree with the
   index and the store.
 
-**`persistence.rs`: `Persistence`** wraps the `Store` and a `dirty` flag.
+**`persistence.rs`: `Persistence`** wraps the `Store` and a `dirty` flag. The
+store is opened lazily, by the scanner thread, so no failure of the cache can
+keep the host from starting (§7.4).
 
+- `load_into` opens the database and publishes the index it holds
+  (`State::publish_cached`), checking the stop flag as it reads.
+- `replace_all` saves a finished scan: the entries, every journal's volume
+  (its tree and position) and the `Notes`: the *scope* (roots, exclusions,
+  backend and a format number), whether the state is *resumable*, and when
+  the last full scan finished.
+- `saved` and `load_tree` read that state back for a resuming start (§7.1).
 - `commit_delta` writes a delta to the store and then applies it to the live
-  index. If the store write fails, the live index is still updated, the store
-  is marked dirty, and a `persist` issue is raised. While dirty, incremental
-  writes are skipped (the store no longer mirrors memory). Instead,
-  `retry_snapshot` rewrites the whole store from the live index, at most once
-  a minute, until it succeeds.
+  index. With the journals the delta was read from, the same transaction
+  also saves the names those records changed and the position reached. A
+  delta that leaves something outstanding (an unreadable path, a record that
+  could not be placed) marks the saved state as not resumable in that same
+  transaction; when nothing is outstanding any more the mark is lifted by a
+  later, separate write, so an interruption in between only costs the next
+  start a scan. If the store write fails, the live index is still updated,
+  the store is marked dirty, and a `persist` issue is raised. While dirty,
+  incremental writes are skipped (the store no longer mirrors memory).
+  Instead, `retry_snapshot` rewrites the whole store from the live index and
+  trees, at most once a minute, until it succeeds.
 
 ### 5.5 Indexing: `scanner.rs`, `seed.rs`, `journal.rs`, `volume.rs`, `watch.rs`, `metadata.rs`
 
 **`scanner.rs`** is the single indexing worker thread (`compass-scanner`).
 `start_scanner` creates the `WatchSet`, watches the roots that will not have a
 journal *before* the first scan (so nothing is missed during it), and spawns
-`scanner_loop`. Each iteration of the loop, every 200 ms or sooner:
+the worker. The worker first loads the cached index
+(`Persistence::load_into`), then tries to carry on from the saved state
+(`Scanner::resume`, §7.1), and then runs `scanner_loop`, whose first act is a
+full scan unless the resume succeeded. Each iteration of the loop, every
+200 ms or sooner (at once while a journal has more to give than one poll
+reads):
 
 1. stops if the stop flag is set;
-2. collects triggers: `ScanTrigger::Full` (startup or rebuild), watcher paths,
+2. collects triggers: `ScanTrigger::Full` (a rebuild request), watcher paths,
    and watcher rescan requests;
-3. runs a **full scan** if one was requested or 15 minutes have passed;
+3. runs a **full scan** if one was requested, or if 15 minutes have passed
+   and one is due (`periodic_scan_is_due`, §7.3);
 4. **drains the USN journals** every 2 s (up to 64 buffers per poll,
-   committing each). A journal read error means the cursor is no longer valid,
-   so it triggers a full scan with that reason;
+   committing each with the position it reached). A journal read error means
+   the cursor is no longer valid, so it triggers a full scan with that
+   reason;
 5. applies **watcher changes** as an incremental scan: deduplicate to the
    topmost changed paths, remove each, and re-walk it (or just remove it if it
    no longer exists);
@@ -582,9 +716,10 @@ journal *before* the first scan (so nothing is missed during it), and spawns
 **`seed.rs`** performs full scans (§7.2). `scan_all` marks the scan in
 progress, builds a `Seed` (the new index itself, plus warnings, notices,
 journals and incompleteness) via `seed_ntfs` or a plain walk, persists it
-straight from the index (`publish_seed`), swaps it in with `finish_full_scan`,
-and saves the journal cursors. Walk results go directly into the seed's index;
-there is no intermediate map of every record.
+straight from the index together with the volumes' trees and journal
+positions (`publish_seed`), and swaps it in with `finish_full_scan`. Walk
+results go directly into the seed's index; there is no intermediate map of
+every record.
 
 **`volume.rs`: `VolumeTree`** is a compact namespace for one NTFS volume:
 `file reference number → (parent ID, name)`. A node is 16 bytes; its name
@@ -600,12 +735,15 @@ nodes.
   stays empty for the vast majority of files, so they cost nothing.
   `add_link`, `remove_link` (which promotes another name when the first
   goes) and `link_path` manage them. Directories always have exactly one name
-  (`insert`). MFT enumeration reports one name per file, so other names are
-  learned from journal records as they appear.
-- `from_snapshot` builds the tree from the MFT snapshot, and emits name-only
-  `Entry`s for in-scope records. It memoizes directory paths, skips records
-  under non-Unicode names (counting them), and rejects orphans and cycles
-  (depth limit 1024).
+  (`insert`). MFT enumeration reports one name per file; the others are
+  noted as the metadata walk lists them (`note_name`, which allocates nothing
+  for a name already known and reports a second name), and from journal
+  records after that.
+- `from_snapshot_into` builds the tree from the MFT snapshot, handing a
+  name-only `Entry` for each in-scope record to a callback (the early publish
+  streams them straight into the new index). It memoizes directory paths,
+  skips records under non-Unicode names (counting them), and rejects orphans
+  and cycles (depth limit 1024).
 - `resolve` falls back to `path_from_file_reference` for an unknown ancestor
   (for example, a system directory missing from the enumeration) and caches it
   as an *anchor*.
@@ -625,10 +763,22 @@ IDs that could not be placed (`unresolved`) or were skipped for their names
 - a *delete* (the file's last name is gone) removes every known name and the
   record's own name from the index, and forgets the node;
 - a **directory** record has exactly one name, so (`apply_directory_change`)
-  it replaces the node's name and resolves its path:
+  it replaces the node's name and resolves its path. Where the directory was
+  before comes from the rename's own old-name record when there is one (the
+  old parent's path plus the old name), otherwise from the tree. The old
+  path must never be looked up by the directory's own ID: the file system
+  would answer with the path it has *now*, and the move would go unnoticed.
+  That is how a directory the tree cannot place (its parent is known only to
+  the file system, or it was created and renamed before the enumeration saw
+  it) is still moved correctly:
   - *unresolved*: count it and remove its previous path if there was one;
   - *moved* (the path changed, including a case-only rename): remove the old
     path and re-walk the destination;
+  - *renamed from an unknown origin* (only the new-name record was seen and
+    the tree did not know the directory): there is no old path to remove,
+    but the destination is still walked, once, so its contents are indexed.
+    If the old-name record names a parent that nothing can place, the
+    record is counted as unresolved, since the old path may still be indexed;
   - *out of scope*: ignore it, and never stat it;
   - otherwise stat it and upsert the entry. If it is gone it is removed; any
     other error is recorded as a path issue.
@@ -650,16 +800,32 @@ IDs that could not be placed (`unresolved`) or were skipped for their names
 - Within one buffer, a file is stat-ed once, however many records it has
   (`stat_cache`), unless its names changed: every record in the buffer was
   written before the buffer was read, so one read reflects them all.
+- A path under `\$Extend\$Deleted` is never indexed (`awaits_deletion`).
+  NTFS moves a file that is deleted while still open there until its last
+  handle closes; it cannot be opened (the attempt fails with access denied),
+  and it used to raise a "metadata unavailable" warning that kept the index
+  incomplete for as long as the file lingered.
 
-`record_journal_counts` turns the two ID sets into the `journal:` issue and the
-`non-unicode:` notice. `save_journal_cursors` writes `usn-cursors.json`
-atomically (temporary file, then rename). That file is a checkpoint for
-diagnostics; restarts do not replay from it (§12).
+A record that cannot be placed puts its ID in `unresolved`; the ID leaves
+the set when a later record for the same file places or deletes it, since
+nothing is then missing from the index any more. A directory renamed from an
+origin nothing can work out is different: what the index held at the old path
+is stale wherever that was, so it is counted (`lost_origins`) until a full
+scan. `record_journal_counts` turns these, and the non-Unicode set, into the
+`journal:` issue and the `non-unicode:` notice.
+
+For the store, a journal gives its `checkpoint` (volume, root ID, journal
+ID, next USN) and, per batch, a `VolumeChange` (`take_change`): the
+checkpoint plus every file whose names the batch changed, with all the names
+it has now. The tree records which files those are (`track_changes`,
+`take_changes`) once it has been saved whole, and can be rebuilt from its
+saved names (`VolumeTree::restore`). An earlier `usn-cursors.json` file is
+no longer written; a leftover one is deleted at start.
 
 **`watch.rs`: `WatchSet`** owns the `notify` watcher.
 
-- Its callback forwards changed paths (except under the data directory) as
-  `WatchSignal::Paths`, and turns watcher errors or possible event loss into
+- Its callback forwards changed paths (except under the data directory,
+  compared by path identity like everything else) as `WatchSignal::Paths`, and turns watcher errors or possible event loss into
   `WatchSignal::Rescan`.
 - `sync(targets)` watches and unwatches roots to match `targets`, and records a
   `watch:` issue for any root it cannot watch.
@@ -706,23 +872,70 @@ sequenceDiagram
     participant Pipe as pipe thread
 
     Host->>Host: data dir, protect ACL (service), log::init
-    Host->>Store: open + load_entries (cached index)
-    Host->>Host: State::new(cached entries)
+    Host->>Host: State::loading() (no results yet)
     Host->>Host: configured_scopes + exclude data dir
     Host->>Scanner: start_scanner (watch non-journaled roots)
-    Host->>Scanner: ScanTrigger::Full
     Host->>Pipe: spawn pipe_server
     Host->>Host: report Running to SCM, wait for stop
+    Scanner->>Store: open + load_index_while (cached index)
+    Scanner->>Host: State::publish_cached
+    Scanner->>Store: saved state: notes, checkpoints, names
+    alt resumable and the journals continue
+        Scanner->>Host: State::resume
+        Scanner->>Scanner: replay the journals from the saved positions
+    else
+        Scanner->>Scanner: full scan
+    end
 ```
 
-Searches work right away against the cached index, but report
-`complete = false` until the first full scan finishes, so the CLI exits with
-`3` instead of pretending the results are current.
+The pipe answers from the first moment. While the cached index is being read
+(a second or two for half a million entries, several on a cold disk) a search
+returns nothing, with `complete = false` and the warning "loading the cached
+index", instead of failing to connect; and since the SCM is told `Running`
+without waiting for the load (which runs on the scanner thread), a large index
+on a slow disk cannot run into its 30-second start timeout. After the load,
+searches run against the cached index and keep reporting `complete = false` until it has been brought up to date, so the CLI
+exits with `3` instead of pretending the results are current. A stop request
+during the load ends it within a few thousand rows.
+
+**Resuming instead of scanning.** The store holds, for every journaled
+volume, the `VolumeTree` and the journal position as of the last committed
+batch (§3.5). Reading the journal from that position replays everything that
+changed since, whether the host was running or not, exactly as live replay
+does, so a start need not enumerate the MFT or list a single directory. The
+scanner resumes (`Scanner::resume`, `saved_journals`) only when all of this
+holds; anything else, including any failure on the way, means a full scan:
+
+- the saved state is marked resumable: its last full scan was complete,
+  every root is followed through a journal, and nothing has been left
+  outstanding since (§5.4);
+- its scope note equals the current one: the same roots and exclusions
+  (compared by identity), the same backend, the same format number
+  (`RESUME_FORMAT`, to be raised whenever a change to indexing makes an
+  older saved index unfit to continue from);
+- each volume's journal still continues from the saved position
+  (`UsnJournal::continues`): the same journal ID, and a position neither
+  older than the journal's first record nor beyond its next one. A journal
+  that was deleted and recreated, or has discarded records since, fails this;
+- the volume's root directory still has the saved file ID;
+- the saved names of each volume can be read, and every root lies on a
+  journaled volume;
+- the cached index loaded without error (a failed load leaves the store marked
+  dirty, which rules out resuming, §7.4).
+
+The foreground host never resumes: it has no journals, so it scans at every
+start.
+
+A resumed index counts as scanned as of the previous run's last full scan,
+and stays incomplete, with a `replay` issue, until the journal has been read
+to its end. On a volume with half a million entries a restart is complete
+again in about 1.3 s (1.1 s loading the index, 0.14 s the tree), against
+about 10 s for the scan. `compass index rebuild` still forces a scan.
 
 ### 7.2 Full scans
 
-**Foreground (portable path).** One cancellable walk of all roots. Entries keep
-walk order, so results list in a stable order.
+**Foreground (portable path).** One cancellable walk of all roots (§4.1).
+Entries keep walk order, so results list in a stable order.
 
 **Service (NTFS path), per volume** (roots are grouped so each volume is
 enumerated once):
@@ -738,13 +951,28 @@ enumerated once):
    findable by name in seconds, while the scan is still marked in progress.
 4. **Index from the metadata walk** (`seed_volume`). The scoped walk of the
    volume's roots goes straight into the new index; it is authoritative for
-   what it reaches, including second hard-link names the MFT omits. Then the
-   names in the partial publish that the walk did not reach (in directories it
-   cannot list, say) are stat-ed individually; files that vanished are
-   dropped; files whose metadata is still unknown keep their MFT record and
-   make the scan incomplete. The early publish takes ownership of the MFT
-   names, so they are never held twice.
-5. Keep the `VolumeJournal` for live replay.
+   what it reaches, including second hard-link names the MFT omits. The walk
+   lists directories in batches and reports each entry's file ID (§4.1), and
+   every file's name is noted in the `VolumeTree`. A file found under a name
+   the tree did not have for it has several names (a hard link): the tree
+   now knows them all, so later journal records for the file refresh every
+   one of them.
+5. **Read files with several names individually** (`refresh_linked_files`).
+   A directory lists its own copy of a file's size and timestamps, which NTFS
+   refreshes only in the directory the file was changed through, so the
+   listing can be stale under *any* of the file's names. Each such file's own
+   record is read once by ID and applied to all its indexed names: about
+   37,000 reads on a Windows installation, a second in all.
+6. **Names the walk did not reach.** The names in the partial publish that
+   the walk did not list (in directories it cannot read, say) are stat-ed
+   individually; files that vanished are dropped; files whose metadata is
+   still unknown keep their MFT record and make the scan incomplete. The
+   early publish takes ownership of the MFT names, so they are never held
+   twice.
+7. Keep the `VolumeJournal` for live replay.
+
+The log records how long each step took (`MFT records enumerated`, `entries
+listed`, `index written to the store`).
 
 If a volume has no usable journal or enumeration fails, Compass falls back to
 the portable walk for those roots, uses notifications for them, and adds a
@@ -763,7 +991,19 @@ if a stop arrives.
 | --- | --- | --- |
 | USN journal | Roots on journaled NTFS volumes (service mode) | Exact per-record changes, every 2 s |
 | `notify` watcher | Every other root (all roots in foreground mode) | Changed paths, re-walked as subtrees |
-| Periodic full scan | Everything, every 15 min | Full reconciliation |
+| Periodic full scan | Every 15 min, **only when one is due** | Full reconciliation |
+
+The periodic scan is the only thing that notices a change on a root no journal
+covers when a notification is lost, and the only thing that settles
+outstanding conditions. So it is due (`Scanner::periodic_scan_is_due`) when a
+root is not followed through a journal (always in foreground mode), or when
+`State::needs_reconciliation` holds: the last scan was incomplete, a path could
+not be read, a journal record could not be placed, or a root cannot be
+watched. When every root is followed through its journal and nothing is
+outstanding, a scan would find nothing new, at the price of reading the whole
+volume again and holding back live updates meanwhile, so none runs: a healthy
+installed service scans once, when it is first started, and from then on only
+follows the journal, across restarts too (§7.1).
 
 Both incremental sources produce a `Delta`, committed through `commit_delta`
 (store first, then index). Watcher overflow or errors, and journal read
@@ -771,10 +1011,25 @@ failures, escalate to a full scan.
 
 ### 7.4 Persistence failures
 
+The store is a cache, so none of its failures stops the host; they differ in
+what happens to the file:
+
+- **The database file itself is unusable**: SQLite reports it as corrupt or
+  as not a database, a row holds a value of the wrong type, or its schema
+  version is newer than this build knows (after a downgrade). The file is
+  renamed to `index.db.bad`, replacing any earlier one, its write-ahead log
+  is removed, a warning is logged, and a new database is created and filled
+  by the scan. This holds whether the fault shows when opening, when loading
+  or on a later write. Before this, such a file made the host fail at every
+  start, and the SCM's recovery actions restarted it in a loop.
+- **Anything else** (a locked file, an access check, a full disk): the file
+  is left alone. At start the host serves an empty index, raises a `persist`
+  issue and tries again later.
+
 If writing the store fails, the live index is updated anyway, the store is
 marked dirty, and a `persist` issue makes the index incomplete. About once a
-minute the scanner rewrites the store from the live index. When that succeeds,
-the issue clears.
+minute the scanner rewrites the store from the live index (reopening it if
+needed). When that succeeds, the issue clears.
 
 ### 7.5 Shutdown
 
@@ -800,15 +1055,16 @@ When a stop arrives (SCM Stop/Shutdown or Ctrl+C):
 - no scan is currently running;
 - there are no unresolved `path_issues` (for example "metadata unavailable for
   …");
-- there are no category `issues` (`watch:`, `journal:`, `persist`,
-  `cursors`).
+- there are no category `issues` (`watch:`, `journal:`, `persist`, `cache`
+  while the cached index is loading, and `replay` while a resumed index is
+  catching up with the journal).
 
 How conditions clear:
 
 - **Per-path issues** clear when that path is later indexed or removed.
 - **Category issues** clear when their cause succeeds: the watch is
-  established, the journal places every record, the store write succeeds, the
-  cursor file is saved.
+  established, every record that could not be placed has been placed or its
+  file deleted, the store write succeeds, the replay catches up.
 - **A full scan** reconciles everything except watch issues.
 
 *Notices* (non-Unicode names skipped by policy) are reported with the warnings
@@ -822,7 +1078,7 @@ Files that vanish before they can be read are silent removals, not warnings.
 | Thread | Created by | Does |
 | --- | --- | --- |
 | Main / `service_main` | process start / SCM | Startup, then waits for the stop signal and coordinates shutdown. |
-| `compass-scanner` | `start_scanner` | **The only writer of the index.** Full scans, journal replay, watcher updates, store writes. |
+| `compass-scanner` | `start_scanner` | **The only writer of the index.** Loading the cached index, full scans, journal replay, watcher updates, store writes. |
 | `compass-pipe` | `host` | Accept loop. |
 | `compass-pipe-client` (one per connection) | `pipe_server` | Reads one request, takes the state **read** lock, writes the reply. |
 | notify's internal thread | `WatchSet::new` | Sends `WatchSignal`s to the scanner through a channel. |
@@ -873,9 +1129,9 @@ module):
 
 | Area | What is covered |
 | --- | --- |
-| core | Substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, exact path rebuilding (separators, `C:\` and `/` roots, UNC), component identity (case, separators, final sigma), in-place metadata refreshes, pruning and compaction, batched directory removal and re-creation, tree-based and case-sensitive `--under`, early stop at the limit, posting-list encoding, seeking and intersection, SQLite round trips, identity-keyed upserts, range deletes, schema replacement. Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
-| windows | USN record parsing (including malformed and unpaired-surrogate records), the `FSCTL_*` codes against the Windows SDK, file-ID resolution, walker exclusions, symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus an ignored live NTFS test that needs elevation. |
-| service | Frame round trips and malformed sequences, request framing, delta ordering, completeness rules, warning limits, tree derivation, hard-link bookkeeping and name-arena compaction, journal replay against real temporary directories (short-lived and renamed directories, unknown parents, scope, stat caching, non-Unicode names, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names added), watch targets, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). |
+| core | The compiled query (the bit-parallel edit distance against the table distance on random strings, each kind of edit, patterns longer than a word, stems and extensions against the standard library, the literal text wildcards require, including alternatives and unreadable patterns), that wildcard, extension and stem-signature candidates lose no match against a check of every record, one case folding for every kind of query, bounded growth after trimming, substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, exact path rebuilding (separators, `C:\` and `/` roots, UNC), component identity (case, separators, final sigma), in-place metadata refreshes, pruning and compaction, batched directory removal and re-creation, tree-based and case-sensitive `--under`, early stop at the limit, posting-list encoding, seeking and intersection, SQLite round trips, identity-keyed upserts, range deletes, schema replacement, write-ahead-log mode, store faults (a corrupt file, a newer schema) against environment failures, a cancelled load, and volume state saved with the entries and moved by each batch. Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
+| windows | USN record parsing (including malformed and unpaired-surrogate records), the `FSCTL_*` codes against the Windows SDK, when a journal continues from a cursor, file-ID resolution, the batch directory listing (file references, hard links sharing an ID, listed metadata against a metadata read, metadata by file ID, directories larger than one buffer, paths beyond `MAX_PATH`), walker exclusions (case-insensitive, below a directory), symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus an ignored live NTFS test that needs elevation. |
+| service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan), warning limits, tree derivation, hard-link bookkeeping, names noted from a walk, change tracking and restoring a tree from its names, name-arena compaction, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and the resumable mark, partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file), the scope note, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
 | install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). |
 
@@ -897,39 +1153,57 @@ disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.md#6-testing-
 
 ## 12. Known limits and direction
 
-- **Hard-link names the tree has not seen yet can go stale.** MFT
-  enumeration reports one name per file, so a second name that only the
-  metadata walk found (most System32 files have one in WinSxS) is in the
-  index but not in the tree. When the file changes through another name, that
-  second name's size and timestamps are not refreshed until a journal record
-  mentions it or the next full scan runs. For the same reason, the early name
-  publish (§7.2) lacks those names until the metadata walk finishes.
+- **Sizes and dates come from directory listings**, except for files with
+  several names, which are read individually (§7.2). A directory's copy is
+  refreshed when a file is closed, so a file that is held open while it grows
+  (a log, a database, a virtual disk) shows the size of its last close until
+  it is closed (its close record refreshes it) or a full scan runs. With no
+  periodic scan on healthy volumes and no scan at restart, that can be a long
+  time; `compass index rebuild` forces one. A hard link whose other names all
+  lie outside the indexed roots is not recognized as one, so the same applies
+  to it when it changes through one of those names.
+- **The early name publish** (§7.2) lacks second hard-link names until the
+  metadata walk finishes, because MFT enumeration reports one name per file.
+- **Nothing reconciles a healthy index.** A resumed index is only ever as
+  right as journal replay made it. Outstanding conditions make it scan again,
+  and a resumed index was identical to a rebuilt one over half a million
+  entries on the test machine, but an error that left no condition behind
+  would stay until a rebuild. One such difference is known: NTFS's own files
+  under `\$Extend` (the transaction log written at shutdown, for one) are in
+  no directory listing, so a scan does not index them, but a journal record
+  for one is indexed by replay. After a reboot that was the single path a
+  resumed index had and a rebuilt one lacked.
 - **The installed service is validated by hand, not automatically.** A
   whole-drive run on a VM (392k entries; see [BENCHMARKS.md](BENCHMARKS.md))
   covered install, NTFS replay, update bursts, restarts, crashes, a reboot,
-  standard-user access, journal replacement and purge. The smoke test covers
-  foreground mode only. Journal truncation and multiple volumes are untested.
-- **Live updates wait for a running full scan** to finish (about 36 s for a
-  400k-entry drive), and every start re-enumerates the MFT.
-- **Persistence stores paths, not file identity.** The NTFS `VolumeTree` is
-  rebuilt from a fresh enumeration at every start, and `usn-cursors.json` is
-  not used to replay changes made while the service was down; the startup
-  full scan reconciles them instead.
+  standard-user access, journal replacement and purge; a later run (510k
+  entries) covered cache faults, resuming after changes made while stopped,
+  a killed process, a deleted journal, a changed configuration, and resuming
+  at the automatic start after a reboot. The smoke test covers foreground
+  mode only. A journal that has discarded records
+  (rather than been replaced) and multiple volumes are untested.
+- **Live updates wait for a running full scan** to finish (about 10 s for a
+  500k-entry drive). Full scans are rare now: the first start, a rebuild, a
+  lost journal, a changed configuration, or something outstanding.
+- **A full scan rewrites the whole store** (about 2.5 s and 220 MiB for 510k
+  entries) rather than writing only what differs from it.
+- **Entries are still keyed by path.** The file names and journal positions
+  that restarts resume from are saved beside them (§3.5), not merged with
+  them, and the in-memory `VolumeTree` duplicates the names of indexed files.
 - **Path identity is case-folded** for every path, which is correct on
   Windows only.
 - **Names that are not valid Unicode are skipped** rather than stored
   losslessly.
 - **Clients collect all results in memory** before printing; framing streams
   the reply, but the CLI does not.
-- **Memory.** The index costs about 220 bytes per entry and the `VolumeTree`
-  about 70 more per MFT record (measurements in [BENCHMARKS.md](BENCHMARKS.md)).
+- **Memory.** The index costs about 170 bytes per entry, and the `VolumeTree`
+  held 34.5 MiB for 422,498 MFT records in the last breakdown (measurements in
+  [BENCHMARKS.md](BENCHMARKS.md)).
   What remains is mostly the trigram postings (about a third of the index),
   names, and the tree duplicating the names of indexed files. Merging the tree
   into the index (Everything keeps one structure keyed by file reference
   number) would remove that duplicate, at the cost of NTFS identity inside the
-  portable core. During a full scan the metadata walk is still collected as a
-  list of `Entry` values before indexing; streaming it would lower the scan
-  peak further.
+  portable core.
 - **Toward Linux:** `protocol`, `launch` and `log` are already portable;
   `state`, `delta`, `scope` and `persistence` have no Windows dependencies and
   are the next to move out of `windows/`. A Linux backend would add an

@@ -11,7 +11,7 @@ explanation, `DEVELOPMENT.md` for the human contributor workflow (setup, test
 loop, installed-service testing, change checklists), and `docs/BENCHMARKS.md` for
 measured workloads. Keep them in sync when the design changes. Inspect the
 code before assuming a feature from the original plan is implemented. This
-guide describes the implementation inspected on 2026-11-07, not a claim that
+guide describes the implementation inspected on 2026-11-11, not a claim that
 every planned capability is complete. Update it when architecture changes.
 
 ## Current architecture
@@ -69,35 +69,70 @@ and `persistence` have no Windows API dependencies, but they still sit under
   Plain queries are case-insensitive filename substrings; fuzzy search is opt-in.
 - `SearchIndex` (`index.rs`) stores a tree of path components: `Node`s
   (parent, name in a shared arena, flags) found through a hashbrown
-  `HashTable` keyed by parent and folded name, plus 32-byte metadata `Slot`s
-  and delta-compressed trigram postings with skip points (`postings.rs`).
-  Paths are rebuilt only for returned records, so `active_entries()` yields
-  owned `Entry` values built on demand. Candidates are verified by the real
-  matcher. Fuzzy matching uses OSA edit distance, with length/gram pruning.
+  `HashTable` keyed by parent and folded name, plus 32-byte metadata `Slot`s,
+  a 4-byte stem signature per slot, and delta-compressed trigram postings
+  with skip points (`postings.rs`). Paths are rebuilt only for returned
+  records, so `active_entries()` yields owned `Entry` values built on demand.
   A metadata refresh reuses its slot; removals prune nodes; compaction
-  renumbers in place once garbage reaches the live count. A returned path
-  uses the latest spelling of ancestors known only as ancestors.
+  renumbers in place once garbage reaches the live count. A full vector grows
+  by an eighth, not by doubling (a scan trims the index, and doubling on the
+  next insertion held 40 MiB of spare capacity). A returned path uses the
+  latest spelling of ancestors known only as ancestors.
+- A search compiles its query once (`matcher.rs`) and checks candidates
+  without allocating. Candidates come from the trigram postings wherever the
+  query requires some text of three or more characters: substring and exact
+  queries, the literal runs of a wildcard (`{a,b}` as a union), enough of a
+  fuzzy query, or failing those the `--ext` extensions. Cheap slot filters
+  run before name matching. Fuzzy matching is OSA distance by Hyyro's
+  bit-parallel algorithm (queries up to 64 characters), after the stored
+  stem signature (length and character classes) has rejected most records.
+  **Every case-insensitive match folds with `fold`**, the folding behind the
+  trigram index, wildcards included (the pattern is folded, compiled
+  case-sensitively and matched against the folded name). Keep it that way: a
+  matcher that folds differently from the index makes the candidate filter
+  drop real matches. Candidates are always verified by the matcher.
 - The index's path identity currently replaces backslashes with `/` and folds
   case unconditionally. Search case sensitivity does NOT change this identity
   rule. This must change before supporting case-sensitive Linux filesystems or
   Windows directories containing distinct names differing only in case.
-- `Store` uses bundled SQLite through `rusqlite`, schema version 2 guarded by
-  `PRAGMA user_version`. Its `entries` table is keyed by `path_identity_key`
-  (the same identity as the in-memory index), so subtree deletes are primary-key
-  range scans via `descendant_key_range`. The store is a startup cache: older
-  schemas are discarded and rebuilt by the first scan, not migrated.
-  Snapshot replacement and delta updates are transactional. WAL is **not**
-  currently configured; do not assume the planned WAL behavior already exists.
+- `Store` uses bundled SQLite through `rusqlite`, schema version 3 guarded by
+  `PRAGMA user_version`, in WAL mode with `synchronous = NORMAL`. Its
+  `entries` table is keyed by `path_identity_key` (the same identity as the
+  in-memory index), so subtree deletes are primary-key range scans via
+  `descendant_key_range`. Beside it, `volumes` holds each volume's journal
+  position, `names` every name of every file (the `VolumeTree`), and `meta`
+  notes such as whether the state may be resumed from. A full scan replaces
+  all of it in one transaction; each journal batch saves its entries, the
+  names it changed and the position it reached in one transaction. The store
+  is still a cache: older schemas are discarded and rebuilt by a scan, not
+  migrated, and a file that is corrupt or from a newer version is set aside
+  as `index.db.bad` (`store_fault`) rather than failing the start. Raise
+  `RESUME_FORMAT` (`scanner.rs`) when a change to indexing makes an existing
+  saved index unfit to continue from without a schema change.
 
 ### Indexing and request flow
 
 1. CLI builds/validates a request, connects to the local pipe, and formats results.
-2. Service loads persisted entries into `Arc<RwLock<State>>`, serves cached results
-   as incomplete during initialization, and starts the indexing worker.
-3. Installed service mode attempts NTFS enumeration with file/parent references,
-   publishes names before the metadata walk, then enriches size/timestamps.
-   USN timestamps describe journal events; never use them as file modification
-   times. Querying the in-memory index does not stat each returned file.
+2. Service starts the pipe and reports `Running` first, with an empty state
+   that says the cached index is loading. The indexing worker then loads the
+   persisted entries into `Arc<RwLock<State>>` (served as incomplete) and
+   either resumes or scans. It resumes when the saved state is marked
+   resumable, was saved for the same roots, exclusions and backend, and each
+   volume's journal still continues from the saved position: the `VolumeTree`
+   is rebuilt from the store and the journal is replayed from there, which
+   also brings in what changed while no host was running. No enumeration, no
+   walk; complete again in about 1.3 s for 510k entries. Anything else means
+   a full scan, as does `compass index rebuild`.
+3. A full scan in installed service mode attempts NTFS enumeration with
+   file/parent references, publishes names before the metadata walk, then
+   enriches size/timestamps. The walk lists directories in batches
+   (`FileIdBothDirectoryInfo`: names, metadata and file IDs, no per-file
+   open), notes every file name in the tree, and reads files found under
+   several names (hard links) once each by ID, because a directory's copy of
+   a file's metadata is only refreshed in the directory the file was changed
+   through. USN timestamps describe journal events; never use them as file
+   modification times. Querying the in-memory index does not stat each
+   returned file.
 4. The worker polls USN changes per volume (one enumeration/journal per volume,
    however many roots it holds) and applies ordered deltas (`Delta`: a removal
    discards earlier pending upserts beneath it) to the store, then the index.
@@ -106,22 +141,30 @@ and `persistence` have no Windows API dependencies, but they still sit under
    stay mapped until a delete record, even if stat fails, so records beneath
    short-lived or renamed directories still resolve. Unknown ancestors are
    resolved with `OpenFileById`; failures are counted as a journal issue, not
-   a rescan. Out-of-scope records are never stat-ed. A moved directory is
-   rescanned at its destination. Only journal read failures force a rescan.
-   Each poll drains up to 64 journal buffers (1 MiB each), committing per
-   buffer; repeated records for an unmoved file within one buffer share one
-   metadata read.
+   a rescan, and the count drops again when a later record places or deletes
+   that file. Out-of-scope records are never stat-ed. A moved directory is
+   rescanned at its destination; where it moved *from* comes from the
+   rename's old-name record (old parent plus old name), never from looking up
+   the directory's own ID, which would return its new path. Paths under
+   `\$Extend\$Deleted` (files deleted while open) are never indexed. Only
+   journal read failures force a rescan. Each poll drains up to 64 journal
+   buffers (1 MiB each), committing per buffer together with the names the
+   buffer changed and the position reached; repeated records for an unmoved
+   file within one buffer share one metadata read.
 5. Notifications cover only roots without an active journal (all roots in
    foreground mode); the watch set is re-synced after each full scan. Watcher
-   overflow/errors request reconciliation. A full scan also runs every 15 minutes.
+   overflow/errors request reconciliation. Every 15 minutes a full scan runs
+   *if one is due*: some root is not followed through a journal, or something
+   is outstanding that only a scan settles (`State::needs_reconciliation`).
+   A healthy installed service therefore scans once, at its first start.
 6. Foreground mode intentionally uses scan/watch rather than the privileged NTFS
    path. Its smoke test does not validate the NTFS service backend.
 
 Completeness (`State::complete`) = last full scan complete, no scan in progress,
 and no unresolved conditions. Per-path issues clear when that path is later
-indexed or removed; category issues (`watch:`, `journal:`, `persist`,
-`cursors`) clear when their cause succeeds; a full scan reconciles all but watch
-issues. Files that vanish before they are read are silent removals, not
+indexed or removed; category issues (`watch:`, `journal:`, `persist`, `cache`
+while the cached index loads, `replay` while a resumed index catches up) clear
+when their cause succeeds; a full scan reconciles all but watch issues. Files that vanish before they are read are silent removals, not
 warnings. A failed store write leaves the live index updated and rewrites the
 store from it later (at most once a minute). `Status` reports two times:
 `last_full_scan_unix` (set only when a full scan finishes) and
@@ -129,11 +172,14 @@ store from it later (at most once a minute). `Status` reports two times:
 delta). They replaced `last_scan_unix`, which deltas also refreshed despite
 its name.
 
-Current persistence stores paths, not a durable volume/file-ID graph. In-memory
-NTFS mappings are rebuilt at startup. `usn-cursors.json` is a checkpoint artifact,
-not sufficient for restart replay without enumeration. Full scans and the
-partial NTFS seed still rebuild the whole index; do not describe all updates as
-constant-time. The partial NTFS seed of each volume is built outside the lock
+Persistence stores entries by path, with each volume's file-ID graph and
+journal position beside them (not merged with them), committed together with
+the entries they describe; restarts resume from that. There is no
+`usn-cursors.json` any more. Nothing rescans a healthy index, so journal
+replay has to be right: when changing it, compare a resumed index with a
+rebuilt one on a real volume (see "Build and validation"). Full scans and the
+partial NTFS seed still rebuild the whole index, and a full scan rewrites the
+whole store; do not describe all updates as constant-time. The partial NTFS seed of each volume is built outside the lock
 and keeps every other volume's cached results until that volume is seeded.
 
 Shutdown uses an explicit stop flag (not channel disconnection): scans, MFT
@@ -225,39 +271,72 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   - every write refreshes all names, and `FILE_DELETE` removes all of them.
 
   Directories keep the single-name move logic. `live_hard_links_survive_journal_replay`
-  (ignored, elevated) checks nine steps against the real journal. Remaining
-  gap: MFT enumeration reports one name per file, so a second name found only
-  by the metadata walk is unknown to the tree. Its size and timestamps go
-  stale when the file is changed through another name, until that name
-  appears in a record or the next full scan. Registering those names at seed
-  time would need about 42k extra file-ID lookups on a Windows install.
-- Changes during a full scan are applied only when it finishes (about 36 s on
-  the VM), and every start re-enumerates the MFT (about 25 s). Searches fail
-  for the first seconds after a cold boot while the cached index loads (the
-  pipe starts after `load_entries`; about 6 s for 392k entries).
+  (ignored, elevated) checks nine steps against the real journal. Since
+  2026-11-11 the metadata walk registers every name it lists in the tree
+  (it gets file IDs from the directory listing) and reads each file with
+  several names once by ID (about 37k reads, 1.1 s), which closed the gap
+  where a second name went stale. What remains: a hard link whose other names
+  are all outside the indexed roots is not recognized as one.
+- **Sizes of files held open.** Scans take size and timestamps from
+  directory listings, which NTFS refreshes at close. A file kept open while
+  it grows shows its size at the last close until its close record arrives
+  or a full scan runs, and healthy volumes are no longer rescanned. Reading
+  such files individually would need to know which they are.
+- Changes during a full scan are applied only when it finishes (about 10 s on
+  the VM). Full scans are now rare (first start, rebuild, lost journal,
+  changed configuration, something outstanding).
+- A full scan rewrites the whole store (about 2.5 s for 510k entries). The
+  plan's differential write was not done: with restarts resuming, the full
+  save is no longer on the common path.
+- **Files under `\$Extend` reach the index through the journal only (found
+  2026-11-11, open).** NTFS's own files there are in no directory listing,
+  and a rebuild logged no names outside the listing, so a full scan does not
+  index them. A journal record for one still resolves to a readable path, and
+  replay indexes it. After a reboot,
+  `C:\$Extend\$RmMetadata\$TxfLog\$TxfLog.blf` (written at shutdown) was the
+  one path a resumed index had and a rebuilt one lacked. `awaits_deletion`
+  (`journal.rs`) already leaves out `\$Extend\$Deleted`; applying it to all
+  of `\$Extend` would make replay agree with a scan. Not done: it changes
+  replay, and needs the resume-against-rebuild comparison across a reboot.
+- **The pipe listener can leave a moment with no instance (open).**
+  `pipe_server` (`server.rs`) hands a connected instance to its handler, or
+  drops it when the client already left, *before* creating the next one. If
+  that instance closes first, the pipe name does not exist for a moment: a
+  client connecting then fails with "The system cannot find the file
+  specified" instead of waiting, and another process could create the name.
+  This is read from the code, not reproduced on demand:
+  `concurrent_clients_wait_for_a_free_instance_instead_of_failing` failed
+  with that error once on 2026-11-11 while the machine was busy, and passed
+  in 250 reruns. Creating the next instance before releasing the current one
+  would close the gap.
 - Non-admin `compass service ...` fails with a raw "connect to Service Control
   Manager ... os error 5"; a hint to use an administrator terminal would help.
-- Persist volume identity, file identity, directory entries/hard links, parent
-  relationships, and change revisions. Commit checkpoints with indexed changes
-  and define migrations/rebuild behavior. Cover journal replacement/truncation,
-  initial-scan races, directory moves, ID reuse, disconnected drives and crashes.
+- Done (2026-11-11): file identity, hard links, parent relationships and the
+  journal position are persisted and committed with the indexed changes;
+  restarts resume from them; journal replacement, a killed process and a
+  changed configuration were tested on the VM. Still open: volumes are
+  identified by drive letter plus root file ID and journal ID, not by a
+  volume serial or GUID; a journal that has discarded records (rather than
+  been replaced) is handled by the same check but untested; ID reuse,
+  disconnected drives and multiple volumes are untested; schema changes
+  rebuild rather than migrate.
 - Make readiness distinguish name coverage, metadata enrichment, update lag,
   and inaccessible scopes. Recovery should clear resolved transient conditions.
 - **Memory (reduced 2026-11-09).** The index used to keep every path twice
   and every name three times (about 850 bytes per entry; the service sat at
   about 500 MiB private for 464k entries and peaked near 900 MiB during its
   first scan). Now the index is a component tree (see "Records, search, and
-  persistence"), about 166 bytes per entry; the `VolumeTree` keeps its names
+  persistence"), about 170 bytes per entry; the `VolumeTree` keeps its names
   in an arena; scans stream the MFT names and the metadata walk into the
   indexes being built; the store loads into and saves from the index without
-  copying it. On the VM (468k entries): first scan 21 s with a 214 MiB
-  private peak, then 184 MiB private idle (index plus tree is 108 MiB of
-  live heap; the rest is SQLite and heap the allocator kept after the scan).
-  Breakdown and history in `docs/BENCHMARKS.md`. Remaining ideas: merge the
-  `VolumeTree` into the index (Everything keeps one structure keyed by file
-  reference number), smaller trigram postings, and less whole-index work
-  under write locks (each partial publish and full scan still builds a new
-  index while the old one is live).
+  copying it. On the VM (510k entries, 2026-11-11): first scan 10 s with a
+  229 MiB private peak, then about 155 MiB private idle, the same after a
+  resumed restart. Breakdown and history in `docs/BENCHMARKS.md`. Remaining
+  ideas: merge the `VolumeTree` into the index (Everything keeps one
+  structure keyed by file reference number; this was item 12 of the
+  2026-11-10 plan and was not started), smaller trigram postings, and less
+  whole-index work under write locks (each partial publish and full scan
+  still builds a new index while the old one is live).
 
 ### 2. Build Linux support through explicit platform boundaries
 
@@ -387,9 +466,53 @@ the same day: the release tests, `live_ntfs`, `live_hard_links`, both memory
 tests on the whole of C:, the release smoke test, and the installed service
 (first scan, searches, hard links, bursts, restart, rebuild, purge).
 
-Earlier results (2026-11-04): release build and release smoke passed; the
-smoke test has not been rerun since. Revalidate after changes
-instead of relying on these historical results.
+2026-11-11, after the plan of 2026-11-10 (batch directory listing, compiled
+query, WAL, cache faults, periodic scans only when due, resuming at restart):
+
+- locally on Windows: `cargo test --workspace` (133 tests, plus 6 ignored
+  live, memory or benchmark tests), formatting, Clippy and the release smoke
+  test passed;
+- on the VM (510k entries): the release tests, `live_ntfs`, `live_hard_links`
+  and `live_resume` passed, and the installed service was measured before
+  and after (`docs/BENCHMARKS.md`): full scan 22 to 40 s down to about 10 s,
+  restart complete in 1.3 s without a scan, short fuzzy queries 52 ms down
+  to 2 ms net of process start, idle private memory 196 MiB down to 155 MiB;
+- **resume against rebuild**: after changes made while the service was
+  stopped (creates, a deleted folder, a renamed folder, rewrites, a hard
+  link), the resumed index showed every change, and its listing of all
+  509,959 paths, of files over 1 MiB and of files modified this month was
+  identical to the listing after `compass index rebuild`. Repeat this
+  comparison after any change to journal replay or persistence: nothing
+  else would notice a replay error on a healthy volume;
+- a process killed while 4,000 files were being created resumed and had them
+  all; a journal deleted while stopped, and an exclusion added to
+  `config.json`, each made the service refuse to resume (the log says why)
+  and scan;
+- a corrupt `index.db` and one with a newer schema version were set aside
+  as `index.db.bad` and rebuilt; a directory in the database's place was
+  left alone and the `persist` warning cleared a minute after it was
+  removed; a stop during the cached load returned in 0.2 s;
+- over six hours with a healthy journal no periodic scan ran; `-wal` and
+  `-shm` inherit the data directory's ACL.
+
+Later the same day, same build (the VM's sources were compared with the
+working tree by hash: identical):
+
+- **a boot**: the VM was shut down and started hours later. The service
+  started by itself, loaded the cache cold in 8.1 s, rebuilt the tree in
+  1.2 s and was complete 9.6 s after its start with no scan;
+- **resume against rebuild after that boot**: 89 minutes later the resumed
+  listing (509,476 paths) and a rebuilt one differed only by changes made in
+  the 35 s between them, and by one file under `\$Extend` (see "Development
+  priorities");
+- locally, formatting, Clippy and the 133 tests passed again, apart from one
+  intermittent failure of a pipe test (also under "Development priorities").
+
+Not rerun that day: the standard-user checks, and `uninstall --purge` from
+the installed CLI.
+
+Earlier results (2026-11-04): release build and release smoke passed.
+Revalidate after changes instead of relying on these historical results.
 
 ## Environment lessons for a new session
 
@@ -446,7 +569,17 @@ instead of relying on these historical results.
   network logon. Its profile stays loaded until a reboot. To test uncommitted
   changes without dirtying the VM's checkout, copy it (excluding `target` and
   `.git`) to a scratch folder and `scp` the changed files on top. Install with
-  `--no-start`, and finish with `uninstall --purge`.
+  `--no-start`, and finish with `uninstall --purge`. The VM's address changes
+  between sessions (and changed during one); ask for it again when it stops
+  answering. Pitfalls met while scripting it: in Windows PowerShell 5.1,
+  `2>&1` on a native command under `$ErrorActionPreference = 'Stop'` aborts
+  the script on the first line the command writes to stderr (Cargo's
+  progress), so redirect inside `cmd /c "... > log 2>&1"`; `Diff` is an alias
+  of `Compare-Object`, so name a function something else; and in `cmd`,
+  `if not exist X mkdir X & next` makes `next` part of the `if`, so write
+  `(if not exist X mkdir X) & next`. Run a base build and a changed build
+  back to back when comparing timings: the same scan took 22 to 40 s
+  depending on the file cache.
 - Text files have been damaged by repeated re-encoding (UTF-8 read as a
   legacy code page and saved again). It produced `â†’` in this file, and turned
   a `"\u{FFFD}"` literal in two `compass-windows` tests into multi-character

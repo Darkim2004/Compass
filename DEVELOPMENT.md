@@ -10,7 +10,7 @@ Related documents:
 | --- | --- |
 | [README.md](README.md) | What Compass does and how to use it (the user-facing contract). |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works, crate by crate and module by module. |
-| [BENCHMARKS.md](docs/BENCHMARKS.md) | The search benchmark and its measured results. |
+| [BENCHMARKS.md](docs/BENCHMARKS.md) | The search benchmark, and measurements of scans, searches, restarts and memory on a real drive. |
 | [AGENTS.md](AGENTS.md) | Priorities, known gaps, validation history and environment lessons. Written for AI coding agents, but useful to anyone. |
 
 ## 1. Setting up a machine
@@ -112,7 +112,10 @@ directory is always excluded from indexing.
 
 Foreground mode uses a directory walk plus filesystem notifications, **not**
 the NTFS MFT and USN journal path the installed service uses. A working
-foreground host therefore says nothing about the NTFS backend; see §6.
+foreground host therefore says nothing about the NTFS backend; see §6. It
+also never resumes from the saved index: it loads the cached index and then
+runs a full scan on every start, and repeats it every 15 minutes because its
+roots are followed only by notifications.
 
 ## 5. Tests
 
@@ -140,6 +143,7 @@ of hard-coding UTC values.
 | `cargo test -p compass-core --release benchmark_one_million_entries -- --ignored --nocapture` | Release mode, a few hundred MiB of RAM | Search latency and index size on one million generated records; see [BENCHMARKS.md](docs/BENCHMARKS.md). |
 | `cargo test -p compass-windows live_ntfs -- --ignored --nocapture` | An **elevated** terminal, NTFS `%TEMP%` | Real MFT enumeration and USN journal replay of a create, rename and delete. It only reads the volume and journal, and removes its own files. |
 | `cargo test -p compass-service live_hard_links -- --ignored --nocapture` | An **elevated** terminal, NTFS `%TEMP%` | Nine hard-link steps replayed from the real journal, each checked against the disk. |
+| `cargo test -p compass-service live_resume -- --ignored --nocapture` | An **elevated** terminal; enumerates the whole volume of `%TEMP%` (NTFS) | The restart path against the real journal (`live_resume_replays_what_changed_while_nothing_was_running`): a scan is saved, files change while nothing runs, and a second run resumes from the store and replays the journal. The index must then equal the disk, and a third run must start from the end of the replay. |
 | `cargo test -p compass-service --release live_memory_breakdown -- --ignored --nocapture --test-threads=1` | An **elevated** terminal; reads a whole volume (`COMPASS_MEASURE_VOLUME`, default `C:\`) | Exact live heap after each step of the NTFS full-scan pipeline, and where the index and tree memory goes. |
 | `cargo test -p compass-service --release scan_pipeline_memory_peak -- --ignored --nocapture --test-threads=1` | No elevation; walks a tree twice (`COMPASS_MEASURE_ROOT`, default `C:\Windows`) | Peak heap of a full scan after enumeration, and the final index breakdown, on real paths. |
 
@@ -189,6 +193,17 @@ Notes:
   NTFS path failed and the service fell back to walking and notifications.
   No such warning, and live changes appearing within about 2 s, means the
   journal is in use.
+- **Check whether a start scanned or resumed.** `service.log` says
+  `resumed from the saved index in ...; replaying the changes since` when the
+  saved index was used, or `not resuming from the saved index: <reason>`
+  before a full scan (changed roots or exclusions, a replaced journal, and so
+  on). A first start has nothing to resume and scans. A healthy installed
+  service scans once; later starts resume and are complete again in about
+  1.3 s on 510k entries (see [BENCHMARKS.md](docs/BENCHMARKS.md)), and a
+  periodic scan runs only when one is due.
+- **Corrupt or newer-version `index.db`** is renamed to `index.db.bad`, with a
+  warning, and rebuilt. `index.db-wal` and `index.db-shm` sit beside the
+  database (WAL mode) and are normal.
 - **`compass status`** shows `last_full_scan_unix` (the last full scan) and
   `last_update_unix` (the last change of any kind). Watching the second one
   move is a quick way to see that live updates arrive.
@@ -196,9 +211,10 @@ Notes:
   (`Stop-Process -Id (Get-CimInstance Win32_Service -Filter "Name='CompassIndexService'").ProcessId -Force`).
   The SCM restarts it after 5 s, then after 30 s on a second failure.
 - **`uninstall` without `--purge`** deliberately keeps
-  `%ProgramFiles%\Compass` and `%ProgramData%\Compass` (index, cursors,
-  configuration, logs). `--purge` removes both. When the running CLI is the
-  installed copy, it is moved to `%TEMP%` and deleted at the next restart.
+  `%ProgramFiles%\Compass` and `%ProgramData%\Compass` (the index database
+  with its journal positions, configuration, logs). `--purge` removes both.
+  When the running CLI is the installed copy, it is moved to `%TEMP%` and
+  deleted at the next restart.
 
 ### Driving a VM over SSH
 
@@ -265,9 +281,26 @@ additions are compatible.
 
 **Changing the SQLite schema**
 
-Bump the version in `PRAGMA user_version`. The store is a startup cache: an
-older schema is discarded and rebuilt by the next full scan, so no migration
-is needed, but cover the replacement in a test.
+Raise `SCHEMA_VERSION` in `compass-core` (and the `PRAGMA user_version` in the
+table-creation script beside it). The store is a startup cache: an older
+schema is discarded and rebuilt by the next full scan, and a file that is
+corrupt or from a newer version is set aside as `index.db.bad`, so no
+migration is needed, but cover the replacement in a test.
+
+**Changing journal replay, persistence or what an index contains**
+
+A healthy volume is never rescanned, so a replay error would stay unnoticed.
+
+1. After a change to journal replay or persistence, compare a resumed index
+   with a rebuilt one on a real NTFS volume: change files while the service is
+   stopped, start it, list the index (all paths, files over 1 MiB, files
+   modified this month), run `compass index rebuild` and list again. The
+   listings must be identical. `live_resume` and `live_hard_links` (§5)
+   cover part of this on the temporary directory's volume.
+2. If a change makes an index saved by the old version unfit to continue from,
+   and the schema does not change, raise `RESUME_FORMAT` in
+   `compass-service/src/windows/scanner.rs`. A start then scans instead of
+   resuming.
 
 **Win32 FFI**
 
@@ -300,4 +333,5 @@ which silently pushed the service onto its slower fallback.
 | Win32 error **1** from an `FSCTL_*` call | NTFS did not recognize the control code; check it against the SDK (§8). |
 | `64-bit mode not compiled in` / `Invalid bfd target` | A 32-bit MinGW is first on `PATH`; put `.tools\mingw64\bin` first. |
 | CLI exit code **3** | Not an error: the index is incomplete (scan in progress, or an unresolved warning), so results may be missing entries. `compass status` lists why. |
+| `compass status` warns about the cached index, or searches return nothing right after a start | The pipe answers before the cache is loaded; results are flagged incomplete (exit code 3) until the load finishes and, after a restart, the journal replay catches up. |
 | CLI cannot connect to a foreground host | The CLI and the host must use the same `COMPASS_PIPE_NAME`. |

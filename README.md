@@ -294,9 +294,15 @@ Exit codes, useful in scripts:
 | `warnings` | open problems, e.g. inaccessible folders or skipped names |
 | `last_rescan_reason` | why the most recent recovery rescan happened, if any (informational) |
 
-The index updates itself as files change, and reconciles with a full scan every
-15 minutes. If results ever look wrong, an administrator can force a fresh scan
-with `compass index rebuild`.
+The index updates itself as files change. The installed service scans a drive
+once, when it is first started; after that it follows the drive's change
+journal, and a restart picks up from where it stopped, including whatever
+changed in between, without scanning again. It scans again by itself when it
+has to: the roots or exclusions changed, the journal was replaced or no
+longer reaches back far enough, or something could not be read or placed (a
+check every 15 minutes, while that is so). Folders it can only watch, as in
+foreground mode, are still rescanned every 15 minutes. If results ever look
+wrong, an administrator can force a fresh scan with `compass index rebuild`.
 
 ## Configuration and management
 
@@ -371,8 +377,9 @@ embedding-based content search are future work.
 
 ## Validation and current limits
 
-All 61 automated tests pass on Windows, with formatting and Clippy (warnings
-denied) clean. On Linux (checked in WSL), the service crate also passes Clippy
+All 133 automated tests pass on Windows, with formatting and Clippy (warnings
+denied) clean; 6 more are run by hand, because they need an administrator, a
+real volume or a long benchmark. On Linux (checked in WSL), the service crate also passes Clippy
 and its portable tests, and CI runs the core tests on Ubuntu. The foreground
 smoke test covers search, fuzzy matching, filters, creation, directory rename,
 deletion and restart reconciliation.
@@ -383,26 +390,31 @@ files; see [BENCHMARKS.md](docs/BENCHMARKS.md) for the measurements):
 
 - install (with and without `--no-start`) and a scan through the NTFS MFT and
   change journal: names searchable after 2 seconds, a complete index after
-  about 30;
+  about 10 (510,000 files);
 - live updates from the journal within about 2 seconds, including bursts of
   10,000 files and directory moves into, within and out of indexed folders;
-- stop and start (picking up changes made while it was stopped), automatic
-  restart after crashes, automatic start after a reboot, and
-  `compass index rebuild`;
+- stop and start (complete again in about 1.3 seconds, with the changes made
+  while it was stopped, and identical to a rebuilt index), automatic restart
+  after crashes, automatic start after a reboot, and `compass index rebuild`;
+- a damaged or newer-version database (set aside as `index.db.bad` and
+  rebuilt) and one that cannot be opened (left alone and retried);
 - searching from a standard account, while rebuilding and service management
   are refused;
-- recovery when the drive's change journal is deleted and recreated;
+- recovery when the drive's change journal is deleted and recreated, while
+  running or while stopped;
 - uninstall, with and without `--purge`.
 
 Files with several names (hard links, which Windows uses for most files in
 `C:\Windows\System32`) are found under every name and kept up to date as
-names are added, renamed or removed. One limitation remains: a name Compass
-has only seen during a full scan may show an outdated size or date after the
-file changes through another of its names, until the next full scan (within
-15 minutes). The index stores each folder name once and rebuilds paths only
-for results, so it needs about 220 bytes per entry: on a drive with 465,000
-files the service holds about 110 MiB of index and change-tracking data (see
-[BENCHMARKS.md](docs/BENCHMARKS.md#memory-after-the-redesign-2026-11-09)).
+names are added, renamed or removed, and a change made through one name
+updates the size and date shown under all of them. One limitation concerns
+sizes: a file that a program keeps open while writing to it (a log, a
+database, a virtual disk) shows the size it had when it was last closed,
+until it is closed again or the index is rebuilt. The index stores each
+folder name once and rebuilds paths only for results, so it needs about 170
+bytes per entry: on a drive with 510,000 files the service uses about 155 MiB
+of memory in all (see
+[BENCHMARKS.md](docs/BENCHMARKS.md#scans-searches-and-restarts-after-the-plan-of-2026-11-10-2026-11-11)).
 
 The live NTFS check can be run from an administrator terminal on an NTFS
 drive; it creates and removes its own temporary files:
@@ -411,10 +423,11 @@ drive; it creates and removes its own temporary files:
 cargo test -p compass-windows live_ntfs -- --ignored --nocapture
 ```
 
-The primary database currently identifies entries by normalized path. NTFS
-file-ID mappings are reconstructed at startup; saved journal cursors are
-diagnostic checkpoints rather than a complete persisted file-ID graph. The
-service periodically reconciles with a scan as well as consuming changes.
+The database identifies entries by normalized path, and keeps each drive's
+file-ID graph (every name of every file) and change-journal position beside
+them, saved together with the entries they describe; that is what a restart
+resumes from. Nothing rescans a healthy drive, so the index is as right as
+following the journal made it.
 Fixed drives with drive letters are discovered automatically. Native filenames
 that cannot be represented as Unicode are skipped with coverage warnings. These
 are v0.1 limitations to address before treating the index as a complete

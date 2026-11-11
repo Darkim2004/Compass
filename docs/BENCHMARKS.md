@@ -33,6 +33,28 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Result after the compiled query (2026-11-11)
+
+Same machine and benchmark, before and after the query work (trigram
+candidates for wildcards, the compiled matcher, the bit-parallel edit
+distance and the stored stem signatures; see
+[ARCHITECTURE.md §3.3](ARCHITECTURE.md#33-searchindex-indexrs-postingsrs)):
+
+| Search | Total hits | p95 before | p95 after |
+| --- | ---: | ---: | ---: |
+| Exact | 100 | 44.80 µs | 43.30 µs |
+| Substring | 100 | 32.90 µs | 34.90 µs |
+| Wildcard | 100 | 57.31 ms | 0.11 ms |
+| Fuzzy short | 2,000 | 44.59 ms | 2.60 ms |
+
+The wildcard (`document-0900001.*`) used to check every record; its literal
+text now selects candidates through the trigram postings. The short fuzzy
+query (`x0O`, one edit) has no usable trigrams and still visits every record,
+but reads four bytes for most of them: with the bit-parallel distance alone it
+took 10.9 ms, with the stored signatures 2.6 ms. The signatures raise the
+estimated payload from 102.9 to 106.7 MiB (4 bytes per record). Index build
+took 1.27 s (1.07 s before).
+
 ## Result after the index redesign (2026-11-09)
 
 Release benchmark on the development machine (Windows 11, GNU toolchain), one
@@ -284,3 +306,126 @@ Live updates matched the earlier run: a hard link added, written through its
 second name and removed was reflected within 2 s each time; 10,000 creates,
 the rename of their parent, 1,000 rewrites and the deletion were each
 reflected within 2 s. `kernel32.dll` was found under all 14 of its names.
+
+## Scans, searches and restarts after the plan of 2026-11-10 (2026-11-11)
+
+Same VM (6 logical CPUs, one NTFS volume), now with about 509,000 entries.
+"Before" is commit `e0f668f`; both builds were installed and measured back to
+back, with a warm file cache, by the same script. Three stages are shown:
+the first is the earlier state, the second adds batch directory listing, the
+compiled query, WAL and the reliability fixes, the third adds resuming from
+the saved index at restart.
+
+**Indexing** (from the service log; three consecutive full scans each)
+
+| Measurement | Before | Listing and query work | With resume |
+| --- | ---: | ---: | ---: |
+| Full scan: first / at restart / rebuild | 22.1 / 39.8 / 31.5 s | 9.7 / 10.5 / 10.2 s | 10.1 to 13.3 / none / 10.3 s |
+| Names searchable in a first scan | 2.2 s | 2.4 s | 2.3 s |
+| Pipe answers after `service start` | 1.3 s | 0.0 s | 0.0 s |
+| Restart: complete again | 22 to 41 s | 11.7 s | **1.3 s** |
+| `index.db` | 180.8 MiB | 180.4 MiB (+16 MiB log) | 219.5 MiB (+16 MiB log) |
+
+A scan now reads directories in batches instead of opening every entry.
+Where its 10 seconds go (log lines of one rebuild): MFT enumeration 0.7 s,
+names published after 2.1 s, 509,660 entries listed in 4.4 s, 36,789 files
+with several names read individually in 1.1 s, the store written in 1.9 s
+(2.5 s once it also holds the 458,000 names of the volume tree). The "before"
+scans vary so much because each opened half a million files.
+
+A restart no longer scans: the index is loaded (1.1 s), the volume tree is
+rebuilt from the store (0.14 s) and the journal is replayed from the saved
+position. The pipe answers at once in both newer builds, because the cache is
+loaded after the listener starts; while it loads, searches return nothing and
+say so.
+
+**Memory** (private bytes of the service; working set in parentheses)
+
+| State | Before | Listing and query work | With resume |
+| --- | ---: | ---: | ---: |
+| Peak during the first scan | 223 MiB | 225 MiB | 229 MiB |
+| Idle after the first scan | 196 (141) MiB | 154 (147) MiB | 158 (149) MiB |
+| Idle after a restart | 190 (140) MiB | 152 (148) MiB | 161 (143) MiB |
+| Peak during a rebuild | 288 MiB | 299 MiB | 313 MiB |
+| Idle after a rebuild | 199 (145) MiB | 163 (158) MiB | 154 (151) MiB |
+
+The 40 MiB of private bytes saved at idle were spare capacity, never touched
+(hence the unchanged working set): a scan trims the index to size, and the
+first insertion afterwards used to double its three largest vectors. They now
+grow by an eighth. The stored stem signatures add 2 MiB, and the names of
+second hard links, now registered at scan time, about 5 MiB.
+
+**Searches** (median of 7 whole CLI round trips; `compass --version` alone
+takes 12.2 ms with the process launcher this script uses, against 5 ms for
+the one behind the earlier tables, so compare columns, not sections)
+
+| Query | Hits | Before | After |
+| --- | ---: | ---: | ---: |
+| `--version` (process start only) | | 12.2 ms | 12.5 ms |
+| `notepad` | 277 | 13.4 ms | 13.1 ms |
+| `notepad.exe --exact` | 18 | 13.1 ms | 12.7 ms |
+| `notpad --fuzzy` | 20 | 64.9 ms | 14.6 ms |
+| `kernel32 --fuzzy` | 20 | 68.6 ms | 14.1 ms |
+| `microsoft-windows-shell --fuzzy` | 0 | 47.7 ms | 15.2 ms |
+| `--ext exe --size '>10MiB'` | 107 | 19.3 ms | 13.1 ms |
+| `--under C:\Windows\System32 --type any --limit 100` | 100 | 18.8 ms | 16.9 ms |
+| `'api-ms-*core*.dll'` | 831 | 47.6 ms | 14.4 ms |
+| `'*report*.{pdf,docx}'` | 0 | 66.9 ms | 13.4 ms |
+| `'*.dll' --limit 20` | 20 | 13.9 ms | 13.7 ms |
+| `--ext dll --limit 20` | 20 | 13.3 ms | 13.6 ms |
+| `'*.dll'` | 70,000 | 192.3 ms | 119.5 ms |
+| `--ext dll` | 70,000 | 175.5 ms | 112.1 ms |
+| `--type any` (everything) | 509,000 | 870.9 ms | 710.7 ms |
+
+Net of process start, a short fuzzy query went from about 52 ms to about
+2 ms, and a wildcard with some literal text from 35 to 55 ms down to 1 or
+2 ms. Queries that were already answered from the trigram postings, or that
+stop at a small limit, were at the floor before and still are. The two that
+return 70,000 paths are dominated by building, sending and printing the
+results; they gained from the single-pass reply serialization and from not
+looking up each name in the odd-names map.
+
+**Live updates** were unchanged: 10,000 files created in 20 folders, the
+rename of their parent, 1,000 rewrites and the deletion were each reflected
+within about 2 s, as were a hard link added and a write through its second
+name.
+
+**Resume against rebuild.** After a stop, with 500 files created, 300
+deleted with their folder, a folder of 300 renamed, 50 rewritten, a hard link
+added and a file created and deleted while the service was down, the
+restarted service was complete in 1.33 s and showed every change. Its listing
+of all 509,959 paths was then identical to the listing after an
+administrator rebuild, as were the lists of files over 1 MiB and of files
+modified this month (which depend on sizes and dates). Killed while 4,000
+files were being created, the service was restarted by the service manager,
+resumed, and had all 4,000. With the journal deleted while it was stopped,
+and with an exclusion added to `config.json`, it refused to resume (saying
+why in the log) and scanned.
+
+**After a boot.** The VM was shut down and started again some hours later.
+The service started by itself 4 s after the boot and, with a cold file
+cache, loaded 508,852 cached entries in 8.1 s and rebuilt the volume tree in
+1.2 s; it was complete 9.6 s after its start, without a scan. Eighty-nine
+minutes later it held 171.5 MiB of private bytes, and its listing of 509,476
+paths was compared with the listing after a rebuild. Seven paths were only
+in the resumed listing and 79 only in the rebuilt one. All but one were
+changes made in the 35 s between the two listings (78 paths created, one
+file moved, five deleted, by Windows components and by the listings
+themselves). The one real difference was
+`C:\$Extend\$RmMetadata\$TxfLog\$TxfLog.blf`, which the resumed index had and
+the rebuilt one did not: NTFS writes it at shutdown, so the journal reports
+it, but no directory listing shows it, so a scan does not find it. That
+rebuild, on the same cold and busy machine, took 33.9 s (2.4 s of MFT
+enumeration, 16.3 s listing, 3.9 s reading files with several names, 9.4 s
+writing the store) against about 10 s warm.
+
+**Faults.** A corrupt `index.db` and one marked with a newer schema version
+were each renamed to `index.db.bad` at start, with a warning, and the service
+ran and rebuilt the cache; a directory in the database's place was left
+alone, the index served from memory with a `persist` warning, and the warning
+cleared 62 s after the directory was removed. A stop during the cached load
+returned in 0.2 s. Over more than six hours with a healthy journal no
+periodic full scan ran and the index stayed complete; files deleted while
+open (parked by NTFS in `\$Extend\$Deleted`) no longer raise warnings. The
+write-ahead log and its index inherit the data directory's ACL (SYSTEM and
+Administrators only).
