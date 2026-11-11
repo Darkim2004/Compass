@@ -2,13 +2,12 @@
 
 use super::delta::{rescan_into, Delta};
 use super::metadata::entry_from_path;
-use super::scope::{identity, Scope};
-use super::state::{SharedState, CURSOR_ISSUE, JOURNAL_ISSUE, NON_UNICODE_NOTICE};
+use super::scope::{identity, path_is_under, Scope};
+use super::state::{SharedState, JOURNAL_ISSUE, NON_UNICODE_NOTICE};
 use super::volume::{Link, Unplaced, VolumeTree};
 use anyhow::{Context, Result};
-use compass_core::attribute;
+use compass_core::{attribute, Checkpoint, NameVisitor, VolumeChange};
 use compass_windows::{replay_usn_journal, usn_reason, UsnChange, UsnCursor};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -16,14 +15,21 @@ pub(super) struct VolumeJournal {
     volume: PathBuf,
     cursor: UsnCursor,
     tree: VolumeTree,
-    /// IDs since the last full scan whose path could not be resolved.
+    /// IDs whose latest record could not be placed (since the last full
+    /// scan). One leaves the set when a later record places or deletes it.
     unresolved: HashSet<u64>,
+    /// Directories renamed, since the last full scan, from a path that
+    /// could not be worked out: whatever the index held there is stale,
+    /// and only a full scan removes it.
+    lost_origins: usize,
     /// IDs since the last full scan skipped for non-Unicode names.
     non_unicode: HashSet<u64>,
     /// The name each in-progress rename started from, taken from its
     /// old-name record until the matching new-name record arrives (possibly
     /// in a later buffer).
     renaming: HashMap<u64, Link>,
+    /// The cursor the store holds for this volume, once it holds one.
+    saved: Option<UsnCursor>,
 }
 
 impl VolumeJournal {
@@ -33,8 +39,20 @@ impl VolumeJournal {
             cursor,
             tree,
             unresolved: HashSet::new(),
+            lost_origins: 0,
             non_unicode: HashSet::new(),
             renaming: HashMap::new(),
+            saved: None,
+        }
+    }
+
+    /// A journal picked up where an earlier run of the host left it: the
+    /// tree and the cursor are the ones the store holds.
+    pub(super) fn resumed(volume: PathBuf, cursor: UsnCursor, mut tree: VolumeTree) -> Self {
+        tree.track_changes();
+        Self {
+            saved: Some(cursor),
+            ..Self::new(volume, cursor, tree)
         }
     }
 
@@ -42,13 +60,55 @@ impl VolumeJournal {
     pub(super) fn volume(&self) -> &Path {
         &self.volume
     }
-}
 
-#[derive(Serialize, Deserialize)]
-struct SavedCursor {
-    volume: String,
-    journal_id: u64,
-    next_usn: i64,
+    /// The name the store knows this volume by.
+    pub(super) fn volume_key(volume: &Path) -> String {
+        identity(volume)
+    }
+
+    /// How far the journal has been applied, for the store.
+    pub(super) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            volume: Self::volume_key(&self.volume),
+            root_id: self.tree.root_id(),
+            journal_id: self.cursor.journal_id,
+            next_usn: self.cursor.next_usn,
+        }
+    }
+
+    /// Whether the store is behind: records were read, or names changed,
+    /// since this volume was last saved.
+    pub(super) fn unsaved(&self) -> bool {
+        self.saved != Some(self.cursor) || self.tree.has_changes()
+    }
+
+    /// What the records read since the last save changed besides entries.
+    /// It is handed over once: the caller saves it with those entries, or
+    /// failing that saves the whole volume later.
+    pub(super) fn take_change(&mut self) -> VolumeChange {
+        self.saved = Some(self.cursor);
+        VolumeChange {
+            checkpoint: self.checkpoint(),
+            files: self.tree.take_changes(),
+        }
+    }
+
+    /// The whole volume was just saved as it is now.
+    pub(super) fn saved_whole(&mut self) {
+        self.saved = Some(self.cursor);
+        self.tree.track_changes();
+    }
+
+    /// Every name of every file on the volume; see `VolumeTree::for_each_name`.
+    pub(super) fn for_each_name(&self, visit: &mut NameVisitor<'_>) {
+        self.tree.for_each_name(visit);
+    }
+
+    /// Whether some record since the last full scan could not be placed, so
+    /// that the index may be missing a change until the next one.
+    pub(super) fn has_unresolved(&self) -> bool {
+        !self.unresolved.is_empty() || self.lost_origins > 0
+    }
 }
 
 /// Read one buffer from every journal; returns the delta and whether any
@@ -113,12 +173,14 @@ fn apply_usn_change(
         }
         journal.tree.remove(id);
         stat_cache.remove(&id);
+        // Nothing is left to place: a record that could not be placed
+        // earlier described a file that no longer exists.
+        journal.unresolved.remove(&id);
         journal.non_unicode.remove(&id);
         journal.renaming.remove(&id);
         return;
     }
     if change.file_attributes & attribute::DIRECTORY != 0 {
-        journal.renaming.remove(&id);
         apply_directory_change(journal, change, scope, delta, stat_cache);
     } else {
         apply_file_change(journal, change, link, scope, delta, stat_cache);
@@ -211,6 +273,10 @@ fn refresh_links(
         if !scope.contains(&path) {
             continue;
         }
+        if awaits_deletion(&journal.volume, &path) {
+            delta.remove(&path);
+            continue;
+        }
         match entry_from_path(&path, &link.name, change.file_attributes) {
             Ok(entry) => delta.upsert(entry),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -229,8 +295,19 @@ fn refresh_links(
         }
     }
     if record_placed {
+        // Whatever could not be placed before, the file is indexed now.
+        journal.unresolved.remove(&id);
         journal.non_unicode.remove(&id);
     }
+}
+
+/// NTFS moves a file that is deleted while still open into
+/// `$Extend$Deleted` until its last handle closes. For every other
+/// purpose the file is already gone (it cannot even be opened: the attempt
+/// fails with access denied), so such a path is never indexed and never
+/// reported as unreadable. Its delete record follows.
+fn awaits_deletion(volume: &Path, path: &Path) -> bool {
+    path_is_under(path, &volume.join("$Extend").join("$Deleted"))
 }
 
 /// Directories have exactly one name, so a changed name is a move.
@@ -242,7 +319,33 @@ fn apply_directory_change(
     stat_cache: &mut HashSet<u64>,
 ) {
     let id = change.file_reference_number;
-    let previous = journal.tree.known_path(id);
+    let renamed = change.reason & usn_reason::RENAME_NEW_NAME != 0;
+    // Where the directory was. A rename says so itself: its old-name record
+    // carries the old parent and name, which locate the old path even when
+    // the tree does not know the directory, or knows it below an ancestor
+    // it has no path for. Only the old *parent* is ever looked up in the
+    // file system. Asking it about the directory itself would return the
+    // path the directory has now, after the rename, and the move would go
+    // unnoticed.
+    let old_name = if renamed {
+        journal.renaming.remove(&id)
+    } else {
+        None
+    };
+    let mut origin_lost = false;
+    let previous = match old_name {
+        Some(old) => match journal.tree.link_path(&old, &journal.volume) {
+            Ok(path) => Some(path),
+            Err(unplaced) => {
+                origin_lost = unplaced == Unplaced::Unknown;
+                journal.tree.known_path(id)
+            }
+        },
+        None => journal.tree.known_path(id),
+    };
+    // A renamed directory of unknown origin still has contents that
+    // belong at its new path.
+    let arrived = renamed && previous.is_none();
     journal.tree.insert(
         id,
         change.parent_file_reference_number,
@@ -264,6 +367,11 @@ fn apply_directory_change(
         }
     };
     journal.non_unicode.remove(&id);
+    journal.unresolved.remove(&id);
+    if origin_lost && arrived {
+        // Whatever the index holds at the old path cannot be removed.
+        journal.lost_origins += 1;
+    }
     // Exact comparison, so a case-only rename also re-paths descendants.
     let moved_from = previous.filter(|previous| *previous != path);
     if let Some(previous) = &moved_from {
@@ -275,14 +383,19 @@ fn apply_directory_change(
     if !scope.contains(&path) {
         return;
     }
-    if !stat_cache.insert(id) && moved_from.is_none() {
+    if awaits_deletion(&journal.volume, &path) {
+        delta.remove(&path);
+        return;
+    }
+    let entered = moved_from.is_some() || arrived;
+    if !stat_cache.insert(id) && !entered {
         return;
     }
     match entry_from_path(&path, &change.name, change.file_attributes) {
         Ok(entry) => {
             let is_dir = entry.is_dir;
             delta.upsert(entry);
-            if is_dir && moved_from.is_some() {
+            if is_dir && entered {
                 // Descendants' paths changed (or entered the scope).
                 rescan_into(&path, scope, delta);
             }
@@ -304,11 +417,11 @@ pub(super) fn record_journal_counts(shared: &SharedState, journals: &[VolumeJour
             let volume = identity(&journal.volume);
             state.set_issue(
                 format!("{JOURNAL_ISSUE}{volume}"),
-                (!journal.unresolved.is_empty()).then(|| {
+                journal.has_unresolved().then(|| {
                     format!(
                         "{} changed entries under {} could not be placed; the next periodic \
                          scan will reconcile them",
-                        journal.unresolved.len(),
+                        journal.unresolved.len() + journal.lost_origins,
                         journal.volume.display()
                     )
                 }),
@@ -325,37 +438,6 @@ pub(super) fn record_journal_counts(shared: &SharedState, journals: &[VolumeJour
             );
         }
     }
-}
-
-pub(super) fn record_cursor_save(shared: &SharedState, result: Result<()>) {
-    if let Ok(mut state) = shared.write() {
-        state.set_issue(
-            CURSOR_ISSUE,
-            result
-                .err()
-                .map(|err| format!("cannot save USN cursors: {err:#}")),
-        );
-    }
-}
-
-pub(super) fn save_journal_cursors(
-    data_directory: &Path,
-    journals: &[VolumeJournal],
-) -> Result<()> {
-    let cursors = journals
-        .iter()
-        .map(|journal| SavedCursor {
-            volume: journal.volume.to_string_lossy().into_owned(),
-            journal_id: journal.cursor.journal_id,
-            next_usn: journal.cursor.next_usn,
-        })
-        .collect::<Vec<_>>();
-    let bytes = serde_json::to_vec(&cursors).context("serialize USN cursors")?;
-    let path = data_directory.join("usn-cursors.json");
-    let temporary = data_directory.join("usn-cursors.json.tmp");
-    std::fs::write(&temporary, bytes).context("write USN cursor file")?;
-    std::fs::rename(&temporary, &path).context("replace USN cursor file")?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -486,6 +568,33 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_could_not_be_placed_is_settled_by_a_later_one() {
+        let temp = TempDir::new();
+        std::fs::write(temp.0.join("found.txt"), "x").unwrap();
+        let mut journal = journal_at(&temp.0);
+        let roots = vec![temp.0.clone()];
+        // Two files in a directory nothing can place (it was deleted before
+        // its records were read, say).
+        let lost = |id| file(id, BOGUS_ID, "lost.txt", usn_reason::FILE_CREATE);
+        apply_all(&mut journal, &roots, &[lost(60), lost(61)]);
+        assert_eq!(journal.unresolved.len(), 2);
+        // One is deleted: there is nothing left to place.
+        let deleted = file(60, BOGUS_ID, "lost.txt", usn_reason::FILE_DELETE);
+        apply_all(&mut journal, &roots, &[deleted]);
+        assert_eq!(journal.unresolved.len(), 1);
+        // The other turns up somewhere known (a rename without its old
+        // name is a move from its one known name) and is indexed there.
+        let parts = apply_all(
+            &mut journal,
+            &roots,
+            &[file(61, ROOT_ID, "found.txt", usn_reason::RENAME_NEW_NAME)],
+        )
+        .finish();
+        assert_eq!(upserted(&parts), vec![key(&temp.0.join("found.txt"))]);
+        assert!(!journal.has_unresolved());
+    }
+
+    #[test]
     fn records_outside_the_roots_are_ignored() {
         let temp = TempDir::new();
         let scope = temp.0.join("scope");
@@ -505,6 +614,219 @@ mod tests {
         assert!(path_eq(
             Path::new(&parts.upserts[0].path),
             &scope.join("in.txt")
+        ));
+    }
+
+    /// A temporary directory under the path the file system itself gives
+    /// for it, which is what resolving a file ID returns (the `TEMP`
+    /// variable may hold a short 8.3 spelling).
+    fn real_temp() -> (TempDir, PathBuf) {
+        let temp = TempDir::new();
+        let real = std::fs::canonicalize(&temp.0).unwrap();
+        let real = real.to_string_lossy();
+        let real = PathBuf::from(real.strip_prefix(r"\\?\").unwrap_or(&real));
+        (temp, real)
+    }
+
+    fn directory(id: u64, parent: u64, name: &str, reason: u32) -> UsnChange {
+        change(id, parent, name, reason, true)
+    }
+
+    /// `parent\new\a.txt` on disk: `parent\old` was just renamed. Returns
+    /// the root and the real file IDs of `parent` and the renamed
+    /// directory.
+    fn renamed_directory_fixture() -> (TempDir, PathBuf, u64, u64) {
+        use compass_windows::file_reference_number;
+        let (temp, root) = real_temp();
+        let parent = root.join("parent");
+        std::fs::create_dir_all(parent.join("old")).unwrap();
+        std::fs::write(parent.join("old").join("a.txt"), "a").unwrap();
+        std::fs::rename(parent.join("old"), parent.join("new")).unwrap();
+        let parent_id = file_reference_number(&parent).unwrap();
+        let moved_id = file_reference_number(&parent.join("new")).unwrap();
+        (temp, root, parent_id, moved_id)
+    }
+
+    #[test]
+    fn a_directory_renamed_below_a_parent_the_tree_cannot_place_is_moved() {
+        // The tree knows the directory, but not its parent: the parent's
+        // path comes from the file system (an anchor). The directory's old
+        // path must come from the rename's old-name record, because the
+        // file system only knows where the directory is now.
+        let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
+        let mut journal = journal_at(&root);
+        journal.tree.insert(moved_id, parent_id, "old", true);
+        assert_eq!(journal.tree.known_path(moved_id), None);
+        let roots = vec![root.clone()];
+        let parts = apply_all(
+            &mut journal,
+            &roots,
+            &[
+                directory(moved_id, parent_id, "old", usn_reason::RENAME_OLD_NAME),
+                directory(moved_id, parent_id, "new", usn_reason::RENAME_NEW_NAME),
+                directory(
+                    moved_id,
+                    parent_id,
+                    "new",
+                    usn_reason::RENAME_NEW_NAME | usn_reason::CLOSE,
+                ),
+            ],
+        )
+        .finish();
+        let parent = root.join("parent");
+        assert_eq!(removed(&parts), vec![key(&parent.join("old"))]);
+        assert_eq!(
+            upserted(&parts),
+            vec![
+                key(&parent.join("new")),
+                key(&parent.join("new").join("a.txt"))
+            ]
+        );
+        assert!(journal.unresolved.is_empty());
+        assert!(journal.renaming.is_empty());
+        assert_eq!(
+            journal.tree.known_path(moved_id).map(|path| key(&path)),
+            Some(key(&parent.join("new")))
+        );
+    }
+
+    #[test]
+    fn a_renamed_directory_the_tree_never_knew_is_moved_by_its_rename_records() {
+        // Created and renamed before the enumeration reached it, say.
+        let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
+        let mut journal = journal_at(&root);
+        let roots = vec![root.clone()];
+        let parts = apply_all(
+            &mut journal,
+            &roots,
+            &[
+                directory(moved_id, parent_id, "old", usn_reason::RENAME_OLD_NAME),
+                directory(moved_id, parent_id, "new", usn_reason::RENAME_NEW_NAME),
+            ],
+        )
+        .finish();
+        let parent = root.join("parent");
+        assert_eq!(removed(&parts), vec![key(&parent.join("old"))]);
+        assert_eq!(
+            upserted(&parts),
+            vec![
+                key(&parent.join("new")),
+                key(&parent.join("new").join("a.txt"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_renamed_directory_of_unknown_origin_still_has_its_contents_indexed() {
+        // Only the new-name record is seen (the old-name record preceded
+        // the cursor) and the tree does not know the directory, so there
+        // is no old path to remove. Its contents are indexed where it is
+        // now, once: the close record that follows repeats the new name.
+        let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
+        let mut journal = journal_at(&root);
+        let roots = vec![root.clone()];
+        let parent = root.join("parent");
+        let scope = Scope {
+            roots: &roots,
+            exclusions: &[],
+            cancel: &NEVER_CANCELLED,
+        };
+        let mut delta = Delta::default();
+        let mut stat_cache = HashSet::new();
+        let new_name = directory(moved_id, parent_id, "new", usn_reason::RENAME_NEW_NAME);
+        apply_usn_change(&mut journal, &new_name, &scope, &mut delta, &mut stat_cache);
+        let parts = delta.finish();
+        assert!(parts.removals.is_empty(), "{:?}", parts.removals);
+        assert_eq!(
+            upserted(&parts),
+            vec![
+                key(&parent.join("new")),
+                key(&parent.join("new").join("a.txt"))
+            ]
+        );
+        assert!(journal.unresolved.is_empty());
+
+        // The close record finds the directory where the tree has it now.
+        std::fs::remove_file(parent.join("new").join("a.txt")).unwrap();
+        let mut delta = Delta::default();
+        let closed = directory(
+            moved_id,
+            parent_id,
+            "new",
+            usn_reason::RENAME_NEW_NAME | usn_reason::CLOSE,
+        );
+        apply_usn_change(&mut journal, &closed, &scope, &mut delta, &mut stat_cache);
+        assert!(delta.is_empty(), "the directory was walked a second time");
+    }
+
+    #[test]
+    fn a_rename_from_a_parent_nothing_can_place_is_counted_as_unresolved() {
+        let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
+        let mut journal = journal_at(&root);
+        let roots = vec![root.clone()];
+        let parts = apply_all(
+            &mut journal,
+            &roots,
+            &[
+                directory(moved_id, BOGUS_ID, "old", usn_reason::RENAME_OLD_NAME),
+                directory(moved_id, parent_id, "new", usn_reason::RENAME_NEW_NAME),
+            ],
+        )
+        .finish();
+        // The destination is indexed; the origin is left for a full scan.
+        assert!(parts.removals.is_empty(), "{:?}", parts.removals);
+        assert_eq!(upserted(&parts).len(), 2);
+        assert!(journal.has_unresolved());
+        // Later records for the directory do not settle it: the stale
+        // entries are at the old path, wherever that was.
+        std::fs::remove_dir_all(root.join("parent").join("new")).unwrap();
+        let deleted = directory(moved_id, parent_id, "new", usn_reason::FILE_DELETE);
+        apply_all(&mut journal, &roots, &[deleted]);
+        assert!(journal.has_unresolved());
+    }
+
+    #[test]
+    fn files_awaiting_deletion_are_dropped_without_a_warning() {
+        let temp = TempDir::new();
+        let holding = temp.0.join("$Extend").join("$Deleted");
+        std::fs::create_dir_all(&holding).unwrap();
+        std::fs::create_dir_all(temp.0.join("docs")).unwrap();
+        // A file deleted while open is renamed into the holding directory;
+        // there it cannot be opened, which used to raise a warning that
+        // stayed until the file was finally gone.
+        std::fs::write(holding.join("00030000000012AB"), "x").unwrap();
+        let mut journal = journal_at(&temp.0);
+        journal.tree.insert(2, ROOT_ID, "docs", true);
+        journal.tree.insert(3, ROOT_ID, "$Extend", true);
+        journal.tree.insert(4, 3, "$Deleted", true);
+        journal
+            .tree
+            .add_link(FILE, Link::new(2, "report.txt", true));
+        let roots = vec![temp.0.clone()];
+        let parts = apply_all(
+            &mut journal,
+            &roots,
+            &[
+                file(FILE, 2, "report.txt", usn_reason::RENAME_OLD_NAME),
+                file(FILE, 4, "00030000000012AB", usn_reason::RENAME_NEW_NAME),
+                file(FILE, 4, "00030000000012AB", usn_reason::BASIC_INFO_CHANGE),
+            ],
+        )
+        .finish();
+        assert!(parts.upserts.is_empty(), "{:?}", parts.upserts);
+        assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
+        assert!(removed(&parts).contains(&key(&temp.0.join("docs").join("report.txt"))));
+        assert!(awaits_deletion(
+            Path::new("C:\\"),
+            Path::new("c:\\$EXTEND\\$deleted\\0003")
+        ));
+        assert!(!awaits_deletion(
+            Path::new("C:\\"),
+            Path::new("C:\\Users\\$Extend\\$Deleted\\0003")
+        ));
+        assert!(!awaits_deletion(
+            Path::new("C:\\"),
+            Path::new("C:\\$Extend\\$Deleted-not")
         ));
     }
 
@@ -547,6 +869,216 @@ mod tests {
 
     fn file(id: u64, parent: u64, name: &str, reason: u32) -> UsnChange {
         change(id, parent, name, reason, false)
+    }
+
+    fn saved_tree(
+        persistence: &mut crate::windows::persistence::Persistence,
+        journal: &VolumeJournal,
+    ) -> VolumeTree {
+        let saved = persistence.saved().expect("saved state");
+        assert_eq!(saved.checkpoints, vec![journal.checkpoint()]);
+        persistence
+            .load_tree(&saved.checkpoints[0], journal.volume.clone(), || true)
+            .unwrap()
+            .expect("not interrupted")
+    }
+
+    #[test]
+    fn a_volume_is_saved_and_restored_with_its_names_and_position() {
+        use crate::windows::persistence::{Notes, Persistence};
+        use compass_core::Store;
+
+        let (temp, mut journal) = linked_fixture();
+        journal.tree.add_link(FILE, Link::new(TWO, "b.txt", true));
+        journal
+            .tree
+            .add_link(40, Link::new(ONE, "\u{FFFD}.bin", false));
+        journal.cursor = UsnCursor {
+            journal_id: 9,
+            next_usn: 1_234,
+        };
+        assert!(journal.unsaved());
+        let mut persistence = Persistence::new(Store::in_memory().unwrap());
+        let notes = Notes {
+            scope: "everything",
+            resumable: true,
+            full_scan_unix: Some(42),
+        };
+        let entries = || vec![crate::test_support::entry("C:\\one\\a.txt")];
+        persistence
+            .replace_all(entries, std::slice::from_mut(&mut journal), &notes)
+            .unwrap();
+        assert!(!journal.unsaved());
+
+        let saved = persistence.saved().unwrap();
+        assert!(saved.resumable);
+        assert_eq!(saved.scope, "everything");
+        assert_eq!(saved.full_scan_unix, Some(42));
+        assert_eq!(saved.checkpoints[0].next_usn, 1_234);
+        assert_eq!(saved.checkpoints[0].root_id, ROOT_ID);
+        let restored = saved_tree(&mut persistence, &journal);
+        for id in [ONE, TWO, FILE, 40] {
+            assert_eq!(restored.links(id), journal.tree.links(id), "names of {id}");
+        }
+        assert_eq!(
+            restored.known_path(FILE),
+            Some(temp.0.join("one").join("a.txt"))
+        );
+        assert_eq!(restored.links(FILE).len(), 2);
+
+        // A scan that left something out, or indexed nothing through a
+        // journal, is not to be resumed.
+        let incomplete = Notes {
+            resumable: false,
+            ..notes
+        };
+        persistence
+            .replace_all(entries, std::slice::from_mut(&mut journal), &incomplete)
+            .unwrap();
+        assert!(!persistence.saved().unwrap().resumable);
+        let complete = Notes {
+            scope: "everything",
+            resumable: true,
+            full_scan_unix: Some(42),
+        };
+        persistence
+            .replace_all(entries, &mut [], &complete)
+            .unwrap();
+        let saved = persistence.saved().unwrap();
+        assert!(!saved.resumable && saved.checkpoints.is_empty());
+    }
+
+    #[test]
+    fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
+        use crate::windows::persistence::{commit_delta, Notes, Persistence};
+        use crate::windows::state::State;
+        use compass_core::Store;
+        use std::sync::{Arc, RwLock};
+
+        let (temp, mut journal) = linked_fixture();
+        let a = temp.0.join("one").join("a.txt");
+        let b = temp.0.join("two").join("b.txt");
+        let roots = vec![temp.0.clone()];
+        let shared = Arc::new(RwLock::new(State::new(Vec::new())));
+        shared
+            .write()
+            .unwrap()
+            .finish_full_scan(crate::windows::state::FullScan {
+                index: compass_core::SearchIndex::default(),
+                warnings: Vec::new(),
+                notices: Vec::new(),
+                complete: true,
+                rescan_reason: None,
+                persist_error: None,
+            });
+        let mut persistence = Persistence::new(Store::in_memory().unwrap());
+        let notes = Notes {
+            scope: "everything",
+            resumable: true,
+            full_scan_unix: Some(42),
+        };
+        persistence
+            .replace_all(Vec::new, std::slice::from_mut(&mut journal), &notes)
+            .unwrap();
+
+        // A batch that adds a hard link: the entries, the file's names and
+        // the position are saved together.
+        std::fs::hard_link(&a, &b).unwrap();
+        let record = file(FILE, TWO, "b.txt", usn_reason::HARD_LINK_CHANGE);
+        let delta = apply_all(&mut journal, &roots, &[record]);
+        journal.cursor.next_usn = 2_000;
+        assert!(journal.unsaved());
+        commit_delta(
+            &shared,
+            &mut persistence,
+            delta,
+            std::slice::from_mut(&mut journal),
+            true,
+        );
+        assert!(!journal.unsaved());
+        assert_eq!(shared.read().unwrap().status().indexed_entries, 2);
+        let saved = persistence.saved().unwrap();
+        assert!(saved.resumable);
+        assert_eq!(saved.checkpoints[0].next_usn, 2_000);
+        assert_eq!(saved_tree(&mut persistence, &journal).links(FILE).len(), 2);
+
+        // Nothing read, nothing changed: nothing to save.
+        commit_delta(
+            &shared,
+            &mut persistence,
+            Delta::default(),
+            std::slice::from_mut(&mut journal),
+            true,
+        );
+        assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 2_000);
+
+        // A batch that changes no entry still moves the position and the
+        // names: here the file's last name goes while its paths are
+        // already gone from the index.
+        std::fs::remove_file(&a).unwrap();
+        std::fs::remove_file(&b).unwrap();
+        let delta = apply_all(
+            &mut journal,
+            &roots,
+            &[file(FILE, ONE, "a.txt", usn_reason::FILE_DELETE)],
+        );
+        journal.cursor.next_usn = 3_000;
+        commit_delta(
+            &shared,
+            &mut persistence,
+            delta,
+            std::slice::from_mut(&mut journal),
+            true,
+        );
+        assert_eq!(shared.read().unwrap().status().indexed_entries, 0);
+        assert!(saved_tree(&mut persistence, &journal)
+            .links(FILE)
+            .is_empty());
+        assert!(persistence.saved().unwrap().resumable);
+
+        // A record that cannot be placed leaves the index possibly missing
+        // a change: the saved state is no longer one to resume from.
+        let lost = file(60, BOGUS_ID, "lost.txt", usn_reason::FILE_CREATE);
+        let delta = apply_all(&mut journal, &roots, &[lost]);
+        assert!(delta.is_empty() && journal.has_unresolved());
+        journal.cursor.next_usn = 4_000;
+        commit_delta(
+            &shared,
+            &mut persistence,
+            delta,
+            std::slice::from_mut(&mut journal),
+            true,
+        );
+        let saved = persistence.saved().unwrap();
+        assert!(!saved.resumable);
+        assert_eq!(saved.checkpoints[0].next_usn, 4_000);
+        assert_eq!(saved_tree(&mut persistence, &journal).links(60).len(), 1);
+
+        // That file is deleted: nothing is outstanding any more, and the
+        // saved state may be resumed from again. Not, though, when some
+        // root is not followed through a journal.
+        let deleted = file(60, BOGUS_ID, "lost.txt", usn_reason::FILE_DELETE);
+        let delta = apply_all(&mut journal, &roots, &[deleted]);
+        journal.cursor.next_usn = 5_000;
+        commit_delta(
+            &shared,
+            &mut persistence,
+            delta,
+            std::slice::from_mut(&mut journal),
+            false,
+        );
+        assert!(!persistence.saved().unwrap().resumable);
+        journal.cursor.next_usn = 6_000;
+        commit_delta(
+            &shared,
+            &mut persistence,
+            Delta::default(),
+            std::slice::from_mut(&mut journal),
+            true,
+        );
+        let saved = persistence.saved().unwrap();
+        assert!(saved.resumable);
+        assert_eq!(saved.checkpoints[0].next_usn, 6_000);
     }
 
     #[test]

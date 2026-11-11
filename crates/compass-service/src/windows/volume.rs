@@ -1,8 +1,8 @@
 //! In-memory namespace of an NTFS volume, keyed by file reference number.
 
-use compass_core::{attribute, Entry};
+use compass_core::{attribute, Entry, FileName, NameVisitor};
 use compass_windows::{path_from_file_reference, VolumeSnapshot};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Deeper parent chains than this are treated as corrupt (or cyclic).
@@ -83,6 +83,10 @@ pub(super) struct VolumeTree {
     extra_links: HashMap<u64, Vec<Link>>,
     /// Paths of directories missing from `nodes`, resolved by file ID.
     anchors: HashMap<u64, PathBuf>,
+    /// Files whose names changed since the tree was last saved, once
+    /// `track_changes` has been called; a full scan builds the tree without
+    /// tracking, because it is then saved whole.
+    changed: Option<HashSet<u64>>,
 }
 
 impl VolumeTree {
@@ -95,6 +99,99 @@ impl VolumeTree {
             name_garbage: 0,
             extra_links: HashMap::new(),
             anchors: HashMap::new(),
+            changed: None,
+        }
+    }
+
+    pub(super) fn root_id(&self) -> u64 {
+        self.root_id
+    }
+
+    /// Rebuild a saved tree. `load` hands over every saved name with its
+    /// file's ID, a file's names together and first known first, and
+    /// returns false if it was interrupted (the tree is then discarded).
+    pub(super) fn restore<E>(
+        root: PathBuf,
+        root_id: u64,
+        load: impl FnOnce(&mut dyn FnMut(u64, FileName)) -> Result<bool, E>,
+    ) -> Result<Option<Self>, E> {
+        let mut tree = Self::new(root, root_id);
+        let finished = load(&mut |id, name| {
+            let link = Link {
+                parent: name.parent,
+                name: name.name.into_boxed_str(),
+                unicode: name.unicode,
+            };
+            if tree.nodes.contains_key(&id) {
+                tree.extra_links.entry(id).or_default().push(link);
+            } else {
+                tree.set_node(id, &link);
+            }
+        })?;
+        if !finished {
+            return Ok(None);
+        }
+        tree.names.shrink_to_fit();
+        tree.nodes.shrink_to_fit();
+        tree.extra_links.shrink_to_fit();
+        Ok(Some(tree))
+    }
+
+    /// Every name of every file, a file's names one after another, first
+    /// known first: what `restore` rebuilds the tree from.
+    pub(super) fn for_each_name(&self, visit: &mut NameVisitor<'_>) {
+        // In the order the store keeps them (IDs as signed integers), so
+        // that saving appends to its table instead of inserting at random.
+        let mut ids: Vec<u64> = self.nodes.keys().copied().collect();
+        ids.sort_unstable_by_key(|&id| id as i64);
+        for id in ids {
+            let node = &self.nodes[&id];
+            visit(id, node.parent, self.name(node), node.unicode);
+            for link in self.extra_links.get(&id).into_iter().flatten() {
+                visit(id, link.parent, &link.name, link.unicode);
+            }
+        }
+    }
+
+    /// Start recording which files' names change, from nothing: the tree
+    /// as it is now has just been saved.
+    pub(super) fn track_changes(&mut self) {
+        self.changed = Some(HashSet::new());
+    }
+
+    pub(super) fn has_changes(&self) -> bool {
+        self.changed
+            .as_ref()
+            .is_some_and(|changed| !changed.is_empty())
+    }
+
+    /// The files whose names changed since the last call (or since
+    /// tracking began), each with all the names it has now; none means the
+    /// file is gone.
+    pub(super) fn take_changes(&mut self) -> Vec<(u64, Vec<FileName>)> {
+        let Some(changed) = self.changed.as_mut() else {
+            return Vec::new();
+        };
+        let ids: Vec<u64> = changed.drain().collect();
+        ids.into_iter()
+            .map(|id| {
+                let names = self
+                    .links(id)
+                    .into_iter()
+                    .map(|link| FileName {
+                        parent: link.parent,
+                        name: link.name.into_string(),
+                        unicode: link.unicode,
+                    })
+                    .collect();
+                (id, names)
+            })
+            .collect()
+    }
+
+    fn touch(&mut self, id: u64) {
+        if let Some(changed) = self.changed.as_mut() {
+            changed.insert(id);
         }
     }
 
@@ -337,6 +434,16 @@ impl VolumeTree {
     /// Give `id` exactly one name, dropping any others. Used for
     /// directories, which cannot have hard links.
     pub(super) fn insert(&mut self, id: u64, parent: u64, name: &str, unicode: bool) {
+        // Most records for a directory repeat the name it already has.
+        let unchanged = !self.extra_links.contains_key(&id)
+            && self
+                .nodes
+                .get(&id)
+                .is_some_and(|node| node.unicode == unicode && self.node_is(node, parent, name));
+        if unchanged {
+            return;
+        }
+        self.touch(id);
         self.anchors.remove(&id);
         self.extra_links.remove(&id);
         self.set_node(id, &Link::new(parent, name, unicode));
@@ -344,6 +451,7 @@ impl VolumeTree {
 
     /// Forget `id` and all its names.
     pub(super) fn remove(&mut self, id: u64) {
+        self.touch(id);
         self.drop_node(id);
         self.extra_links.remove(&id);
         self.anchors.remove(&id);
@@ -379,6 +487,7 @@ impl VolumeTree {
         if self.has_link(id, link.parent, &link.name) {
             return false;
         }
+        self.touch(id);
         self.anchors.remove(&id);
         if self.nodes.contains_key(&id) {
             self.extra_links.entry(id).or_default().push(link);
@@ -386,6 +495,25 @@ impl VolumeTree {
             self.set_node(id, &link);
         }
         true
+    }
+
+    /// Record a name under which `id` was found on disk. Returns true when
+    /// the name is new to the tree and the file is now known under more
+    /// than one: a hard link. Nothing is allocated for a name the tree
+    /// already has, which is nearly every one.
+    pub(super) fn note_name(&mut self, id: u64, parent: u64, name: &str) -> bool {
+        if self.has_link(id, parent, name) {
+            return false;
+        }
+        let had_another = self.nodes.contains_key(&id);
+        self.add_link(id, Link::new(parent, name, true));
+        had_another
+    }
+
+    /// Whether `id` is known under more than one name.
+    #[cfg(test)]
+    pub(super) fn has_several_names(&self, id: u64) -> bool {
+        self.extra_links.contains_key(&id)
     }
 
     /// `add_link` without giving up `link`; its name is copied into the
@@ -406,6 +534,9 @@ impl VolumeTree {
         if let Some(extra) = self.extra_links.get_mut(&id) {
             if let Some(index) = extra.iter().position(|link| link.is(parent, name)) {
                 extra.swap_remove(index);
+                if let Some(changed) = self.changed.as_mut() {
+                    changed.insert(id);
+                }
                 if extra.is_empty() {
                     self.extra_links.remove(&id);
                 }
@@ -419,6 +550,7 @@ impl VolumeTree {
         {
             return false;
         }
+        self.touch(id);
         match self.extra_links.get_mut(&id).and_then(Vec::pop) {
             Some(promoted) => {
                 if self.extra_links.get(&id).is_some_and(Vec::is_empty) {
@@ -510,6 +642,103 @@ mod tests {
         tree.add_link(31, Link::new(11, "y", true));
         tree.insert(31, 10, "z", true);
         assert_eq!(tree.links(31), vec![Link::new(10, "z", true)]);
+    }
+
+    #[test]
+    fn names_found_on_disk_are_noted_and_second_names_reported() {
+        let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
+        tree.insert(10, 5, "one", true);
+        tree.insert(11, 5, "two", true);
+        tree.add_link(30, Link::new(10, "a.dll", true));
+        // The name the enumeration gave: nothing new.
+        assert!(!tree.note_name(30, 10, "a.dll"));
+        assert!(!tree.has_several_names(30));
+        // A second name is a hard link, reported once.
+        assert!(tree.note_name(30, 11, "a.dll"));
+        assert!(!tree.note_name(30, 11, "a.dll"));
+        assert!(tree.has_several_names(30));
+        assert_eq!(tree.links(30).len(), 2);
+        // A file the enumeration did not have gets its first name.
+        assert!(!tree.note_name(31, 10, "new.txt"));
+        assert_eq!(tree.known_path(31), Some(PathBuf::from("C:\\one\\new.txt")));
+        assert!(tree.note_name(31, 11, "new-too.txt"));
+    }
+
+    #[test]
+    fn changes_are_tracked_once_asked_for_and_a_tree_restores_from_its_names() {
+        let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
+        tree.insert(10, 5, "one", true);
+        tree.insert(11, 5, "two", true);
+        tree.add_link(30, Link::new(10, "a.txt", true));
+        tree.add_link(30, Link::new(11, "b.txt", true));
+        tree.add_link(31, Link::new(10, "\u{FFFD}.bin", false));
+        // Built by a scan: saved whole, so nothing is tracked yet.
+        assert!(!tree.has_changes() && tree.take_changes().is_empty());
+
+        let restore = |tree: &VolumeTree| {
+            let mut names: Vec<(u64, FileName)> = Vec::new();
+            tree.for_each_name(&mut |id, parent, name, unicode| {
+                names.push((
+                    id,
+                    FileName {
+                        parent,
+                        name: name.into(),
+                        unicode,
+                    },
+                ));
+            });
+            VolumeTree::restore(PathBuf::from("C:\\"), tree.root_id(), |restore| {
+                for (id, name) in names {
+                    restore(id, name);
+                }
+                Ok::<bool, ()>(true)
+            })
+            .unwrap()
+            .unwrap()
+        };
+        let restored = restore(&tree);
+        for id in [10, 11, 30, 31, 99] {
+            assert_eq!(restored.links(id), tree.links(id), "names of {id}");
+        }
+        assert_eq!(
+            restored.known_path(30),
+            Some(PathBuf::from("C:\\one\\a.txt"))
+        );
+        // An interrupted load yields no tree.
+        let interrupted = VolumeTree::restore(PathBuf::from("C:\\"), 5, |_| Ok::<bool, ()>(false));
+        assert!(interrupted.unwrap().is_none());
+
+        tree.track_changes();
+        let changed = |tree: &mut VolumeTree| {
+            let mut changes = tree.take_changes();
+            changes.sort_by_key(|(id, _)| *id);
+            changes
+                .into_iter()
+                .map(|(id, names)| (id, names.len()))
+                .collect::<Vec<_>>()
+        };
+        // Repeating what the tree already has changes nothing.
+        tree.insert(10, 5, "one", true);
+        assert!(!tree.add_link(30, Link::new(10, "a.txt", true)));
+        assert!(!tree.remove_link(30, 10, "missing.txt"));
+        assert!(!tree.has_changes());
+        // A rename, a removed name, a new file and a forgotten one.
+        tree.insert(10, 5, "uno", true);
+        assert!(tree.remove_link(30, 11, "b.txt"));
+        assert!(!tree.note_name(32, 11, "new.txt"));
+        tree.remove(31);
+        assert!(tree.has_changes());
+        assert_eq!(changed(&mut tree), vec![(10, 1), (30, 1), (31, 0), (32, 1)]);
+        // Handed over once.
+        assert!(!tree.has_changes() && tree.take_changes().is_empty());
+        // The first name going promotes another, which is also a change.
+        tree.add_link(30, Link::new(11, "c.txt", true));
+        assert!(tree.remove_link(30, 10, "a.txt"));
+        assert_eq!(changed(&mut tree), vec![(30, 1)]);
+        assert_eq!(
+            restore(&tree).known_path(30),
+            Some(PathBuf::from("C:\\two\\c.txt"))
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use super::scope::{identity, remove_key_subtree, Scope};
 use compass_core::{path_identity_key, Entry};
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::Path;
 
 /// Index changes accumulated in observation order.
@@ -71,6 +72,13 @@ impl Delta {
 
 /// Index the current contents of `path` (inclusive) into `delta`.
 pub(super) fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
+    // Gone before it could be read (a short-lived directory, usually): a
+    // removal like any other, not a gap in coverage. The walk would report
+    // a missing root as a warning.
+    if std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound) {
+        delta.remove(path);
+        return;
+    }
     match scope.walk(&[path.to_path_buf()]) {
         // Shutting down: the partial walk is discarded with the process.
         Ok(result) if result.cancelled => {}
@@ -101,6 +109,32 @@ fn summarize(messages: &[String]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::test_support::entry;
+
+    #[test]
+    fn rescanning_a_path_that_vanished_removes_it_without_an_issue() {
+        use crate::windows::test_support::TempDir;
+        use std::sync::atomic::AtomicBool;
+
+        let temp = TempDir::new();
+        let roots = vec![temp.0.clone()];
+        let cancel = AtomicBool::new(false);
+        let scope = Scope {
+            roots: &roots,
+            exclusions: &[],
+            cancel: &cancel,
+        };
+        let vanished = temp.0.join("short-lived");
+        let mut delta = Delta::default();
+        delta.upsert(entry(&vanished.join("inside.txt").to_string_lossy()));
+        rescan_into(&vanished, &scope, &mut delta);
+        let parts = delta.finish();
+        assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
+        assert!(parts.upserts.is_empty());
+        assert_eq!(
+            parts.removals,
+            vec![vanished.to_string_lossy().into_owned()]
+        );
+    }
 
     #[test]
     fn delta_batches_match_sequential_application() {
