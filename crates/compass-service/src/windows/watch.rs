@@ -42,7 +42,7 @@ impl WatchSet {
                     let paths: Vec<_> = event
                         .paths
                         .into_iter()
-                        .filter(|path| !path.starts_with(&data_directory))
+                        .filter(|path| !path_is_under(path, &data_directory))
                         .collect();
                     if !paths.is_empty() {
                         let _ = watch_tx.send(WatchSignal::Paths(paths));
