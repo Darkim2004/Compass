@@ -1,7 +1,7 @@
 //! Ordered index changes and subtree rescans that produce them.
 
 use super::scope::{identity, remove_key_subtree, Scope};
-use compass_core::{path_identity_key, Entry};
+use compass_core::{path_identity_key, Entry, VolumeId};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -16,6 +16,10 @@ use std::path::Path;
 #[derive(Default)]
 pub(super) struct Delta {
     removals: Vec<String>,
+    /// Directories that moved, by volume and file ID. The index moved
+    /// their records along with them at once; they are dropped when the
+    /// delta is applied, before its upserts index the directory again.
+    moved: Vec<(VolumeId, u64)>,
     upserts: BTreeMap<String, Entry>,
     path_issues: BTreeMap<String, String>,
     path_notices: BTreeMap<String, String>,
@@ -23,6 +27,7 @@ pub(super) struct Delta {
 
 pub(super) struct DeltaParts {
     pub(super) removals: Vec<String>,
+    pub(super) moved: Vec<(VolumeId, u64)>,
     pub(super) upserts: Vec<Entry>,
     pub(super) path_issues: BTreeMap<String, String>,
     pub(super) path_notices: BTreeMap<String, String>,
@@ -36,6 +41,15 @@ impl Delta {
         remove_key_subtree(&mut self.path_issues, &key);
         remove_key_subtree(&mut self.path_notices, &key);
         self.removals.push(text);
+    }
+
+    /// The directory `file` of `volume` moved: see `Delta::moved`. The
+    /// caller also removes the path it moved from, which is what the store
+    /// goes by.
+    pub(super) fn moved(&mut self, volume: VolumeId, file: u64) {
+        if !self.moved.contains(&(volume, file)) {
+            self.moved.push((volume, file));
+        }
     }
 
     pub(super) fn upsert(&mut self, entry: Entry) {
@@ -55,6 +69,7 @@ impl Delta {
 
     pub(super) fn is_empty(&self) -> bool {
         self.removals.is_empty()
+            && self.moved.is_empty()
             && self.upserts.is_empty()
             && self.path_issues.is_empty()
             && self.path_notices.is_empty()
@@ -63,6 +78,7 @@ impl Delta {
     pub(super) fn finish(self) -> DeltaParts {
         DeltaParts {
             removals: self.removals,
+            moved: self.moved,
             upserts: self.upserts.into_values().collect(),
             path_issues: self.path_issues,
             path_notices: self.path_notices,

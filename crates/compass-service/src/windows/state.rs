@@ -5,9 +5,9 @@ use super::scope::remove_key_subtree;
 use crate::log;
 use crate::Status;
 use anyhow::Result;
-use compass_core::{path_identity_key, Entry, Response, SearchIndex, SearchRequest};
+use compass_core::{path_identity_key, Response, SearchIndex, SearchRequest};
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_STATUS_WARNINGS: usize = 32;
@@ -25,9 +25,31 @@ pub(super) const NON_UNICODE_NOTICE: &str = "non-unicode:";
 
 pub(super) type SharedState = Arc<RwLock<State>>;
 
+/// The search index, shared between the state that serves searches from it
+/// and the journals that follow each volume's files in it by ID (see
+/// `VolumeTree`). It has its own lock, taken after the state's and never
+/// the other way round, so that replaying a journal record, which changes
+/// what is known of the volume, does not wait for the state.
+pub(super) type IndexCell = Arc<RwLock<SearchIndex>>;
+
+pub(super) fn new_index_cell(index: SearchIndex) -> IndexCell {
+    Arc::new(RwLock::new(index))
+}
+
+/// The index for reading. A panic elsewhere while it was locked does not
+/// make it unusable: every change to it is complete when its call returns.
+pub(super) fn read_index(cell: &IndexCell) -> RwLockReadGuard<'_, SearchIndex> {
+    cell.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn write_index(cell: &IndexCell) -> RwLockWriteGuard<'_, SearchIndex> {
+    cell.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// What a finished full scan publishes; see `State::finish_full_scan`.
 pub(super) struct FullScan {
-    pub(super) index: SearchIndex,
+    /// The index the scan built, which its journals already refer to.
+    pub(super) index: IndexCell,
     pub(super) warnings: Vec<String>,
     pub(super) notices: Vec<String>,
     pub(super) complete: bool,
@@ -45,7 +67,7 @@ pub(super) struct FullScan {
 /// as skipped non-Unicode names) are reported but never make the index
 /// incomplete: they describe policy, not a coverage gap.
 pub(super) struct State {
-    search: SearchIndex,
+    search: IndexCell,
     last_full_scan_unix: Option<i64>,
     last_update_unix: Option<i64>,
     last_rescan_reason: Option<String>,
@@ -65,7 +87,7 @@ pub(super) struct State {
 
 impl State {
     #[cfg(test)]
-    pub(super) fn new(entries: Vec<Entry>) -> Self {
+    pub(super) fn new(entries: Vec<compass_core::Entry>) -> Self {
         Self::with_index(SearchIndex::new(entries))
     }
 
@@ -83,7 +105,7 @@ impl State {
 
     /// Serve the cached index until the first scan replaces it.
     pub(super) fn publish_cached(&mut self, index: SearchIndex) {
-        self.search = index;
+        self.search = new_index_cell(index);
         self.issues.remove(LOADING_ISSUE);
     }
 
@@ -117,7 +139,7 @@ impl State {
     /// State serving `search` until the first scan.
     pub(super) fn with_index(search: SearchIndex) -> Self {
         Self {
-            search,
+            search: new_index_cell(search),
             last_full_scan_unix: None,
             last_update_unix: None,
             last_rescan_reason: None,
@@ -132,20 +154,20 @@ impl State {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn index(&self) -> &SearchIndex {
-        &self.search
+    /// The live index, for reading.
+    pub(super) fn index(&self) -> RwLockReadGuard<'_, SearchIndex> {
+        read_index(&self.search)
     }
 
-    /// Live entries, each built on demand from the index.
-    pub(super) fn active_entries(&self) -> impl Iterator<Item = Entry> + '_ {
-        self.search.active_entries()
+    /// The live index itself, for whoever follows a volume's files in it.
+    pub(super) fn index_cell(&self) -> IndexCell {
+        Arc::clone(&self.search)
     }
 
     /// Run a search, reporting the index's current completeness with it.
     pub(super) fn query(&self, request: &SearchRequest) -> Result<Response> {
         Ok(Response {
-            entries: self.search.search(request)?,
+            entries: self.index().search(request)?,
             complete: self.complete(),
             warnings: self.warnings(),
         })
@@ -178,7 +200,7 @@ impl State {
 
     pub(super) fn status(&self) -> Status {
         Status {
-            indexed_entries: self.search.len(),
+            indexed_entries: self.index().len(),
             complete: self.complete(),
             last_full_scan_unix: self.last_full_scan_unix,
             last_update_unix: self.last_update_unix,
@@ -213,7 +235,7 @@ impl State {
 
     /// Make one volume's names searchable before its metadata is known.
     pub(super) fn publish_partial(&mut self, index: SearchIndex) {
-        self.search = index;
+        self.search = new_index_cell(index);
         self.last_update_unix = now_unix();
         self.scan_in_progress = true;
         self.scan_warnings = vec!["NTFS names loaded; metadata scan is in progress".into()];
@@ -251,7 +273,15 @@ impl State {
             self.path_issues.remove(&key);
             self.path_notices.remove(&key);
         }
-        self.search.apply_changes(delta.upserts, &delta.removals);
+        {
+            let mut index = write_index(&self.search);
+            // Records travel with a directory that moves; those are
+            // dropped here and indexed again from the disk by the upserts.
+            if !delta.moved.is_empty() {
+                index.clear_records_under(&delta.moved);
+            }
+            index.apply_changes(delta.upserts, &delta.removals);
+        }
         for (key, message) in delta.path_issues {
             if self.path_issues.get(&key) != Some(&message) {
                 log::warn(&message);
@@ -337,7 +367,7 @@ mod tests {
         delta.remove(Path::new("C:\\w"));
         state.apply_delta(delta.finish());
         assert!(state.complete());
-        assert_eq!(state.search.len(), 0);
+        assert_eq!(state.index().len(), 0);
     }
 
     #[test]
@@ -399,7 +429,7 @@ mod tests {
         assert!(state.status().last_update_unix.is_some());
 
         state.finish_full_scan(FullScan {
-            index: SearchIndex::new(Vec::new()),
+            index: new_index_cell(SearchIndex::new(Vec::new())),
             warnings: Vec::new(),
             notices: Vec::new(),
             complete: true,

@@ -10,18 +10,19 @@
 //!
 //! Besides the entries, the store holds what a later start needs to carry
 //! on from where this run stopped instead of scanning again: each volume's
-//! file names (the `VolumeTree`) and how far its change journal has been
+//! file names (what the index knows of its files by ID) and how far its
+//! change journal has been
 //! applied, saved in the same transaction as the entries they describe, and
 //! notes saying whether that state can be trusted (`Notes`).
 
 use super::delta::Delta;
 use super::journal::VolumeJournal;
-use super::state::{SharedState, PERSIST_ISSUE};
+use super::state::{IndexCell, SharedState, PERSIST_ISSUE};
 use super::volume::VolumeTree;
 use crate::log;
 use anyhow::{anyhow, Context, Result};
 use compass_core::{
-    store_fault, Checkpoint, Entry, NameVisitor, SearchIndex, Store, VolumeChange, VolumeImage,
+    store_fault, Checkpoint, NameVisitor, SearchIndex, Store, VolumeChange, VolumeImage,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -167,23 +168,21 @@ impl Persistence {
         Ok(())
     }
 
-    /// Replace everything stored: the entries `entries` yields, and each
-    /// journal's volume as it is now. `entries` is called a second time if
-    /// the database turns out to be unusable and is replaced.
-    pub(super) fn replace_all<I>(
+    /// Make the store hold `index` (the index the journals follow their
+    /// volumes in) and each journal's volume as it is now,
+    /// writing only what differs from what it holds. The save is repeated
+    /// against a new database if the old one turns out to be unusable.
+    pub(super) fn replace_all(
         &mut self,
-        entries: impl Fn() -> I,
+        index: &SearchIndex,
         journals: &mut [VolumeJournal],
         notes: &Notes<'_>,
-    ) -> Result<()>
-    where
-        I: IntoIterator<Item = Entry>,
-    {
+    ) -> Result<()> {
         let resumable;
         let result = {
             let names: Vec<_> = journals
                 .iter()
-                .map(|journal| move |visit: &mut NameVisitor<'_>| journal.for_each_name(visit))
+                .map(|journal| move |visit: &mut NameVisitor<'_>| journal.names_in(index, visit))
                 .collect();
             let volumes: Vec<VolumeImage<'_>> = journals
                 .iter()
@@ -204,13 +203,13 @@ impl Persistence {
             }
             let mut result = self
                 .store()
-                .and_then(|store| store.save_snapshot(entries(), &volumes, &meta));
+                .and_then(|store| store.save_index(index, &volumes, &meta));
             if let Err(error) = &result {
                 if store_fault(error).is_some() {
                     result = self
                         .replace_faulty_store(error)
                         .and_then(|()| self.store())
-                        .and_then(|store| store.save_snapshot(entries(), &volumes, &meta));
+                        .and_then(|store| store.save_index(index, &volumes, &meta));
                 }
             }
             result
@@ -245,17 +244,19 @@ impl Persistence {
         Some(saved)
     }
 
-    /// Rebuild the saved tree of the volume at `root`. `Ok(None)` when
+    /// Rebuild the saved tree of the volume at `root` in `index`, which
+    /// holds the entries loaded from the same store. `Ok(None)` when
     /// `keep_going` ended the load.
     pub(super) fn load_tree(
         &mut self,
         checkpoint: &Checkpoint,
+        index: IndexCell,
         root: PathBuf,
         mut keep_going: impl FnMut() -> bool,
     ) -> Result<Option<VolumeTree>> {
         let store = self.store()?;
         let mut loaded = 0usize;
-        VolumeTree::restore(root, checkpoint.root_id, |restore| {
+        VolumeTree::restore(index, root, checkpoint.root_id, |restore| {
             store.for_each_name(&checkpoint.volume, |id, name| {
                 restore(id, name);
                 loaded += 1;
@@ -295,7 +296,8 @@ impl Persistence {
                         && !journals.iter().any(VolumeJournal::has_unresolved),
                     full_scan_unix: state.status().last_full_scan_unix,
                 };
-                self.replace_all(|| state.active_entries(), journals, &notes)
+                let index = state.index();
+                self.replace_all(&index, journals, &notes)
             }
             Err(_) => return,
         };
@@ -444,6 +446,7 @@ mod tests {
     use crate::test_support::entry;
     use crate::windows::state::State;
     use crate::windows::test_support::TempDir;
+    use compass_core::Entry;
     use std::sync::{Arc, RwLock};
 
     const NOTES: Notes<'static> = Notes {
@@ -499,7 +502,11 @@ mod tests {
 
         // The new database works and is the one a later start loads.
         persistence
-            .replace_all(|| vec![entry("C:\\a\\fresh.txt")], &mut [], &NOTES)
+            .replace_all(
+                &SearchIndex::new(vec![entry("C:\\a\\fresh.txt")]),
+                &mut [],
+                &NOTES,
+            )
             .unwrap();
         drop(persistence);
         let reloaded = loading();
@@ -523,7 +530,11 @@ mod tests {
         assert!(status.warnings.is_empty(), "{:?}", status.warnings);
         assert!(with_suffix(&path, ".bad").exists());
         persistence
-            .replace_all(|| vec![entry("C:\\a\\rebuilt.txt")], &mut [], &NOTES)
+            .replace_all(
+                &SearchIndex::new(vec![entry("C:\\a\\rebuilt.txt")]),
+                &mut [],
+                &NOTES,
+            )
             .unwrap();
     }
 

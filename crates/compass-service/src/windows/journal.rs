@@ -6,7 +6,7 @@ use super::scope::{identity, path_is_under, Scope};
 use super::state::{SharedState, JOURNAL_ISSUE, NON_UNICODE_NOTICE};
 use super::volume::{Link, Unplaced, VolumeTree};
 use anyhow::{Context, Result};
-use compass_core::{attribute, Checkpoint, NameVisitor, VolumeChange};
+use compass_core::{attribute, Checkpoint, NameVisitor, SearchIndex, VolumeChange};
 use compass_windows::{replay_usn_journal, usn_reason, UsnChange, UsnCursor};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -99,9 +99,9 @@ impl VolumeJournal {
         self.tree.track_changes();
     }
 
-    /// Every name of every file on the volume; see `VolumeTree::for_each_name`.
-    pub(super) fn for_each_name(&self, visit: &mut NameVisitor<'_>) {
-        self.tree.for_each_name(visit);
+    /// Every name of every file on the volume; see `VolumeTree::names_in`.
+    pub(super) fn names_in(&self, index: &SearchIndex, visit: &mut NameVisitor<'_>) {
+        self.tree.names_in(index, visit);
     }
 
     /// Whether some record since the last full scan could not be placed, so
@@ -381,7 +381,17 @@ fn apply_directory_change(
         }
     }
     if !scope.contains(&path) {
+        // The index moved the directory's records along with it; nothing
+        // is indexed where it is now.
+        if moved_from.is_some() {
+            journal.tree.clear_records(id);
+        }
         return;
+    }
+    if moved_from.is_some() {
+        // Its records are indexed again from the disk below; the ones that
+        // came along go when that is applied.
+        delta.moved(journal.tree.volume_id(), id);
     }
     if awaits_deletion(&journal.volume, &path) {
         delta.remove(&path);
@@ -444,6 +454,7 @@ pub(super) fn record_journal_counts(shared: &SharedState, journals: &[VolumeJour
 mod tests {
     use super::*;
     use crate::windows::scope::path_eq;
+    use crate::windows::state::{read_index, write_index};
     use crate::windows::test_support::TempDir;
     use compass_core::{attribute, path_identity_key};
     use std::sync::atomic::AtomicBool;
@@ -877,8 +888,11 @@ mod tests {
     ) -> VolumeTree {
         let saved = persistence.saved().expect("saved state");
         assert_eq!(saved.checkpoints, vec![journal.checkpoint()]);
+        let index = crate::windows::state::new_index_cell(SearchIndex::default());
         persistence
-            .load_tree(&saved.checkpoints[0], journal.volume.clone(), || true)
+            .load_tree(&saved.checkpoints[0], index, journal.volume.clone(), || {
+                true
+            })
             .unwrap()
             .expect("not interrupted")
     }
@@ -904,9 +918,15 @@ mod tests {
             resumable: true,
             full_scan_unix: Some(42),
         };
-        let entries = || vec![crate::test_support::entry("C:\\one\\a.txt")];
+        // The index the journal's volume is known in.
+        let index = journal.tree.index_cell();
+        write_index(&index).insert(crate::test_support::entry("C:\\one\\a.txt"));
         persistence
-            .replace_all(entries, std::slice::from_mut(&mut journal), &notes)
+            .replace_all(
+                &read_index(&index),
+                std::slice::from_mut(&mut journal),
+                &notes,
+            )
             .unwrap();
         assert!(!journal.unsaved());
 
@@ -933,7 +953,11 @@ mod tests {
             ..notes
         };
         persistence
-            .replace_all(entries, std::slice::from_mut(&mut journal), &incomplete)
+            .replace_all(
+                &read_index(&index),
+                std::slice::from_mut(&mut journal),
+                &incomplete,
+            )
             .unwrap();
         assert!(!persistence.saved().unwrap().resumable);
         let complete = Notes {
@@ -942,7 +966,7 @@ mod tests {
             full_scan_unix: Some(42),
         };
         persistence
-            .replace_all(entries, &mut [], &complete)
+            .replace_all(&read_index(&index), &mut [], &complete)
             .unwrap();
         let saved = persistence.saved().unwrap();
         assert!(!saved.resumable && saved.checkpoints.is_empty());
@@ -964,7 +988,9 @@ mod tests {
             .write()
             .unwrap()
             .finish_full_scan(crate::windows::state::FullScan {
-                index: compass_core::SearchIndex::default(),
+                // As after a scan: the state serves the index the journal
+                // follows its volume in.
+                index: journal.tree.index_cell(),
                 warnings: Vec::new(),
                 notices: Vec::new(),
                 complete: true,
@@ -977,8 +1003,13 @@ mod tests {
             resumable: true,
             full_scan_unix: Some(42),
         };
+        let index = journal.tree.index_cell();
         persistence
-            .replace_all(Vec::new, std::slice::from_mut(&mut journal), &notes)
+            .replace_all(
+                &read_index(&index),
+                std::slice::from_mut(&mut journal),
+                &notes,
+            )
             .unwrap();
 
         // A batch that adds a hard link: the entries, the file's names and
@@ -1339,5 +1370,148 @@ mod tests {
         let parts = apply_all(&mut journal, &roots, &[write]).finish();
         assert!(parts.upserts.is_empty());
         assert_eq!(parts.removals.len(), 1);
+    }
+
+    #[test]
+    fn the_records_of_a_moved_directory_follow_it_and_are_indexed_afresh() {
+        use crate::test_support::entry;
+        use crate::windows::state::{FullScan, State};
+        use std::sync::{Arc, RwLock};
+
+        const IN: u64 = 10;
+        const OUT: u64 = 11;
+        const DIR: u64 = 20;
+        const A: u64 = 21;
+        const STALE: u64 = 22;
+        // Only `in` is indexed. `in\old`, already renamed to `in\new` on
+        // disk, holds `a.txt`; the index also has a record there for a
+        // file that is gone, which must not survive the move.
+        let (_temp, root) = real_temp();
+        let (inside, outside) = (root.join("in"), root.join("out"));
+        std::fs::create_dir_all(inside.join("new")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(inside.join("new").join("a.txt"), "a").unwrap();
+        let mut journal = journal_at(&root);
+        journal.tree.insert(IN, ROOT_ID, "in", true);
+        journal.tree.insert(OUT, ROOT_ID, "out", true);
+        journal.tree.insert(DIR, IN, "old", true);
+        journal.tree.add_link(A, Link::new(DIR, "a.txt", true));
+        journal
+            .tree
+            .add_link(STALE, Link::new(DIR, "stale.txt", true));
+        let index = journal.tree.index_cell();
+        let old = inside.join("old");
+        for path in [old.clone(), old.join("a.txt"), old.join("stale.txt")] {
+            write_index(&index).insert(entry(&path.to_string_lossy()));
+        }
+        let shared = Arc::new(RwLock::new(State::new(Vec::new())));
+        shared.write().unwrap().finish_full_scan(FullScan {
+            index: Arc::clone(&index),
+            warnings: Vec::new(),
+            notices: Vec::new(),
+            complete: true,
+            rescan_reason: None,
+            persist_error: None,
+        });
+        let indexed = || {
+            let mut keys: Vec<String> = read_index(&index)
+                .active_entries()
+                .map(|entry| path_identity_key(&entry.path))
+                .collect();
+            keys.sort();
+            keys
+        };
+        let roots = vec![inside.clone()];
+
+        let delta = apply_all(
+            &mut journal,
+            &roots,
+            &[
+                directory(DIR, IN, "old", usn_reason::RENAME_OLD_NAME),
+                directory(DIR, IN, "new", usn_reason::RENAME_NEW_NAME),
+            ],
+        );
+        // At once, before the batch is applied, the records are where the
+        // directory is.
+        let new = inside.join("new");
+        assert_eq!(
+            indexed(),
+            vec![
+                key(&new),
+                key(&new.join("a.txt")),
+                key(&new.join("stale.txt"))
+            ]
+        );
+        // Applied, the index holds what the disk does.
+        shared.write().unwrap().apply_delta(delta.finish());
+        assert_eq!(indexed(), vec![key(&new), key(&new.join("a.txt"))]);
+
+        // Moved out of what is indexed: none of its records stay, though
+        // its files are still known where they are.
+        std::fs::rename(&new, outside.join("new")).unwrap();
+        let parts = apply_all(
+            &mut journal,
+            &roots,
+            &[
+                directory(DIR, IN, "new", usn_reason::RENAME_OLD_NAME),
+                directory(DIR, OUT, "new", usn_reason::RENAME_NEW_NAME),
+            ],
+        )
+        .finish();
+        assert!(indexed().is_empty());
+        assert_eq!(removed(&parts), vec![key(&new)]);
+        assert!(parts.upserts.is_empty() && parts.moved.is_empty());
+        assert_eq!(
+            journal.tree.known_path(A).map(|path| key(&path)),
+            Some(key(&outside.join("new").join("a.txt")))
+        );
+        shared.write().unwrap().apply_delta(parts);
+        assert!(indexed().is_empty());
+
+        // And back in, under another name: indexed from the disk again.
+        let back = inside.join("back");
+        std::fs::rename(outside.join("new"), &back).unwrap();
+        let delta = apply_all(
+            &mut journal,
+            &roots,
+            &[
+                directory(DIR, OUT, "new", usn_reason::RENAME_OLD_NAME),
+                directory(DIR, IN, "back", usn_reason::RENAME_NEW_NAME),
+            ],
+        );
+        shared.write().unwrap().apply_delta(delta.finish());
+        assert_eq!(indexed(), vec![key(&back), key(&back.join("a.txt"))]);
+        assert!(journal.unresolved.is_empty());
+    }
+
+    #[test]
+    fn a_directory_moved_where_no_path_leads_loses_its_records() {
+        use crate::test_support::entry;
+
+        const DIR: u64 = 20;
+        let (_temp, root) = real_temp();
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        let mut journal = journal_at(&root);
+        journal.tree.insert(DIR, ROOT_ID, "dir", true);
+        journal.tree.add_link(21, Link::new(DIR, "a.txt", true));
+        let index = journal.tree.index_cell();
+        let dir = root.join("dir");
+        write_index(&index).insert(entry(&dir.join("a.txt").to_string_lossy()));
+        let roots = vec![root.clone()];
+        // Its new parent is known to nothing, the file system included.
+        let parts = apply_all(
+            &mut journal,
+            &roots,
+            &[
+                directory(DIR, ROOT_ID, "dir", usn_reason::RENAME_OLD_NAME),
+                directory(DIR, BOGUS_ID, "lost", usn_reason::RENAME_NEW_NAME),
+            ],
+        )
+        .finish();
+        assert_eq!(read_index(&index).len(), 0, "records without a path");
+        assert_eq!(removed(&parts), vec![key(&dir)]);
+        assert!(journal.has_unresolved());
+        assert_eq!(journal.tree.known_path(21), None);
+        assert_eq!(journal.tree.links(21).len(), 1, "the file is still known");
     }
 }

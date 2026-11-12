@@ -1,12 +1,17 @@
-//! In-memory namespace of an NTFS volume, keyed by file reference number.
+//! Each NTFS volume's files, known by file reference number.
+//!
+//! The names themselves live in the search index: a node of its tree of
+//! path components can carry the ID of the file it names, and the index
+//! finds that node again from the ID (see `SearchIndex::add_volume`). A
+//! `VolumeTree` is one volume's view of that, with the Windows side of it:
+//! asking the file system where an unknown directory is, and remembering
+//! which files' names changed since they were last saved.
 
-use compass_core::{attribute, Entry, FileName, NameVisitor};
-use compass_windows::{path_from_file_reference, VolumeSnapshot};
+use super::state::{read_index, write_index, IndexCell};
+use compass_core::{attribute, Entry, FileName, NameVisitor, NoPath, SearchIndex, VolumeId};
+use compass_windows::{path_from_file_reference, FileRef, VolumeSnapshot};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-
-/// Deeper parent chains than this are treated as corrupt (or cyclic).
-const MAX_PATH_DEPTH: usize = 1024;
 
 /// One name of a file: the directory holding it and the name within it.
 /// A file with hard links has several; a directory always has one.
@@ -26,26 +31,7 @@ impl Link {
             unicode,
         }
     }
-
-    fn is(&self, parent: u64, name: &str) -> bool {
-        self.parent == parent && &*self.name == name
-    }
 }
-
-/// The first known name of a file, stored compactly: the name itself lives
-/// in the tree's shared arena, so a node is not a separate allocation.
-#[derive(Clone, Copy, Debug)]
-struct Node {
-    parent: u64,
-    name_start: u32,
-    /// NTFS names are at most 255 UTF-16 units, so 765 UTF-8 bytes.
-    name_len: u16,
-    unicode: bool,
-}
-
-/// Arena space freed by removed or renamed nodes is reclaimed once it is
-/// at least this large and half the arena.
-const MIN_NAME_GARBAGE: usize = 1 << 20;
 
 enum Unresolved {
     Missing(u64),
@@ -62,43 +48,120 @@ pub(super) enum Unplaced {
     Unknown,
 }
 
-/// Compact namespace of one NTFS volume: each file reference number maps
-/// to its parent and name. Paths are derived on demand, so renaming a
-/// directory is a single update; metadata lives in the search index.
-/// Nodes stay mapped until a delete record arrives, even when their
-/// metadata cannot be read, so later records under them still resolve.
+/// The namespace of one NTFS volume: each file reference number with its
+/// parent and name, kept in the search index `index` (so a name that is
+/// indexed is stored once, not once for searching and once for the
+/// journal). Paths are derived on demand, and renaming a directory is a
+/// single update that every record below it follows. Files stay known
+/// until a delete record arrives, even when their metadata cannot be read
+/// or they lie outside what is indexed, so later records under them still
+/// resolve.
 ///
-/// A file with hard links has several names. The first known one lives in
-/// `nodes`; the others, which few files have, in `extra_links`, so the
-/// common case costs nothing extra. MFT enumeration reports one name per
-/// file, so the others are learned from journal records as they appear.
+/// A file with hard links has several names. MFT enumeration reports one
+/// name per file; the others are learned from the directory walk of a full
+/// scan and from journal records as they appear.
+///
+/// Every method takes the index's lock for itself, briefly, and none is
+/// called with it held: reading the file system happens in between, and
+/// searches go on meanwhile.
 pub(super) struct VolumeTree {
+    index: IndexCell,
+    volume: VolumeId,
     root: PathBuf,
     root_id: u64,
-    nodes: HashMap<u64, Node>,
-    /// The names of `nodes`, end to end.
-    names: String,
-    /// Bytes of `names` no node refers to any more.
-    name_garbage: usize,
-    extra_links: HashMap<u64, Vec<Link>>,
-    /// Paths of directories missing from `nodes`, resolved by file ID.
-    anchors: HashMap<u64, PathBuf>,
     /// Files whose names changed since the tree was last saved, once
     /// `track_changes` has been called; a full scan builds the tree without
     /// tracking, because it is then saved whole.
     changed: Option<HashSet<u64>>,
 }
 
+/// Note every name `snapshot` reports in `index` and, with `records`, index
+/// a name-only record for each in-scope path (a file reported under
+/// several names gets one per name). Returns the volume and the number of
+/// in-scope non-Unicode names skipped (each with its contents).
+pub(super) fn index_snapshot(
+    index: &mut SearchIndex,
+    snapshot: VolumeSnapshot,
+    mut in_scope: impl FnMut(&Path) -> bool,
+    records: bool,
+) -> (VolumeId, usize) {
+    let root_id = snapshot.root_file_reference_number;
+    let volume = index.add_volume(&snapshot.volume_root.to_string_lossy(), root_id);
+    {
+        let rows = &snapshot.records;
+        index.add_names(volume, rows.len(), |row| {
+            let record = &rows[row];
+            (
+                record.file_reference_number,
+                record.parent_file_reference_number,
+                record.name.as_str(),
+                record.name_is_unicode,
+            )
+        });
+    }
+    // Names that differ only in case went to the record read last.
+    index.take_displaced();
+    let mut skipped = 0;
+    if !records {
+        return (volume, skipped);
+    }
+    // Paths of directories, memoized: most records share theirs with many
+    // others. A directory below a non-Unicode name, or one whose parents
+    // are not all in the snapshot, has none.
+    let mut directories: HashMap<u64, Option<PathBuf>> = HashMap::new();
+    for record in snapshot.records {
+        if record.file_reference_number == root_id {
+            continue;
+        }
+        let parent = directories
+            .entry(record.parent_file_reference_number)
+            .or_insert_with_key(|&parent| index.file_path(volume, parent).ok().map(PathBuf::from));
+        let Some(path) = parent.as_ref().map(|parent| parent.join(&record.name)) else {
+            continue;
+        };
+        if !in_scope(&path) {
+            continue;
+        }
+        if !record.name_is_unicode {
+            skipped += 1;
+            continue;
+        }
+        index.insert(Entry {
+            path: path.to_string_lossy().into_owned(),
+            name: record.name,
+            // USN timestamps describe journal events, not file
+            // modification times. Metadata is enriched separately.
+            size: None,
+            created: None,
+            modified: None,
+            is_dir: record.attributes & attribute::DIRECTORY != 0,
+            attributes: record.attributes,
+        });
+    }
+    (volume, skipped)
+}
+
 impl VolumeTree {
+    /// A tree in an index of its own.
+    #[cfg(test)]
     pub(super) fn new(root: PathBuf, root_id: u64) -> Self {
-        Self {
+        Self::in_index(
+            super::state::new_index_cell(SearchIndex::default()),
             root,
             root_id,
-            nodes: HashMap::new(),
-            names: String::new(),
-            name_garbage: 0,
-            extra_links: HashMap::new(),
-            anchors: HashMap::new(),
+        )
+    }
+
+    /// The tree of the volume whose root directory is `root`, with the ID
+    /// `root_id`, in `index`; whatever the index already knows of that
+    /// volume's files is the tree's.
+    pub(super) fn in_index(index: IndexCell, root: PathBuf, root_id: u64) -> Self {
+        let volume = write_index(&index).add_volume(&root.to_string_lossy(), root_id);
+        Self {
+            index,
+            volume,
+            root,
+            root_id,
             changed: None,
         }
     }
@@ -107,50 +170,70 @@ impl VolumeTree {
         self.root_id
     }
 
-    /// Rebuild a saved tree. `load` hands over every saved name with its
-    /// file's ID, a file's names together and first known first, and
-    /// returns false if it was interrupted (the tree is then discarded).
+    /// The index the tree is in.
+    #[cfg(test)]
+    pub(super) fn index_cell(&self) -> IndexCell {
+        std::sync::Arc::clone(&self.index)
+    }
+
+    /// The volume as the index knows it.
+    pub(super) fn volume_id(&self) -> VolumeId {
+        self.volume
+    }
+
+    /// Rebuild a saved tree in `index`, which already holds the saved
+    /// records: the names find the nodes of the records' paths. `load`
+    /// hands over every saved name with its file's ID, a file's names
+    /// together and first known first, and returns false if it was
+    /// interrupted (nothing is added then).
     pub(super) fn restore<E>(
+        index: IndexCell,
         root: PathBuf,
         root_id: u64,
         load: impl FnOnce(&mut dyn FnMut(u64, FileName)) -> Result<bool, E>,
     ) -> Result<Option<Self>, E> {
-        let mut tree = Self::new(root, root_id);
+        // Collected first: a name can only be placed once its directory
+        // is, and the names are saved in ID order, not parents first.
+        let mut text = String::new();
+        let mut rows: Vec<(u64, u64, u32, u32, bool)> = Vec::new();
         let finished = load(&mut |id, name| {
-            let link = Link {
-                parent: name.parent,
-                name: name.name.into_boxed_str(),
-                unicode: name.unicode,
-            };
-            if tree.nodes.contains_key(&id) {
-                tree.extra_links.entry(id).or_default().push(link);
-            } else {
-                tree.set_node(id, &link);
-            }
+            rows.push((
+                id,
+                name.parent,
+                text.len() as u32,
+                name.name.len() as u32,
+                name.unicode,
+            ));
+            text.push_str(&name.name);
         })?;
         if !finished {
             return Ok(None);
         }
-        tree.names.shrink_to_fit();
-        tree.nodes.shrink_to_fit();
-        tree.extra_links.shrink_to_fit();
+        let tree = Self::in_index(index, root, root_id);
+        {
+            let mut index = write_index(&tree.index);
+            index.add_names(tree.volume, rows.len(), |row| {
+                let (id, parent, start, length, unicode) = rows[row];
+                let start = start as usize;
+                (id, parent, &text[start..start + length as usize], unicode)
+            });
+            index.take_displaced();
+        }
         Ok(Some(tree))
     }
 
-    /// Every name of every file, a file's names one after another, first
-    /// known first: what `restore` rebuilds the tree from.
+    /// Every name of every file, in increasing order of file ID (as a
+    /// signed integer) and a file's names one after another: what the store
+    /// saves and `restore` rebuilds the tree from. `index` is the index the
+    /// tree is in, which the caller holds for reading.
+    pub(super) fn names_in(&self, index: &SearchIndex, visit: &mut NameVisitor<'_>) {
+        index.for_each_name(self.volume, visit);
+    }
+
+    /// `names_in` for a caller that does not hold the index.
+    #[cfg(test)]
     pub(super) fn for_each_name(&self, visit: &mut NameVisitor<'_>) {
-        // In the order the store keeps them (IDs as signed integers), so
-        // that saving appends to its table instead of inserting at random.
-        let mut ids: Vec<u64> = self.nodes.keys().copied().collect();
-        ids.sort_unstable_by_key(|&id| id as i64);
-        for id in ids {
-            let node = &self.nodes[&id];
-            visit(id, node.parent, self.name(node), node.unicode);
-            for link in self.extra_links.get(&id).into_iter().flatten() {
-                visit(id, link.parent, &link.name, link.unicode);
-            }
-        }
+        self.names_in(&read_index(&self.index), visit);
     }
 
     /// Start recording which files' names change, from nothing: the tree
@@ -173,19 +256,9 @@ impl VolumeTree {
             return Vec::new();
         };
         let ids: Vec<u64> = changed.drain().collect();
+        let index = read_index(&self.index);
         ids.into_iter()
-            .map(|id| {
-                let names = self
-                    .links(id)
-                    .into_iter()
-                    .map(|link| FileName {
-                        parent: link.parent,
-                        name: link.name.into_string(),
-                        unicode: link.unicode,
-                    })
-                    .collect();
-                (id, names)
-            })
+            .map(|id| (id, index.names_of(self.volume, id)))
             .collect()
     }
 
@@ -195,160 +268,21 @@ impl VolumeTree {
         }
     }
 
-    fn name<'a>(&'a self, node: &Node) -> &'a str {
-        let start = node.name_start as usize;
-        &self.names[start..start + usize::from(node.name_len)]
-    }
-
-    fn link_of(&self, node: &Node) -> Link {
-        Link::new(node.parent, self.name(node), node.unicode)
-    }
-
-    fn node_is(&self, node: &Node, parent: u64, name: &str) -> bool {
-        node.parent == parent && self.name(node) == name
-    }
-
-    /// Make `link` the first known name of `id`, replacing any previous one.
-    fn set_node(&mut self, id: u64, link: &Link) {
-        let node = Node {
-            parent: link.parent,
-            name_start: u32::try_from(self.names.len()).expect("volume tree names exceed 4 GiB"),
-            name_len: u16::try_from(link.name.len())
-                .expect("NTFS names are at most 765 UTF-8 bytes"),
-            unicode: link.unicode,
+    /// Change the index's knowledge of this volume. A file that lost a
+    /// name to another in the course of it (the two names differ only in
+    /// case) has changed too.
+    fn change<T>(&mut self, change: impl FnOnce(&mut SearchIndex, VolumeId) -> T) -> T {
+        let (result, displaced) = {
+            let mut index = write_index(&self.index);
+            let result = change(&mut index, self.volume);
+            (result, index.take_displaced())
         };
-        self.names.push_str(&link.name);
-        if let Some(old) = self.nodes.insert(id, node) {
-            self.release(old);
+        for (volume, file) in displaced {
+            if volume == self.volume {
+                self.touch(file);
+            }
         }
-    }
-
-    fn drop_node(&mut self, id: u64) {
-        if let Some(node) = self.nodes.remove(&id) {
-            self.release(node);
-        }
-    }
-
-    /// Account for a node's name leaving the arena, compacting it once
-    /// enough is unused. A rewritten node keeps its name readable until
-    /// the next compaction, which happens only here.
-    fn release(&mut self, node: Node) {
-        self.name_garbage += usize::from(node.name_len);
-        if self.name_garbage >= MIN_NAME_GARBAGE && self.name_garbage * 2 >= self.names.len() {
-            let mut names = String::with_capacity(self.names.len() - self.name_garbage);
-            for node in self.nodes.values_mut() {
-                let start = node.name_start as usize;
-                let name = &self.names[start..start + usize::from(node.name_len)];
-                node.name_start = names.len() as u32;
-                names.push_str(name);
-            }
-            self.names = names;
-            self.name_garbage = 0;
-        }
-    }
-
-    /// Build the tree. Returns name-only entries for in-scope paths and
-    /// the number of in-scope non-Unicode names skipped (each with its
-    /// contents). A file reported under several names gets one entry per
-    /// name.
-    #[cfg(test)]
-    pub(super) fn from_snapshot(
-        snapshot: VolumeSnapshot,
-        in_scope: impl FnMut(&Path) -> bool,
-    ) -> (Self, Vec<Entry>, usize) {
-        let mut entries = Vec::new();
-        let (tree, skipped) =
-            Self::from_snapshot_into(snapshot, in_scope, |entry| entries.push(entry));
-        (tree, entries, skipped)
-    }
-
-    /// Build the tree, handing a name-only entry for each in-scope path to
-    /// `emit` (a file reported under several names gets one per name).
-    /// Returns the tree and the number of in-scope non-Unicode names
-    /// skipped (each with its contents).
-    pub(super) fn from_snapshot_into(
-        snapshot: VolumeSnapshot,
-        mut in_scope: impl FnMut(&Path) -> bool,
-        mut emit: impl FnMut(Entry),
-    ) -> (Self, usize) {
-        let mut tree = Self::new(snapshot.volume_root, snapshot.root_file_reference_number);
-        tree.nodes.reserve(snapshot.records.len());
-        let mut placed = Vec::with_capacity(snapshot.records.len());
-        for record in snapshot.records {
-            let link = Link {
-                parent: record.parent_file_reference_number,
-                name: record.name.into_boxed_str(),
-                unicode: record.name_is_unicode,
-            };
-            tree.add_link_ref(record.file_reference_number, &link);
-            placed.push((record.file_reference_number, link, record.attributes));
-        }
-        let mut directories = HashMap::new();
-        let mut skipped = 0;
-        for (id, link, attributes) in placed {
-            if id == tree.root_id {
-                continue;
-            }
-            let Some(path) = tree
-                .cached_directory_path(link.parent, &mut directories)
-                .map(|parent| parent.join(&*link.name))
-            else {
-                continue;
-            };
-            if !in_scope(&path) {
-                continue;
-            }
-            if !link.unicode {
-                skipped += 1;
-                continue;
-            }
-            emit(Entry {
-                path: path.to_string_lossy().into_owned(),
-                name: link.name.into_string(),
-                // USN timestamps describe journal events, not file
-                // modification times. Metadata is enriched separately.
-                size: None,
-                created: None,
-                modified: None,
-                is_dir: attributes & attribute::DIRECTORY != 0,
-                attributes,
-            });
-        }
-        (tree, skipped)
-    }
-
-    /// Path of a directory, memoized for bulk resolution during seeding.
-    /// Directories below a non-Unicode name have no path.
-    fn cached_directory_path(
-        &self,
-        id: u64,
-        cache: &mut HashMap<u64, Option<PathBuf>>,
-    ) -> Option<PathBuf> {
-        let mut chain = Vec::new();
-        let mut current = id;
-        let mut path = loop {
-            if current == self.root_id {
-                break Some(self.root.clone());
-            }
-            if let Some(cached) = cache.get(&current) {
-                break cached.clone();
-            }
-            if chain.len() >= MAX_PATH_DEPTH {
-                break None;
-            }
-            match self.nodes.get(&current) {
-                Some(node) if node.unicode => {
-                    chain.push(current);
-                    current = node.parent;
-                }
-                _ => break None,
-            }
-        };
-        for id in chain.into_iter().rev() {
-            path = path.map(|parent| parent.join(self.name(&self.nodes[&id])));
-            cache.insert(id, path.clone());
-        }
-        path
+        result
     }
 
     /// The path of `id` if every ancestor is known and named in Unicode.
@@ -358,41 +292,24 @@ impl VolumeTree {
 
     #[cfg(test)]
     pub(super) fn contains(&self, id: u64) -> bool {
-        self.nodes.contains_key(&id)
+        read_index(&self.index).knows_file(self.volume, id)
     }
 
     fn path_of(&self, id: u64) -> std::result::Result<PathBuf, Unresolved> {
-        let mut names = Vec::new();
-        let mut current = id;
-        let mut path = loop {
-            if current == self.root_id {
-                break self.root.clone();
-            }
-            if let Some(node) = self.nodes.get(&current) {
-                if !node.unicode {
-                    return Err(Unresolved::NonUnicode);
-                }
-                if names.len() >= MAX_PATH_DEPTH {
-                    return Err(Unresolved::TooDeep);
-                }
-                names.push(self.name(node));
-                current = node.parent;
-                continue;
-            }
-            if let Some(anchor) = self.anchors.get(&current) {
-                break anchor.clone();
-            }
-            return Err(Unresolved::Missing(current));
-        };
-        for name in names.into_iter().rev() {
-            path.push(name);
+        if id == self.root_id {
+            return Ok(self.root.clone());
         }
-        Ok(path)
+        match read_index(&self.index).file_path(self.volume, id) {
+            Ok(path) => Ok(PathBuf::from(path)),
+            Err(NoPath::Unknown(missing)) => Err(Unresolved::Missing(missing)),
+            Err(NoPath::NonUnicode) => Err(Unresolved::NonUnicode),
+            Err(NoPath::Broken) => Err(Unresolved::TooDeep),
+        }
     }
 
     /// Like `path_of`, but asks the file system for the path of an
     /// unknown ancestor (for example a system directory absent from the
-    /// enumeration) and remembers it.
+    /// enumeration) and notes it in the index.
     pub(super) fn resolve(
         &mut self,
         id: u64,
@@ -404,7 +321,8 @@ impl VolumeTree {
                 Err(Unresolved::Missing(missing)) => {
                     let path =
                         path_from_file_reference(volume, missing).map_err(|_| Unplaced::Unknown)?;
-                    self.anchors.insert(missing, path);
+                    let path = path.to_string_lossy();
+                    self.change(|index, volume| index.place_file(volume, missing, &path));
                 }
                 Err(Unresolved::TooDeep) => return Err(Unplaced::Unknown),
                 Err(Unresolved::NonUnicode) => return Err(Unplaced::NonUnicode),
@@ -413,154 +331,126 @@ impl VolumeTree {
         Err(Unplaced::Unknown)
     }
 
-    /// Approximate heap bytes, and the counts behind them, for analysis:
-    /// `(bytes, nodes, nodes with extra names, extra names)`.
-    #[cfg(test)]
-    pub(super) fn memory_estimate(&self) -> (usize, usize, usize, usize) {
-        use std::mem::size_of;
-        let mut bytes = self.nodes.capacity() * (size_of::<(u64, Node)>() + 1)
-            + self.names.capacity()
-            + self.extra_links.capacity() * (size_of::<(u64, Vec<Link>)>() + 1)
-            + self.anchors.capacity() * (size_of::<(u64, PathBuf)>() + 1);
-        let mut extra = 0;
-        for links in self.extra_links.values() {
-            extra += links.len();
-            bytes += links.capacity() * size_of::<Link>();
-            bytes += links.iter().map(|link| link.name.len()).sum::<usize>();
-        }
-        (bytes, self.nodes.len(), self.extra_links.len(), extra)
-    }
-
     /// Give `id` exactly one name, dropping any others. Used for
-    /// directories, which cannot have hard links.
+    /// directories, which cannot have hard links: everything known below
+    /// one, records included, follows it to its new place.
     pub(super) fn insert(&mut self, id: u64, parent: u64, name: &str, unicode: bool) {
         // Most records for a directory repeat the name it already has.
-        let unchanged = !self.extra_links.contains_key(&id)
-            && self
-                .nodes
-                .get(&id)
-                .is_some_and(|node| node.unicode == unicode && self.node_is(node, parent, name));
-        if unchanged {
-            return;
+        if self.change(|index, volume| index.set_name(volume, id, parent, name, unicode)) {
+            self.touch(id);
         }
-        self.touch(id);
-        self.anchors.remove(&id);
-        self.extra_links.remove(&id);
-        self.set_node(id, &Link::new(parent, name, unicode));
     }
 
     /// Forget `id` and all its names.
     pub(super) fn remove(&mut self, id: u64) {
         self.touch(id);
-        self.drop_node(id);
-        self.extra_links.remove(&id);
-        self.anchors.remove(&id);
+        self.change(|index, volume| index.remove_file(volume, id));
     }
 
     /// Every known name of `id`, first known first.
     pub(super) fn links(&self, id: u64) -> Vec<Link> {
-        let mut links: Vec<Link> = self
-            .nodes
-            .get(&id)
-            .map(|node| self.link_of(node))
+        read_index(&self.index)
+            .names_of(self.volume, id)
             .into_iter()
-            .collect();
-        if let Some(extra) = self.extra_links.get(&id) {
-            links.extend(extra.iter().cloned());
-        }
-        links
+            .map(|name| Link {
+                parent: name.parent,
+                name: name.name.into_boxed_str(),
+                unicode: name.unicode,
+            })
+            .collect()
     }
 
+    #[cfg(test)]
     pub(super) fn has_link(&self, id: u64, parent: u64, name: &str) -> bool {
-        self.nodes
-            .get(&id)
-            .is_some_and(|node| self.node_is(node, parent, name))
-            || self
-                .extra_links
-                .get(&id)
-                .is_some_and(|extra| extra.iter().any(|link| link.is(parent, name)))
+        read_index(&self.index).has_name(self.volume, id, parent, name)
     }
 
     /// Add a name to `id`, keeping its others. Returns false if it was
     /// already known.
     pub(super) fn add_link(&mut self, id: u64, link: Link) -> bool {
-        if self.has_link(id, link.parent, &link.name) {
-            return false;
+        let added = self.change(|index, volume| {
+            index.add_name(volume, id, link.parent, &link.name, link.unicode)
+        });
+        if added {
+            self.touch(id);
         }
-        self.touch(id);
-        self.anchors.remove(&id);
-        if self.nodes.contains_key(&id) {
-            self.extra_links.entry(id).or_default().push(link);
-        } else {
-            self.set_node(id, &link);
-        }
-        true
+        added
     }
 
     /// Record a name under which `id` was found on disk. Returns true when
     /// the name is new to the tree and the file is now known under more
-    /// than one: a hard link. Nothing is allocated for a name the tree
-    /// already has, which is nearly every one.
+    /// than one: a hard link.
+    #[cfg(test)]
     pub(super) fn note_name(&mut self, id: u64, parent: u64, name: &str) -> bool {
-        if self.has_link(id, parent, name) {
-            return false;
+        let (added, names) = self.change(|index, volume| {
+            let known = index.has_name(volume, id, parent, name);
+            let added = !known && index.add_name(volume, id, parent, name, true);
+            (added, index.name_count(volume, id))
+        });
+        if added {
+            self.touch(id);
         }
-        let had_another = self.nodes.contains_key(&id);
-        self.add_link(id, Link::new(parent, name, true));
-        had_another
+        added && names > 1
+    }
+
+    /// Index `entry`, which a directory walk found with the file ID `file`
+    /// where the file system gave one, and note its path as a name of that
+    /// file. Returns true for a file that was already known under another
+    /// name: a hard link.
+    pub(super) fn index_walked(&mut self, entry: Entry, file: Option<FileRef>) -> bool {
+        let is_dir = entry.is_dir;
+        let Some(file) = file else {
+            write_index(&self.index).insert(entry);
+            return false;
+        };
+        let second = self.change(|index, volume| index.insert_identified(entry, volume, file.id));
+        // The record may have taken its node from a name not seen before.
+        self.touch(file.id);
+        second && !is_dir
+    }
+
+    /// Take over the names `from` (another index) knows for its volume
+    /// `volume` and this tree does not: what an enumeration reported and a
+    /// directory walk did not reach, such as files outside the indexed
+    /// roots. Returns the files this tree knew under other names only,
+    /// which therefore have several.
+    pub(super) fn adopt_names(&mut self, from: &SearchIndex, volume: VolumeId) -> Vec<u64> {
+        let mut several = Vec::new();
+        self.change(|index, own| {
+            from.for_each_name(volume, &mut |id, parent, name, unicode| {
+                if index.has_name(own, id, parent, name) {
+                    return;
+                }
+                let known = index.name_count(own, id) > 0;
+                if index.add_name(own, id, parent, name, unicode) && known {
+                    several.push(id);
+                }
+            });
+        });
+        several
+    }
+
+    /// Drop the records at and below directory `id` from the index at
+    /// once, keeping what is known of the files: for a directory that moved
+    /// to where nothing is indexed.
+    pub(super) fn clear_records(&mut self, id: u64) {
+        self.change(|index, volume| index.clear_records_under(&[(volume, id)]));
     }
 
     /// Whether `id` is known under more than one name.
     #[cfg(test)]
     pub(super) fn has_several_names(&self, id: u64) -> bool {
-        self.extra_links.contains_key(&id)
+        read_index(&self.index).name_count(self.volume, id) > 1
     }
 
-    /// `add_link` without giving up `link`; its name is copied into the
-    /// arena, or cloned in the rare case that it is an extra name.
-    fn add_link_ref(&mut self, id: u64, link: &Link) -> bool {
-        if self.nodes.contains_key(&id) {
-            self.add_link(id, link.clone())
-        } else {
-            self.anchors.remove(&id);
-            self.set_node(id, link);
-            true
-        }
-    }
-
-    /// Remove one name of `id`. The node itself goes when its last known
-    /// name does. Returns false if the name was not known.
+    /// Remove one name of `id`. The file itself is forgotten with its
+    /// last known name. Returns false if the name was not known.
     pub(super) fn remove_link(&mut self, id: u64, parent: u64, name: &str) -> bool {
-        if let Some(extra) = self.extra_links.get_mut(&id) {
-            if let Some(index) = extra.iter().position(|link| link.is(parent, name)) {
-                extra.swap_remove(index);
-                if let Some(changed) = self.changed.as_mut() {
-                    changed.insert(id);
-                }
-                if extra.is_empty() {
-                    self.extra_links.remove(&id);
-                }
-                return true;
-            }
+        let removed = self.change(|index, volume| index.remove_name(volume, id, parent, name));
+        if removed {
+            self.touch(id);
         }
-        if !self
-            .nodes
-            .get(&id)
-            .is_some_and(|node| self.node_is(node, parent, name))
-        {
-            return false;
-        }
-        self.touch(id);
-        match self.extra_links.get_mut(&id).and_then(Vec::pop) {
-            Some(promoted) => {
-                if self.extra_links.get(&id).is_some_and(Vec::is_empty) {
-                    self.extra_links.remove(&id);
-                }
-                self.set_node(id, &promoted);
-            }
-            None => self.remove(id),
-        }
-        true
+        removed
     }
 
     /// Path of one name: its directory's path plus the name.
@@ -579,7 +469,9 @@ impl VolumeTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows::state::new_index_cell;
     use compass_windows::NtfsRecord;
+    use std::sync::Arc;
 
     fn record(id: u64, parent: u64, name: &str, attributes: u32) -> NtfsRecord {
         NtfsRecord {
@@ -589,6 +481,20 @@ mod tests {
             name_is_unicode: true,
             attributes,
         }
+    }
+
+    /// The tree a snapshot makes, the name-only entries indexed for it and
+    /// the number of non-Unicode names skipped.
+    fn from_snapshot(snapshot: VolumeSnapshot) -> (VolumeTree, Vec<Entry>, usize) {
+        let (root, root_id) = (
+            snapshot.volume_root.clone(),
+            snapshot.root_file_reference_number,
+        );
+        let mut index = SearchIndex::default();
+        let (_, skipped) = index_snapshot(&mut index, snapshot, |_| true, true);
+        let entries = index.active_entries().collect();
+        let tree = VolumeTree::in_index(new_index_cell(index), root, root_id);
+        (tree, entries, skipped)
     }
 
     #[test]
@@ -604,13 +510,13 @@ mod tests {
                 record(21, 20, "loop-b", attribute::DIRECTORY),
             ],
         };
-        let (mut tree, mut entries, skipped) = VolumeTree::from_snapshot(snapshot, |_| true);
+        let (mut tree, mut entries, skipped) = from_snapshot(snapshot);
         entries.sort_by(|left, right| left.path.cmp(&right.path));
         let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
         assert_eq!(paths, vec!["C:\\docs", "C:\\docs\\a.txt"]);
         assert_eq!(skipped, 0);
         assert!(entries[0].is_dir && !entries[1].is_dir);
-        assert!(matches!(tree.path_of(20), Err(Unresolved::TooDeep)));
+        assert!(tree.known_path(20).is_none() && tree.known_path(21).is_none());
         assert!(matches!(tree.path_of(12), Err(Unresolved::Missing(99))));
 
         // Renaming a directory is one update; descendants follow automatically.
@@ -630,6 +536,7 @@ mod tests {
         assert!(!tree.add_link(30, Link::new(10, "a.txt", true)));
         assert!(tree.add_link(30, Link::new(11, "b.txt", true)));
         assert_eq!(tree.links(30).len(), 2);
+        assert!(tree.has_link(30, 11, "b.txt") && !tree.has_link(30, 11, "a.txt"));
         // Removing the first name promotes the other one.
         assert!(tree.remove_link(30, 10, "a.txt"));
         assert_eq!(tree.known_path(30), Some(PathBuf::from("C:\\two\\b.txt")));
@@ -665,6 +572,46 @@ mod tests {
     }
 
     #[test]
+    fn walked_entries_are_indexed_and_named_in_one_step() {
+        let entry = |path: &str, is_dir: bool| Entry {
+            path: path.into(),
+            name: path.rsplit('\\').next().unwrap().into(),
+            size: Some(1),
+            created: None,
+            modified: None,
+            is_dir,
+            attributes: 0,
+        };
+        let file = |id, parent| Some(FileRef { id, parent });
+        let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
+        assert!(!tree.index_walked(entry("C:\\one", true), file(10, 5)));
+        assert!(!tree.index_walked(entry("C:\\one\\a.txt", false), file(30, 10)));
+        assert!(
+            tree.index_walked(entry("C:\\one\\b.txt", false), file(30, 10)),
+            "a second name"
+        );
+        assert!(!tree.index_walked(entry("C:\\one\\no-id.txt", false), None));
+        assert_eq!(
+            tree.links(30),
+            vec![Link::new(10, "a.txt", true), Link::new(10, "b.txt", true)]
+        );
+        assert_eq!(tree.known_path(10), Some(PathBuf::from("C:\\one")));
+        assert_eq!(read_index(&tree.index).len(), 4);
+
+        // A moved directory takes its records along; they can be dropped
+        // without forgetting the files.
+        tree.insert(11, 5, "two", true);
+        tree.insert(10, 11, "one", true);
+        assert!(read_index(&tree.index).contains_path("C:\\two\\one\\a.txt"));
+        tree.clear_records(10);
+        assert_eq!(read_index(&tree.index).len(), 0);
+        assert_eq!(
+            tree.known_path(30),
+            Some(PathBuf::from("C:\\two\\one\\a.txt"))
+        );
+    }
+
+    #[test]
     fn changes_are_tracked_once_asked_for_and_a_tree_restores_from_its_names() {
         let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
         tree.insert(10, 5, "one", true);
@@ -687,25 +634,39 @@ mod tests {
                     },
                 ));
             });
-            VolumeTree::restore(PathBuf::from("C:\\"), tree.root_id(), |restore| {
-                for (id, name) in names {
-                    restore(id, name);
-                }
-                Ok::<bool, ()>(true)
-            })
+            // Saved in ID order, which is not parents first.
+            names.reverse();
+            VolumeTree::restore(
+                new_index_cell(SearchIndex::default()),
+                PathBuf::from("C:\\"),
+                tree.root_id(),
+                |restore| {
+                    for (id, name) in names {
+                        restore(id, name);
+                    }
+                    Ok::<bool, ()>(true)
+                },
+            )
             .unwrap()
             .unwrap()
         };
         let restored = restore(&tree);
-        for id in [10, 11, 30, 31, 99] {
+        for id in [10, 11, 31, 99] {
             assert_eq!(restored.links(id), tree.links(id), "names of {id}");
         }
-        assert_eq!(
-            restored.known_path(30),
-            Some(PathBuf::from("C:\\one\\a.txt"))
-        );
+        let mut both = (restored.links(30), tree.links(30));
+        both.0.sort_by(|left, right| left.name.cmp(&right.name));
+        both.1.sort_by(|left, right| left.name.cmp(&right.name));
+        assert_eq!(both.0, both.1);
+        assert_eq!(both.0.len(), 2);
+        assert_eq!(restored.known_path(11), Some(PathBuf::from("C:\\two")));
         // An interrupted load yields no tree.
-        let interrupted = VolumeTree::restore(PathBuf::from("C:\\"), 5, |_| Ok::<bool, ()>(false));
+        let interrupted = VolumeTree::restore(
+            new_index_cell(SearchIndex::default()),
+            PathBuf::from("C:\\"),
+            5,
+            |_| Ok::<bool, ()>(false),
+        );
         assert!(interrupted.unwrap().is_none());
 
         tree.track_changes();
@@ -731,7 +692,7 @@ mod tests {
         assert_eq!(changed(&mut tree), vec![(10, 1), (30, 1), (31, 0), (32, 1)]);
         // Handed over once.
         assert!(!tree.has_changes() && tree.take_changes().is_empty());
-        // The first name going promotes another, which is also a change.
+        // The first name going leaves another, which is also a change.
         tree.add_link(30, Link::new(11, "c.txt", true));
         assert!(tree.remove_link(30, 10, "a.txt"));
         assert_eq!(changed(&mut tree), vec![(30, 1)]);
@@ -739,24 +700,78 @@ mod tests {
             restore(&tree).known_path(30),
             Some(PathBuf::from("C:\\two\\c.txt"))
         );
+        // A name taken by another file (the two differ only in case) is a
+        // change to the file that lost it.
+        tree.add_link(40, Link::new(11, "C.TXT", true));
+        assert_eq!(changed(&mut tree), vec![(30, 0), (40, 1)]);
     }
 
     #[test]
-    fn freed_names_are_reclaimed_without_changing_any_path() {
+    fn a_restored_tree_shares_the_nodes_of_the_records_already_loaded() {
+        let entry = |path: &str| Entry {
+            path: path.into(),
+            name: path.rsplit('\\').next().unwrap().into(),
+            size: Some(1),
+            created: None,
+            modified: None,
+            is_dir: false,
+            attributes: 0,
+        };
+        let index = new_index_cell(SearchIndex::new(vec![
+            entry("C:\\one\\a.txt"),
+            entry("C:\\one\\deep\\b.txt"),
+        ]));
+        let nodes = read_index(&index).memory_report().nodes;
+        let names = [
+            (31u64, 20u64, "b.txt"),
+            (30, 10, "a.txt"),
+            (20, 10, "deep"),
+            (10, 5, "one"),
+            (40, 5, "outside-the-index"),
+        ];
+        let mut tree =
+            VolumeTree::restore(Arc::clone(&index), PathBuf::from("C:\\"), 5, |restore| {
+                for (id, parent, name) in names {
+                    restore(
+                        id,
+                        FileName {
+                            parent,
+                            name: name.into(),
+                            unicode: true,
+                        },
+                    );
+                }
+                Ok::<bool, ()>(true)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            tree.known_path(31),
+            Some(PathBuf::from("C:\\one\\deep\\b.txt"))
+        );
+        // Only the file that has no record needed a node of its own.
+        assert_eq!(read_index(&index).memory_report().nodes, nodes + 1);
+        // The journal renames a directory: the records follow at once.
+        tree.insert(10, 5, "uno", true);
+        assert!(read_index(&index).contains_path("C:\\uno\\deep\\b.txt"));
+        assert!(!read_index(&index).contains_path("C:\\one\\a.txt"));
+    }
+
+    #[test]
+    fn renaming_a_node_many_times_does_not_grow_the_index_without_bound() {
         let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
         tree.insert(10, 5, "docs", true);
         tree.add_link(11, Link::new(10, "kept.txt", true));
         let long = "x".repeat(700);
         for round in 0..10_000u32 {
             tree.insert(12, 10, &format!("{round}{long}"), true);
+            // What a batch of journal records ends with.
+            write_index(&tree.index).apply_changes(Vec::new(), &[]);
         }
-        // 7 MB was written; compaction bounds the arena by the garbage it
+        // 7 MB was written; compaction bounds the names by the garbage it
         // tolerates (about as much as the live names, or 1 MiB).
-        assert!(
-            tree.names.len() <= 2 * MIN_NAME_GARBAGE + 4_096,
-            "{} bytes",
-            tree.names.len()
-        );
+        let names = read_index(&tree.index).memory_report().names;
+        assert!(names <= 3 << 20, "{names} bytes");
         assert_eq!(
             tree.known_path(11),
             Some(PathBuf::from("C:\\docs\\kept.txt"))
@@ -781,7 +796,7 @@ mod tests {
                 record(30, 11, "a.dll", 0),
             ],
         };
-        let (tree, mut entries, _) = VolumeTree::from_snapshot(snapshot, |_| true);
+        let (tree, mut entries, _) = from_snapshot(snapshot);
         entries.sort_by(|left, right| left.path.cmp(&right.path));
         let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
         assert_eq!(
@@ -804,7 +819,7 @@ mod tests {
                 record(12, 5, "fine.txt", 0),
             ],
         };
-        let (tree, entries, skipped) = VolumeTree::from_snapshot(snapshot, |_| true);
+        let (tree, entries, skipped) = from_snapshot(snapshot);
         let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
         assert_eq!(paths, vec!["C:\\fine.txt"]);
         assert_eq!(skipped, 1);

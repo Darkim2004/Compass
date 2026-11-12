@@ -5,7 +5,7 @@ use super::journal::{record_journal_counts, replay_journals, VolumeJournal};
 use super::persistence::{commit_delta, Persistence};
 use super::scope::{identity, path_eq, path_is_under, OwnedScope, Scope};
 use super::seed::scan_all;
-use super::state::{SharedState, REPLAY_ISSUE};
+use super::state::{IndexCell, SharedState, REPLAY_ISSUE};
 use super::watch::{watch_targets, WatchSet, WatchSignal};
 use crate::log;
 use anyhow::{Context, Result};
@@ -154,7 +154,15 @@ impl Scanner {
             return None;
         }
         let started = Instant::now();
-        let saved = saved_journals(&mut self.persistence, &self.coverage, &self.scope_note);
+        let Ok(index) = self.shared.read().map(|state| state.index_cell()) else {
+            return None;
+        };
+        let saved = saved_journals(
+            &mut self.persistence,
+            &index,
+            &self.coverage,
+            &self.scope_note,
+        );
         let (journals, last_full_scan) = match saved {
             Ok(saved) => saved,
             Err(Some(reason)) => {
@@ -245,7 +253,8 @@ impl Scanner {
 }
 
 /// The journals to carry on from, rebuilt from what the store holds, with
-/// the time of the last full scan. An error is why the saved state cannot
+/// the time of the last full scan. Each volume's saved file names are
+/// noted in `index`, the index loaded from the same store. An error is why the saved state cannot
 /// be resumed (`None` when there is none to speak of, or when stopping).
 ///
 /// Resuming is only sound when the saved state says it is (see
@@ -255,6 +264,7 @@ impl Scanner {
 /// scan.
 fn saved_journals(
     persistence: &mut Persistence,
+    index: &IndexCell,
     coverage: &OwnedScope,
     scope_note: &str,
 ) -> std::result::Result<(Vec<VolumeJournal>, Option<i64>), Option<&'static str>> {
@@ -295,7 +305,9 @@ fn saved_journals(
             return Err(Some("a volume is not the one that was indexed"));
         }
         let tree = persistence
-            .load_tree(checkpoint, volume.clone(), || !coverage.scope().cancelled())
+            .load_tree(checkpoint, Arc::clone(index), volume.clone(), || {
+                !coverage.scope().cancelled()
+            })
             .map_err(|_| Some("the saved file names cannot be read"))?
             // Stopping.
             .ok_or(None)?;
@@ -358,6 +370,9 @@ fn scanner_loop(mut scanner: Scanner, resumed: Option<Vec<VolumeJournal>>) {
             changed_paths.clear();
             next_periodic = Instant::now() + RESCAN_INTERVAL;
             let reason = (!rescan_reasons.is_empty()).then(|| rescan_reasons.join("; "));
+            // The journals follow their volumes in the index being replaced,
+            // and would keep all of it in memory for as long as the scan runs.
+            journals.clear();
             match scanner.full_scan(reason) {
                 Some(fresh) => journals = fresh,
                 None => return,
@@ -371,6 +386,7 @@ fn scanner_loop(mut scanner: Scanner, resumed: Option<Vec<VolumeJournal>>) {
                 Err(err) => {
                     // A replaced or truncated journal invalidates its cursor.
                     catching_up = false;
+                    journals.clear();
                     match scanner.full_scan(Some(format!(
                         "USN journal replay failed; index rescanned: {err:#}"
                     ))) {
@@ -491,7 +507,8 @@ mod tests {
     #[ignore = "requires an administrator; enumerates the temporary directory's volume"]
     fn live_resume_replays_what_changed_while_nothing_was_running() {
         use crate::windows::persistence::Notes;
-        use crate::windows::volume::VolumeTree;
+        use crate::windows::state::{new_index_cell, read_index, write_index};
+        use crate::windows::volume::{index_snapshot, VolumeTree};
         use compass_core::SearchIndex;
         use compass_windows::enumerate_volume;
         use std::path::Path;
@@ -525,12 +542,18 @@ mod tests {
             let scope = coverage.scope();
             let cursor = query_usn_cursor(&volume).unwrap();
             let snapshot = enumerate_volume(&volume, &coverage.stop).unwrap();
-            let (tree, _) =
-                VolumeTree::from_snapshot_into(snapshot, |path| scope.contains(path), |_| {});
-            let mut index = SearchIndex::default();
+            let root_id = snapshot.root_file_reference_number;
+            let index = new_index_cell(SearchIndex::default());
+            index_snapshot(
+                &mut write_index(&index),
+                snapshot,
+                |path| scope.contains(path),
+                false,
+            );
             scope
-                .walk_into(&coverage.roots, |entry| index.insert(entry))
+                .walk_into(&coverage.roots, |entry| write_index(&index).insert(entry))
                 .unwrap();
+            let tree = VolumeTree::in_index(Arc::clone(&index), volume.clone(), root_id);
             let mut journals = vec![VolumeJournal::new(volume.clone(), cursor, tree)];
             let notes = Notes {
                 scope: &note,
@@ -538,7 +561,7 @@ mod tests {
                 full_scan_unix: Some(1_700_000_000),
             };
             Persistence::at(store_path.clone())
-                .replace_all(|| index.active_entries(), &mut journals, &notes)
+                .replace_all(&read_index(&index), &mut journals, &notes)
                 .unwrap();
         }
 
@@ -555,8 +578,10 @@ mod tests {
         let shared = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path.clone());
         assert!(persistence.load_into(&shared, || true));
+        let index = shared.read().unwrap().index_cell();
         let (mut journals, last_full_scan) =
-            saved_journals(&mut persistence, &coverage, &note).expect("the saved state resumes");
+            saved_journals(&mut persistence, &index, &coverage, &note)
+                .expect("the saved state resumes");
         assert_eq!(last_full_scan, Some(1_700_000_000));
         let target = query_usn_cursor(&volume).unwrap().next_usn;
         let scope = coverage.scope();
@@ -574,6 +599,7 @@ mod tests {
         let mut indexed: Vec<_> = shared
             .read()
             .unwrap()
+            .index()
             .active_entries()
             .map(|entry| describe(&entry.path, entry.size))
             .collect();
@@ -602,11 +628,12 @@ mod tests {
             again.read().unwrap().status().indexed_entries,
             indexed.len()
         );
-        let (journals, _) = saved_journals(&mut persistence, &coverage, &note).unwrap();
+        let index = again.read().unwrap().index_cell();
+        let (journals, _) = saved_journals(&mut persistence, &index, &coverage, &note).unwrap();
         assert!(journals[0].checkpoint().next_usn >= target);
         // Other roots, exclusions or versions do not resume from this state.
         assert_eq!(
-            saved_journals(&mut persistence, &coverage, "another scope").err(),
+            saved_journals(&mut persistence, &index, &coverage, "another scope").err(),
             Some(Some("the roots, exclusions or version changed"))
         );
     }
