@@ -377,7 +377,7 @@ embedding-based content search are future work.
 
 ## Validation and current limits
 
-All 133 automated tests pass on Windows, with formatting and Clippy (warnings
+All 155 automated tests pass on Windows, with formatting and Clippy (warnings
 denied) clean; 6 more are run by hand, because they need an administrator, a
 real volume or a long benchmark. On Linux (checked in WSL), the service crate also passes Clippy
 and its portable tests, and CI runs the core tests on Ubuntu. The foreground
@@ -386,14 +386,20 @@ deletion and restart reconciliation.
 
 The installed service was validated by hand on a disposable Windows 11 VM,
 first with one small folder and then with the whole C: drive (about 400,000
-files; see [BENCHMARKS.md](docs/BENCHMARKS.md) for the measurements):
+files; see [BENCHMARKS.md](docs/BENCHMARKS.md) for the measurements). The
+latest change to the index (one namespace for searching and for following the
+journal, and a store that is saved differentially) was tested and measured on
+the same VM afterwards: scans, searches, live updates, directory moves,
+restarts and the live NTFS tests were repeated on it (see BENCHMARKS.md), but
+not a real reboot, the damaged-database cases, or the standard-account checks,
+which date from the previous build. Overall the VM checks were:
 
 - install (with and without `--no-start`) and a scan through the NTFS MFT and
-  change journal: names searchable after 2 seconds, a complete index after
-  about 10 (510,000 files);
+  change journal: names searchable after 2 seconds, a complete
+  index after about 10 (510,000 files);
 - live updates from the journal within about 2 seconds, including bursts of
   10,000 files and directory moves into, within and out of indexed folders;
-- stop and start (complete again in about 1.3 seconds, with the changes made
+- stop and start (complete again in about 1.4 seconds, with the changes made
   while it was stopped, and identical to a rebuilt index), automatic restart
   after crashes, automatic start after a reboot, and `compass index rebuild`;
 - a damaged or newer-version database (set aside as `index.db.bad` and
@@ -411,10 +417,11 @@ updates the size and date shown under all of them. One limitation concerns
 sizes: a file that a program keeps open while writing to it (a log, a
 database, a virtual disk) shows the size it had when it was last closed,
 until it is closed again or the index is rebuilt. The index stores each
-folder name once and rebuilds paths only for results, so it needs about 170
-bytes per entry: on a drive with 510,000 files the service uses about 155 MiB
-of memory in all (see
-[BENCHMARKS.md](docs/BENCHMARKS.md#scans-searches-and-restarts-after-the-plan-of-2026-11-10-2026-11-11)).
+folder name once and rebuilds paths only for results, and it also serves as
+the namespace the change journal is followed in, so no name is kept twice. It
+needs about 180 bytes per entry, the namespace included: on a drive with
+510,000 files the service uses about 110 MiB of memory in all (see
+[BENCHMARKS.md](docs/BENCHMARKS.md#one-index-for-searching-and-for-the-journal-differential-saves-2026-11-11)).
 
 The live NTFS check can be run from an administrator terminal on an NTFS
 drive; it creates and removes its own temporary files:
@@ -426,7 +433,7 @@ cargo test -p compass-windows live_ntfs -- --ignored --nocapture
 The database identifies entries by normalized path, and keeps each drive's
 file-ID graph (every name of every file) and change-journal position beside
 them, saved together with the entries they describe; that is what a restart
-resumes from. Nothing rescans a healthy drive, so the index is as right as
+resumes from. After a full scan only the rows that changed are written. Nothing rescans a healthy drive, so the index is as right as
 following the journal made it.
 Fixed drives with drive letters are discovered automatically. Native filenames
 that cannot be represented as Unicode are skipped with coverage warnings. These

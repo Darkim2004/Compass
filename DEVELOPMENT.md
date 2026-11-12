@@ -144,7 +144,7 @@ of hard-coding UTC values.
 | `cargo test -p compass-windows live_ntfs -- --ignored --nocapture` | An **elevated** terminal, NTFS `%TEMP%` | Real MFT enumeration and USN journal replay of a create, rename and delete. It only reads the volume and journal, and removes its own files. |
 | `cargo test -p compass-service live_hard_links -- --ignored --nocapture` | An **elevated** terminal, NTFS `%TEMP%` | Nine hard-link steps replayed from the real journal, each checked against the disk. |
 | `cargo test -p compass-service live_resume -- --ignored --nocapture` | An **elevated** terminal; enumerates the whole volume of `%TEMP%` (NTFS) | The restart path against the real journal (`live_resume_replays_what_changed_while_nothing_was_running`): a scan is saved, files change while nothing runs, and a second run resumes from the store and replays the journal. The index must then equal the disk, and a third run must start from the end of the replay. |
-| `cargo test -p compass-service --release live_memory_breakdown -- --ignored --nocapture --test-threads=1` | An **elevated** terminal; reads a whole volume (`COMPASS_MEASURE_VOLUME`, default `C:\`) | Exact live heap after each step of the NTFS full-scan pipeline, and where the index and tree memory goes. |
+| `cargo test -p compass-service --release live_memory_breakdown -- --ignored --nocapture --test-threads=1` | An **elevated** terminal; reads a whole volume (`COMPASS_MEASURE_VOLUME`, default `C:\`) | Exact live heap after each step of the NTFS full-scan pipeline (the early index of enumerated names, the index the metadata walk builds, the names adopted from the early one, the open store), and where the index memory goes, file-ID tables included. |
 | `cargo test -p compass-service --release scan_pipeline_memory_peak -- --ignored --nocapture --test-threads=1` | No elevation; walks a tree twice (`COMPASS_MEASURE_ROOT`, default `C:\Windows`) | Peak heap of a full scan after enumeration, and the final index breakdown, on real paths. |
 
 The memory tests use a counting global allocator that exists only in the
@@ -199,7 +199,7 @@ Notes:
   before a full scan (changed roots or exclusions, a replaced journal, and so
   on). A first start has nothing to resume and scans. A healthy installed
   service scans once; later starts resume and are complete again in about
-  1.3 s on 510k entries (see [BENCHMARKS.md](docs/BENCHMARKS.md)), and a
+  1.4 s on 510k entries (see [BENCHMARKS.md](docs/BENCHMARKS.md)), and a
   periodic scan runs only when one is due.
 - **Corrupt or newer-version `index.db`** is renamed to `index.db.bad`, with a
   warning, and rebuilt. `index.db-wal` and `index.db-shm` sit beside the
@@ -287,11 +287,16 @@ schema is discarded and rebuilt by the next full scan, and a file that is
 corrupt or from a newer version is set aside as `index.db.bad`, so no
 migration is needed, but cover the replacement in a test.
 
-**Changing journal replay, persistence or what an index contains**
+**Changing journal replay, persistence, the index's file-ID operations or what an index contains**
 
 A healthy volume is never rescanned, so a replay error would stay unnoticed.
+The file-ID operations of `SearchIndex` (`add_name`, `set_name`,
+`remove_name`, `place_file`, `insert_identified`, `add_names`,
+`clear_records_under` and the rest of the "Files known by ID" block in
+`index.rs`) are the namespace journal replay runs on, so a change to them is a
+change to replay.
 
-1. After a change to journal replay or persistence, compare a resumed index
+1. After a change to journal replay, persistence or those operations, compare a resumed index
    with a rebuilt one on a real NTFS volume: change files while the service is
    stopped, start it, list the index (all paths, files over 1 MiB, files
    modified this month), run `compass index rebuild` and list again. The
@@ -317,7 +322,9 @@ which silently pushed the service onto its slower fallback.
   compile; `unsupported.rs` provides the stubs.
 - In the service, `State` fields are private and every transition is a method.
   Build large structures (new indexes) *outside* the write lock and only swap
-  them in under it.
+  them in under it. The index has a lock of its own (`IndexCell`): take it
+  after the state's lock, never before, and never hold it while reading the
+  file system.
 - Unknown metadata is `None`, never zero, and fails metadata filters.
 - USN timestamps describe journal events. Never use them as file times.
 - Files that vanish mid-scan are silent removals, not warnings.

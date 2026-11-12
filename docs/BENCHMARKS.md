@@ -429,3 +429,165 @@ periodic full scan ran and the index stayed complete; files deleted while
 open (parked by NTFS in `\$Extend\$Deleted`) no longer raise warnings. The
 write-ahead log and its index inherit the data directory's ACL (SYSTEM and
 Administrators only).
+
+## One index for searching and for the journal, differential saves (2026-11-11)
+
+Two changes, measured together: the `VolumeTree` no longer keeps names of its
+own, because the search index holds each volume's files by ID
+([ARCHITECTURE.md §3.3](ARCHITECTURE.md#33-searchindex-indexrs-postingsrs)),
+and a full scan writes to the store only what differs from it
+(`Store::save_index`). Same VM, about 510,000 entries. "Before" is the
+previous build (the code as committed in `0594dae`, the "With resume" column
+of the section above); both builds were installed and measured back to back
+by the same scripts, with a warm file cache.
+
+**Memory** (private bytes of the service; working set in parentheses)
+
+| State | Before | After |
+| --- | ---: | ---: |
+| Peak during the first scan | 226 MiB | 203 MiB |
+| Idle after the first scan | 148 (147) MiB | **109 (113) MiB** |
+| Peak during a restart | 154 MiB | 164 MiB |
+| Idle after a restart | 154 (141) MiB | **110 (108) MiB** |
+| Peak during a rebuild | 300 MiB | 251 MiB |
+| Idle after a rebuild | 148 (149) MiB | **108 (113) MiB** |
+
+In the longer scenario below (changes while stopped, three restarts, a
+kill, four full scans) the previous build idled at 171 to 176 MiB after its
+restarts and the new one at 113 to 117 MiB. A resumed start is the one place
+that got worse: it peaks about 54 MiB above where it settles, while the
+volume's 458,000 saved names are read from the store and placed in the index.
+
+`live_memory_breakdown` on the same volume (457,987 MFT records, 509,576
+walked entries), exact live heap after each step of a full scan:
+
+| Step | Live heap | Private bytes of the test |
+| --- | ---: | ---: |
+| MFT snapshot (transient) | 51.1 MiB | 62 MiB |
+| Early index: every name by ID, a name-only record per in-scope path | 78.1 MiB | 94 MiB |
+| With the index built by the metadata walk | 179.2 MiB | 194 MiB |
+| With the names the walk did not reach | 165.3 MiB | 184 MiB |
+| Steady state: one index | **87.2 MiB** | 104 MiB |
+
+The steady state used to be the index plus the tree (108.3 MiB for 465,653
+entries on 2026-11-09, of which the tree was 34.5 MiB). Where the 87.2 MiB
+go, at 180 bytes per entry, the volume's namespace included (509,587 nodes
+for 509,576 records and 457,990 files known by ID):
+
+| Component | MiB | Share | What it is |
+| --- | ---: | ---: | --- |
+| Trigram postings | 27.0 | 31% | 50,518 trigrams, 19.4M postings (38 per entry) at 1.46 bytes each |
+| Names | 19.6 | 22% | each path component once (40 bytes on average) |
+| Record slots | 17.5 | 20% | 32 bytes per entry, plus the 4-byte stem signature |
+| Nodes | 15.6 | 18% | 32 bytes per path component (24 before it carried the file ID) |
+| Child lookup | 5.0 | 6% | hashbrown table of node IDs by parent and folded name |
+| File ID lookup | 2.5 | 3% | hashbrown table of node IDs by file ID, one per volume |
+
+So the namespace costs 8 bytes more per node (about 4 MiB) and 2.5 MiB of
+lookup, against the 34.5 MiB the separate tree held.
+`scan_pipeline_memory_peak` on the VM's `C:\Windows` (269,632 entries): the
+pipeline peaked 27.1 MiB above the cached index and the MFT names, and the
+steady index was 55.0 MiB (214 bytes per entry; paths there are longer and
+have 54 postings per entry).
+
+**Indexing** (from the service log)
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| First scan: names searchable / complete | 2.2 s / 10.5 s | 2.2 s / 10.7 s |
+| Rebuild, the store already up to date | 10.4 s | 9.1 s |
+| Rebuild after 1,100 paths changed: scan / of which the store | 12.9 s / 4.1 s | 9.1 s / 0.94 s |
+| Full scan after a changed configuration (about 5,100 rows differ) | 10.5 s | 9.3 s |
+| Restart: complete again | 1.33 s | 1.44 s |
+| Restart: loading the index / the volume's names | 1.1 s / 0.15 s | 1.1 s / 0.23 s |
+| `index.db` | 218.4 MiB | 218.4 MiB |
+
+A first scan saves into an empty store, so it writes everything, as before.
+After that a full scan reads the stored rows in key order, compares each with
+the index and writes the differences: about 1 s (0.94 s, and 1.2 s in the
+directory-move run below) where rewriting the table took 2.5 to 4.1 s. A
+restart is a tenth of a second slower: the saved names are now placed in the
+index that already holds the records, instead of in a map of their own.
+
+**Searches** (median of 7 whole CLI round trips, same script as above;
+`compass --version` alone took 12.6 and 12.5 ms)
+
+| Query | Hits | Before | After |
+| --- | ---: | ---: | ---: |
+| `notepad` | 277 | 13.5 ms | 14.1 ms |
+| `notepad.exe --exact` | 18 | 12.6 ms | 12.9 ms |
+| `notpad --fuzzy` | 20 | 14.3 ms | 15.4 ms |
+| `kernel32 --fuzzy` | 20 | 14.0 ms | 15.1 ms |
+| `microsoft-windows-shell --fuzzy` | 0 | 15.4 ms | 16.1 ms |
+| `--ext exe --size '>10MiB'` | 111 | 13.5 ms | 13.6 ms |
+| `--under C:\Windows\System32 --type any --limit 100` | 100 | 16.9 ms | 17.5 ms |
+| `'api-ms-*core*.dll'` | 831 | 14.4 ms | 14.2 ms |
+| `'*report*.{pdf,docx}'` | 0 | 12.6 ms | 13.3 ms |
+| `'*.dll' --limit 20` | 20 | 14.3 ms | 14.5 ms |
+| `--ext dll --limit 20` | 20 | 13.5 ms | 13.7 ms |
+| `'*.dll'` | 69,892 | 115.6 ms | 120.0 ms |
+| `--ext dll` | 69,892 | 109.6 ms | 111.5 ms |
+| `--type any` (everything) | 509,566 | 683.0 ms | 685.3 ms |
+
+Searches are where they were, within a few tenths of a millisecond, except
+the two short fuzzy queries, which are about 1 ms slower in both the median
+and the fastest run. That has not been explained; the synthetic benchmark
+below does not show it.
+
+The one-million-entry benchmark on the development machine after the change:
+build 1.32 s, p95 exact 31.0 µs, substring 23.6 µs, wildcard 103.6 µs, short
+fuzzy 1.36 ms, estimated payload 114.4 MiB (106.7 MiB before: 8 bytes per
+node). The latencies were not measured back to back with the previous build,
+so only the payload compares with the table at the top of this file.
+
+**Live updates** were unchanged: 10,000 files created in 20 folders were
+indexed 1.3 s after the last one, the rename of their parent was reflected
+after 2.1 s, 1,000 rewrites after 1.9 s, the deletion after 1.0 s, a hard
+link added and a write through its second name after 2.1 s each.
+
+**Directory moves** are what the change touches most: replay now moves the
+directory's node in the index, and its records with it, and the rescan of the
+destination replaces them. Against the installed service, with a directory
+holding 2,000 files in three levels and a hard link to one of them from
+outside it:
+
+| Step | Reflected after |
+| --- | ---: |
+| The directory renamed | 2.1 s |
+| Moved under another parent, a file rewritten, one deleted, one created, renamed again, all at once | 2.1 s |
+| A rename that changes only the case of its name | results show the new spelling |
+| Moved into the excluded data directory (only the hard link is still found) | 1.1 s |
+| A file created in it there, then moved back under a third name | 1.8 s |
+| A subdirectory renamed away and another given its name | 2.1 s |
+
+After every step the counts under the new and the old locations, the sizes of
+the rewritten files and the absence of the deleted one were as on the disk,
+with the index complete and without warnings. The listing of all 511,564
+paths was then identical to the listing after an administrator rebuild (apart
+from the three listing files themselves), as was the list of files over
+1 MiB, and the 2,003 records of the test files (sizes, dates, attributes)
+were identical in the live index, the rebuilt one and the one resumed after a
+restart.
+
+**Resume against rebuild.** The scenario of the section above, run on both
+builds: with 500 files created, 300 deleted with their folder, a folder of
+300 renamed, 50 rewritten, a hard link added and a file created and deleted
+while the service was stopped, the new build was complete 1.45 s after its
+start and showed every change. Its listing of all 510,660 paths, of the
+10,115 files over 1 MiB and of the 120,808 files modified this month was
+identical to the listing after a rebuild (the previous build's were too).
+Killed while 4,000 files were being created, it was restarted by the service
+manager, resumed, and had all 4,000. With the journal deleted while it was
+stopped, and with an exclusion added to `config.json` and removed again, it
+refused to resume, said why in the log, and scanned. A store saved by the
+previous build (a first scan of 509,573 entries) was then resumed by the new
+build: 1.33 s from the start of the host to complete again (1.1 s loading the
+index, 0.21 s placing the saved names), with 200 files kept in a renamed
+folder, 100 created in it and 200 deleted with their folder while the service
+was stopped. Its listing of 509,875 paths equalled the listing after a rebuild
+(509,876), apart from the listing file itself.
+
+Not repeated on this build: a real shutdown and boot (cold cache, and the
+`\$Extend` difference found there), the faults (a corrupt or newer
+`index.db`, a directory in its place), the hours without a periodic scan, and
+the standard-user checks.

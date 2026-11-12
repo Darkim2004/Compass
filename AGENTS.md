@@ -47,8 +47,9 @@ length-prefixed framing for both requests and replies; its tests run on Linux),
   every transition is a method), `delta`, `scope` (path identity, `Scope`,
   `OwnedScope`), `persistence`;
 - indexing: `scanner` (worker loop), `seed` (full scans), `journal` (USN
-  replay), `volume` (`VolumeTree`), `watch` (notify watcher and watch issues),
-  `metadata`.
+  replay), `volume` (`VolumeTree`, one volume's handle on the files the
+  search index knows by ID, and `index_snapshot`), `watch` (notify watcher and
+  watch issues), `metadata`.
 
 Unit tests live in each module's `#[cfg(test)] mod tests`. Shared fixtures are
 in `test_support.rs` and `windows/test_support.rs`. `state`, `delta`, `scope`
@@ -67,17 +68,49 @@ and `persistence` have no Windows API dependencies, but they still sit under
 - `SearchRequest` and `Response` are shared by CLI and service; responses carry
   completeness and warnings. Preserve documented CLI behavior and exit codes.
   Plain queries are case-insensitive filename substrings; fuzzy search is opt-in.
-- `SearchIndex` (`index.rs`) stores a tree of path components: `Node`s
-  (parent, name in a shared arena, flags) found through a hashbrown
-  `HashTable` keyed by parent and folded name, plus 32-byte metadata `Slot`s,
+- `SearchIndex` (`index.rs`) stores a tree of path components: 32-byte `Node`s
+  (parent, name in a shared arena, record slot, child count, flags, and the ID
+  of the file the component names) found through a hashbrown `HashTable`
+  keyed by parent and folded name, plus 32-byte metadata `Slot`s,
   a 4-byte stem signature per slot, and delta-compressed trigram postings
   with skip points (`postings.rs`). Paths are rebuilt only for returned
   records, so `active_entries()` yields owned `Entry` values built on demand.
   A metadata refresh reuses its slot; removals prune nodes; compaction
-  renumbers in place once garbage reaches the live count. A full vector grows
+  renumbers in place once garbage reaches the live count, or once name text
+  left behind by renames is 1 MiB and half of all names (it no longer assumes
+  a parent's number is lower than its children's, because a moved directory
+  keeps its number). A full vector grows
   by an eighth, not by doubling (a scan trims the index, and doubling on the
   next insertion held 40 MiB of spare capacity). A returned path uses the
   latest spelling of ancestors known only as ancestors.
+- **The index is also each volume's namespace.** `add_volume(root, root_file)`
+  registers a volume, which has a table from file ID to one node of that
+  file; a file with hard links has one node per name, linked in a ring
+  through `Node::next_name`. The journal is followed in these nodes, not in a
+  second copy of the names (the `VolumeTree` used to be that copy, and every
+  indexed name was in memory twice). The operations are methods of
+  `SearchIndex` (`add_name`, `set_name`, `remove_name`, `remove_file`,
+  `file_path`, `place_file`, `insert_identified`, `add_names`,
+  `for_each_name`, `clear_records_under`, ... ; read the comment on the `impl`
+  block headed "Files known by ID"). Rules to keep:
+  - a directory can be named as a parent before anything else is known about
+    it; it is then a node without name or parent (`UNPLACED`, not in
+    `children`) under which its children wait until its own name arrives or
+    `place_file` gives its path;
+  - a node that names a file stays for as long as the file is known, whether
+    or not a record is indexed at its path (`is_spare`, `prune`,
+    `remove_under`), so files outside the indexed scope cost one node each,
+    and removing a path's records does not remove such nodes;
+  - `set_name` is a directory's single name: the node moves and everything
+    below it, records included, follows at once. Records cannot stay where no
+    path leads, so a directory moved under a parent known only by ID, or given
+    a non-Unicode name, drops the records below it immediately (`move_node`,
+    `has_path`);
+  - names are identified as paths are, without regard to case. If two files
+    of one directory have names that differ only in case, the one noted last
+    has the name and the other is reported by `take_displaced` (the tree then
+    saves that file's names again). Path identity was already case-folded, so
+    this adds no new limit.
 - A search compiles its query once (`matcher.rs`) and checks candidates
   without allocating. Candidates come from the trigram postings wherever the
   query requires some text of three or more characters: substring and exact
@@ -100,9 +133,19 @@ and `persistence` have no Windows API dependencies, but they still sit under
   `entries` table is keyed by `path_identity_key` (the same identity as the
   in-memory index), so subtree deletes are primary-key range scans via
   `descendant_key_range`. Beside it, `volumes` holds each volume's journal
-  position, `names` every name of every file (the `VolumeTree`), and `meta`
-  notes such as whether the state may be resumed from. A full scan replaces
-  all of it in one transaction; each journal batch saves its entries, the
+  position, `names` every name of every file (what the index knows of the
+  volume's files by ID), and `meta` notes such as whether the state may be
+  resumed from. A full scan brings all of it up to date in one transaction
+  with `Store::save_index(index, volumes, meta)`: the `entries` table is read
+  once in key order and compared with the index record by record, so rows
+  whose path is no longer indexed are deleted, rows that differ are
+  rewritten, records the table lacks are inserted and the rest are left
+  alone; each volume's names are merge-joined with the stored ones (both in
+  file-ID order, which `SearchIndex::for_each_name` provides), and volumes and
+  notes no longer given are removed. If more than 100,000 stored rows are
+  stale it falls back to rewriting the table. `save_snapshot` and
+  `save_entries` (the full rewrite from an iterator) remain for tests and
+  `clear`. Each journal batch saves its entries, the
   names it changed and the position it reached in one transaction. The store
   is still a cache: older schemas are discarded and rebuilt by a scan, not
   migrated, and a file that is corrupt or from a newer version is set aside
@@ -118,32 +161,59 @@ and `persistence` have no Windows API dependencies, but they still sit under
    persisted entries into `Arc<RwLock<State>>` (served as incomplete) and
    either resumes or scans. It resumes when the saved state is marked
    resumable, was saved for the same roots, exclusions and backend, and each
-   volume's journal still continues from the saved position: the `VolumeTree`
-   is rebuilt from the store and the journal is replayed from there, which
-   also brings in what changed while no host was running. No enumeration, no
-   walk; complete again in about 1.3 s for 510k entries. Anything else means
+   volume's journal still continues from the saved position: the volume's
+   saved names are added to the index already loaded from the same store
+   (`saved_journals` is given the live index cell, and `VolumeTree::restore`
+   calls `add_names`: the names find the nodes of the records' paths, and only
+   files without a record need nodes of their own) and the journal is
+   replayed from there, which also brings in what changed while no host was
+   running. No enumeration, no walk; complete again in about 1.4 s
+   for 510k entries. Anything else means
    a full scan, as does `compass index rebuild`.
 3. A full scan in installed service mode attempts NTFS enumeration with
    file/parent references, publishes names before the metadata walk, then
-   enriches size/timestamps. The walk lists directories in batches
-   (`FileIdBothDirectoryInfo`: names, metadata and file IDs, no per-file
-   open), notes every file name in the tree, and reads files found under
-   several names (hard links) once each by ID, because a directory's copy of
+   enriches size/timestamps. The early index (`index_snapshot`) holds every
+   enumerated name as a file known by ID, plus a name-only record for each
+   in-scope path. The final index is built by the metadata walk, which lists
+   directories in batches (`FileIdBothDirectoryInfo`: names, metadata and
+   file IDs, no per-file open) and inserts each entry with its file ID
+   (`VolumeTree::index_walked`), so the walk gives the index every name it
+   lists, hard links included. `adopt_names` then takes from the early index
+   the names the walk did not reach (outside the roots, excluded,
+   unlistable), files found under several names (hard links) are read once
+   each by ID, because a directory's copy of
    a file's metadata is only refreshed in the directory the file was changed
-   through. USN timestamps describe journal events; never use them as file
+   through, and MFT names the walk did not reach get their metadata
+   individually. Before a scan the scanner drops the old journals
+   (`journals.clear()` in `scanner_loop`): they refer to the index being
+   replaced and would keep it in memory for the whole scan. USN timestamps
+   describe journal events; never use them as file
    modification times. Querying the in-memory index does not stat each
    returned file.
 4. The worker polls USN changes per volume (one enumeration/journal per volume,
    however many roots it holds) and applies ordered deltas (`Delta`: a removal
    discards earlier pending upserts beneath it) to the store, then the index.
-   Each volume keeps a compact whole-volume `VolumeTree` (ID → parent, name);
-   paths are derived on demand and metadata lives in the search index. Nodes
+   Each volume's whole namespace (ID → parent, name) lives in the search
+   index itself; a `VolumeTree` is only a small handle on it (the index cell,
+   the `VolumeId`, the root, and the set of files whose names changed since
+   the last save). Paths are derived on demand and metadata sits in the
+   record slots. Each `VolumeTree` method takes the index lock for itself,
+   briefly, and reading the file system happens between calls, so searches go
+   on during replay. Nodes
    stay mapped until a delete record, even if stat fails, so records beneath
    short-lived or renamed directories still resolve. Unknown ancestors are
    resolved with `OpenFileById`; failures are counted as a journal issue, not
    a rescan, and the count drops again when a later record places or deletes
    that file. Out-of-scope records are never stat-ed. A moved directory is
-   rescanned at its destination; where it moved *from* comes from the
+   rescanned at its destination, and its node moves in the index at once with
+   its records, so `Delta` has a `moved` list (volume, file ID): when the
+   delta is applied (`State::apply_delta`) the records under moved
+   directories are dropped (`clear_records_under`), then removals and upserts
+   are applied as before, and stale records never outlive the rescan. A
+   directory moved out of the indexed scope has its records dropped at once
+   (`VolumeTree::clear_records`). The store is still updated by path: the old
+   path's range is deleted and the rescanned entries are upserted. Where a
+   directory moved *from* comes from the
    rename's old-name record (old parent plus old name), never from looking up
    the directory's own ID, which would return its new path. Paths under
    `\$Extend\$Deleted` (files deleted while open) are never indexed. Only
@@ -165,8 +235,8 @@ and no unresolved conditions. Per-path issues clear when that path is later
 indexed or removed; category issues (`watch:`, `journal:`, `persist`, `cache`
 while the cached index loads, `replay` while a resumed index catches up) clear
 when their cause succeeds; a full scan reconciles all but watch issues. Files that vanish before they are read are silent removals, not
-warnings. A failed store write leaves the live index updated and rewrites the
-store from it later (at most once a minute). `Status` reports two times:
+warnings. A failed store write leaves the live index updated and brings the
+store up to date with it later (at most once a minute). `Status` reports two times:
 `last_full_scan_unix` (set only when a full scan finishes) and
 `last_update_unix` (any index change: full scan, partial NTFS publish, or
 delta). They replaced `last_scan_unix`, which deltas also refreshed despite
@@ -178,9 +248,18 @@ the entries they describe; restarts resume from that. There is no
 `usn-cursors.json` any more. Nothing rescans a healthy index, so journal
 replay has to be right: when changing it, compare a resumed index with a
 rebuilt one on a real volume (see "Build and validation"). Full scans and the
-partial NTFS seed still rebuild the whole index, and a full scan rewrites the
-whole store; do not describe all updates as constant-time. The partial NTFS seed of each volume is built outside the lock
+partial NTFS seed still rebuild the whole index, and a full scan compares the
+whole store with it (writing only what differs); do not describe all updates
+as constant-time. The partial NTFS seed of each volume is built outside the lock
 and keeps every other volume's cached results until that volume is seeded.
+
+`State` no longer holds the index by value: `State::search` is an
+`IndexCell` (`Arc<RwLock<SearchIndex>>`, with `new_index_cell`, `read_index`,
+`write_index`), reached through `State::index()` (a read guard) and
+`State::index_cell()`; `State::active_entries` is gone. There are two locks:
+the index lock is taken after the state's lock and never the other way round.
+A finished full scan publishes the index its journals already refer to
+(`FullScan::index`).
 
 Shutdown uses an explicit stop flag (not channel disconnection): scans, MFT
 enumeration and journal draining are cancellable, the SCM sees `StopPending`
@@ -259,8 +338,8 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   file ID, so a journal record naming a file's other name looked like a move
   and dropped the previous name from the index until the next full scan.
   396 of 400 sampled System32 DLLs have a second name in WinSxS. Now:
-  - files keep every known name (`Link`s; extra names live in a separate,
-    rarely populated map);
+  - files keep every known name (`Link`s, which the index holds as one node
+    per name, linked in a ring);
   - an unknown name without a rename record is an *additional* name, never
     a move;
   - `RENAME_OLD_NAME` is remembered so `RENAME_NEW_NAME` renames exactly
@@ -273,7 +352,9 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   Directories keep the single-name move logic. `live_hard_links_survive_journal_replay`
   (ignored, elevated) checks nine steps against the real journal. Since
   2026-11-11 the metadata walk registers every name it lists in the tree
-  (it gets file IDs from the directory listing) and reads each file with
+  (it gets file IDs from the directory listing; since the tree was merged into
+  the index it does so by inserting each entry with its ID) and reads each
+  file with
   several names once by ID (about 37k reads, 1.1 s), which closed the gap
   where a second name went stale. What remains: a hard link whose other names
   are all outside the indexed roots is not recognized as one.
@@ -282,12 +363,17 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   it grows shows its size at the last close until its close record arrives
   or a full scan runs, and healthy volumes are no longer rescanned. Reading
   such files individually would need to know which they are.
-- Changes during a full scan are applied only when it finishes (about 10 s on
-  the VM). Full scans are now rare (first start, rebuild, lost journal,
-  changed configuration, something outstanding).
-- A full scan rewrites the whole store (about 2.5 s for 510k entries). The
-  plan's differential write was not done: with restarts resuming, the full
-  save is no longer on the common path.
+- Changes during a full scan are applied only when it finishes (about 10 s
+  on the VM). Full scans are now rare (first start, rebuild, lost
+  journal, changed configuration, something outstanding).
+- A full scan no longer rewrites the whole store (it did, in 2.5 to 4.1 s
+  for 510k entries): `Store::save_index` compares the table with
+  the index and writes what differs (done after the plan of 2026-11-10, item
+  11, second bullet). It still reads every stored row and
+  looks each up in the index, and a first save, or one after more than
+  100,000 rows went stale, writes everything. On the VM it took about 1 s
+  when the store was up to date or 1,100 paths differed, and 2.2 s into an
+  empty store.
 - **Files under `\$Extend` reach the index through the journal only (found
   2026-11-11, open).** NTFS's own files there are in no directory listing,
   and a rebuild logged no names outside the listing, so a full scan does not
@@ -314,7 +400,12 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
 - Done (2026-11-11): file identity, hard links, parent relationships and the
   journal position are persisted and committed with the indexed changes;
   restarts resume from them; journal replacement, a killed process and a
-  changed configuration were tested on the VM. Still open: volumes are
+  changed configuration were tested on the VM. Since the tree was merged into
+  the index (later the same day) the file IDs and parent relationships are
+  held there, and the store's schema, `RESUME_FORMAT` and the saved names are
+  unchanged: an index saved by the previous version resumes (checked on the
+  VM, 2026-11-12: resumed in 1.3 s and identical to a rebuild).
+  Still open: volumes are
   identified by drive letter plus root file ID and journal ID, not by a
   volume serial or GUID; a journal that has discarded records (rather than
   been replaced) is handled by the same check but untested; ID reuse,
@@ -326,15 +417,21 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   and every name three times (about 850 bytes per entry; the service sat at
   about 500 MiB private for 464k entries and peaked near 900 MiB during its
   first scan). Now the index is a component tree (see "Records, search, and
-  persistence"), about 170 bytes per entry; the `VolumeTree` keeps its names
-  in an arena; scans stream the MFT names and the metadata walk into the
+  persistence"), about 180 bytes per entry (the volume's namespace included); scans stream the MFT
+  names and the metadata walk into the
   indexes being built; the store loads into and saves from the index without
-  copying it. On the VM (510k entries, 2026-11-11): first scan 10 s with a
-  229 MiB private peak, then about 155 MiB private idle, the same after a
-  resumed restart. Breakdown and history in `docs/BENCHMARKS.md`. Remaining
-  ideas: merge the `VolumeTree` into the index (Everything keeps one
-  structure keyed by file reference number; this was item 12 of the
-  2026-11-10 plan and was not started), smaller trigram postings, and less
+  copying it. On the VM (510k entries, 2026-11-11, after the `VolumeTree` was
+  merged into the index, item 12 of the 2026-11-10 plan: Everything's design
+  of one structure keyed by file reference number): first scan 10.7 s with a
+  203 MiB private peak, then about 109 MiB private idle, and 110 MiB after a
+  resumed restart (which peaks at 164 MiB while the saved names are placed in
+  the index). Before the merge it was 226 MiB peak and about 148 to 154 MiB
+  idle. Every indexed name is now in memory once. What that costs is a node
+  of 32 bytes instead of 24, a file-ID table per volume (2.5 MiB there), and a
+  node for each file outside the indexed scope (which has no record).
+  `MemoryReport::file_ids` reports the tables. Breakdown and history in
+  `docs/BENCHMARKS.md`. Remaining
+  ideas: smaller trigram postings, and less
   whole-index work under write locks (each partial publish and full scan
   still builds a new index while the old one is live).
 
@@ -510,6 +607,36 @@ working tree by hash: identical):
 
 Not rerun that day: the standard-user checks, and `uninstall --purge` from
 the installed CLI.
+
+Later the same day, after the differential save (`Store::save_index`) and the
+merge of the `VolumeTree` into the search index (items 11, second bullet, and
+12 of the plan of 2026-11-10):
+
+- locally on Windows, `cargo test --workspace` ran 155 tests (core 65,
+  service 74, windows 16), plus 6 ignored live, memory or benchmark tests.
+  New: nine tests in `index.rs` for files known by ID, nine in `lib.rs` for
+  `save_index`, the rewritten tree tests in `volume.rs` (with
+  `walked_entries_are_indexed_and_named_in_one_step`,
+  `a_restored_tree_shares_the_nodes_of_the_records_already_loaded` and
+  `renaming_a_node_many_times_does_not_grow_the_index_without_bound`) and two
+  in `journal.rs` (`the_records_of_a_moved_directory_follow_it_and_are_indexed_afresh`,
+  `a_directory_moved_where_no_path_leads_loses_its_records`). The ignored
+  `live_memory_breakdown` now follows the new pipeline;
+- on the VM (510k entries) the same evening, with the previous build
+  installed first and measured back to back (`docs/BENCHMARKS.md`): the
+  elevated tests `live_ntfs`, `live_hard_links`, `live_resume`,
+  `live_memory_breakdown` and `scan_pipeline_memory_peak` passed; directory
+  moves (rename, move under another parent, move out of and back into the
+  scope, case-only rename) matched the disk; a resumed index and a rebuilt one
+  gave identical listings of all paths, of large files and of recent files,
+  and so did the previous build's store resumed by the new build (1.3 s). The
+  release smoke test also passed locally on 2026-11-12. Memory: idle 148 to
+  154 MiB down to 109 to 110 MiB, first-scan peak 226 down to 203 MiB;
+  a full scan over an up-to-date store saves in about 1 s instead of 2.5 to
+  4.1 s; restart 1.33 s up to 1.44 s; searches unchanged.
+- **not repeated on this build:** a real shutdown and boot (cold cache, and the
+  `\$Extend` difference), the corrupt or newer `index.db` cases, hours without
+  a periodic scan, and the standard-user checks.
 
 Earlier results (2026-11-04): release build and release smoke passed.
 Revalidate after changes instead of relying on these historical results.
