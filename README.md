@@ -441,3 +441,11 @@ are v0.1 limitations to address before treating the index as a complete
 catalogue of every possible Windows filename. See
 [BENCHMARKS.md](docs/BENCHMARKS.md) for measured query latency and memory-estimate
 limits.
+
+## Acknowledgements
+
+Fuzzy filename search (`--fuzzy`) measures the optimal string alignment
+(restricted Damerau-Levenshtein) distance with the bit-parallel algorithm of
+Heikki Hyyrö, from
+[Bit-parallel approximate string matching algorithms with transposition](https://researchportal.tuni.fi/en/publications/bit-parallel-approximate-string-matching-algorithms-with-transpos/).
+Many thanks to the author for such elegant work.
