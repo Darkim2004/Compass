@@ -78,7 +78,7 @@ mod index;
 mod matcher;
 mod postings;
 
-pub use index::{MemoryReport, SearchIndex};
+pub use index::{MemoryReport, NoPath, SearchIndex, VolumeId};
 
 enum PathFilter {
     Glob(GlobMatcher),
@@ -511,7 +511,10 @@ pub type NameVisitor<'a> = dyn FnMut(u64, u64, &str, bool) + 'a;
 pub struct VolumeImage<'a> {
     pub checkpoint: Checkpoint,
     /// Hands every name to its argument, a file's names one after another,
-    /// first known first. It is run once.
+    /// first known first. Files come in increasing order of ID taken as a
+    /// signed 64-bit integer (the order of `ORDER BY id` in SQLite, where IDs
+    /// are stored as `i64`), which [`Store::save_index`] relies on to compare
+    /// with the stored names in one pass. It is run once.
     pub names: &'a dyn Fn(&mut NameVisitor<'_>),
 }
 
@@ -811,6 +814,44 @@ impl Store {
         Ok(())
     }
 
+    /// Make the store hold exactly `index`, `volumes` and `meta`, in one
+    /// transaction, writing only the rows that differ from what it holds.
+    ///
+    /// A full scan usually finds almost what the store already has, so
+    /// rewriting every row (hundreds of thousands, through the write-ahead
+    /// log) costs far more than comparing and writing the few that changed.
+    /// Each volume's `names` must hand over files in increasing ID order (see
+    /// [`VolumeImage::names`]); otherwise this fails and the store is left
+    /// as it was.
+    pub fn save_index(
+        &mut self,
+        index: &SearchIndex,
+        volumes: &[VolumeImage<'_>],
+        meta: &[(&str, &str)],
+    ) -> Result<()> {
+        self.save_index_limited(index, volumes, meta, MAX_DOOMED_KEYS)
+    }
+
+    fn save_index_limited(
+        &mut self,
+        index: &SearchIndex,
+        volumes: &[VolumeImage<'_>],
+        meta: &[(&str, &str)],
+        doomed_limit: usize,
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        sync_entries(&transaction, index, doomed_limit)?;
+        sync_volumes(&transaction, volumes)?;
+        let mut wanted: Vec<(&str, String)> = vec![
+            (ENTRY_COUNT, index.len().to_string()),
+            (NAME_BYTES, index.name_bytes().to_string()),
+        ];
+        wanted.extend(meta.iter().map(|&(key, value)| (key, value.to_owned())));
+        sync_meta(&transaction, &wanted)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Atomically insert or replace entries by path.
     pub fn upsert_entries(&mut self, entries: &[Entry]) -> Result<()> {
         let transaction = self.connection.transaction()?;
@@ -977,6 +1018,362 @@ fn write_meta(transaction: &Transaction<'_>, meta: &[(&str, &str)]) -> Result<()
         statement.execute(params![key, value])?;
     }
     Ok(())
+}
+
+/// More stale keys than this and [`Store::save_index`] stops comparing and
+/// rewrites the table, so that the list of keys to delete stays bounded.
+const MAX_DOOMED_KEYS: usize = 100_000;
+
+/// Bring the `entries` table to the records of `index`, writing only rows
+/// that differ.
+fn sync_entries(
+    transaction: &Transaction<'_>,
+    index: &SearchIndex,
+    doomed_limit: usize,
+) -> Result<()> {
+    let mut seen = vec![false; index.slot_count()];
+    let mut doomed: Vec<String> = Vec::new();
+    let mut rewrite: Vec<u32> = Vec::new();
+    let mut overflow = false;
+    {
+        // Read-only while the statement is open: all writes come after.
+        let mut statement = transaction.prepare(
+            "SELECT key, path, name, size, created, modified, is_dir, attributes
+             FROM entries ORDER BY key",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let key: String = row.get(0)?;
+            let path: String = row.get(1)?;
+            let current = index.slot_of(&path).and_then(|slot| {
+                let entry = index.entry_at(slot)?;
+                Some((slot, entry))
+            });
+            let Some((slot, current)) = current else {
+                doomed.push(key);
+                if doomed.len() > doomed_limit {
+                    overflow = true;
+                    break;
+                }
+                continue;
+            };
+            seen[slot as usize] = true;
+            let stored = Entry {
+                path,
+                name: row.get(2)?,
+                size: row.get::<_, Option<i64>>(3)?.map(|value| value as u64),
+                created: row.get(4)?,
+                modified: row.get(5)?,
+                is_dir: row.get::<_, i64>(6)? != 0,
+                attributes: row.get::<_, i64>(7)? as u32,
+            };
+            let key_differs = key != path_identity_key(&current.path);
+            if key_differs || stored != current {
+                if key_differs {
+                    doomed.push(key);
+                    if doomed.len() > doomed_limit {
+                        overflow = true;
+                        break;
+                    }
+                }
+                rewrite.push(slot);
+            }
+        }
+    }
+    let live = |slot: u32| index.entry_at(slot);
+    if overflow {
+        transaction.execute("DELETE FROM entries", [])?;
+        insert_entries(transaction, (0..seen.len() as u32).filter_map(live))?;
+        return Ok(());
+    }
+    {
+        let mut delete = transaction.prepare_cached("DELETE FROM entries WHERE key = ?1")?;
+        for key in &doomed {
+            delete.execute([key])?;
+        }
+    }
+    // A slot found stale is written again even if a duplicate row marked it
+    // seen; the rest of the unseen slots are the new records.
+    for &slot in &rewrite {
+        seen[slot as usize] = false;
+    }
+    let missing = (0..seen.len() as u32).filter(|&slot| !seen[slot as usize]);
+    insert_entries(transaction, missing.filter_map(live))?;
+    Ok(())
+}
+
+/// Bring `volumes` and `names` to the given volumes, writing only the files
+/// whose names differ.
+fn sync_volumes(transaction: &Transaction<'_>, volumes: &[VolumeImage<'_>]) -> Result<()> {
+    let stored: Vec<String> = {
+        let mut statement = transaction.prepare("SELECT volume FROM volumes")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for volume in stored {
+        if !volumes
+            .iter()
+            .any(|image| image.checkpoint.volume == volume)
+        {
+            transaction.execute("DELETE FROM volumes WHERE volume = ?1", [&volume])?;
+        }
+    }
+    // Names of volumes that are gone, including any left without a checkpoint.
+    let named: Vec<String> = {
+        let mut statement = transaction.prepare("SELECT DISTINCT volume FROM names")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for volume in named {
+        if !volumes
+            .iter()
+            .any(|image| image.checkpoint.volume == volume)
+        {
+            transaction.execute("DELETE FROM names WHERE volume = ?1", [&volume])?;
+        }
+    }
+    for volume in volumes {
+        write_checkpoint(transaction, &volume.checkpoint)?;
+        sync_names(transaction, volume)?;
+    }
+    Ok(())
+}
+
+fn out_of_order(previous: i64, id: i64) -> anyhow::Error {
+    anyhow!(
+        "file names are not in increasing ID order (file {id} follows file {previous}); \
+         the names of a volume must be handed over in increasing order of signed 64-bit ID"
+    )
+}
+
+fn sync_names(transaction: &Transaction<'_>, volume: &VolumeImage<'_>) -> Result<()> {
+    let key = &volume.checkpoint.volume;
+    let any_stored: bool = transaction.query_row(
+        "SELECT EXISTS (SELECT 1 FROM names WHERE volume = ?1)",
+        [key],
+        |row| row.get(0),
+    )?;
+    if !any_stored {
+        let mut statement = transaction.prepare_cached(INSERT_NAME)?;
+        let mut failure: Option<anyhow::Error> = None;
+        let (mut current, mut position) = (None::<i64>, 0i64);
+        (volume.names)(&mut |id, parent, name, unicode| {
+            if failure.is_some() {
+                return;
+            }
+            let id = id as i64;
+            position = match current {
+                Some(previous) if previous == id => position + 1,
+                Some(previous) if previous > id => {
+                    failure = Some(out_of_order(previous, id));
+                    return;
+                }
+                _ => 0,
+            };
+            current = Some(id);
+            if let Err(error) =
+                statement.execute(params![key, id, position, parent as i64, name, unicode])
+            {
+                failure = Some(error.into());
+            }
+        });
+        return failure.map_or(Ok(()), Err);
+    }
+
+    let mut replace: Vec<(i64, Vec<FileName>)> = Vec::new();
+    let mut remove: Vec<i64> = Vec::new();
+    {
+        let mut statement = transaction.prepare(
+            "SELECT id, position, parent, name, is_unicode FROM names WHERE volume = ?1
+             ORDER BY id, position",
+        )?;
+        let mut merge = NameMerge {
+            stored: StoredFiles {
+                rows: statement.query([key])?,
+                head: None,
+                started: false,
+            },
+            stored_file: None,
+            current: None,
+            replace: &mut replace,
+            remove: &mut remove,
+        };
+        let mut failure: Option<anyhow::Error> = None;
+        (volume.names)(&mut |id, parent, name, unicode| {
+            if failure.is_none() {
+                if let Err(error) = merge.push(id as i64, parent, name, unicode) {
+                    failure = Some(error);
+                }
+            }
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        merge.finish()?;
+    }
+    let mut forget =
+        transaction.prepare_cached("DELETE FROM names WHERE volume = ?1 AND id = ?2")?;
+    for id in &remove {
+        forget.execute(params![key, id])?;
+    }
+    let mut insert = transaction.prepare_cached(INSERT_NAME)?;
+    for (id, names) in &replace {
+        forget.execute(params![key, id])?;
+        for (position, name) in names.iter().enumerate() {
+            insert.execute(params![
+                key,
+                id,
+                position as i64,
+                name.parent as i64,
+                name.name,
+                name.unicode
+            ])?;
+        }
+    }
+    Ok(())
+}
+
+/// The stored names of a volume, a file at a time.
+struct StoredFiles<'a> {
+    rows: rusqlite::Rows<'a>,
+    /// The first name of the next file, read ahead.
+    head: Option<(i64, FileName)>,
+    started: bool,
+}
+
+impl StoredFiles<'_> {
+    fn read_row(&mut self) -> Result<Option<(i64, FileName)>> {
+        Ok(match self.rows.next()? {
+            Some(row) => Some((
+                row.get(0)?,
+                FileName {
+                    parent: row.get::<_, i64>(2)? as u64,
+                    name: row.get(3)?,
+                    unicode: row.get(4)?,
+                },
+            )),
+            None => None,
+        })
+    }
+
+    fn next_file(&mut self) -> Result<Option<(i64, Vec<FileName>)>> {
+        if !self.started {
+            self.started = true;
+            self.head = self.read_row()?;
+        }
+        let Some((id, first)) = self.head.take() else {
+            return Ok(None);
+        };
+        let mut names = vec![first];
+        loop {
+            match self.read_row()? {
+                Some((next, name)) if next == id => names.push(name),
+                other => {
+                    self.head = other;
+                    break;
+                }
+            }
+        }
+        Ok(Some((id, names)))
+    }
+}
+
+/// A merge join of the given names with the stored ones, both in ID order.
+struct NameMerge<'a, 'b> {
+    stored: StoredFiles<'a>,
+    /// The stored file not yet matched, read ahead.
+    stored_file: Option<(i64, Vec<FileName>)>,
+    /// The given file being collected.
+    current: Option<(i64, Vec<FileName>)>,
+    replace: &'b mut Vec<(i64, Vec<FileName>)>,
+    remove: &'b mut Vec<i64>,
+}
+
+impl NameMerge<'_, '_> {
+    fn push(&mut self, id: i64, parent: u64, name: &str, unicode: bool) -> Result<()> {
+        let file_name = FileName {
+            parent,
+            name: name.to_owned(),
+            unicode,
+        };
+        match &mut self.current {
+            Some((current, names)) if *current == id => names.push(file_name),
+            Some((current, _)) if *current > id => return Err(out_of_order(*current, id)),
+            _ => {
+                self.complete()?;
+                self.current = Some((id, vec![file_name]));
+            }
+        }
+        Ok(())
+    }
+
+    /// Settle the collected file against the stored ones.
+    fn complete(&mut self) -> Result<()> {
+        let Some((id, names)) = self.current.take() else {
+            return Ok(());
+        };
+        if self.stored_file.is_none() {
+            self.stored_file = self.stored.next_file()?;
+        }
+        // Stored files below this ID are not given any more.
+        while let Some((stored_id, _)) = &self.stored_file {
+            if *stored_id >= id {
+                break;
+            }
+            self.remove.push(*stored_id);
+            self.stored_file = self.stored.next_file()?;
+        }
+        match self.stored_file.take() {
+            Some((stored_id, stored_names)) if stored_id == id => {
+                if stored_names != names {
+                    self.replace.push((id, names));
+                }
+            }
+            other => {
+                self.stored_file = other;
+                self.replace.push((id, names));
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.complete()?;
+        if self.stored_file.is_none() {
+            self.stored_file = self.stored.next_file()?;
+        }
+        while let Some((stored_id, _)) = self.stored_file.take() {
+            self.remove.push(stored_id);
+            self.stored_file = self.stored.next_file()?;
+        }
+        Ok(())
+    }
+}
+
+/// Bring the notes to exactly `wanted`, writing only what differs.
+fn sync_meta(transaction: &Transaction<'_>, wanted: &[(&str, String)]) -> Result<()> {
+    let mut stored: std::collections::HashMap<String, String> = {
+        let mut statement = transaction.prepare("SELECT key, value FROM meta")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    // A key given twice means its last value, as writing them in turn would.
+    let mut wanted_map: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for (key, value) in wanted {
+        wanted_map.insert(key, value);
+    }
+    for key in stored
+        .keys()
+        .filter(|key| !wanted_map.contains_key(key.as_str()))
+    {
+        transaction.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+    }
+    stored.retain(|key, _| wanted_map.contains_key(key.as_str()));
+    let changed: Vec<(&str, &str)> = wanted_map
+        .into_iter()
+        .filter(|(key, value)| stored.get(*key).map(String::as_str) != Some(*value))
+        .collect();
+    write_meta(transaction, &changed)
 }
 
 /// Notes the store keeps for itself: how much the last full save held.
@@ -2252,5 +2649,345 @@ mod tests {
             estimated_bytes as f64 / (1024.0 * 1024.0),
         );
         assert_eq!(total_hits, [100, 100, 100, 2_000]);
+    }
+
+    // Tests of the differential save, `Store::save_index`.
+
+    fn rows_changed(store: &Store) -> u64 {
+        store.connection.total_changes()
+    }
+
+    fn by_path(mut entries: Vec<Entry>) -> Vec<Entry> {
+        entries.sort_by(|left, right| left.path.cmp(&right.path));
+        entries
+    }
+
+    fn stored_entries(store: &Store) -> Vec<Entry> {
+        by_path(store.load_entries().unwrap())
+    }
+
+    fn live_entries(index: &SearchIndex) -> Vec<Entry> {
+        by_path(index.active_entries().collect())
+    }
+
+    fn file(number: usize, size: u64) -> Entry {
+        let name = format!("file{number}.txt");
+        entry(
+            &format!("C:/dir{}/{name}", number % 7),
+            &name,
+            Some(size),
+            false,
+            0,
+        )
+    }
+
+    fn checkpoint(volume: &str, next_usn: i64) -> Checkpoint {
+        Checkpoint {
+            volume: volume.into(),
+            root_id: 5,
+            journal_id: 9,
+            next_usn,
+        }
+    }
+
+    /// Names as `(file, parent, name)`, handed over in the order given.
+    fn names_of(list: &[(u64, u64, &'static str)]) -> impl Fn(&mut NameVisitor<'_>) {
+        let list = list.to_vec();
+        move |visit| {
+            for &(id, parent, name) in &list {
+                visit(id, parent, name, true);
+            }
+        }
+    }
+
+    fn expected_names(list: &[(u64, u64, &'static str)]) -> Vec<(u64, FileName)> {
+        list.iter()
+            .map(|&(id, parent, name)| (id, file_name(parent, name)))
+            .collect()
+    }
+
+    #[test]
+    fn save_index_into_an_empty_store_round_trips() {
+        let index = SearchIndex::new((0..40).map(|n| file(n, n as u64)).collect());
+        let mut store = Store::in_memory().unwrap();
+        store.save_index(&index, &[], &[("scope", "x")]).unwrap();
+        assert_eq!(stored_entries(&store), live_entries(&index));
+        assert_eq!(store.load_index().unwrap().len(), 40);
+        assert_eq!(store.meta("scope").unwrap().as_deref(), Some("x"));
+        assert_eq!(store.meta(ENTRY_COUNT).unwrap().as_deref(), Some("40"));
+        assert_eq!(
+            store.meta(NAME_BYTES).unwrap(),
+            Some(index.name_bytes().to_string())
+        );
+    }
+
+    #[test]
+    fn save_index_writes_only_the_rows_that_changed() {
+        let mut index = SearchIndex::new((0..200).map(|n| file(n, 10)).collect());
+        let mut store = Store::in_memory().unwrap();
+        store.save_index(&index, &[], &[]).unwrap();
+
+        // A new record (a longer name than the one removed, so a note
+        // changes too), a removal, a new size, and a change of letter case.
+        index.insert(entry(
+            "C:/dir1/a-much-longer-name.txt",
+            "a-much-longer-name.txt",
+            Some(1),
+            false,
+            0,
+        ));
+        index.delete_subtree("C:/dir2/file2.txt");
+        index.insert(file(3, 99));
+        index.insert(entry("C:/dir4/File4.TXT", "File4.TXT", Some(10), false, 0));
+        let before = rows_changed(&store);
+        store.save_index(&index, &[], &[]).unwrap();
+        // Four entry rows and the name-bytes note; the count is unchanged.
+        assert_eq!(rows_changed(&store) - before, 5);
+        assert_eq!(stored_entries(&store), live_entries(&index));
+        assert!(stored_entries(&store)
+            .iter()
+            .any(|stored| stored.path == "C:/dir4/File4.TXT"));
+    }
+
+    #[test]
+    fn saving_an_unchanged_index_again_writes_no_entries_or_names() {
+        let index = SearchIndex::new((0..50).map(|n| file(n, 1)).collect());
+        let names = names_of(&[(10, 5, "a"), (11, 10, "b"), (11, 5, "b2")]);
+        let mut store = Store::in_memory().unwrap();
+        let save = |store: &mut Store| {
+            store
+                .save_index(
+                    &index,
+                    &[VolumeImage {
+                        checkpoint: checkpoint("c:", 7),
+                        names: &names,
+                    }],
+                    &[("scope", "x")],
+                )
+                .unwrap();
+        };
+        save(&mut store);
+        let before = rows_changed(&store);
+        save(&mut store);
+        // Only the checkpoint is upserted unconditionally.
+        assert_eq!(rows_changed(&store) - before, 1);
+    }
+
+    #[test]
+    fn save_index_rewrites_only_files_whose_names_changed() {
+        let mut store = Store::in_memory().unwrap();
+        let index = SearchIndex::default();
+        let first_c = names_of(&[(10, 5, "a"), (11, 10, "b"), (11, 5, "b2"), (12, 10, "c")]);
+        let first_c = &first_c;
+        let others = names_of(&[(13, 10, "d"), (20, 5, "x")]);
+        let first_c_all = |visit: &mut NameVisitor<'_>| {
+            first_c(visit);
+            others(visit);
+        };
+        let d = names_of(&[(30, 5, "y")]);
+        store
+            .save_index(
+                &index,
+                &[
+                    VolumeImage {
+                        checkpoint: checkpoint("c:", 1),
+                        names: &first_c_all,
+                    },
+                    VolumeImage {
+                        checkpoint: checkpoint("d:", 1),
+                        names: &d,
+                    },
+                ],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(saved_names(&store, "d:"), expected_names(&[(30, 5, "y")]));
+
+        // 11 loses a name, 12 gains one, 13 is gone, 14 is new; 10 and 20
+        // stay. Volume d: is no longer given.
+        let second = names_of(&[
+            (10, 5, "a"),
+            (11, 10, "b"),
+            (12, 10, "c"),
+            (12, 5, "c2"),
+            (14, 10, "e"),
+            (20, 5, "x"),
+        ]);
+        let before = rows_changed(&store);
+        store
+            .save_index(
+                &index,
+                &[VolumeImage {
+                    checkpoint: checkpoint("c:", 2),
+                    names: &second,
+                }],
+                &[],
+            )
+            .unwrap();
+        // 11: delete 2, insert 1. 12: delete 1, insert 2. 13: delete 1.
+        // 14: insert 1. Volume d: its name and its checkpoint. The
+        // checkpoint of c:.
+        assert_eq!(rows_changed(&store) - before, 3 + 3 + 1 + 1 + 2 + 1);
+        assert_eq!(
+            saved_names(&store, "c:"),
+            expected_names(&[
+                (10, 5, "a"),
+                (11, 10, "b"),
+                (12, 10, "c"),
+                (12, 5, "c2"),
+                (14, 10, "e"),
+                (20, 5, "x"),
+            ])
+        );
+        assert!(saved_names(&store, "d:").is_empty());
+        assert_eq!(store.checkpoints().unwrap(), vec![checkpoint("c:", 2)]);
+    }
+
+    #[test]
+    fn names_out_of_id_order_are_an_error_and_change_nothing() {
+        let index = SearchIndex::default();
+        let mut store = Store::in_memory().unwrap();
+        let good = names_of(&[(10, 5, "a"), (11, 10, "b")]);
+        let save = |store: &mut Store, names: &dyn Fn(&mut NameVisitor<'_>), usn| {
+            store.save_index(
+                &index,
+                &[VolumeImage {
+                    checkpoint: checkpoint("c:", usn),
+                    names,
+                }],
+                &[],
+            )
+        };
+
+        // With nothing stored for the volume yet.
+        let backwards = names_of(&[(12, 5, "c"), (11, 5, "b")]);
+        let error = save(&mut store, &backwards, 1).unwrap_err();
+        assert!(format!("{error:#}").contains("increasing"), "{error:#}");
+        assert!(store.checkpoints().unwrap().is_empty());
+        assert!(saved_names(&store, "c:").is_empty());
+
+        // With names stored.
+        save(&mut store, &good, 2).unwrap();
+        let split = names_of(&[(10, 5, "a"), (11, 10, "b"), (10, 5, "a")]);
+        for bad in [&backwards, &split] {
+            let error = save(&mut store, bad, 3).unwrap_err();
+            assert!(format!("{error:#}").contains("increasing"), "{error:#}");
+            assert_eq!(store.checkpoints().unwrap(), vec![checkpoint("c:", 2)]);
+            assert_eq!(
+                saved_names(&store, "c:"),
+                expected_names(&[(10, 5, "a"), (11, 10, "b")])
+            );
+        }
+    }
+
+    #[test]
+    fn names_with_the_top_bit_set_are_ordered_as_signed_integers() {
+        let index = SearchIndex::default();
+        let high = 0xFFFE_0000_0000_0010u64;
+        let image = |visit: &mut NameVisitor<'_>| {
+            visit(high, 5, "h", true);
+            visit(10, 5, "a", true);
+        };
+        let mut store = Store::in_memory().unwrap();
+        for usn in [1, 2] {
+            store
+                .save_index(
+                    &index,
+                    &[VolumeImage {
+                        checkpoint: checkpoint("c:", usn),
+                        names: &image,
+                    }],
+                    &[],
+                )
+                .unwrap();
+        }
+        assert_eq!(saved_names(&store, "c:").len(), 2);
+    }
+
+    #[test]
+    fn save_index_removes_notes_that_are_no_longer_given() {
+        let index = SearchIndex::default();
+        let mut store = Store::in_memory().unwrap();
+        store
+            .save_index(&index, &[], &[("a", "1"), ("b", "2")])
+            .unwrap();
+        let before = rows_changed(&store);
+        store
+            .save_index(&index, &[], &[("a", "1"), ("c", "3")])
+            .unwrap();
+        // b deleted, c written; a and the store's own notes untouched.
+        assert_eq!(rows_changed(&store) - before, 2);
+        assert_eq!(store.meta("a").unwrap().as_deref(), Some("1"));
+        assert_eq!(store.meta("b").unwrap(), None);
+        assert_eq!(store.meta("c").unwrap().as_deref(), Some("3"));
+    }
+
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    /// A few hundred records drawn from a pool of 600 paths; some get a
+    /// different size or letter case from one draw to the next.
+    fn random_index(rng: &mut XorShift) -> SearchIndex {
+        let mut index = SearchIndex::default();
+        for number in 0..600usize {
+            if rng.next().is_multiple_of(2) {
+                continue;
+            }
+            let mut record = file(number, rng.next() % 3);
+            if rng.next().is_multiple_of(6) {
+                record.path = record.path.to_uppercase();
+                record.name = record.name.to_uppercase();
+            }
+            index.insert(record);
+        }
+        index
+    }
+
+    #[test]
+    fn save_index_equals_the_index_after_random_changes() {
+        for seed in 1..=5u64 {
+            let mut rng = XorShift(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut store = Store::in_memory().unwrap();
+            for _ in 0..4 {
+                let index = random_index(&mut rng);
+                store.save_index(&index, &[], &[]).unwrap();
+                assert_eq!(stored_entries(&store), live_entries(&index), "seed {seed}");
+                assert_eq!(store.load_index().unwrap().len(), index.len());
+            }
+        }
+    }
+
+    #[test]
+    fn too_many_stale_keys_fall_back_to_rewriting_the_table() {
+        let first = SearchIndex::new((0..20).map(|n| file(n, 1)).collect());
+        let mut second = SearchIndex::new((0..20).map(|n| file(n, 1)).collect());
+        for number in 0..3 {
+            second.delete_subtree(&file(number, 1).path);
+        }
+        second.insert(file(5, 2));
+
+        let mut store = Store::in_memory().unwrap();
+        store.save_index(&first, &[], &[]).unwrap();
+        let before = rows_changed(&store);
+        store.save_index_limited(&second, &[], &[], 2).unwrap();
+        // Everything was deleted and 17 records inserted again.
+        assert!(rows_changed(&store) - before >= 20 + 17);
+        assert_eq!(stored_entries(&store), live_entries(&second));
+
+        // The same change within the limit writes the few rows that differ.
+        let mut store = Store::in_memory().unwrap();
+        store.save_index(&first, &[], &[]).unwrap();
+        let before = rows_changed(&store);
+        store.save_index_limited(&second, &[], &[], 3).unwrap();
+        assert!(rows_changed(&store) - before <= 3 + 1 + 2);
+        assert_eq!(stored_entries(&store), live_entries(&second));
     }
 }
