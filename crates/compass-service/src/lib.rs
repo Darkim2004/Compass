@@ -36,11 +36,13 @@ pub fn request(request: Request) -> Result<Reply> {
     platform::request(request)
 }
 
-/// `request`, failing if any read or write of the exchange makes no progress
-/// for `timeout` (`request` allows 30 s): a service that accepted the
-/// connection but stopped replying then gives an error naming the wait
-/// instead of holding the caller. Waiting for a free pipe instance is
-/// bounded separately (5 s).
+/// `request` within one total budget: waiting for a free pipe instance,
+/// sending the request and reading the whole reply must all be done within
+/// `timeout` of the call, or it fails with "the Compass service did not
+/// reply within N s". Nothing is read or written once the budget is spent,
+/// and a reply completed after it is rejected. (`request` instead lets each
+/// read or write stall for up to 30 s and waits up to 5 s for an instance,
+/// with no bound on the whole.)
 pub fn request_with_timeout(request: Request, timeout: std::time::Duration) -> Result<Reply> {
     platform::request_with_timeout(request, timeout)
 }
