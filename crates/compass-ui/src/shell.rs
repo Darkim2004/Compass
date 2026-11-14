@@ -38,7 +38,24 @@ struct Appearance {
     backdrop: bool,
 }
 
-struct SettingsFile(std::path::PathBuf);
+/// The settings file, and the settings in effect (read at startup), from
+/// which "Open settings file" recreates a deleted file.
+struct SettingsFile {
+    path: std::path::PathBuf,
+    settings: Settings,
+}
+
+/// Tell the user something: a Windows notification, since a release build
+/// has no console, and stderr for development builds.
+fn notify(app: &AppHandle, message: &str) {
+    eprintln!("compass-ui: {message}");
+    let _ = app
+        .notification()
+        .builder()
+        .title("Compass")
+        .body(message)
+        .show();
+}
 
 pub fn run() {
     let hidden = std::env::args().any(|argument| argument == HIDDEN_ARGUMENT);
@@ -90,7 +107,10 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     let file = settings::path(&app_data);
     let (settings, settings_problem) = settings::load(&file);
     let mut notices: Vec<String> = settings_problem.into_iter().collect();
-    app.manage(SettingsFile(file));
+    app.manage(SettingsFile {
+        path: file,
+        settings: settings.clone(),
+    });
 
     let window = app
         .get_webview_window("main")
@@ -133,16 +153,8 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     tray(app, active.as_deref())?;
     sync_autostart(app, &settings, &mut notices);
 
-    for notice in &notices {
-        eprintln!("compass-ui: {notice}");
-    }
     if !notices.is_empty() {
-        let _ = app
-            .notification()
-            .builder()
-            .title("Compass")
-            .body(notices.join("\n"))
-            .show();
+        notify(app, &notices.join("\n"));
     }
     if !hidden {
         show(app);
@@ -280,13 +292,30 @@ fn sync_autostart(app: &AppHandle, settings: &Settings, notices: &mut Vec<String
     }
 }
 
+/// Open the settings file in its default editor, recreating it from the
+/// settings in effect if it was deleted since startup.
 fn open_settings(app: &AppHandle) {
-    let file = app.state::<SettingsFile>().0.clone();
+    let file = app.state::<SettingsFile>();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
-    if let Err(error) = app.opener().open_path(file.to_string_lossy(), None::<&str>) {
-        eprintln!("compass-ui: cannot open {}: {error}", file.display());
+    if !file.path.exists() {
+        if let Err(error) = settings::write(&file.path, &file.settings) {
+            notify(
+                app,
+                &format!("Cannot recreate {}: {error:#}", file.path.display()),
+            );
+            return;
+        }
+    }
+    if let Err(error) = app
+        .opener()
+        .open_path(file.path.to_string_lossy(), None::<&str>)
+    {
+        notify(
+            app,
+            &format!("Cannot open {}: {error}", file.path.display()),
+        );
     }
 }
 
