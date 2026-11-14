@@ -1514,7 +1514,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   - the window comes from `tauri.conf.json` (hidden, undecorated,
     transparent, shadow, always on top, no taskbar button, 680x56 logical
     px). `show` places it (centred on the monitor under the cursor, top at 22 %
-    of the work area, size fixed by equal minimum and maximum sizes), shows
+    of the work area but raised so the window and an 8 px margin stay inside
+    the work area, never above the top margin: `window_position`; size fixed
+    by equal minimum and maximum sizes), shows
     and focuses it and emits `compass://shown`. The window is `resizable` only
     because a non-resizable undecorated window keeps a dialog frame that
     breaks the Acrylic tint;

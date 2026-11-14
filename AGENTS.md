@@ -107,6 +107,13 @@ exists; results and service access are Step 3.
   Changes apply at the next start. `limit` is at most `MAX_LIMIT` (200): the
   result list is plain DOM, not virtualized, so a larger value becomes 200
   and is reported.
+- Placement (`place`, `window_position` in `shell.rs`) keeps the window inside
+  the work area of the monitor under the cursor: the top is 22 % down, or
+  higher if the window plus an 8 px margin would cross the bottom, never above
+  the top margin. `place` takes the logical height, so Step 3's expanded
+  window (about 460 px; the work area at 1080p and 200 % is about 516) is
+  raised rather than cut off; showing fewer rows when even that does not fit
+  is Step 3's job.
 - Autostart (HKCU Run through `tauri-plugin-autostart`, with `--hidden`) is
   synced only when the running executable is under `%ProgramFiles%` or
   `%LOCALAPPDATA%\Programs` (`settings::is_installed`), so a build run from
