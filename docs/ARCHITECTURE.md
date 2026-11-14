@@ -730,7 +730,11 @@ message and does not fail the install or purge.
   never act as the client. When every pipe instance is busy it waits with
   `WaitNamedPipeW`, up to 5 s.
 - `request_on` verifies the server's identity (`verify_server_owner`), writes
-  the request and reads the reply frames.
+  the request and reads the reply frames. It opens the pipe with
+  `FILE_FLAG_OVERLAPPED` and goes through `TimedPipe`, whose every read and
+  write is cancelled if it makes no progress within the timeout (30 s for
+  `request`, the caller's for `request_with_timeout`), so a service that
+  accepts and never replies gives an error instead of a hung client.
 
 **`server.rs`**:
 

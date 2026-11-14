@@ -21,7 +21,7 @@ mod watch;
 #[cfg(test)]
 mod test_support;
 
-pub(crate) use client::request;
+pub(crate) use client::{request, request_with_timeout};
 pub(crate) use host::{run_foreground, run_service};
 pub(crate) use install::manage_service;
 

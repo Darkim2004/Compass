@@ -36,6 +36,15 @@ pub fn request(request: Request) -> Result<Reply> {
     platform::request(request)
 }
 
+/// `request`, failing if any read or write of the exchange makes no progress
+/// for `timeout` (`request` allows 30 s): a service that accepted the
+/// connection but stopped replying then gives an error naming the wait
+/// instead of holding the caller. Waiting for a free pipe instance is
+/// bounded separately (5 s).
+pub fn request_with_timeout(request: Request, timeout: std::time::Duration) -> Result<Reply> {
+    platform::request_with_timeout(request, timeout)
+}
+
 /// Install, start, stop, or uninstall the Windows service. Returns messages
 /// for the user, such as the next step after `install --no-start`.
 pub fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {

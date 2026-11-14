@@ -442,6 +442,16 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   the squatting protection). `ERROR_NO_DATA` from `ConnectNamedPipe` (a client
   left before the wait) and other per-instance failures are retried with backoff.
   Clients wait (up to 5 s, `WaitNamedPipeW`) on `ERROR_PIPE_BUSY`.
+- **Every read and write of a request has a deadline (2026-11-14).** The
+  client opens the pipe for overlapped I/O (`TimedPipe`, `client.rs`): an
+  operation that makes no progress within the timeout is cancelled
+  (`CancelIoEx`, then waited for, since the buffer must outlive it) and the
+  request fails with "the Compass service did not reply within N s".
+  `request` allows 30 s (the reply comes after its whole search);
+  `request_with_timeout` takes a shorter one for the launcher. Before, a
+  service that accepted a connection and stopped replying held the client in
+  a blocking read for ever (second review, point 1).
+  `a_service_that_accepts_and_never_replies_times_out` covers it.
 - Clients open the pipe with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`
   (the server can identify, never impersonate, callers; the rebuild admin
   check works at that level) and refuse a pipe whose owner is not SYSTEM or

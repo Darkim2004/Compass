@@ -9,6 +9,9 @@ fn unsupported() -> anyhow::Error {
 pub(super) fn request(_: Request) -> Result<Reply> {
     Err(unsupported())
 }
+pub(super) fn request_with_timeout(_: Request, _: std::time::Duration) -> Result<Reply> {
+    Err(unsupported())
+}
 pub(super) fn manage_service(_: ServiceCommand) -> Result<Vec<String>> {
     Err(unsupported())
 }
