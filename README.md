@@ -474,8 +474,8 @@ field takes its default and is reported in a notification.
 test loop, running the indexer in your terminal (foreground mode, no
 installation needed), testing the installed service safely on a disposable
 machine, and checklists for common changes. [ARCHITECTURE.md](docs/ARCHITECTURE.md)
-explains how every piece works, and [AGENTS.md](AGENTS.md) records priorities,
-validation history and environment lessons. Linux service support and
+explains how every piece works, and [AGENTS.md](AGENTS.md) records rules,
+open issues and environment lessons. Linux service support and
 embedding-based content search are future work.
 
 ## Validation and current limits

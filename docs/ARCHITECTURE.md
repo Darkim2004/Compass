@@ -5,8 +5,8 @@ is responsible for, the data structures behind it, and how the pieces
 cooperate when you search, when files change, and when the service starts and
 stops. It describes the code as of 2026-11-11. [DEVELOPMENT.md](../DEVELOPMENT.md)
 covers setup, the build and test loop, and change checklists;
-[AGENTS.md](../AGENTS.md) holds the development priorities, validation history
-and known gaps. This file is the explanation.
+[AGENTS.md](../AGENTS.md) holds the rules to keep, open issues and
+environment lessons. This file is the explanation.
 
 ## Contents
 

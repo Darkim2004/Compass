@@ -11,7 +11,7 @@ Related documents:
 | [README.md](README.md) | What Compass does and how to use it (the user-facing contract). |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works, crate by crate and module by module. |
 | [BENCHMARKS.md](docs/BENCHMARKS.md) | The search benchmark, and measurements of scans, searches, restarts and memory on a real drive. |
-| [AGENTS.md](AGENTS.md) | Priorities, known gaps, validation history and environment lessons. Written for AI coding agents, but useful to anyone. |
+| [AGENTS.md](AGENTS.md) | Rules to keep, open issues and environment lessons. Written for AI coding agents, but useful to anyone. |
 
 ## 1. Setting up a machine
 
