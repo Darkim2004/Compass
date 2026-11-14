@@ -465,7 +465,7 @@ field takes its default and is reported in a notification.
 | --- | --- | --- |
 | `hotkey` | `"Alt+Space"` | Shortcut that shows the bar, such as `Ctrl+Shift+K`; `Win` is accepted for the Windows key. If it cannot be registered, `Win+Alt+Space` and then `Ctrl+Alt+Space` are tried, and a notification says which is active. |
 | `theme` | `"system"` | `"system"` follows Windows; `"light"` or `"dark"` forces one. |
-| `limit` | `50` | Results asked of the service per search; used once searching exists. |
+| `limit` | `50` | Results asked of the service per search, 1 to 200 (a larger value becomes 200 and is reported); used once searching exists. |
 | `autostart` | `true` | Start at login, hidden in the tray. Applies only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`), so it has no effect yet. |
 
 ## Development

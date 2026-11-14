@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 /// Hotkeys tried, in order, after the configured one cannot be registered.
 pub const FALLBACK_HOTKEYS: [&str; 2] = ["Win+Alt+Space", "Ctrl+Alt+Space"];
 
+/// The most results the launcher asks for. The list is plain DOM, not
+/// virtualized, so a larger reply would only make it slow.
+pub const MAX_LIMIT: usize = 200;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -17,7 +21,7 @@ pub struct Settings {
     pub hotkey: String,
     /// `system`, `light` or `dark`.
     pub theme: Theme,
-    /// Results asked of the service per search.
+    /// Results asked of the service per search, 1 to `MAX_LIMIT` (200).
     pub limit: usize,
     /// Start the launcher at login (an installed copy only).
     pub autostart: bool,
@@ -108,6 +112,9 @@ fn parse(text: &str) -> Result<(Settings, Option<String>), String> {
     if settings.limit == 0 {
         settings.limit = Settings::default().limit;
         problems.push("limit: must be at least 1".into());
+    } else if settings.limit > MAX_LIMIT {
+        settings.limit = MAX_LIMIT;
+        problems.push(format!("limit: at most {MAX_LIMIT}; using {MAX_LIMIT}"));
     }
     let problem = (!problems.is_empty()).then(|| problems.join("; "));
     Ok((settings, problem))
@@ -218,6 +225,20 @@ mod tests {
         }
         assert!(parse("[1]").is_err());
         assert!(parse("not json").is_err());
+    }
+
+    #[test]
+    fn a_limit_above_the_maximum_is_capped_and_reported() {
+        let (settings, problem) = parse(r#"{ "limit": 5000, "theme": "light" }"#).unwrap();
+        assert_eq!(settings.limit, MAX_LIMIT);
+        assert_eq!(settings.theme, Theme::Light);
+        let problem = problem.unwrap();
+        assert!(
+            problem.contains("limit: at most 200; using 200"),
+            "{problem}"
+        );
+        let (settings, problem) = parse(r#"{ "limit": 200 }"#).unwrap();
+        assert_eq!((settings.limit, problem), (200, None));
     }
 
     #[test]

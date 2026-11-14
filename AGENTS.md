@@ -104,7 +104,9 @@ exists; results and service access are Step 3.
   the service. A missing file is created with the defaults; a missing field
   takes its default, an invalid or unknown one is reported (and an invalid one
   takes its default); a file that is not a JSON object gives all defaults.
-  Changes apply at the next start.
+  Changes apply at the next start. `limit` is at most `MAX_LIMIT` (200): the
+  result list is plain DOM, not virtualized, so a larger value becomes 200
+  and is reported.
 - Autostart (HKCU Run through `tauri-plugin-autostart`, with `--hidden`) is
   synced only when the running executable is under `%ProgramFiles%` or
   `%LOCALAPPDATA%\Programs` (`settings::is_installed`), so a build run from
