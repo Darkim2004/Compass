@@ -735,7 +735,9 @@ message and does not fail the install or purge.
   write is cancelled when its `Limit` runs out, so a service that accepts and
   never replies gives an error instead of a hung client. `request` allows
   each operation to stall 30 s; `request_with_timeout` is one total deadline
-  shared by the wait for a free instance and every operation.
+  shared by the wait for a free instance and every operation. Each operation
+  first checks it (`Limit::expired`), so buffered data is not read past it,
+  and a reply completed after it is rejected.
 
 **`server.rs`**:
 

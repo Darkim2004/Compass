@@ -167,7 +167,9 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   They wait up to 5 s for a busy pipe. **Every request has a deadline**
   (`TimedPipe`, overlapped I/O, `CancelIoEx` then wait): `request` lets each
   operation stall 30 s; `request_with_timeout` (the launcher, about 2 s) is
-  one total deadline, connection wait included.
+  one total deadline, connection wait included. Past it nothing more is read
+  or written, even data already buffered, and a reply completed after it is
+  rejected: the budget is a promise to the caller.
 
 ## Rules to keep: launcher (`compass-ui`, `ui/`)
 
