@@ -95,6 +95,9 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     let window = app
         .get_webview_window("main")
         .expect("tauri.conf.json defines the main window");
+    if let Err(error) = forbid_resizing(&window) {
+        notices.push(format!("the window's edges may still resize it: {error}"));
+    }
     let backdrop = windows_version::OsVersion::current().build >= WINDOWS_11_BUILD;
     if backdrop {
         window.set_effects(EffectsBuilder::new().effect(Effect::Acrylic).build())?;
@@ -383,6 +386,70 @@ fn set_fixed_size(window: &WebviewWindow, height: f64) -> tauri::Result<()> {
     window.set_min_size(Some(size))?;
     window.set_max_size(Some(size))?;
     Ok(())
+}
+
+/// Make no edge of the window a resize handle. The window is `resizable`
+/// only to avoid the frame of a non-resizable undecorated window, and its
+/// size is fixed by equal minimum and maximum sizes; but a drag on an edge
+/// still started a native resize, which those limits fought, and the window
+/// shrank from the side being dragged. Two things offered the drag:
+///
+/// - the child window Tauri adds to resizable undecorated windows
+///   (`TAURI_DRAG_RESIZE_WINDOW`, tauri-runtime-wry's
+///   `undecorated_resizing`), a strip that answers "top border" to hit
+///   tests. It is destroyed here, as Tauri's own `detach_resize_handler`
+///   does;
+/// - the window's own sizing frame (left, right, bottom). Its hit test is
+///   filtered: every sizing answer becomes `HTBORDER`, an edge that does not
+///   size.
+///
+/// Must run on the thread that created the window (setup does).
+fn forbid_resizing(window: &WebviewWindow) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, FindWindowExW};
+    let hwnd = window.hwnd().map_err(|error| error.to_string())?.0;
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (class, name) = (
+        wide("TAURI_DRAG_RESIZE_BORDERS"),
+        wide("TAURI_DRAG_RESIZE_WINDOW"),
+    );
+    // SAFETY: `hwnd` is this window's live handle and the strings are
+    // NUL-terminated UTF-16; the child, if any, belongs to this thread.
+    unsafe {
+        let child = FindWindowExW(hwnd, std::ptr::null_mut(), class.as_ptr(), name.as_ptr());
+        if !child.is_null() {
+            DestroyWindow(child);
+        }
+        if SetWindowSubclass(hwnd, Some(no_sizing_edges), NO_SIZING_SUBCLASS, 0) == 0 {
+            return Err("SetWindowSubclass failed".into());
+        }
+    }
+    Ok(())
+}
+
+/// The id of `no_sizing_edges` among the window's subclasses.
+const NO_SIZING_SUBCLASS: usize = 0x436f_6d70; // "Comp"
+
+/// Answer `HTBORDER` wherever the window would offer to be sized.
+unsafe extern "system" fn no_sizing_edges(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HTBORDER, HTBOTTOMRIGHT, HTLEFT, WM_NCHITTEST,
+    };
+    // SAFETY: forwarding the message unchanged to the next handler.
+    let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    // HTLEFT (10) to HTBOTTOMRIGHT (17) are the sizing edges and corners.
+    if message == WM_NCHITTEST && (HTLEFT as isize..=HTBOTTOMRIGHT as isize).contains(&result) {
+        return HTBORDER as isize;
+    }
+    result
 }
 
 /// Draw no border around the window. Windows 11 otherwise draws one, in
