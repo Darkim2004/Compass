@@ -5,7 +5,10 @@
 //! and then stopped replying used to hold the client in a blocking read for
 //! ever: the CLI hung, and a launcher sending one request at a time stopped
 //! searching altogether. The pipe is opened for overlapped I/O so a read or
-//! write that makes no progress in time is cancelled.
+//! write that runs out of time is cancelled. `request` (the CLI) limits how
+//! long each operation may stall; `request_with_timeout` (the launcher) sets
+//! one total deadline that the wait for a free instance and every operation
+//! share (`Limit`).
 
 use super::security::verify_server_owner;
 use super::{pipe_name_from_env, wide, PIPE_NAME};
@@ -17,8 +20,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY,
-    HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+    GetLastError, ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING,
+    ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED,
@@ -39,6 +42,50 @@ const CLIENT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// search too: listing all 510k entries of the test VM took about 1.5 s.
 pub(crate) const DEFAULT_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a request may take.
+#[derive(Clone, Copy, Debug)]
+enum Limit {
+    /// Each read and write may make no progress for this long; the request
+    /// as a whole is not bounded (`request`, the CLI: a large listing may
+    /// take a while, and nobody is typing).
+    Idle(Duration),
+    /// The whole request, from waiting for a free instance to the last
+    /// reply frame, ends by this time (`request_with_timeout`, the
+    /// launcher: an old request must not hold the newest back for long).
+    Total { at: Instant, after: Duration },
+}
+
+impl Limit {
+    fn total(after: Duration) -> Self {
+        Limit::Total {
+            at: Instant::now() + after,
+            after,
+        }
+    }
+
+    /// How long the next wait may last, in milliseconds.
+    fn wait_ms(self) -> u32 {
+        let wait = match self {
+            Limit::Idle(idle) => idle,
+            Limit::Total { at, .. } => at.saturating_duration_since(Instant::now()),
+        };
+        // INFINITE is u32::MAX; stay below it.
+        u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1)
+    }
+
+    /// The time named in a timeout error.
+    fn named(self) -> Duration {
+        match self {
+            Limit::Idle(idle) => idle,
+            Limit::Total { after, .. } => after,
+        }
+    }
+
+    fn expired(self) -> bool {
+        matches!(self, Limit::Total { at, .. } if Instant::now() >= at)
+    }
+}
+
 pub(crate) fn request(request: Request) -> Result<Reply> {
     request_on(&pipe_name_from_env(), request)
 }
@@ -48,15 +95,28 @@ pub(crate) fn request_with_timeout(request: Request, timeout: Duration) -> Resul
 }
 
 pub(super) fn request_on(pipe_name: &str, request: Request) -> Result<Reply> {
-    request_on_with_timeout(pipe_name, request, DEFAULT_REPLY_TIMEOUT)
+    exchange(pipe_name, request, Limit::Idle(DEFAULT_REPLY_TIMEOUT))
 }
 
+/// `request_on` with one total deadline for the whole request.
 pub(super) fn request_on_with_timeout(
     pipe_name: &str,
     request: Request,
     timeout: Duration,
 ) -> Result<Reply> {
-    let file = open_pipe(pipe_name, FILE_FLAG_OVERLAPPED)?;
+    exchange(pipe_name, request, Limit::total(timeout))
+}
+
+fn exchange(pipe_name: &str, request: Request, limit: Limit) -> Result<Reply> {
+    let busy_until = match limit {
+        Limit::Idle(_) => Instant::now() + CLIENT_BUSY_TIMEOUT,
+        Limit::Total { at, .. } => at.min(Instant::now() + CLIENT_BUSY_TIMEOUT),
+    };
+    let file = match open_pipe(pipe_name, FILE_FLAG_OVERLAPPED, busy_until) {
+        // Every instance stayed busy until the deadline.
+        Err(error) if limit.expired() => return Err(not_replying(error, limit, true)),
+        opened => opened?,
+    };
     // A foreground host (reached through a pipe-name override) runs as the
     // user, so its pipe is owned by that user rather than by SYSTEM.
     verify_server_owner(
@@ -66,22 +126,24 @@ pub(super) fn request_on_with_timeout(
     )?;
     // Byte-mode pipes already use byte read mode. Changing handle state
     // would require extra attribute-write rights that search clients do not need.
-    let mut stream = TimedPipe::new(file.into(), timeout)?;
-    write_request(&mut stream, &request).map_err(|error| not_replying(error, timeout))?;
-    read_reply_frames(&mut stream).map_err(|error| not_replying(error, timeout))
+    let mut stream = TimedPipe::new(file.into(), limit)?;
+    write_request(&mut stream, &request).map_err(|error| not_replying(error, limit, false))?;
+    read_reply_frames(&mut stream).map_err(|error| not_replying(error, limit, false))
 }
 
-/// Name a timed-out exchange plainly; other errors pass through.
-fn not_replying(error: anyhow::Error, timeout: Duration) -> anyhow::Error {
-    let timed_out = error.chain().any(|cause| {
-        cause
-            .downcast_ref::<io::Error>()
-            .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
-    });
+/// Name a timed-out exchange plainly (`timed_out` when the caller already
+/// knows it did); other errors pass through.
+fn not_replying(error: anyhow::Error, limit: Limit, timed_out: bool) -> anyhow::Error {
+    let timed_out = timed_out
+        || error.chain().any(|cause| {
+            cause
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
+        });
     if timed_out {
         error.context(format!(
             "the Compass service did not reply within {} s",
-            timeout.as_secs_f64()
+            limit.named().as_secs_f64()
         ))
     } else {
         error
@@ -93,12 +155,12 @@ fn not_replying(error: anyhow::Error, timeout: Duration) -> anyhow::Error {
 /// identification level: the server may check who the caller is (for
 /// rebuild authorization) but cannot act as the caller.
 pub(super) fn open_pipe_client(pipe_name: &str) -> Result<std::fs::File> {
-    open_pipe(pipe_name, 0)
+    open_pipe(pipe_name, 0, Instant::now() + CLIENT_BUSY_TIMEOUT)
 }
 
-fn open_pipe(pipe_name: &str, flags: u32) -> Result<std::fs::File> {
+/// Open the pipe, waiting while every instance is busy until `deadline`.
+fn open_pipe(pipe_name: &str, flags: u32, deadline: Instant) -> Result<std::fs::File> {
     let name = wide(pipe_name);
-    let deadline = Instant::now() + CLIENT_BUSY_TIMEOUT;
     loop {
         let raw = unsafe {
             CreateFileW(
@@ -134,17 +196,18 @@ pub(super) fn connect_wakeup_pipe(pipe_name: &str) -> Result<()> {
 }
 
 /// A pipe opened with `FILE_FLAG_OVERLAPPED` whose every read and write
-/// fails with `TimedOut` if it makes no progress within `timeout`.
+/// fails with `TimedOut` once `limit` runs out: after an idle wait, or at
+/// the request's total deadline.
 struct TimedPipe {
     pipe: OwnedHandle,
     /// Signalled when an operation completes (manual reset; each
     /// operation resets it as it starts).
     event: OwnedHandle,
-    timeout_ms: u32,
+    limit: Limit,
 }
 
 impl TimedPipe {
-    fn new(pipe: OwnedHandle, timeout: Duration) -> io::Result<Self> {
+    fn new(pipe: OwnedHandle, limit: Limit) -> io::Result<Self> {
         let event = unsafe { CreateEventW(null(), 1, 0, null()) };
         if event.is_null() {
             return Err(io::Error::last_os_error());
@@ -152,9 +215,7 @@ impl TimedPipe {
         Ok(Self {
             pipe,
             event: unsafe { OwnedHandle::from_raw_handle(event as RawHandle) },
-            timeout_ms: u32::try_from(timeout.as_millis())
-                .unwrap_or(u32::MAX - 1)
-                .max(1),
+            limit,
         })
     }
 
@@ -183,13 +244,15 @@ impl TimedPipe {
         }
         let mut transferred = 0;
         let done = unsafe {
-            GetOverlappedResultEx(pipe, &overlapped, &mut transferred, self.timeout_ms, 0)
+            GetOverlappedResultEx(pipe, &overlapped, &mut transferred, self.limit.wait_ms(), 0)
         };
         if done != 0 {
             return Ok(transferred as usize);
         }
         let error = unsafe { GetLastError() };
-        if error != WAIT_TIMEOUT {
+        // With no time left (a total deadline reached) the wait is zero, and
+        // an unfinished operation reports ERROR_IO_INCOMPLETE instead.
+        if error != WAIT_TIMEOUT && error != ERROR_IO_INCOMPLETE {
             return finished_with(error, read);
         }
         // Cancel, then wait for the cancellation: the operation may still
@@ -296,6 +359,43 @@ mod tests {
             "{error:#}"
         );
         assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+    }
+
+    #[test]
+    fn the_idle_limit_also_ends_a_request_to_a_silent_service() {
+        let name = test_pipe_name();
+        let release = silent_server(&name);
+        let error = exchange(
+            &name,
+            Request::Status,
+            Limit::Idle(Duration::from_millis(300)),
+        )
+        .unwrap_err();
+        drop(release);
+        assert!(
+            format!("{error:#}").contains("did not reply within 0.3 s"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn a_total_deadline_includes_the_wait_for_a_free_instance() {
+        // The only instance is held by another client, so every attempt
+        // finds the pipe busy; without a total deadline this waits 5 s.
+        let name = test_pipe_name();
+        let release = silent_server(&name);
+        let holder = open_pipe_client(&name).unwrap();
+        let started = Instant::now();
+        let error = request_on_with_timeout(&name, Request::Status, Duration::from_millis(300))
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        drop(holder);
+        drop(release);
+        assert!(
+            format!("{error:#}").contains("did not reply within 0.3 s"),
+            "{error:#}"
+        );
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     }
 
     #[test]

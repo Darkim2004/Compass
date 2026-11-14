@@ -456,8 +456,12 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   operation that makes no progress within the timeout is cancelled
   (`CancelIoEx`, then waited for, since the buffer must outlive it) and the
   request fails with "the Compass service did not reply within N s".
-  `request` allows 30 s (the reply comes after its whole search);
-  `request_with_timeout` takes a shorter one for the launcher. Before, a
+  `request` (the CLI) lets each operation stall up to 30 s (the reply comes
+  after its whole search, and a total cap could cut a large listing short).
+  `request_with_timeout` (the launcher, about 2 s) is one total deadline: the
+  wait for a free instance and every read and write share what is left of
+  it, so an old request holds the newest back by at most that (`Limit`;
+  third review, 2026-11-14). Before, a
   service that accepted a connection and stopped replying held the client in
   a blocking read for ever (second review, point 1).
   `a_service_that_accepts_and_never_replies_times_out` covers it.

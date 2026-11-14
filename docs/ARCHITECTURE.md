@@ -732,9 +732,10 @@ message and does not fail the install or purge.
 - `request_on` verifies the server's identity (`verify_server_owner`), writes
   the request and reads the reply frames. It opens the pipe with
   `FILE_FLAG_OVERLAPPED` and goes through `TimedPipe`, whose every read and
-  write is cancelled if it makes no progress within the timeout (30 s for
-  `request`, the caller's for `request_with_timeout`), so a service that
-  accepts and never replies gives an error instead of a hung client.
+  write is cancelled when its `Limit` runs out, so a service that accepts and
+  never replies gives an error instead of a hung client. `request` allows
+  each operation to stall 30 s; `request_with_timeout` is one total deadline
+  shared by the wait for a free instance and every operation.
 
 **`server.rs`**:
 
