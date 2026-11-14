@@ -180,14 +180,21 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   then `Ctrl+Alt+Space`, with a notification on fallback.
 - **`resizable: true` on purpose**: a non-resizable undecorated window keeps
   an 8 px frame where the Acrylic shows untinted. `set_fixed_size` sets equal
-  min and max sizes instead. `remove_border` clears the DWM border *and*
-  caption colours (the accent showed on the edges and a 1 px top line).
+  min and max sizes instead, and `forbid_resizing` makes no edge a resize
+  handle: it destroys the drag strip Tauri adds to resizable undecorated
+  windows (`TAURI_DRAG_RESIZE_WINDOW`) and subclasses the window so sizing
+  hit tests answer `HTBORDER` (dragging an edge used to shrink the window).
+  `remove_border` clears the DWM border *and* caption colours (the accent
+  showed on the edges and a 1 px top line).
 - Placement (`window_position`) keeps the window plus an 8 px margin inside
   the work area of the monitor under the cursor (22 % down, raised if needed).
 - Settings: `%APPDATA%\Compass\ui-settings.json`, written by the launcher,
   never the service; invalid fields fall back and are reported; `limit` is at
-  most 200 (plain DOM list). Autostart is synced only for a copy under
-  `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`.
+  most 200 (plain DOM list). "Open settings file" recreates a deleted file
+  from the settings in effect. Report problems with `notify` (a
+  notification): a release build has no console, so stderr is invisible.
+  Autostart is synced only for a copy under `%ProgramFiles%` or
+  `%LOCALAPPDATA%\Programs`.
 - Capability `core:default` only, a CSP, and no new pipe operation.
 - Icons: app icon from `icons-source.svg` via `npx tauri icon` (then delete
   the mobile and macOS outputs). Tray icon from `icons-tray-source.svg` via
@@ -272,7 +279,10 @@ host (fixtures under `.tools/smoke-*`) and needs local pipe access. Manual:
   and check edits for `Ã`, `Â`, `â€`. PowerShell 5.1's `Set-Content -Encoding
   utf8` writes a BOM, which breaks `tauri.conf.json`.
 - GNU builds of `compass-ui.exe` need `WebView2Loader.dll` beside them; the
-  linker's "multiple non-default manifests" is only a warning. Explorer caches
+  linker's "multiple non-default manifests" is only a warning: Tauri's
+  manifest (Common Controls v6) and MinGW's `default-manifest.o` (long
+  paths, asInvoker, linked by GCC's specs) are both language 0x0409; the
+  exe keeps Tauri's as manifest 1, which is the one that matters. Explorer caches
   icons: extract them (`[System.Drawing.Icon]::ExtractAssociatedIcon`) to
   check, `ie4uinit.exe -show` to refresh.
 - **Never inject keystrokes** (`keybd_event`, `SendInput`) on the developer's

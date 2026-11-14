@@ -1520,7 +1520,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     by equal minimum and maximum sizes), shows
     and focuses it and emits `compass://shown`. The window is `resizable` only
     because a non-resizable undecorated window keeps a dialog frame that
-    breaks the Acrylic tint;
+    breaks the Acrylic tint, so `forbid_resizing` removes Tauri's edge drag
+    strip and makes every sizing hit test answer `HTBORDER`;
   - it hides on focus loss and when closing is requested (the close is
     prevented, so the window stays resident). The run loop ignores an exit
     request without an explicit exit code, so only the tray's Quit ends the

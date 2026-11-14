@@ -154,10 +154,11 @@ Notes:
 - With the GNU toolchain the executable needs `WebView2Loader.dll` beside it.
   Cargo puts it in `target\<profile>\`; copying the exe elsewhere without it
   fails to start. The linker also prints `.rsrc merge failure: multiple
-  non-default manifests`, which is only a warning.
+  non-default manifests`, which is only a warning (the exe keeps Tauri's
+  manifest; MinGW's default one is dropped).
 - Settings are in `%APPDATA%\Compass\ui-settings.json` (see the
   [README](README.md#launcher-preview)); the tray menu's "Open settings file"
-  opens it. Changes apply at the next start. A copy run from `target` never
+  opens it, recreating it from the settings in effect if it was deleted. Changes apply at the next start. A copy run from `target` never
   registers itself for autostart.
 - Write `tauri.conf.json` without a BOM. PowerShell 5.1's
   `Set-Content -Encoding utf8` adds one and `tauri-build` then fails.
