@@ -47,6 +47,10 @@ pub struct SearchRequest {
     pub kind: String,
     pub attributes: Vec<String>,
     pub limit: Option<usize>,
+    /// Return the best matches first instead of in index order; see
+    /// `rank.rs`. With `fuzzy`, names containing the query match as well
+    /// as names within the edit budget. Absent from older requests.
+    pub rank: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -77,6 +81,7 @@ impl Response {
 mod index;
 mod matcher;
 mod postings;
+mod rank;
 
 pub use index::{MemoryReport, NoPath, SearchIndex, VolumeId};
 
@@ -2639,6 +2644,45 @@ mod tests {
             let rank = (sorted.len() * 95).div_ceil(100);
             sorted[rank - 1]
         };
+
+        // Ranked fuzzy searches as a launcher sends them while one types:
+        // the shortest queries match every record, and none stops early.
+        for query in ["d", "doc", "docum", "document-0900"] {
+            let request = SearchRequest {
+                query: Some(query.into()),
+                fuzzy: true,
+                rank: true,
+                limit: Some(50),
+                ..Default::default()
+            };
+            let timings: Vec<_> = (0..20)
+                .map(|_| {
+                    let started = Instant::now();
+                    let results = index.search(&request).unwrap();
+                    assert_eq!(results.len(), 50);
+                    started.elapsed()
+                })
+                .collect();
+            eprintln!("ranked fuzzy {query:?}: p95={:.2?}", p95(&timings));
+        }
+        // For comparison, the cost of visiting every record: a query too
+        // short for trigrams that matches none.
+        for (query, rank) in [("q", false), ("q", true)] {
+            let request = SearchRequest {
+                query: Some(query.into()),
+                rank,
+                limit: Some(50),
+                ..Default::default()
+            };
+            let timings: Vec<_> = (0..20)
+                .map(|_| {
+                    let started = Instant::now();
+                    index.search(&request).unwrap();
+                    started.elapsed()
+                })
+                .collect();
+            eprintln!("scan {query:?} rank={rank}: p95={:.2?}", p95(&timings));
+        }
         eprintln!(
             "1M entries: build={:.2?}; 100 searches each: exact hits={} p95={:.2?}, substring hits={} p95={:.2?}, wildcard hits={} p95={:.2?}, fuzzy-short hits={} p95={:.2?}; estimated retained index payload={:.1} MiB (array, arena and posting capacities plus hash table buckets; excludes allocator overhead)",
             build_elapsed,

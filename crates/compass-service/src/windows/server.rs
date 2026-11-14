@@ -38,53 +38,69 @@ fn accept_client(pipe: &Handle) -> std::io::Result<bool> {
     }
 }
 
+/// Serve clients until `stop`. The next pipe instance is always created
+/// before the current one is handed to its client or closed, so the pipe
+/// name never stops existing: a client arriving in between finds an
+/// instance (or waits for one) rather than "file not found", and no other
+/// process can take the name.
 pub(super) fn pipe_server(
     shared: SharedState,
     scan_tx: ScanSignal,
     stop: Arc<AtomicBool>,
     pipe_name: String,
 ) -> Result<()> {
-    let mut first_instance = true;
+    // The first instance fails when another process owns the name;
+    // refusing to continue is the squatting protection.
+    let mut waiting = Some(create_pipe(&pipe_name, true)?);
     let mut failures = 0u32;
     while !stop.load(Ordering::SeqCst) {
-        let pipe = match create_pipe(&pipe_name, first_instance) {
-            Ok(pipe) => pipe,
-            // The first instance fails when another process owns the name;
-            // refusing to continue is the squatting protection.
-            Err(err) if first_instance => return Err(err),
-            Err(err) => {
-                listener_backoff(&mut failures, &err);
-                continue;
-            }
-        };
-        first_instance = false;
-        match accept_client(&pipe) {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(err) => {
-                if stop.load(Ordering::SeqCst) {
-                    break;
+        let pipe = match waiting.take() {
+            Some(pipe) => pipe,
+            // Only after a failure to create the next instance.
+            None => match create_pipe(&pipe_name, false) {
+                Ok(pipe) => pipe,
+                Err(err) => {
+                    listener_backoff(&mut failures, &err);
+                    continue;
                 }
+            },
+        };
+        let accepted = accept_client(&pipe);
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        // The successor exists before `pipe` is handed over or dropped.
+        let next = create_pipe(&pipe_name, false);
+        match accepted {
+            Ok(true) => {
+                let state = Arc::clone(&shared);
+                let scan = scan_tx.clone();
+                let spawned = thread::Builder::new()
+                    .name("compass-pipe-client".into())
+                    .spawn(move || {
+                        let _ = serve_client(pipe, state, scan);
+                    });
+                match spawned {
+                    Ok(_) => failures = 0,
+                    Err(err) => listener_backoff(
+                        &mut failures,
+                        &anyhow!(err).context("spawn pipe client handler"),
+                    ),
+                }
+            }
+            // The client left before the wait; the instance is unusable.
+            Ok(false) => drop(pipe),
+            Err(err) => {
+                drop(pipe);
                 listener_backoff(
                     &mut failures,
                     &anyhow!(err).context("connect named pipe client"),
                 );
-                continue;
             }
         }
-        let state = Arc::clone(&shared);
-        let scan = scan_tx.clone();
-        let spawned = thread::Builder::new()
-            .name("compass-pipe-client".into())
-            .spawn(move || {
-                let _ = serve_client(pipe, state, scan);
-            });
-        match spawned {
-            Ok(_) => failures = 0,
-            Err(err) => listener_backoff(
-                &mut failures,
-                &anyhow!(err).context("spawn pipe client handler"),
-            ),
+        match next {
+            Ok(pipe) => waiting = Some(pipe),
+            Err(err) => listener_backoff(&mut failures, &err),
         }
     }
     Ok(())
@@ -227,6 +243,33 @@ mod tests {
         for client in clients {
             client.join().unwrap().unwrap();
         }
+        stop_test_server(&name, &stop, server);
+    }
+
+    #[test]
+    fn the_pipe_name_never_disappears_under_a_stream_of_short_requests() {
+        // A launcher sends a request per keystroke. With the next instance
+        // created only after the current one was handed off, a reply that
+        // closed its instance first left no instance at all, and a client
+        // then failed with "file not found" instead of waiting.
+        let (name, stop, server) = start_test_server(vec![entry("C:\\a\\report.txt")]);
+        let clients: Vec<_> = (0..8)
+            .map(|_| {
+                let name = name.clone();
+                thread::spawn(move || {
+                    for _ in 0..150 {
+                        request_on(&name, Request::Status)?;
+                        // Some clients leave before being served.
+                        let _ = connect_wakeup_pipe(&name);
+                    }
+                    anyhow::Ok(())
+                })
+            })
+            .collect();
+        for client in clients {
+            client.join().unwrap().unwrap();
+        }
+        assert!(!server.is_finished(), "listener exited");
         stop_test_server(&name, &stop, server);
     }
 

@@ -74,7 +74,7 @@ The host runs in one of two modes:
 
 ## 2. Following one search end to end
 
-Running `compass report --ext pdf` touches nearly every layer:
+Running `compass report --type pdf` touches nearly every layer:
 
 ```mermaid
 sequenceDiagram
@@ -122,7 +122,8 @@ sequenceDiagram
 
 The data model, query validation, path identity and the SQLite store are in
 `crates/compass-core/src/lib.rs`; the index is in `index.rs`, the compiled
-query in `matcher.rs` and the posting lists in `postings.rs`.
+query in `matcher.rs`, the posting lists in `postings.rs` and the ranked
+search (opt-in, `SearchRequest::rank`) in `rank.rs`.
 
 ### 3.1 The data model
 
@@ -142,7 +143,9 @@ before metadata (see §7.2).
 
 **`SearchRequest`** mirrors the CLI flags: an optional filename `query`, plus
 `path`, `under`, `exact`, `case_sensitive`, `fuzzy`, `max_edits`,
-`extensions`, `size`, `created`, `modified`, `kind`, `attributes` and `limit`.
+`extensions`, `size`, `created`, `modified`, `kind`, `attributes`, `limit` and
+`rank`. (`rank` was added later; the struct is `#[serde(default)]`, so older
+clients and services interoperate, and an older service ignores it.)
 Filters are carried as *strings* (`">10MiB"`, `">=2026-01-01"`) and parsed by
 the index, so the CLI and service always agree on their meaning.
 
@@ -319,7 +322,11 @@ where it is has to be asked of the file system.
      its candidates are the union of the branches'. `*.dll` intersects the
      postings of `.dl` and `dll`; `*.{c,h}` and `a*b` require nothing and
      fall back to all slots;
-   - no usable query text but an `--ext` filter: the trigrams of `.ext` for
+   - *ranked fuzzy* queries (`rank` and `fuzzy`, matcher `Tolerant`): the
+     union of the substring candidates (postings of the query's trigrams
+     intersected) and the fuzzy ones above. When the fuzzy query is too short
+     to have candidates, every record is checked;
+   - no usable query text but a `--type` filter: the trigrams of `.ext` for
      each extension of at least two characters, united;
    - otherwise all slots.
 3. **Verify** each live candidate, cheapest test first: the metadata in the
@@ -335,6 +342,40 @@ where it is has to be asked of the file system.
    and matching stops once `limit` results are found. Fuzzy results are ranked
    by edit distance, then name, then path, and then truncated. Paths are built
    only for the returned records.
+
+   **Ranked search** (`rank.rs`, only when `request.rank`) does not stop at
+   `limit`. Each verified match is offered to a `Ranking`, which scores it from
+   its name, its slot and the names of its ancestors, and keeps the best
+   `limit` in a bounded heap. No path text is built for this:
+   `SearchIndex::ancestor_names` yields the names of a node's ancestors,
+   nearest first, and the one walk gives the depth, detects the Start Menu
+   (`start menu` then `programs`) and the noisy folders by comparing
+   consecutive folded ancestor names. So a kept match has its final score, the
+   heap holds exactly `limit`, and paths are rebuilt only for the entries
+   returned. Once the heap is full, a match is classified only as far as it
+   could still beat the worst one kept, and its ancestors are not walked at
+   all if it could not beat it even with the Start Menu bonus (which only
+   applications can earn). The pruning is exact: the result equals scoring and
+   sorting every match. The result of a walk is reused for the next match with
+   the same parent (one cached parent), because siblings are mostly found one
+   after another. A test-only reference (`path_terms_from_text` in
+   `rank.rs`) reads the same facts from the path text, as ranking did before
+   the walk, and tests check that the walk agrees with it.
+
+   The score is a match class (1000 points each; best first: exact name or
+   stem, prefix, word start, one fuzzy edit, substring, two or more edits)
+   plus adjustments that together stay below one class (a const assert):
+   bonuses for an exact whole name, applications (`.exe`, `.lnk`,
+   `.appref-ms`, files only), a `Start Menu\Programs` folder and recent
+   modification; penalties for depth, hidden or system attributes and noisy
+   ancestors (`WinSxS`, `Installer`, `Temp`, `Windows\ServiceProfiles`,
+   `Windows\SoftwareDistribution`, `Users\Default`, `$Recycle.Bin`,
+   `node_modules`, `.git`, `target`; ancestors only, not the record's own name). Ties go to
+   the shorter name, then the shallower path (fewer components), then the
+   lower slot (index order); all three are known without a path. A query that
+   is not literal text (none, wildcard) puts all matches in one class.
+   Comparisons fold with `fold`. All weights are constants at the top of
+   `rank.rs`.
 
 Fuzzy matching compares the filename *stem* unless the query contains a dot,
 and defaults to 1 edit for queries of up to five characters, otherwise 2.
@@ -364,6 +405,20 @@ so that checking a candidate allocates nothing:
   query's character classes may be missing from it (each missing character
   costs an edit wherever it stands in the query; a swap removes none). A
   short fuzzy query over a million records then takes 2.6 ms instead of 45.
+- *Tolerant matching.* With `rank` and `fuzzy` the matcher is
+  `NameMatcher::Tolerant`: a name matches if it contains the query (folded
+  unless the search is case-sensitive) or its stem is within the edit budget.
+  Plain `--fuzzy` compares whole stems, so `disc` would miss `Discord` (three
+  edits away). The stored stem signature still screens the fuzzy part. Plain
+  `--fuzzy` keeps its meaning and its order (distance, name, path).
+  A ranked query is fuzzy only from three characters on
+  (`RANKED_FUZZY_MIN_CHARS` in `matcher.rs`); a shorter one compiles to a
+  plain substring matcher, since one edit from one or two characters is
+  nearly every short name. Plain `--fuzzy` has no minimum. Once the ranking
+  heap is full and its worst score is above the best a one-edit match could
+  reach (`BEST_TYPO_SCORE`), `Ranking::typos_can_enter` turns false and
+  `NameMatcher::distance_with` no longer computes edit distances for names
+  that do not contain the query; the results do not change.
 
 ### 3.4 Filters
 
@@ -678,14 +733,20 @@ message and does not fail the install or purge.
 
 **`server.rs`**:
 
-- `pipe_server` loops: create a pipe instance, wait for a client, hand the
-  connection to a new `compass-pipe-client` thread, repeat. The *first*
-  instance is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`. If another process
-  already owns the name, that call fails and the host stops: this is the
-  protection against pipe-name squatting. Later failures (including
-  `ERROR_NO_DATA`, a client that left before the wait started) are retried with
-  backoff (50 ms doubling up to about 1.6 s), so one bad connection never ends
-  IPC for the life of the process.
+- `pipe_server` loops: wait for a client on the waiting instance, create the
+  next instance, then hand the connection to a new `compass-pipe-client`
+  thread (or drop it, when the client left before the wait), repeat. The next
+  instance exists before the current one is handed over or dropped, so the
+  pipe name never disappears: a client that finds every instance busy waits
+  instead of failing with "file not found", and no other process can take the
+  name in between. The *first* instance is created with
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`. If another process already owns the name,
+  that call fails and the host stops: this is the protection against
+  pipe-name squatting. Later failures (including `ERROR_NO_DATA`, a client
+  that left before the wait started) are retried with backoff (50 ms
+  doubling up to about 1.6 s), so one bad connection never ends IPC for the
+  life of the process; a failure to create a later instance backs off and
+  retries.
 - `create_pipe` builds the instance with an explicit ACL (§10), byte mode,
   64 KiB buffers and `PIPE_REJECT_REMOTE_CLIENTS`.
 - `serve_client` reads one request and answers it:

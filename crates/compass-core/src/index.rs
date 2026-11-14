@@ -24,6 +24,7 @@
 
 use crate::matcher::{extension_of, stem_signature, NameMatcher, Required};
 use crate::postings::Postings;
+use crate::rank::{unix_now, Match, Ranking};
 use crate::{
     build_glob, compare_names, contains_glob_meta, fold, fold_chars, fold_eq, is_under,
     normalize_extensions, normalize_path, parse_attribute_filter, parse_date_filter, parse_kind,
@@ -484,9 +485,19 @@ impl SearchIndex {
         // exact name, the literal parts of a wildcard, enough of a fuzzy
         // query, or failing those the extensions asked for. Anything else
         // checks every record.
-        let candidates = match matcher.as_fuzzy() {
-            Some(fuzzy) => self.fuzzy_candidates(&fuzzy.folded_query(), fuzzy.max_edits()),
-            None => self.required_candidates(&required),
+        let candidates = if let Some(fuzzy) = matcher.as_fuzzy() {
+            self.fuzzy_candidates(&fuzzy.folded_query(), fuzzy.max_edits())
+        } else if let Some(fuzzy) = matcher.tolerance() {
+            // Names near the query, and names containing it. A short query
+            // has no fuzzy candidates (every record is one), and then the
+            // postings of the substring part need not be read.
+            self.fuzzy_candidates(&fuzzy.folded_query(), fuzzy.max_edits())
+                .and_then(|near| {
+                    let contained = self.required_candidates(&required)?;
+                    Some(merge_sorted(&contained, &near))
+                })
+        } else {
+            self.required_candidates(&required)
         };
         let candidates = match candidates {
             None if !extensions.is_empty() => {
@@ -508,7 +519,14 @@ impl SearchIndex {
         };
 
         // Without ranking, matching can stop at the limit.
-        let stop_at = if request.fuzzy { None } else { request.limit };
+        let stop_at = if request.fuzzy || request.rank {
+            None
+        } else {
+            request.limit
+        };
+        let mut ranking = request
+            .rank
+            .then(|| Ranking::new(&matcher, request.limit, unix_now()));
         let mut path = String::new();
         let mut scratch = String::new();
         let mut chain = Vec::new();
@@ -575,7 +593,12 @@ impl SearchIndex {
                     continue;
                 }
             }
-            let Some(distance) = matcher.distance(name, &mut scratch) else {
+            let signature = self.signatures[id as usize];
+            // A ranked fuzzy query whose best kept matches no typo can
+            // beat stops computing edit distances.
+            let typos = ranking.as_ref().is_none_or(Ranking::typos_can_enter);
+            let Some(distance) = matcher.distance_with(name, Some(signature), typos, &mut scratch)
+            else {
                 continue;
             };
             if path_filter.is_some() || under_text.is_some() {
@@ -591,9 +614,27 @@ impl SearchIndex {
                     }
                 }
             }
-            matched.push((id, distance));
+            if let Some(ranking) = &mut ranking {
+                ranking.offer(
+                    Match {
+                        slot: id,
+                        name,
+                        is_dir,
+                        attributes: slot.attributes,
+                        modified: (slot.modified != UNKNOWN_TIME).then_some(slot.modified),
+                        distance,
+                        parent: self.nodes[slot.node as usize].parent,
+                    },
+                    || self.ancestor_names(slot.node),
+                );
+            } else {
+                matched.push((id, distance));
+            }
         }
 
+        if let Some(ranking) = ranking {
+            return Ok(ranking.finish(|id| self.entry(id, &mut chain)));
+        }
         let mut results: Vec<Entry> = if request.fuzzy {
             let mut ranked: Vec<_> = matched
                 .into_iter()
@@ -754,6 +795,22 @@ impl SearchIndex {
         } else if flags & TRAILING_SLASH != 0 {
             out.push('/');
         }
+    }
+
+    /// The names of the ancestors of `node`, nearest first, as its path
+    /// spells them (at most `MAX_DEPTH`).
+    fn ancestor_names(&self, node: u32) -> impl Iterator<Item = &str> + '_ {
+        let mut current = self.nodes[node as usize].parent;
+        let mut steps = 0;
+        std::iter::from_fn(move || {
+            if current == NONE || steps >= MAX_DEPTH {
+                return None;
+            }
+            steps += 1;
+            let name = self.name_of(current);
+            current = self.nodes[current as usize].parent;
+            Some(name)
+        })
     }
 
     /// Whether `node` is `ancestor` or below it.
@@ -2223,6 +2280,380 @@ mod tests {
             .map(|entry| entry.name)
             .collect();
         assert_eq!(names, vec!["file0.txt", "file1.txt", "file2.txt"]);
+    }
+
+    // Ranked search.
+
+    fn ranked(index: &SearchIndex, query: &str, fuzzy: bool, limit: Option<usize>) -> Vec<String> {
+        let request = SearchRequest {
+            query: Some(query.into()),
+            fuzzy,
+            rank: true,
+            limit,
+            ..Default::default()
+        };
+        index
+            .search(&request)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect()
+    }
+
+    #[test]
+    fn ranking_puts_exact_names_before_prefixes_before_substrings() {
+        let index = SearchIndex::new(vec![
+            record("C:\\a\\undiscovered.txt"),
+            record("C:\\a\\my-disc.txt"),
+            record("C:\\a\\discount.txt"),
+            record("C:\\a\\disc"),
+            record("C:\\a\\disc.iso"),
+        ]);
+        assert_eq!(
+            ranked(&index, "disc", false, None),
+            vec![
+                "C:\\a\\disc",
+                "C:\\a\\disc.iso",
+                "C:\\a\\discount.txt",
+                "C:\\a\\my-disc.txt",
+                "C:\\a\\undiscovered.txt",
+            ]
+        );
+        // Without ranking, results stay in insertion order.
+        let unranked = SearchRequest {
+            query: Some("disc".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            index
+                .search(&unranked)
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>(),
+            vec![
+                "undiscovered.txt",
+                "my-disc.txt",
+                "discount.txt",
+                "disc",
+                "disc.iso"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_start_menu_shortcut_beats_a_deep_cache_file_of_the_same_name() {
+        let menu =
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Discord Inc\\Discord.lnk";
+        let index = SearchIndex::new(vec![
+            record("C:\\Users\\a\\AppData\\Local\\Temp\\Discord.lnk"),
+            record("C:\\Users\\a\\AppData\\Roaming\\discord\\Cache\\Discord.png"),
+            Entry {
+                is_dir: true,
+                ..record("C:\\Users\\a\\AppData\\Local\\Discord")
+            },
+            record("C:\\Users\\a\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe"),
+            record(menu),
+        ]);
+        let results = ranked(&index, "discord", false, Some(5));
+        assert_eq!(results[0], menu);
+        assert_eq!(
+            results[1],
+            "C:\\Users\\a\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe"
+        );
+        // The shortcut among temporary files comes after the plain folder.
+        let temporary = results
+            .iter()
+            .position(|path| path.contains("Temp"))
+            .unwrap();
+        let folder = results
+            .iter()
+            .position(|path| path.ends_with("Local\\Discord"))
+            .unwrap();
+        assert!(folder < temporary, "{results:?}");
+    }
+
+    #[test]
+    fn hidden_and_system_records_rank_below_plain_ones() {
+        let index = SearchIndex::new(vec![
+            Entry {
+                attributes: crate::attribute::HIDDEN,
+                ..record("C:\\a\\notes.txt")
+            },
+            record("C:\\b\\notes.txt"),
+        ]);
+        assert_eq!(
+            ranked(&index, "notes", false, None),
+            vec!["C:\\b\\notes.txt", "C:\\a\\notes.txt"]
+        );
+    }
+
+    #[test]
+    fn a_ranked_search_with_a_limit_returns_the_best_not_the_first() {
+        // Many weak matches first, the best ones last.
+        let mut records: Vec<Entry> = (0..500)
+            .map(|i| record(&format!("C:\\deep\\x\\y\\z\\undiscord{i}.txt")))
+            .collect();
+        records.push(record("C:\\apps\\Discord.exe"));
+        records.push(record("C:\\apps\\discord-notes.txt"));
+        let index = SearchIndex::new(records);
+        assert_eq!(
+            ranked(&index, "discord", false, Some(2)),
+            vec!["C:\\apps\\Discord.exe", "C:\\apps\\discord-notes.txt"]
+        );
+        let all = ranked(&index, "discord", false, None);
+        assert_eq!(all.len(), 502);
+        // Ties are broken by the shorter name, then the depth, then the
+        // index order.
+        assert_eq!(all[2], "C:\\deep\\x\\y\\z\\undiscord0.txt");
+        assert_eq!(all[3], "C:\\deep\\x\\y\\z\\undiscord1.txt");
+        assert_eq!(all[12], "C:\\deep\\x\\y\\z\\undiscord10.txt");
+        assert!(ranked(&index, "discord", false, Some(0)).is_empty());
+    }
+
+    #[test]
+    fn ranked_fuzzy_keeps_prefixes_and_adds_typos() {
+        let index = SearchIndex::new(vec![
+            record("C:\\x\\dsicord.txt"),
+            record("C:\\x\\Discord.exe"),
+            record("C:\\x\\disk.sys"),
+            record("C:\\x\\unrelated.txt"),
+        ]);
+        // `disc` is three edits from `Discord`: plain fuzzy loses it.
+        let plain = SearchRequest {
+            query: Some("disc".into()),
+            fuzzy: true,
+            ..Default::default()
+        };
+        assert!(!index
+            .search(&plain)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.name == "Discord.exe"));
+        assert_eq!(
+            ranked(&index, "disc", true, None),
+            vec!["C:\\x\\Discord.exe", "C:\\x\\disk.sys"]
+        );
+        // A typo still finds the application, after the exact match.
+        assert_eq!(
+            ranked(&index, "dsicord", true, None),
+            vec!["C:\\x\\dsicord.txt", "C:\\x\\Discord.exe"]
+        );
+        assert_eq!(
+            ranked(&index, "discrod", true, None),
+            vec!["C:\\x\\Discord.exe", "C:\\x\\dsicord.txt"]
+        );
+    }
+
+    #[test]
+    fn ranked_fuzzy_finds_typos_when_the_trigrams_narrow_the_candidates() {
+        // Nine trigrams and two edits: both candidate lists are computed
+        // (rather than every record checked), and only their union holds
+        // both names.
+        let mut records: Vec<Entry> = (0..200)
+            .map(|i| record(&format!("C:\\x\\other{i}.txt")))
+            .collect();
+        records.push(record("C:\\x\\Screenshots folder.lnk"));
+        records.push(record("C:\\x\\screnshots.png"));
+        let index = SearchIndex::new(records);
+        assert_eq!(
+            ranked(&index, "screenshots", true, None),
+            vec!["C:\\x\\Screenshots folder.lnk", "C:\\x\\screnshots.png"]
+        );
+    }
+
+    #[test]
+    fn a_start_menu_application_outranks_a_flood_of_shallower_equal_ones() {
+        // Before the walk the shallower copies score better; the Start Menu
+        // bonus, known only from the ancestors, must still count.
+        let menu = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\setup.exe";
+        let mut records: Vec<Entry> = (0..300)
+            .map(|i| record(&format!("C:\\d{i}\\x\\setup.exe")))
+            .collect();
+        records.push(record(menu));
+        let index = SearchIndex::new(records);
+        assert_eq!(ranked(&index, "setup", false, Some(1)), vec![menu]);
+    }
+
+    #[test]
+    fn a_flood_of_noisy_matches_does_not_hide_the_best_plain_one() {
+        let plain = "C:\\work\\site\\pages\\docs\\index.html";
+        let mut records: Vec<Entry> = (0..1000)
+            .map(|i| record(&format!("C:\\p\\node_modules\\m{i}\\index.js")))
+            .collect();
+        records.push(record(plain));
+        let index = SearchIndex::new(records);
+        assert_eq!(ranked(&index, "index", false, Some(5))[0], plain);
+    }
+
+    #[test]
+    fn ties_go_to_the_shallower_path_then_the_index_order_not_the_path_text() {
+        // Beyond the depth penalty's cap, depth decides only ties.
+        let deep =
+            |levels: usize, top: &str| format!("C:\\{top}{}\\notes.txt", "\\d".repeat(levels));
+        let index = SearchIndex::new(vec![
+            record(&deep(30, "a")),
+            record(&deep(25, "b")),
+            record("C:\\z\\same.txt"),
+            record("C:\\y\\same.txt"),
+        ]);
+        assert_eq!(
+            ranked(&index, "notes", false, None),
+            vec![deep(25, "b"), deep(30, "a")]
+        );
+        assert_eq!(
+            ranked(&index, "same", false, Some(1)),
+            vec!["C:\\z\\same.txt"]
+        );
+    }
+
+    #[test]
+    fn ranked_fuzzy_starts_at_three_characters() {
+        let index = SearchIndex::new(vec![
+            record("C:\\x\\do.txt"),
+            record("C:\\x\\dig.txt"),
+            record("C:\\x\\disc.iso"),
+        ]);
+        // `do` is one edit from `di`, but two characters match as text.
+        assert_eq!(
+            ranked(&index, "di", true, None),
+            vec!["C:\\x\\dig.txt", "C:\\x\\disc.iso"]
+        );
+        // Three characters are fuzzy: `dsc` is one edit from `disc`.
+        assert_eq!(ranked(&index, "dsc", true, None), vec!["C:\\x\\disc.iso"]);
+        // Plain fuzzy keeps its meaning for short queries.
+        let plain = SearchRequest {
+            query: Some("di".into()),
+            fuzzy: true,
+            ..Default::default()
+        };
+        assert!(index
+            .search(&plain)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.name == "do.txt"));
+    }
+
+    /// A small deterministic generator for the differential test.
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            // xorshift64*
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
+            from[(self.next() % from.len() as u64) as usize]
+        }
+    }
+
+    #[test]
+    fn ranked_results_equal_a_full_score_and_sort_of_every_match() {
+        const FOLDERS: [&str; 16] = [
+            "Windows",
+            "WinSxS",
+            "Temp",
+            "Installer",
+            "Start Menu",
+            "Programs",
+            "AppData",
+            "Local",
+            "node_modules",
+            ".git",
+            "target",
+            "$Recycle.Bin",
+            "src",
+            "Docs",
+            "x",
+            "y",
+        ];
+        const NAMES: [&str; 16] = [
+            "index.js",
+            "index.html",
+            "Index",
+            "my-index.txt",
+            "reindex.log",
+            "indx.txt",
+            "setup.exe",
+            "Setup.lnk",
+            "setup-notes.txt",
+            "Discord.lnk",
+            "discord",
+            "dsicord.exe",
+            "disc.iso",
+            "BetterDiscord.zip",
+            "undiscovered.txt",
+            "notes.txt",
+        ];
+        for seed in 1..=8u64 {
+            let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let mut seen = std::collections::HashSet::new();
+            let mut records = Vec::new();
+            while records.len() < 600 {
+                let mut path = String::from("C:");
+                for _ in 0..random.next() % 9 {
+                    path.push('\\');
+                    path.push_str(random.pick(&FOLDERS));
+                }
+                path.push('\\');
+                path.push_str(random.pick(&NAMES));
+                if random.next().is_multiple_of(3) {
+                    path.push_str(&format!("{}", random.next() % 4));
+                }
+                if !seen.insert(fold(&path)) {
+                    continue;
+                }
+                let flags = random.next();
+                records.push(Entry {
+                    attributes: if flags.is_multiple_of(5) {
+                        crate::attribute::HIDDEN
+                    } else {
+                        0
+                    },
+                    // Never recent by a second's difference: recency is
+                    // either none or all (a future time counts as now).
+                    modified: match flags / 5 % 3 {
+                        0 => None,
+                        1 => Some(0),
+                        _ => Some(i64::MAX / 2),
+                    },
+                    is_dir: (flags / 15).is_multiple_of(4),
+                    ..record(&path)
+                });
+            }
+            let index = SearchIndex::new(records);
+            // The ancestor walk reads the path as its text does.
+            for (id, slot) in index.slots.iter().enumerate() {
+                if slot.node == NONE {
+                    continue;
+                }
+                let path = index.entry(id as u32, &mut Vec::new()).path;
+                let (_, start_menu, noisy) =
+                    crate::rank::path_terms(index.ancestor_names(slot.node));
+                assert_eq!(
+                    (start_menu, noisy),
+                    crate::rank::path_terms_from_text(&path),
+                    "{path}"
+                );
+            }
+            for query in ["index", "setup", "disc", "dsicord", "notes", "in", "x", "s"] {
+                for fuzzy in [false, true] {
+                    let all = ranked(&index, query, fuzzy, None);
+                    for limit in [1, 3, 10, 50] {
+                        let expected = &all[..limit.min(all.len())];
+                        assert_eq!(
+                            ranked(&index, query, fuzzy, Some(limit)),
+                            expected,
+                            "seed {seed}, {query:?}, fuzzy {fuzzy}, limit {limit}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // Files known by ID.

@@ -103,7 +103,7 @@ In a second terminal, set the **same** `COMPASS_PIPE_NAME` and use the CLI:
 ```powershell
 $env:COMPASS_PIPE_NAME = '\\.\pipe\Compass.Development'
 .\target\debug\compass.exe status
-.\target\debug\compass.exe report --type any
+.\target\debug\compass.exe report --kind any
 ```
 
 `COMPASS_EXCLUSIONS` (also `;`-separated) adds excluded subtrees. Logs go to

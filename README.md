@@ -100,15 +100,63 @@ number of edits:
   full name is compared instead.
 - Queries of up to five characters allow 1 edit, longer ones allow 2. Override
   with `--max-edits 0`, `1` or `2`.
-- Results are sorted by number of edits, then by name, then by path.
+- Results are sorted by number of edits, then by name, then by path (with
+  `--rank`, see [Ranking](#ranking)).
 - Fuzzy queries cannot contain wildcards and cannot be combined with `--exact`.
+
+### Ranking
+
+Without `--rank`, results come in index order and a search stops at `--limit`.
+With `--rank` the search looks at every match and returns the best ones first,
+so `--limit` keeps the best results instead of the first. It is off by default.
+
+Match quality comes first, best to worst: the whole name or its name without
+extension equals the query (`discord` finds `Discord.exe`), the name starts
+with the query, the query starts a word (after a character that is not a letter
+or digit, or at a camelCase hump), one typo (only with `--fuzzy`), a plain
+substring, two or more typos. A name equal to the query and a name whose stem
+equals it are one tier. Queries that are not literal text (no query, or a
+wildcard) put every match in one tier.
+
+Within a tier, results are ordered by adjustments that never outweigh a better
+tier:
+
+- applications (`.exe`, `.lnk`, `.appref-ms`) rank higher, much more so under a
+  `Start Menu\Programs` folder, so the shortcut in the Start Menu comes before a
+  folder with the same name; an exact full-name match gets a small extra bonus;
+- recently modified files rank higher (the bonus fades over a year);
+- deeper paths rank lower, as do hidden and system entries and anything under
+  noisy folders (`\Windows\WinSxS`, `\Windows\Installer`, `\Windows\Temp`,
+  `\Windows\ServiceProfiles`, `\Windows\SoftwareDistribution`,
+  `\Users\Default`, `$Recycle.Bin`, `\AppData\Local\Temp`, `node_modules`,
+  `.git`, `target`).
+
+`--limit` keeps exactly the best results: every adjustment, the Start Menu
+bonus and the noisy-folder penalty included, counts before a match is kept or
+dropped, so a flood of equal or noisy matches cannot push a better one out.
+
+Remaining ties go to the shorter name, then the shallower path (fewer
+components), then the order of the index.
+
+`--rank --fuzzy` also matches names that merely contain the query, because
+plain `--fuzzy` compares whole names without extension, so `disc` would miss
+`Discord` (three edits away). A name matches if it contains the query or is
+within the edit limit. With `--rank`, a query is fuzzy only from three
+characters on; a shorter one matches as a plain substring, because one edit
+away from one or two characters is nearly every short name. Plain `--fuzzy`
+without `--rank` has no such minimum. `--rank` with `--fuzzy` still cannot be
+combined with wildcards or `--exact`.
+
+`rank` is a new optional field of the request (`SearchRequest.rank`, default
+`false`), so this is a backward-compatible addition: older clients are
+unaffected, and an older service ignores the field.
 
 ### Filters
 
 Filters narrow the results further. Every filter you give must be satisfied
 (they combine with AND); the only exception is the list of extensions in
-`--ext`, where any one of them is enough (OR). You can omit the query and use
-only filters, e.g. `compass --ext iso --size '>1GiB'`.
+`--type`, where any one of them is enough (OR). You can omit the query and use
+only filters, e.g. `compass --type iso --size '>1GiB'`.
 
 **Location**
 
@@ -120,11 +168,14 @@ only filters, e.g. `compass --ext iso --size '>1GiB'`.
   match the whole path, and `*` does not cross a `\`, so use `**` for "any
   folders" (`--path 'C:\Work\**\draft*'`). `\` and `/` are interchangeable.
 
-**Type** — `--type file` (default), `--type dir`, or `--type any`.
+**Kind** — `--kind file` (default), `--kind dir`, or `--kind any`.
 Folders are **not** returned unless you ask for `dir` or `any`.
 
-**Extensions** — `--ext pdf,docx` (comma-separated, leading dot optional,
-case-insensitive by default). Files without an extension never match.
+**Type (extensions)** — `--type pdf,docx` (comma-separated, leading dot
+optional, case-insensitive by default). `--ext` is an alias. Files without an
+extension never match. A value made only of `file`, `dir` or `any` is refused
+(see [Changed 2026-11-14](#changed-2026-11-14)); `--type .dir` still asks for
+the extension `.dir`.
 
 **Size** — `--size EXPR`, where `EXPR` is an optional comparison followed by a
 number and an optional unit:
@@ -175,7 +226,7 @@ All listed conditions must hold.
 Example: `--attr '!hidden,!system'` hides hidden and system entries.
 
 **Case** — `--case-sensitive` makes the query, `--path`, `--under` and
-`--ext` comparisons case-sensitive. Windows itself treats names
+`--type` comparisons case-sensitive. Windows itself treats names
 case-insensitively, so this is rarely needed.
 
 **Unknown metadata never matches.** If Compass could not read a file's size or
@@ -186,17 +237,33 @@ excluded by any size or date filter rather than treated as zero.
 
 ```powershell
 compass budget                                     # names containing "budget"
-compass budget --type any                          # ...including folders
+compass budget --kind any                          # ...including folders
 compass report.pdf --exact                         # exactly this name
 compass '*.{jpg,png}' --under 'D:\Photos'          # images under D:\Photos
-compass --ext mp4,mkv --size '>1GiB'               # large videos anywhere
+compass --type mp4,mkv --size '>1GiB'               # large videos anywhere
 compass --path 'C:\Work\**\draft*' --modified '>=2026-01-01'
-compass invoice --created '>=2026-10-01' --ext pdf
-compass --type dir --under 'C:\Work' --limit 20    # first 20 folders in C:\Work
+compass invoice --created '>=2026-10-01' --type pdf
+compass --kind dir --under 'C:\Work' --limit 20    # first 20 folders in C:\Work
 compass --attr hidden --under $HOME                # hidden files in your profile
 compass setings --fuzzy --max-edits 1              # finds "settings.json"
+compass discord --kind any --limit 5 --rank        # the 5 best matches, apps first
 compass '*.log' --json                             # paths plus size, dates, attributes
 ```
+
+### Changed 2026-11-14
+
+The two flags that described a file's kind and its extension were renamed:
+
+- `--type LIST` now takes extensions (`--type pdf,docx`); `--ext` remains as
+  an alias.
+- The old `--type file|dir|any` is now `--kind file|dir|any` (default `file`,
+  unchanged).
+- A `--type` (or `--ext`) value made only of `file`, `dir` or `any` is
+  refused with exit code 2 and a hint naming `--kind`, so an old command line
+  fails loudly instead of searching for the wrong thing. `--type .dir` still
+  asks for the extension `.dir`.
+- The JSON fields of the request (`kind`, `extensions`) are unchanged, so the
+  protocol and older services are unaffected.
 
 ## Option reference
 
@@ -212,13 +279,14 @@ which is sent to the service. The table lists every field.
 | `--case-sensitive` | `case_sensitive` | flag | off (case-insensitive) |
 | `--fuzzy` | `fuzzy` | flag; requires a query without wildcards | off |
 | `--max-edits N` | `max_edits` | `0`, `1`, `2`; requires `--fuzzy` | 1 for queries of ≤5 characters, else 2 |
-| `--ext LIST` | `extensions` | comma-separated, e.g. `pdf,docx` | none (any extension) |
+| `--type LIST` (alias `--ext`) | `extensions` | comma-separated, e.g. `pdf,docx` | none (any extension) |
 | `--size EXPR` | `size` | e.g. `'>10MiB'`, `'<=500KB'` | none |
 | `--created EXPR` | `created` | e.g. `'>=2026-01-01'`, RFC 3339 timestamp | none |
 | `--modified EXPR` | `modified` | as `--created` | none |
-| `--type KIND` | `kind` | `file`, `dir`, `any` | `file` |
+| `--kind KIND` | `kind` | `file`, `dir`, `any` | `file` |
 | `--attr LIST` | `attributes` | `hidden`, `system`, `readonly`, `archive`, `reparse`, `directory`, each optionally prefixed with `!` | none |
 | `--limit N` | `limit` | maximum number of results | unlimited |
+| `--rank` | `rank` | flag; best matches first (see [Ranking](#ranking)) | off |
 
 Output options (not part of `SearchRequest`):
 
@@ -235,7 +303,8 @@ with exit code 2.
 ## Output and exit codes
 
 By default Compass prints one absolute path per line. Non-fuzzy results are
-listed in index order, not alphabetically; fuzzy results are ranked. Control
+listed in index order, not alphabetically; fuzzy results are ranked by edit
+distance, and `--rank` orders any search best first. Control
 characters in paths are escaped (`\n`, `\r`, `\x1b`) so they cannot disturb
 the terminal; use `--print0` or `--json` when you need the raw path. Warnings
 (for example while the first scan is still running) go to standard error, so they do not

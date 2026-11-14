@@ -14,6 +14,10 @@ use crate::{fold_eq, SearchRequest};
 use anyhow::Result;
 use globset::GlobMatcher;
 
+/// The shortest query (in characters) a ranked search matches fuzzily;
+/// shorter ones match as substrings. Plain `--fuzzy` has no such minimum.
+pub(crate) const RANKED_FUZZY_MIN_CHARS: usize = 3;
+
 /// What a search requires of an entry's name.
 pub(crate) enum NameMatcher {
     /// No query: every name matches.
@@ -34,6 +38,17 @@ pub(crate) enum NameMatcher {
         folded: bool,
     },
     Fuzzy(Box<FuzzyMatcher>),
+    /// A ranked fuzzy query: names that contain the query (folded unless
+    /// the search is case-sensitive) or whose stem is within the fuzzy
+    /// budget. On its own the fuzzy part would lose the names a query is
+    /// the beginning of (`disc` is three edits from `Discord`).
+    Tolerant {
+        query: String,
+        case_sensitive: bool,
+        fuzzy: Box<FuzzyMatcher>,
+        /// The fuzzy part's signature test, when signatures apply.
+        stems: Option<StemFilter>,
+    },
 }
 
 impl NameMatcher {
@@ -79,11 +94,33 @@ impl NameMatcher {
                 ),
             });
         }
-        if request.fuzzy {
+        // A ranked query shorter than this is not fuzzy: one edit away from
+        // one or two characters is nearly every short name.
+        let fuzzy =
+            request.fuzzy && !(request.rank && query.chars().count() < RANKED_FUZZY_MIN_CHARS);
+        if fuzzy {
             let max_edits = request
                 .max_edits
                 .unwrap_or_else(|| default_max_edits(query));
             let matcher = FuzzyMatcher::new(query, max_edits, case_sensitive);
+            if request.rank {
+                // The substring part takes its candidates from the
+                // trigrams it requires, the fuzzy part from shared ones.
+                let stems = matcher.stem_filter();
+                return Ok((
+                    Self::Tolerant {
+                        query: if case_sensitive {
+                            query.to_owned()
+                        } else {
+                            fold(query)
+                        },
+                        case_sensitive,
+                        fuzzy: Box::new(matcher),
+                        stems,
+                    },
+                    Required::literal(query),
+                ));
+            }
             // Fuzzy candidates come from counting shared trigrams instead.
             return Ok((Self::Fuzzy(Box::new(matcher)), Required::default()));
         }
@@ -110,9 +147,49 @@ impl NameMatcher {
     }
 
     /// Whether `name` matches, as the fuzzy edit distance (zero for every
-    /// other kind of query). `scratch` is reused between calls.
+    /// other kind of query, and for a ranked fuzzy query whose name
+    /// contains it). `scratch` is reused between calls.
+    #[cfg(test)]
     pub(crate) fn distance(&self, name: &str, scratch: &mut String) -> Option<usize> {
+        self.distance_with(name, None, true, scratch)
+    }
+
+    /// `distance`, given the stored stem signature of `name` when there is
+    /// one, which spares a ranked fuzzy query most edit distances. Without
+    /// `typos`, a ranked fuzzy query accepts only names that contain it
+    /// (the ranking has nothing a typo could still beat).
+    pub(crate) fn distance_with(
+        &self,
+        name: &str,
+        signature: Option<u32>,
+        typos: bool,
+        scratch: &mut String,
+    ) -> Option<usize> {
         let matched = match self {
+            Self::Tolerant {
+                query,
+                case_sensitive,
+                fuzzy,
+                stems,
+            } => {
+                let contained = if *case_sensitive {
+                    name.contains(query.as_str())
+                } else {
+                    contains_folded(name, query, scratch)
+                };
+                if contained {
+                    return Some(0);
+                }
+                if !typos {
+                    return None;
+                }
+                if let (Some(filter), Some(signature)) = (stems, signature) {
+                    if !filter.admits(signature) {
+                        return None;
+                    }
+                }
+                return fuzzy.distance(name);
+            }
             Self::Any => true,
             Self::Substring {
                 query,
@@ -137,9 +214,41 @@ impl NameMatcher {
         matched.then_some(0)
     }
 
+    /// The matcher of an unranked fuzzy query, whose every match is within
+    /// its budget.
     pub(crate) fn as_fuzzy(&self) -> Option<&FuzzyMatcher> {
         match self {
             Self::Fuzzy(matcher) => Some(matcher),
+            _ => None,
+        }
+    }
+
+    /// The fuzzy part of a ranked fuzzy query.
+    pub(crate) fn tolerance(&self) -> Option<&FuzzyMatcher> {
+        match self {
+            Self::Tolerant { fuzzy, .. } => Some(fuzzy),
+            _ => None,
+        }
+    }
+
+    /// The text a name is compared with, folded unless the search is
+    /// case-sensitive, and whether it is; `None` for a query that is not
+    /// literal text (none at all, a wildcard, an unranked fuzzy query).
+    pub(crate) fn literal(&self) -> Option<(&str, bool)> {
+        match self {
+            Self::Substring {
+                query,
+                case_sensitive,
+            }
+            | Self::Exact {
+                query,
+                case_sensitive,
+            }
+            | Self::Tolerant {
+                query,
+                case_sensitive,
+                ..
+            } => Some((query, *case_sensitive)),
             _ => None,
         }
     }

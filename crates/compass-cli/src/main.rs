@@ -25,7 +25,15 @@ struct Args {
     fuzzy: bool,
     #[arg(long, requires="fuzzy", value_parser=clap::value_parser!(u8).range(0..=2))]
     max_edits: Option<u8>,
-    #[arg(long = "ext", value_delimiter = ',')]
+    // Until 2026-11-14 `--type` took the kind (now `--kind`) and only `--ext`
+    // took extensions; `--ext` stays as an alias.
+    /// Extensions, comma-separated (pdf,docx; the dot is optional).
+    #[arg(
+        long = "type",
+        visible_alias = "ext",
+        value_delimiter = ',',
+        value_name = "EXTENSIONS"
+    )]
     extensions: Vec<String>,
     #[arg(long, allow_hyphen_values = true)]
     size: Option<String>,
@@ -33,12 +41,18 @@ struct Args {
     created: Option<String>,
     #[arg(long, allow_hyphen_values = true)]
     modified: Option<String>,
-    #[arg(long="type", default_value="file", value_parser=["file","dir","any"])]
+    /// Files, folders or both.
+    #[arg(long, default_value = "file", value_parser = ["file", "dir", "any"])]
     kind: String,
     #[arg(long = "attr", value_delimiter = ',')]
     attributes: Vec<String>,
     #[arg(long)]
     limit: Option<usize>,
+    /// Best matches first: exact names, then prefixes, word starts and
+    /// substrings, applications and shallow paths ahead of the rest. With
+    /// --fuzzy, names containing the query match too.
+    #[arg(long)]
+    rank: bool,
     #[arg(long, conflicts_with = "print0")]
     json: bool,
     #[arg(long)]
@@ -101,6 +115,7 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let args = Args::parse_from(raw);
+    check_extensions(&args.extensions)?;
     let req = SearchRequest {
         query: args.query,
         path: args.path,
@@ -120,6 +135,7 @@ fn run() -> Result<i32> {
         kind: args.kind,
         attributes: args.attributes,
         limit: args.limit,
+        rank: args.rank,
     };
     compass_core::SearchIndex::new(Vec::new()).search(&req)?;
     let response = match compass_service::request(Request::Search(Box::new(req)))? {
@@ -166,4 +182,67 @@ fn run() -> Result<i32> {
     } else {
         0
     })
+}
+
+/// Refuse a kind given where extensions now go: `--type` took `file`, `dir`
+/// or `any` until 2026-11-14, and silently searching for files with those
+/// extensions would hide the change. `--type .dir` still asks for the
+/// extension.
+fn check_extensions(extensions: &[String]) -> Result<()> {
+    if !extensions.is_empty()
+        && extensions
+            .iter()
+            .all(|extension| matches!(extension.as_str(), "file" | "dir" | "any"))
+    {
+        bail!(
+            "--type now takes extensions; for files, folders or both use --kind {} \
+             (for the extension itself, write --type .{})",
+            extensions[0],
+            extensions[0]
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(arguments: &[&str]) -> Args {
+        Args::try_parse_from(std::iter::once("compass").chain(arguments.iter().copied())).unwrap()
+    }
+
+    #[test]
+    fn type_takes_extensions_and_ext_is_an_alias() {
+        assert_eq!(
+            parse(&["x", "--type", "pdf,docx"]).extensions,
+            ["pdf", "docx"]
+        );
+        assert_eq!(parse(&["x", "--ext", "pdf"]).extensions, ["pdf"]);
+        assert_eq!(
+            parse(&["x", "--type", "pdf", "--ext", "md"]).extensions,
+            ["pdf", "md"]
+        );
+        assert!(check_extensions(&parse(&["x", "--type", "pdf"]).extensions).is_ok());
+    }
+
+    #[test]
+    fn kind_takes_the_kind_and_defaults_to_files() {
+        assert_eq!(parse(&["x"]).kind, "file");
+        assert_eq!(parse(&["x", "--kind", "dir"]).kind, "dir");
+        assert_eq!(parse(&["x", "--kind", "any"]).kind, "any");
+        assert!(Args::try_parse_from(["compass", "x", "--kind", "pdf"]).is_err());
+    }
+
+    #[test]
+    fn the_old_type_values_are_refused_with_a_hint() {
+        for kind in ["file", "dir", "any"] {
+            let error = check_extensions(&parse(&["x", "--type", kind]).extensions)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(&format!("--kind {kind}")), "{error}");
+        }
+        assert!(check_extensions(&parse(&["x", "--type", ".dir"]).extensions).is_ok());
+        assert!(check_extensions(&parse(&["x", "--type", "dir,pdf"]).extensions).is_ok());
+    }
 }

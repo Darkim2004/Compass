@@ -67,7 +67,13 @@ and `persistence` have no Windows API dependencies, but they still sit under
   still resolve paths. Lossless native-name storage remains future work.
 - `SearchRequest` and `Response` are shared by CLI and service; responses carry
   completeness and warnings. Preserve documented CLI behavior and exit codes.
-  Plain queries are case-insensitive filename substrings; fuzzy search is opt-in.
+  Plain queries are case-insensitive filename substrings; fuzzy search is opt-in,
+  and so is ranking (`SearchRequest::rank`, CLI `--rank`, off by default; the
+  field is `#[serde(default)]`, so older clients and services interoperate).
+  Without it, order and limit behave as before. `--rank --fuzzy` with a
+  wildcard or `--exact` is still rejected by validation. Since 2026-11-14 the
+  CLI's `--type` takes extensions (`--ext` is an alias) and `--kind` takes
+  `file|dir|any`; the wire fields (`kind`, `extensions`) are unchanged.
 - `SearchIndex` (`index.rs`) stores a tree of path components: 32-byte `Node`s
   (parent, name in a shared arena, record slot, child count, flags, and the ID
   of the file the component names) found through a hashbrown `HashTable`
@@ -115,7 +121,7 @@ and `persistence` have no Windows API dependencies, but they still sit under
   without allocating. Candidates come from the trigram postings wherever the
   query requires some text of three or more characters: substring and exact
   queries, the literal runs of a wildcard (`{a,b}` as a union), enough of a
-  fuzzy query, or failing those the `--ext` extensions. Cheap slot filters
+  fuzzy query, or failing those the `--type` extensions. Cheap slot filters
   run before name matching. Fuzzy matching is OSA distance by Hyyro's
   bit-parallel algorithm (queries up to 64 characters), after the stored
   stem signature (length and character classes) has rejected most records.
@@ -124,6 +130,54 @@ and `persistence` have no Windows API dependencies, but they still sit under
   case-sensitively and matched against the folded name). Keep it that way: a
   matcher that folds differently from the index makes the candidate filter
   drop real matches. Candidates are always verified by the matcher.
+- **Ranked search (`rank.rs`, opt-in).** It does not stop at `limit`: each
+  match is scored from its name, its slot and the names of its ancestors, and
+  the best `limit` (exactly) are kept in a bounded heap; paths are rebuilt
+  only for the entries returned. The ancestor walk that gives the depth
+  (`SearchIndex::ancestor_names`, nearest first) also detects the Start Menu
+  (`start menu` then `programs`) and the noisy folders by comparing
+  consecutive folded ancestor names (the noisy ones include, since
+  2026-11-14, `Windows\ServiceProfiles`, `Windows\SoftwareDistribution` and
+  `Users\Default`, which hold copies of real shortcuts and programs),
+  without building a path string, so a
+  kept match has its final score. (Before 2026-11-14 the heap kept
+  `limit * 4` scored without a path and the Start Menu bonus and noisy
+  penalty were applied to those survivors only, which could drop a true top
+  result: many equal `setup.exe` pushing a Start Menu shortcut out, or
+  thousands of shallow `node_modules\...\index.js` hiding a deeper plain
+  `index.html`.) A match is classified only as far as it could beat the worst
+  one kept, and is not walked at all if it could not beat it even with the
+  Start Menu bonus (applications only); pruning is exact. The walk's result
+  is reused for consecutive matches with the same parent. A test-only
+  reference (`path_terms_from_text`) reads the same facts from the path text
+  and tests check the walk against it. The match class dominates (1000
+  points each; all adjustments together stay below that, enforced by a const
+  assert): exact,
+  prefix, word start, one fuzzy edit, substring, two or more edits. **Exact
+  name and exact stem are one tier** (`discord` finds `Discord.exe`); this
+  was a user decision, with an exact-name bonus (40) smaller than the
+  application bonus (60, `.exe`/`.lnk`/`.appref-ms`, plus 200 under
+  `Start Menu\Programs`) so a Start Menu shortcut beats a folder of the same
+  name. Also recency (up to 60) and penalties for depth, hidden/system
+  attributes and noisy ancestors. Ties: shorter name, then shallower path
+  (fewer components), then lower slot (index order); a user decision (it was
+  shorter name, path text, slot), and all three are known without a path.
+  **All weights live in one place, the constants at the top of `rank.rs`.**
+  With `rank && fuzzy` the matcher is `NameMatcher::Tolerant`: contains the
+  query OR stem within the edit budget (plain `--fuzzy` compares whole stems
+  and would miss `disc` for `Discord`); its candidates are the union of the
+  substring postings and the fuzzy shared-trigram candidates, or every record
+  when the fuzzy query is too short for candidates; the stem signature still
+  screens the fuzzy part. **A ranked query is fuzzy only from 3 characters**
+  (`RANKED_FUZZY_MIN_CHARS`, `matcher.rs`); a shorter one is a plain
+  substring, because one edit from one or two characters is nearly every
+  short name (a user decision; better short-query ordering waits for frecency
+  ranking). Plain `--fuzzy` without `--rank` has no minimum. Once the heap is
+  full and its worst score is above the best a one-edit typo can reach
+  (`BEST_TYPO_SCORE`), `Ranking::typos_can_enter` is false and
+  `NameMatcher::distance_with` skips edit distances for names that do not
+  contain the query (results unchanged). Plain `--fuzzy` keeps its order
+  (distance, name, path). Worst case measured in `docs/BENCHMARKS.md`.
 - The index's path identity currently replaces backslashes with `/` and folds
   case unconditionally. Search case sensitivity does NOT change this identity
   rule. This must change before supporting case-sensitive Linux filesystems or
@@ -384,17 +438,22 @@ exclusions and `COMPASS_DATA_DIR` are made absolute once at startup.
   (`journal.rs`) already leaves out `\$Extend\$Deleted`; applying it to all
   of `\$Extend` would make replay agree with a scan. Not done: it changes
   replay, and needs the resume-against-rebuild comparison across a reboot.
-- **The pipe listener can leave a moment with no instance (open).**
-  `pipe_server` (`server.rs`) hands a connected instance to its handler, or
-  drops it when the client already left, *before* creating the next one. If
-  that instance closes first, the pipe name does not exist for a moment: a
-  client connecting then fails with "The system cannot find the file
-  specified" instead of waiting, and another process could create the name.
-  This is read from the code, not reproduced on demand:
-  `concurrent_clients_wait_for_a_free_instance_instead_of_failing` failed
-  with that error once on 2026-11-11 while the machine was busy, and passed
-  in 250 reruns. Creating the next instance before releasing the current one
-  would close the gap.
+- **The pipe listener could leave a moment with no instance (fixed
+  2026-11-14).** `pipe_server` (`server.rs`) used to hand a connected
+  instance to its handler, or drop it when the client had already left,
+  *before* creating the next one. If that instance closed first, the pipe
+  name did not exist for a moment: a client connecting then failed with "The
+  system cannot find the file specified" instead of waiting, and another
+  process could create the name
+  (`concurrent_clients_wait_for_a_free_instance_instead_of_failing` failed
+  with that error once on 2026-11-11). Now the next instance is created
+  before the current one is handed over or dropped; the first still has
+  first-instance protection and its failure still stops the listener, and a
+  failure to create a later one backs off and retries.
+  `the_pipe_name_never_disappears_under_a_stream_of_short_requests` (8
+  threads, each sending 150 `Status` requests plus 150 connect-and-leave
+  clients) failed 10 of 10 runs against the old listener with exactly that
+  error and passed 20 of 20 with the fix.
 - Non-admin `compass service ...` fails with a raw "connect to Service Control
   Manager ... os error 5"; a hint to use an administrator terminal would help.
 - Done (2026-11-11): file identity, hard links, parent relationships and the
@@ -603,7 +662,8 @@ working tree by hash: identical):
   the 35 s between them, and by one file under `\$Extend` (see "Development
   priorities");
 - locally, formatting, Clippy and the 133 tests passed again, apart from one
-  intermittent failure of a pipe test (also under "Development priorities").
+  intermittent failure of a pipe test (also under "Development priorities";
+  the cause was the gap in the pipe listener, fixed on 2026-11-14).
 
 Not rerun that day: the standard-user checks, and `uninstall --purge` from
 the installed CLI.
@@ -637,6 +697,40 @@ merge of the `VolumeTree` into the search index (items 11, second bullet, and
 - **not repeated on this build:** a real shutdown and boot (cold cache, and the
   `\$Extend` difference), the corrupt or newer `index.db` cases, hours without
   a periodic scan, and the standard-user checks.
+
+2026-11-14, after exact ranked search (ancestor walk, tie-break and 3-character
+ranked fuzzy minimum) and the pipe listener fix:
+
+- locally on Windows: `cargo test --workspace` ran core 83 (plus 1 ignored),
+  service 76 (plus 4 ignored) and windows 16 (plus 1 ignored) tests;
+  formatting and `cargo clippy --workspace --all-targets -- -D warnings` were
+  clean. New in `index.rs`:
+  `a_start_menu_application_outranks_a_flood_of_shallower_equal_ones`,
+  `a_flood_of_noisy_matches_does_not_hide_the_best_plain_one`,
+  `ties_go_to_the_shallower_path_then_the_index_order_not_the_path_text`,
+  `ranked_fuzzy_starts_at_three_characters` and the differential
+  `ranked_results_equal_a_full_score_and_sort_of_every_match` (random corpora
+  of 600 records over 8 seeds, limits 1, 3, 10 and 50, fuzzy on and off,
+  compared with the unbounded ranking truncated; it also checks the ancestor
+  walk against the path-text reference for every record). In `rank.rs`:
+  `ancestors_give_the_depth_the_start_menu_and_the_noise`, and the bounded
+  against unbounded heap test now covers limits 1, 10, 37 and 300. In
+  `server.rs`: `the_pipe_name_never_disappears_under_a_stream_of_short_requests`;
+- the one-million-entry benchmark (`docs/BENCHMARKS.md`) shows the cost of
+  ranking unchanged (p95 56 to 68 ms for the short ranked fuzzy queries, scan
+  baseline 22 ms) while results are exact;
+- on the VM (510k entries) the installed service was upgraded in place to
+  this build (resumed in 1.45 s, no scan) and the new
+  `crates/compass-service/examples/typing_bench.rs` replayed typing traces
+  keystroke by keystroke: p50 21 ms and p95 31 ms per search through the pipe,
+  the pipe adding about 0.5 ms to the core search. Queries under 11
+  characters visit every record (no trigram candidates for 1–2 characters or
+  for fuzzy queries that short). Numbers and ranking observations in
+  `docs/BENCHMARKS.md`;
+- later the same day, after the CLI rename (`--type` takes extensions,
+  `--kind` the kind) and three more noisy folders: formatting, Clippy,
+  `cargo test --workspace` (now also 3 CLI tests in `compass-cli`) and the
+  release smoke test passed locally. Not rerun on the VM.
 
 Earlier results (2026-11-04): release build and release smoke passed.
 Revalidate after changes instead of relying on these historical results.

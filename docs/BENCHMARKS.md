@@ -2,7 +2,8 @@
 
 Two kinds of measurement are recorded here: a synthetic search benchmark of
 the in-memory index, and measurements of the installed service indexing a
-real drive (see the last section).
+real drive (see the last section). Command lines use the flag names in effect
+since 2026-11-14, when `--ext` became `--type` and `--type` became `--kind`.
 
 The one-million-entry benchmark is an ignored Rust test in `compass-core`. Run
 it from the repository root in release mode:
@@ -32,6 +33,106 @@ The benchmark also prints an estimate of the index's retained payload
 plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
+
+## Ranked search (2026-11-14)
+
+`benchmark_one_million_entries` also prints ranked fuzzy searches
+(`rank` and `fuzzy`, limit 50) and a baseline that visits every record with a
+matchless one-letter query, ranked and unranked. Local release run on 1M
+synthetic entries. This is a **worst case**: every record matches the short
+queries and they all tie, so nothing can be dropped early.
+
+Ranking was then made exact: the heap holds the best `limit` matches with
+their final score (the depth, the Start Menu bonus and the noisy-folder
+penalty come from walking the ancestors' names), instead of the best
+`limit * 4` scored without a path and adjusted afterwards, which could drop a
+true top result. The table gives p95 before and after, same machine and
+benchmark:
+
+| Ranked fuzzy search (limit 50) | p95 before | p95 after |
+| --- | ---: | ---: |
+| `d` | about 56 ms | 56.55 ms |
+| `doc` | about 63 ms | 60.71 ms |
+| `docum` | about 70 ms | 67.98 ms |
+| `document-0900` | about 36 ms | 36.60 ms |
+| scan baseline (matchless `q`, every record visited), unranked | about 22 ms | 22.37 ms |
+| scan baseline, ranked | about 22 ms | 23.00 ms |
+
+The cost is unchanged while the results are now exact. Since the same change,
+a ranked query shorter than three characters is no longer fuzzy, so `d`
+is matched as a substring; the figure for `d` is that of a substring search
+visiting every record. A first version without the reuse of the ancestor walk
+for consecutive matches with the same parent measured 122 ms for `d`: the
+benchmark puts almost every record in one folder, and all its matches tie, so
+each one walked its ancestors.
+
+The other numbers are unchanged (exact 26.2 µs, substring 21.0 µs, wildcard
+64.6 µs, fuzzy short 1.31 ms; run-to-run variation, not an effect of ranking,
+which is off unless requested).
+
+This is a synthetic worst case; the real index follows.
+
+## Typing traces on the VM's real index (2026-11-14)
+
+`crates/compass-service/examples/typing_bench.rs` types 20 launcher queries
+one character at a time, typos included (`notepad`, `settings`, `powershell`,
+`control panel`, `microsoft edge`, `notpead`, `powrshell`, `setings`, ...).
+That is 158 searches per round, each sent as the launcher will send it
+(`rank`, `fuzzy`, `kind: any`, limit 50), over 10 counted rounds after one
+warm-up round. It was run on the test VM (whole C:, 509,734 entries) with
+the installed service upgraded in place to this build (it resumed in 1.45 s
+without a scan, 112 MiB private):
+
+- **core**: `SearchIndex::search` in process, on a copy of the service's
+  `index.db` (loaded in 1.6 s);
+- **round trip**: one pipe connection per search to the installed service,
+  the reply parsed.
+
+| Query length | Searches | Core p50 | Core p95 | Round trip p50 | Round trip p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 200 | 32.4 ms | 35.2 ms | 30.6 ms | 33.6 ms |
+| 2 | 200 | 23.7 ms | 26.1 ms | 23.8 ms | 25.8 ms |
+| 3 | 200 | 21.2 ms | 23.9 ms | 21.7 ms | 24.2 ms |
+| 4 | 200 | 20.7 ms | 23.3 ms | 21.1 ms | 23.5 ms |
+| 5 | 200 | 20.5 ms | 23.0 ms | 20.9 ms | 23.2 ms |
+| 6-7 | 390 | 20.4 ms | 22.7 ms | 20.8 ms | 23.0 ms |
+| 8-10 | 280 | 19.0 ms | 21.6 ms | 19.5 ms | 21.8 ms |
+| 11+ | 120 | 3.5 ms | 11.7 ms | 3.8 ms | 12.0 ms |
+| all | 1,790 | 20.7 ms | 32.9 ms | 21.1 ms | 30.9 ms |
+
+- **The pipe costs almost nothing:** the round trip is within about 0.5 ms
+  of the core search (the two runs were separate, so their small differences
+  are noise). Request framing, JSON and the connection per search are not
+  worth optimizing.
+- **Almost every query visits every record.**
+  - One- and two-character queries are substrings without trigram
+    candidates.
+  - Fuzzy queries up to 10 characters are no better: with 1 edit up to 5
+    characters and 2 edits above, a query of n characters gets candidates
+    only when its n - 2 trigrams outnumber 4 x edits, so only queries of 11
+    characters or more are narrowed.
+  - So about 20 ms is the cost of a full ranked pass over 510k records, and
+    the 1-character queries (`e`, `s`, `t`: about 33 ms) add the cost of
+    nearly every record being a match.
+- **Against the review's target** (under 100 ms p95 from keystroke to first
+  results on screen), the search side uses about a third, leaving the rest
+  for the window.
+
+The best three results of each full query are printed too. Notable on this
+machine, for later tuning:
+- `powershell`, `settings` and `terminal` put folders of that name before the
+  application;
+- `control panel` lists the same Start Menu shortcut from `Users\Default` and
+  a service profile;
+- `task manager` shows a copy under `Windows\SoftwareDistribution`;
+- typos find the application (`notpead` → `notepad.exe`, `powrshell` →
+  `powershell.exe`).
+
+Since then (2026-11-14) `Windows\ServiceProfiles`,
+`Windows\SoftwareDistribution` and `Users\Default` are noisy folders, which
+addresses the duplicated `control panel` shortcut and the `task manager`
+copy. Folders ranking before applications (`powershell`, `settings`,
+`terminal`) is still open.
 
 ## Result after the compiled query (2026-11-11)
 
@@ -134,10 +235,10 @@ memory at idle; see [Memory after the redesign](#memory-after-the-redesign-2026-
 | `notepad` (substring) | 249 | 6 ms |
 | `notepad.exe --exact` | 14 | 5 ms |
 | `notpad --fuzzy` | 16 | 70 ms |
-| `--ext exe --size '>10MiB'` | 91 | 64 ms |
-| `--under C:\Windows\System32 --type any --limit 100` | 100 | 101 ms |
+| `--type exe --size '>10MiB'` | 91 | 64 ms |
+| `--under C:\Windows\System32 --kind any --limit 100` | 100 | 101 ms |
 | `'*.dll'` | 65,311 | 295 ms |
-| `--type any` (everything) | 391,844 | 1,469 ms |
+| `--kind any` (everything) | 391,844 | 1,469 ms |
 
 **Live updates** through the USN journal (time from the last file operation
 until the index reflects it)
@@ -293,10 +394,10 @@ stays searchable while the new one is built.
 | `notepad` | 269 | 6 ms | 6 ms |
 | `notepad.exe --exact` | 14 | 5 ms | 5 ms |
 | `notpad --fuzzy` | 16 | 70 ms | 56 ms |
-| `--ext exe --size '>10MiB'` | 92 | 64 ms | 11 ms |
-| `--under C:\Windows\System32 --type any --limit 100` | 100 | 101 ms | 11 ms |
+| `--type exe --size '>10MiB'` | 92 | 64 ms | 11 ms |
+| `--under C:\Windows\System32 --kind any --limit 100` | 100 | 101 ms | 11 ms |
 | `'*.dll'` | 65,752 | 295 ms | 308 ms |
-| `--type any` (everything) | 468,124 | 1,469 ms | 1,690 ms |
+| `--kind any` (everything) | 468,124 | 1,469 ms | 1,690 ms |
 
 Hit counts are from the 2026-11-09 run. Limited searches now stop once they
 have enough results; listing everything is slightly slower because every
@@ -367,15 +468,15 @@ the one behind the earlier tables, so compare columns, not sections)
 | `notpad --fuzzy` | 20 | 64.9 ms | 14.6 ms |
 | `kernel32 --fuzzy` | 20 | 68.6 ms | 14.1 ms |
 | `microsoft-windows-shell --fuzzy` | 0 | 47.7 ms | 15.2 ms |
-| `--ext exe --size '>10MiB'` | 107 | 19.3 ms | 13.1 ms |
-| `--under C:\Windows\System32 --type any --limit 100` | 100 | 18.8 ms | 16.9 ms |
+| `--type exe --size '>10MiB'` | 107 | 19.3 ms | 13.1 ms |
+| `--under C:\Windows\System32 --kind any --limit 100` | 100 | 18.8 ms | 16.9 ms |
 | `'api-ms-*core*.dll'` | 831 | 47.6 ms | 14.4 ms |
 | `'*report*.{pdf,docx}'` | 0 | 66.9 ms | 13.4 ms |
 | `'*.dll' --limit 20` | 20 | 13.9 ms | 13.7 ms |
-| `--ext dll --limit 20` | 20 | 13.3 ms | 13.6 ms |
+| `--type dll --limit 20` | 20 | 13.3 ms | 13.6 ms |
 | `'*.dll'` | 70,000 | 192.3 ms | 119.5 ms |
-| `--ext dll` | 70,000 | 175.5 ms | 112.1 ms |
-| `--type any` (everything) | 509,000 | 870.9 ms | 710.7 ms |
+| `--type dll` | 70,000 | 175.5 ms | 112.1 ms |
+| `--kind any` (everything) | 509,000 | 870.9 ms | 710.7 ms |
 
 Net of process start, a short fuzzy query went from about 52 ms to about
 2 ms, and a wildcard with some literal text from 35 to 55 ms down to 1 or
@@ -519,15 +620,15 @@ index that already holds the records, instead of in a map of their own.
 | `notpad --fuzzy` | 20 | 14.3 ms | 15.4 ms |
 | `kernel32 --fuzzy` | 20 | 14.0 ms | 15.1 ms |
 | `microsoft-windows-shell --fuzzy` | 0 | 15.4 ms | 16.1 ms |
-| `--ext exe --size '>10MiB'` | 111 | 13.5 ms | 13.6 ms |
-| `--under C:\Windows\System32 --type any --limit 100` | 100 | 16.9 ms | 17.5 ms |
+| `--type exe --size '>10MiB'` | 111 | 13.5 ms | 13.6 ms |
+| `--under C:\Windows\System32 --kind any --limit 100` | 100 | 16.9 ms | 17.5 ms |
 | `'api-ms-*core*.dll'` | 831 | 14.4 ms | 14.2 ms |
 | `'*report*.{pdf,docx}'` | 0 | 12.6 ms | 13.3 ms |
 | `'*.dll' --limit 20` | 20 | 14.3 ms | 14.5 ms |
-| `--ext dll --limit 20` | 20 | 13.5 ms | 13.7 ms |
+| `--type dll --limit 20` | 20 | 13.5 ms | 13.7 ms |
 | `'*.dll'` | 69,892 | 115.6 ms | 120.0 ms |
-| `--ext dll` | 69,892 | 109.6 ms | 111.5 ms |
-| `--type any` (everything) | 509,566 | 683.0 ms | 685.3 ms |
+| `--type dll` | 69,892 | 109.6 ms | 111.5 ms |
+| `--kind any` (everything) | 509,566 | 683.0 ms | 685.3 ms |
 
 Searches are where they were, within a few tenths of a millisecond, except
 the two short fuzzy queries, which are about 1 ms slower in both the median

@@ -205,6 +205,27 @@ fn read_payload(stream: &mut impl Read, size: usize) -> std::io::Result<Vec<u8>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_from_an_older_client_is_unranked_and_a_ranked_one_round_trips() {
+        let request: Request =
+            serde_json::from_str(r#"{"Search":{"query":"discord","kind":"any","limit":5}}"#)
+                .unwrap();
+        let Request::Search(request) = request else {
+            panic!("not a search: {request:?}");
+        };
+        assert!(!request.rank);
+        assert_eq!(request.limit, Some(5));
+        let ranked = SearchRequest {
+            rank: true,
+            ..*request
+        };
+        let text = serde_json::to_string(&Request::Search(Box::new(ranked.clone()))).unwrap();
+        let Request::Search(decoded) = serde_json::from_str(&text).unwrap() else {
+            panic!("not a search: {text}");
+        };
+        assert_eq!(*decoded, ranked);
+    }
     use crate::test_support::entry;
 
     #[test]
