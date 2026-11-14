@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="152 152 720 720">
+  <!-- The app icon (crates/compass-ui/icons-source.svg) without its tile, in
+       solid colours. The viewBox is cropped to the dial. -->
+  <!-- Compass rim and cardinal tick marks. -->
+  <circle cx="512" cy="512" r="319" fill="none" stroke="#6E707B" stroke-width="32" />
+  <g fill="#A5A7B2">
+    <rect x="502" y="226" width="20" height="48" rx="10" />
+    <rect x="502" y="750" width="20" height="48" rx="10" />
+    <rect x="226" y="502" width="48" height="20" rx="10" />
+    <rect x="750" y="502" width="48" height="20" rx="10" />
+  </g>
+  <!-- Two-tone needle; red points north-east. -->
+  <path d="M 475 475 L 692 332 L 549 549 Z" fill="#FF5B59" />
+  <path d="M 475 475 L 549 549 L 332 692 Z" fill="#F8F9FC" />
+  <!-- Pivot. -->
+  <circle cx="512" cy="512" r="37" fill="#16171C" />
+  <circle cx="512" cy="512" r="21" fill="#FAFBFD" />
+</svg>

@@ -434,6 +434,40 @@ Both executables are produced in `target\release`. The optional
 workspace-local GNU toolchain can be selected with `. .\scripts\dev-env.ps1` in
 a PowerShell session that permits local scripts.
 
+## Launcher (preview)
+
+`compass-ui` is the start of a graphical launcher (Windows only, built with
+Tauri). Today it is only the window: a resident, hidden search bar that a
+global hotkey shows centred on the monitor under the cursor, about a fifth
+down from the top. You can type in it, but there are no results yet, and it
+does not talk to the service. Esc clears the text, then hides the bar; it also
+hides when it loses focus, and the hotkey toggles it. A tray icon (Show, Open
+settings file, Quit) is the way back in, and a second launch just shows the
+bar. On Windows 11 the bar has an Acrylic background; on Windows 10 it is a
+solid colour.
+
+To build it you need Node.js (LTS) in addition to Rust. From the repository
+root:
+
+```powershell
+cd ui; npm ci; cd ..
+ui\node_modules\.bin\tauri build --no-bundle
+```
+
+This writes `target\release\compass-ui.exe`. [DEVELOPMENT.md](DEVELOPMENT.md)
+has the development run and the details. There is no installer yet.
+
+Settings are in `%APPDATA%\Compass\ui-settings.json`, created with the
+defaults on first start. Changes apply at the next start. A missing or invalid
+field takes its default and is reported in a notification.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `hotkey` | `"Alt+Space"` | Shortcut that shows the bar, such as `Ctrl+Shift+K`; `Win` is accepted for the Windows key. If it cannot be registered, `Win+Alt+Space` and then `Ctrl+Alt+Space` are tried, and a notification says which is active. |
+| `theme` | `"system"` | `"system"` follows Windows; `"light"` or `"dark"` forces one. |
+| `limit` | `50` | Results asked of the service per search; used once searching exists. |
+| `autostart` | `true` | Start at login, hidden in the tray. Applies only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`), so it has no effect yet. |
+
 ## Development
 
 [DEVELOPMENT.md](DEVELOPMENT.md) covers setting up a machine, the build and

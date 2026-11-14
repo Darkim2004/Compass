@@ -16,7 +16,7 @@ every planned capability is complete. Update it when architecture changes.
 
 ## Current architecture
 
-Cargo workspace, edition 2021, four crates:
+Cargo workspace, edition 2021, five crates:
 
 | Component | Responsibilities |
 | --- | --- |
@@ -24,6 +24,7 @@ Cargo workspace, edition 2021, four crates:
 | `compass-windows` | Fixed-drive discovery, portable recursive scan, metadata collection, NTFS enumeration/journal APIs, notification wrapper. Windows code is gated with `cfg(windows)`. |
 | `compass-service` | Windows SCM integration, foreground host, indexing worker, recovery, configuration, named-pipe client/server and installation. Non-Windows service functions currently return unsupported errors. |
 | `compass-cli` | `compass` binary: Clap arguments, local query validation, IPC requests, path/JSON/NUL output and exit codes. It delegates management to the service crate. |
+| `compass-ui` | `compass-ui` binary: the Tauri launcher shell (hidden resident window, hotkey, tray, settings). Tauri code and dependencies are `cfg(windows)`; frontend in `ui/`. No service access yet. |
 
 The other binary is `compass-service`. Both must be built and kept together for
 installation. Release settings use thin LTO, one codegen unit, and stripping.
@@ -55,6 +56,78 @@ Unit tests live in each module's `#[cfg(test)] mod tests`. Shared fixtures are
 in `test_support.rs` and `windows/test_support.rs`. `state`, `delta`, `scope`
 and `persistence` have no Windows API dependencies, but they still sit under
 `windows/` until a second platform needs them.
+
+### Launcher (`compass-ui`, `ui/`)
+
+Step 2 of `plan.md` (2026-11-14): the window shell only. The collapsed bar
+exists; results and service access are Step 3.
+
+- `crates/compass-ui/src/main.rs` picks `shell::run` on Windows and, elsewhere,
+  prints that the launcher runs on Windows only. `shell.rs` (Windows only)
+  holds the window, hotkey, tray, autostart and the commands `hide` and
+  `appearance`. `settings.rs` (portable, no Tauri types) reads
+  `%APPDATA%\Compass\ui-settings.json`. `ui/src/App.tsx`, `components/
+  SearchBar.tsx` and `theme.css` are the page.
+- Tauri dependencies are `cfg(windows)` only and `build.rs` runs `tauri_build`
+  only for a Windows target. Keep it so: the workspace must still build and
+  test on Linux without WebKitGTK.
+- One resident window, created hidden, never destroyed: Alt+F4 is prevented
+  and only hides; the process ends only through the tray's Quit. It hides on
+  Esc (the page first clears a non-empty query, then calls `hide`), on focus
+  loss and when "Open settings file" runs. The hotkey toggles. A second launch
+  only shows it (single-instance plugin, registered first).
+- The window is `resizable: true` in `tauri.conf.json` on purpose. An
+  undecorated window that is not resizable kept an 8 px dialog frame (696x65
+  window rect for a 680x56 client) where the Acrylic showed through untinted
+  as a grey band. `set_fixed_size` sets equal minimum and maximum sizes so the
+  edges cannot be dragged. Do not set `resizable: false` again.
+- Hotkey: the setting, then `Win+Alt+Space`, then `Ctrl+Alt+Space`.
+  `Win`/`Windows`/`Meta` are written `Super` for the parser. A fallback or a
+  total failure is reported by a notification (and stderr); with no hotkey the
+  tray is the way in. The tray tooltip names the active hotkey.
+- Icons: `crates/compass-ui/icons-source.svg` is the app icon (exe, window;
+  regenerate `icons/` from the repo root's `ui` folder with `npx tauri icon
+  ../crates/compass-ui/icons-source.svg -o ../crates/compass-ui/icons`, then
+  delete the `android`, `ios`, `Square*`, `StoreLogo` and `.icns` outputs).
+  The tray has its own icon, `icons-tray-source.svg` (the dial alone, black
+  inside, edge to edge, because Windows draws tray icons at its small-icon
+  size, 16 px at 100 %, and the app icon's tile and margins left the compass
+  about 10 px across). Export it with `npm run tray-icon` in `ui/`
+  (`ui/scripts/render-icon.cjs`, resvg): it draws at 16 times each size and
+  averages 16x16 blocks. Not `tauri icon`, nor resvg straight at 16 px: that
+  rasteriser leans toward the bottom-right where an edge lies on the image
+  border, and the 16 px rim came out lopsided (edge alpha 135 left and top,
+  219 right and bottom). `tray_icon`
+  (`shell.rs`) picks the one matching `SM_CXSMICON`. The search bar's icon is
+  `ui/src/assets/compass.svg` (the dial without the tile).
+- Settings live in the user profile and are written by the launcher, never by
+  the service. A missing file is created with the defaults; a missing field
+  takes its default, an invalid or unknown one is reported (and an invalid one
+  takes its default); a file that is not a JSON object gives all defaults.
+  Changes apply at the next start.
+- Autostart (HKCU Run through `tauri-plugin-autostart`, with `--hidden`) is
+  synced only when the running executable is under `%ProgramFiles%` or
+  `%LOCALAPPDATA%\Programs` (`settings::is_installed`), so a build run from
+  `target` never registers itself. Packaging does not exist yet, so the
+  setting has no effect today.
+- Appearance: DWM Acrylic from Windows 11 build 22000; before that the page
+  paints a solid surface (`no-backdrop` class). The page learns the theme and
+  backdrop from the `appearance` command and the `compass://appearance`
+  event, and refocuses on `compass://shown`.
+- Security: capability `core:default` only, a CSP in `tauri.conf.json`, and no
+  new operation on the service pipe. The privileged IPC surface stays as
+  documented under "Host, IPC, and permissions"; Step 3 uses the existing
+  search request as an ordinary client.
+- Run it from the repository root, with the toolchain variables set as under
+  "Environment lessons": `cd ui; npm ci` once, then
+  `ui\node_modules\.bin\tauri dev` (starts Vite through `beforeDevCommand`) or
+  `ui\node_modules\.bin\tauri build --no-bundle` (runs `npm run build`, embeds
+  `ui/dist`, writes `target\release\compass-ui.exe`). The Tauri CLI must run
+  from the root: from `ui/` it does not find `crates/compass-ui`. A plain
+  `cargo build -p compass-ui` is a dev build that loads
+  `http://localhost:1420` (Vite, `strictPort`), so Vite must be running.
+  `cargo test --workspace` and Clippy now also compile Tauri (the first build
+  takes about 2 minutes).
 
 ### Records, search, and persistence
 
@@ -732,6 +805,32 @@ ranked fuzzy minimum) and the pipe listener fix:
   `cargo test --workspace` (now also 3 CLI tests in `compass-cli`) and the
   release smoke test passed locally. Not rerun on the VM.
 
+2026-11-14, Step 2 of `plan.md` (Tauri shell, `compass-ui` and `ui/`), on the
+development machine (Windows 11, 1920x1080 at 100 %):
+
+- formatting, `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo test --workspace` passed (`compass-ui` adds 5 tests: settings
+  parsing, defaults file creation, hotkey normalization and fallbacks, the
+  install-location check); `npm run build` (tsc and Vite) and
+  `tauri build --no-bundle` (release exe 6.7 MB) passed;
+- by hand: the window appears centred, 22 % from the top, with rounded
+  corners and a shadow, and the Acrylic shows over the wallpaper in the release
+  build; Alt+Space shows and focuses it, typing works, Esc clears then hides,
+  Alt+Space toggles it off; the release build created no login entry;
+- **not verified:** the tray menu, the notification for a taken hotkey
+  (Alt+Space was free), multi-monitor and DPI placement, the light theme, the
+  Windows 10 fallback, and the memory of the WebView2 process tree (Step 3
+  measures it);
+- open: the first character typed within about 0.1 to 0.4 s of the hotkey, on
+  the first show after launch, was lost once (not diagnosed; probably WebView2
+  keyboard focus arriving after the window's); with the GNU linker, `.rsrc
+  merge failure: multiple non-default manifests` is a warning only. The accent-coloured
+  border Windows drew around the active window (when accent colour on title
+  bars and borders is on) was removed the same day: `remove_border` sets
+  `DWMWA_BORDER_COLOR` and `DWMWA_CAPTION_COLOR` to `DWMWA_COLOR_NONE`; the
+  caption colour matters because the one-pixel frame strip kept above the
+  page for the shadow is drawn in it.
+
 Earlier results (2026-11-04): release build and release smoke passed.
 Revalidate after changes instead of relying on these historical results.
 
@@ -807,6 +906,23 @@ Revalidate after changes instead of relying on these historical results.
   garbage, so those assertions silently passed without checking anything. Use
   `\u{...}` escapes for non-ASCII characters in Rust literals, and check
   edited files for sequences like `Ã`, `Â` or `â€`.
+- With the GNU toolchain `compass-ui.exe` needs `WebView2Loader.dll` beside
+  it (Cargo puts it in `target\<profile>\`); shipping it belongs to the later
+  packaging. Linking prints `.rsrc merge failure: multiple non-default
+  manifests`; it is a warning, the build succeeds and the app runs.
+- `tauri-build` only asks Cargo to rerun for `tauri.conf.json` and
+  `capabilities/`, so after regenerating `crates/compass-ui/icons` the
+  executable kept its old icon resource (2026-11-14). `build.rs` now also
+  watches `icons`. Explorer caches icons by path; to check what a file
+  embeds, extract it (`[System.Drawing.Icon]::ExtractAssociatedIcon`) rather
+  than trusting Explorer, and refresh the cache with `ie4uinit.exe -show`.
+- Write `crates/compass-ui/tauri.conf.json` without a BOM. PowerShell 5.1's
+  `Set-Content -Encoding utf8` adds one, and `tauri-build` then fails to read
+  the file.
+- Do not inject synthetic keystrokes (`keybd_event`, `SendInput`) to test the
+  launcher's hotkey on the developer's own desktop. When the launcher was not
+  in the foreground, Alt+Space reached the terminal and un-maximised it, and
+  Esc could interrupt the agent session. Test hotkeys by hand or on the VM.
 - Network downloads and named-pipe/WSL access sometimes failed in the sandbox
   and worked through the normal tool approval mechanism. Inspect the error;
   don't conflate sandbox, UAC, firewall/network, script policy, and Application

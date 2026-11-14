@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Compass — app icon</title>
+  <desc id="desc">Minimal black rounded-square app icon with a gray compass dial and a red-and-white needle pointed northeast.</desc>
+  <defs>
+    <!-- Very subtle surface gradients preserve the clean 2D identity. -->
+    <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#26272E" />
+      <stop offset="1" stop-color="#14151A" />
+    </linearGradient>
+    <linearGradient id="dial" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#83848F" />
+      <stop offset="1" stop-color="#585B67" />
+    </linearGradient>
+  </defs>
+
+  <!-- App tile, transparent outside the rounded silhouette. -->
+  <rect x="72" y="72" width="880" height="880" rx="212" fill="url(#surface)" />
+
+  <!-- Compass rim and cardinal tick marks. -->
+  <circle cx="512" cy="512" r="319" fill="none" stroke="url(#dial)" stroke-width="32" />
+  <g fill="#A5A7B2">
+    <rect x="502" y="226" width="20" height="48" rx="10" />
+    <rect x="502" y="750" width="20" height="48" rx="10" />
+    <rect x="226" y="502" width="48" height="20" rx="10" />
+    <rect x="750" y="502" width="48" height="20" rx="10" />
+  </g>
+
+  <!-- Sharp two-tone compass needle. Red always points north-east. -->
+  <path d="M 475 475 L 692 332 L 549 549 Z" fill="#FF5B59" />
+  <path d="M 475 475 L 549 549 L 332 692 Z" fill="#F8F9FC" />
+
+  <!-- Needle pivot. -->
+  <circle cx="512" cy="512" r="37" fill="#16171C" />
+  <circle cx="512" cy="512" r="21" fill="#FAFBFD" />
+</svg>

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the launcher window's page may call: events, and the app's own commands.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

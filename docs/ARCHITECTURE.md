@@ -22,6 +22,7 @@ and known gaps. This file is the explanation.
 10. [Security model](#10-security-model)
 11. [Testing](#11-testing)
 12. [Known limits and direction](#12-known-limits-and-direction)
+13. [`compass-ui` and `ui/`: the launcher](#13-compass-ui-and-ui-the-launcher)
 
 ---
 
@@ -1473,3 +1474,97 @@ disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.md#6-testing-
   authorization must not inherit the "everyone sees every filename" decision.
 
 See [AGENTS.md](../AGENTS.md) for the full list of priorities.
+
+---
+
+## 13. `compass-ui` and `ui/`: the launcher
+
+The launcher is a separate program from the host and the CLI. It runs as the
+signed-in user, in the user's session, and today it does not talk to the
+service at all: it is the window shell of Step 2 in `plan.md` (a hidden,
+resident search bar that a global hotkey shows). Searching through the service
+pipe, as an ordinary client like the CLI, comes with Step 3; nothing is added
+to the pipe protocol for it.
+
+The Rust side is `crates/compass-ui`, built on Tauri 2. The Tauri dependencies
+are `cfg(windows)` and `build.rs` runs `tauri_build` only for a Windows target,
+so the workspace still builds on Linux without WebKitGTK; there `main.rs` only
+prints that the launcher runs on Windows. The page is `ui/`: Vite, React 19,
+TypeScript and Tailwind v4, in the system's WebView2.
+
+### 13.1 Rust modules
+
+- `main.rs` chooses `shell::run` on Windows. In release builds it uses the
+  Windows GUI subsystem (no console).
+- `settings.rs` is the one module without Tauri types. It reads
+  `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`, `limit`,
+  `autostart`), creates it with defaults when missing, takes the default for a
+  missing or invalid field and returns a problem text for the notification. It
+  also normalizes hotkeys (`Win`, `Windows` and `Meta` become `Super` for the
+  parser), lists the candidates (the configured one, `Win+Alt+Space`,
+  `Ctrl+Alt+Space`) and decides whether the executable is an installed copy
+  (`is_installed`).
+- `shell.rs` builds the application and owns its behaviour:
+  - plugins: single-instance (first, so a second launch only shows the
+    window), global-shortcut, autostart, opener and notification;
+  - the window comes from `tauri.conf.json` (hidden, undecorated,
+    transparent, shadow, always on top, no taskbar button, 680x56 logical
+    px). `show` places it (centred on the monitor under the cursor, top at 22 %
+    of the work area, size fixed by equal minimum and maximum sizes), shows
+    and focuses it and emits `compass://shown`. The window is `resizable` only
+    because a non-resizable undecorated window keeps a dialog frame that
+    breaks the Acrylic tint;
+  - it hides on focus loss and when closing is requested (the close is
+    prevented, so the window stays resident). The run loop ignores an exit
+    request without an explicit exit code, so only the tray's Quit ends the
+    process;
+  - the hotkey toggles the window; registration tries the candidates in order
+    and reports why earlier ones failed through a notification and stderr;
+  - the tray (Show, Open settings file, Quit; left click shows) names the
+    active hotkey in its tooltip;
+  - autostart (HKCU Run, argument `--hidden`) is synced to the setting only
+    for an installed copy; a launch without `--hidden` shows the window at
+    once;
+  - on Windows 11 (build 22000 or later) the window gets an Acrylic effect,
+    and its theme is set when the settings force light or dark.
+- `tauri.conf.json` also sets the CSP, and `capabilities/default.json` grants
+  `core:default` only.
+
+### 13.2 The page
+
+- `App.tsx` holds the query. On `compass://shown` it focuses the input and
+  selects its text. Esc clears a non-empty query and otherwise calls the
+  `hide` command. It applies the appearance given by the `appearance` command
+  (called at start, because the event may fire before the page listens) and by
+  the `compass://appearance` event: a `data-theme` attribute when a theme is
+  forced, and a `no-backdrop` class when there is no Acrylic, which makes the
+  page paint a solid surface. Outside Tauri (plain `npm run dev` in a browser)
+  the calls fail and a warning is logged once.
+- `components/SearchBar.tsx` is the 56 px bar: the compass icon (inlined SVG,
+  following the text colour) and the input.
+- `theme.css` defines the colour tokens (light, dark through
+  `prefers-color-scheme`, and the explicit `data-theme` overrides), the fonts
+  (Segoe UI Variable) and the sizes as Tailwind theme values. The page
+  background is transparent so the backdrop shows through, with a translucent
+  tint laid over it.
+
+### 13.3 Between page and Rust
+
+| Name | Direction | Meaning |
+| --- | --- | --- |
+| `hide` (command) | page to Rust | Hide the window. |
+| `appearance` (command) | page to Rust | Returns `{ theme, backdrop }`: `theme` is `light`, `dark` or null to follow Windows. |
+| `compass://shown` (event) | Rust to page | The window was just shown: focus the input and select the query. |
+| `compass://appearance` (event) | Rust to page | The same `{ theme, backdrop }`, sent at startup. |
+
+### 13.4 Known limits
+
+- No results, and no connection to the service yet.
+- Settings are read once at start.
+- Autostart is registered only for an installed copy, and there is no
+  packaging, so it has no effect today.
+- Keys typed within a few tenths of a second of the hotkey, on the very first
+  show after launch, may lose the first character (seen once; not diagnosed).
+- Not checked: the tray menu, a hotkey held by another program, several
+  monitors or other scale factors, the light theme, Windows 10, and the memory
+  of the WebView2 processes.

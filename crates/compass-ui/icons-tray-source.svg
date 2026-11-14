@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="177 177 670 670">
+  <!-- Tray icon: the app icon (icons-source.svg) without its tile, black only
+       inside the dial, cropped so the rim's outer edge touches the square.
+       Exported to icons/tray-<size>.png by `tauri icon` (see AGENTS.md). -->
+  <!-- Dark face inside the rim. -->
+  <circle cx="512" cy="512" r="319" fill="#16171C" />
+  <!-- Rim and cardinal tick marks. -->
+  <circle cx="512" cy="512" r="319" fill="none" stroke="#6E707B" stroke-width="32" />
+  <g fill="#A5A7B2">
+    <rect x="502" y="226" width="20" height="48" rx="10" />
+    <rect x="502" y="750" width="20" height="48" rx="10" />
+    <rect x="226" y="502" width="48" height="20" rx="10" />
+    <rect x="750" y="502" width="48" height="20" rx="10" />
+  </g>
+  <!-- Two-tone needle; red points north-east. -->
+  <path d="M 475 475 L 692 332 L 549 549 Z" fill="#FF5B59" />
+  <path d="M 475 475 L 549 549 L 332 692 Z" fill="#F8F9FC" />
+  <!-- Pivot. -->
+  <circle cx="512" cy="512" r="37" fill="#16171C" />
+  <circle cx="512" cy="512" r="21" fill="#FAFBFD" />
+</svg>

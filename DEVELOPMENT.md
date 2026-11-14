@@ -45,6 +45,8 @@ crates/
   compass-windows/      directory walker, drive discovery, raw NTFS APIs (Windows code behind cfg)
   compass-service/      service host, indexing worker, IPC, installation; compass-service.exe
   compass-cli/          the compass.exe command
+  compass-ui/           the launcher shell (Tauri, Windows only); compass-ui.exe
+ui/                     the launcher's page (Vite, React, TypeScript, Tailwind)
 scripts/
   dev-env.ps1           select the optional workspace-local toolchain
   smoke-test.ps1        end-to-end test of a foreground host through the real CLI
@@ -116,6 +118,59 @@ foreground host therefore says nothing about the NTFS backend; see §6. It
 also never resumes from the saved index: it loads the cached index and then
 runs a full scan on every start, and repeats it every 15 minutes because its
 roots are followed only by notifications.
+
+### Running the launcher
+
+The launcher (`compass-ui`, with its page in `ui/`) is a Tauri 2 application.
+Today it is only the hotkey window with an empty search bar; it does not talk
+to the service yet.
+
+Prerequisites, besides the Rust toolchain: Node.js (LTS) with npm, and the
+WebView2 runtime (part of Windows 11). There is no global Tauri CLI to install:
+it is a devDependency of `ui/`. Install the frontend once:
+
+```powershell
+cd ui
+npm ci
+cd ..
+```
+
+Run the Tauri CLI **from the repository root**, not from `ui/` (from there it
+does not find `crates/compass-ui`):
+
+```powershell
+ui\node_modules\.bin\tauri dev                 # dev build; starts Vite itself
+ui\node_modules\.bin\tauri build --no-bundle   # release exe with ui/dist embedded
+```
+
+The release build is `target\release\compass-ui.exe`. A plain
+`cargo build -p compass-ui` gives a dev build that loads
+`http://localhost:1420`, so Vite (`npm run dev` in `ui/`, port 1420, strict)
+must already be running. `npm run build` in `ui/` only type-checks and builds
+the page.
+
+Notes:
+
+- With the GNU toolchain the executable needs `WebView2Loader.dll` beside it.
+  Cargo puts it in `target\<profile>\`; copying the exe elsewhere without it
+  fails to start. The linker also prints `.rsrc merge failure: multiple
+  non-default manifests`, which is only a warning.
+- Settings are in `%APPDATA%\Compass\ui-settings.json` (see the
+  [README](README.md#launcher-preview)); the tray menu's "Open settings file"
+  opens it. Changes apply at the next start. A copy run from `target` never
+  registers itself for autostart.
+- Write `tauri.conf.json` without a BOM. PowerShell 5.1's
+  `Set-Content -Encoding utf8` adds one and `tauri-build` then fails.
+- The Tauri dependencies are `cfg(windows)`, so on Linux the crate is meant to
+  build without WebKitGTK, with a binary that only says it needs Windows. This
+  has not been run on Linux yet.
+- `cargo test --workspace` and Clippy compile Tauri too; the first build takes
+  about 2 minutes.
+- Do not inject keystrokes (`keybd_event`, `SendInput`, `SendKeys`) to test
+  the hotkey on your own desktop. If the launcher is not in the foreground,
+  Alt+Space goes to whatever is (it un-maximised a terminal) and Esc can
+  interrupt the program you are working in. Press the keys yourself, or test on
+  the VM.
 
 ## 5. Tests
 
