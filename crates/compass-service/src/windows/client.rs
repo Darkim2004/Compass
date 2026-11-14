@@ -128,7 +128,18 @@ fn exchange(pipe_name: &str, request: Request, limit: Limit) -> Result<Reply> {
     // would require extra attribute-write rights that search clients do not need.
     let mut stream = TimedPipe::new(file.into(), limit)?;
     write_request(&mut stream, &request).map_err(|error| not_replying(error, limit, false))?;
-    read_reply_frames(&mut stream).map_err(|error| not_replying(error, limit, false))
+    let reply =
+        read_reply_frames(&mut stream).map_err(|error| not_replying(error, limit, false))?;
+    // Its last frame may have been read without waiting, already buffered,
+    // after the deadline: a total deadline is a promise to the caller.
+    if limit.expired() {
+        return Err(not_replying(
+            anyhow::anyhow!("the reply was complete only after the deadline"),
+            limit,
+            true,
+        ));
+    }
+    Ok(reply)
 }
 
 /// Name a timed-out exchange plainly (`timed_out` when the caller already
@@ -221,6 +232,12 @@ impl TimedPipe {
 
     /// One overlapped read (`buffer` is filled) or write (`buffer` is sent).
     fn transfer(&mut self, buffer: *mut u8, length: usize, read: bool) -> io::Result<usize> {
+        // Past a total deadline nothing more is started: with no time left
+        // the wait below is zero, but data already buffered would still be
+        // read at once, and a request could run on past its budget.
+        if self.limit.expired() {
+            return Err(timed_out());
+        }
         let pipe = self.pipe.as_raw_handle() as HANDLE;
         let length = u32::try_from(length).unwrap_or(u32::MAX);
         // SAFETY: an all-zero OVERLAPPED is its documented initial state.
@@ -264,13 +281,18 @@ impl TimedPipe {
             return Ok(transferred as usize);
         }
         match unsafe { GetLastError() } {
-            ERROR_OPERATION_ABORTED => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "no progress on the service pipe",
-            )),
+            ERROR_OPERATION_ABORTED => Err(timed_out()),
             error => finished_with(error, read),
         }
     }
+}
+
+/// The error of an operation that ran out of time.
+fn timed_out() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "no progress on the service pipe in time",
+    )
 }
 
 /// The result of an operation that failed with `error`: the server closing
@@ -409,6 +431,49 @@ mod tests {
             panic!("expected status");
         };
         assert_eq!(status.indexed_entries, 1);
+        stop_test_server(&name, &stop, server);
+    }
+
+    /// A total limit whose deadline has passed.
+    fn expired() -> Limit {
+        Limit::Total {
+            at: Instant::now() - Duration::from_millis(1),
+            after: Duration::from_millis(300),
+        }
+    }
+
+    #[test]
+    fn past_the_deadline_nothing_is_read_or_written_even_when_it_could_be() {
+        use crate::test_support::entry;
+        use crate::windows::test_support::{start_test_server, stop_test_server};
+        let (name, stop, server) = start_test_server(vec![entry("C:\\a\\report.txt")]);
+        let open = || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            TimedPipe::new(
+                open_pipe(&name, FILE_FLAG_OVERLAPPED, deadline)
+                    .unwrap()
+                    .into(),
+                Limit::total(Duration::from_secs(2)),
+            )
+            .unwrap()
+        };
+
+        // A write the pipe would accept at once.
+        let mut stream = open();
+        stream.limit = expired();
+        let error = write_request(&mut stream, &Request::Status).unwrap_err();
+        assert!(format!("{error:#}").contains("in time"), "{error:#}");
+        drop(stream);
+
+        // A reply already waiting in the pipe.
+        let mut stream = open();
+        write_request(&mut stream, &Request::Status).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        stream.limit = expired();
+        let error = read_reply_frames(&mut stream).unwrap_err();
+        assert!(format!("{error:#}").contains("in time"), "{error:#}");
+        drop(stream);
+
         stop_test_server(&name, &stop, server);
     }
 }
