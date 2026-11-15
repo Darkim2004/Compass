@@ -3,6 +3,7 @@
 //! action; a tray icon; one instance; autostart at login.
 
 use crate::actions;
+use crate::catalog::discover::CatalogHandle;
 use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
 use crate::search::Searcher;
 use crate::settings::{self, Settings};
@@ -177,6 +178,14 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
             app.manage(searcher);
         }
         Err(error) => notices.push(format!("searching is unavailable: {error}")),
+    }
+    // The applications of the Start menu, built in the background (issue
+    // #16). Without it the launcher works as before, so no notice.
+    match CatalogHandle::start() {
+        Ok(catalog) => {
+            app.manage(catalog);
+        }
+        Err(error) => eprintln!("compass-ui: the app catalog cannot start: {error}"),
     }
     if let Err(error) = forbid_resizing(&window) {
         notices.push(format!("the window's edges may still resize it: {error}"));
@@ -446,6 +455,9 @@ fn show(app: &AppHandle) {
         eprintln!("compass-ui: cannot place the window: {error}");
     }
     set_memory_target(&window, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+    if let Some(catalog) = app.try_state::<CatalogHandle>() {
+        catalog.refresh_if_stale();
+    }
     let _ = window.show();
     let _ = window.set_focus();
     let _ = window.emit("compass://shown", ());

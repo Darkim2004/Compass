@@ -9,6 +9,8 @@
 #[cfg(windows)]
 mod actions;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod catalog;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod layout;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod search;

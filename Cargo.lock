@@ -696,6 +696,7 @@ dependencies = [
  "compass-core",
  "compass-service",
  "png",
+ "quick-xml",
  "serde",
  "serde_json",
  "tauri",
