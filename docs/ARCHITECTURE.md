@@ -1411,8 +1411,9 @@ through search, fuzzy matching and filters, file creation, a directory rename,
 deletion, and reconciliation after the host was down while files changed.
 
 CI (`.github/workflows/ci.yml`) runs formatting, Clippy with warnings denied,
-the tests, a release build and the smoke test on Windows, and the core tests
-on Ubuntu.
+the tests and the smoke test on Windows, and the core tests on Ubuntu. A pull
+request smoke-tests debug binaries; a push to `main` runs the release build
+and smoke-tests it.
 
 The installed service (install, NTFS journal replay, stop and restart,
 crash recovery, rebuild, uninstall and purge) is checked by hand on a
