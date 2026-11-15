@@ -1,0 +1,30 @@
+// Payload types of the Rust <-> page contract. No imports: the search state
+// module and the Node check script use them without the Tauri API.
+
+export interface Appearance {
+  theme: 'light' | 'dark' | null
+  backdrop: boolean
+}
+
+export interface Entry {
+  /** Full path with backslashes (`C:\Users\me\notes.txt`), or a drive root (`C:\`). */
+  path: string
+  /** Last component; for a drive root, `C:`. */
+  name: string
+  is_dir: boolean
+  /** Windows attribute bits: 0x2 hidden, 0x4 system. */
+  attributes: number
+  /** Unix seconds. */
+  modified: number | null
+}
+
+export type SearchReply = { seq: number } & (
+  | { status: 'ok'; entries: Entry[]; complete: boolean; warnings: string[] }
+  | { status: 'empty' }
+  | { status: 'invalid'; message: string }
+  | { status: 'not_running'; message: string }
+  | { status: 'not_responding'; message: string }
+  | { status: 'failed'; message: string }
+)
+
+export type ReplyStatus = SearchReply['status']

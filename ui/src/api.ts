@@ -1,0 +1,119 @@
+// Typed wrappers for the commands and events of the Rust shell.
+
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import type { Appearance, SearchReply } from './types'
+
+export type { Appearance, Entry, ReplyStatus, SearchReply } from './types'
+
+let warned = false
+/** Outside Tauri (plain `npm run dev` in a browser) every call fails; say so once. */
+export function warnOnce(error: unknown): void {
+  if (!warned) {
+    warned = true
+    console.warn('Tauri is unavailable; running without the host.', error)
+  }
+}
+
+function hasHost(): boolean {
+  return '__TAURI_INTERNALS__' in window
+}
+
+/** The text of a rejected command: Rust rejects with a plain string. */
+export function errorMessage(error: unknown): string {
+  if (!hasHost()) return 'The launcher host is unavailable'
+  if (typeof error === 'string') return error
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
+// Without the host `invoke` throws instead of rejecting.
+function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return invoke<T>(command, args)
+  } catch (error) {
+    return Promise.reject(error)
+  }
+}
+
+/** A command whose failure the page can do nothing about. */
+function send(command: string, args?: Record<string, unknown>): void {
+  call<void>(command, args).catch(warnOnce)
+}
+
+export function appearance(): Promise<Appearance> {
+  return call<Appearance>('appearance')
+}
+
+export function hide(): void {
+  send('hide')
+}
+
+/** The answer comes later as a `results` event; an overtaken request may never be answered. */
+export function search(text: string, seq: number): Promise<void> {
+  return call<void>('search', { text, seq })
+}
+
+export function setExpanded(expanded: boolean): void {
+  send('set_expanded', { expanded })
+}
+
+export function openSettings(): void {
+  send('open_settings')
+}
+
+// The three actions resolve once Rust has acted (it then hides the window)
+// and reject with a message.
+
+export function open(path: string): Promise<void> {
+  return call<void>('open', { path })
+}
+
+export function reveal(path: string): Promise<void> {
+  return call<void>('reveal', { path })
+}
+
+export function copyPath(path: string): Promise<void> {
+  return call<void>('copy_path', { path })
+}
+
+export interface Handlers {
+  appearance: (appearance: Appearance) => void
+  shown: () => void
+  hidden: () => void
+  results: (reply: SearchReply) => void
+}
+
+function on<T>(event: string, handler: (payload: T) => void): () => void {
+  let detached = false
+  let unlisten: (() => void) | undefined
+  try {
+    // An event can arrive between detaching and the moment `listen` resolves
+    // (StrictMode mounts twice in development): a detached handler stays silent.
+    listen<T>(event, (e) => {
+      if (!detached) handler(e.payload)
+    })
+      .then((off) => {
+        if (detached) off()
+        else unlisten = off
+      })
+      .catch(warnOnce)
+  } catch (error) {
+    warnOnce(error)
+  }
+  return () => {
+    detached = true
+    unlisten?.()
+  }
+}
+
+/** Attaches the shell's events; the result detaches them. */
+export function subscribe(handlers: Handlers): () => void {
+  const detach = [
+    on<Appearance>('compass://appearance', handlers.appearance),
+    on<null>('compass://shown', handlers.shown),
+    on<null>('compass://hidden', handlers.hidden),
+    on<SearchReply>('compass://results', handlers.results),
+  ]
+  return () => detach.forEach((off) => off())
+}

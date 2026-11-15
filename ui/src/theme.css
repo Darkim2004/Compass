@@ -11,6 +11,11 @@
   --selection: rgba(0, 0, 0, 0.07);
   --chip: rgba(0, 0, 0, 0.06);
   --border: rgba(0, 0, 0, 0.1);
+  --error: rgba(176, 38, 28, 0.88);
+  /* The footer's slight vertical gradient, laid over the window surface. */
+  --footer-top: rgba(0, 0, 0, 0.015);
+  --footer-bottom: rgba(0, 0, 0, 0.045);
+  --scrollbar: rgba(0, 0, 0, 0.18);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -23,6 +28,10 @@
     --selection: rgba(255, 255, 255, 0.09);
     --chip: rgba(255, 255, 255, 0.08);
     --border: rgba(255, 255, 255, 0.12);
+    --error: rgba(255, 140, 128, 0.9);
+    --footer-top: rgba(0, 0, 0, 0.04);
+    --footer-bottom: rgba(0, 0, 0, 0.12);
+    --scrollbar: rgba(255, 255, 255, 0.2);
   }
 }
 
@@ -36,6 +45,10 @@
   --selection: rgba(0, 0, 0, 0.07);
   --chip: rgba(0, 0, 0, 0.06);
   --border: rgba(0, 0, 0, 0.1);
+  --error: rgba(176, 38, 28, 0.88);
+  --footer-top: rgba(0, 0, 0, 0.015);
+  --footer-bottom: rgba(0, 0, 0, 0.045);
+  --scrollbar: rgba(0, 0, 0, 0.18);
 }
 
 :root[data-theme="dark"] {
@@ -47,6 +60,10 @@
   --selection: rgba(255, 255, 255, 0.09);
   --chip: rgba(255, 255, 255, 0.08);
   --border: rgba(255, 255, 255, 0.12);
+  --error: rgba(255, 140, 128, 0.9);
+  --footer-top: rgba(0, 0, 0, 0.04);
+  --footer-bottom: rgba(0, 0, 0, 0.12);
+  --scrollbar: rgba(255, 255, 255, 0.2);
 }
 
 /* Tokens are referenced with var() so the theme overrides above take effect at runtime. */
@@ -58,13 +75,17 @@
   --color-selection: var(--selection);
   --color-chip: var(--chip);
   --color-edge: var(--border);
+  --color-error: var(--error);
 }
 
 @theme {
   --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
 
+  /* Layout numbers of the Rust <-> page contract (Rust sizes the window from the same ones). */
   --spacing-bar: 56px;
+  --spacing-row: 40px;
+  --spacing-footer: 40px;
   --spacing-window: 680px;
 }
 
@@ -89,4 +110,66 @@ body {
   font-family: var(--font-sans);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
+}
+
+@layer components {
+  /*
+   * Inner elements only (row highlight, gear button, keycaps); the window's
+   * corner is the native one. `--r` is the plain radius; a squircle needs a
+   * larger one to look as round.
+   */
+  .squircle {
+    border-radius: var(--r, 8px);
+  }
+
+  @supports (corner-shape: squircle) {
+    .squircle {
+      border-radius: calc(var(--r, 8px) * 1.6);
+      corner-shape: squircle;
+    }
+  }
+
+  .footer-surface {
+    background-image: linear-gradient(to bottom, var(--footer-top), var(--footer-bottom));
+  }
+
+  /*
+   * A thin thumb with no track and no arrow buttons. The standard
+   * `scrollbar-width: thin` keeps the arrows on Windows, and setting it
+   * would switch these rules off.
+   */
+  .results-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .results-scroll::-webkit-scrollbar-thumb {
+    border-radius: 3px;
+    background: var(--scrollbar);
+  }
+
+  .results-scroll::-webkit-scrollbar-button {
+    display: none;
+  }
+
+  /* The window resizes in one step; the content fades and slides in. */
+  .expand-in {
+    animation: expand-in 120ms ease-out;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .expand-in {
+      animation: none;
+    }
+  }
+}
+
+@keyframes expand-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
