@@ -32,6 +32,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 # COM (IShellItemImageFactory), the Shell and the clipboard for actions.rs
 # and shell_icon.rs: the version and features Tauri already builds.
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+# The WebView2 interfaces behind Tauri's controller (memory target while
+# hidden): the version Tauri already builds.
+webview2-com = "0.39.1"
 # PNG encoding of the shell icons: the version Tauri's build already uses.
 png = "0.18.1"
 

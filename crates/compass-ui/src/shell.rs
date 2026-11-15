@@ -19,6 +19,11 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+};
+use windows::core::Interface;
 
 /// Given by the autostart entry: start hidden, in the tray.
 const HIDDEN_ARGUMENT: &str = "--hidden";
@@ -217,8 +222,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
 }
 
 /// Create the main window from `tauri.conf.json` (`"create": false` there, so
-/// that the browser arguments can still be chosen), with the DevTools port
-/// open when `COMPASS_UI_DEVTOOLS_PORT` asks for one.
+/// that the browser arguments can be chosen): see `browser_arguments`.
 fn create_window(app: &AppHandle, notices: &mut Vec<String>) -> tauri::Result<WebviewWindow> {
     let mut config = app
         .config()
@@ -228,25 +232,37 @@ fn create_window(app: &AppHandle, notices: &mut Vec<String>) -> tauri::Result<We
         .find(|window| window.label == "main")
         .expect("tauri.conf.json defines the main window")
         .clone();
-    if let Some(port) = std::env::var_os(DEVTOOLS_PORT_VARIABLE) {
-        match browser_arguments(&port.to_string_lossy()) {
-            Ok(arguments) => config.additional_browser_args = Some(arguments),
-            Err(problem) => notices.push(problem),
-        }
-    }
+    let devtools = std::env::var_os(DEVTOOLS_PORT_VARIABLE);
+    let (arguments, problem) = browser_arguments(
+        devtools
+            .as_deref()
+            .map(|port| port.to_string_lossy())
+            .as_deref(),
+    );
+    config.additional_browser_args = Some(arguments);
+    notices.extend(problem);
     tauri::WebviewWindowBuilder::from_config(app, &config)?.build()
 }
 
-/// wry's own browser arguments plus the DevTools port `value` names.
-fn browser_arguments(value: &str) -> Result<String, String> {
-    match value.trim().parse::<u16>() {
-        Ok(port) if port != 0 => Ok(format!(
-            "{WRY_BROWSER_ARGUMENTS} --remote-debugging-port={port}"
-        )),
-        _ => Err(format!(
-            "{DEVTOOLS_PORT_VARIABLE} is not a port ({value:?}); DevTools stay closed."
-        )),
+/// The arguments WebView2 starts with: wry's own, and DevTools on the
+/// port `devtools` names (`COMPASS_UI_DEVTOOLS_PORT`), with the problem to
+/// report when it names none.
+fn browser_arguments(devtools: Option<&str>) -> (String, Option<String>) {
+    let mut arguments = WRY_BROWSER_ARGUMENTS.to_string();
+    let mut problem = None;
+    if let Some(value) = devtools {
+        match value.trim().parse::<u16>() {
+            Ok(port) if port != 0 => {
+                arguments.push_str(&format!(" --remote-debugging-port={port}"))
+            }
+            _ => {
+                problem = Some(format!(
+                    "{DEVTOOLS_PORT_VARIABLE} is not a port ({value:?}); DevTools stay closed."
+                ))
+            }
+        }
     }
+    (arguments, problem)
 }
 
 /// Register the first hotkey that works: the configured one, then the
@@ -425,6 +441,7 @@ fn show(app: &AppHandle) {
     if let Err(error) = place(app, &window) {
         eprintln!("compass-ui: cannot place the window: {error}");
     }
+    set_memory_target(&window, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     let _ = window.show();
     let _ = window.set_focus();
     let _ = window.emit("compass://shown", ());
@@ -433,9 +450,32 @@ fn show(app: &AppHandle) {
 /// Hide the window and tell the page, which then stops retrying and drops
 /// what it was waiting to do. Takes the window as commands
 /// (`WebviewWindow`) and as window events (`Window`) give it.
-fn hide_window(window: &(impl Hide + Emitter<tauri::Wry>)) {
+fn hide_window(window: &(impl Hide + Emitter<tauri::Wry> + Manager<tauri::Wry>)) {
     window.hide_it();
+    if let Some(main) = window.get_webview_window("main") {
+        set_memory_target(&main, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+    }
     let _ = window.emit("compass://hidden", ());
+}
+
+/// Ask WebView2 to keep little memory while the window is hidden (issue #4):
+/// the page stays loaded and running, so showing stays instant. Best effort:
+/// a runtime without `ICoreWebView2_19` keeps its usual footprint, which is
+/// not worth a notification.
+fn set_memory_target(window: &WebviewWindow, level: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL) {
+    let _ = window.with_webview(move |webview| {
+        // SAFETY: COM calls on the UI thread, where `with_webview` runs.
+        let result = unsafe {
+            webview
+                .controller()
+                .CoreWebView2()
+                .and_then(|core| core.cast::<ICoreWebView2_19>())
+                .and_then(|core| core.SetMemoryUsageTargetLevel(level))
+        };
+        if let Err(error) = result {
+            eprintln!("compass-ui: cannot set the WebView2 memory target: {error}");
+        }
+    });
 }
 
 trait Hide {
@@ -685,19 +725,28 @@ fn appearance(appearance: tauri::State<'_, Appearance>) -> Appearance {
 mod tests {
     use super::*;
 
+    const DEFAULT: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --autoplay-policy=no-user-gesture-required";
+
     #[test]
-    fn a_devtools_port_keeps_wry_arguments() {
+    fn wry_arguments_are_kept() {
+        assert_eq!(browser_arguments(None), (DEFAULT.to_string(), None));
+    }
+
+    #[test]
+    fn a_devtools_port_is_added() {
         assert_eq!(
-            browser_arguments(" 9333 ").unwrap(),
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-             --autoplay-policy=no-user-gesture-required --remote-debugging-port=9333"
+            browser_arguments(Some(" 9333 ")),
+            (format!("{DEFAULT} --remote-debugging-port=9333"), None)
         );
     }
 
     #[test]
     fn a_devtools_port_must_be_a_port() {
         for value in ["", "0", "65536", "-1", "port"] {
-            assert!(browser_arguments(value).is_err(), "{value:?}");
+            let (arguments, problem) = browser_arguments(Some(value));
+            assert_eq!(arguments, DEFAULT, "{value:?}");
+            assert!(problem.is_some(), "{value:?}");
         }
     }
 }

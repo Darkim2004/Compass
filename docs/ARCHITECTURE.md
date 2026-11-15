@@ -1575,15 +1575,19 @@ TypeScript and Tailwind v4, in the system's WebView2.
   - it hides on focus loss and when closing is requested (the close is
     prevented, so the window stays resident). Every hide goes through
     `hide_window`, which emits `compass://hidden` so that the page stops
-    retrying and drops what it was waiting to do. The run loop ignores an exit
+    retrying and drops what it was waiting to do, and sets WebView2's memory
+    target to low (`ICoreWebView2_19::SetMemoryUsageTargetLevel`; `show` sets
+    it back to normal): the page stays loaded and running, and WebView2 trims
+    its working set (issue #4). The run loop ignores an exit
     request without an explicit exit code, so only the tray's Quit ends the
     process. If the environment variable `COMPASS_UI_STAY_OPEN` is set (to
     anything), losing focus does not hide the window: the window scripts use it
     to drive the page from outside (DEVELOPMENT.md). For the same scripts,
     `COMPASS_UI_DEVTOOLS_PORT` opens WebView2's DevTools on that port: the
     window is created at setup (`"create": false` in `tauri.conf.json`) from
-    its configuration, with wry's default browser arguments plus
-    `--remote-debugging-port`; an invalid port is reported in a notification;
+    its configuration, with wry's default browser arguments
+    (`browser_arguments`) plus `--remote-debugging-port`; an invalid port is
+    reported in a notification;
   - the commands of §13.3: `search` hands the page's text to the `Searcher`
     started at setup with the settings' `limit` and `fuzzy` (the answer goes
     out as `compass://results`; if the worker thread cannot start, a
