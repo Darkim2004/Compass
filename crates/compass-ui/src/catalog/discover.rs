@@ -187,8 +187,8 @@ struct Shared {
 
 struct State {
     catalog: Arc<Catalog>,
-    /// When the current catalog was built, and how long that took.
-    built: Option<(Instant, Duration)>,
+    /// When the current catalog was built.
+    built: Option<Instant>,
     building: bool,
     wanted: bool,
 }
@@ -217,18 +217,13 @@ impl CatalogHandle {
         Arc::clone(&self.lock().catalog)
     }
 
-    /// How long the last build took.
-    pub fn last_build(&self) -> Option<Duration> {
-        self.lock().built.map(|(_, took)| took)
-    }
-
     /// Rebuild in the background if the catalog is older than
     /// `STALE_AFTER` and no build is under way or wanted.
     pub fn refresh_if_stale(&self) {
         let mut state = self.lock();
         let stale = state
             .built
-            .is_some_and(|(when, _)| when.elapsed() >= STALE_AFTER);
+            .is_some_and(|when| when.elapsed() >= STALE_AFTER);
         if stale && !state.building && !state.wanted {
             state.wanted = true;
             self.shared.wake.notify_one();
@@ -257,9 +252,7 @@ fn run(shared: &Shared) {
             state.wanted = false;
             state.building = true;
         }
-        let started = Instant::now();
         let catalog = build_now();
-        let took = started.elapsed();
         if !catalog.problems.is_empty() {
             eprintln!(
                 "compass-ui: the app catalog skipped {} item(s): {}",
@@ -269,7 +262,7 @@ fn run(shared: &Shared) {
         }
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.catalog = Arc::new(catalog);
-        state.built = Some((Instant::now(), took));
+        state.built = Some(Instant::now());
         state.building = false;
     }
 }

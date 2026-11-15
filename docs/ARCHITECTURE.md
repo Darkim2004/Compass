@@ -1556,8 +1556,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   the window's error row.
 - `shell_icon.rs` serves Windows shell icons to the page through the
   asynchronous `icon://` URI scheme (§13.5).
-- `catalog/` is the per-user application catalog (issue #16, Phase 1: built,
-  not yet read by the search). It lists the Start menu's "All apps"
+- `catalog/` is the per-user application catalog (issue #16), merged into
+  the results by `search.rs` (§13.4). It lists the Start menu's "All apps"
   (`shell:AppsFolder`) as one `App` per logical application, never grouped by
   name:
   - identity: a packaged app is its AUMID; a desktop app is its target and
@@ -1567,7 +1567,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     execution aliases from its `AppxManifest.xml` (`notepad` for "Blocco
     note"), and the program of a desktop app started without arguments;
   - `duplicates`: the raw files that verifiably are the app, answered by
-    `Catalog::app_of`. They are a Start Menu shortcut with the same target
+    `Catalog::index_of`. They are a Start Menu shortcut with the same target
     and arguments, the program of an app without arguments, a package's own
     executable, and an alias in `%LOCALAPPDATA%\Microsoft\WindowsApps` whose
     `IO_REPARSE_TAG_APPEXECLINK` data names the app's AUMID.
@@ -1579,7 +1579,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   10 minutes. It is in a COM apartment only while it builds; nothing waits
   for it. Shortcuts are read with `IShellLinkW` without `Resolve`. A failing
   item is skipped and noted in `problems`. On the development machine:
-  170 apps, about 1 s in a debug build.
+  170 apps, about 1 s in a debug build, about 2 MB of private bytes in the
+  launcher process.
 - `shell.rs` builds the application and owns its behaviour:
   - plugins: single-instance (first, so a second launch only shows the
     window), global-shortcut, autostart, opener and notification; and the
@@ -1770,6 +1771,28 @@ and `capabilities/default.json` still grants `core:default` only.
    own error or any other failure is `failed`; a local validation failure is
    `invalid`; no query is `empty`. A reply that completes is `ok`, with the
    service's `complete` flag and warnings.
+   **Apps (issue #16).** An `ok` reply is merged with the application catalog
+   (`merge`, `catalog/`), unless the query asks for files: a wildcard, or a
+   name with an extension (`notepad.exe`, `report.pdf`; `python 3.14` is not
+   one).
+   - **Scoring:** every row and every app is scored with `compass_core::Scorer`,
+     the ranking of the index from a path's text. An app scores as its
+     Start Menu shortcut would
+     (`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\<name>.lnk`) by
+     its name or any of its keys. It also scores at least as well as any of
+     its duplicates among the rows: `wt` (an alias) gives Terminal.
+   - **Order:** a row that verifiably is an app shown is dropped, and the app
+     takes its place. The rows keep the service's order; an app comes before
+     a row with the same score. The list is cut to `limit`.
+   - **App rows:** an app row has `app: true`, the path
+     `shell:AppsFolder\<launch name>` and the display name. Its icon comes
+     from that shell item, and Enter starts it through the Shell's app list.
+     "Open folder" and "Copy path" act on a desktop app's program; for a
+     packaged app, "Open folder" says it has no folder to show and "Copy
+     path" copies the `shell:AppsFolder` path.
+
+   Typing cost nothing measurable: keystroke-to-paint stays at the next frame
+   (p50 13 ms, p95 14.5 ms on the fixture).
 4. The page uses a reply only if its `seq` is the one awaited. An `ok` reply
    becomes the rows shown (and "No matches" when empty); every other status
    becomes one muted message row and clears the selection and a deferred

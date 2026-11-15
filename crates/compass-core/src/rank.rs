@@ -331,6 +331,64 @@ impl<'q> Ranking<'q> {
     }
 }
 
+/// Scores one path at a time on the scale of a ranked search, for results
+/// that come from elsewhere and are merged with an index's: the launcher's
+/// application catalog (issue #16) scores its apps and the service's rows
+/// with it. The score is the one `Ranking` gives, from the path's text:
+/// the name is its last component, the ancestors the others.
+pub struct Scorer {
+    matcher: NameMatcher,
+    now: i64,
+}
+
+impl Scorer {
+    /// The scorer for the query of `request`, validated as a search would.
+    pub fn new(request: &crate::SearchRequest) -> anyhow::Result<Self> {
+        crate::validate_query(request)?;
+        let (matcher, _) = NameMatcher::compile(request)?;
+        Ok(Self {
+            matcher,
+            now: unix_now(),
+        })
+    }
+
+    /// The score `path` would get in a ranked search, or `None` when its
+    /// name does not match the query. Greater is better.
+    pub fn score(
+        &self,
+        path: &str,
+        is_dir: bool,
+        attributes: u32,
+        modified: Option<i64>,
+    ) -> Option<i32> {
+        let mut components: Vec<&str> = path
+            .split(['\\', '/'])
+            .filter(|component| !component.is_empty())
+            .collect();
+        let name = components.pop()?;
+        let distance = self
+            .matcher
+            .distance_with(name, None, true, &mut String::new())?;
+        let mut ranking = Ranking::new(&self.matcher, Some(1), self.now);
+        ranking.offer(
+            Match {
+                slot: 0,
+                name,
+                is_dir,
+                attributes,
+                modified,
+                distance,
+                parent: 0,
+            },
+            || components.iter().rev().copied(),
+        );
+        ranking
+            .best
+            .peek()
+            .map(|Reverse(candidate)| candidate.score)
+    }
+}
+
 /// What a match's ancestors tell the ranking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ancestry {

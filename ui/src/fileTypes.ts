@@ -46,7 +46,8 @@ const IS_DRIVE_ROOT = /^[a-z]:\\?$/i
 const IN_START_MENU = /\\start menu\\programs\\/i
 
 /** The type label of a row: Folder, Drive, Application, Shortcut, PDF, ..., File (plan.md "Type labels"). */
-export function typeLabel(entry: { path: string; name: string; is_dir: boolean }): string {
+export function typeLabel(entry: { path: string; name: string; is_dir: boolean; app?: boolean }): string {
+  if (entry.app === true) return 'Application'
   if (entry.is_dir) return IS_DRIVE_ROOT.test(entry.path) ? 'Drive' : 'Folder'
   const dot = entry.name.lastIndexOf('.')
   if (dot === -1) return 'File'
@@ -56,8 +57,9 @@ export function typeLabel(entry: { path: string; name: string; is_dir: boolean }
 }
 
 /** The name a row shows: without the extension for applications and shortcuts (`Google Chrome`). */
-export function displayName(entry: { name: string; is_dir: boolean }): string {
-  if (entry.is_dir) return entry.name
+export function displayName(entry: { name: string; is_dir: boolean; app?: boolean }): string {
+  // An app's name is a display name, not a file name (`Python 3.14`).
+  if (entry.is_dir || entry.app === true) return entry.name
   const dot = entry.name.lastIndexOf('.')
   // A leading dot starts the name, not an extension (`.lnk` stays).
   if (dot <= 0) return entry.name

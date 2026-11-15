@@ -2680,6 +2680,29 @@ mod tests {
                 "index", "setup", "disc", "discord", "dsicord", "notes", "in", "x", "s",
             ] {
                 for fuzzy in [false, true] {
+                    // A `Scorer` scores every result from its path as the
+                    // search ranked it: the launcher merges by these scores.
+                    let request = SearchRequest {
+                        query: Some(query.into()),
+                        fuzzy,
+                        rank: true,
+                        ..Default::default()
+                    };
+                    let scorer = crate::Scorer::new(&request).unwrap();
+                    let scores: Vec<i32> = index
+                        .search(&request)
+                        .unwrap()
+                        .iter()
+                        .map(|entry| {
+                            scorer
+                                .score(&entry.path, entry.is_dir, entry.attributes, entry.modified)
+                                .unwrap_or_else(|| panic!("{} does not score", entry.path))
+                        })
+                        .collect();
+                    assert!(
+                        scores.windows(2).all(|pair| pair[0] >= pair[1]),
+                        "seed {seed}, {query:?}, fuzzy {fuzzy}: {scores:?}"
+                    );
                     let all = ranked(&index, query, fuzzy, None);
                     for limit in [1, 3, 10, 50] {
                         let expected = &all[..limit.min(all.len())];

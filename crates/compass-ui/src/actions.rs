@@ -13,6 +13,7 @@
 //! reported as such before the Shell is asked, since the index can be a
 //! moment behind the disk.
 
+use crate::search::APPS_FOLDER;
 use anyhow::{anyhow, bail, Result};
 use std::io;
 use std::marker::PhantomData;
@@ -47,6 +48,9 @@ const CLIPBOARD_RETRY: Duration = Duration::from_millis(10);
 /// verb, in the item's folder (applications expect to start there). A file
 /// with no associated application offers the "Open with" dialog instead.
 pub fn open(path: &str) -> Result<()> {
+    if is_app(path) {
+        return open_app(path);
+    }
     let context = format!("Cannot open {path}");
     let item = full_path(path, &context)?;
     ensure_exists(path, &context)?;
@@ -74,6 +78,34 @@ pub fn open(path: &str) -> Result<()> {
         Ok(()) => Ok(()),
         // The user said no (to an elevation prompt, or in "Open with"):
         // nothing went wrong that the window should report.
+        Err(failure) if failure.error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(()),
+        Err(failure) => Err(because(&context, &failure.error)),
+    }
+}
+
+/// Whether `path` is an app row's (`shell:AppsFolder\<launch name>`, issue
+/// #16) rather than a file's.
+pub fn is_app(path: &str) -> bool {
+    path.get(..APPS_FOLDER.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(APPS_FOLDER))
+}
+
+/// Start an app from the Shell's app list, as the Start menu does: a
+/// packaged app has no file to open, and a desktop app keeps the shortcut's
+/// arguments and working folder.
+fn open_app(path: &str) -> Result<()> {
+    let context = format!("Cannot start {}", &path[APPS_FOLDER.len()..]);
+    if path.contains('\0') {
+        bail!("{context}: the name contains a NUL character.");
+    }
+    let _apartment = Apartment::enter().map_err(|error| because(&context, &error))?;
+    match execute(
+        &wide(path),
+        PCWSTR::null(),
+        PCWSTR::null(),
+        SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+    ) {
+        Ok(()) => Ok(()),
         Err(failure) if failure.error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(()),
         Err(failure) => Err(because(&context, &failure.error)),
     }

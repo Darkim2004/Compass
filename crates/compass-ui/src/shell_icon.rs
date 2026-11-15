@@ -159,7 +159,8 @@ fn parse(request: &Request<Vec<u8>>) -> Result<Wanted, StatusCode> {
     let path = path
         .filter(|path| !path.contains('\0'))
         .map(|path| path.replace('/', "\\"))
-        .filter(|path| Path::new(path).is_absolute())
+        // A full path, or an app of the Shell's app list (issue #16).
+        .filter(|path| Path::new(path).is_absolute() || crate::actions::is_app(path))
         .ok_or(StatusCode::BAD_REQUEST)?;
     let size = size
         .and_then(|size| size.parse::<u32>().ok())
@@ -203,7 +204,9 @@ impl Key {
             path: path.to_lowercase(),
             version,
         };
-        let subject = if is_drive_root(path) {
+        // An app from the Shell's app list (issue #16) has an icon of its
+        // own, whatever its launch name looks like.
+        let subject = if is_drive_root(path) || crate::actions::is_app(path) {
             item()
         } else if path.ends_with('\\') {
             Subject::Folder
@@ -970,6 +973,14 @@ mod tests {
         .unwrap();
         assert_eq!(other.path, "D:\\");
         assert_eq!(other.size, 16);
+        // An app of the Shell's app list (issue #16).
+        let app =
+            get("path=shell%3AAppsFolder%5CMicrosoft.WindowsNotepad_8wekyb3d8bbwe!App&size=40")
+                .unwrap();
+        assert_eq!(
+            app.path,
+            "shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"
+        );
 
         let refused = |query: &str| get(query).unwrap_err();
         assert_eq!(
@@ -990,6 +1001,10 @@ mod tests {
         assert_eq!(refused("path=a.exe&size=40"), StatusCode::BAD_REQUEST);
         assert_eq!(refused("path=C%3Aa.exe&size=40"), StatusCode::BAD_REQUEST);
         assert_eq!(refused("path=%5Ca.exe&size=40"), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused("path=shell%3ADesktop&size=40"),
+            StatusCode::BAD_REQUEST
+        );
         assert_eq!(
             refused("path=C%3A%5Ca%00.exe&size=40"),
             StatusCode::BAD_REQUEST
@@ -1052,6 +1067,13 @@ mod tests {
         }
         assert_eq!(subject("C:\\"), item("c:\\"));
         assert_eq!(subject("d:\\"), item("d:\\"));
+        // Apps from the Shell's app list, with or without a dot in the name.
+        for app in [
+            "shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+            "shell:AppsFolder\\Chrome",
+        ] {
+            assert_eq!(subject(app), item(&app.to_lowercase()), "{app}");
+        }
         assert_eq!(subject("C:\\notes.TXT"), Subject::Extension("txt".into()));
         assert_eq!(
             subject("C:\\a.b\\notes.tar.gz"),

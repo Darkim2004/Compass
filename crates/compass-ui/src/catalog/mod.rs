@@ -19,9 +19,6 @@
 //! when the app has no arguments, a package's own executable, or an alias
 //! whose reparse data names the app's AUMID.
 
-// Phase 2 reads the catalog (issue #16); until then only the tests do.
-#![allow(dead_code)]
-
 pub mod alias;
 #[cfg(windows)]
 pub mod discover;
@@ -73,7 +70,10 @@ pub struct App {
     /// Launched as `shell:AppsFolder\<launch_name>`.
     pub launch_name: String,
     pub aumid: Option<String>,
-    /// A desktop app's program.
+    /// A packaged app (from the Microsoft Store or Windows itself).
+    pub packaged: bool,
+    /// A desktop app's program; a packaged app's executable, inside its
+    /// install folder.
     pub target: Option<String>,
     pub arguments: String,
     /// Other names it is found by, without extension: a package's
@@ -82,6 +82,15 @@ pub struct App {
     pub keys: Vec<String>,
     /// `path_identity_key` of each raw file that is this app.
     pub duplicates: Vec<String>,
+}
+
+impl App {
+    /// The file "Open folder" shows and "Copy path" copies: a desktop app's
+    /// program. A packaged app has none worth showing (its install folder
+    /// is closed to the user).
+    pub fn program(&self) -> Option<&str> {
+        self.target.as_deref().filter(|_| !self.packaged)
+    }
 }
 
 /// The applications, and which app each duplicate file belongs to.
@@ -94,11 +103,38 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// A catalog of `apps`. A file claimed by two apps belongs to the first
+    /// (it cannot be both).
+    pub fn new(apps: Vec<App>, problems: Vec<String>) -> Self {
+        let mut by_duplicate = HashMap::new();
+        for (index, app) in apps.iter().enumerate() {
+            for duplicate in &app.duplicates {
+                by_duplicate.entry(duplicate.clone()).or_insert(index);
+            }
+        }
+        Self {
+            apps,
+            by_duplicate,
+            problems,
+        }
+    }
+
+    /// The app launched as `shell:AppsFolder\<launch_name>`.
+    pub fn by_launch_name(&self, launch_name: &str) -> Option<&App> {
+        self.apps
+            .iter()
+            .find(|app| app.launch_name.eq_ignore_ascii_case(launch_name))
+    }
+
     /// The app that the raw file at `path` verifiably is.
+    #[cfg(test)]
     pub fn app_of(&self, path: &str) -> Option<&App> {
-        self.by_duplicate
-            .get(&path_identity_key(path))
-            .map(|index| &self.apps[*index])
+        self.index_of(path).map(|index| &self.apps[index])
+    }
+
+    /// The index in `apps` of `app_of(path)`.
+    pub fn index_of(&self, path: &str) -> Option<usize> {
+        self.by_duplicate.get(&path_identity_key(path)).copied()
     }
 }
 
@@ -162,18 +198,7 @@ pub fn build(source: &mut impl Source) -> Catalog {
         }
     }
 
-    let mut by_duplicate = HashMap::new();
-    for (index, app) in apps.iter().enumerate() {
-        for duplicate in &app.duplicates {
-            // The first app keeps a file claimed twice (it cannot be both).
-            by_duplicate.entry(duplicate.clone()).or_insert(index);
-        }
-    }
-    Catalog {
-        apps,
-        by_duplicate,
-        problems,
-    }
+    Catalog::new(apps, problems)
 }
 
 /// The AUMID and install folder of a packaged app.
@@ -194,6 +219,7 @@ fn package_app(
         name: item.name.clone(),
         launch_name: item.parsing_name.clone(),
         aumid: Some(aumid.to_owned()),
+        packaged: true,
         target: None,
         arguments: String::new(),
         keys: Vec::new(),
@@ -225,6 +251,7 @@ fn desktop_app(item: &ShellApp) -> App {
         name: item.name.clone(),
         launch_name: item.parsing_name.clone(),
         aumid: item.aumid.clone(),
+        packaged: false,
         target: target.map(str::to_owned),
         arguments: arguments.clone(),
         keys: Vec::new(),

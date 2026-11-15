@@ -16,6 +16,11 @@ export interface Entry {
   attributes: number
   /** Unix seconds. */
   modified: number | null
+  /**
+   * An application from the Start menu (issue #16): `path` is
+   * `shell:AppsFolder\<launch name>`, `name` its display name. Absent for files.
+   */
+  app?: boolean
 }
 
 export type SearchReply = { seq: number } & (

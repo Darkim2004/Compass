@@ -25,7 +25,9 @@ export function themeIcon(name: string, isDir: boolean): string {
 }
 
 /** Whether the row should ask Rust for the real shell icon (.exe .lnk .url .appref-ms .ico .msi .cpl .scr, and drive roots). */
-export function wantsShellIcon(entry: { path: string; name: string; is_dir: boolean }): boolean {
+export function wantsShellIcon(entry: { path: string; name: string; is_dir: boolean; app?: boolean }): boolean {
+  // An app's icon comes from its shell item (`shell:AppsFolder\...`).
+  if (entry.app === true) return true
   if (entry.is_dir) return /^[a-z]:\\?$/i.test(entry.path)
   const dot = entry.name.lastIndexOf('.')
   return dot !== -1 && SHELL_EXTENSIONS.has(entry.name.slice(dot + 1).toLowerCase())
