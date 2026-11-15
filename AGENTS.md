@@ -239,6 +239,16 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
 - A row shows applications and shortcuts without `.exe`, `.lnk`, `.url`,
   `.appref-ms` (`displayName`, `HIDDEN_EXTENSIONS` in `fileTypes.ts`); paths,
   matching and actions keep the real name.
+- **Application catalog** (`catalog/`, #16, plan in
+  `compass-hybrid-app-dedup-plan.md`): the Start menu's apps from
+  `shell:AppsFolder`, built on its own thread at startup and when stale on
+  show, never per keystroke. Identity is an AUMID or a target plus
+  arguments, **never a name**. A raw file is an app's duplicate only on
+  evidence: a shortcut with the same target and arguments, the program of
+  an app started without arguments, a package's executable, or an alias
+  whose reparse data names the AUMID. The index, the service and the CLI do
+  not know about it. Phase 1 (the catalog) is done; Phase 2 (merging it
+  into results) is next.
 - **Actions** (`actions.rs`) run on blocking threads, report a vanished
   path before asking the shell, and return sentences for the window's error
   row; a success hides the window. **Shell icons** (`shell_icon.rs`) must
@@ -297,8 +307,8 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   one-second refresh never stops
   under a lasting warning (#5); one program still takes several rows
   (`notepad`: System32, the package, the aliases) and packaged apps such as
-  Settings have no file to find (#6, left to the per-user Application
-  Catalog, `compass-hybrid-app-dedup-plan.md`, untracked). Step 4 (inline flags, chips,
+  Settings have no file to find (#16: the catalog exists, the results do not
+  use it yet). Step 4 (inline flags, chips,
   completion) is not started.
 - Linux: move `state`, `delta`, `scope`, `persistence` out of `windows/`;
   define lossless native names and per-platform path identity; inotify with

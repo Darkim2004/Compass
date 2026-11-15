@@ -1514,9 +1514,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
 ### 13.1 Rust modules
 
 - `main.rs` chooses `shell::run` on Windows. In release builds it uses the
-  Windows GUI subsystem (no console). `layout`, `search` and `settings` have no
-  Tauri or Windows types and compile everywhere, so their tests also run on
-  Linux; `actions`, `shell` and `shell_icon` are `cfg(windows)`.
+  Windows GUI subsystem (no console). `layout`, `search`, `settings` and the
+  catalog's pure parts have no Tauri or Windows types and compile everywhere,
+  so their tests also run on Linux; `actions`, `shell`, `shell_icon` and
+  `catalog::discover` are `cfg(windows)`.
 - `settings.rs` reads `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`,
   `limit`, `autostart`, `fuzzy`), creates it with defaults when missing, takes
   the default for a missing or invalid field and returns a problem text for the
@@ -1555,6 +1556,30 @@ TypeScript and Tailwind v4, in the system's WebView2.
   the window's error row.
 - `shell_icon.rs` serves Windows shell icons to the page through the
   asynchronous `icon://` URI scheme (§13.5).
+- `catalog/` is the per-user application catalog (issue #16, Phase 1: built,
+  not yet read by the search). It lists the Start menu's "All apps"
+  (`shell:AppsFolder`) as one `App` per logical application, never grouped by
+  name:
+  - identity: a packaged app is its AUMID; a desktop app is its target and
+    arguments (`path_identity_key` of the target); anything else (a web
+    link, a document) is its own entry;
+  - `keys`: what a localized name hides. That is a package's executable and
+    execution aliases from its `AppxManifest.xml` (`notepad` for "Blocco
+    note"), and the program of a desktop app started without arguments;
+  - `duplicates`: the raw files that verifiably are the app, answered by
+    `Catalog::app_of`. They are a Start Menu shortcut with the same target
+    and arguments, the program of an app without arguments, a package's own
+    executable, and an alias in `%LOCALAPPDATA%\Microsoft\WindowsApps` whose
+    `IO_REPARSE_TAG_APPEXECLINK` data names the app's AUMID.
+
+  `manifest.rs`, `alias::parse`, `shortcut::expand_variables` and `build`
+  are pure and tested against a fake `Source`. `discover.rs` is the Shell
+  side, and `CatalogHandle` runs it on its own thread. That thread builds
+  at startup, and again when the window is shown with a catalog older than
+  10 minutes. It is in a COM apartment only while it builds; nothing waits
+  for it. Shortcuts are read with `IShellLinkW` without `Resolve`. A failing
+  item is skipped and noted in `problems`. On the development machine:
+  170 apps, about 1 s in a debug build.
 - `shell.rs` builds the application and owns its behaviour:
   - plugins: single-instance (first, so a second launch only shows the
     window), global-shortcut, autostart, opener and notification; and the
@@ -1809,9 +1834,10 @@ extraction, and its tests drive it with a fake one, without the Shell):
   keystrokes, 63 to 64 ms p95 from 3 characters on, 212 ms p95 for one or two;
   [BENCHMARKS.md](BENCHMARKS.md#launcher-window-keystroke-to-paint-and-memory-2026-11-15)).
   The window adds about 15 ms to the pipe's own time.
-- Memory is dominated by WebView2: 193 to 223 MB private for the whole
-  process tree (shown, collapsed, hidden for 30 s), of which the launcher
-  process is 12 to 16 MB.
+- Memory is dominated by WebView2: about 115 MB private for the whole
+  process tree shown and 112 MB hidden for 30 s (53 to 59 MB working set
+  hidden), of which the launcher process is about 10 MB (issue #4,
+  [BENCHMARKS.md](BENCHMARKS.md)).
 - The list is plain DOM, so `limit` is at most 200.
 - Settings are read once at start. The settings file is the only settings
   interface: the gear opens it.
