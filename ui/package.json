@@ -5,13 +5,19 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "predev": "npm run gen-icons",
     "build": "tsc --noEmit && vite build",
+    "prebuild": "npm run gen-icons",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
+    "pretypecheck": "npm run gen-icons",
+    "gen-icons": "node scripts/gen-icons.ts",
+    "check-icons": "node scripts/check-icons.ts",
     "tray-icon": "node scripts/render-icon.cjs ../crates/compass-ui/icons-tray-source.svg ../crates/compass-ui/icons/tray 16 20 24 32"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",
+    "material-icon-theme": "5.40.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
