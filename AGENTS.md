@@ -227,6 +227,11 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   a selection move or a failed request; the query is rerun on show, and
   about once a second while the reply is incomplete or the service
   unreachable.
+- **WebView2 memory** (#4): hiding sets the memory target to low and showing
+  back to normal (the page keeps running: never suspend it at the cost of the
+  instant show); WebView2 runs with `--disable-gpu` (`browser_arguments`, which
+  also keeps wry's default arguments). Measure any change with `memory.ps1`,
+  shown and hidden, back to back with the build before it.
 - **Hover selects only on a real pointer move**: against a known earlier
   position, forgotten when the pointer leaves and when the window is shown
   (`ResultRow.tsx`). A window that opens or grows under a still pointer also
@@ -287,7 +292,9 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
 - Launcher, deferred on 2026-11-15: 1-2 character and wildcard queries miss
   the 100 ms keystroke-to-paint target on a 1.17M-entry index (#3, the
   search itself; plan.md Step 1c items 3 and 6); the resident WebView2 tree
-  holds about 190 MB while hidden (#4); the one-second refresh never stops
+  holds about 110 MB of private bytes while hidden (55 MB working set; #4,
+  browser, network and storage processes are about 50 MB of it); the
+  one-second refresh never stops
   under a lasting warning (#5); one program still takes several rows
   (`notepad`: System32, the package, the aliases) and packaged apps such as
   Settings have no file to find (#6, left to the per-user Application
