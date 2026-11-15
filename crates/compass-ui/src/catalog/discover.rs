@@ -391,10 +391,10 @@ mod tests {
             println!("== {query}");
             match crate::search::run(query, 50, true, &catalog) {
                 crate::search::Outcome::Ok { entries, .. } => {
-                    for row in entries.iter().take(15) {
+                    for (rank, row) in entries.iter().enumerate() {
                         if row.app {
-                            println!("  APP  {}  [{}]", row.name, row.path);
-                        } else {
+                            println!("  APP  #{rank} {}  [{}]", row.name, row.path);
+                        } else if rank < 15 {
                             println!("       {}", row.path);
                         }
                     }

@@ -1811,8 +1811,12 @@ and `capabilities/default.json` still grants `core:default` only.
      the ranking of the index from a path's text. An app scores as its
      Start Menu shortcut would
      (`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\<name>.lnk`) by
-     its name or any of its keys. It also scores at least as well as any of
-     its duplicates among the rows: `wt` (an alias) gives Terminal.
+     its name or any of its keys. When neither matches, each word of a
+     longer name is tried alone, so a typo in one word finds the app
+     (`chorme` for "Google Chrome"). Such a word can match only by a typo:
+     a word containing the query would make the name contain it. It also
+     scores at least as well as any of its duplicates among the rows: `wt`
+     (an alias) gives Terminal.
    - **Order:** a row that verifiably is an app shown is dropped, and the app
      takes its place. The rows keep the service's order; an app comes before
      a row with the same score. The list is cut to `limit`.
