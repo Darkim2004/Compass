@@ -86,7 +86,11 @@ powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target
 ```
 
 CI also runs `cargo test -p compass-core` on Ubuntu. Keep `Cargo.lock`
-committed.
+committed. To keep pull requests quick, their CI smoke-tests debug binaries
+and skips the release build, which runs after each merge to `main`: run the
+release build and its smoke test yourself when a change could behave
+differently there. Dependencies are cached by `Swatinem/rust-cache`, saved
+only from `main`.
 
 Work on a GitHub issue goes on a branch named `fix/<issue number>` (for
 example `fix/6`) and reaches `main` through a pull request. Every commit
