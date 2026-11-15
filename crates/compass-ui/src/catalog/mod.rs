@@ -57,8 +57,11 @@ pub trait Source {
     fn manifest(&mut self, install_path: &str) -> Result<String, String>;
     /// The execution aliases.
     fn aliases(&mut self, problems: &mut Vec<String>) -> Vec<Alias>;
-    /// The Start Menu shortcuts.
+    /// The shortcuts: Start Menu, taskbar and Quick Launch, desktops.
     fn shortcuts(&mut self, problems: &mut Vec<String>) -> Vec<Shortcut>;
+    /// The `app-<version>` folders of a Squirrel install in `folder`, or
+    /// none when `folder` holds no `Update.exe`.
+    fn squirrel_versions(&mut self, folder: &str) -> Vec<String>;
 }
 
 /// One logical application.
@@ -165,7 +168,7 @@ pub fn build(source: &mut impl Source) -> Catalog {
             });
             package_app(&item, aumid, install_path, applications)
         } else {
-            desktop_app(&item)
+            desktop_app(&item, source)
         };
         match by_id.get(&app.id) {
             Some(&index) => merge(&mut apps[index], app),
@@ -190,10 +193,15 @@ pub fn build(source: &mut impl Source) -> Catalog {
         }
     }
 
-    // Shortcuts: by target and arguments, like desktop apps themselves.
+    // Shortcuts: by target and arguments, like desktop apps themselves, or
+    // by the AUMID they record.
     for shortcut in shortcuts {
-        let id = desktop_id(&shortcut.target, &shortcut.arguments);
-        if let Some(&index) = by_id.get(&id) {
+        let (target, arguments) = started(&shortcut.target, &shortcut.arguments);
+        let index = by_id.get(&desktop_id(&target, arguments)).or_else(|| {
+            let aumid = shortcut.aumid.as_deref()?;
+            by_aumid.get(&path_identity_key(aumid))
+        });
+        if let Some(&index) = index {
             add_duplicate(&mut apps[index], &shortcut.path);
         }
     }
@@ -240,9 +248,17 @@ fn package_app(
     app
 }
 
-fn desktop_app(item: &ShellApp) -> App {
-    let target = item.target.as_deref().filter(|target| !target.is_empty());
-    let arguments = item.arguments.trim().to_owned();
+fn desktop_app(item: &ShellApp, source: &mut impl Source) -> App {
+    let started = item
+        .target
+        .as_deref()
+        .filter(|target| !target.is_empty())
+        .map(|target| started(target, &item.arguments));
+    let target = started.as_ref().map(|(target, _)| target.as_str());
+    let arguments = started
+        .as_ref()
+        .map_or("", |(_, arguments)| *arguments)
+        .to_owned();
     let mut app = App {
         id: match target {
             Some(target) => desktop_id(target, &arguments),
@@ -266,8 +282,55 @@ fn desktop_app(item: &ShellApp) -> App {
             add_key(&mut app, stem(target));
         }
         add_duplicate(&mut app, target);
+        // A Squirrel stub (`Discord.exe` beside `Update.exe`) starts the
+        // program of the same name in the newest `app-<version>` folder.
+        if let Some((folder, file)) = target.rsplit_once(['\\', '/']) {
+            for version in source.squirrel_versions(folder) {
+                add_duplicate(&mut app, &format!("{folder}\\{version}\\{file}"));
+            }
+        }
     }
     app
+}
+
+/// What `target` with `arguments` starts, as a program and its arguments.
+/// Squirrel's launcher (Discord, Slack, Teams) is seen through:
+/// `<folder>\Update.exe --processStart X.exe` starts what the stub
+/// `<folder>\X.exe` starts without arguments.
+fn started<'a>(target: &str, arguments: &'a str) -> (String, &'a str) {
+    match squirrel_stub(target, arguments) {
+        Some(stub) => (stub, ""),
+        None => (target.to_owned(), arguments.trim()),
+    }
+}
+
+/// The stub `<folder>\X.exe` that `<folder>\Update.exe --processStart X.exe`
+/// stands for. Any other argument, or a program named with a folder, is not
+/// such a start.
+fn squirrel_stub(target: &str, arguments: &str) -> Option<String> {
+    let (folder, file) = target.rsplit_once(['\\', '/'])?;
+    if !file.eq_ignore_ascii_case("Update.exe") {
+        return None;
+    }
+    const FLAG: &str = "--processStart";
+    let arguments = arguments.trim();
+    let rest = arguments
+        .get(..FLAG.len())
+        .filter(|flag| flag.eq_ignore_ascii_case(FLAG))
+        .map(|_| &arguments[FLAG.len()..])?;
+    let rest = rest
+        .strip_prefix('=')
+        .or_else(|| rest.strip_prefix(' '))?
+        .trim_start();
+    let (program, after) = match rest.strip_prefix('"') {
+        Some(quoted) => {
+            let end = quoted.find('"')?;
+            (&quoted[..end], &quoted[end + 1..])
+        }
+        None => rest.split_at(rest.find(' ').unwrap_or(rest.len())),
+    };
+    let plain = !program.is_empty() && !program.contains(['\\', '/', '"']);
+    (plain && after.trim().is_empty()).then(|| format!("{folder}\\{program}"))
 }
 
 /// A desktop app's identity: its program and arguments.
@@ -336,6 +399,8 @@ mod tests {
         manifests: HashMap<String, String>,
         aliases: Vec<Alias>,
         shortcuts: Vec<Shortcut>,
+        /// Squirrel installs: folder → its `app-<version>` folders.
+        squirrel: HashMap<String, Vec<String>>,
         manifest_reads: usize,
     }
 
@@ -355,6 +420,9 @@ mod tests {
         }
         fn shortcuts(&mut self, _problems: &mut Vec<String>) -> Vec<Shortcut> {
             self.shortcuts.clone()
+        }
+        fn squirrel_versions(&mut self, folder: &str) -> Vec<String> {
+            self.squirrel.get(folder).cloned().unwrap_or_default()
         }
     }
 
@@ -388,7 +456,131 @@ mod tests {
             path: path.into(),
             target: target.into(),
             arguments: arguments.into(),
+            aumid: None,
         }
+    }
+
+    const CHROME: &str = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+    const DISCORD: &str = "C:\\Users\\A\\AppData\\Local\\Discord";
+
+    #[test]
+    fn a_shortcut_recording_the_app_aumid_is_the_app() {
+        let pinned = "C:\\Users\\A\\AppData\\Roaming\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Google Chrome.lnk";
+        let mut fake = Fake {
+            apps: vec![desktop(
+                "Chrome",
+                CHROME,
+                "--source-shortcut-location=start-menu",
+            )],
+            shortcuts: vec![
+                Shortcut {
+                    aumid: Some("chrome".into()),
+                    ..shortcut(pinned, CHROME, "--source-shortcut-location=taskbar")
+                },
+                // A web app Chrome installed: its own AUMID, another app.
+                Shortcut {
+                    aumid: Some("Chrome._crx_abc".into()),
+                    ..shortcut("C:\\Desktop\\YouTube.lnk", CHROME, "--app-id=abc")
+                },
+                // Chrome's program without its AUMID: no evidence.
+                shortcut("C:\\Desktop\\Chrome guest.lnk", CHROME, "--guest"),
+            ],
+            ..Fake::default()
+        };
+        let catalog = build(&mut fake);
+        assert_eq!(
+            catalog.app_of(pinned).map(|app| app.name.as_str()),
+            Some("Chrome")
+        );
+        assert!(catalog.app_of("C:\\Desktop\\YouTube.lnk").is_none());
+        assert!(catalog.app_of("C:\\Desktop\\Chrome guest.lnk").is_none());
+    }
+
+    #[test]
+    fn squirrel_starts_are_seen_through() {
+        let mut fake = Fake {
+            apps: vec![
+                // The Shell lists the stub; a shortcut names Update.exe.
+                desktop("Discord", &format!("{DISCORD}\\Discord.exe"), ""),
+                desktop(
+                    "Slack",
+                    "C:\\Users\\A\\AppData\\Local\\slack\\Update.exe",
+                    "--processStart \"slack.exe\"",
+                ),
+            ],
+            shortcuts: vec![shortcut(
+                "C:\\Start Menu\\Discord Inc\\Discord.lnk",
+                &format!("{DISCORD}\\Update.exe"),
+                "--processStart Discord.exe",
+            )],
+            squirrel: HashMap::from([
+                (DISCORD.to_owned(), vec!["app-1.0.9267".to_owned()]),
+                (
+                    "C:\\Users\\A\\AppData\\Local\\slack".to_owned(),
+                    vec!["app-4.41.0".to_owned(), "app-4.40.1".to_owned()],
+                ),
+            ]),
+            ..Fake::default()
+        };
+        let catalog = build(&mut fake);
+        let app = |path: &str| catalog.app_of(path).map(|app| app.name.as_str());
+        assert_eq!(
+            app("C:\\Start Menu\\Discord Inc\\Discord.lnk"),
+            Some("Discord")
+        );
+        assert_eq!(
+            app(&format!("{DISCORD}\\app-1.0.9267\\Discord.exe")),
+            Some("Discord")
+        );
+        assert_eq!(app(&format!("{DISCORD}\\Discord.exe")), Some("Discord"));
+        assert_eq!(
+            app("C:\\Users\\A\\AppData\\Local\\slack\\slack.exe"),
+            Some("Slack")
+        );
+        assert_eq!(
+            app("C:\\Users\\A\\AppData\\Local\\slack\\app-4.40.1\\slack.exe"),
+            Some("Slack")
+        );
+        // Its program's name is its own name: no extra key.
+        assert!(
+            catalog.apps[1].keys.is_empty(),
+            "{:?}",
+            catalog.apps[1].keys
+        );
+        // Update.exe itself updates every Squirrel app: never one of them.
+        assert_eq!(app(&format!("{DISCORD}\\Update.exe")), None);
+    }
+
+    #[test]
+    fn squirrel_stubs_are_parsed_strictly() {
+        let update = "C:\\D\\Update.exe";
+        for arguments in [
+            "--processStart Discord.exe",
+            "--processStart \"Discord.exe\"",
+            "--processStart=Discord.exe",
+            "  --PROCESSSTART   Discord.exe  ",
+        ] {
+            assert_eq!(
+                squirrel_stub(update, arguments).as_deref(),
+                Some("C:\\D\\Discord.exe"),
+                "{arguments}"
+            );
+        }
+        for arguments in [
+            "",
+            "--processStart",
+            "--processStart Discord.exe --process-start-args \"--x\"",
+            "--processStart ..\\other\\a.exe",
+            "--processStartAndWait Discord.exe",
+            "--processStart \"Discord.exe",
+            "--install .",
+        ] {
+            assert_eq!(squirrel_stub(update, arguments), None, "{arguments}");
+        }
+        assert_eq!(
+            squirrel_stub("C:\\D\\Discord.exe", "--processStart a.exe"),
+            None
+        );
     }
 
     fn alias(path: &str, aumid: &str) -> Alias {

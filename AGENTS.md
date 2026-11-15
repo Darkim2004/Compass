@@ -244,9 +244,17 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   `shell:AppsFolder`, built on its own thread at startup and when stale on
   show, never per keystroke. Identity is an AUMID or a target plus
   arguments, **never a name**. A raw file is an app's duplicate only on
-  evidence: a shortcut with the same target and arguments, the program of
-  an app started without arguments, a package's executable, or an alias
-  whose reparse data names the AUMID. The index, the service and the CLI do
+  evidence:
+  - a shortcut (Start Menus, Quick Launch/taskbar, desktops) with the same
+    target and arguments, or recording the app's AUMID;
+  - the program of an app started without arguments;
+  - a package's executable;
+  - an alias whose reparse data names the AUMID;
+  - for Squirrel, `Update.exe --processStart X.exe` is the stub `X.exe`, and
+    `app-*\X.exe` is its program.
+
+  Read each shortcut with a fresh `IShellLinkW`: a reused one leaked the
+  previous AUMID. The index, the service and the CLI do
   not know about it. `search::merge` scores apps and rows with
   `compass_core::Scorer` (one scale: an app scores as its Start Menu
   shortcut, and at least as its duplicates among the rows), drops a row only

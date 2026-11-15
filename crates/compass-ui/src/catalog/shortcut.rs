@@ -1,21 +1,30 @@
-//! Start Menu shortcuts. The Shell's app list merges shortcuts with the
-//! same target and does not say where they are, so they are read here: a
-//! shortcut whose target and arguments are an app's is a verified duplicate
-//! of that app's row.
+//! Shortcuts: the Start Menu's, the taskbar's and Quick Launch's, and the
+//! desktops'. The Shell's app list merges shortcuts with the same target
+//! and does not say where they are, so they are read here. A shortcut whose
+//! target and arguments are an app's, or that records the app's AUMID, is
+//! a verified duplicate of that app's row.
 
-/// Shortcuts read at most, and folder levels walked at most, per root.
+/// Shortcuts read at most.
 #[cfg(windows)]
 const MAX_SHORTCUTS: usize = 5000;
-#[cfg(windows)]
-const MAX_DEPTH: usize = 12;
 
 /// A shortcut and what it starts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shortcut {
     pub path: String,
     /// With `%VARIABLE%`s expanded.
     pub target: String,
     pub arguments: String,
+    /// `System.AppUserModel.ID`, which applications such as Chrome record
+    /// in their shortcuts: the app it starts, whatever its arguments.
+    pub aumid: Option<String>,
+}
+
+/// A folder of shortcuts and how many folder levels below it are read.
+#[cfg(windows)]
+pub struct Root {
+    pub folder: std::path::PathBuf,
+    pub depth: usize,
 }
 
 /// `text` with each `%NAME%` that `lookup` knows replaced (names compared
@@ -55,28 +64,27 @@ pub fn expand_variables(text: &str, lookup: impl Fn(&str) -> Option<String>) -> 
 /// a moved target, no network). The calling thread must be in a COM
 /// apartment. A shortcut that cannot be read is noted and skipped.
 #[cfg(windows)]
-pub fn read_all(roots: &[std::path::PathBuf], problems: &mut Vec<String>) -> Vec<Shortcut> {
+pub fn read_all(roots: &[Root], problems: &mut Vec<String>) -> Vec<Shortcut> {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
     let mut paths = Vec::new();
     for root in roots {
-        collect(root, 0, &mut paths);
+        collect(&root.folder, root.depth, &mut paths);
     }
-    if paths.is_empty() {
-        return Vec::new();
-    }
-    // SAFETY: plain COM creation on a thread in an apartment.
-    let link: IShellLinkW =
-        match unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) } {
-            Ok(link) => link,
-            Err(error) => {
-                problems.push(format!("shortcuts: {error}"));
-                return Vec::new();
-            }
-        };
     let mut found = Vec::new();
     for path in paths {
+        // A fresh object for each shortcut: a reused one kept the previous
+        // shortcut's properties (its AUMID) when the next had none.
+        // SAFETY: plain COM creation on a thread in an apartment.
+        let link: IShellLinkW =
+            match unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) } {
+                Ok(link) => link,
+                Err(error) => {
+                    problems.push(format!("shortcuts: {error}"));
+                    return found;
+                }
+            };
         match read(&link, &path) {
             Ok(Some(shortcut)) => found.push(shortcut),
             // A shortcut to something that is not a file (a shell item).
@@ -87,10 +95,11 @@ pub fn read_all(roots: &[std::path::PathBuf], problems: &mut Vec<String>) -> Vec
     found
 }
 
-/// The `.lnk` files under `folder`, without following links to folders.
+/// The `.lnk` files in `folder` and `levels` levels below it, without
+/// following links to folders.
 #[cfg(windows)]
-fn collect(folder: &std::path::Path, depth: usize, paths: &mut Vec<std::path::PathBuf>) {
-    if depth > MAX_DEPTH || paths.len() >= MAX_SHORTCUTS {
+fn collect(folder: &std::path::Path, levels: usize, paths: &mut Vec<std::path::PathBuf>) {
+    if paths.len() >= MAX_SHORTCUTS {
         return;
     }
     let Ok(entries) = std::fs::read_dir(folder) else {
@@ -102,7 +111,9 @@ fn collect(folder: &std::path::Path, depth: usize, paths: &mut Vec<std::path::Pa
         };
         let path = entry.path();
         if kind.is_dir() {
-            collect(&path, depth + 1, paths);
+            if levels > 0 {
+                collect(&path, levels - 1, paths);
+            }
         } else if kind.is_file()
             && path
                 .extension()
@@ -145,7 +156,29 @@ fn read(
         path: path.to_string_lossy().into_owned(),
         target: expand_variables(&target, |name| std::env::var(name).ok()),
         arguments: from_wide(&arguments).trim().to_owned(),
+        aumid: aumid(link),
     }))
+}
+
+/// The AUMID a loaded shortcut records, if any.
+#[cfg(windows)]
+fn aumid(link: &windows::Win32::UI::Shell::IShellLinkW) -> Option<String> {
+    use windows::core::Interface;
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+
+    let store: IPropertyStore = link.cast().ok()?;
+    // SAFETY: COM calls on a loaded shortcut; the string is freed below and
+    // the value clears itself on drop.
+    unsafe {
+        let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        let text = PropVariantToStringAlloc(&value).ok()?;
+        let copy = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as *const _));
+        copy.filter(|aumid| !aumid.is_empty())
+    }
 }
 
 /// The text before the first NUL.
