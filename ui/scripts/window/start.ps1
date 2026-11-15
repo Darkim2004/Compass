@@ -53,7 +53,9 @@ Copy-Item (Join-Path $root 'target\release\compass-ui.exe') "$test\bin\" -Force
 Copy-Item (Join-Path $root 'target\release\WebView2Loader.dll') "$test\bin\" -Force -ErrorAction SilentlyContinue
 $env:COMPASS_PIPE_NAME = $Pipe
 $env:COMPASS_UI_STAY_OPEN = '1'
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+# The launcher opens the port itself: WebView2 no longer applies
+# WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS over the arguments wry passes (#9).
+$env:COMPASS_UI_DEVTOOLS_PORT = "$Port"
 $launcher = Start-Process -FilePath "$test\bin\compass-ui.exe" -PassThru
 Set-Content -LiteralPath "$test\ui.pid" -Value $launcher.Id -Encoding ascii
 Start-Sleep -Seconds 3

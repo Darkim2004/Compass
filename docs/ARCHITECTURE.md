@@ -1579,7 +1579,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
     request without an explicit exit code, so only the tray's Quit ends the
     process. If the environment variable `COMPASS_UI_STAY_OPEN` is set (to
     anything), losing focus does not hide the window: the window scripts use it
-    to drive the page from outside (DEVELOPMENT.md);
+    to drive the page from outside (DEVELOPMENT.md). For the same scripts,
+    `COMPASS_UI_DEVTOOLS_PORT` opens WebView2's DevTools on that port: the
+    window is created at setup (`"create": false` in `tauri.conf.json`) from
+    its configuration, with wry's default browser arguments plus
+    `--remote-debugging-port`; an invalid port is reported in a notification;
   - the commands of §13.3: `search` hands the page's text to the `Searcher`
     started at setup with the settings' `limit` and `fuzzy` (the answer goes
     out as `compass://results`; if the worker thread cannot start, a
