@@ -216,8 +216,10 @@ because it would overwrite the clipboard.
 `ui/scripts/window/` drives the release launcher's page through WebView2's
 DevTools port, so nothing is typed at the desktop. The launcher is started
 with `COMPASS_UI_STAY_OPEN` set (any value), which keeps the window open when it
-loses focus, and with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=
---remote-debugging-port=9333`. The scripts send keys and text to the page
+loses focus, and with `COMPASS_UI_DEVTOOLS_PORT=9333`, which makes the
+launcher pass `--remote-debugging-port=9333` to WebView2 (the WebView2
+runtime no longer applies `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` on top of
+the arguments wry passes, issue #9). The scripts send keys and text to the page
 through DevTools (`Input.dispatchKeyEvent`, never to the operating system),
 set the query through the page's own change handler and read its state through
 `window.__compass` (`ui/src/measure.ts`); the window is shown by starting a

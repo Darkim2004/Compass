@@ -28,6 +28,16 @@ const WINDOWS_11_BUILD: u32 = 22000;
 /// test can drive the page from outside (WebView2's DevTools port) while
 /// another window has the keyboard.
 const STAY_OPEN_VARIABLE: &str = "COMPASS_UI_STAY_OPEN";
+/// Set to a port by the window scripts: open WebView2's DevTools on it. The
+/// launcher passes the port itself because WebView2 no longer honours
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` beside the arguments wry always
+/// gives it (issue #9).
+const DEVTOOLS_PORT_VARIABLE: &str = "COMPASS_UI_DEVTOOLS_PORT";
+/// The arguments wry gives WebView2 when it is given none, which an explicit
+/// list replaces: no mini menu, PDF menu or SmartScreen, and autoplay.
+const WRY_BROWSER_ARGUMENTS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+     --autoplay-policy=no-user-gesture-required";
 
 /// How the page should look, decided once at startup.
 #[derive(Clone, Copy, Serialize)]
@@ -149,9 +159,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         expanded_height: layout::expanded_height(layout::MAX_ROWS),
     }));
 
-    let window = app
-        .get_webview_window("main")
-        .expect("tauri.conf.json defines the main window");
+    let window = create_window(app, &mut notices)?;
     let page = window.clone();
     match Searcher::start(settings.limit, settings.fuzzy, move |reply| {
         let _ = page.emit("compass://results", reply);
@@ -206,6 +214,39 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         show(app);
     }
     Ok(())
+}
+
+/// Create the main window from `tauri.conf.json` (`"create": false` there, so
+/// that the browser arguments can still be chosen), with the DevTools port
+/// open when `COMPASS_UI_DEVTOOLS_PORT` asks for one.
+fn create_window(app: &AppHandle, notices: &mut Vec<String>) -> tauri::Result<WebviewWindow> {
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .expect("tauri.conf.json defines the main window")
+        .clone();
+    if let Some(port) = std::env::var_os(DEVTOOLS_PORT_VARIABLE) {
+        match browser_arguments(&port.to_string_lossy()) {
+            Ok(arguments) => config.additional_browser_args = Some(arguments),
+            Err(problem) => notices.push(problem),
+        }
+    }
+    tauri::WebviewWindowBuilder::from_config(app, &config)?.build()
+}
+
+/// wry's own browser arguments plus the DevTools port `value` names.
+fn browser_arguments(value: &str) -> Result<String, String> {
+    match value.trim().parse::<u16>() {
+        Ok(port) if port != 0 => Ok(format!(
+            "{WRY_BROWSER_ARGUMENTS} --remote-debugging-port={port}"
+        )),
+        _ => Err(format!(
+            "{DEVTOOLS_PORT_VARIABLE} is not a port ({value:?}); DevTools stay closed."
+        )),
+    }
 }
 
 /// Register the first hotkey that works: the configured one, then the
@@ -638,4 +679,25 @@ fn open_settings_file(app: AppHandle) {
 #[tauri::command]
 fn appearance(appearance: tauri::State<'_, Appearance>) -> Appearance {
     *appearance
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_devtools_port_keeps_wry_arguments() {
+        assert_eq!(
+            browser_arguments(" 9333 ").unwrap(),
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+             --autoplay-policy=no-user-gesture-required --remote-debugging-port=9333"
+        );
+    }
+
+    #[test]
+    fn a_devtools_port_must_be_a_port() {
+        for value in ["", "0", "65536", "-1", "port"] {
+            assert!(browser_arguments(value).is_err(), "{value:?}");
+        }
+    }
 }
