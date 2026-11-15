@@ -244,23 +244,55 @@ pub(crate) fn run(text: &str, limit: usize, fuzzy: bool, catalog: &Catalog) -> O
     let scorer = Scorer::new(&request).ok();
     let query = request.query.clone().unwrap_or_default();
     let request = Request::Search(Box::new(request));
-    match compass_service::request_with_timeout(request, REPLY_DEADLINE) {
+    let outcome = match compass_service::request_with_timeout(request, REPLY_DEADLINE) {
         Ok(Reply::Search(response)) => {
             let rows = response.entries.into_iter().map(Row::from).collect();
-            Outcome::Ok {
+            return Outcome::Ok {
                 entries: match &scorer {
                     Some(scorer) => merge(rows, catalog, scorer, &query, limit),
                     None => rows,
                 },
                 complete: response.complete,
                 warnings: response.warnings,
-            }
+            };
         }
         Ok(Reply::Error(message)) => Outcome::Failed { message },
         Ok(_) => Outcome::Failed {
             message: "unexpected reply from the Compass service".into(),
         },
         Err(error) => failure(&error),
+    };
+    match &scorer {
+        Some(scorer) => apps_alone(outcome, catalog, scorer, &query, limit),
+        None => outcome,
+    }
+}
+
+/// Without the service the catalog still answers (issue #16, Phase 4): the
+/// apps that match, as an incomplete reply whose warning says why files
+/// are missing, so the page keeps retrying and shows the files once the
+/// service is back. With no app to show, the failure as it is.
+pub fn apps_alone(
+    outcome: Outcome,
+    catalog: &Catalog,
+    scorer: &Scorer,
+    query: &str,
+    limit: usize,
+) -> Outcome {
+    let why = match &outcome {
+        Outcome::NotRunning { .. } => "The Compass service is not running",
+        Outcome::NotResponding { .. } => "The Compass service is not responding",
+        Outcome::Failed { .. } => "The search failed",
+        _ => return outcome,
+    };
+    let apps = merge(Vec::new(), catalog, scorer, query, limit);
+    if apps.is_empty() {
+        return outcome;
+    }
+    Outcome::Ok {
+        entries: apps,
+        complete: false,
+        warnings: vec![format!("{why}: only applications are shown")],
     }
 }
 
@@ -686,6 +718,65 @@ mod tests {
         for limit in [0, 1, 3] {
             assert_eq!(merged("note", &paths, limit).len(), limit);
         }
+    }
+
+    #[test]
+    fn without_the_service_the_apps_still_answer() {
+        let not_running = || Outcome::NotRunning {
+            message: "no pipe".into(),
+        };
+        let outcome = apps_alone(
+            not_running(),
+            &catalog(),
+            &scorer("settings"),
+            "settings",
+            50,
+        );
+        let Outcome::Ok {
+            entries,
+            complete,
+            warnings,
+        } = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].app);
+        // Incomplete: the page keeps retrying and the files come back.
+        assert!(!complete);
+        assert_eq!(
+            warnings,
+            ["The Compass service is not running: only applications are shown"]
+        );
+        let silent = Outcome::NotResponding {
+            message: "late".into(),
+        };
+        assert!(matches!(
+            apps_alone(silent, &catalog(), &scorer("wt"), "wt", 50),
+            // `wt` is Terminal only through its alias, a file: no app.
+            Outcome::NotResponding { .. }
+        ));
+        for query in ["zzz", "notepad.exe"] {
+            let scorer = Scorer::new(&build_request(query, 50, true).unwrap()).unwrap();
+            assert_eq!(
+                apps_alone(not_running(), &catalog(), &scorer, query, 50),
+                not_running(),
+                "{query}"
+            );
+        }
+        let invalid = Outcome::Invalid {
+            message: "bad".into(),
+        };
+        assert_eq!(
+            apps_alone(
+                invalid.clone(),
+                &catalog(),
+                &scorer("settings"),
+                "settings",
+                50
+            ),
+            invalid
+        );
     }
 
     #[test]

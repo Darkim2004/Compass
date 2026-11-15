@@ -11,6 +11,7 @@
 //! in one without pumping messages.
 
 use super::shortcut::Root;
+use super::watch::{self, Watched};
 use super::{alias, build, shortcut, Alias, Catalog, ShellApp, Shortcut, Source};
 use crate::actions::Apartment;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -72,6 +73,34 @@ impl Shell {
             .flatten()
             .collect(),
         }
+    }
+}
+
+impl Shell {
+    /// The folders whose changes may add or remove apps.
+    pub fn watched(&self) -> Vec<Watched> {
+        let mut folders: Vec<Watched> = self
+            .shortcuts
+            .iter()
+            .map(|root| Watched {
+                folder: root.folder.clone(),
+                subtree: root.depth > 0,
+            })
+            .collect();
+        if let Some(aliases) = &self.aliases {
+            folders.push(Watched {
+                folder: aliases.clone(),
+                subtree: true,
+            });
+        }
+        // A folder for each package registered for this user.
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            folders.push(Watched {
+                folder: PathBuf::from(local).join("Packages"),
+                subtree: false,
+            });
+        }
+        folders
     }
 }
 
@@ -256,7 +285,26 @@ impl CatalogHandle {
         thread::Builder::new()
             .name("compass-catalog".into())
             .spawn(move || run(&worker))?;
-        Ok(Self { shared })
+        let handle = Self { shared };
+        // Without the watcher the catalog still follows changes on show,
+        // when stale: no notice.
+        let watcher = handle.clone();
+        if let Err(error) = watch::spawn(Shell::new().watched(), watch::TIMING, move || {
+            watcher.rebuild()
+        }) {
+            eprintln!("compass-ui: the app catalog cannot watch for changes: {error}");
+        }
+        Ok(handle)
+    }
+
+    /// Build again in the background, after any build under way: apps
+    /// were installed or removed.
+    pub fn rebuild(&self) {
+        let mut state = self.lock();
+        if !state.wanted {
+            state.wanted = true;
+            self.shared.wake.notify_one();
+        }
     }
 
     /// The catalog as last built (empty before the first build ends).
