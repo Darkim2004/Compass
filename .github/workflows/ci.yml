@@ -13,6 +13,23 @@ jobs:
       - run: cargo test --workspace
       - run: cargo build --workspace --release
       - run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target/release
+  launcher-page:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+      # Generates the icon lookup, type-checks and bundles.
+      - run: npm run build
+      - run: node scripts/check-search.ts
+      - run: npm run check-icons
   portable-core:
     runs-on: ubuntu-latest
     steps:

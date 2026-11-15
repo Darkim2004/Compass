@@ -1,0 +1,69 @@
+// The real actions, once each, on a fixture file. This opens the file's
+// program and an Explorer window on the desktop and closes them again; the
+// clipboard is used only if it holds plain text, which is put back.
+// `node check-actions.mjs`, after `start.ps1`.
+import { connect, check, finish, sleep, FIXTURE } from './lib.mjs'
+import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
+
+const ps = (script) => execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8' }).trim()
+const p = await connect()
+const notes = join(FIXTURE, 'Documents', 'notes.txt')
+const select = async () => {
+  p.show()
+  await sleep(300)
+  await p.set('')
+  const s = await p.set('notes.txt')
+  if (s.rows[s.selected] !== notes) throw new Error('notes.txt is not selected: ' + JSON.stringify(s.rows.slice(0, 3)))
+}
+
+// Copy path: only if the clipboard holds plain text or nothing, which is put back.
+const formats = ps(`Add-Type -AssemblyName System.Windows.Forms; ([System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ',')`)
+const textOnly = formats === '' || formats.split(',').every((f) => /Text|Locale|OEM/i.test(f))
+if (textOnly) {
+  const before = ps(`[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string](Get-Clipboard -Raw)))`)
+  await select()
+  await p.key('c', { ctrl: true, shift: true })
+  let s = await p.until((x) => !x.visible || x.actionError !== null, 'copy path')
+  const copied = ps('Get-Clipboard -Raw')
+  check(copied === notes && !s.visible && s.actionError === null, 'Ctrl+Shift+C copies the plain path and hides the window', { copied, s: s.actionError })
+  if (before === '') ps(`Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear()`)
+  else ps(`Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${before}')))`)
+} else {
+  console.log('skip copy path: the clipboard holds', formats)
+}
+
+// Show in folder.
+const folders = () => ps(`(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.LocationURL }`)
+const hadFolder = folders().includes('ui-test/fixture/Documents')
+await select()
+await p.key('Enter', { ctrl: true })
+let s = await p.until((x) => !x.visible || x.actionError !== null, 'reveal')
+let opened = false
+for (let i = 0; i < 40 && !opened; i++) {
+  await sleep(250)
+  opened = folders().includes('ui-test/fixture/Documents')
+}
+check(opened && !s.visible && s.actionError === null, 'Ctrl+Enter opens the folder in Explorer and hides the window', s.actionError)
+const focused = ps(`(New-Object -ComObject Shell.Application).Windows() | Where-Object { $_.LocationURL -like '*ui-test/fixture/Documents*' } | ForEach-Object { ($_.Document.SelectedItems() | ForEach-Object { $_.Name }) -join ',' }`)
+check(/^notes(\.txt)?$/.test(focused), 'the file is selected in that folder', focused)
+if (!hadFolder) ps(`(New-Object -ComObject Shell.Application).Windows() | Where-Object { $_.LocationURL -like '*ui-test/fixture/Documents*' } | ForEach-Object { $_.Quit() }`)
+
+// Open: the default program for .txt; closed again by its window title.
+const titled = () => ps(`Get-Process | Where-Object { $_.MainWindowTitle -like '*notes.txt*' -or $_.MainWindowTitle -like 'notes *' } | ForEach-Object { "$($_.Id):$($_.ProcessName):$($_.MainWindowTitle)" }`)
+const before = titled()
+await select()
+await p.key('Enter')
+s = await p.until((x) => !x.visible || x.actionError !== null, 'open')
+let after = ''
+for (let i = 0; i < 40 && (after === '' || after === before); i++) {
+  await sleep(250)
+  after = titled()
+}
+check(after !== before && !s.visible && s.actionError === null, 'Enter opens the file in its program and hides the window', { after, error: s.actionError })
+console.log('     opened:', after)
+const fresh = after.split(/\r?\n/).filter((l) => l && !before.split(/\r?\n/).includes(l)).map((l) => l.split(':')[0])
+for (const id of fresh) ps(`$p = Get-Process -Id ${id} -ErrorAction SilentlyContinue; if ($p) { [void]$p.CloseMainWindow() }`)
+p.close()
+finish()
+setTimeout(() => process.exit(), 200)
