@@ -1587,7 +1587,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
     window is created at setup (`"create": false` in `tauri.conf.json`) from
     its configuration, with wry's default browser arguments
     (`browser_arguments`) plus `--remote-debugging-port`; an invalid port is
-    reported in a notification;
+    reported in a notification. WebView2 always starts with `--disable-gpu`
+    as well: the page draws in software, and the GPU process, the largest
+    share of the resident tree, shrinks from 58 to 74 MB to 13 MB (issue #4,
+    BENCHMARKS.md);
   - the commands of §13.3: `search` hands the page's text to the `Searcher`
     started at setup with the settings' `limit` and `fuzzy` (the answer goes
     out as `compass://results`; if the worker thread cannot start, a

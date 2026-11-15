@@ -43,6 +43,10 @@ const DEVTOOLS_PORT_VARIABLE: &str = "COMPASS_UI_DEVTOOLS_PORT";
 const WRY_BROWSER_ARGUMENTS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
      --autoplay-policy=no-user-gesture-required";
+/// Draw without the GPU: a bar and a short list are cheap to draw in
+/// software, and the GPU process held the largest share of the resident
+/// WebView2 tree (issue #4).
+const NO_GPU_ARGUMENTS: &str = "--disable-gpu";
 
 /// How the page should look, decided once at startup.
 #[derive(Clone, Copy, Serialize)]
@@ -244,11 +248,11 @@ fn create_window(app: &AppHandle, notices: &mut Vec<String>) -> tauri::Result<We
     tauri::WebviewWindowBuilder::from_config(app, &config)?.build()
 }
 
-/// The arguments WebView2 starts with: wry's own, and DevTools on the
+/// The arguments WebView2 starts with: wry's own, no GPU, and DevTools on the
 /// port `devtools` names (`COMPASS_UI_DEVTOOLS_PORT`), with the problem to
 /// report when it names none.
 fn browser_arguments(devtools: Option<&str>) -> (String, Option<String>) {
-    let mut arguments = WRY_BROWSER_ARGUMENTS.to_string();
+    let mut arguments = format!("{WRY_BROWSER_ARGUMENTS} {NO_GPU_ARGUMENTS}");
     let mut problem = None;
     if let Some(value) = devtools {
         match value.trim().parse::<u16>() {
@@ -726,10 +730,10 @@ mod tests {
     use super::*;
 
     const DEFAULT: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-         --autoplay-policy=no-user-gesture-required";
+         --autoplay-policy=no-user-gesture-required --disable-gpu";
 
     #[test]
-    fn wry_arguments_are_kept() {
+    fn wry_arguments_are_kept_and_the_gpu_is_off() {
         assert_eq!(browser_arguments(None), (DEFAULT.to_string(), None));
     }
 
