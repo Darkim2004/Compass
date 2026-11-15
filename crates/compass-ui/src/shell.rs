@@ -170,22 +170,37 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     }));
 
     let window = create_window(app, &mut notices)?;
+    // The applications of the Start menu, built in the background (issue
+    // #16) and merged into the results. Without it the launcher searches
+    // files as before, so no notice.
+    let catalog = match CatalogHandle::start() {
+        Ok(catalog) => {
+            app.manage(catalog.clone());
+            Some(catalog)
+        }
+        Err(error) => {
+            eprintln!("compass-ui: the app catalog cannot start: {error}");
+            None
+        }
+    };
     let page = window.clone();
-    match Searcher::start(settings.limit, settings.fuzzy, move |reply| {
-        let _ = page.emit("compass://results", reply);
-    }) {
+    match Searcher::start(
+        settings.limit,
+        settings.fuzzy,
+        move || {
+            catalog
+                .as_ref()
+                .map(CatalogHandle::current)
+                .unwrap_or_default()
+        },
+        move |reply| {
+            let _ = page.emit("compass://results", reply);
+        },
+    ) {
         Ok(searcher) => {
             app.manage(searcher);
         }
         Err(error) => notices.push(format!("searching is unavailable: {error}")),
-    }
-    // The applications of the Start menu, built in the background (issue
-    // #16). Without it the launcher works as before, so no notice.
-    match CatalogHandle::start() {
-        Ok(catalog) => {
-            app.manage(catalog);
-        }
-        Err(error) => eprintln!("compass-ui: the app catalog cannot start: {error}"),
     }
     if let Err(error) = forbid_resizing(&window) {
         notices.push(format!("the window's edges may still resize it: {error}"));
@@ -718,12 +733,59 @@ async fn open(window: WebviewWindow, path: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn reveal(window: WebviewWindow, path: String) -> Result<(), String> {
+    let path = match app_program(&window, &path) {
+        AppProgram::NotAnApp => path,
+        AppProgram::Program(program) => program,
+        AppProgram::None(name) => {
+            return Err(format!(
+                "{name} is an app from the Microsoft Store or Windows: it has no folder to show."
+            ))
+        }
+        AppProgram::Unknown => {
+            return Err("This app is no longer in the Start menu.".into());
+        }
+    };
     act(window, actions::reveal, path).await
 }
 
 #[tauri::command]
 async fn copy_path(window: WebviewWindow, path: String) -> Result<(), String> {
+    // A packaged app's path is the one it is started by.
+    let path = match app_program(&window, &path) {
+        AppProgram::Program(program) => program,
+        _ => path,
+    };
     act(window, actions::copy_path, path).await
+}
+
+/// What an app row's "Open folder" and "Copy path" act on.
+enum AppProgram {
+    /// A file's row: its own path.
+    NotAnApp,
+    /// A desktop app's program.
+    Program(String),
+    /// A packaged app, by name: no file to show.
+    None(String),
+    /// Not in the catalog any more.
+    Unknown,
+}
+
+fn app_program(window: &WebviewWindow, path: &str) -> AppProgram {
+    if !actions::is_app(path) {
+        return AppProgram::NotAnApp;
+    }
+    let Some(catalog) = window.try_state::<CatalogHandle>() else {
+        return AppProgram::Unknown;
+    };
+    let catalog = catalog.current();
+    let launch_name = &path[crate::search::APPS_FOLDER.len()..];
+    match catalog.by_launch_name(launch_name) {
+        Some(app) => match app.program() {
+            Some(program) => AppProgram::Program(program.to_owned()),
+            None => AppProgram::None(app.name.clone()),
+        },
+        None => AppProgram::Unknown,
+    }
 }
 
 /// The footer's gear: settings have no window of their own yet.

@@ -247,8 +247,14 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   evidence: a shortcut with the same target and arguments, the program of
   an app started without arguments, a package's executable, or an alias
   whose reparse data names the AUMID. The index, the service and the CLI do
-  not know about it. Phase 1 (the catalog) is done; Phase 2 (merging it
-  into results) is next.
+  not know about it. `search::merge` scores apps and rows with
+  `compass_core::Scorer` (one scale: an app scores as its Start Menu
+  shortcut, and at least as its duplicates among the rows), drops a row only
+  when it verifiably is an app shown, and leaves file searches (a wildcard,
+  a name with an extension) alone. An app row is `app: true` with the path
+  `shell:AppsFolder\<launch name>`; `actions::is_app` routes it, and the icon
+  comes from that shell item. Phases 1 and 2 are done; the rest of Phase 3
+  (alternatives) and Phases 4 and 5 are left.
 - **Actions** (`actions.rs`) run on blocking threads, report a vanished
   path before asking the shell, and return sentences for the window's error
   row; a success hides the window. **Shell icons** (`shell_icon.rs`) must
@@ -305,10 +311,10 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   holds about 110 MB of private bytes while hidden (55 MB working set; #4,
   browser, network and storage processes are about 50 MB of it); the
   one-second refresh never stops
-  under a lasting warning (#5); one program still takes several rows
-  (`notepad`: System32, the package, the aliases) and packaged apps such as
-  Settings have no file to find (#16: the catalog exists, the results do not
-  use it yet). Step 4 (inline flags, chips,
+  under a lasting warning (#5); app rows (#16) have no "Show alternatives",
+  the catalog is refreshed only on show when older than 10 minutes (no
+  change notifications), and app rows appear only with an `ok` reply. Step 4
+  (inline flags, chips,
   completion) is not started.
 - Linux: move `state`, `delta`, `scope`, `persistence` out of `windows/`;
   define lossless native names and per-platform path identity; inotify with

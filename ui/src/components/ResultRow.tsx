@@ -75,7 +75,8 @@ function RowIcon({ entry }: { entry: Entry }) {
 }
 
 export const ResultRow = memo(function ResultRow({ entry, index, selected, onHover, onOpen }: ResultRowProps) {
-  const parent = parentPath(entry.path)
+  // An app row's path is its launch name in the Shell's app list: no folder to show.
+  const parent = entry.app === true ? '' : parentPath(entry.path)
   const { head, tail } = splitForEllipsis(parent)
   const dim = (entry.attributes & HIDDEN_OR_SYSTEM) !== 0
 

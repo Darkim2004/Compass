@@ -84,6 +84,7 @@ mod postings;
 mod rank;
 
 pub use index::{MemoryReport, NoPath, SearchIndex, VolumeId};
+pub use rank::Scorer;
 
 enum PathFilter {
     Glob(GlobMatcher),

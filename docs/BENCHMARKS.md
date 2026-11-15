@@ -247,6 +247,26 @@ compare:
   after 30 s hidden paints in 7 to 15 ms. The DevTools port the scripts open
   costs nothing (130 MB with and without it, started hidden).
 
+**Application catalog (issue #16, 2026-11-15).** Same machine and cycle, back
+to back. The catalog of this machine is 170 apps, built in about 1 s (debug
+build) on its own thread at startup.
+
+| Launcher | Launcher process private (working set) | Tree private, shown / hidden 30 s |
+| --- | ---: | ---: |
+| Before the catalog | 9.7 MB (37 MB) | 114 / 109 MB |
+| With the catalog (Phase 1) | 11.6 MB (44 MB) | 115 / 110 MB |
+
+Keystroke-to-paint on the fixture (`bench.mjs`, 244 keystrokes), before and
+after merging the catalog into each reply (Phase 2):
+
+| Launcher | p50 | p95 | p99 | max |
+| --- | ---: | ---: | ---: | ---: |
+| Catalog built, not merged | 13.7 ms | 14.9 ms | 15.4 ms | 20.6 ms |
+| Merged into every reply | 13.1 ms | 14.5 ms | 14.9 ms | 15.3 ms |
+
+Scoring 170 apps and their keys per reply is lost in the wait for the next
+frame.
+
 **Not measured:** these numbers on the VM's index, the real hotkey and real
 typing (the page is driven directly), and other scaling than 200 %.
 
