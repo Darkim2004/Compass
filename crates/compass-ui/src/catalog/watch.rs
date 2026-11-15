@@ -6,20 +6,23 @@
 //! which gets a folder for each package registered for the user. Names
 //! only: a file or folder created, deleted or renamed. A burst of changes (an
 //! installer at work) is waited out until the folders have been quiet for
-//! a while, then one rebuild is asked for.
+//! a while, then a rebuild is asked for, and a second one later.
 //!
-//! The notifications are opened again for every wait, so a folder deleted
-//! and created again is still watched, and one that does not exist yet is
-//! picked up once it does.
+//! The notifications stay open and are re-armed after each signal
+//! (`FindNextChangeNotification`): Windows keeps a change that comes before
+//! the re-arm and signals it at once, so none is lost between waits
+//! (opening them for every wait lost such changes). They are opened again
+//! after a failure (a watched folder deleted), and, while some folder does
+//! not exist, every `retry` of quiet, so one created later is picked up.
 
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HANDLE, WAIT_EVENT, WAIT_FAILED, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{HANDLE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{
-    FindCloseChangeNotification, FindFirstChangeNotificationW, FILE_NOTIFY_CHANGE_DIR_NAME,
-    FILE_NOTIFY_CHANGE_FILE_NAME,
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+    FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
 };
 use windows::Win32::System::Threading::{WaitForMultipleObjects, INFINITE};
 
@@ -31,8 +34,8 @@ pub struct Watched {
 }
 
 /// How long the folders must stay quiet after a change before the rebuild
-/// is asked for; how long after it the second rebuild comes; and how long
-/// to wait before trying again when no folder can be watched.
+/// is asked for; how long after it the second rebuild comes; and how often
+/// the folders are opened again while some cannot be watched.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
     pub settle: Duration,
@@ -61,25 +64,44 @@ pub fn spawn(
     thread::Builder::new()
         .name("compass-catalog-watch".into())
         .spawn(move || {
+            let mut watching = Notifications::open(&folders);
             let mut second_due = false;
             loop {
-                let limit = second_due.then_some(timing.again);
-                match wait(&folders, limit) {
+                // While a folder is missing, look again once all is quiet.
+                let retry = (watching.missing > 0).then_some(timing.retry);
+                let limit = if second_due {
+                    Some(timing.again)
+                } else {
+                    retry
+                };
+                match watching.wait(limit) {
                     Waited::Changed => {
                         // Wait the burst out.
-                        while let Waited::Changed = wait(&folders, Some(timing.settle)) {}
+                        let mut settled = watching.wait(Some(timing.settle));
+                        while let Waited::Changed = settled {
+                            settled = watching.wait(Some(timing.settle));
+                        }
                         changed();
                         second_due = true;
+                        if let Waited::Failed = settled {
+                            watching = Notifications::open(&folders);
+                        }
                     }
-                    Waited::Quiet => {
+                    Waited::Quiet if second_due => {
                         changed();
                         second_due = false;
                     }
-                    Waited::Unwatchable => {
+                    // Quiet for `retry`: nothing is pending, so opening
+                    // again loses nothing and picks up new folders.
+                    Waited::Quiet => watching = Notifications::open(&folders),
+                    Waited::Failed => {
                         if std::mem::take(&mut second_due) {
                             changed();
                         }
-                        thread::sleep(timing.retry);
+                        if watching.handles.is_empty() {
+                            thread::sleep(timing.retry);
+                        }
+                        watching = Notifications::open(&folders);
                     }
                 }
             }
@@ -91,36 +113,20 @@ enum Waited {
     Changed,
     /// The time ran out with no change.
     Quiet,
-    /// No folder could be watched, or waiting failed.
-    Unwatchable,
-}
-
-/// Wait for a change in `folders`, at most `limit` (forever without one).
-fn wait(folders: &[Watched], limit: Option<Duration>) -> Waited {
-    let handles = Notifications::open(folders);
-    if handles.0.is_empty() {
-        return Waited::Unwatchable;
-    }
-    let milliseconds = limit.map_or(INFINITE, |limit| {
-        u32::try_from(limit.as_millis()).unwrap_or(INFINITE - 1)
-    });
-    // SAFETY: valid notification handles, closed only when `handles` drops.
-    let result: WAIT_EVENT = unsafe { WaitForMultipleObjects(&handles.0, false, milliseconds) };
-    if result == WAIT_TIMEOUT {
-        Waited::Quiet
-    } else if result == WAIT_FAILED {
-        Waited::Unwatchable
-    } else {
-        Waited::Changed
-    }
+    /// No folder is watched, or waiting or re-arming failed.
+    Failed,
 }
 
 /// Change notification handles, closed on drop.
-struct Notifications(Vec<HANDLE>);
+struct Notifications {
+    handles: Vec<HANDLE>,
+    /// Folders that could not be watched (not there yet, say).
+    missing: usize,
+}
 
 impl Notifications {
     /// One for each folder that can be watched (at most 64, the limit of a
-    /// wait); the others are left out.
+    /// wait); the others are counted as missing.
     fn open(folders: &[Watched]) -> Self {
         use std::os::windows::ffi::OsStrExt;
         let mut handles = Vec::new();
@@ -145,13 +151,40 @@ impl Notifications {
                 }
             }
         }
-        Self(handles)
+        let missing = folders.len().min(64) - handles.len();
+        Self { handles, missing }
+    }
+
+    /// Wait for a change, at most `limit` (forever without one), and re-arm
+    /// the notification that signalled it.
+    fn wait(&self, limit: Option<Duration>) -> Waited {
+        if self.handles.is_empty() {
+            return Waited::Failed;
+        }
+        let milliseconds = limit.map_or(INFINITE, |limit| {
+            u32::try_from(limit.as_millis()).unwrap_or(INFINITE - 1)
+        });
+        // SAFETY: valid notification handles, closed only on drop.
+        let result: WAIT_EVENT =
+            unsafe { WaitForMultipleObjects(&self.handles, false, milliseconds) };
+        if result == WAIT_TIMEOUT {
+            return Waited::Quiet;
+        }
+        let index = result.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+        let Some(&handle) = self.handles.get(index) else {
+            return Waited::Failed;
+        };
+        // SAFETY: a valid notification handle of ours.
+        match unsafe { FindNextChangeNotification(handle) } {
+            Ok(()) => Waited::Changed,
+            Err(_) => Waited::Failed,
+        }
     }
 }
 
 impl Drop for Notifications {
     fn drop(&mut self) {
-        for handle in self.0.drain(..) {
+        for handle in self.handles.drain(..) {
             // SAFETY: each handle is ours and closed once.
             let _ = unsafe { FindCloseChangeNotification(handle) };
         }
