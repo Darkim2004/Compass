@@ -2,31 +2,32 @@
 //! monitor under the cursor and hidden on Esc, on focus loss and after an
 //! action; a tray icon; one instance; autostart at login.
 
+use crate::actions;
+use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
+use crate::search::Searcher;
 use crate::settings::{self, Settings};
+use crate::shell_icon::Icons;
 use serde::Serialize;
+use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewWindow,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, State, WebviewWindow,
     WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
-/// The window's width and its collapsed height (the bar alone), logical px.
-const WIDTH: f64 = 680.0;
-const BAR_HEIGHT: f64 = 56.0;
-/// Where the window's top sits, as a fraction of the work area's height.
-const TOP: f64 = 0.22;
-/// The space kept between the window and the work area's top and bottom
-/// edges, logical px.
-const MARGIN: f64 = 8.0;
 /// Given by the autostart entry: start hidden, in the tray.
 const HIDDEN_ARGUMENT: &str = "--hidden";
 /// Windows 11's first build; DWM Acrylic lags while resizing before it.
 const WINDOWS_11_BUILD: u32 = 22000;
+/// Set (to anything) to keep the window open when it loses focus, so that a
+/// test can drive the page from outside (WebView2's DevTools port) while
+/// another window has the keyboard.
+const STAY_OPEN_VARIABLE: &str = "COMPASS_UI_STAY_OPEN";
 
 /// How the page should look, decided once at startup.
 #[derive(Clone, Copy, Serialize)]
@@ -36,6 +37,23 @@ struct Appearance {
     /// Whether the window has an Acrylic backdrop (else the page paints a
     /// solid surface).
     backdrop: bool,
+}
+
+/// Whether the window shows results below the bar, and how tall it then is
+/// on the monitor it was last placed on (logical px).
+struct Geometry {
+    expanded: bool,
+    expanded_height: f64,
+}
+
+impl Geometry {
+    fn height(&self) -> f64 {
+        if self.expanded {
+            self.expanded_height
+        } else {
+            BAR_HEIGHT
+        }
+    }
 }
 
 /// The settings file, and the settings in effect (read at startup), from
@@ -59,6 +77,8 @@ fn notify(app: &AppHandle, message: &str) {
 
 pub fn run() {
     let hidden = std::env::args().any(|argument| argument == HIDDEN_ARGUMENT);
+    let stay_open = std::env::var_os(STAY_OPEN_VARIABLE).is_some();
+    let icons = Arc::new(Icons::new());
     let app = tauri::Builder::default()
         // First, so a second launch only shows this one's window.
         .plugin(tauri_plugin_single_instance::init(
@@ -71,15 +91,27 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![hide, appearance])
-        .on_window_event(|window, event| match event {
-            WindowEvent::Focused(false) => {
-                let _ = window.hide();
-            }
+        // Asynchronous: on Windows a synchronous handler runs on the UI
+        // thread, where a slow shell extension would freeze typing.
+        .register_asynchronous_uri_scheme_protocol("icon", move |_context, request, responder| {
+            icons.handle(request, responder)
+        })
+        .invoke_handler(tauri::generate_handler![
+            hide,
+            appearance,
+            search,
+            set_expanded,
+            open,
+            reveal,
+            copy_path,
+            open_settings_file
+        ])
+        .on_window_event(move |window, event| match event {
+            WindowEvent::Focused(false) if !stay_open => hide_window(window),
             // Alt+F4 would destroy the resident window.
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = window.hide();
+                hide_window(window);
             }
             _ => {}
         })
@@ -112,9 +144,23 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         settings: settings.clone(),
     });
 
+    app.manage(Mutex::new(Geometry {
+        expanded: false,
+        expanded_height: layout::expanded_height(layout::MAX_ROWS),
+    }));
+
     let window = app
         .get_webview_window("main")
         .expect("tauri.conf.json defines the main window");
+    let page = window.clone();
+    match Searcher::start(settings.limit, settings.fuzzy, move |reply| {
+        let _ = page.emit("compass://results", reply);
+    }) {
+        Ok(searcher) => {
+            app.manage(searcher);
+        }
+        Err(error) => notices.push(format!("searching is unavailable: {error}")),
+    }
     if let Err(error) = forbid_resizing(&window) {
         notices.push(format!("the window's edges may still resize it: {error}"));
     }
@@ -297,7 +343,7 @@ fn sync_autostart(app: &AppHandle, settings: &Settings, notices: &mut Vec<String
 fn open_settings(app: &AppHandle) {
     let file = app.state::<SettingsFile>();
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+        hide_window(&window);
     }
     if !file.path.exists() {
         if let Err(error) = settings::write(&file.path, &file.settings) {
@@ -325,7 +371,7 @@ fn toggle(app: &AppHandle) {
     };
     let shown = window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false);
     if shown {
-        let _ = window.hide();
+        hide_window(&window);
     } else {
         show(app);
     }
@@ -335,7 +381,7 @@ fn show(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if let Err(error) = place(app, &window, BAR_HEIGHT) {
+    if let Err(error) = place(app, &window) {
         eprintln!("compass-ui: cannot place the window: {error}");
     }
     let _ = window.show();
@@ -343,10 +389,37 @@ fn show(app: &AppHandle) {
     let _ = window.emit("compass://shown", ());
 }
 
-/// Centre the window horizontally on the monitor under the cursor, its top
-/// at `TOP` of the work area, and give it `height` logical px. The window
-/// is moved up when it would not otherwise fit (see `window_position`).
-fn place(app: &AppHandle, window: &WebviewWindow, height: f64) -> tauri::Result<()> {
+/// Hide the window and tell the page, which then stops retrying and drops
+/// what it was waiting to do. Takes the window as commands
+/// (`WebviewWindow`) and as window events (`Window`) give it.
+fn hide_window(window: &(impl Hide + Emitter<tauri::Wry>)) {
+    window.hide_it();
+    let _ = window.emit("compass://hidden", ());
+}
+
+trait Hide {
+    fn hide_it(&self);
+}
+
+impl Hide for WebviewWindow {
+    fn hide_it(&self) {
+        let _ = self.hide();
+    }
+}
+
+impl Hide for tauri::Window {
+    fn hide_it(&self) {
+        let _ = self.hide();
+    }
+}
+
+/// Put the window on the monitor under the cursor, centred horizontally.
+///
+/// It is positioned as if expanded, with as many rows as that monitor's
+/// work area allows, and sized for what it shows now (the bar alone, or bar,
+/// rows and footer). So the bar is at the same place in both states, and
+/// expanding never pushes the window off the screen.
+fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     let cursor = app.cursor_position()?;
     let monitor = match app.monitor_from_point(cursor.x, cursor.y)? {
         Some(monitor) => monitor,
@@ -358,48 +431,26 @@ fn place(app: &AppHandle, window: &WebviewWindow, height: f64) -> tauri::Result<
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
     let physical = |logical: f64| (logical * scale).round() as u32;
-    let (x, y) = window_position(
+    let rows = layout::fitted_rows(f64::from(area.size.height) / scale);
+    let expanded_height = layout::expanded_height(rows);
+    let (x, y) = layout::window_position(
         area.position.x,
         area.position.y,
         area.size.width,
         area.size.height,
         physical(WIDTH),
-        physical(height),
+        physical(expanded_height),
         physical(MARGIN),
     );
+    let height = {
+        let geometry = app.state::<Mutex<Geometry>>();
+        let mut geometry = geometry.lock().unwrap_or_else(|lock| lock.into_inner());
+        geometry.expanded_height = expanded_height;
+        geometry.height()
+    };
     window.set_position(PhysicalPosition::new(x, y))?;
     // After the move, so the size follows the new monitor's scale.
     set_fixed_size(window, height)
-}
-
-/// The window's top-left corner, in physical px, for a work area at
-/// (`area_x`, `area_y`) of `area_width` by `area_height`.
-///
-/// Centred horizontally (aligned to the area's left edge when wider than
-/// it). The top is `TOP` of the area's height, but no lower than what keeps
-/// `height + margin` inside the area's bottom and never above `margin` from
-/// its top. A window taller than the area minus both margins is put at the
-/// top margin and overflows the bottom: showing fewer rows is the caller's
-/// job, not the placement's.
-fn window_position(
-    area_x: i32,
-    area_y: i32,
-    area_width: u32,
-    area_height: u32,
-    width: u32,
-    height: u32,
-    margin: u32,
-) -> (i32, i32) {
-    let x = if width >= area_width {
-        i64::from(area_x)
-    } else {
-        i64::from(area_x) + i64::from(area_width - width) / 2
-    };
-    let preferred = (f64::from(area_height) * TOP).round() as i64;
-    let lowest = i64::from(area_height) - i64::from(height) - i64::from(margin);
-    // `max` last: when nothing fits, the top margin wins.
-    let y = i64::from(area_y) + preferred.min(lowest).max(i64::from(margin));
-    (x as i32, y as i32)
 }
 
 /// Give the window this size and no other. It is `resizable` in
@@ -517,55 +568,74 @@ fn remove_border(window: &WebviewWindow) -> Result<(), String> {
 
 #[tauri::command]
 fn hide(window: WebviewWindow) {
-    let _ = window.hide();
+    hide_window(&window);
+}
+
+/// Search for what was typed. The answer is the event `compass://results`
+/// carrying the same `seq`; a request overtaken by a newer one before it
+/// started is never answered.
+#[tauri::command]
+fn search(searcher: State<'_, Searcher>, text: String, seq: u64) {
+    searcher.submit(seq, text);
+}
+
+/// Show the results below the bar, or the bar alone. The top stays where
+/// `place` put it.
+#[tauri::command]
+fn set_expanded(
+    window: WebviewWindow,
+    geometry: State<'_, Mutex<Geometry>>,
+    expanded: bool,
+) -> Result<(), String> {
+    let height = {
+        let mut geometry = geometry.lock().unwrap_or_else(|lock| lock.into_inner());
+        if geometry.expanded == expanded {
+            return Ok(());
+        }
+        geometry.expanded = expanded;
+        geometry.height()
+    };
+    set_fixed_size(&window, height).map_err(|error| error.to_string())
+}
+
+/// Run an action on a result: hide the window when it worked, else give
+/// the page the reason to show. The action runs on a blocking thread: the
+/// shell can be slow, and "Open with" is a dialog that stays open.
+async fn act(
+    window: WebviewWindow,
+    action: fn(&str) -> anyhow::Result<()>,
+    path: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || action(&path))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("{error:#}"))?;
+    hide_window(&window);
+    Ok(())
+}
+
+#[tauri::command]
+async fn open(window: WebviewWindow, path: String) -> Result<(), String> {
+    act(window, actions::open, path).await
+}
+
+#[tauri::command]
+async fn reveal(window: WebviewWindow, path: String) -> Result<(), String> {
+    act(window, actions::reveal, path).await
+}
+
+#[tauri::command]
+async fn copy_path(window: WebviewWindow, path: String) -> Result<(), String> {
+    act(window, actions::copy_path, path).await
+}
+
+/// The footer's gear: settings have no window of their own yet.
+#[tauri::command(rename = "open_settings")]
+fn open_settings_file(app: AppHandle) {
+    open_settings(&app);
 }
 
 #[tauri::command]
 fn appearance(appearance: tauri::State<'_, Appearance>) -> Appearance {
     *appearance
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_small_window_sits_centred_at_the_preferred_top() {
-        // 1080p at 100 %: a 680x56 bar in a 1920x1040 work area.
-        assert_eq!(window_position(0, 0, 1920, 1040, 680, 56, 8), (620, 229));
-    }
-
-    #[test]
-    fn a_tall_window_is_raised_to_stay_inside_the_area() {
-        // 1080p at 200 %: a 960x516 logical work area is 1920x1032 physical,
-        // and the 680x460 window is 1360x920 with a 16 px margin.
-        let (x, y) = window_position(0, 0, 1920, 1032, 1360, 920, 16);
-        assert_eq!(x, 280);
-        assert_eq!(y, 96);
-        assert!(y + 920 + 16 <= 1032);
-    }
-
-    #[test]
-    fn a_window_taller_than_the_area_sits_at_the_top_margin() {
-        assert_eq!(window_position(0, 40, 1920, 1000, 680, 1200, 8), (620, 48));
-    }
-
-    #[test]
-    fn the_area_origin_is_added_whatever_its_sign() {
-        // A second monitor to the right, and one to the left and above.
-        assert_eq!(
-            window_position(1920, 0, 1920, 1040, 680, 56, 8),
-            (1920 + 620, 229)
-        );
-        assert_eq!(
-            window_position(-1920, -200, 1920, 1040, 680, 56, 8),
-            (-1920 + 620, -200 + 229)
-        );
-    }
-
-    #[test]
-    fn a_window_wider_than_the_area_aligns_to_its_left_edge() {
-        assert_eq!(window_position(-800, 0, 640, 480, 680, 56, 8), (-800, 106));
-        assert_eq!(window_position(0, 0, 680, 480, 680, 56, 8), (0, 106));
-    }
 }

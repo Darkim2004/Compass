@@ -693,6 +693,9 @@ name = "compass-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "compass-core",
+ "compass-service",
+ "png",
  "serde",
  "serde_json",
  "tauri",
@@ -702,6 +705,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "windows",
  "windows-sys 0.61.2",
  "windows-version",
 ]

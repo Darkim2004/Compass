@@ -25,6 +25,8 @@ pub struct Settings {
     pub limit: usize,
     /// Start the launcher at login (an installed copy only).
     pub autostart: bool,
+    /// Tolerate typos in plain query text of 3 characters or more.
+    pub fuzzy: bool,
 }
 
 impl Default for Settings {
@@ -34,6 +36,7 @@ impl Default for Settings {
             theme: Theme::System,
             limit: 50,
             autostart: true,
+            fuzzy: true,
         }
     }
 }
@@ -104,6 +107,7 @@ fn parse(text: &str) -> Result<(Settings, Option<String>), String> {
                 "theme" => settings.theme = parsed.theme,
                 "limit" => settings.limit = parsed.limit,
                 "autostart" => settings.autostart = parsed.autostart,
+                "fuzzy" => settings.fuzzy = parsed.fuzzy,
                 _ => unreachable!("deny_unknown_fields"),
             },
             Err(error) => problems.push(format!("{name}: {error}")),
@@ -210,6 +214,9 @@ mod tests {
             }
         );
         assert_eq!(parse("{}").unwrap(), (Settings::default(), None));
+        let (settings, problem) = parse(r#"{ "fuzzy": false }"#).unwrap();
+        assert_eq!((settings.fuzzy, problem), (false, None));
+        assert!(Settings::default().fuzzy);
     }
 
     #[test]
