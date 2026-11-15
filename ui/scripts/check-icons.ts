@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { shellIconUrl, themeIcon, wantsShellIcon } from '../src/icons/index.ts'
-import { CATEGORY_EXTENSIONS, typeLabel } from '../src/fileTypes.ts'
+import { CATEGORY_EXTENSIONS, HIDDEN_EXTENSIONS, displayName, typeLabel } from '../src/fileTypes.ts'
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public')
 const icon = (name: string, isDir = false) => themeIcon(name, isDir)
@@ -89,6 +89,17 @@ for (const [path, label] of labels) assert.equal(typeLabel(file(path)), label, p
 assert.equal(typeLabel(dir('C:\\Users')), 'Folder')
 assert.equal(typeLabel(dir('C:\\')), 'Drive')
 assert.equal(typeLabel(dir('C:\\x.exe')), 'Folder')
+
+// Display names: applications and shortcuts without their extension.
+const shown: [string, string][] = [
+  ['C:\\a\\Google Chrome.lnk', 'Google Chrome'], ['C:\\Windows\\NOTEPAD.EXE', 'NOTEPAD'], ['C:\\a\\x.url', 'x'],
+  ['C:\\a\\App.appref-ms', 'App'], ['C:\\a\\Notepad++.lnk', 'Notepad++'], ['C:\\a\\v1.2.exe', 'v1.2'],
+  ['C:\\a\\.lnk', '.lnk'], ['C:\\a\\notes.txt', 'notes.txt'], ['C:\\a\\x.dll', 'x.dll'], ['C:\\a\\exe', 'exe'],
+]
+for (const [path, name] of shown) assert.equal(displayName(file(path)), name, path)
+assert.equal(displayName(dir('C:\\x.exe')), 'x.exe', 'a folder keeps its whole name')
+// Every hidden extension has a label that says what the file is.
+for (const extension of HIDDEN_EXTENSIONS) assert.notEqual(typeLabel(file(`C:\\a\\x.${extension}`)), 'File', extension)
 
 // One label per extension, and lower-case, so the table stays unambiguous.
 const seen = new Map<string, string>()

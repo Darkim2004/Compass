@@ -1,7 +1,7 @@
 import { memo, useContext, useEffect, useReducer, useRef } from 'react'
 import type { MouseEvent } from 'react'
 import type { Entry } from '../types'
-import { typeLabel } from '../fileTypes'
+import { displayName, typeLabel } from '../fileTypes'
 import { shellIconUrl, themeIcon, wantsShellIcon } from '../icons'
 import { hasFailed, isLoaded, load, shellIconPixels } from '../nativeIcons'
 import { parentPath, splitForEllipsis } from '../paths'
@@ -96,7 +96,7 @@ export const ResultRow = memo(function ResultRow({ entry, index, selected, onHov
       <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
         {/* The name keeps its width; only when it alone is too long does it truncate. */}
         <span className={`max-w-full shrink-0 truncate text-[14px] text-text ${dim ? 'opacity-55' : ''}`}>
-          {entry.name}
+          {displayName(entry)}
         </span>
         {parent !== '' && (
           <span className={`flex min-w-0 text-[12px] ${selected ? 'text-muted' : 'text-faint'}`}>

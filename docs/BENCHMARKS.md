@@ -134,6 +134,24 @@ addresses the duplicated `control panel` shortcut and the `task manager`
 copy. Folders ranking before applications (`powershell`, `settings`,
 `terminal`) is still open.
 
+On 2026-11-15 (issue #6), on a 1.17M-entry index of the development
+machine: `chrome` put the `Program Files\Google\Chrome` folder before
+`chrome.exe`, and the Start Menu's `Google Chrome.lnk` was not in the top
+200 (a word-start match, under 32 folders named exactly `Chrome`). Since
+then:
+- folders get no exact-name or recency bonus;
+- the application bonus is 100 (+160 in the Start Menu);
+- an application whose stem ends with the query at a word start is an
+  exact match (`Google Chrome.lnk`, `Windows PowerShell.lnk`,
+  `WindowsTerminal.exe`);
+- `SysWOW64`, `System32\config\systemprofile`, `Recent` and `WinX` are
+  noisy.
+
+`settings` still finds no application: Settings is a packaged app with no
+file of its own, as Notepad and Terminal are on Windows 11. Those, and one
+program taking several rows (`notepad`), are left to the launcher's
+per-user Application Catalog.
+
 ## Launcher window: keystroke to paint and memory (2026-11-15)
 
 The traces above stop at the pipe. These measure what the user sees: the time

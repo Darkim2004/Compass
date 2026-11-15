@@ -35,6 +35,8 @@ check(s.status === 'ok' && s.rows.length > 8 && s.selected === 0, 'typed query: 
 check(m.h === 432, 'expanded window is 432 px (bar, 8 rows, footer)', m.h)
 check(m.clientHeight === 336, 'the list shows 8 rows (336 px)', m.clientHeight)
 check(s.rows[0].endsWith('Notepad Copy.lnk'), 'Start Menu shortcut ranks first', s.rows[0])
+const shownName = await p.eval(`document.querySelector('#compass-row-0 span').textContent`)
+check(shownName === 'Notepad Copy', 'the shortcut is shown without .lnk', shownName)
 check(m.selectedRows.join() === 'compass-row-0' && m.active === 'compass-row-0', 'aria-selected and aria-activedescendant follow')
 
 // Selection keys.

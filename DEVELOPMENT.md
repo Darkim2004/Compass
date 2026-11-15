@@ -88,6 +88,12 @@ powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target
 CI also runs `cargo test -p compass-core` on Ubuntu. Keep `Cargo.lock`
 committed.
 
+Work on a GitHub issue goes on a branch named `fix/<issue number>` (for
+example `fix/6`) and reaches `main` through a pull request. Every commit
+names the issue (`#6` in the subject, or a `Refs #6` line in the body). The
+pull request says `Fixes #6` when it resolves the whole issue, which closes
+it on merge, and `Refs #6` plus what remains otherwise.
+
 ## 4. Running the indexer locally
 
 You never need to install the service for ordinary development. Foreground
