@@ -2374,6 +2374,39 @@ mod tests {
     }
 
     #[test]
+    fn a_start_menu_shortcut_and_the_application_beat_a_recent_folder_of_the_same_name() {
+        let menu = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Google Chrome.lnk";
+        let program = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+        let folder = "C:\\Program Files\\Google\\Chrome";
+        let recent = "C:\\Users\\a\\AppData\\Roaming\\Microsoft\\Windows\\Recent\\chrome.lnk";
+        let index = SearchIndex::new(vec![
+            record(recent),
+            Entry {
+                is_dir: true,
+                // A folder's time changes with its contents: no recency.
+                modified: Some(i64::MAX / 2),
+                ..record(folder)
+            },
+            record(program),
+            record(menu),
+        ]);
+        for fuzzy in [false, true] {
+            assert_eq!(
+                ranked(&index, "chrome", fuzzy, None),
+                vec![menu, program, folder, recent]
+            );
+        }
+    }
+
+    #[test]
+    fn a_32_bit_copy_comes_after_the_64_bit_program() {
+        let wow = "C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe";
+        let native = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+        let index = SearchIndex::new(vec![record(wow), record(native)]);
+        assert_eq!(ranked(&index, "powershell", false, None), vec![native, wow]);
+    }
+
+    #[test]
     fn hidden_and_system_records_rank_below_plain_ones() {
         let index = SearchIndex::new(vec![
             Entry {
@@ -2553,9 +2586,10 @@ mod tests {
 
     #[test]
     fn ranked_results_equal_a_full_score_and_sort_of_every_match() {
-        const FOLDERS: [&str; 16] = [
+        const FOLDERS: [&str; 17] = [
             "Windows",
             "WinSxS",
+            "SysWOW64",
             "Temp",
             "Installer",
             "Start Menu",
@@ -2571,7 +2605,9 @@ mod tests {
             "x",
             "y",
         ];
-        const NAMES: [&str; 16] = [
+        const NAMES: [&str; 18] = [
+            "My Index.exe",
+            "Better Discord.lnk",
             "index.js",
             "index.html",
             "Index",
@@ -2640,7 +2676,9 @@ mod tests {
                     "{path}"
                 );
             }
-            for query in ["index", "setup", "disc", "dsicord", "notes", "in", "x", "s"] {
+            for query in [
+                "index", "setup", "disc", "discord", "dsicord", "notes", "in", "x", "s",
+            ] {
                 for fuzzy in [false, true] {
                     let all = ranked(&index, query, fuzzy, None);
                     for limit in [1, 3, 10, 50] {

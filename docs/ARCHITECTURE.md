@@ -368,14 +368,17 @@ where it is has to be asked of the file system.
    the walk, and tests check that the walk agrees with it.
 
    The score is a match class (1000 points each; best first: exact name or
-   stem, prefix, word start, one fuzzy edit, substring, two or more edits)
+   stem, or for an application a stem ending with the query at a word
+   start; prefix, word start, one fuzzy edit, substring, two or more edits)
    plus adjustments that together stay below one class (a const assert):
-   bonuses for an exact whole name, applications (`.exe`, `.lnk`,
-   `.appref-ms`, files only), a `Start Menu\Programs` folder and recent
-   modification; penalties for depth, hidden or system attributes and noisy
-   ancestors (`WinSxS`, `Installer`, `Temp`, `Windows\ServiceProfiles`,
-   `Windows\SoftwareDistribution`, `Users\Default`, `$Recycle.Bin`,
-   `node_modules`, `.git`, `target`; ancestors only, not the record's own name). Ties go to
+   bonuses for an exact whole name (files only), applications (`.exe`,
+   `.lnk`, `.appref-ms`, files only), a `Start Menu\Programs` folder and
+   recent modification (files only); penalties for depth, hidden or system
+   attributes and noisy ancestors (`WinSxS`, `SysWOW64`, `Installer`, `Temp`,
+   `Windows\ServiceProfiles`, `System32\config\systemprofile`,
+   `Windows\SoftwareDistribution`, `Users\Default`, `Microsoft\Windows\Recent`
+   and `WinX`, `$Recycle.Bin`, `node_modules`, `.git`, `target`; ancestors
+   only, not the record's own name). Ties go to
    the shorter name, then the shallower path (fewer components), then the
    lower slot (index order); all three are known without a path. A query that
    is not literal text (none, wildcard) puts all matches in one class.

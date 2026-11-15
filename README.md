@@ -115,21 +115,28 @@ extension equals the query (`discord` finds `Discord.exe`), the name starts
 with the query, the query starts a word (after a character that is not a letter
 or digit, or at a camelCase hump), one typo (only with `--fuzzy`), a plain
 substring, two or more typos. A name equal to the query and a name whose stem
-equals it are one tier. Queries that are not literal text (no query, or a
-wildcard) put every match in one tier.
+equals it are one tier. So is an application (`.exe`, `.lnk`, `.appref-ms`)
+whose name without extension ends with the query at a word start: `chrome`
+finds `Google Chrome.lnk` and `terminal` finds `WindowsTerminal.exe` in the
+top tier, but `notepad` does not put `Notepad++.lnk` there. Queries that are not
+literal text (no query, or a wildcard) put every match in one tier.
 
 Within a tier, results are ordered by adjustments that never outweigh a better
 tier:
 
-- applications (`.exe`, `.lnk`, `.appref-ms`) rank higher, much more so under a
-  `Start Menu\Programs` folder, so the shortcut in the Start Menu comes before a
-  folder with the same name; an exact full-name match gets a small extra bonus;
-- recently modified files rank higher (the bonus fades over a year);
+- applications rank higher, much more so under a `Start Menu\Programs` folder,
+  so the shortcut in the Start Menu and then the program come before a folder
+  with the same name; a file whose full name is the query gets a small extra
+  bonus over one whose stem is (`disc` before `disc.iso`);
+- recently modified files rank higher (the bonus fades over a year); folders
+  get no recency bonus, since a folder's time changes with its contents;
 - deeper paths rank lower, as do hidden and system entries and anything under
-  noisy folders (`\Windows\WinSxS`, `\Windows\Installer`, `\Windows\Temp`,
-  `\Windows\ServiceProfiles`, `\Windows\SoftwareDistribution`,
-  `\Users\Default`, `$Recycle.Bin`, `\AppData\Local\Temp`, `node_modules`,
-  `.git`, `target`).
+  noisy folders (`\Windows\WinSxS`, `\Windows\SysWOW64`, `\Windows\Installer`,
+  `\Windows\Temp`, `\Windows\ServiceProfiles`,
+  `\Windows\System32\config\systemprofile`, `\Windows\SoftwareDistribution`,
+  `\Users\Default`, a profile's `Microsoft\Windows\Recent` and
+  `Microsoft\Windows\WinX`, `$Recycle.Bin`, `\AppData\Local\Temp`,
+  `node_modules`, `.git`, `target`).
 
 `--limit` keeps exactly the best results: every adjustment, the Start Menu
 bonus and the noisy-folder penalty included, counts before a match is kept or
@@ -453,7 +460,8 @@ and their Start Menu shortcuts get a bonus). From 3 characters it also tolerates
 matched as typed. The window opens below the bar as soon as there is text and
 shows up to 8 rows; the list scrolls up to `limit` results. Each row has the
 file's icon, its name, its folder and its type (Application, PDF, Folder and
-so on); hidden and system files are dimmed.
+so on); applications and shortcuts are shown without `.exe`, `.lnk`, `.url` or
+`.appref-ms`, as in the Start menu. Hidden and system files are dimmed.
 
 | Key | Action |
 | --- | --- |

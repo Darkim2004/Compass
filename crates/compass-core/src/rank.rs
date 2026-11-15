@@ -15,16 +15,22 @@
 //! only order names within a class:
 //!
 //! - **class**, best first: exact (the whole name, or its stem: `discord`
-//!   finds `Discord.exe`), prefix, word start (after a character that is
-//!   not a letter or digit, or at a camelCase hump), one fuzzy edit, plain
-//!   substring, two or more fuzzy edits. A query that is not literal text
-//!   (none, or a wildcard) puts every match in one class;
+//!   finds `Discord.exe`; for an application, also a stem that ends with
+//!   the query at a word start: `chrome` finds `Google Chrome.lnk`,
+//!   `terminal` finds `WindowsTerminal.exe`), prefix, word start (after a
+//!   character that is not a letter or digit, or at a camelCase hump), one
+//!   fuzzy edit, plain substring, two or more fuzzy edits. A query that is
+//!   not literal text (none, or a wildcard) puts every match in one class;
 //! - **bonuses**: an exact name over an exact stem, applications
 //!   (`.exe`, `.lnk`, `.appref-ms`) and more so under a Start Menu's
-//!   `Programs` folder, and a recent modification;
+//!   `Programs` folder, and a recent modification. Folders get neither the
+//!   exact-name nor the recency bonus: a folder's name has no extension to
+//!   tell it from a stem, and its modification time changes whenever its
+//!   contents do;
 //! - **penalties**: depth, hidden or system attributes, and ancestors
-//!   that hold noise rather than things people look for (`WinSxS`, the
-//!   recycle bin, temporary files, `node_modules`, `.git`, `target`).
+//!   that hold noise or copies rather than things people look for
+//!   (`WinSxS`, `SysWOW64`, the recycle bin, temporary files, recent-item
+//!   shortcuts, `node_modules`, `.git`, `target`).
 //!
 //! Ties go to the shorter name, then the shallower path, then the lower
 //! slot. Names are compared with `fold`, as everywhere else (see `matcher`).
@@ -41,13 +47,16 @@ use crate::{attribute, fold_chars, fold_eq, Entry};
 /// never add up to this much (checked below), so a better class always
 /// wins.
 const CLASS_STEP: i32 = 1000;
-/// An exact name over a name whose stem is exact. Smaller than the
-/// application bonus: `Discord.lnk` comes before a folder named `Discord`.
+/// A file whose whole name is exact over one whose stem is: `disc` before
+/// `disc.iso`. Folders do not get it, so `Discord.lnk` and `chrome.exe`
+/// come before a folder named `Discord` or `Chrome`.
 const EXACT_NAME_BONUS: i32 = 40;
-const APPLICATION_BONUS: i32 = 60;
+/// Larger than the most recency and depth can give a file over a
+/// shallower or more recent one of the same class.
+const APPLICATION_BONUS: i32 = 100;
 /// Added to `APPLICATION_BONUS` under `Start Menu\Programs`, where an
 /// application's entry point lives (for the machine and for each user).
-const START_MENU_BONUS: i32 = 200;
+const START_MENU_BONUS: i32 = 160;
 /// Most for a file modified now, nothing from `RECENT_DAYS` on, falling
 /// with the logarithm of the age.
 const RECENCY_BONUS: i32 = 60;
@@ -86,15 +95,24 @@ const START_MENU: &[&str] = &["start menu", "programs"];
 /// consecutive folded ancestor names from the top down
 /// (`…\Windows\WinSxS\…`).
 ///
-/// `Users\Default` (the template profile), `Windows\ServiceProfiles` (the
-/// profiles of service accounts) and `Windows\SoftwareDistribution`
-/// (Windows Update's downloads) hold copies of real shortcuts and programs,
-/// seen on a whole C: drive on 2026-11-14 (`docs/BENCHMARKS.md`).
-const NOISY: [&[&str]; 11] = [
+/// `Users\Default` (the template profile), `Windows\ServiceProfiles` and
+/// `System32\config\systemprofile` (the profiles of service accounts and of
+/// LocalSystem) and `Windows\SoftwareDistribution` (Windows Update's
+/// downloads) hold copies of real shortcuts and programs, seen on a whole
+/// C: drive on 2026-11-14 (`docs/BENCHMARKS.md`). So do `Windows\SysWOW64`
+/// (the 32-bit copies of System32's programs) and a profile's
+/// `Microsoft\Windows\WinX` (the Win+X menu's shortcuts), and
+/// `Microsoft\Windows\Recent` holds shortcuts to recently opened documents,
+/// not applications (2026-11-15).
+const NOISY: [&[&str]; 15] = [
     &["windows", "winsxs"],
     &["windows", "installer"],
     &["windows", "serviceprofiles"],
     &["windows", "softwaredistribution"],
+    &["windows", "syswow64"],
+    &["system32", "config", "systemprofile"],
+    &["microsoft", "windows", "recent"],
+    &["microsoft", "windows", "winx"],
     &["users", "default"],
     &["$recycle.bin"],
     &["appdata", "local", "temp"],
@@ -223,7 +241,11 @@ impl<'q> Ranking<'q> {
                 .iter()
                 .any(|extension| fold_eq(extension_of(found.name), extension));
         // Everything known before the ancestors are walked.
-        let mut adjustment = recency_bonus(found.modified, self.now);
+        let mut adjustment = if found.is_dir {
+            0
+        } else {
+            recency_bonus(found.modified, self.now)
+        };
         if application {
             adjustment += APPLICATION_BONUS;
         }
@@ -241,13 +263,21 @@ impl<'q> Ranking<'q> {
                     found.name,
                     query,
                     case_sensitive,
+                    application,
                     self.tolerance,
                     found.distance,
                     needed,
                 ) else {
                     return;
                 };
-                class.weight() + if exact_name { EXACT_NAME_BONUS } else { 0 }
+                // `classify` gave up assuming the bonus: a folder is kept
+                // or dropped by the floor below.
+                class.weight()
+                    + if exact_name && !found.is_dir {
+                        EXACT_NAME_BONUS
+                    } else {
+                        0
+                    }
             }
             None => MatchClass::Substring.weight(),
         } + adjustment;
@@ -364,7 +394,10 @@ fn starts_run(is: impl Fn(&str) -> bool, below: [Option<&str>; 2], run: &[&str])
 }
 
 /// The class of a name the matcher accepted, and whether the whole name is
-/// the query. `query` is folded unless the search is case-sensitive.
+/// the query. `query` is folded unless the search is case-sensitive. The
+/// name of an `application` is also exact when its stem ends with the
+/// query at a word start (`Google Chrome.lnk` for `chrome`), as people name
+/// applications without their vendor (user decision, 2026-11-15).
 /// `tolerance` is the fuzzy part of a ranked fuzzy query, for which
 /// `distance` (what the matcher returned) is zero when the name contains
 /// the query and its edit distance otherwise.
@@ -376,6 +409,7 @@ fn classify(
     name: &str,
     query: &str,
     case_sensitive: bool,
+    application: bool,
     tolerance: Option<&FuzzyMatcher>,
     distance: usize,
     needed: Option<i32>,
@@ -404,7 +438,8 @@ fn classify(
     if hopeless(MatchClass::Exact, 0) {
         return None;
     }
-    if equal(stem_of(name)) {
+    let stem = stem_of(name);
+    if equal(stem) || (application && word_starts(stem).any(|start| equal(&stem[start..]))) {
         return Some((MatchClass::Exact, false));
     }
     if hopeless(MatchClass::Prefix, 0) {
@@ -521,7 +556,9 @@ mod tests {
     use super::*;
 
     fn class(name: &str, query: &str) -> MatchClass {
-        classify(name, query, false, None, 0, None).unwrap().0
+        classify(name, query, false, false, None, 0, None)
+            .unwrap()
+            .0
     }
 
     #[test]
@@ -556,7 +593,7 @@ mod tests {
     #[test]
     fn an_exact_name_is_kept_apart_from_an_exact_stem_and_case_can_count() {
         let classify = |name, query, case_sensitive| {
-            classify(name, query, case_sensitive, None, 0, None).unwrap()
+            classify(name, query, case_sensitive, false, None, 0, None).unwrap()
         };
         assert_eq!(
             classify("Discord", "discord", false),
@@ -574,10 +611,70 @@ mod tests {
     }
 
     #[test]
+    fn an_application_whose_stem_ends_with_the_query_is_exact() {
+        let classify = |name, query, application| {
+            classify(name, query, false, application, None, 0, None).unwrap()
+        };
+        for (name, query) in [
+            ("Google Chrome.lnk", "chrome"),
+            ("Windows PowerShell.lnk", "powershell"),
+            ("Google Chrome.lnk", "google chrome"),
+            ("WindowsTerminal.exe", "terminal"),
+            ("SystemSettings.exe", "settings"),
+            ("01a - Windows PowerShell.lnk", "windows powershell"),
+            ("Microsoft Edge.appref-ms", "edge"),
+        ] {
+            assert_eq!(
+                classify(name, query, true),
+                (MatchClass::Exact, false),
+                "{name}"
+            );
+        }
+        // Only applications, and only the end of the stem at a word start.
+        assert_eq!(
+            classify("Google Chrome.txt", "chrome", false).0,
+            MatchClass::WordStart
+        );
+        assert_eq!(
+            classify("Notepad++.lnk", "notepad", true).0,
+            MatchClass::Prefix
+        );
+        assert_eq!(
+            classify("Windows PowerShell (x86).lnk", "powershell", true).0,
+            MatchClass::WordStart
+        );
+        assert_eq!(
+            classify("windowsterminal.exe", "terminal", true).0,
+            MatchClass::Substring
+        );
+        // Case can count.
+        let sensitive = |query| {
+            super::classify("Google Chrome.lnk", query, true, true, None, 0, None)
+                .unwrap()
+                .0
+        };
+        assert_eq!(sensitive("Chrome"), MatchClass::Exact);
+        assert_ne!(sensitive("chrome"), MatchClass::Exact);
+        // Given up on like any exact match.
+        assert_eq!(
+            super::classify(
+                "Google Chrome.lnk",
+                "chrome",
+                false,
+                true,
+                None,
+                0,
+                Some(MatchClass::Exact.weight() + 1)
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn fuzzy_matches_are_classified_by_their_distance() {
         let fuzzy = FuzzyMatcher::new("discord", 2, false);
         let classify = |name, distance| {
-            classify(name, "discord", false, Some(&fuzzy), distance, None)
+            classify(name, "discord", false, false, Some(&fuzzy), distance, None)
                 .unwrap()
                 .0
         };
@@ -592,19 +689,19 @@ mod tests {
     fn classification_gives_up_once_only_weaker_classes_remain() {
         let needed = Some(MatchClass::Prefix.weight());
         assert_eq!(
-            classify("Discord.exe", "disc", false, None, 0, needed),
+            classify("Discord.exe", "disc", false, false, None, 0, needed),
             Some((MatchClass::Prefix, false))
         );
         assert_eq!(
-            classify("my disc.iso", "disc", false, None, 0, needed),
+            classify("my disc.iso", "disc", false, false, None, 0, needed),
             None
         );
         assert_eq!(
-            classify("disc", "disc", false, None, 0, Some(5_040)),
+            classify("disc", "disc", false, false, None, 0, Some(5_040)),
             Some((MatchClass::Exact, true))
         );
         assert_eq!(
-            classify("disc.iso", "disc", false, None, 0, Some(5_001)),
+            classify("disc.iso", "disc", false, false, None, 0, Some(5_001)),
             None
         );
     }
@@ -711,6 +808,23 @@ mod tests {
             walk("C:\\Windows\\SoftwareDistribution\\Download\\x\\Taskmgr.exe"),
             (false, true)
         );
+        // 32-bit copies, the LocalSystem profile, recent-item and Win+X
+        // shortcuts.
+        let copies = [
+            "C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe",
+            "C:\\Windows\\System32\\config\\systemprofile\\AppData\\Roaming\\x.lnk",
+            "C:\\Users\\a\\AppData\\Roaming\\Microsoft\\Windows\\Recent\\settings.lnk",
+            "C:\\Users\\a\\AppData\\Local\\Microsoft\\Windows\\WinX\\Group3\\01a - Windows PowerShell.lnk",
+        ];
+        for copy in copies {
+            assert_eq!(walk(copy), (false, true), "{copy}");
+        }
+        assert_eq!(
+            walk("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+            (false, false)
+        );
+        assert_eq!(walk("C:\\Users\\a\\Recent\\x.lnk"), (false, false));
+        assert_eq!(walk("C:\\x\\config\\systemprofile\\x.lnk"), (false, false));
         assert_eq!(walk("C:\\Users\\a\\Default\\x.txt"), (false, false));
         assert_eq!(walk("C:\\Users\\Default User\\x.txt"), (false, false));
         assert_eq!(walk("C:\\Windows\\x\\Temp\\x.log"), (false, false));
