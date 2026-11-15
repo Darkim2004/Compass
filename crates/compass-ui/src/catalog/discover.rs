@@ -10,6 +10,7 @@
 //! The thread is in a COM apartment only while it builds, so it never sits
 //! in one without pumping messages.
 
+use super::shortcut::Root;
 use super::{alias, build, shortcut, Alias, Catalog, ShellApp, Shortcut, Source};
 use crate::actions::Apartment;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -25,8 +26,9 @@ use windows::Win32::Storage::EnhancedStorage::{
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
 use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2,
-    SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_Desktop, FOLDERID_PublicDesktop, IEnumShellItems,
+    IShellItem, IShellItem2, SHGetKnownFolderItem, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
 
 /// How old a catalog may be before showing the window rebuilds it.
@@ -35,7 +37,7 @@ const STALE_AFTER: Duration = Duration::from_secs(600);
 /// The Shell, the file system and the user's environment.
 pub struct Shell {
     aliases: Option<PathBuf>,
-    start_menus: Vec<PathBuf>,
+    shortcuts: Vec<Root>,
 }
 
 impl Shell {
@@ -43,16 +45,42 @@ impl Shell {
         let under = |variable: &str, rest: &str| {
             std::env::var_os(variable).map(|base| PathBuf::from(base).join(rest))
         };
+        let root =
+            |folder: Option<PathBuf>, depth: usize| folder.map(|folder| Root { folder, depth });
         Self {
             aliases: under("LOCALAPPDATA", "Microsoft\\WindowsApps"),
-            start_menus: [
-                under("ProgramData", "Microsoft\\Windows\\Start Menu\\Programs"),
-                under("APPDATA", "Microsoft\\Windows\\Start Menu\\Programs"),
+            shortcuts: [
+                root(
+                    under("ProgramData", "Microsoft\\Windows\\Start Menu\\Programs"),
+                    12,
+                ),
+                root(
+                    under("APPDATA", "Microsoft\\Windows\\Start Menu\\Programs"),
+                    12,
+                ),
+                // Quick Launch holds the taskbar's pins (`User Pinned\TaskBar`)
+                // and the shortcuts apps leave there.
+                root(
+                    under("APPDATA", "Microsoft\\Internet Explorer\\Quick Launch"),
+                    3,
+                ),
+                // The desktops themselves, not their folders.
+                root(known_folder(&FOLDERID_Desktop), 0),
+                root(known_folder(&FOLDERID_PublicDesktop), 0),
             ]
             .into_iter()
             .flatten()
             .collect(),
         }
+    }
+}
+
+/// Where a known folder is (the desktop may have moved to OneDrive).
+fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    // SAFETY: no token; the string the Shell allocates is freed by `take`.
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        Some(PathBuf::from(take(path))).filter(|path| !path.as_os_str().is_empty())
     }
 }
 
@@ -80,7 +108,26 @@ impl Source for Shell {
     }
 
     fn shortcuts(&mut self, problems: &mut Vec<String>) -> Vec<Shortcut> {
-        shortcut::read_all(&self.start_menus, problems)
+        shortcut::read_all(&self.shortcuts, problems)
+    }
+
+    fn squirrel_versions(&mut self, folder: &str) -> Vec<String> {
+        let folder = PathBuf::from(folder);
+        if !folder.join("Update.exe").is_file() {
+            return Vec::new();
+        }
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| {
+                name.get(..4)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("app-"))
+            })
+            .collect()
     }
 }
 
@@ -273,6 +320,48 @@ mod tests {
 
     /// The real catalog of this machine:
     /// `cargo test -p compass-ui live_catalog -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "reads this machine's Start menu, packages and aliases"]
+    fn live_results_on_this_machine() {
+        let catalog = build_now();
+        let queries = std::env::var("COMPASS_LIVE_QUERIES")
+            .unwrap_or_else(|_| "chrome,discord,notepad".into());
+        for query in queries.split(',') {
+            println!("== {query} (raw rows a shown app would claim)");
+            if let crate::search::Outcome::Ok { entries, .. } =
+                crate::search::run(query, 50, true, &Catalog::default())
+            {
+                for (rank, row) in entries.iter().enumerate().take(6) {
+                    println!("  raw {rank}: {}", row.path);
+                }
+                for row in &entries {
+                    if let Some(app) = catalog.app_of(&row.path) {
+                        println!("  {}  <- {} [{}]", row.path, app.name, app.id);
+                    }
+                }
+            }
+            println!("== {query}");
+            match crate::search::run(query, 50, true, &catalog) {
+                crate::search::Outcome::Ok { entries, .. } => {
+                    for row in entries.iter().take(15) {
+                        if row.app {
+                            println!("  APP  {}  [{}]", row.name, row.path);
+                        } else {
+                            println!("       {}", row.path);
+                        }
+                    }
+                }
+                other => println!("  {other:?}"),
+            }
+        }
+        for app in &catalog.apps {
+            let name = app.name.to_lowercase();
+            if name.contains("chrome") || name.contains("discord") || name.contains("blocco") {
+                println!("{app:#?}");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "reads this machine's Start menu, packages and aliases"]
     fn live_catalog_on_this_machine() {

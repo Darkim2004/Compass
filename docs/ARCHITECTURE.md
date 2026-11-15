@@ -1567,17 +1567,29 @@ TypeScript and Tailwind v4, in the system's WebView2.
     execution aliases from its `AppxManifest.xml` (`notepad` for "Blocco
     note"), and the program of a desktop app started without arguments;
   - `duplicates`: the raw files that verifiably are the app, answered by
-    `Catalog::index_of`. They are a Start Menu shortcut with the same target
-    and arguments, the program of an app without arguments, a package's own
-    executable, and an alias in `%LOCALAPPDATA%\Microsoft\WindowsApps` whose
-    `IO_REPARSE_TAG_APPEXECLINK` data names the app's AUMID.
+    `Catalog::index_of`. They are:
+    - a shortcut (Start Menus, Quick Launch with the taskbar's pins, the
+      user's and the public desktop) with the same target and arguments, or
+      that records the app's AUMID (`System.AppUserModel.ID`, as Chrome's
+      shortcuts do);
+    - the program of an app without arguments;
+    - a package's own executable;
+    - an alias in `%LOCALAPPDATA%\Microsoft\WindowsApps` whose
+      `IO_REPARSE_TAG_APPEXECLINK` data names the app's AUMID.
+
+    Squirrel installs (Discord, Slack, Teams) are seen through:
+    `<folder>\Update.exe --processStart X.exe` (and nothing else) counts as
+    the stub `<folder>\X.exe` without arguments. Where `<folder>` holds
+    `Update.exe`, each `app-<version>\X.exe` is a duplicate of that stub's
+    app.
 
   `manifest.rs`, `alias::parse`, `shortcut::expand_variables` and `build`
   are pure and tested against a fake `Source`. `discover.rs` is the Shell
   side, and `CatalogHandle` runs it on its own thread. That thread builds
   at startup, and again when the window is shown with a catalog older than
   10 minutes. It is in a COM apartment only while it builds; nothing waits
-  for it. Shortcuts are read with `IShellLinkW` without `Resolve`. A failing
+  for it. Shortcuts are read with `IShellLinkW` without `Resolve`, a fresh
+  object for each (a reused one kept the previous shortcut's AUMID). A failing
   item is skipped and noted in `problems`. On the development machine:
   170 apps, about 1 s in a debug build, about 2 MB of private bytes in the
   launcher process.

@@ -231,7 +231,7 @@ fn has_wildcard(query: &str) -> bool {
 
 /// Build, validate locally and send one search, then merge the catalog's
 /// apps into the answer.
-fn run(text: &str, limit: usize, fuzzy: bool, catalog: &Catalog) -> Outcome {
+pub(crate) fn run(text: &str, limit: usize, fuzzy: bool, catalog: &Catalog) -> Outcome {
     let Some(request) = build_request(text, limit, fuzzy) else {
         return Outcome::Empty;
     };
