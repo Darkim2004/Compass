@@ -32,6 +32,11 @@ export const CATEGORY_EXTENSIONS: Record<string, readonly string[]> = {
   'System file': ['sys', 'drv', 'cpl', 'scr', 'mui', 'cat'],
 }
 
+// Extensions a row does not show (issue #6): the type label and the icon
+// already say what the file is, and Explorer and the Start menu hide them
+// for shortcuts. Searching still matches the real name.
+export const HIDDEN_EXTENSIONS: readonly string[] = ['exe', 'appref-ms', 'lnk', 'url']
+
 const BY_EXTENSION = new Map<string, string>()
 for (const [label, extensions] of Object.entries(CATEGORY_EXTENSIONS)) {
   for (const extension of extensions) BY_EXTENSION.set(extension, label)
@@ -48,4 +53,13 @@ export function typeLabel(entry: { path: string; name: string; is_dir: boolean }
   const extension = entry.name.slice(dot + 1).toLowerCase()
   if (extension === 'lnk') return IN_START_MENU.test(entry.path) ? 'Application' : 'Shortcut'
   return BY_EXTENSION.get(extension) ?? 'File'
+}
+
+/** The name a row shows: without the extension for applications and shortcuts (`Google Chrome`). */
+export function displayName(entry: { name: string; is_dir: boolean }): string {
+  if (entry.is_dir) return entry.name
+  const dot = entry.name.lastIndexOf('.')
+  // A leading dot starts the name, not an extension (`.lnk` stays).
+  if (dot <= 0) return entry.name
+  return HIDDEN_EXTENSIONS.includes(entry.name.slice(dot + 1).toLowerCase()) ? entry.name.slice(0, dot) : entry.name
 }
