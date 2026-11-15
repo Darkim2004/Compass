@@ -1598,9 +1598,12 @@ TypeScript and Tailwind v4, in the system's WebView2.
   then a second one 10 s later unless another change comes first: the
   Shell lists a new shortcut in its app list about 3 s after the file
   appears (2.8 s measured), so the first rebuild can still see the old list.
-  The folders stay watched between the two. The notifications are opened
-  again for every wait, so a folder deleted and created again, or one
-  created later, is still watched. Measured in the real window: a shortcut
+  The folders stay watched between the two. The notifications stay open
+  and are re-armed after each signal (`FindNextChangeNotification`, which
+  keeps a change made before the re-arm); opening them for every wait lost
+  such changes (seen in CI). They are opened again after a failure, and
+  every 60 s of quiet while some folder is missing, so one created later is
+  watched too. Measured in the real window: a shortcut
   added to the Start Menu shows as an app about 13 s later, and one deleted
   goes about 13 s later. Shortcuts are read with `IShellLinkW` without `Resolve`, a fresh
   object for each (a reused one kept the previous shortcut's AUMID). A failing
