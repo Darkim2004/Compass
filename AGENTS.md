@@ -261,8 +261,10 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   when it verifiably is an app shown, and leaves file searches (a wildcard,
   a name with an extension) alone. An app row is `app: true` with the path
   `shell:AppsFolder\<launch name>`; `actions::is_app` routes it, and the icon
-  comes from that shell item. Phases 1 and 2 are done; the rest of Phase 3
-  (alternatives) and Phases 4 and 5 are left.
+  comes from that shell item. `catalog/watch.rs` rebuilds the catalog when
+  apps come or go; without the service, the apps that match still answer
+  (`apps_alone`, an incomplete `ok` with a warning). "Show alternatives" was
+  dropped (user decision, 2026-11-15).
 - **Actions** (`actions.rs`) run on blocking threads, report a vanished
   path before asking the shell, and return sentences for the window's error
   row; a success hides the window. **Shell icons** (`shell_icon.rs`) must
@@ -319,9 +321,9 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   holds about 110 MB of private bytes while hidden (55 MB working set; #4,
   browser, network and storage processes are about 50 MB of it); the
   one-second refresh never stops
-  under a lasting warning (#5); app rows (#16) have no "Show alternatives",
-  the catalog is refreshed only on show when older than 10 minutes (no
-  change notifications), and app rows appear only with an `ok` reply. Step 4
+  under a lasting warning (#5); the catalog (#16) does not see a shortcut
+  edited in place until the window is shown 10 minutes later, nor apps from
+  App Paths or `PATH`. Step 4
   (inline flags, chips,
   completion) is not started.
 - Linux: move `state`, `delta`, `scope`, `persistence` out of `windows/`;

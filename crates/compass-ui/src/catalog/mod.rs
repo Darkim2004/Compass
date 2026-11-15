@@ -24,6 +24,8 @@ pub mod alias;
 pub mod discover;
 pub mod manifest;
 pub mod shortcut;
+#[cfg(windows)]
+pub mod watch;
 
 use compass_core::path_identity_key;
 use std::collections::HashMap;

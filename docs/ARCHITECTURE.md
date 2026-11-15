@@ -1401,7 +1401,7 @@ module):
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
 | compass-ui | 41 tests and one ignored. `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, and only the newest waiting request runs. `layout`: placement and fitting at several screen sizes and scales. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. The ignored one is the clipboard round trip, which would overwrite the clipboard. |
 | ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 20 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry, status messages), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
-| launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, rows, keys, mouse, states, failed actions, Esc, reopening), `check-service.mjs` (not running, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
+| launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, rows, keys, mouse, states, failed actions, Esc, reopening), `check-service.mjs` (not running, applications without the service, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
 | install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). |
 
 `scripts/smoke-test.ps1` uses already-built binaries (`-BuildDir`, by default
@@ -1586,9 +1586,23 @@ TypeScript and Tailwind v4, in the system's WebView2.
   `manifest.rs`, `alias::parse`, `shortcut::expand_variables` and `build`
   are pure and tested against a fake `Source`. `discover.rs` is the Shell
   side, and `CatalogHandle` runs it on its own thread. That thread builds
-  at startup, and again when the window is shown with a catalog older than
-  10 minutes. It is in a COM apartment only while it builds; nothing waits
-  for it. Shortcuts are read with `IShellLinkW` without `Resolve`, a fresh
+  at startup, and again when apps come or go, or when the window is shown
+  with a catalog older than 10 minutes. It is in a COM apartment only while
+  it builds; nothing waits for it.
+
+  `watch.rs` waits on change notifications (names only: files and folders
+  created, deleted or renamed) for the Start Menus, Quick Launch, the
+  desktops, the execution aliases, and `%LOCALAPPDATA%\Packages`, which
+  gets a folder for each package registered for the user. After a change it
+  waits until the folders have been quiet for 2 s and asks for a rebuild,
+  then a second one 10 s later unless another change comes first: the
+  Shell lists a new shortcut in its app list about 3 s after the file
+  appears (2.8 s measured), so the first rebuild can still see the old list.
+  The folders stay watched between the two. The notifications are opened
+  again for every wait, so a folder deleted and created again, or one
+  created later, is still watched. Measured in the real window: a shortcut
+  added to the Start Menu shows as an app about 13 s later, and one deleted
+  goes about 13 s later. Shortcuts are read with `IShellLinkW` without `Resolve`, a fresh
   object for each (a reused one kept the previous shortcut's AUMID). A failing
   item is skipped and noted in `problems`. On the development machine:
   170 apps, about 1 s in a debug build, about 2 MB of private bytes in the
@@ -1783,7 +1797,13 @@ and `capabilities/default.json` still grants `core:default` only.
    own error or any other failure is `failed`; a local validation failure is
    `invalid`; no query is `empty`. A reply that completes is `ok`, with the
    service's `complete` flag and warnings.
-   **Apps (issue #16).** An `ok` reply is merged with the application catalog
+   **Apps (issue #16).** When the service is not running, not responding or
+   failed, the apps that match still answer (`apps_alone`). The reply is
+   `ok` but incomplete, with the warning "The Compass service is not
+   running: only applications are shown" (or "is not responding", "The
+   search failed"), so the page keeps retrying and the files come back with
+   the service. With no app to show, the failure stands as it is.
+   An `ok` reply is merged with the application catalog
    (`merge`, `catalog/`), unless the query asks for files: a wildcard, or a
    name with an extension (`notepad.exe`, `report.pdf`; `python 3.14` is not
    one).
