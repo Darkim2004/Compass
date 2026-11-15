@@ -59,6 +59,10 @@ graph TD
 | `compass-service` | core, windows | The host: Windows service (SCM) integration, the foreground development host, the indexing worker, change tracking, persistence, the named-pipe server and client, and installation. Also a library, so the CLI can reuse its IPC client. |
 | `compass-cli` | core, service | The `compass` command: argument parsing, local query validation, sending requests, formatting output, exit codes. |
 
+A fifth crate, `compass-ui`, is the graphical launcher (§13). It is a client of
+the host like the CLI, with its own executable and a web page in `ui/`; the rest
+of this document is about the four crates above.
+
 The host runs in one of two modes:
 
 - **Installed service**: registered with the Windows Service Control Manager
@@ -1392,6 +1396,9 @@ module):
 | windows | USN record parsing (including malformed and unpaired-surrogate records), the `FSCTL_*` codes against the Windows SDK, when a journal continues from a cursor, file-ID resolution, the batch directory listing (file references, hard links sharing an ID, listed metadata against a metadata read, metadata by file ID, directories larger than one buffer, paths beyond `MAX_PATH`), walker exclusions (case-insensitive, below a directory), symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus an ignored live NTFS test that needs elevation. |
 | service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan), warning limits, tree derivation over the index, hard-link bookkeeping, entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and the resumable mark, partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file), the scope note, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
+| compass-ui | 41 tests and one ignored. `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, and only the newest waiting request runs. `layout`: placement and fitting at several screen sizes and scales. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. The ignored one is the clipboard round trip, which would overwrite the clipboard. |
+| ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 20 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry, status messages), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
+| launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, rows, keys, mouse, states, failed actions, Esc, reopening), `check-service.mjs` (not running, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
 | install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). |
 
 `scripts/smoke-test.ps1` uses already-built binaries (`-BuildDir`, by default
@@ -1487,11 +1494,12 @@ See [AGENTS.md](../AGENTS.md) for the full list of priorities.
 ## 13. `compass-ui` and `ui/`: the launcher
 
 The launcher is a separate program from the host and the CLI. It runs as the
-signed-in user, in the user's session, and today it does not talk to the
-service at all: it is the window shell of Step 2 in `plan.md` (a hidden,
-resident search bar that a global hotkey shows). Searching through the service
-pipe, as an ordinary client like the CLI, comes with Step 3; nothing is added
-to the pipe protocol for it.
+signed-in user, in the user's session: a hidden, resident search bar that a
+global hotkey shows, which searches through the service pipe as an ordinary
+client like the CLI and can open, reveal or copy what it finds. It uses the
+existing `Search` request and nothing is added to the pipe protocol for it
+(§10 applies: it can read what any local user can). This is Steps 2 and 3 of
+`plan.md`; inline filters and completion (Step 4) do not exist yet.
 
 The Rust side is `crates/compass-ui`, built on Tauri 2. The Tauri dependencies
 are `cfg(windows)` and `build.rs` runs `tauri_build` only for a Windows target,
@@ -1502,32 +1510,82 @@ TypeScript and Tailwind v4, in the system's WebView2.
 ### 13.1 Rust modules
 
 - `main.rs` chooses `shell::run` on Windows. In release builds it uses the
-  Windows GUI subsystem (no console).
-- `settings.rs` is the one module without Tauri types. It reads
-  `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`, `limit`,
-  `autostart`), creates it with defaults when missing, takes the default for a
-  missing or invalid field and returns a problem text for the notification. It
-  also normalizes hotkeys (`Win`, `Windows` and `Meta` become `Super` for the
-  parser), lists the candidates (the configured one, `Win+Alt+Space`,
-  `Ctrl+Alt+Space`) and decides whether the executable is an installed copy
-  (`is_installed`).
+  Windows GUI subsystem (no console). `layout`, `search` and `settings` have no
+  Tauri or Windows types and compile everywhere, so their tests also run on
+  Linux; `actions`, `shell` and `shell_icon` are `cfg(windows)`.
+- `settings.rs` reads `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`,
+  `limit`, `autostart`, `fuzzy`), creates it with defaults when missing, takes
+  the default for a missing or invalid field and returns a problem text for the
+  notification. `limit` is 1 to 200 (`MAX_LIMIT`: the list is plain DOM, not
+  virtualized); a larger value becomes 200 and is reported. `fuzzy` (default
+  true) is typo tolerance for plain query text. The module also normalizes
+  hotkeys (`Win`, `Windows` and `Meta` become `Super` for the parser), lists the
+  candidates (the configured one, `Win+Alt+Space`, `Ctrl+Alt+Space`) and decides
+  whether the executable is an installed copy (`is_installed`). The file is
+  read once, at start.
+- `layout.rs` holds the window's numbers: width 680, the bar 56, rows of 40
+  with 8 above and below, the footer 40, at most 8 rows (an expanded window of
+  8 rows is 432 logical px; `ui/src/theme.css` uses the same values).
+  `fitted_rows` reduces the rows to what a monitor's work area allows (never
+  below one, keeping an 8 px margin at the top and bottom), and
+  `window_position` gives the top-left corner: centred horizontally, the top at
+  22 % of the work area but raised so the window stays inside it, never above
+  the top margin. It is pure arithmetic, tested without a window.
+- `search.rs` turns what was typed into a request and runs it (§13.4).
+  `build_request` makes a ranked `SearchRequest` for files and folders
+  (`rank`, `kind: any`, the settings' `limit`), with fuzzy on only for plain
+  text: the core rejects fuzzy for a wildcard query (`*`, `?`, `[`, `{`), so the
+  builder turns it off there; an empty text builds nothing. `run` validates the
+  request locally with the core (an invalid one is not sent) and sends it with
+  `compass_service::request_with_timeout` and a total deadline of 2 s.
+  `Searcher` is the one worker thread and its slot of one waiting request.
+- `actions.rs` is what a result can be asked to do: `open` (`ShellExecuteExW`
+  with the default verb and the item's folder as working directory; "Open
+  with" when nothing is associated; a cancelled prompt is not an error),
+  `reveal` (`SHOpenFolderAndSelectItems`; files, folders and drive roots) and
+  `copy_path` (the clipboard as `CF_UNICODETEXT`, prepared before the clipboard
+  is emptied, with a few retries when another program holds it). A path that no
+  longer exists is reported before the Shell is asked, since the index can be a
+  moment behind the disk. The functions run on blocking threads, each in its
+  own single-threaded COM apartment (`Apartment`), and fail with a sentence for
+  the window's error row.
+- `shell_icon.rs` serves Windows shell icons to the page through the
+  asynchronous `icon://` URI scheme (§13.5).
 - `shell.rs` builds the application and owns its behaviour:
   - plugins: single-instance (first, so a second launch only shows the
-    window), global-shortcut, autostart, opener and notification;
+    window), global-shortcut, autostart, opener and notification; and the
+    asynchronous `icon` URI scheme, handed to `shell_icon::Icons`;
   - the window comes from `tauri.conf.json` (hidden, undecorated,
     transparent, shadow, always on top, no taskbar button, 680x56 logical
-    px). `show` places it (centred on the monitor under the cursor, top at 22 %
-    of the work area but raised so the window and an 8 px margin stay inside
-    the work area, never above the top margin: `window_position`; size fixed
-    by equal minimum and maximum sizes), shows
-    and focuses it and emits `compass://shown`. The window is `resizable` only
-    because a non-resizable undecorated window keeps a dialog frame that
-    breaks the Acrylic tint, so `forbid_resizing` removes Tauri's edge drag
-    strip and makes every sizing hit test answer `HTBORDER`;
+    px). `show` places it on the monitor under the cursor from the *fitted
+    expanded* geometry (`layout::fitted_rows` and `window_position`, above), so
+    the bar is at the same place whether the window shows only the bar or the
+    rows too, and the expanded window always fits the work area. It sizes it
+    for its current state, remembered in `Geometry` (expanded or not, and the
+    fitted expanded height), by equal minimum and maximum sizes
+    (`set_fixed_size`), shows and focuses it and emits `compass://shown`. The
+    window is `resizable` only because a non-resizable undecorated window
+    keeps a dialog frame that breaks the Acrylic tint, so `forbid_resizing`
+    removes Tauri's edge drag strip and makes every sizing hit test answer
+    `HTBORDER`;
   - it hides on focus loss and when closing is requested (the close is
-    prevented, so the window stays resident). The run loop ignores an exit
+    prevented, so the window stays resident). Every hide goes through
+    `hide_window`, which emits `compass://hidden` so that the page stops
+    retrying and drops what it was waiting to do. The run loop ignores an exit
     request without an explicit exit code, so only the tray's Quit ends the
-    process;
+    process. If the environment variable `COMPASS_UI_STAY_OPEN` is set (to
+    anything), losing focus does not hide the window: the window scripts use it
+    to drive the page from outside (DEVELOPMENT.md);
+  - the commands of §13.3: `search` hands the page's text to the `Searcher`
+    started at setup with the settings' `limit` and `fuzzy` (the answer goes
+    out as `compass://results`; if the worker thread cannot start, a
+    notification says searching is unavailable); `set_expanded` resizes the
+    window between the bar and the bar plus rows and footer; `open`, `reveal`
+    and `copy_path` run an `actions` function on a blocking thread and hide
+    the window when it worked, or reject with the reason when it did not;
+    `open_settings` is the footer's gear and the tray's item: it hides the
+    window, recreates the settings file from the settings in effect if it was
+    deleted, and opens it, with a notification on failure;
   - the hotkey toggles the window; registration tries the candidates in order
     and reports why earlier ones failed through a notification and stderr;
   - the tray (Show, Open settings file, Quit; left click shows) names the
@@ -1542,16 +1600,85 @@ TypeScript and Tailwind v4, in the system's WebView2.
 
 ### 13.2 The page
 
-- `App.tsx` holds the query. On `compass://shown` it focuses the input and
-  selects its text. Esc clears a non-empty query and otherwise calls the
-  `hide` command. It applies the appearance given by the `appearance` command
-  (called at start, because the event may fire before the page listens) and by
-  the `compass://appearance` event: a `data-theme` attribute when a theme is
-  forced, and a `no-backdrop` class when there is no Acrylic, which makes the
-  page paint a solid surface. Outside Tauri (plain `npm run dev` in a browser)
-  the calls fail and a warning is logged once.
-- `components/SearchBar.tsx` is the 56 px bar: the compass icon (inlined SVG,
-  following the text colour) and the input.
+The page keeps its logic out of the components: a pure state machine decides,
+a small store runs what it asks for, and the components only draw.
+
+- `types.ts` holds the payload types of the contract with Rust (`Appearance`,
+  `Entry`, `SearchReply`) and imports nothing, so the Node check scripts can
+  use it. `api.ts` wraps the commands and events with those types. Outside
+  Tauri (plain `npm run dev` in a browser) every call fails and a warning is
+  logged once.
+- `search.ts` is the state machine: `step(state, event)` returns the new state
+  and a list of effects, and imports nothing at run time. It has four counters:
+  the *revision* (raised every time the trimmed query changes), the *seq* (the
+  number of one `search` call; only the latest is awaited), the *session*
+  (raised every time the window is shown) and an *action epoch* (so that the
+  failure of an old action is not shown against a newer query). The state is
+  the text and query, the rows shown with the revision they answer, the
+  selection, the request awaited, the deferred Enter and the action error.
+  - Events: `input`, `reply`, `retry`, `shown`, `hidden`, `move` (arrows,
+    PgUp, PgDn), `hover`, `click`, `enter`, `reveal`, `copyPath`, `escape`,
+    `actionFailed`.
+  - Effects: `search` (text and seq), `setExpanded`, `open`, `reveal`,
+    `copyPath` (path and epoch) and `hide`. The window is expanded exactly when
+    the query is not empty.
+  - Rules it enforces: a reply is used only if its `seq` is the one awaited,
+    so a stale one is dropped; old rows stay while a newer query runs (no
+    flicker), and a click on one opens it; Enter acts at once only on rows of
+    the current revision, otherwise it is remembered as a *deferred Enter*,
+    bound to the revision and the session, which fires when that reply comes and
+    is dropped by a changed query, Esc, hiding, moving the selection, or a
+    failed request; a reply to a new revision selects the first row, while a
+    refresh of the same revision (the rerun on show, the retry) keeps the
+    selected entry by path and the scroll; Esc clears a non-empty text, then
+    hides; `wantsRetry` says when the same query is sent again (§13.4).
+  - `scripts/check-search.ts` drives it through 20 scenarios under plain Node.
+- `store.ts` holds the one state, runs the effects through `api.ts` and owns
+  the retry timer (`RETRY_MS`, 1 s). Components read it with
+  `useSyncExternalStore` and handlers call `dispatch`, so none closes over a
+  stale state. A `search` command that fails outright becomes a `failed` reply
+  so that the query is not left pending. `connect` attaches the shell's events
+  and tells Rust the size the page is in (after a reload, Rust may still hold
+  the previous page's size).
+- `App.tsx` handles the keys (Up, Down, PgUp, PgDn, Enter, Ctrl+Enter,
+  Ctrl+Shift+C, Esc; Tab only keeps the focus until Step 4 gives it a meaning;
+  typing while something else has the focus goes to the input), applies the
+  appearance given by the `appearance` command (called at start, because the
+  event may fire before the page listens) and the `compass://appearance` event
+  (a `data-theme` attribute when a theme is forced, and a `no-backdrop` class
+  when there is no Acrylic, which makes the page paint a solid surface), and
+  turns the state's counters into focus and scrolling.
+- Components (`components/`): `SearchBar` is the 56 px bar (the compass icon,
+  inlined SVG following the text colour, and the input). `ResultList` is the
+  plain DOM list, or one muted row for a message ("No matches", "The Compass
+  service is not running", "... not responding", or the text of an invalid or
+  failed search). `ResultRow` is a 40 px row: icon, name (dimmed for hidden or
+  system files), the folder with a middle ellipsis (`paths.ts`) and the type
+  label (`fileTypes.ts`, one editable table). A mouse move selects a row only
+  against a known earlier position of the pointer, forgotten when the pointer
+  leaves the window and when the window is shown; otherwise a window that opened
+  or grew under a still pointer selected the row beneath it. `Footer` has the
+  gear, the incomplete-results warning (the reply's first warning, the rest as
+  a tooltip, or "Results may be incomplete" when it carries none) and the key
+  hints (`Keycap`). An action error shows as a row above the list.
+- Icons. `icons/` resolves a row's icon from the file name (`index.ts`): exact
+  name, then extension (the longest compound first), then, for folders, the
+  folder name, then the generic icon, from `material-icon-theme` (5.40.0).
+  `scripts/gen-icons.ts` writes the lookup (`icons/manifest.json`, through the
+  package's `generateManifest` and a table from extensions to the language ids
+  the theme uses for most source files) and copies the SVGs it can return to
+  `public/material-icons/`; both are generated and ignored by git, and
+  `npm run dev`, `build` and `typecheck` run it first. Rows paint with the
+  theme icon at once. For the extensions with icons of their own (`.exe .lnk
+  .url .appref-ms .ico .msi .cpl .scr`) and drive roots, `nativeIcons.ts` and
+  `visibility.ts` (an `IntersectionObserver` on the list) ask the `icon://`
+  scheme for the shell icon only when the row becomes visible, once per URL,
+  and keep the theme icon if it fails. `scripts/check-icons.ts` checks the
+  lookup and the labels.
+- `measure.ts` installs `window.__compass`, with `replay(texts)` (sets each
+  text through the page's own change handler and times it to the paint of its
+  reply) and `state()` (a snapshot). The benchmark and the window scripts use
+  it.
 - `theme.css` defines the colour tokens (light, dark through
   `prefers-color-scheme`, and the explicit `data-theme` overrides), the fonts
   (Segoe UI Variable) and the sizes as Tailwind theme values. The page
@@ -1560,21 +1687,130 @@ TypeScript and Tailwind v4, in the system's WebView2.
 
 ### 13.3 Between page and Rust
 
-| Name | Direction | Meaning |
+The payload types are `ui/src/types.ts` on the page and `shell.rs` and
+`search.rs` in Rust (the replies are serialized to exactly that shape; a test
+pins it). Commands report a failure by rejecting with a plain string.
+
+| Name | Direction | Payload and meaning |
 | --- | --- | --- |
-| `hide` (command) | page to Rust | Hide the window. |
+| `hide` (command) | page to Rust | No payload. Hide the window (and emit `compass://hidden`). |
 | `appearance` (command) | page to Rust | Returns `{ theme, backdrop }`: `theme` is `light`, `dark` or null to follow Windows. |
-| `compass://shown` (event) | Rust to page | The window was just shown: focus the input and select the query. |
+| `search` (command) | page to Rust | `{ text, seq }`. Returns at once; the answer comes as `compass://results` with the same `seq`. A request overtaken before it started is never answered. |
+| `set_expanded` (command) | page to Rust | `{ expanded }`. Size the window as the bar alone (56 px) or as bar, rows and footer; the top stays where `show` put it. |
+| `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path }`. Resolve once the action has worked (the window is then hidden); reject with a sentence for the error row. |
+| `open_settings` (command) | page to Rust | No payload. Open `ui-settings.json` (the footer's gear). |
+| `compass://shown` (event) | Rust to page | No payload. The window was just shown: focus the input and select the query, search it again. |
+| `compass://hidden` (event) | Rust to page | No payload. The window was hidden by any route: stop retrying, drop a deferred Enter. |
 | `compass://appearance` (event) | Rust to page | The same `{ theme, backdrop }`, sent at startup. |
+| `compass://results` (event) | Rust to page | `{ seq, status, ... }`, flat. `status` is `ok` (with `entries`, `complete`, `warnings`), `empty` (nothing to search for), `invalid`, `not_running`, `not_responding` or `failed` (each with `message`). An entry is `{ path, name, is_dir, attributes, modified }` (Windows attribute bits; Unix seconds or null). |
+| `icon://` (URI scheme) | page to Rust | `http://icon.localhost/icon?path=<full path>&size=<px>&v=<modified>`, answered with a PNG or a status (§13.5). |
 
-### 13.4 Known limits
+The CSP allows images from `self`, `data:`, `icon:` and `http://icon.localhost`,
+and `capabilities/default.json` still grants `core:default` only.
 
-- No results, and no connection to the service yet.
-- Settings are read once at start.
+### 13.4 The search flow
+
+1. Every change of the input is an `input` event. If the trimmed query changed,
+   the revision is raised and, unless the query is empty, the state machine
+   emits a `search` effect with the next `seq`. An empty query sends nothing,
+   collapses the window and forgets the request outstanding, so its reply cannot
+   bring rows back. There is no debounce.
+2. `search.rs` has one worker thread and a slot of one. The command stores the
+   job in the slot and returns, replacing any job still waiting; the worker
+   takes the slot, runs the job and emits `compass://results`. So at most one
+   request is with the service and one waits, and the newest wins: with a
+   healthy service an old query delays the newest by at most one search, and
+   with a misbehaving one by at most the deadline. A request overtaken while
+   waiting is never run or answered.
+3. The worker builds the request (`build_request`), validates it locally and
+   sends it with `request_with_timeout` and a total deadline of 2 s, connection
+   wait included (see §5.3). The outcome is told apart as follows: a spent
+   deadline (the client's "did not reply within" message, or a timed-out I/O
+   error) is `not_responding`; a missing pipe is `not_running`; the service's
+   own error or any other failure is `failed`; a local validation failure is
+   `invalid`; no query is `empty`. A reply that completes is `ok`, with the
+   service's `complete` flag and warnings.
+4. The page uses a reply only if its `seq` is the one awaited. An `ok` reply
+   becomes the rows shown (and "No matches" when empty); every other status
+   becomes one muted message row and clears the selection and a deferred
+   Enter.
+5. **Retry.** `wantsRetry` is true when the window is visible, nothing is
+   outstanding, the rows shown answer the current revision and the reply was
+   incomplete or the status was `not_running`, `not_responding` or `failed`.
+   The store then arms a one-second timer, started from the reply and not on a
+   fixed beat, so a request that took its whole deadline is not overtaken by
+   the next one. The retry sends the same query under a new `seq`, keeping the
+   revision, so it is a refresh: the selection follows its entry by path. It
+   stops when a complete reply arrives or the window is hidden.
+6. **Rerun on show.** `compass://shown` raises the session and, if the query is
+   not empty, sends it again (a refresh, with the same selection rules), so a
+   reopened window does not show rows from before the files changed. `show` sizes
+   the window for its state first, so a kept query does not appear clipped.
+
+The footer's warning is the reply's first warning when the reply is incomplete
+(incomplete can also mean a lasting access, watcher or persistence problem, not
+only a scan under way), or "Results may be incomplete" when there is none.
+
+### 13.5 Shell icons
+
+Icons must never delay results and one bad file must not break the others, so
+`shell_icon.rs` is built around isolation (the policy is generic over the
+extraction, and its tests drive it with a fake one, without the Shell):
+
+- The handler is the *asynchronous* URI-scheme handler. A synchronous one runs
+  on the UI thread on Windows, where a slow shell extension would freeze
+  typing. `handle` never blocks: a cached icon, or a remembered failure, is
+  answered at once; anything else is queued and answered later.
+- The queue holds 64 requests, deduplicated by icon (a second request for one
+  already queued or running waits for the same result), the newest first (the
+  rows on screen matter more than rows asked for earlier and probably scrolled
+  away); when full, the oldest is dropped with a 503.
+- One worker thread extracts at a time, in a single-threaded COM apartment,
+  pumping messages while it waits as the Shell expects. It calls
+  `IShellItemImageFactory::GetImage` with `SIIGBF_ICONONLY`, at the size
+  asked (the page asks for 20 px times the pixel ratio, at least 2), so no
+  thumbnail is made and no file content is read. The result is a PNG.
+- A supervisor thread hands the worker one job at a time and waits at most
+  1.5 s. Past that, the request gets a 504, the icon is remembered as failed,
+  the worker is abandoned (if it ever returns, it finds itself abandoned,
+  drops its result and exits) and a fresh worker takes the next job. At most 4
+  abandoned workers may still be alive; at that cap every request not answered
+  from a cache is refused with a 503 until one returns.
+- Results are cached in an LRU of 512 icons. Applications, shortcuts, icon
+  files and drive roots have icons of their own and are keyed by path and
+  modification time (`v`); other files look like every other file of their
+  type and are keyed by extension, so one `.txt` icon serves every `.txt`.
+  Failures go to a negative cache of 1024 and are answered 404 at once.
+
+### 13.6 Known limits
+
+- Searches have no server-side cancellation: an old query that the service is
+  still running delays the newest by up to one search (about 20 ms at the
+  median on the VM's 510k entries, 47 ms through the pipe on the 1.17M-entry
+  index below; at most the 2 s deadline when the service misbehaves).
+- A one- or two-character query, or a wildcard, is slow because of the search
+  itself, so the 100 ms p95 target holds from 3 characters on (measured in
+  the window on a 1.17M-entry index: p50 62 ms and p95 125 ms over all
+  keystrokes, 63 to 64 ms p95 from 3 characters on, 212 ms p95 for one or two;
+  [BENCHMARKS.md](BENCHMARKS.md#launcher-window-keystroke-to-paint-and-memory-2026-11-15)).
+  The window adds about 15 ms to the pipe's own time.
+- Memory is dominated by WebView2: 193 to 223 MB private for the whole
+  process tree (shown, collapsed, hidden for 30 s), of which the launcher
+  process is 12 to 16 MB.
+- The list is plain DOM, so `limit` is at most 200.
+- Settings are read once at start. The settings file is the only settings
+  interface: the gear opens it.
 - Autostart is registered only for an installed copy, and there is no
   packaging, so it has no effect today.
 - Keys typed within a few tenths of a second of the hotkey, on the very first
   show after launch, may lose the first character (seen once; not diagnosed).
-- Not checked: the tray menu, a hotkey held by another program, several
-  monitors or other scale factors, the light theme, Windows 10, and the memory
-  of the WebView2 processes.
+- Not checked by hand: Ctrl+Shift+C in the real window (the clipboard round
+  trip is an ignored Rust test), "Open with" for a file with no program, a
+  cancelled elevation prompt, revealing a folder or a drive root, a shell
+  extension that really hangs (the time limit and the abandoned workers are
+  tested with a fake extractor), the tray menu, a hotkey held by another
+  program, real typing and the real hotkey (the window scripts drive the page
+  instead), several monitors or scaling other than 200 %, the light theme,
+  Windows 10, and the keystroke-to-paint numbers on the VM's index.
+- Step 4 (inline filters such as `:type`, completion, the Tab behaviours) does
+  not exist yet; the page sends the typed text as the query.

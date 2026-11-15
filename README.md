@@ -436,15 +436,46 @@ a PowerShell session that permits local scripts.
 
 ## Launcher (preview)
 
-`compass-ui` is the start of a graphical launcher (Windows only, built with
-Tauri). Today it is only the window: a resident, hidden search bar that a
-global hotkey shows centred on the monitor under the cursor, about a fifth
-down from the top. You can type in it, but there are no results yet, and it
-does not talk to the service. Esc clears the text, then hides the bar; it also
-hides when it loses focus, and the hotkey toggles it. A tray icon (Show, Open
-settings file, Quit) is the way back in, and a second launch just shows the
-bar. On Windows 11 the bar has an Acrylic background; on Windows 10 it is a
-solid colour.
+`compass-ui` is a graphical launcher (Windows only, built with Tauri). It is a
+resident, hidden search bar that a global hotkey shows centred on the monitor
+under the cursor, about a fifth down from the top. It searches through the
+Compass service, so the service must be running (installed, or a foreground
+host on the same pipe). The hotkey toggles the bar; Esc clears the text, then
+hides it; it also hides when it loses focus. A tray icon (Show, Open settings
+file, Quit) is the way back in, and a second launch just shows the bar. On
+Windows 11 the bar has an Acrylic background; on Windows 10 it is a solid
+colour.
+
+Type to search. The search is ranked and covers files and folders, with the
+best match first (exact names, then prefixes and word starts; applications
+and their Start Menu shortcuts get a bonus). From 3 characters it also tolerates typos, so `notpead` finds
+`notepad.exe`; a query with `*`, `?`, `[` or `{` is a wildcard pattern and is
+matched as typed. The window opens below the bar as soon as there is text and
+shows up to 8 rows; the list scrolls up to `limit` results. Each row has the
+file's icon, its name, its folder and its type (Application, PDF, Folder and
+so on); hidden and system files are dimmed.
+
+| Key | Action |
+| --- | --- |
+| Up / Down, PgUp / PgDn | move the selection (the mouse also selects a row when it moves over it) |
+| Enter, or a click | open the selected item, as a double click in Explorer would |
+| Ctrl+Enter | open its folder in Explorer with the item selected |
+| Ctrl+Shift+C | copy its path (Ctrl+C stays a text copy in the box) |
+| Esc | clear the text; on an empty box, hide the bar |
+
+An action that works hides the bar. One that fails (the file has just been
+deleted, say) leaves it open with the reason in an error row, which goes away with
+the next query. Enter pressed before the results arrive opens the first one
+when they do, unless you move the selection or change the text first.
+
+The footer has a gear that opens the settings file, and the keys above. When
+the results may be incomplete (the service is still scanning, or reports a
+problem) it shows the service's first warning, with the rest on hover. If the
+service is not running, the list says so; if it does not answer within 2
+seconds it says "not responding". Either way, and while results are
+incomplete, the search is repeated every second while the bar is visible, so
+the rows appear without retyping once the service is back. Opening the bar
+again with the old text searches it again.
 
 To build it you need Node.js (LTS) in addition to Rust. From the repository
 root:
@@ -465,8 +496,9 @@ field takes its default and is reported in a notification.
 | --- | --- | --- |
 | `hotkey` | `"Alt+Space"` | Shortcut that shows the bar, such as `Ctrl+Shift+K`; `Win` is accepted for the Windows key. If it cannot be registered, `Win+Alt+Space` and then `Ctrl+Alt+Space` are tried, and a notification says which is active. |
 | `theme` | `"system"` | `"system"` follows Windows; `"light"` or `"dark"` forces one. |
-| `limit` | `50` | Results asked of the service per search, 1 to 200 (a larger value becomes 200 and is reported); used once searching exists. |
+| `limit` | `50` | Results asked of the service per search, 1 to 200 (a larger value becomes 200 and is reported). |
 | `autostart` | `true` | Start at login, hidden in the tray. Applies only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`), so it has no effect yet. |
+| `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. |
 
 ## Development
 
@@ -480,9 +512,10 @@ embedding-based content search are future work.
 
 ## Validation and current limits
 
-All 155 automated tests pass on Windows, with formatting and Clippy (warnings
-denied) clean; 6 more are run by hand, because they need an administrator, a
-real volume or a long benchmark. On Linux (checked in WSL), the service crate also passes Clippy
+All 224 automated tests pass on Windows, with formatting and Clippy (warnings
+denied) clean; 7 more are run by hand, because they need an administrator, a
+real volume, a long benchmark or the clipboard. The launcher's page has its
+own checks (`ui/scripts/`), and scripts that drive the real window. On Linux (checked in WSL), the service crate also passes Clippy
 and its portable tests, and CI runs the core tests on Ubuntu. The foreground
 smoke test covers search, fuzzy matching, filters, creation, directory rename,
 deletion and restart reconciliation.

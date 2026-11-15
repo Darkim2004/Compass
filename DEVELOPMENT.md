@@ -45,8 +45,10 @@ crates/
   compass-windows/      directory walker, drive discovery, raw NTFS APIs (Windows code behind cfg)
   compass-service/      service host, indexing worker, IPC, installation; compass-service.exe
   compass-cli/          the compass.exe command
-  compass-ui/           the launcher shell (Tauri, Windows only); compass-ui.exe
+  compass-ui/           the launcher (Tauri, Windows only): window shell, search, actions, icons; compass-ui.exe
 ui/                     the launcher's page (Vite, React, TypeScript, Tailwind)
+  scripts/              page checks (check-search.ts, check-icons.ts), the icon generator, and
+                        window/ (start, check and measure scripts for the real window, §4)
 scripts/
   dev-env.ps1           select the optional workspace-local toolchain
   smoke-test.ps1        end-to-end test of a foreground host through the real CLI
@@ -121,9 +123,12 @@ roots are followed only by notifications.
 
 ### Running the launcher
 
-The launcher (`compass-ui`, with its page in `ui/`) is a Tauri 2 application.
-Today it is only the hotkey window with an empty search bar; it does not talk
-to the service yet.
+The launcher (`compass-ui`, with its page in `ui/`) is a Tauri 2 application:
+the hotkey window, which searches through the service pipe as an ordinary
+client (the same `request_with_timeout` the CLI's client offers, with a 2 s
+total deadline) and can open, reveal or copy a result. It needs a host to talk
+to: the installed service, or a foreground host started as in the section
+above (set the same `COMPASS_PIPE_NAME` for the launcher).
 
 Prerequisites, besides the Rust toolchain: Node.js (LTS) with npm, and the
 WebView2 runtime (part of Windows 11). There is no global Tauri CLI to install:
@@ -147,7 +152,12 @@ The release build is `target\release\compass-ui.exe`. A plain
 `cargo build -p compass-ui` gives a dev build that loads
 `http://localhost:1420`, so Vite (`npm run dev` in `ui/`, port 1420, strict)
 must already be running. `npm run build` in `ui/` only type-checks and builds
-the page.
+the page. `npm run dev`, `build` and `typecheck` first run `npm run gen-icons`
+(`scripts/gen-icons.ts`), which writes the icon lookup
+(`ui/src/icons/manifest.json`) and copies the icon SVGs it can return from the
+`material-icon-theme` package into `ui/public/material-icons/`. Both outputs are
+ignored by git, so a fresh checkout needs `npm ci` and one of those commands
+(or `npm run gen-icons`) before the page type-checks.
 
 Notes:
 
@@ -172,6 +182,75 @@ Notes:
   Alt+Space goes to whatever is (it un-maximised a terminal) and Esc can
   interrupt the program you are working in. Press the keys yourself, or test on
   the VM.
+
+#### Checking the page
+
+From `ui/` (the scripts run TypeScript directly, so they need a Node.js that
+does; the checks import nothing from Tauri):
+
+```powershell
+npx tsc --noEmit                  # types (npm run typecheck also regenerates the icons)
+node scripts/check-search.ts      # the search state machine (src/search.ts), 20 scenarios
+npm run check-icons               # the icon lookup and the type labels; runs after gen-icons
+```
+
+`check-search.ts` drives the pure `step(state, event)` function of
+`src/search.ts` and the row path helpers: stale replies, the deferred Enter,
+the selection rules, the retry. `check-icons.ts` needs the generated files
+(`npm run gen-icons`). The Rust side has its own unit tests in `compass-ui`
+(`cargo test -p compass-ui`); one, the clipboard round trip, is ignored
+because it would overwrite the clipboard.
+
+#### Checking the real window, without keystrokes
+
+`ui/scripts/window/` drives the release launcher's page through WebView2's
+DevTools port, so nothing is typed at the desktop. The launcher is started
+with `COMPASS_UI_STAY_OPEN` set (any value), which keeps the window open when it
+loses focus, and with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=
+--remote-debugging-port=9333`. The scripts send keys and text to the page
+through DevTools (`Input.dispatchKeyEvent`, never to the operating system),
+set the query through the page's own change handler and read its state through
+`window.__compass` (`ui/src/measure.ts`); the window is shown by starting a
+second copy of the launcher, which the single-instance rule turns into a show.
+From the repository root:
+
+```powershell
+ui\node_modules\.bin\tauri build --no-bundle
+cargo build --release -p compass-service -p compass-cli
+powershell -ExecutionPolicy Bypass -File ui\scripts\window\start.ps1
+node ui\scripts\window\check-window.mjs
+node ui\scripts\window\check-service.mjs
+node ui\scripts\window\check-actions.mjs
+powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
+```
+
+- `start.ps1` builds a small fixture tree under `.tools\ui-test` (a hidden
+  file, an application with a Start Menu shortcut, some 60 notes, a
+  `node_modules` folder), starts a foreground host on it with its own pipe
+  (`\\.\pipe\Compass.UiTest`) and data directory, and starts a copy of the
+  release launcher on that pipe. `-Pipe <name>` uses a host that is already
+  running instead (a real index, for `bench.mjs`); `-Port` changes the DevTools
+  port (9333 by default; the scripts read `COMPASS_UI_DEVTOOLS_PORT`).
+  `stop.ps1` ends both (`start.ps1` runs it first, so a rerun starts clean).
+- `check-window.mjs` checks sizes, focus, the ranked rows, keys, mouse,
+  the states of the results area, failed actions, Esc and reopening.
+- `check-service.mjs` stops and restarts the fixture host, and runs a fake
+  server that accepts and never replies, to check the "not running" and "not
+  responding" rows and the recovery by the retry.
+- `check-actions.mjs` runs the real actions on a fixture file. **It opens the
+  file's program and an Explorer window on your desktop and closes them
+  again**, and uses the clipboard only if it holds plain text (which it puts
+  back). Do not run it while the desktop matters.
+- `bench.mjs` replays typing traces for keystroke-to-paint times, and
+  `memory.ps1 [-Label name]` sums the memory of the launcher and the WebView2
+  processes below it; see
+  [BENCHMARKS.md](docs/BENCHMARKS.md#launcher-window-keystroke-to-paint-and-memory-2026-11-15).
+  Start the launcher against a host with a real index (`start.ps1 -Pipe`) for
+  numbers worth keeping.
+
+The window cannot be driven this way over an SSH session, so these scripts run
+on the development machine, not the VM. The real hotkey, real typing, the light
+theme, other monitors and scaling are checked by hand.
 
 ## 5. Tests
 

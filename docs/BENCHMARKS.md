@@ -134,6 +134,80 @@ addresses the duplicated `control panel` shortcut and the `task manager`
 copy. Folders ranking before applications (`powershell`, `settings`,
 `terminal`) is still open.
 
+## Launcher window: keystroke to paint and memory (2026-11-15)
+
+The traces above stop at the pipe. These measure what the user sees: the time
+from a keystroke in the launcher's window to the paint of its results, and the
+memory of the launcher with the WebView2 processes it starts. Both run against
+the real release window, driven through WebView2's DevTools port so that no
+keystrokes are injected (`ui/scripts/window/`; the steps are in
+[DEVELOPMENT.md](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)).
+
+**Method.**
+
+- `bench.mjs` replays eight typing traces through the page's own change
+  handler (`window.__compass.replay`, `ui/src/measure.ts`): `discord`, a typo
+  (`dsicord`), `powershell`, `settings`, `report q3`, `index.ts`, the
+  backspaces from `discord` down to `d`, and the wildcard `*.pdf`, one
+  character at a time. A sample runs from the change of the text to the
+  paint of the reply for that text: the reply's event, the rendering of the
+  rows, and the next frame being painted. Each trace starts from
+  an emptied, collapsed window. There are five rounds of the eight traces; the
+  first only warms the file and icon caches, so 4 rounds count, 244
+  keystrokes.
+- A second part types 7 keystrokes 15 ms apart (faster than the replies, so
+  only the newest request waits) and times the last keystroke to its paint,
+  6 rounds, the first discarded.
+- `memory.ps1` sums the working set and private bytes of the launcher process
+  and every process below it (the WebView2 browser, renderer, GPU and utility
+  processes), with the window shown with 50 results, collapsed, and hidden
+  for 30 s.
+- `typing_bench --pipe` against the same host gives the pipe alone for
+  comparison.
+
+**Conditions** (not the VM, and not the best case):
+
+- The development machine over RDP at 200 % scaling, with the DevTools port
+  open.
+- A foreground host on its own pipe, started by hand, with the launcher
+  pointed at it by `start.ps1 -Pipe`: 1,172,166 entries (the
+  user profile and the program folders, portable scan), more than twice the
+  VM's 509,734. Its coverage was incomplete, so the launcher's one-second
+  refresh was running during the measurement. It is not the VM's index: the
+  window cannot be driven over the VM's SSH session.
+
+**Keystroke to paint (244 keystrokes).**
+
+- All keystrokes: p50 62 ms, p95 125 ms, p99 213 ms.
+- 3 to 5 characters: p95 63 ms. 6 and more: p95 64 ms.
+- 1 or 2 characters: p50 86 ms, p95 212 ms. The `*.pdf` trace: p50 129 ms.
+  Both come from the search itself, not from the window (the one- and
+  two-character queries visit every record, see above). Making these searches
+  faster is deferred.
+- The same host through the pipe alone (`typing_bench --pipe`): p50 47 ms, p95
+  87 ms. So the window adds about 15 ms: the event, the rendering of 50 rows
+  and the wait for the next frame.
+- 7 keystrokes 15 ms apart: 83 to 89 ms from the last one to its paint.
+
+The review's target of 100 ms p95 from keystroke to results on screen holds
+from 3 characters on this index. One- and two-character queries and wildcards
+miss it.
+
+**Memory** (private bytes of the whole process tree: the launcher and six
+WebView2 processes):
+
+| State | Private bytes |
+| --- | ---: |
+| Shown, 50 results | 223 MB |
+| Collapsed (the bar only) | 214 MB |
+| Hidden for 30 s | 193 MB |
+
+The launcher process itself is 12 to 16 MB of that: almost everything is
+WebView2.
+
+**Not measured:** these numbers on the VM's index, the real hotkey and real
+typing (the page is driven directly), and other scaling than 200 %.
+
 ## Result after the compiled query (2026-11-11)
 
 Same machine and benchmark, before and after the query work (trigram
