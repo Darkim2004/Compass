@@ -73,11 +73,16 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   depth, Start Menu and noisy folders without a path string, and pruning is
   exact (a match not walked could not have entered). Match class dominates
   (1000 each, const-asserted): exact name or exact stem (one tier, user
-  decision) > prefix > word start > one edit > substring > two edits. Then
-  application bonus (+60, +200 under `Start Menu\Programs`), exact-name bonus
-  (+40), recency (up to 60), penalties for depth, hidden/system and noisy
-  ancestors (`NOISY`, including `Windows\ServiceProfiles`,
-  `Windows\SoftwareDistribution`, `Users\Default`). Ties: shorter name,
+  decision; for an application also a stem that *ends* with the query at a
+  word start, `Google Chrome.lnk` for `chrome`, user decision 2026-11-15) >
+  prefix > word start > one edit > substring > two edits. Then application
+  bonus (+100, +160 under `Start Menu\Programs`), exact-name bonus (+40),
+  recency (up to 60), penalties for depth, hidden/system and noisy ancestors
+  (`NOISY`, including `Windows\ServiceProfiles`, `Windows\SysWOW64`,
+  `System32\config\systemprofile`, `Windows\SoftwareDistribution`,
+  `Users\Default`, a profile's `Microsoft\Windows\Recent` and `WinX`).
+  **Folders get no exact-name or recency bonus** (their times follow their
+  contents; issue #6: folders outranked the application). Ties: shorter name,
   shallower path, lower slot (user decision). `rank && fuzzy` uses
   `NameMatcher::Tolerant` (contains OR stem within the edit budget). **A
   ranked query is fuzzy only from 3 characters** (`RANKED_FUZZY_MIN_CHARS`,
@@ -226,6 +231,9 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   position, forgotten when the pointer leaves and when the window is shown
   (`ResultRow.tsx`). A window that opens or grows under a still pointer also
   raises a mouse move, which once selected the row beneath it.
+- A row shows applications and shortcuts without `.exe`, `.lnk`, `.url`,
+  `.appref-ms` (`displayName`, `HIDDEN_EXTENSIONS` in `fileTypes.ts`); paths,
+  matching and actions keep the real name.
 - **Actions** (`actions.rs`) run on blocking threads, report a vanished
   path before asking the shell, and return sentences for the window's error
   row; a success hides the window. **Shell icons** (`shell_icon.rs`) must
@@ -280,8 +288,11 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   the 100 ms keystroke-to-paint target on a 1.17M-entry index (#3, the
   search itself; plan.md Step 1c items 3 and 6); the resident WebView2 tree
   holds about 190 MB while hidden (#4); the one-second refresh never stops
-  under a lasting warning (#5); folders outrank applications and shortcuts
-  show `.lnk` (#6). Step 4 (inline flags, chips, completion) is not started.
+  under a lasting warning (#5); one program still takes several rows
+  (`notepad`: System32, the package, the aliases) and packaged apps such as
+  Settings have no file to find (#6, left to the per-user Application
+  Catalog, `compass-hybrid-app-dedup-plan.md`, untracked). Step 4 (inline flags, chips,
+  completion) is not started.
 - Linux: move `state`, `delta`, `scope`, `persistence` out of `windows/`;
   define lossless native names and per-platform path identity; inotify with
   overflow recovery; Unix socket transport. Do not copy the machine-wide
@@ -289,6 +300,17 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
 - Content search: an independent, versioned extraction and embedding
   pipeline keyed by file identity, optional and separate from filename
   ranking, with access checked against the caller.
+
+## Working on a GitHub issue
+
+- Work on a branch named `fix/<issue number>` (`fix/6`), created from an
+  up-to-date `main`, and merge it through a pull request; never commit the
+  fix to `main` directly.
+- Link every commit to the issue: put `#<n>` in the subject or a
+  `Refs #<n>` line in the body.
+- The pull request says `Fixes #<n>` only when it resolves the whole issue,
+  so that merging closes it. Otherwise it says `Refs #<n>` and lists what is
+  left.
 
 ## Build and validation
 
