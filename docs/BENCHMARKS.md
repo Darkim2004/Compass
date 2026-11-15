@@ -223,6 +223,30 @@ WebView2 processes):
 The launcher process itself is 12 to 16 MB of that: almost everything is
 WebView2.
 
+**After issue #4 (2026-11-15).** Same machine, the fixture host of
+`start.ps1`, the three launcher builds measured back to back with the same
+cycle (results shown, then hidden for 30 s, twice; `memory.ps1` at each
+point). Private bytes and working set of the whole tree; the hidden figures
+were higher in the morning (193 MB above), so only the rows of this table
+compare:
+
+| Launcher | Shown, results: private (working set) | Hidden 30 s: private (working set) |
+| --- | ---: | ---: |
+| Before | 171 to 176 MB (372 to 383 MB) | 156 to 157 MB (379 to 380 MB) |
+| Memory target low while hidden | 169 to 173 MB (126 to 369 MB) | 153 to 155 MB (53 to 59 MB) |
+| Same, and `--disable-gpu` | 115 to 116 MB (126 to 353 MB) | 112 MB (53 to 59 MB) |
+
+- The low memory target leaves private bytes as they were but trims the
+  working set of every WebView2 process: hidden, the tree holds about 55 MB
+  of physical memory instead of 380 MB, and reloads it when shown.
+- Without the GPU the GPU process holds 13 MB instead of 58 to 74 MB; the
+  renderer draws in software. The window looks the same (Acrylic, text,
+  icons, selection: screenshots compared).
+- Neither slows the window: keystroke-to-paint on the fixture is p50 13 ms,
+  p95 13.5 to 14.2 ms for all three (the next frame), and the first query
+  after 30 s hidden paints in 7 to 15 ms. The DevTools port the scripts open
+  costs nothing (130 MB with and without it, started hidden).
+
 **Not measured:** these numbers on the VM's index, the real hotkey and real
 typing (the page is driven directly), and other scaling than 200 %.
 
