@@ -73,6 +73,18 @@ fn is_file_search(query: &str) -> bool {
         })
 }
 
+/// The words of a name with more than one: runs of letters and digits.
+fn words(name: &str) -> impl Iterator<Item = &str> {
+    let mut words: Vec<&str> = name
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.len() < 2 {
+        words.clear();
+    }
+    words.into_iter()
+}
+
 /// The service's `rows` with the catalog's apps merged in (issue #16), at
 /// most `limit`.
 ///
@@ -114,13 +126,19 @@ pub fn merge(
 
     let mut apps: HashMap<usize, i32> = HashMap::new();
     for (index, app) in catalog.apps.iter().enumerate() {
+        let score_name = |name: &str| {
+            let name = name.replace(['\\', '/'], " ");
+            scorer.score(&format!("{START_MENU}\\{name}.lnk"), false, 0, None)
+        };
         let names = std::iter::once(&app.name).chain(&app.keys);
-        let score = names
-            .filter_map(|name| {
-                let name = name.replace(['\\', '/'], " ");
-                scorer.score(&format!("{START_MENU}\\{name}.lnk"), false, 0, None)
-            })
-            .max();
+        let score = names.filter_map(|name| score_name(name)).max().or_else(|| {
+            // A typo in one word of a longer name: `chorme` for "Google
+            // Chrome", too far from the whole name. Only when the whole name
+            // does not match, so a word can match only by a typo (a word
+            // containing the query would make the name contain it), never
+            // lifting a prefix or substring match.
+            words(&app.name).filter_map(score_name).max()
+        });
         if let Some(score) = score {
             apps.insert(index, score);
         }
@@ -558,6 +576,7 @@ mod tests {
                     &["C:\\Users\\A\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe"],
                 ),
                 app("Discord", "com.squirrel.Discord.Discord", &[], &[]),
+                app("Google Chrome", "Chrome", &[], &[]),
                 app("Impostazioni", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", &["settings", "SystemSettings"], &[]),
             ],
             Vec::new(),
@@ -718,6 +737,26 @@ mod tests {
         for limit in [0, 1, 3] {
             assert_eq!(merged("note", &paths, limit).len(), limit);
         }
+    }
+
+    #[test]
+    fn a_typo_in_one_word_of_an_app_name_finds_it() {
+        let apps = |query: &str| -> Vec<String> {
+            merge(Vec::new(), &catalog(), &scorer(query), query, 50)
+                .into_iter()
+                .map(|row| row.name)
+                .collect()
+        };
+        assert_eq!(apps("chorme"), ["Google Chrome"]);
+        assert_eq!(apps("gogle"), ["Google Chrome"]);
+        assert_eq!(apps("blocco ntoe"), ["Blocco note"]);
+        // Short queries have no typos (ranked fuzzy starts at 3 characters).
+        assert!(apps("hc").is_empty());
+        assert!(apps("xyzzy").is_empty());
+        let words_of = |name| words(name).collect::<Vec<_>>();
+        assert_eq!(words_of("Visual Studio Code"), ["Visual", "Studio", "Code"]);
+        assert!(words_of("Discord").is_empty());
+        assert_eq!(words_of("Python 3.14"), ["Python", "3", "14"]);
     }
 
     #[test]

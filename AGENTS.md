@@ -257,7 +257,8 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   previous AUMID. The index, the service and the CLI do
   not know about it. `search::merge` scores apps and rows with
   `compass_core::Scorer` (one scale: an app scores as its Start Menu
-  shortcut, and at least as its duplicates among the rows), drops a row only
+  shortcut, by its name, a key, or failing those a single word of its name
+  for typos, and at least as its duplicates among the rows), drops a row only
   when it verifiably is an app shown, and leaves file searches (a wildcard,
   a name with an extension) alone. An app row is `app: true` with the path
   `shell:AppsFolder\<launch name>`; `actions::is_app` routes it, and the icon
