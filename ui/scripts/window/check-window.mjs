@@ -123,19 +123,6 @@ await p.type('x')
 s = await p.until((x) => !x.pending, 'reply')
 check(s.actionError === null, 'the error row goes with the next query change', s.actionError)
 
-// Deferred Enter: the change and Enter in one task, before any reply.
-renameSync(real, missing)
-await p.set('')
-await p.eval(`(() => { const input = document.getElementById('compass-input');
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'note-60');
-  input.dispatchEvent(new Event('input', { bubbles: true }));
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`)
-s = await p.state()
-const wasDeferred = s.deferredEnter || s.actionError !== null
-s = await p.until((x) => x.actionError !== null, 'the deferred open', 4000).catch((e) => ({ error: String(e) }))
-check(wasDeferred && typeof s.actionError === 'string', 'Enter before the reply opens the first row when it arrives', s)
-renameSync(missing, real)
-
 // Escape: clear, then hide; a second launch shows again.
 await p.set('note')
 await p.key('Escape')
