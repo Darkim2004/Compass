@@ -8,9 +8,10 @@ Performance and correct incremental updates are central requirements.
 This guide holds the rules to keep and the lessons learned. For the rest:
 `README.md` (usage), `docs/ARCHITECTURE.md` (module by module),
 `DEVELOPMENT.md` (contributor workflow), `docs/BENCHMARKS.md` (measurements),
-`plan.md` (the launcher plan, untracked). Inspect the code before assuming
-a planned feature exists, and keep these documents in sync when the design
-changes.
+and, for planned work, the GitHub issues gathered in the project "Compass'
+features" (the old untracked `plan.md` is gone; its open steps became
+issues). Inspect the code before assuming a planned feature exists, and keep
+these documents in sync when the design changes.
 
 ## Architecture
 
@@ -218,8 +219,7 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
 - **The page's behaviour is `ui/src/search.ts`**, a pure function from
   (state, event) to (state, effects); `store.ts` runs the effects and the
   retry timer. Keep it free of React, Tauri and DOM imports:
-  `ui/scripts/check-search.ts` runs it under Node. Rules it holds (plan.md,
-  Step 3): a reply with a stale `seq` is ignored; rows carry the query
+  `ui/scripts/check-search.ts` runs it under Node. Rules it holds: a reply with a stale `seq` is ignored; rows carry the query
   revision they answer and stay while a newer query is pending; a new
   revision selects the first row, a refresh keeps the selected entry by
   path; Enter acts only on current rows, else it is deferred, bound to the
@@ -242,8 +242,8 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
 - A row shows applications and shortcuts without `.exe`, `.lnk`, `.url`,
   `.appref-ms` (`displayName`, `HIDDEN_EXTENSIONS` in `fileTypes.ts`); paths,
   matching and actions keep the real name.
-- **Application catalog** (`catalog/`, #16, plan in
-  `compass-hybrid-app-dedup-plan.md`): the Start menu's apps from
+- **Application catalog** (`catalog/`, #16, which holds its plan): the
+  Start menu's apps from
   `shell:AppsFolder`, built on its own thread at startup and when stale on
   show, never per keystroke. Identity is an AUMID or a target plus
   arguments, **never a name**. A raw file is an app's duplicate only on
@@ -316,19 +316,19 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   peak for 510k entries. Ideas: smaller postings, less whole-index work under
   write locks.
 - Launcher: the first character typed right after the first hotkey press was
-  lost once (not diagnosed). Cases not yet checked in the real window (copy
-  path, "Open with", tray menu, taken-hotkey notification, multi-monitor and
-  other scalings, light theme, Windows 10) are listed in issue #7.
+  lost once (not diagnosed). Not yet checked in the real window: the
+  taken-hotkey notification (#32); also, untracked, copy path, "Open with",
+  the tray menu, several monitors and other scalings, the light theme and
+  Windows 10.
 - Launcher, deferred on 2026-11-15: 1-2 character and wildcard queries miss
   the 100 ms keystroke-to-paint target on a 1.17M-entry index (#3, the
-  search itself; plan.md Step 1c items 3 and 6); the resident WebView2 tree
+  search itself, with the options considered); the resident WebView2 tree
   holds about 110 MB of private bytes while hidden (55 MB working set; #4,
   browser, network and storage processes are about 50 MB of it); the
   catalog (#16) does not see a shortcut
   edited in place until the window is shown 10 minutes later, nor apps from
-  App Paths or `PATH`. Step 4 (inline flags, chips, completion, #22) is
-  not started. Planned work is tracked in the GitHub project "Compass'
-  features": logging and errors (#20), errors in the window (#21).
+  App Paths or `PATH`. Inline flags, chips and completion (#22) are not
+  started; nor are logging and errors (#20) and errors in the window (#21).
 - Linux: move `state`, `delta`, `scope`, `persistence` out of `windows/`;
   define lossless native names and per-platform path identity; inotify with
   overflow recovery; Unix socket transport. Do not copy the machine-wide

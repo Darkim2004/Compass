@@ -1513,7 +1513,7 @@ global hotkey shows, which searches through the service pipe as an ordinary
 client like the CLI and can open, reveal or copy what it finds. It uses the
 existing `Search` request and nothing is added to the pipe protocol for it
 (§10 applies: it can read what any local user can). This is Steps 2 and 3 of
-`plan.md`; inline filters and completion (Step 4) do not exist yet.
+the launcher plan; inline filters and completion (#22) do not exist yet.
 
 The Rust side is `crates/compass-ui`, built on Tauri 2. The Tauri dependencies
 are `cfg(windows)` and `build.rs` runs `tauri_build` only for a Windows target,
@@ -1722,7 +1722,7 @@ a small store runs what it asks for, and the components only draw.
   and tells Rust the size the page is in (after a reload, Rust may still hold
   the previous page's size).
 - `App.tsx` handles the keys (Up, Down, PgUp, PgDn, Enter, Ctrl+Enter,
-  Ctrl+Shift+C, Esc; Tab only keeps the focus until Step 4 gives it a meaning;
+  Ctrl+Shift+C, Esc; Tab only keeps the focus until inline flags (#22) give it a meaning;
   typing while something else has the focus goes to the input), applies the
   appearance given by the `appearance` command (called at start, because the
   event may fire before the page listens) and the `compass://appearance` event
@@ -1938,5 +1938,5 @@ extraction, and its tests drive it with a fake one, without the Shell):
   program, real typing and the real hotkey (the window scripts drive the page
   instead), several monitors or scaling other than 200 %, the light theme,
   Windows 10, and the keystroke-to-paint numbers on the VM's index.
-- Step 4 (inline filters such as `:type`, completion, the Tab behaviours) does
+- Inline flags (#22: inline filters such as `:type`, completion, the Tab behaviours) do
   not exist yet; the page sends the typed text as the query.
