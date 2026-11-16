@@ -7,14 +7,12 @@ import * as api from './api'
 import {
   initialState,
   isExpanded,
+  retryDelay,
   step,
-  wantsRetry,
   type Effect,
   type SearchEvent,
   type SearchState,
 } from './search'
-
-const RETRY_MS = 1000
 
 let state = initialState()
 const listeners = new Set<() => void>()
@@ -77,14 +75,16 @@ function run(effect: Effect): void {
 
 // The timer runs from a reply that asks for a retry, not on a fixed beat: a
 // request that takes its whole deadline is not overtaken by the next one.
+// Every search clears it (nothing is wanted while a reply is outstanding),
+// so it is always armed with the delay the latest reply set.
 function syncRetry(): void {
-  const wanted = wantsRetry(state)
-  if (wanted && retryTimer === undefined) {
+  const delay = retryDelay(state)
+  if (delay !== null && retryTimer === undefined) {
     retryTimer = window.setTimeout(() => {
       retryTimer = undefined
       dispatch({ type: 'retry' })
-    }, RETRY_MS)
-  } else if (!wanted && retryTimer !== undefined) {
+    }, delay)
+  } else if (delay === null && retryTimer !== undefined) {
     window.clearTimeout(retryTimer)
     retryTimer = undefined
   }

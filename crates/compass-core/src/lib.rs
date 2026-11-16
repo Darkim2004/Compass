@@ -58,6 +58,13 @@ pub struct Response {
     pub entries: Vec<Entry>,
     pub complete: bool,
     pub warnings: Vec<String>,
+    /// The index is still changing on its own (a full scan, the cached
+    /// index loading, or the journal replay after a restart), so the same
+    /// search may soon answer differently. An incomplete reply that is not
+    /// indexing has a lasting gap (a folder that cannot be read, say), which
+    /// asking again will not fill. Absent from older replies.
+    #[serde(default)]
+    pub indexing: bool,
 }
 
 impl Response {
@@ -66,6 +73,7 @@ impl Response {
             entries,
             complete: true,
             warnings: Vec::new(),
+            indexing: false,
         }
     }
 
@@ -74,6 +82,7 @@ impl Response {
             entries,
             complete: false,
             warnings,
+            indexing: false,
         }
     }
 }

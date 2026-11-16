@@ -199,6 +199,10 @@ pub enum Outcome {
         entries: Vec<Row>,
         complete: bool,
         warnings: Vec<String>,
+        /// The service is still indexing, or (for `apps_alone`) cannot be
+        /// reached: the page asks again within a second rather than backing
+        /// off as it does under a lasting warning (issue #5).
+        indexing: bool,
     },
     /// Nothing to search for; nothing was sent.
     Empty,
@@ -272,6 +276,7 @@ pub(crate) fn run(text: &str, limit: usize, fuzzy: bool, catalog: &Catalog) -> O
                 },
                 complete: response.complete,
                 warnings: response.warnings,
+                indexing: response.indexing,
             };
         }
         Ok(Reply::Error(message)) => Outcome::Failed { message },
@@ -311,6 +316,9 @@ pub fn apps_alone(
         entries: apps,
         complete: false,
         warnings: vec![format!("{why}: only applications are shown")],
+        // Not indexing, but recovery is what the user waits for: keep the
+        // short retry of an unreachable service.
+        indexing: true,
     }
 }
 
@@ -500,6 +508,7 @@ mod tests {
                 }],
                 complete: false,
                 warnings: vec!["scanning".into()],
+                indexing: true,
             },
         };
         assert_eq!(
@@ -513,6 +522,7 @@ mod tests {
                 }],
                 "complete": false,
                 "warnings": ["scanning"],
+                "indexing": true,
             })
         );
         let reply = SearchReply {
@@ -775,14 +785,16 @@ mod tests {
             entries,
             complete,
             warnings,
+            indexing,
         } = outcome
         else {
             panic!("{outcome:?}");
         };
         assert_eq!(entries.len(), 1);
         assert!(entries[0].app);
-        // Incomplete: the page keeps retrying and the files come back.
-        assert!(!complete);
+        // Incomplete, and retried at the short pace of an unreachable
+        // service: the files come back with it.
+        assert!(!complete && indexing);
         assert_eq!(
             warnings,
             ["The Compass service is not running: only applications are shown"]

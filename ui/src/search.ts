@@ -19,6 +19,8 @@ export interface Shown {
   readonly message: string | null
   readonly complete: boolean
   readonly warnings: readonly string[]
+  /** The answer may soon change on its own (see `SearchReply`). */
+  readonly indexing: boolean
 }
 
 export interface SearchState {
@@ -37,6 +39,8 @@ export interface SearchState {
   /** Index into `shown.entries`, or -1. */
   readonly selected: number
   readonly deferredEnter: { readonly revision: number; readonly session: number } | null
+  /** How long to wait before the next retry, in ms (see `retryDelay`). */
+  readonly retryDelay: number
   /** Raised by everything that makes a running action's failure stale. */
   readonly actionEpoch: number
   readonly actionError: string | null
@@ -88,6 +92,11 @@ export const NOT_RESPONDING = 'The Compass service is not responding'
 /** Shown in the footer for an incomplete reply that carries no warning. */
 export const INCOMPLETE = 'Results may be incomplete'
 
+/** The retry's pace while the answer is expected to change. */
+export const RETRY_MIN_MS = 1000
+/** The slowest retry, reached while a lasting warning changes nothing. */
+export const RETRY_MAX_MS = 30_000
+
 export function initialState(): SearchState {
   return {
     text: '',
@@ -102,6 +111,7 @@ export function initialState(): SearchState {
     shown: null,
     selected: -1,
     deferredEnter: null,
+    retryDelay: RETRY_MIN_MS,
     actionEpoch: 0,
     actionError: null,
     signals: { focus: 0, scrollTop: 0, reveal: 0 },
@@ -122,9 +132,9 @@ export function selectedEntry(state: SearchState): Entry | null {
 }
 
 /**
- * Whether the same query should be sent again in about a second: the window
- * is visible, nothing is outstanding, and the current revision's reply was
- * incomplete or the service could not be reached.
+ * Whether the same query should be sent again (after `retryDelay`): the
+ * window is visible, nothing is outstanding, and the current revision's reply
+ * was incomplete or the service could not be reached.
  */
 export function wantsRetry(state: SearchState): boolean {
   const shown = state.shown
@@ -141,6 +151,18 @@ export function wantsRetry(state: SearchState): boolean {
     case 'empty':
       return false
   }
+}
+
+/**
+ * The wait before the next retry in ms, or null when none is wanted (issue
+ * #5). One second while the answer is expected to change: the service is
+ * indexing or cannot be reached. An incomplete reply with nothing under way
+ * has a lasting gap (a folder the service may not read): each refresh that
+ * answers exactly as before doubles the wait, up to `RETRY_MAX_MS`, and any
+ * change, a query change or showing the window starts over from one second.
+ */
+export function retryDelay(state: SearchState): number | null {
+  return wantsRetry(state) ? state.retryDelay : null
 }
 
 /** The footer's warning for the reply shown, when that reply is incomplete. */
@@ -206,6 +228,7 @@ function input(state: SearchState, text: string): Step {
     query,
     revision: state.revision + 1,
     deferredEnter: null,
+    retryDelay: RETRY_MIN_MS,
     actionError: null,
     actionEpoch: state.actionEpoch + 1,
   }
@@ -226,6 +249,9 @@ function shown(state: SearchState): Step {
     session: state.session + 1,
     visible: true,
     deferredEnter: null,
+    // The rerun below is the first fast refresh; an unchanged answer to it
+    // backs off again from there.
+    retryDelay: RETRY_MIN_MS,
     actionError: null,
     actionEpoch: state.actionEpoch + 1,
     signals: { ...state.signals, focus: state.signals.focus + 1 },
@@ -246,6 +272,9 @@ function reply(state: SearchState, message: SearchReply): Step {
       awaiting: null,
       deferredEnter: null,
       selected: -1,
+      // An unreachable service keeps the short retry: its recovery is what
+      // the user is waiting for.
+      retryDelay: RETRY_MIN_MS,
       shown: {
         revision,
         status: message.status,
@@ -253,6 +282,7 @@ function reply(state: SearchState, message: SearchReply): Step {
         message: statusMessage(message),
         complete: true,
         warnings: [],
+        indexing: false,
       },
     })
   }
@@ -276,12 +306,26 @@ function reply(state: SearchState, message: SearchReply): Step {
 
   const warnings =
     previous !== null && sameStrings(previous.warnings, message.warnings) ? previous.warnings : message.warnings
+  const indexing = message.indexing === true
+  // A refresh that answers exactly as the reply before it, with nothing under
+  // way: a lasting gap, so the next retry waits twice as long (issue #5).
+  const unchanged =
+    previous !== null &&
+    previous.revision === revision &&
+    previous.status === 'ok' &&
+    !previous.indexing &&
+    previous.complete === message.complete &&
+    (entries === previous.entries || (entries.length === 0 && previous.entries.length === 0)) &&
+    warnings === previous.warnings
+  const retryDelay =
+    !message.complete && !indexing && unchanged ? Math.min(RETRY_MAX_MS, state.retryDelay * 2) : RETRY_MIN_MS
   const next: SearchState = {
     ...state,
     awaiting: null,
     deferredEnter: null,
     selected,
     signals,
+    retryDelay,
     shown: {
       revision,
       status: 'ok',
@@ -289,6 +333,7 @@ function reply(state: SearchState, message: SearchReply): Step {
       message: entries.length > 0 ? null : NO_MATCHES,
       complete: message.complete,
       warnings,
+      indexing,
     },
   }
 

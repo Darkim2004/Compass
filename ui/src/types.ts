@@ -24,7 +24,17 @@ export interface Entry {
 }
 
 export type SearchReply = { seq: number } & (
-  | { status: 'ok'; entries: Entry[]; complete: boolean; warnings: string[] }
+  | {
+      status: 'ok'
+      entries: Entry[]
+      complete: boolean
+      warnings: string[]
+      /**
+       * The service is still indexing, or cannot be reached and only apps
+       * answer: retry at the short pace. Absent means false (issue #5).
+       */
+      indexing?: boolean
+    }
   | { status: 'empty' }
   | { status: 'invalid'; message: string }
   | { status: 'not_running'; message: string }

@@ -52,6 +52,9 @@ enum WireReply {
     SearchStart {
         complete: bool,
         warnings: Vec<String>,
+        /// Absent from older services.
+        #[serde(default)]
+        indexing: bool,
     },
     SearchChunk {
         entries: Vec<Entry>,
@@ -90,6 +93,7 @@ pub(crate) fn write_reply(stream: &mut impl Write, reply: &Reply) -> Result<()> 
                 &WireReply::SearchStart {
                     complete: response.complete,
                     warnings: response.warnings.clone(),
+                    indexing: response.indexing,
                 },
             )?;
             write_search_chunks(stream, &response.entries)?;
@@ -149,7 +153,8 @@ fn write_frame(stream: &mut impl Write, frame: &WireReply) -> Result<()> {
 }
 
 pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
-    let mut search: Option<(Vec<Entry>, bool, Vec<String>)> = None;
+    // The reply being assembled, from its start frame on.
+    let mut search: Option<compass_core::Response> = None;
     loop {
         let size = read_size(stream).context("read service reply size")?;
         if size > MAX_MESSAGE {
@@ -160,24 +165,29 @@ pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
             serde_json::from_slice(&data).context("decode service reply frame")?;
         match frame {
             WireReply::Single(reply) if search.is_none() => return Ok(reply),
-            WireReply::SearchStart { complete, warnings } if search.is_none() => {
-                search = Some((Vec::new(), complete, warnings));
-            }
-            WireReply::SearchChunk { entries } => {
-                let Some((results, _, _)) = search.as_mut() else {
-                    bail!("received a search chunk before its start frame");
-                };
-                results.extend(entries);
-            }
-            WireReply::SearchEnd => {
-                let Some((entries, complete, warnings)) = search.take() else {
-                    bail!("received a search end frame without a start frame");
-                };
-                return Ok(Reply::Search(compass_core::Response {
-                    entries,
+            WireReply::SearchStart {
+                complete,
+                warnings,
+                indexing,
+            } if search.is_none() => {
+                search = Some(compass_core::Response {
+                    entries: Vec::new(),
                     complete,
                     warnings,
-                }));
+                    indexing,
+                });
+            }
+            WireReply::SearchChunk { entries } => {
+                let Some(response) = search.as_mut() else {
+                    bail!("received a search chunk before its start frame");
+                };
+                response.entries.extend(entries);
+            }
+            WireReply::SearchEnd => {
+                let Some(response) = search.take() else {
+                    bail!("received a search end frame without a start frame");
+                };
+                return Ok(Reply::Search(response));
             }
             _ => bail!("invalid service reply frame sequence"),
         }
@@ -309,6 +319,35 @@ mod tests {
         let huge = entry(&"y".repeat(MAX_MESSAGE));
         assert!(write_search_chunks(&mut Vec::new(), std::slice::from_ref(&huge)).is_err());
         assert!(write_search_chunks(&mut Vec::new(), &[entry("C:\\ok"), huge]).is_err());
+    }
+
+    #[test]
+    fn completeness_and_indexing_round_trip_and_an_older_start_frame_is_not_indexing() {
+        let sent = compass_core::Response {
+            entries: vec![entry("C:\\a\\one.txt")],
+            complete: false,
+            warnings: vec!["scanning".into()],
+            indexing: true,
+        };
+        let mut bytes = Vec::new();
+        write_reply(&mut bytes, &Reply::Search(sent.clone())).unwrap();
+        let Reply::Search(received) = read_reply_frames(&mut std::io::Cursor::new(bytes)).unwrap()
+        else {
+            panic!("expected search");
+        };
+        assert_eq!(received, sent);
+
+        // A service from before issue #5 sends no `indexing`.
+        let mut bytes = Vec::new();
+        let start = br#"{"SearchStart":{"complete":false,"warnings":["denied"]}}"#;
+        write_payload(&mut bytes, start).unwrap();
+        write_frame(&mut bytes, &WireReply::SearchEnd).unwrap();
+        let Reply::Search(received) = read_reply_frames(&mut std::io::Cursor::new(bytes)).unwrap()
+        else {
+            panic!("expected search");
+        };
+        assert!(!received.complete && !received.indexing);
+        assert_eq!(received.warnings, ["denied"]);
     }
 
     #[test]
