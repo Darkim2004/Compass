@@ -170,7 +170,18 @@ impl State {
             entries: self.index().search(request)?,
             complete: self.complete(),
             warnings: self.warnings(),
+            indexing: self.indexing(),
         })
+    }
+
+    /// Whether the index is still changing on its own: a full scan, the
+    /// cached index loading, or the replay after a restart. What is left
+    /// incomplete once none of these runs is a lasting gap, which clients
+    /// need not keep asking about (issue #5).
+    fn indexing(&self) -> bool {
+        self.scan_in_progress
+            || self.issues.contains_key(LOADING_ISSUE)
+            || self.issues.contains_key(REPLAY_ISSUE)
     }
 
     fn complete(&self) -> bool {
@@ -384,6 +395,35 @@ mod tests {
         // Still incomplete: no scan has confirmed the cache yet.
         assert!(!response.complete);
         assert!(response.warnings.is_empty());
+    }
+
+    #[test]
+    fn replies_are_indexing_while_the_index_changes_on_its_own_and_not_for_a_lasting_gap() {
+        let indexing = |state: &State| state.query(&SearchRequest::default()).unwrap().indexing;
+        let mut state = State::loading();
+        assert!(indexing(&state));
+        state.publish_cached(SearchIndex::new(vec![entry("C:\\w\\a.txt")]));
+        state.resume(None);
+        assert!(indexing(&state));
+        state.set_issue(REPLAY_ISSUE, None);
+        assert!(!indexing(&state));
+
+        state.begin_full_scan();
+        assert!(indexing(&state));
+        state.finish_full_scan(FullScan {
+            index: new_index_cell(SearchIndex::new(vec![entry("C:\\w\\a.txt")])),
+            warnings: vec!["cannot scan C:\\w\\private: Access is denied".into()],
+            notices: Vec::new(),
+            complete: false,
+            rescan_reason: None,
+            persist_error: None,
+        });
+        // A folder that cannot be read: incomplete, but nothing is under way.
+        let response = state.query(&SearchRequest::default()).unwrap();
+        assert!(!response.complete && !response.indexing);
+
+        state.publish_partial(SearchIndex::new(Vec::new()));
+        assert!(indexing(&state));
     }
 
     #[test]

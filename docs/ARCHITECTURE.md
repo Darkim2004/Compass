@@ -154,7 +154,11 @@ clients and services interoperate, and an older service ignores it.)
 Filters are carried as *strings* (`">10MiB"`, `">=2026-01-01"`) and parsed by
 the index, so the CLI and service always agree on their meaning.
 
-**`Response`** is `entries` plus `complete` and `warnings`.
+**`Response`** is `entries` plus `complete`, `warnings` and `indexing`: true
+while the index is still changing on its own (a full scan, the cached index
+loading, the replay after a restart), so an incomplete reply that is not
+indexing has a lasting gap that asking again will not fill (issue #5;
+`#[serde(default)]`, absent from older replies).
 
 ### 3.2 Path identity
 
@@ -639,7 +643,7 @@ src/
   - `Reply` is `Search(Response)`, `Status(Status)`, `Ack` or `Error(String)`.
   - Every frame is a 4-byte little-endian length followed by JSON, at most
     `MAX_MESSAGE` (4 MiB) per frame. Search replies are sent as one
-    `SearchStart` frame (completeness and warnings), as many `SearchChunk`
+    `SearchStart` frame (completeness, warnings and `indexing`), as many `SearchChunk`
     frames as needed (each entry serialized once, straight into the frame being
     filled, which is closed just under the limit), then `SearchEnd`; any
     other reply is one `Single` frame. `read_reply_frames` rejects
@@ -1320,6 +1324,12 @@ How conditions clear:
   file deleted, the store write succeeds, the replay catches up.
 - **A full scan** reconciles everything except watch issues.
 
+Replies also say whether the index is **indexing** (`State::indexing`): a
+full scan is running, or the `cache` or `replay` issue is present. That is
+the part of incompleteness that settles on its own; what remains incomplete
+once nothing is indexing is a lasting gap, which a client need not keep
+asking about (the launcher backs off, §13.4).
+
 *Notices* (non-Unicode names skipped by policy) are reported with the warnings
 but never affect completeness: they describe a deliberate choice, not a gap.
 Files that vanish before they can be read are silent removals, not warnings.
@@ -1400,7 +1410,7 @@ module):
 | service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan), warning limits, tree derivation over the index, hard-link bookkeeping, entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and the resumable mark, partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file), the scope note, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
 | compass-ui | 41 tests and one ignored. `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, and only the newest waiting request runs. `layout`: placement and fitting at several screen sizes and scales. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. The ignored one is the clipboard round trip, which would overwrite the clipboard. |
-| ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 20 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry, status messages), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
+| ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 24 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry and its backoff, status messages), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
 | launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, rows, keys, mouse, states, failed actions, Esc, reopening), `check-service.mjs` (not running, applications without the service, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
 | install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). |
 
@@ -1701,10 +1711,11 @@ a small store runs what it asks for, and the components only draw.
     failed request; a reply to a new revision selects the first row, while a
     refresh of the same revision (the rerun on show, the retry) keeps the
     selected entry by path and the scroll; Esc clears a non-empty text, then
-    hides; `wantsRetry` says when the same query is sent again (§13.4).
-  - `scripts/check-search.ts` drives it through 20 scenarios under plain Node.
+    hides; `wantsRetry` says when the same query is sent again and
+    `retryDelay` after how long (§13.4).
+  - `scripts/check-search.ts` drives it through 24 scenarios under plain Node.
 - `store.ts` holds the one state, runs the effects through `api.ts` and owns
-  the retry timer (`RETRY_MS`, 1 s). Components read it with
+  the retry timer (armed with `retryDelay`, 1 to 30 s). Components read it with
   `useSyncExternalStore` and handlers call `dispatch`, so none closes over a
   stale state. A `search` command that fails outright becomes a `failed` reply
   so that the query is not left pending. `connect` attaches the shell's events
@@ -1804,8 +1815,9 @@ and `capabilities/default.json` still grants `core:default` only.
    failed, the apps that match still answer (`apps_alone`). The reply is
    `ok` but incomplete, with the warning "The Compass service is not
    running: only applications are shown" (or "is not responding", "The
-   search failed"), so the page keeps retrying and the files come back with
-   the service. With no app to show, the failure stands as it is.
+   search failed"), and `indexing: true` so the page keeps retrying every
+   second and the files come back with the service. With no app to show,
+   the failure stands as it is.
    An `ok` reply is merged with the application catalog
    (`merge`, `catalog/`), unless the query asks for files: a wildcard, or a
    name with an extension (`notepad.exe`, `report.pdf`; `python 3.14` is not
@@ -1839,11 +1851,22 @@ and `capabilities/default.json` still grants `core:default` only.
 5. **Retry.** `wantsRetry` is true when the window is visible, nothing is
    outstanding, the rows shown answer the current revision and the reply was
    incomplete or the status was `not_running`, `not_responding` or `failed`.
-   The store then arms a one-second timer, started from the reply and not on a
-   fixed beat, so a request that took its whole deadline is not overtaken by
-   the next one. The retry sends the same query under a new `seq`, keeping the
-   revision, so it is a refresh: the selection follows its entry by path. It
-   stops when a complete reply arrives or the window is hidden.
+   The store then arms a timer for `retryDelay`, started from the reply and
+   not on a fixed beat, so a request that took its whole deadline is not
+   overtaken by the next one. The retry sends the same query under a new
+   `seq`, keeping the revision, so it is a refresh: the selection follows its
+   entry by path. It stops when a complete reply arrives or the window is
+   hidden.
+   **Backoff (issue #5).** The delay is one second while the answer is
+   expected to change: the reply is `indexing` (a scan, the cache load or the
+   replay; also `apps_alone`) or the service could not be reached. An
+   incomplete reply that is not indexing has a lasting gap, such as a folder
+   the host may not read; each refresh that answers exactly as the one before
+   (same rows in the same order, same warnings) doubles the delay, 1, 2, 4,
+   8, 16 and then 30 s (`RETRY_MAX_MS`). Any change, a query change and
+   showing the window start over from one second (the rerun on show is that
+   first fast refresh). Without the backoff a window left open on a query
+   made the service run a full search every second.
 6. **Rerun on show.** `compass://shown` raises the session and, if the query is
    not empty, sends it again (a refresh, with the same selection rules), so a
    reopened window does not show rows from before the files changed. `show` sizes

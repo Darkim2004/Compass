@@ -1,7 +1,7 @@
 // `window.__compass`: the hook the keystroke-to-paint benchmark and outside
 // tests drive the page with.
 
-import { footerWarning, isExpanded } from './search'
+import { footerWarning, isExpanded, retryDelay } from './search'
 import { changeText, getState, subscribe } from './store'
 
 interface Sample {
@@ -100,6 +100,8 @@ function snapshot(): unknown {
     footerWarning: footerWarning(state)?.first ?? null,
     actionError: state.actionError,
     deferredEnter: state.deferredEnter !== null,
+    seq: state.lastSeq,
+    retryDelay: retryDelay(state),
   }
 }
 

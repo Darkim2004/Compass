@@ -8,6 +8,9 @@ import {
   NO_MATCHES,
   NOT_RESPONDING,
   NOT_RUNNING,
+  RETRY_MAX_MS,
+  RETRY_MIN_MS,
+  retryDelay,
   rowsAreCurrent,
   selectedEntry,
   step,
@@ -57,8 +60,16 @@ class Driver {
     return this.send({ type: 'reply', reply: { seq, ...body } as SearchReply })
   }
 
-  ok(seq: number, paths: string[], complete = true, warnings: string[] = []): Effect[] {
-    return this.reply(seq, { status: 'ok', entries: paths.map((p) => entry(p)), complete, warnings })
+  ok(seq: number, paths: string[], complete = true, warnings: string[] = [], indexing?: boolean): Effect[] {
+    return this.reply(seq, { status: 'ok', entries: paths.map((p) => entry(p)), complete, warnings, indexing })
+  }
+
+  /** Lets the retry timer fire and returns the delay it was armed with. */
+  retry(): number {
+    const delay = retryDelay(this.state)
+    assert.ok(delay !== null, 'a retry is wanted')
+    assert.equal(searches(this.send({ type: 'retry' })).length, 1, 'the retry searches')
+    return delay
   }
 
   get paths(): string[] {
@@ -293,6 +304,110 @@ scenario('retry is wanted for incomplete or unreachable replies only, while visi
   assert.equal(wantsRetry(d.state), false, 'the query changed: the new one is pending')
   d.ok(d.seq, AB, true)
   assert.equal(wantsRetry(d.state), false, 'complete: stop')
+})
+
+const DENIED = ['cannot scan C:\\private: Access is denied']
+
+scenario('a lasting warning backs the retry off while nothing changes, up to the maximum', () => {
+  const d = new Driver()
+  d.type('a')
+  d.ok(d.seq, A, false, DENIED)
+  const delays: number[] = []
+  for (let i = 0; i < 7; i++) {
+    delays.push(d.retry())
+    d.ok(d.seq, A, false, [...DENIED])
+  }
+  assert.deepEqual(delays, [RETRY_MIN_MS, 2000, 4000, 8000, 16_000, RETRY_MAX_MS, RETRY_MAX_MS])
+  assert.equal(retryDelay(d.state), RETRY_MAX_MS)
+
+  // An empty answer that stays empty backs off too.
+  const e = new Driver()
+  e.type('zz')
+  e.ok(e.seq, [], false, DENIED)
+  e.retry()
+  e.ok(e.seq, [], false, DENIED)
+  assert.equal(retryDelay(e.state), 2000)
+})
+
+scenario('a changed row, warning or completeness starts the backoff over', () => {
+  const backedOff = () => {
+    const d = new Driver()
+    d.type('a')
+    d.ok(d.seq, A, false, DENIED)
+    d.retry()
+    d.ok(d.seq, A, false, DENIED)
+    d.retry()
+    d.ok(d.seq, A, false, DENIED)
+    assert.equal(retryDelay(d.state), 4000)
+    d.retry()
+    return d
+  }
+  let d = backedOff()
+  d.ok(d.seq, [...A, 'C:\\a4.txt'], false, DENIED)
+  assert.equal(retryDelay(d.state), RETRY_MIN_MS, 'a new row')
+  d = backedOff()
+  d.ok(d.seq, [A[1], A[0], A[2]], false, DENIED)
+  assert.equal(retryDelay(d.state), RETRY_MIN_MS, 'the same rows in another order')
+  d = backedOff()
+  d.ok(d.seq, A, false, ['cannot watch C:\\'])
+  assert.equal(retryDelay(d.state), RETRY_MIN_MS, 'another warning')
+  d = backedOff()
+  d.ok(d.seq, A, true)
+  assert.equal(retryDelay(d.state), null, 'complete: no retry at all')
+})
+
+scenario('indexing and an unreachable service keep the one-second retry', () => {
+  const d = new Driver()
+  d.type('a')
+  d.ok(d.seq, A, false, ['scanning'], true)
+  for (let i = 0; i < 4; i++) {
+    assert.equal(d.retry(), RETRY_MIN_MS, 'indexing')
+    d.ok(d.seq, A, false, ['scanning'], true)
+  }
+  // The scan ends with a lasting gap: the first answer after it is a change.
+  d.retry()
+  d.ok(d.seq, A, false, DENIED, false)
+  assert.equal(retryDelay(d.state), RETRY_MIN_MS)
+  d.retry()
+  d.ok(d.seq, A, false, DENIED, false)
+  assert.equal(retryDelay(d.state), 2000, 'then it backs off')
+
+  for (const status of ['not_running', 'not_responding', 'failed'] as const) {
+    d.retry()
+    d.reply(d.seq, { status, message: 'x' })
+    assert.equal(retryDelay(d.state), RETRY_MIN_MS, status)
+    d.retry()
+    d.reply(d.seq, { status, message: 'x' })
+    assert.equal(retryDelay(d.state), RETRY_MIN_MS, `${status}, again`)
+  }
+  // Recovery after an outage is a change: the next retry is fast.
+  d.retry()
+  d.ok(d.seq, A, false, DENIED)
+  assert.equal(retryDelay(d.state), RETRY_MIN_MS)
+})
+
+scenario('a query change or showing the window starts the backoff over; hiding stops it', () => {
+  const d = new Driver()
+  d.type('a')
+  d.ok(d.seq, A, false, DENIED)
+  for (let i = 0; i < 4; i++) {
+    d.retry()
+    d.ok(d.seq, A, false, DENIED)
+  }
+  assert.equal(retryDelay(d.state), 16_000)
+  d.send({ type: 'hidden' })
+  assert.equal(retryDelay(d.state), null, 'hidden')
+  d.send({ type: 'shown' })
+  assert.equal(searches(d.effects.slice(-1)).length, 1, 'shown reruns at once')
+  d.ok(d.seq, A, false, DENIED)
+  assert.equal(retryDelay(d.state), 2000, 'the rerun was the fast refresh; unchanged, it backs off from there')
+
+  d.retry()
+  d.ok(d.seq, A, false, DENIED)
+  assert.equal(retryDelay(d.state), 4000)
+  d.type('ab')
+  d.ok(d.seq, AB, false, DENIED)
+  assert.equal(retryDelay(d.state), RETRY_MIN_MS, 'a new query')
 })
 
 scenario('the footer shows the first warning of an incomplete reply', () => {

@@ -225,8 +225,11 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   path; Enter acts only on current rows, else it is deferred, bound to the
   revision and the window session, and dropped by a query change, Esc, hide,
   a selection move or a failed request; the query is rerun on show, and
-  about once a second while the reply is incomplete or the service
-  unreachable.
+  retried once a second while the reply is `indexing` (`Response.indexing`:
+  scan, cache load or replay; also `apps_alone`) or the service is
+  unreachable; under a lasting warning (incomplete, not indexing) each
+  unchanged refresh doubles the wait up to 30 s, and any change, query change
+  or show starts over (#5).
 - **WebView2 memory** (#4): hiding sets the memory target to low and showing
   back to normal (the page keeps running: never suspend it at the cost of the
   instant show); WebView2 runs with `--disable-gpu` (`browser_arguments`, which
@@ -321,12 +324,11 @@ each module; fixtures in `test_support.rs` and `windows/test_support.rs`.
   search itself; plan.md Step 1c items 3 and 6); the resident WebView2 tree
   holds about 110 MB of private bytes while hidden (55 MB working set; #4,
   browser, network and storage processes are about 50 MB of it); the
-  one-second refresh never stops
-  under a lasting warning (#5); the catalog (#16) does not see a shortcut
+  catalog (#16) does not see a shortcut
   edited in place until the window is shown 10 minutes later, nor apps from
-  App Paths or `PATH`. Step 4
-  (inline flags, chips,
-  completion) is not started.
+  App Paths or `PATH`. Step 4 (inline flags, chips, completion, #22) is
+  not started. Planned work is tracked in the GitHub project "Compass'
+  features": logging and errors (#20), errors in the window (#21).
 - Linux: move `state`, `delta`, `scope`, `persistence` out of `windows/`;
   define lossless native names and per-platform path identity; inotify with
   overflow recovery; Unix socket transport. Do not copy the machine-wide
