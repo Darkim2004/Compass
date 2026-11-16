@@ -1834,7 +1834,10 @@ mod scan_tests {
     use super::scan;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
     struct TempTree(PathBuf);
 
@@ -1844,11 +1847,12 @@ mod scan_tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos();
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
-                "compass-windows-test-{}-{unique}",
+                "compass-windows-test-{}-{unique}-{id}",
                 std::process::id()
             ));
-            fs::create_dir_all(&path).unwrap();
+            fs::create_dir(&path).unwrap();
             Self(path)
         }
 
