@@ -455,7 +455,7 @@ mod tests {
     use super::*;
     use crate::windows::scope::path_eq;
     use crate::windows::state::{read_index, write_index};
-    use crate::windows::test_support::TempDir;
+    use crate::windows::test_support::{rename_with_retry, TempDir};
     use compass_core::{attribute, path_identity_key};
     use std::sync::atomic::AtomicBool;
 
@@ -652,7 +652,7 @@ mod tests {
         let parent = root.join("parent");
         std::fs::create_dir_all(parent.join("old")).unwrap();
         std::fs::write(parent.join("old").join("a.txt"), "a").unwrap();
-        std::fs::rename(parent.join("old"), parent.join("new")).unwrap();
+        rename_with_retry(parent.join("old"), parent.join("new")).unwrap();
         let parent_id = file_reference_number(&parent).unwrap();
         let moved_id = file_reference_number(&parent.join("new")).unwrap();
         (temp, root, parent_id, moved_id)
@@ -1448,7 +1448,7 @@ mod tests {
 
         // Moved out of what is indexed: none of its records stay, though
         // its files are still known where they are.
-        std::fs::rename(&new, outside.join("new")).unwrap();
+        rename_with_retry(&new, outside.join("new")).unwrap();
         let parts = apply_all(
             &mut journal,
             &roots,
@@ -1470,7 +1470,7 @@ mod tests {
 
         // And back in, under another name: indexed from the disk again.
         let back = inside.join("back");
-        std::fs::rename(outside.join("new"), &back).unwrap();
+        rename_with_retry(outside.join("new"), &back).unwrap();
         let delta = apply_all(
             &mut journal,
             &roots,
