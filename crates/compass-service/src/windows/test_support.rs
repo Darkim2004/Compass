@@ -5,7 +5,7 @@ use super::server::pipe_server;
 use super::state::State;
 use anyhow::Result;
 use compass_core::Entry;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
 use std::thread;
@@ -31,6 +31,29 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A scanner outside the test (for example, antivirus) can briefly keep a
+/// child file open and prevent a directory move on Windows. Retry only
+/// access-denied errors; a persistent failure still returns the OS error.
+pub(super) fn rename_with_retry(
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+) -> std::io::Result<()> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                thread::sleep(remaining.min(Duration::from_millis(20)));
+            }
+            result => return result,
+        }
     }
 }
 
@@ -69,4 +92,40 @@ pub(super) fn stop_test_server(
     stop.store(true, Ordering::SeqCst);
     let _ = connect_wakeup_pipe(name);
     server.join().unwrap().unwrap();
+}
+
+#[test]
+fn rename_retries_until_a_child_file_is_closed() {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let temp = TempDir::new();
+    let from = temp.0.join("from");
+    let parent = temp.0.join("other");
+    let to = parent.join("moved");
+    std::fs::create_dir(&from).unwrap();
+    std::fs::create_dir(&parent).unwrap();
+    let child = from.join("a.txt");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&child)
+        .unwrap();
+    file.write_all(b"a").unwrap();
+    assert_eq!(
+        std::fs::rename(&from, &to).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(file);
+    });
+    let result = rename_with_retry(&from, &to);
+    release.join().unwrap();
+    result.unwrap();
+    assert!(!from.exists());
+    assert_eq!(std::fs::read_to_string(to.join("a.txt")).unwrap(), "a");
 }

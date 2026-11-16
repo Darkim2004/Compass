@@ -471,7 +471,7 @@ fn dedupe_paths(paths: &[PathBuf], roots: &[PathBuf], exclusions: &[PathBuf]) ->
 mod tests {
     use super::*;
     use crate::windows::state::State;
-    use crate::windows::test_support::TempDir;
+    use crate::windows::test_support::{rename_with_retry, TempDir};
     use compass_core::Store;
     use std::sync::RwLock;
 
@@ -567,7 +567,7 @@ mod tests {
 
         // Nothing is running; the files change.
         write("new\\d.txt", "dd");
-        std::fs::rename(root.join("dir-old"), root.join("dir-new")).unwrap();
+        rename_with_retry(root.join("dir-old"), root.join("dir-new")).unwrap();
         std::fs::remove_dir_all(root.join("gone")).unwrap();
         std::fs::hard_link(root.join("keep\\a.txt"), root.join("keep\\a-again.txt")).unwrap();
         write("keep\\rewritten.txt", "after, and longer");
