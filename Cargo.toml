@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/compass-core", "crates/compass-windows", "crates/compass-service", "crates/compass-cli", "crates/compass-ui"]
+members = ["crates/compass-core", "crates/compass-log", "crates/compass-windows", "crates/compass-service", "crates/compass-cli", "crates/compass-ui"]
 resolver = "2"
 
 [profile.release]

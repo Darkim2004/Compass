@@ -10,7 +10,8 @@
 use anyhow::Result;
 
 mod launch;
-mod log;
+#[cfg(windows)]
+use compass_log as log;
 mod protocol;
 #[cfg(test)]
 mod test_support;

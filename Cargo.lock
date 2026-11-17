@@ -674,12 +674,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "compass-log"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "compass-core",
+]
+
+[[package]]
 name = "compass-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "compass-core",
+ "compass-log",
  "compass-windows",
  "ctrlc",
  "notify 8.2.1",
