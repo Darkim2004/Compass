@@ -934,6 +934,7 @@ mod tests {
             scope: "everything",
             resumable: true,
             full_scan_unix: Some(42),
+            recovery: &[],
         };
         // The index the journal's volume is known in.
         let index = journal.tree.index_cell();
@@ -981,6 +982,7 @@ mod tests {
             scope: "everything",
             resumable: true,
             full_scan_unix: Some(42),
+            recovery: &[],
         };
         persistence
             .replace_all(&read_index(&index), &mut [], &complete)
@@ -1010,6 +1012,7 @@ mod tests {
                 index: journal.tree.index_cell(),
                 conditions: Vec::new(),
                 complete: true,
+                unreadable: Vec::new(),
                 rescan_reason: None,
             });
         let mut persistence = Persistence::new(Store::in_memory().unwrap());
@@ -1017,6 +1020,7 @@ mod tests {
             scope: "everything",
             resumable: true,
             full_scan_unix: Some(42),
+            recovery: &[],
         };
         let index = journal.tree.index_cell();
         persistence
@@ -1424,6 +1428,7 @@ mod tests {
             index: Arc::clone(&index),
             conditions: Vec::new(),
             complete: true,
+            unreadable: Vec::new(),
             rescan_reason: None,
         });
         let indexed = || {
