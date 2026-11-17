@@ -175,6 +175,7 @@ pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
                     complete,
                     warnings,
                     indexing,
+                    conditions: Vec::new(),
                 });
             }
             WireReply::SearchChunk { entries } => {
@@ -328,6 +329,7 @@ mod tests {
             complete: false,
             warnings: vec!["scanning".into()],
             indexing: true,
+            conditions: Vec::new(),
         };
         let mut bytes = Vec::new();
         write_reply(&mut bytes, &Reply::Search(sent.clone())).unwrap();

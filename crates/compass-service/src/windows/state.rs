@@ -171,6 +171,7 @@ impl State {
             complete: self.complete(),
             warnings: self.warnings(),
             indexing: self.indexing(),
+            conditions: Vec::new(),
         })
     }
 
