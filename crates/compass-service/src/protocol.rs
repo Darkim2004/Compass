@@ -53,6 +53,64 @@ pub struct Status {
     pub conditions: Vec<Condition>,
 }
 
+/// Why a request reached no service that answers, for clients that must
+/// tell these apart (the launcher) without reading the error's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreachable {
+    /// The pipe does not exist: the service is not running.
+    NotRunning,
+    /// The service did not answer within the deadline.
+    NotResponding,
+    /// Something holds the pipe that is not the Compass service.
+    Refused,
+}
+
+/// What `error`, from `request` or `request_with_timeout`, says about the
+/// service, if it is one of the `Unreachable` cases.
+pub fn unreachable(error: &anyhow::Error) -> Option<Unreachable> {
+    let io_kind = |kind: std::io::ErrorKind| {
+        error.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == kind)
+        })
+    };
+    // anyhow finds a context value at any depth of the chain.
+    if error.downcast_ref::<NoReply>().is_some() || io_kind(std::io::ErrorKind::TimedOut) {
+        Some(Unreachable::NotResponding)
+    } else if error.downcast_ref::<Refused>().is_some() {
+        Some(Unreachable::Refused)
+    } else if io_kind(std::io::ErrorKind::NotFound) {
+        Some(Unreachable::NotRunning)
+    } else {
+        None
+    }
+}
+
+/// The context a client gives an exchange whose deadline ran out.
+#[derive(Debug)]
+pub(crate) struct NoReply(pub(crate) std::time::Duration);
+
+impl std::fmt::Display for NoReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the Compass service did not reply within {} s",
+            self.0.as_secs_f64()
+        )
+    }
+}
+
+/// The context a client gives a pipe whose owner it does not accept.
+#[derive(Debug)]
+pub(crate) struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the pipe does not belong to the Compass service")
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 enum WireReply {
     Single(Reply),
@@ -371,6 +429,26 @@ mod tests {
             received.conditions(),
             [compass_core::Condition::legacy("denied")]
         );
+    }
+
+    #[test]
+    fn unreachable_services_are_told_apart_by_type_not_text() {
+        use std::io::{Error, ErrorKind};
+        let missing = anyhow::Error::from(Error::from(ErrorKind::NotFound))
+            .context("connect to Compass service pipe");
+        assert_eq!(unreachable(&missing), Some(Unreachable::NotRunning));
+        // Whatever the text and however deep the context.
+        let silent = anyhow!("the reply was complete only after the deadline")
+            .context(NoReply(std::time::Duration::from_secs(2)))
+            .context("search");
+        assert_eq!(unreachable(&silent), Some(Unreachable::NotResponding));
+        assert!(format!("{silent:#}").contains("did not reply within 2 s"));
+        let stalled = anyhow::Error::from(Error::from(ErrorKind::TimedOut));
+        assert_eq!(unreachable(&stalled), Some(Unreachable::NotResponding));
+        let squatted = anyhow!("owned by another user").context(Refused);
+        assert_eq!(unreachable(&squatted), Some(Unreachable::Refused));
+        let renamed = anyhow!("the Compass service did not reply within 2 s");
+        assert_eq!(unreachable(&renamed), None, "the text alone means nothing");
     }
 
     #[test]

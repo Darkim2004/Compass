@@ -8,6 +8,8 @@ use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
 use crate::search::Searcher;
 use crate::settings::{self, Settings};
 use crate::shell_icon::Icons;
+use compass_core::condition::code;
+use compass_core::Severity;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -84,9 +86,12 @@ struct SettingsFile {
 }
 
 /// Tell the user something: a Windows notification, since a release build
-/// has no console, and stderr for development builds.
-fn notify(app: &AppHandle, message: &str) {
-    eprintln!("compass-ui: {message}");
+/// has no console, and the launcher's log, each line at `severity` and with
+/// `code` when it is a known condition.
+fn notify(app: &AppHandle, severity: Severity, code: Option<&str>, message: &str) {
+    for line in message.lines() {
+        compass_log::write(severity, code, line);
+    }
     let _ = app
         .notification()
         .builder()
@@ -95,7 +100,27 @@ fn notify(app: &AppHandle, message: &str) {
         .show();
 }
 
+/// Start the launcher's log: `%LOCALAPPDATA%\Compass\logs\compass-ui.log`,
+/// local rather than roaming because it describes this machine. It is the
+/// user's own file; it records failures, notifications and the service's
+/// reachability, with paths, but never what is typed. A development build
+/// also mirrors it to stderr.
+fn start_log() {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let dir = std::path::Path::new(&local).join("Compass").join("logs");
+    if let Err(error) = compass_log::init(&dir, "compass-ui.log", cfg!(debug_assertions)) {
+        eprintln!("compass-ui: cannot open the launcher log: {error}");
+    }
+    compass_log::info(&format!(
+        "Compass launcher starting (version {})",
+        env!("CARGO_PKG_VERSION")
+    ));
+}
+
 pub fn run() {
+    start_log();
     let hidden = std::env::args().any(|argument| argument == HIDDEN_ARGUMENT);
     let stay_open = std::env::var_os(STAY_OPEN_VARIABLE).is_some();
     let icons = Arc::new(Icons::new());
@@ -158,6 +183,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         .map_or_else(|| app.path().config_dir(), Ok)?;
     let file = settings::path(&app_data);
     let (settings, settings_problem) = settings::load(&file);
+    compass_log::info(&format!("settings read from {}", file.display()));
     let mut notices: Vec<String> = settings_problem.into_iter().collect();
     app.manage(SettingsFile {
         path: file,
@@ -179,7 +205,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
             Some(catalog)
         }
         Err(error) => {
-            eprintln!("compass-ui: the app catalog cannot start: {error}");
+            compass_log::warn(&format!("the app catalog cannot start: {error}"));
             None
         }
     };
@@ -209,7 +235,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     if backdrop {
         window.set_effects(EffectsBuilder::new().effect(Effect::Acrylic).build())?;
         if let Err(error) = remove_border(&window) {
-            eprintln!("compass-ui: cannot remove the window border: {error}");
+            compass_log::warn(&format!("cannot remove the window border: {error}"));
         }
     }
     let appearance = Appearance {
@@ -225,6 +251,9 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     let _ = window.emit("compass://appearance", appearance);
 
     let (active, failures) = register_hotkey(app, &settings.hotkey);
+    if let Some(active) = &active {
+        compass_log::info(&format!("hotkey {active} registered"));
+    }
     match &active {
         Some(active) if *active != settings.hotkey => notices.push(format!(
             "{} is not available ({}); press {active} instead.",
@@ -240,8 +269,9 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     tray(app, active.as_deref())?;
     sync_autostart(app, &settings, &mut notices);
 
+    // The launcher works, with something less than asked for.
     if !notices.is_empty() {
-        notify(app, &notices.join("\n"));
+        notify(app, Severity::Warning, None, &notices.join("\n"));
     }
     if !hidden {
         show(app);
@@ -357,7 +387,7 @@ fn tray(app: &AppHandle, hotkey: Option<&str>) -> tauri::Result<()> {
     match tray_icon() {
         Ok(icon) => builder = builder.icon(icon),
         Err(error) => {
-            eprintln!("compass-ui: cannot load the tray icon: {error}");
+            compass_log::warn(&format!("cannot load the tray icon: {error}"));
             if let Some(icon) = app.default_window_icon() {
                 builder = builder.icon(icon.clone());
             }
@@ -434,6 +464,8 @@ fn open_settings(app: &AppHandle) {
         if let Err(error) = settings::write(&file.path, &file.settings) {
             notify(
                 app,
+                Severity::Error,
+                Some(code::ACTION_FAILED),
                 &format!("Cannot recreate {}: {error:#}", file.path.display()),
             );
             return;
@@ -445,6 +477,8 @@ fn open_settings(app: &AppHandle) {
     {
         notify(
             app,
+            Severity::Error,
+            Some(code::ACTION_FAILED),
             &format!("Cannot open {}: {error}", file.path.display()),
         );
     }
@@ -467,7 +501,7 @@ fn show(app: &AppHandle) {
         return;
     };
     if let Err(error) = place(app, &window) {
-        eprintln!("compass-ui: cannot place the window: {error}");
+        compass_log::warn(&format!("cannot place the window: {error}"));
     }
     set_memory_target(&window, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     if let Some(catalog) = app.try_state::<CatalogHandle>() {
@@ -504,7 +538,7 @@ fn set_memory_target(window: &WebviewWindow, level: COREWEBVIEW2_MEMORY_USAGE_TA
                 .and_then(|core| core.SetMemoryUsageTargetLevel(level))
         };
         if let Err(error) = result {
-            eprintln!("compass-ui: cannot set the WebView2 memory target: {error}");
+            compass_log::warn(&format!("cannot set the WebView2 memory target: {error}"));
         }
     });
 }
@@ -721,7 +755,11 @@ async fn act(
     tauri::async_runtime::spawn_blocking(move || action(&path))
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| format!("{error:#}"))?;
+        .map_err(|error| {
+            let message = format!("{error:#}");
+            compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
+            message
+        })?;
     hide_window(&window);
     Ok(())
 }

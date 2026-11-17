@@ -703,6 +703,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "compass-core",
+ "compass-log",
  "compass-service",
  "png",
  "quick-xml",

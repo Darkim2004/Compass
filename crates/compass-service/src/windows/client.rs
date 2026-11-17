@@ -12,7 +12,7 @@
 
 use super::security::verify_server_owner;
 use super::{pipe_name_from_env, wide, PIPE_NAME};
-use crate::protocol::{read_reply_frames, write_request};
+use crate::protocol::{read_reply_frames, write_request, NoReply, Refused};
 use crate::{Reply, Request};
 use anyhow::{Context, Result};
 use std::io::{self, Read, Write};
@@ -123,7 +123,8 @@ fn exchange(pipe_name: &str, request: Request, limit: Limit) -> Result<Reply> {
         file.as_raw_handle() as HANDLE,
         pipe_name != PIPE_NAME,
         pipe_name,
-    )?;
+    )
+    .context(Refused)?;
     // Byte-mode pipes already use byte read mode. Changing handle state
     // would require extra attribute-write rights that search clients do not need.
     let mut stream = TimedPipe::new(file.into(), limit)?;
@@ -152,10 +153,7 @@ fn not_replying(error: anyhow::Error, limit: Limit, timed_out: bool) -> anyhow::
                 .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
         });
     if timed_out {
-        error.context(format!(
-            "the Compass service did not reply within {} s",
-            limit.named().as_secs_f64()
-        ))
+        error.context(NoReply(limit.named()))
     } else {
         error
     }
@@ -380,6 +378,10 @@ mod tests {
             format!("{error:#}").contains("did not reply within 0.3 s"),
             "{error:#}"
         );
+        assert_eq!(
+            crate::unreachable(&error),
+            Some(crate::Unreachable::NotResponding)
+        );
         assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
     }
 
@@ -397,6 +399,10 @@ mod tests {
         assert!(
             format!("{error:#}").contains("did not reply within 0.3 s"),
             "{error:#}"
+        );
+        assert_eq!(
+            crate::unreachable(&error),
+            Some(crate::Unreachable::NotResponding)
         );
     }
 
@@ -416,6 +422,10 @@ mod tests {
         assert!(
             format!("{error:#}").contains("did not reply within 0.3 s"),
             "{error:#}"
+        );
+        assert_eq!(
+            crate::unreachable(&error),
+            Some(crate::Unreachable::NotResponding)
         );
         assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     }
