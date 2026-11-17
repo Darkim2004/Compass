@@ -1,9 +1,34 @@
-# Compass
+<p align="center">
+  <img src="crates/compass-ui/icons-source.svg" alt="Compass logo" width="120" height="120">
+</p>
 
-Compass is a fast command-line file finder for Windows. A background service
-keeps an index of the file and folder names on your drives (plus their size,
-dates and attributes), so a search answers immediately instead of walking the
-disk every time.
+<h1 align="center">Compass</h1>
+
+<p align="center">
+  <strong>Instant file search for Windows</strong>, from the terminal or a hotkey launcher.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Darkim2004/Compass/actions/workflows/ci.yml"><img src="https://github.com/Darkim2004/Compass/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4" alt="Platform: Windows 10 and 11">
+  <img src="https://img.shields.io/badge/built%20with-Rust-B7410E" alt="Built with Rust">
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#searching">Searching</a> ·
+  <a href="#launcher-preview">Launcher</a> ·
+  <a href="#building-from-source">Building</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+---
+
+Compass is a fast file finder for Windows. A background service keeps an
+index of the file and folder names on your drives (plus their size, dates and
+attributes), so a search answers immediately instead of walking the disk
+every time.
 
 ```powershell
 compass report                      # files whose name contains "report"
@@ -11,9 +36,22 @@ compass '*.pdf' --under 'C:\Work'   # PDF files anywhere below C:\Work
 compass repotr --fuzzy              # tolerate typos: finds "report.docx"
 ```
 
+- **Instant results:** reads the NTFS master file table and follows the
+  change journal, so the index stays current without rescanning.
+- **Smart ranking:** with `--rank` (always on in the launcher), exact names,
+  applications and recent files come first; `--fuzzy` tolerates typos.
+- **Rich filters:** extension, kind, size, dates, attributes and folder.
+- **Script-friendly:** plain paths, NUL-separated output or JSON, with
+  meaningful exit codes.
+- **Hotkey launcher (preview):** a search bar that opens files and starts
+  applications.
+
 Any local user can search the index, including names of files they cannot
 open; opening a file is still governed by normal Windows permissions. Compass
 never reads or exposes file contents.
+
+<details>
+<summary><strong>Contents</strong></summary>
 
 - [Quick start](#quick-start)
 - [Searching](#searching)
@@ -22,8 +60,11 @@ never reads or exposes file contents.
 - [Checking index status](#checking-index-status)
 - [Configuration and management](#configuration-and-management)
 - [Building from source](#building-from-source)
+- [Launcher (preview)](#launcher-preview)
 - [Development](#development)
 - [Validation and current limits](#validation-and-current-limits)
+
+</details>
 
 ## Quick start
 
@@ -485,7 +526,7 @@ incomplete, the search is repeated every second while the bar is visible, so
 the rows appear without retyping once the service is back. Opening the bar
 again with the old text searches it again.
 
-To build it you need Node.js (LTS) in addition to Rust. From the repository
+To build it you need Node.js 24 in addition to Rust. From the repository
 root:
 
 ```powershell
@@ -514,19 +555,22 @@ field takes its default and is reported in a notification.
 test loop, running the indexer in your terminal (foreground mode, no
 installation needed), testing the installed service safely on a disposable
 machine, and checklists for common changes. [ARCHITECTURE.md](docs/ARCHITECTURE.md)
-explains how every piece works, and [AGENTS.md](AGENTS.md) records rules,
-open issues and environment lessons. Linux service support and
-embedding-based content search are future work.
+explains how every piece works, [CONTRIBUTING.md](CONTRIBUTING.md) explains how
+to report issues and submit changes, and
+[CODING_STANDARDS.md](docs/CODING_STANDARDS.md) gives the coding conventions.
+Planned work, including Linux service support and content search, is tracked
+in the [GitHub issues](https://github.com/Darkim2004/Compass/issues).
 
 ## Validation and current limits
 
-All 224 automated tests pass on Windows, with formatting and Clippy (warnings
-denied) clean; 7 more are run by hand, because they need an administrator, a
-real volume, a long benchmark or the clipboard. The launcher's page has its
-own checks (`ui/scripts/`), and scripts that drive the real window. On Linux (checked in WSL), the service crate also passes Clippy
-and its portable tests, and CI runs the core tests on Ubuntu. The foreground
-smoke test covers search, fuzzy matching, filters, creation, directory rename,
-deletion and restart reconciliation.
+CI runs formatting, Clippy (warnings denied), the whole test suite and an
+end-to-end smoke test on Windows, the core tests on Ubuntu, and the launcher
+page's checks. A few tests are run by hand, because they need an
+administrator, a real volume, a long benchmark, this machine's Start menu or
+the clipboard (see [DEVELOPMENT.md](DEVELOPMENT.md#5-tests)). On Linux
+(checked in WSL), the service crate also passes Clippy and its portable tests.
+The foreground smoke test covers search, fuzzy matching, filters, creation,
+directory rename, deletion and restart reconciliation.
 
 The installed service was validated by hand on a disposable Windows 11 VM,
 first with one small folder and then with the whole C: drive (about 400,000
