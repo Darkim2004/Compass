@@ -14,6 +14,12 @@ use std::path::Path;
 /// removed path, which makes that batched application equal to applying
 /// every operation in sequence (a file created and then deleted within one
 /// batch is not resurrected).
+///
+/// What settles a path condition is said explicitly (issue #51): a removal
+/// or a rescan settles every condition at and under its path, a file's
+/// upsert those of that file. A directory's upsert settles nothing: it
+/// reads the directory's own metadata, not what is in it, which is what
+/// its conditions are about.
 #[derive(Default)]
 pub(super) struct Delta {
     removals: Vec<String>,
@@ -21,6 +27,8 @@ pub(super) struct Delta {
     /// their records along with them at once; they are dropped when the
     /// delta is applied, before its upserts index the directory again.
     moved: Vec<(VolumeId, u64)>,
+    /// Paths whose contents were read again, in full (`rescan_into`).
+    rescanned: Vec<String>,
     upserts: BTreeMap<String, Entry>,
     path_issues: BTreeMap<String, Condition>,
     path_notices: BTreeMap<String, Condition>,
@@ -29,6 +37,9 @@ pub(super) struct Delta {
 pub(super) struct DeltaParts {
     pub(super) removals: Vec<String>,
     pub(super) moved: Vec<(VolumeId, u64)>,
+    /// Settle the conditions at and under them, after the removals and
+    /// before `path_issues` are added.
+    pub(super) rescanned: Vec<String>,
     pub(super) upserts: Vec<Entry>,
     pub(super) path_issues: BTreeMap<String, Condition>,
     pub(super) path_notices: BTreeMap<String, Condition>,
@@ -53,10 +64,23 @@ impl Delta {
         }
     }
 
+    /// The contents of `path` are about to be read again in full: the
+    /// conditions at and under it are settled, and the rescan reports what
+    /// is still wrong.
+    pub(super) fn rescanned(&mut self, path: &Path) {
+        let text = path.to_string_lossy().into_owned();
+        let key = path_identity_key(&text);
+        remove_key_subtree(&mut self.path_issues, &key);
+        remove_key_subtree(&mut self.path_notices, &key);
+        self.rescanned.push(text);
+    }
+
     pub(super) fn upsert(&mut self, entry: Entry) {
         let key = path_identity_key(&entry.path);
-        self.path_issues.remove(&key);
-        self.path_notices.remove(&key);
+        if !entry.is_dir {
+            self.path_issues.remove(&key);
+            self.path_notices.remove(&key);
+        }
         self.upserts.insert(key, entry);
     }
 
@@ -71,6 +95,7 @@ impl Delta {
     pub(super) fn is_empty(&self) -> bool {
         self.removals.is_empty()
             && self.moved.is_empty()
+            && self.rescanned.is_empty()
             && self.upserts.is_empty()
             && self.path_issues.is_empty()
             && self.path_notices.is_empty()
@@ -80,6 +105,7 @@ impl Delta {
         DeltaParts {
             removals: self.removals,
             moved: self.moved,
+            rescanned: self.rescanned,
             upserts: self.upserts.into_values().collect(),
             path_issues: self.path_issues,
             path_notices: self.path_notices,
@@ -100,6 +126,7 @@ pub(super) fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
         // Shutting down: the partial walk is discarded with the process.
         Ok(result) if result.cancelled => {}
         Ok(result) => {
+            delta.rescanned(path);
             for entry in result.entries {
                 delta.upsert(entry);
             }
@@ -176,6 +203,31 @@ mod tests {
             parts.removals,
             vec![vanished.to_string_lossy().into_owned()]
         );
+    }
+
+    #[test]
+    fn only_reading_a_folders_contents_settles_its_conditions() {
+        let denied =
+            |path: &str| Condition::warning(code::SCAN_ACCESS_DENIED, "denied").with_path(path);
+        let mut delta = Delta::default();
+        delta.issue(Path::new("C:\\w\\private"), denied("C:\\w\\private"));
+        delta.issue(Path::new("C:\\w\\a.txt"), denied("C:\\w\\a.txt"));
+        delta.issue(Path::new("C:\\w\\b\\c"), denied("C:\\w\\b\\c"));
+        // The folder's own metadata (a journal record): its condition stays.
+        delta.upsert(Entry {
+            is_dir: true,
+            ..entry("C:\\w\\private")
+        });
+        // A file's metadata is all there is to read of it.
+        delta.upsert(entry("C:\\w\\a.txt"));
+        // A rescan settles everything under it.
+        delta.rescanned(Path::new("C:\\w\\b"));
+        let parts = delta.finish();
+        assert_eq!(
+            parts.path_issues.keys().collect::<Vec<_>>(),
+            ["c:/w/private"]
+        );
+        assert_eq!(parts.rescanned, ["C:\\w\\b"]);
     }
 
     #[test]

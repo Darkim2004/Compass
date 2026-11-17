@@ -538,11 +538,13 @@ the caller chooses.
   Subtree deletes are one statement by primary key and one by primary-key
   range from `descendant_key_range` on `entries`, and one on `recovery`. Each
   costs in proportion to the subtree size, not the table size.
-  `apply_checkpointed_with_recovery` also keeps the recovery state in step
-  with the live index's path conditions: a removed path deletes the recovery
-  paths at and under it, an upserted entry its own recovery path, and then
-  the given recovery conditions are added (replacing any for the same path).
-  `apply_checkpointed` is it with none to add.
+  `apply_checkpointed_with_recovery(…, Recovery { add, rescanned })` also
+  keeps the recovery state in step with the live index's path conditions: a
+  removed path and a rescanned one delete the recovery paths at and under
+  it, an upserted file its own recovery path (a directory's entry is its own
+  metadata, not what is in it, so it deletes nothing; issue #51), and then
+  `add` is added (replacing any for the same path). `apply_checkpointed` is
+  it with nothing to add or settle.
 - `checkpoints`, `for_each_name`, `meta` and `recovery` read the saved state
   back. `recovery()` returns the saved conditions in key order, each with
   its path; `Severity::name` and `from_name` are the text a severity is
@@ -967,8 +969,14 @@ though nothing has indexed them there. `apply_delta` drops them
 the destination, which is among the upserts, indexes the directory afresh
 from the disk; stale records never outlive it. The store knows nothing of
 this: it is still updated by path, the old path's range deleted and the
-rescanned entries upserted. `finish` converts it into `DeltaParts` for
-application. `rescan_into(path)`
+rescanned entries upserted. A delta says explicitly what settles a path
+condition (issue #51): a removal or a rescan (its `rescanned` list) settles
+the conditions at and under its path, and a file's upsert those of that
+file. A directory's upsert settles nothing, since it reads the directory's
+own metadata, not what is in it, which is what its conditions are about.
+`apply_delta` logs `<path> can be read again` (or `<path> no longer exists`)
+for each denied path it settles. `finish` converts it into `DeltaParts` for
+application. `rescan_into(path)` marks the path rescanned, then
 walks a subtree and upserts everything in it, recording what it could not read
 as one summarized path issue: a condition for the path with the first
 message and a count of the others, `scan.access_denied` only when every one
@@ -1012,8 +1020,8 @@ keep the host from starting (§7.4).
   reason other than denied access, a record that could not be placed) marks
   the saved state as not resumable in that same transaction. The paths the
   delta was denied are saved as recovery state in it
-  (`apply_checkpointed_with_recovery`) and do not mark it; reading one later
-  removes its row, with the live condition. When nothing is outstanding any
+  (`apply_checkpointed_with_recovery`) and do not mark it; reading one again
+  later (a rescan) removes its row, with the live condition. When nothing is outstanding any
   more (`needs_full_scan`) the mark is lifted by a later, separate write, so
   an interruption in between only costs the next start a scan. If the store write fails, the live index is still updated,
   the store is marked failing, and `report` raises `store.write_failed` (key `persist`). While
@@ -1187,7 +1195,11 @@ IDs that could not be placed (`unresolved`) or were skipped for their names
     records that came along with it are dropped at once
     (`VolumeTree::clear_records`), since nothing is indexed where it is now;
   - otherwise stat it and upsert the entry. If it is gone it is removed; any
-    other error is recorded as a path issue.
+    other error is recorded as a path issue. A directory the service was
+    denied (`State::unreadable_paths`, handed to `replay_journals`) is also
+    walked again in full: a permission change is such a record, and the
+    directory's own metadata says nothing about whether it can be read now
+    (issue #51).
 - a **file** record (`apply_file_change`) is read with hard links in mind. A
   record carries only one of the file's names, and NTFS may journal a change
   under *any* of them, so:
@@ -1459,7 +1471,9 @@ first sees it, later ones daily while it stays denied; a path no longer
 unreadable is forgotten. A path that can be read now is indexed, and its
 condition leaves the live index and the store; one that cannot stays as it
 is. The log says `reading again N paths that could not be read`. This is the
-user's decision for issues #20 and #49.
+user's decision for issues #20 and #49. A permission change on a journaled
+volume is usually seen sooner: its journal record has the denied directory
+walked again at once (§5.5), so the retry is for what no record reports.
 
 Rebuild requests and watcher rescans are unaffected by the retry. When every
 root is followed through its journal and nothing but denied paths is
@@ -1578,9 +1592,12 @@ asks for a scan and stops a resume.
 
 How conditions clear:
 
-- **Per-path conditions** clear when that path is later indexed or removed.
-  A denied path clears when a retry (§7.3) or a journal-driven rescan reads
-  it, or when it is removed; the saved copy goes with the live condition.
+- **Per-path conditions** clear when that path is read again or removed: a
+  rescan of it or of a folder above it, or, for a file, its metadata read
+  again. A directory's own metadata clears nothing, since its conditions are
+  about what is in it (issue #51). A denied path clears when a retry (§7.3)
+  or a journal record about it (§5.5) has it read in full, or when it is
+  removed; the saved copy goes with the live condition, and the log says so.
 - **Category conditions** clear when their cause succeeds: the watch is
   established, every record that could not be placed has been placed or its
   file deleted, a store write succeeds (`store.corrupt`: once the replacement

@@ -23,7 +23,8 @@ use crate::log;
 use anyhow::{anyhow, Context, Result};
 use compass_core::condition::code;
 use compass_core::{
-    store_fault, Checkpoint, Condition, NameVisitor, SearchIndex, Store, VolumeChange, VolumeImage,
+    store_fault, Checkpoint, Condition, NameVisitor, Recovery, SearchIndex, Store, VolumeChange,
+    VolumeImage,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -505,7 +506,10 @@ pub(super) fn commit_delta(
                 &delta.removals,
                 &volumes,
                 meta,
-                &recovery,
+                &Recovery {
+                    add: &recovery,
+                    rescanned: &delta.rescanned,
+                },
             )
         });
         if applied.is_ok() && outstanding {
@@ -816,10 +820,26 @@ mod tests {
         commit_delta(&shared, &mut persistence, delta, &mut [], false);
         assert_eq!(persistence.resumable, Some(false));
 
+        // The folder's own metadata read again (a journal record about it):
+        // what is in it was not, so it stays, live and saved (issue #51).
+        let folder = Entry {
+            is_dir: true,
+            ..entry("C:\\a\\locked")
+        };
+        let mut delta = Delta::default();
+        delta.upsert(folder.clone());
+        commit_delta(&shared, &mut persistence, delta, &mut [], false);
+        assert_eq!(
+            persistence.saved().unwrap().recovery,
+            [denied("C:\\a\\locked"), denied("C:\\a\\private")]
+        );
+        assert_eq!(shared.read().unwrap().recovery(), [denied("C:\\a\\locked")]);
+
         // Read at last (as a retry would): the path leaves the recovery
         // state, live and saved.
         let mut delta = Delta::default();
-        delta.upsert(entry("C:\\a\\locked"));
+        delta.rescanned(Path::new("C:\\a\\locked"));
+        delta.upsert(folder);
         commit_delta(&shared, &mut persistence, delta, &mut [], false);
         assert_eq!(
             persistence.saved().unwrap().recovery,

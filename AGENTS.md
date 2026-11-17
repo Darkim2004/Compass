@@ -92,6 +92,9 @@ replay.
   it is first seen and then daily, with no full scan (user decision); it
   leaves `complete` false but does not stop a resume. Other gaps keep the
   15-minute full-scan check and stop a resume.
+- Only reading a path again settles its conditions: a rescan at or above
+  it, its removal, or a file's metadata. A directory's own entry settles
+  nothing; a journal record about a denied directory has it rescanned.
 
 **Persistence** ([§3.5](docs/ARCHITECTURE.md#35-store-the-sqlite-cache)). The
 store is a cache: old schemas are rebuilt, never migrated. A journal batch

@@ -83,7 +83,7 @@ pub(super) fn identity(path: &Path) -> String {
     path_identity_key(&path.to_string_lossy())
 }
 
-fn key_is_under(key: &str, root: &str) -> bool {
+pub(super) fn key_is_under(key: &str, root: &str) -> bool {
     key == root
         || key
             .strip_prefix(root)
