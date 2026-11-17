@@ -57,6 +57,7 @@ pub struct SearchRequest {
 pub struct Response {
     pub entries: Vec<Entry>,
     pub complete: bool,
+    /// The messages of `conditions`, kept for clients that predate them.
     pub warnings: Vec<String>,
     /// The index is still changing on its own (a full scan, the cached
     /// index loading, or the journal replay after a restart), so the same
@@ -65,6 +66,11 @@ pub struct Response {
     /// asking again will not fill. Absent from older replies.
     #[serde(default)]
     pub indexing: bool,
+    /// What the service knows to be wrong, or worth knowing, each with a
+    /// severity and a code. Absent from older replies: see
+    /// [`conditions_or_legacy`].
+    #[serde(default)]
+    pub conditions: Vec<Condition>,
 }
 
 impl Response {
@@ -74,24 +80,24 @@ impl Response {
             complete: true,
             warnings: Vec::new(),
             indexing: false,
+            conditions: Vec::new(),
         }
     }
 
-    pub fn partial(entries: Vec<Entry>, warnings: Vec<String>) -> Self {
-        Self {
-            entries,
-            complete: false,
-            warnings,
-            indexing: false,
-        }
+    /// The reply's conditions, or one legacy warning per message from a
+    /// service that predates them.
+    pub fn conditions(&self) -> Vec<Condition> {
+        conditions_or_legacy(&self.conditions, &self.warnings)
     }
 }
 
+pub mod condition;
 mod index;
 mod matcher;
 mod postings;
 mod rank;
 
+pub use condition::{conditions_or_legacy, Condition, Severity};
 pub use index::{MemoryReport, NoPath, SearchIndex, VolumeId};
 pub use rank::Scorer;
 
