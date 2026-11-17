@@ -7,8 +7,9 @@
 //! waiting is never answered (the page ignores stale answers anyway).
 
 use crate::catalog::Catalog;
-use compass_core::{Entry, Scorer, SearchIndex, SearchRequest};
-use compass_service::{Reply, Request};
+use compass_core::condition::code;
+use compass_core::{Condition, Entry, Scorer, SearchIndex, SearchRequest, Severity};
+use compass_service::{Reply, Request, Unreachable};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -191,7 +192,9 @@ pub fn merge(
         .collect()
 }
 
-/// How a search ended.
+/// How a search ended. Each failure has the severity and code of the
+/// condition it is (issue #20), so that the page decides from those and
+/// never from `message`, which is for people.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
@@ -203,17 +206,80 @@ pub enum Outcome {
         /// reached: the page asks again within a second rather than backing
         /// off as it does under a lasting warning (issue #5).
         indexing: bool,
+        /// The service's conditions (one legacy warning per message from
+        /// an older service), or, for `apps_alone`, why only apps answer.
+        conditions: Vec<Condition>,
     },
     /// Nothing to search for; nothing was sent.
     Empty,
-    /// Refused before sending.
-    Invalid { message: String },
-    /// The service's pipe does not exist.
-    NotRunning { message: String },
-    /// No reply within `REPLY_DEADLINE`.
-    NotResponding { message: String },
-    /// Any other failure, the service's own errors included.
-    Failed { message: String },
+    /// Refused before sending (`query.invalid`, an error).
+    Invalid {
+        message: String,
+        severity: Severity,
+        code: &'static str,
+    },
+    /// The service's pipe does not exist (`service.not_running`, fatal).
+    NotRunning {
+        message: String,
+        severity: Severity,
+        code: &'static str,
+    },
+    /// No reply within `REPLY_DEADLINE` (`service.not_responding`, fatal).
+    NotResponding {
+        message: String,
+        severity: Severity,
+        code: &'static str,
+    },
+    /// Any other failure: the pipe is not the service's
+    /// (`service.refused`, fatal), or the service's own errors and any
+    /// other (`service.error`, an error).
+    Failed {
+        message: String,
+        severity: Severity,
+        code: &'static str,
+    },
+}
+
+impl Outcome {
+    pub fn invalid(message: String) -> Self {
+        Outcome::Invalid {
+            message,
+            severity: Severity::Error,
+            code: code::QUERY_INVALID,
+        }
+    }
+
+    pub fn not_running(message: String) -> Self {
+        Outcome::NotRunning {
+            message,
+            severity: Severity::Fatal,
+            code: code::SERVICE_NOT_RUNNING,
+        }
+    }
+
+    pub fn not_responding(message: String) -> Self {
+        Outcome::NotResponding {
+            message,
+            severity: Severity::Fatal,
+            code: code::SERVICE_NOT_RESPONDING,
+        }
+    }
+
+    pub fn refused(message: String) -> Self {
+        Outcome::Failed {
+            message,
+            severity: Severity::Fatal,
+            code: code::SERVICE_REFUSED,
+        }
+    }
+
+    pub fn failed(message: String) -> Self {
+        Outcome::Failed {
+            message,
+            severity: Severity::Error,
+            code: code::SERVICE_ERROR,
+        }
+    }
 }
 
 /// The answer to the page's request number `seq`.
@@ -253,21 +319,28 @@ fn has_wildcard(query: &str) -> bool {
 
 /// Build, validate locally and send one search, then merge the catalog's
 /// apps into the answer.
-pub(crate) fn run(text: &str, limit: usize, fuzzy: bool, catalog: &Catalog) -> Outcome {
+pub(crate) fn run(
+    text: &str,
+    limit: usize,
+    fuzzy: bool,
+    catalog: &Catalog,
+    service: &mut ServiceLog,
+) -> Outcome {
     let Some(request) = build_request(text, limit, fuzzy) else {
         return Outcome::Empty;
     };
     // The same validation the service runs, without the round trip.
     if let Err(error) = SearchIndex::new(Vec::new()).search(&request) {
-        return Outcome::Invalid {
-            message: format!("{error:#}"),
-        };
+        return Outcome::invalid(format!("{error:#}"));
     }
     let scorer = Scorer::new(&request).ok();
     let query = request.query.clone().unwrap_or_default();
     let request = Request::Search(Box::new(request));
-    let outcome = match compass_service::request_with_timeout(request, REPLY_DEADLINE) {
+    let reply = compass_service::request_with_timeout(request, REPLY_DEADLINE);
+    service.observe(&reply);
+    let outcome = match reply {
         Ok(Reply::Search(response)) => {
+            let conditions = response.conditions();
             let rows = response.entries.into_iter().map(Row::from).collect();
             return Outcome::Ok {
                 entries: match &scorer {
@@ -277,12 +350,11 @@ pub(crate) fn run(text: &str, limit: usize, fuzzy: bool, catalog: &Catalog) -> O
                 complete: response.complete,
                 warnings: response.warnings,
                 indexing: response.indexing,
+                conditions,
             };
         }
-        Ok(Reply::Error(message)) => Outcome::Failed { message },
-        Ok(_) => Outcome::Failed {
-            message: "unexpected reply from the Compass service".into(),
-        },
+        Ok(Reply::Error(message)) => Outcome::failed(message),
+        Ok(_) => Outcome::failed("unexpected reply from the Compass service".into()),
         Err(error) => failure(&error),
     };
     match &scorer {
@@ -302,43 +374,84 @@ pub fn apps_alone(
     query: &str,
     limit: usize,
 ) -> Outcome {
-    let why = match &outcome {
-        Outcome::NotRunning { .. } => "The Compass service is not running",
-        Outcome::NotResponding { .. } => "The Compass service is not responding",
-        Outcome::Failed { .. } => "The search failed",
+    let (why, severity, code) = match &outcome {
+        Outcome::NotRunning { severity, code, .. } => {
+            ("The Compass service is not running", *severity, *code)
+        }
+        Outcome::NotResponding { severity, code, .. } => {
+            ("The Compass service is not responding", *severity, *code)
+        }
+        Outcome::Failed { severity, code, .. } => ("The search failed", *severity, *code),
         _ => return outcome,
     };
     let apps = merge(Vec::new(), catalog, scorer, query, limit);
     if apps.is_empty() {
         return outcome;
     }
+    let warning = format!("{why}: only applications are shown");
     Outcome::Ok {
         entries: apps,
         complete: false,
-        warnings: vec![format!("{why}: only applications are shown")],
+        // The failure keeps its severity: a fallback does not make it any
+        // less of one (issue #20).
+        conditions: vec![Condition::new(severity, code, warning.clone())],
+        warnings: vec![warning],
         // Not indexing, but recovery is what the user waits for: keep the
         // short retry of an unreachable service.
         indexing: true,
     }
 }
 
-/// Tell a missing pipe and a silent service from every other failure.
+/// Tell a missing pipe, a silent service and a pipe that is not the
+/// service's from every other failure, by the error's type (never its
+/// text).
 fn failure(error: &anyhow::Error) -> Outcome {
     let message = format!("{error:#}");
-    let io_kind = |kind: std::io::ErrorKind| {
-        error.chain().any(|cause| {
-            cause
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == kind)
-        })
-    };
-    // The client names a spent deadline this way whatever was underway.
-    if message.contains("did not reply within") || io_kind(std::io::ErrorKind::TimedOut) {
-        Outcome::NotResponding { message }
-    } else if io_kind(std::io::ErrorKind::NotFound) {
-        Outcome::NotRunning { message }
-    } else {
-        Outcome::Failed { message }
+    match compass_service::unreachable(error) {
+        Some(Unreachable::NotRunning) => Outcome::not_running(message),
+        Some(Unreachable::NotResponding) => Outcome::not_responding(message),
+        Some(Unreachable::Refused) => Outcome::refused(message),
+        None => Outcome::failed(message),
+    }
+}
+
+/// Logs each change of whether the service answers: the launcher's log
+/// says when it lost the service and why, without a line per keystroke.
+/// Nothing typed is logged: an error the service returns for a request may
+/// quote the query, so it only counts as an answer.
+#[derive(Default)]
+pub(crate) struct ServiceLog {
+    last: Option<&'static str>,
+}
+
+impl ServiceLog {
+    fn observe(&mut self, reply: &anyhow::Result<Reply>) {
+        let (state, severity, message) = match reply {
+            Ok(_) => ("answers", Severity::Info, None),
+            Err(error) => {
+                let message = format!("{error:#}");
+                match compass_service::unreachable(error) {
+                    Some(Unreachable::NotRunning) => {
+                        (code::SERVICE_NOT_RUNNING, Severity::Fatal, Some(message))
+                    }
+                    Some(Unreachable::NotResponding) => {
+                        (code::SERVICE_NOT_RESPONDING, Severity::Fatal, Some(message))
+                    }
+                    Some(Unreachable::Refused) => {
+                        (code::SERVICE_REFUSED, Severity::Fatal, Some(message))
+                    }
+                    None => (code::SERVICE_ERROR, Severity::Error, Some(message)),
+                }
+            }
+        };
+        if self.last == Some(state) {
+            return;
+        }
+        self.last = Some(state);
+        match message {
+            None => compass_log::info("the Compass service answers"),
+            Some(message) => compass_log::write(severity, Some(state), &message),
+        }
     }
 }
 
@@ -365,11 +478,15 @@ impl Searcher {
         catalog: impl Fn() -> Arc<Catalog> + Send + 'static,
         deliver: impl Fn(SearchReply) + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::with(move |text| run(text, limit, fuzzy, &catalog()), deliver)
+        let mut service = ServiceLog::default();
+        Self::with(
+            move |text| run(text, limit, fuzzy, &catalog(), &mut service),
+            deliver,
+        )
     }
 
     fn with(
-        run: impl Fn(&str) -> Outcome + Send + 'static,
+        mut run: impl FnMut(&str) -> Outcome + Send + 'static,
         deliver: impl Fn(SearchReply) + Send + 'static,
     ) -> std::io::Result<Self> {
         let slot: Slot = Arc::default();
@@ -478,19 +595,52 @@ mod tests {
         }
     }
 
+    /// The code and severity of a failure.
+    fn kind(outcome: &Outcome) -> (&'static str, Severity) {
+        match outcome {
+            Outcome::Invalid { code, severity, .. }
+            | Outcome::NotRunning { code, severity, .. }
+            | Outcome::NotResponding { code, severity, .. }
+            | Outcome::Failed { code, severity, .. } => (code, *severity),
+            other => panic!("not a failure: {other:?}"),
+        }
+    }
+
     #[test]
-    fn failures_are_told_apart() {
-        let missing = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::NotFound))
-            .context("connect to Compass service pipe");
+    fn failures_are_told_apart_by_type_whatever_their_text() {
+        let io = |kind| anyhow::Error::from(std::io::Error::from(kind));
+        let missing = io(std::io::ErrorKind::NotFound).context("the pipe has vanished");
         assert!(matches!(failure(&missing), Outcome::NotRunning { .. }));
-        let silent = anyhow::anyhow!("the reply was complete only after the deadline")
-            .context("the Compass service did not reply within 2 s");
-        assert!(matches!(failure(&silent), Outcome::NotResponding { .. }));
-        let stalled = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        assert_eq!(
+            kind(&failure(&missing)),
+            (code::SERVICE_NOT_RUNNING, Severity::Fatal)
+        );
+        let stalled = io(std::io::ErrorKind::TimedOut).context("anything at all");
         assert!(matches!(failure(&stalled), Outcome::NotResponding { .. }));
-        let denied =
-            anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(
+            kind(&failure(&stalled)),
+            (code::SERVICE_NOT_RESPONDING, Severity::Fatal)
+        );
+        // The words the client used to be recognised by mean nothing now.
+        let worded = anyhow::anyhow!("the Compass service did not reply within 2 s");
+        assert_eq!(
+            kind(&failure(&worded)),
+            (code::SERVICE_ERROR, Severity::Error)
+        );
+        let denied = io(std::io::ErrorKind::PermissionDenied);
         assert!(matches!(failure(&denied), Outcome::Failed { .. }));
+        assert_eq!(
+            kind(&failure(&denied)),
+            (code::SERVICE_ERROR, Severity::Error)
+        );
+        assert_eq!(
+            kind(&Outcome::invalid("bad filter".into())),
+            (code::QUERY_INVALID, Severity::Error)
+        );
+        assert_eq!(
+            kind(&Outcome::refused("owned by someone else".into())),
+            (code::SERVICE_REFUSED, Severity::Fatal)
+        );
     }
 
     #[test]
@@ -509,6 +659,7 @@ mod tests {
                 complete: false,
                 warnings: vec!["scanning".into()],
                 indexing: true,
+                conditions: vec![Condition::info(code::INDEX_LOADING, "scanning")],
             },
         };
         assert_eq!(
@@ -523,17 +674,22 @@ mod tests {
                 "complete": false,
                 "warnings": ["scanning"],
                 "indexing": true,
+                "conditions": [{
+                    "severity": "info", "code": "index.loading", "message": "scanning",
+                    "count": 1
+                }],
             })
         );
         let reply = SearchReply {
             seq: 8,
-            outcome: Outcome::NotRunning {
-                message: "no pipe".into(),
-            },
+            outcome: Outcome::not_running("no pipe".into()),
         };
         assert_eq!(
             serde_json::to_value(&reply).unwrap(),
-            serde_json::json!({ "seq": 8, "status": "not_running", "message": "no pipe" })
+            serde_json::json!({
+                "seq": 8, "status": "not_running", "message": "no pipe",
+                "severity": "fatal", "code": "service.not_running"
+            })
         );
         let reply = SearchReply {
             seq: 9,
@@ -771,9 +927,7 @@ mod tests {
 
     #[test]
     fn without_the_service_the_apps_still_answer() {
-        let not_running = || Outcome::NotRunning {
-            message: "no pipe".into(),
-        };
+        let not_running = || Outcome::not_running("no pipe".into());
         let outcome = apps_alone(
             not_running(),
             &catalog(),
@@ -786,6 +940,7 @@ mod tests {
             complete,
             warnings,
             indexing,
+            conditions,
         } = outcome
         else {
             panic!("{outcome:?}");
@@ -799,9 +954,11 @@ mod tests {
             warnings,
             ["The Compass service is not running: only applications are shown"]
         );
-        let silent = Outcome::NotResponding {
-            message: "late".into(),
-        };
+        // Still the unreachable service's failure, as severe as it was.
+        assert_eq!(conditions.len(), 1);
+        assert_eq!(conditions[0].code, code::SERVICE_NOT_RUNNING);
+        assert_eq!(conditions[0].severity, Severity::Fatal);
+        let silent = Outcome::not_responding("late".into());
         assert!(matches!(
             apps_alone(silent, &catalog(), &scorer("wt"), "wt", 50),
             // `wt` is Terminal only through its alias, a file: no app.
@@ -815,9 +972,7 @@ mod tests {
                 "{query}"
             );
         }
-        let invalid = Outcome::Invalid {
-            message: "bad".into(),
-        };
+        let invalid = Outcome::invalid("bad".into());
         assert_eq!(
             apps_alone(
                 invalid.clone(),
@@ -856,9 +1011,7 @@ mod tests {
             move |text| {
                 started.send(text.to_owned()).unwrap();
                 released.recv().unwrap();
-                Outcome::Invalid {
-                    message: text.to_owned(),
-                }
+                Outcome::invalid(text.to_owned())
             },
             move |reply| delivered.send(reply).unwrap(),
         )
@@ -877,12 +1030,7 @@ mod tests {
         let reply = deliveries.recv_timeout(wait).unwrap();
         assert_eq!(
             (reply.seq, reply.outcome),
-            (
-                3,
-                Outcome::Invalid {
-                    message: "dis".into()
-                }
-            )
+            (3, Outcome::invalid("dis".into()))
         );
         // Nothing ran for the request that was overtaken.
         assert!(starts.try_recv().is_err());

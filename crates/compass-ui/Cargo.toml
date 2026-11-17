@@ -15,6 +15,7 @@ tauri-build = { version = "2.7.4", features = [] }
 anyhow = "1"
 compass-core = { path = "../compass-core" }
 compass-service = { path = "../compass-service" }
+compass-log = { path = "../compass-log" }
 # Package manifests (AppxManifest.xml) for the application catalog: the
 # version Tauri's build already locks.
 quick-xml = "0.42"

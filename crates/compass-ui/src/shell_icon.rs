@@ -384,7 +384,7 @@ impl<E: Extractor> Service<E> {
             .name("compass-icons".into())
             .spawn(move || supervise(supervisor));
         if let Err(error) = started {
-            eprintln!("compass-ui: no shell icons: {error}");
+            compass_log::warn(&format!("no shell icons: {error}"));
             // Every request is then refused, and the page keeps its SVGs.
             shared.lock().stopping = true;
         }
@@ -490,7 +490,7 @@ fn supervise<E: Extractor>(shared: Arc<Shared<E>>) {
                 match spawn_worker(&shared, next_id) {
                     Ok(current) => current,
                     Err(error) => {
-                        eprintln!("compass-ui: cannot start an icon worker: {error}");
+                        compass_log::warn(&format!("cannot start an icon worker: {error}"));
                         finish(&shared, key, Outcome::Unavailable);
                         continue;
                     }
@@ -506,7 +506,9 @@ fn supervise<E: Extractor>(shared: Arc<Shared<E>>) {
                     Outcome::Done(result)
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    eprintln!("compass-ui: the icon of {path} took too long; not asking again");
+                    compass_log::warn(&format!(
+                        "the icon of {path} took too long; not asking again"
+                    ));
                     abandon(&shared, current);
                     Outcome::TimedOut
                 }

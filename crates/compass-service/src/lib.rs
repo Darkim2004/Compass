@@ -29,7 +29,7 @@ pub use launch::{
     parse_launch_args, parse_service_command, service_launch_arguments, Launch, ServiceCommand,
     SERVICE_LAUNCH_ARGUMENT,
 };
-pub use protocol::{Reply, Request, Status};
+pub use protocol::{unreachable, Reply, Request, Status, Unreachable};
 
 /// Send a request to the service's local named pipe and decode one response.
 /// The protocol is a four-byte little-endian payload size followed by JSON.

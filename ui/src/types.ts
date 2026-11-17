@@ -34,12 +34,32 @@ export type SearchReply = { seq: number } & (
        * answer: retry at the short pace. Absent means false (issue #5).
        */
       indexing?: boolean
+      /** The service's conditions (issue #20). Not read by the page yet. */
+      conditions?: Condition[]
     }
   | { status: 'empty' }
-  | { status: 'invalid'; message: string }
-  | { status: 'not_running'; message: string }
-  | { status: 'not_responding'; message: string }
-  | { status: 'failed'; message: string }
+  | ({ status: 'invalid'; message: string } & Failure)
+  | ({ status: 'not_running'; message: string } & Failure)
+  | ({ status: 'not_responding'; message: string } & Failure)
+  | ({ status: 'failed'; message: string } & Failure)
 )
+
+/** `compass_core::Severity`. */
+export type Severity = 'info' | 'warning' | 'error' | 'fatal'
+
+/** `compass_core::Condition`: decide from `severity` and `code`, never `message`. */
+export interface Condition {
+  severity: Severity
+  code: string
+  message: string
+  path?: string
+  count: number
+}
+
+/** What a failed search is, as a condition (issue #20). Not read by the page yet. */
+interface Failure {
+  severity?: Severity
+  code?: string
+}
 
 export type ReplyStatus = SearchReply['status']

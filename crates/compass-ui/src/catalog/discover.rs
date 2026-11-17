@@ -292,7 +292,9 @@ impl CatalogHandle {
         if let Err(error) = watch::spawn(Shell::new().watched(), watch::TIMING, move || {
             watcher.rebuild()
         }) {
-            eprintln!("compass-ui: the app catalog cannot watch for changes: {error}");
+            compass_log::warn(&format!(
+                "the app catalog cannot watch for changes: {error}"
+            ));
         }
         Ok(handle)
     }
@@ -349,11 +351,11 @@ fn run(shared: &Shared) {
         }
         let catalog = build_now();
         if !catalog.problems.is_empty() {
-            eprintln!(
-                "compass-ui: the app catalog skipped {} item(s): {}",
+            compass_log::warn(&format!(
+                "the app catalog skipped {} item(s): {}",
                 catalog.problems.len(),
                 catalog.problems.join("; ")
-            );
+            ));
         }
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.catalog = Arc::new(catalog);
@@ -376,9 +378,13 @@ mod tests {
             .unwrap_or_else(|_| "chrome,discord,notepad".into());
         for query in queries.split(',') {
             println!("== {query} (raw rows a shown app would claim)");
-            if let crate::search::Outcome::Ok { entries, .. } =
-                crate::search::run(query, 50, true, &Catalog::default())
-            {
+            if let crate::search::Outcome::Ok { entries, .. } = crate::search::run(
+                query,
+                50,
+                true,
+                &Catalog::default(),
+                &mut Default::default(),
+            ) {
                 for (rank, row) in entries.iter().enumerate().take(6) {
                     println!("  raw {rank}: {}", row.path);
                 }
@@ -389,7 +395,7 @@ mod tests {
                 }
             }
             println!("== {query}");
-            match crate::search::run(query, 50, true, &catalog) {
+            match crate::search::run(query, 50, true, &catalog, &mut Default::default()) {
                 crate::search::Outcome::Ok { entries, .. } => {
                     for (rank, row) in entries.iter().enumerate() {
                         if row.app {
