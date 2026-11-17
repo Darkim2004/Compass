@@ -203,7 +203,7 @@ fn non_unicode_notice(is_dir: bool, parent: &Path) -> Condition {
 
 /// A path that could not be read, as a warning. Access denied has a code
 /// of its own: unlike most other failures it lasts until someone changes
-/// the permissions, and the service retries it far less often.
+/// the permissions, so the service saves it and retries just that path.
 pub fn unreadable(
     message: String,
     path: Option<&Path>,

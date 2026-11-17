@@ -123,7 +123,7 @@ pub(super) fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
 
 /// One condition for everything a rescan of `path` reported: the first
 /// message, with a count of the others. Access denied only if all of them
-/// were, since that code is retried far less often.
+/// were, since that code is saved as recovery state and retried on its own.
 fn summarize(path: &Path, conditions: &[Condition]) -> Option<Condition> {
     let first = conditions.first()?;
     let code = if conditions
