@@ -1,0 +1,65 @@
+name: "Bug report"
+description: "Report something that is not working as expected."
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## <img src="https://github.com/Darkim2004/Compass/blob/main/crates/compass-ui/icons-source.svg?raw=true" alt="Compass logo" width="36" height="36"> Thank you!
+
+        Thanks for helping improve Compass!
+
+        Before opening a new issue, please take a quick look at existing
+        issues and open pull requests to see whether something similar
+        has already been reported or is being worked on.
+        If you find something related, feel free to link it below.
+
+  - type: textarea
+    id: current-behavior
+    attributes:
+      label: What happens now?
+      description: "Describe what Compass currently does, including the problem you experienced."
+      placeholder: "When I search for an installed app, I see duplicate results..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: What should happen?
+      description: "Describe what you expected Compass to do instead."
+      placeholder: "Each installed app should appear only once in the application results..."
+    validations:
+      required: true
+
+  - type: input
+    id: compass-version
+    attributes:
+      label: Compass version or commit (optional)
+      description: Include this if the issue is specific to a version or commit.
+      placeholder: e.g. abc1234 (commit) or v0.1.0
+    validations:
+      required: false
+
+  - type: input
+    id: operating-system
+    attributes:
+      label: Operating system (optional)
+      description: Include the OS and version if relevant.
+      placeholder: e.g. Windows 11 24H2
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional-details
+    attributes:
+      label: Additional details (optional)
+      description: Add reproduction steps, logs, screenshots, related issues or PRs, or other helpful context. Drag-and-drop attachments are welcome.
+      placeholder: |
+        Steps to reproduce, if relevant:
+        1. ...
+        2. ...
+
+        Related issue/PR: #123
+    validations:
+      required: false

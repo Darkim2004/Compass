@@ -9,8 +9,7 @@ This guide holds the rules to keep and the lessons learned. For the rest:
 `README.md` (usage), `docs/ARCHITECTURE.md` (module by module),
 `DEVELOPMENT.md` (contributor workflow), `docs/BENCHMARKS.md` (measurements),
 and, for planned work, the GitHub issues gathered in the project "Compass'
-features" (the old untracked `plan.md` is gone; its open steps became
-issues). Inspect the code before assuming a planned feature exists, and keep
+features". Inspect the code before assuming a planned feature exists, and keep
 these documents in sync when the design changes.
 
 ## Architecture

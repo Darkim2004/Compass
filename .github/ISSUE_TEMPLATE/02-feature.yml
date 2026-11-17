@@ -1,0 +1,46 @@
+name: "Feature request"
+description: "Suggest a new capability for Compass."
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## <img src="https://github.com/Darkim2004/Compass/blob/main/crates/compass-ui/icons-source.svg?raw=true" alt="Compass logo" width="36" height="36"> Thank you!
+
+        Thanks for helping improve Compass!
+
+        Before opening a new issue, please take a quick look at existing
+        issues and open pull requests to see whether something similar
+        has already been reported or is being worked on.
+        If you find something related, feel free to link it below.
+
+  - type: textarea
+    id: current-behavior
+    attributes:
+      label: What happens now?
+      description: "What is missing today, or what limitation are you encountering?"
+      placeholder: "Search results cannot currently be grouped by category..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: What should happen?
+      description: "Describe the new behavior or capability you would like."
+      placeholder: "Allow users to group results into applications, files, and folders..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional-details
+    attributes:
+      label: Additional details (optional)
+      description: Add use cases, alternatives you considered, mockups or screenshots, related issues or PRs, or other helpful context. Drag-and-drop attachments are welcome.
+      placeholder: |
+        Use case: ...
+        Alternatives considered: ...
+
+        Related issue/PR: #123
+    validations:
+      required: false

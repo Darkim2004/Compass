@@ -1,0 +1,46 @@
+name: "Task"
+description: "Propose maintenance, refactoring, documentation, or other project work."
+labels: ["task"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## <img src="https://github.com/Darkim2004/Compass/blob/main/crates/compass-ui/icons-source.svg?raw=true" alt="Compass logo" width="36" height="36"> Thank you!
+
+        Thanks for helping improve Compass!
+
+        Before opening a new issue, please take a quick look at existing
+        issues and open pull requests to see whether something similar
+        has already been reported or is being worked on.
+        If you find something related, feel free to link it below.
+
+  - type: textarea
+    id: current-behavior
+    attributes:
+      label: What happens now?
+      description: "Describe the current state or the reason this work is needed."
+      placeholder: "The Windows CI job currently takes longer than necessary..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: What should happen?
+      description: "Describe the desired outcome or completion criteria."
+      placeholder: "Reduce redundant compilation in CI while preserving the existing checks..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional-details
+    attributes:
+      label: Additional details (optional)
+      description: Add affected files or areas, a proposed approach, related issues or PRs, or other helpful context. Drag-and-drop attachments are welcome.
+      placeholder: |
+        Affected area: ...
+        Proposed approach: ...
+
+        Related issue/PR: #123
+    validations:
+      required: false
