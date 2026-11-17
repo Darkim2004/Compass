@@ -8,7 +8,8 @@ use super::state::{read_index, write_index, FullScan, IndexCell, SharedState};
 use super::volume::{index_snapshot, VolumeTree};
 use super::watch::watch_targets;
 use crate::log;
-use compass_core::{attribute, Entry, SearchIndex, VolumeId};
+use compass_core::condition::code;
+use compass_core::{attribute, Condition, Entry, SearchIndex, Severity, VolumeId};
 use compass_windows::{enumerate_volume, query_usn_cursor, volume_root, FileIdReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,8 +22,9 @@ use std::time::Instant;
 #[derive(Default)]
 struct Seed {
     index: IndexCell,
-    warnings: Vec<String>,
-    notices: Vec<String>,
+    /// Warnings make the scan incomplete (`incomplete` says so); info
+    /// conditions do not.
+    conditions: Vec<Condition>,
     journals: Vec<VolumeJournal>,
     incomplete: bool,
 }
@@ -58,8 +60,10 @@ pub(super) fn scan_all(
         return None;
     }
     if scope.roots.is_empty() {
-        seed.warnings
-            .push("no scan roots are configured or available".into());
+        seed.conditions.push(Condition::warning(
+            code::SCAN_NO_ROOTS,
+            "no scan roots are configured or available",
+        ));
         seed.incomplete = true;
     }
     // A later start may resume from this scan if it left nothing out and
@@ -98,29 +102,30 @@ fn publish_seed(
     // Built incrementally, the index has spare capacity to give back.
     write_index(&seed.index).shrink_to_fit();
     let persisting = Instant::now();
-    let (persist_error, indexed) = {
+    let indexed = {
         let index = read_index(&seed.index);
-        let error = persistence
-            .replace_all(&index, &mut seed.journals, notes)
-            .err()
-            .map(|err| format!("failed to persist index; will retry: {err:#}"));
-        (error, index.len())
+        // A failure is recorded by `replace_all` and reported below.
+        let _ = persistence.replace_all(&index, &mut seed.journals, notes);
+        index.len()
     };
     log::info(&format!(
         "index written to the store in {:.1?}",
         persisting.elapsed()
     ));
-    let warning_count = seed.warnings.len();
+    let warning_count = seed
+        .conditions
+        .iter()
+        .filter(|condition| condition.severity >= Severity::Warning)
+        .count();
     let scan = FullScan {
         index: seed.index,
-        warnings: seed.warnings,
-        notices: seed.notices,
+        conditions: seed.conditions,
         complete: !seed.incomplete,
         rescan_reason,
-        persist_error,
     };
     if let Ok(mut state) = shared.write() {
         state.finish_full_scan(scan);
+        persistence.report(&mut state);
     }
     log::info(&format!(
         "full scan finished in {:.1?}: {indexed} entries, {warning_count} warnings, \
@@ -150,9 +155,12 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
                 None => volumes.push((volume, vec![root.clone()])),
             },
             Err(err) => {
-                seed.warnings.push(format!(
-                    "USN unavailable for {}; using watcher and periodic scans: {err:#}",
-                    root.display()
+                seed.conditions.push(journal_unavailable(
+                    root,
+                    format!(
+                        "USN unavailable for {}; using watcher and periodic scans: {err:#}",
+                        root.display()
+                    ),
                 ));
                 seed_portable(std::slice::from_ref(root), scope, &mut seed);
             }
@@ -166,9 +174,12 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
         let cursor = match query_usn_cursor(&volume) {
             Ok(cursor) => cursor,
             Err(err) => {
-                seed.warnings.push(format!(
-                    "USN unavailable for {}; using watcher and periodic scans: {err:#}",
-                    volume.display()
+                seed.conditions.push(journal_unavailable(
+                    &volume,
+                    format!(
+                        "USN unavailable for {}; using watcher and periodic scans: {err:#}",
+                        volume.display()
+                    ),
                 ));
                 seed_portable(&volume_roots, scope, &mut seed);
                 continue;
@@ -179,9 +190,12 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
             Ok(snapshot) => snapshot,
             Err(_) if scope.cancelled() => break,
             Err(err) => {
-                seed.warnings.push(format!(
-                    "NTFS seed failed for {}; using filesystem scan: {err:#}",
-                    volume.display()
+                seed.conditions.push(journal_unavailable(
+                    &volume,
+                    format!(
+                        "NTFS seed failed for {}; using filesystem scan: {err:#}",
+                        volume.display()
+                    ),
                 ));
                 seed_portable(&volume_roots, scope, &mut seed);
                 continue;
@@ -204,11 +218,18 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
             enumeration.elapsed()
         ));
         if skipped > 0 {
-            seed.notices.push(format!(
-                "skipped {skipped} NTFS entries with non-Unicode names (and their contents) \
-                 under {}",
-                volume.display()
-            ));
+            seed.conditions.push(
+                Condition::info(
+                    code::SCAN_NON_UNICODE,
+                    format!(
+                        "skipped {skipped} NTFS entries with non-Unicode names (and their \
+                         contents) under {}",
+                        volume.display()
+                    ),
+                )
+                .with_path(volume.display().to_string())
+                .with_count(u32::try_from(skipped).unwrap_or(u32::MAX)),
+            );
         }
         // The index being built gets its names from the walk, which sees
         // every name of a file; the enumeration fills in what the walk does
@@ -271,11 +292,16 @@ fn seed_volume(
     });
     let metadata = match walked {
         Ok(result) => result,
+        // Every name then has its metadata read on its own, below; what
+        // cannot be read is what makes the scan incomplete.
         Err(err) => {
-            seed.warnings.push(format!(
-                "metadata scan failed for {}: {err:#}",
-                volume.display()
-            ));
+            seed.conditions.push(
+                Condition::info(
+                    code::SCAN_FAILED,
+                    format!("metadata scan failed for {}: {err:#}", volume.display()),
+                )
+                .with_path(volume.display().to_string()),
+            );
             compass_windows::ScanResult::default()
         }
     };
@@ -293,7 +319,14 @@ fn seed_volume(
         return false;
     };
     let read = reading.elapsed();
-    seed.warnings.extend(metadata.warnings);
+    // A folder the walk could not list is information here, not a gap:
+    // the names the enumeration found in it are read one by one below, and
+    // those that cannot be read are the gap.
+    seed.conditions
+        .extend(metadata.warnings.into_iter().map(|condition| Condition {
+            severity: Severity::Info,
+            ..condition
+        }));
 
     // The partial publish holds exactly this volume's MFT names.
     let unwalked: Vec<Entry> = match shared.read() {
@@ -319,7 +352,8 @@ fn seed_volume(
         read_index(&seed.index).len(),
         unwalked.len()
     ));
-    let mut unknown_metadata = 0usize;
+    // Files whose metadata cannot be read: access denied, and the rest.
+    let (mut denied, mut failed) = (0usize, 0usize);
     for entry in unwalked {
         if scope.cancelled() {
             return false;
@@ -328,20 +362,45 @@ fn seed_volume(
             Ok(enriched) => write_index(&seed.index).insert(enriched),
             // Removed since the enumeration; the journal confirms it.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => {
-                unknown_metadata += usize::from(!entry.is_dir);
+            Err(error) => {
+                if !entry.is_dir {
+                    if error.kind() == std::io::ErrorKind::PermissionDenied {
+                        denied += 1;
+                    } else {
+                        failed += 1;
+                    }
+                }
                 write_index(&seed.index).insert(entry);
             }
         }
     }
-    if unknown_metadata > 0 {
+    for (count, code, why) in [
+        (denied, code::SCAN_ACCESS_DENIED, " (access denied)"),
+        (failed, code::SCAN_FAILED, ""),
+    ] {
+        if count == 0 {
+            continue;
+        }
         seed.incomplete = true;
-        seed.warnings.push(format!(
-            "metadata is unavailable for {unknown_metadata} NTFS files under {}",
-            volume.display()
-        ));
+        seed.conditions.push(
+            Condition::warning(
+                code,
+                format!(
+                    "metadata is unavailable for {count} NTFS files under {}{why}",
+                    volume.display()
+                ),
+            )
+            .with_path(volume.display().to_string())
+            .with_count(u32::try_from(count).unwrap_or(u32::MAX)),
+        );
     }
     true
+}
+
+/// A volume or root scanned and followed without its change journal. Its
+/// results are right, and the watcher keeps them fresh: information.
+fn journal_unavailable(path: &Path, message: String) -> Condition {
+    Condition::info(code::SCAN_JOURNAL_UNAVAILABLE, message).with_path(path.display().to_string())
 }
 
 /// Give every name of each file in `linked` (files found under more than
@@ -446,11 +505,14 @@ fn seed_portable(roots: &[PathBuf], scope: &Scope, seed: &mut Seed) {
     match scope.walk_into(roots, |entry| index.insert(entry)) {
         Ok(result) => {
             seed.incomplete |= !result.warnings.is_empty();
-            seed.warnings.extend(result.warnings);
-            seed.notices.extend(result.notices);
+            seed.conditions.extend(result.warnings);
+            seed.conditions.extend(result.notices);
         }
         Err(err) => {
-            seed.warnings.push(format!("scan failed: {err:#}"));
+            seed.conditions.push(Condition::warning(
+                code::SCAN_FAILED,
+                format!("scan failed: {err:#}"),
+            ));
             seed.incomplete = true;
         }
     }
@@ -598,7 +660,7 @@ mod tests {
         assert_eq!(tree.links(file_id).len(), 2);
         let single = file_reference_number(&one.join("single.txt")).unwrap();
         assert_eq!(tree.links(single).len(), 1);
-        assert!(!seed.incomplete && seed.warnings.is_empty());
+        assert!(!seed.incomplete && seed.conditions.is_empty());
     }
 
     /// What `seed_ntfs` does with one volume after enumerating it.

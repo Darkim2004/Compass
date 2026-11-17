@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use compass_core::Entry;
+use compass_core::condition::code;
+use compass_core::{Condition, Entry};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
 #[cfg(not(windows))]
 use walkdir::WalkDir;
@@ -21,8 +22,8 @@ use walkdir::WalkDir;
 #[derive(Debug, Default)]
 pub struct ScanResult {
     pub entries: Vec<Entry>,
-    pub warnings: Vec<String>,
-    pub notices: Vec<String>,
+    pub warnings: Vec<Condition>,
+    pub notices: Vec<Condition>,
     /// The walk stopped early because cancellation was requested.
     pub cancelled: bool,
 }
@@ -149,10 +150,13 @@ fn walk_root(
             // missing root is still reported.
             Err(error) if error.depth() > 0 && is_not_found(error.io_error()) => continue,
             Err(error) => {
-                result.warnings.push(match error.path() {
+                let message = match error.path() {
                     Some(path) => format!("cannot scan {}: {error}", path.display()),
                     None => format!("cannot scan path: {error}"),
-                });
+                };
+                result
+                    .warnings
+                    .push(unreadable(message, error.path(), error.io_error()));
                 continue;
             }
         };
@@ -174,17 +178,18 @@ fn walk_root(
         match fs::symlink_metadata(path) {
             Ok(metadata) => sink(entry_from_metadata(path_text, name, &metadata), None),
             Err(error) if entry.depth() > 0 && is_not_found(Some(&error)) => {}
-            Err(error) => result.warnings.push(format!(
-                "metadata unavailable for {}: {error}",
-                path.display()
+            Err(error) => result.warnings.push(unreadable(
+                format!("metadata unavailable for {}: {error}", path.display()),
+                Some(path),
+                Some(&error),
             )),
         }
     }
     true
 }
 
-fn non_unicode_notice(is_dir: bool, parent: &Path) -> String {
-    format!(
+fn non_unicode_notice(is_dir: bool, parent: &Path) -> Condition {
+    let message = format!(
         "skipped {} with a non-Unicode name under {}",
         if is_dir {
             "a directory (and its contents)"
@@ -192,7 +197,29 @@ fn non_unicode_notice(is_dir: bool, parent: &Path) -> String {
             "an entry"
         },
         parent.display()
-    )
+    );
+    Condition::info(code::SCAN_NON_UNICODE, message).with_path(parent.display().to_string())
+}
+
+/// A path that could not be read, as a warning. Access denied has a code
+/// of its own: unlike most other failures it lasts until someone changes
+/// the permissions, and the service retries it far less often.
+pub fn unreadable(
+    message: String,
+    path: Option<&Path>,
+    error: Option<&std::io::Error>,
+) -> Condition {
+    let denied = error.is_some_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+    let code = if denied {
+        code::SCAN_ACCESS_DENIED
+    } else {
+        code::SCAN_FAILED
+    };
+    let condition = Condition::warning(code, message);
+    match path {
+        Some(path) => condition.with_path(path.display().to_string()),
+        None => condition,
+    }
 }
 
 #[cfg(not(windows))]
@@ -1387,9 +1414,11 @@ mod windows {
         let metadata = match fs::symlink_metadata(root) {
             Ok(metadata) => metadata,
             Err(error) => {
-                result
-                    .warnings
-                    .push(format!("cannot scan {}: {error}", root.display()));
+                result.warnings.push(super::unreadable(
+                    format!("cannot scan {}: {error}", root.display()),
+                    Some(root),
+                    Some(&error),
+                ));
                 return true;
             }
         };
@@ -1438,9 +1467,11 @@ mod windows {
                 // A directory removed during the walk is a normal race,
                 // not a coverage gap. A missing root is still reported.
                 if directory.depth == 0 || error.kind() != io::ErrorKind::NotFound {
-                    result
-                        .warnings
-                        .push(format!("cannot scan {}: {error}", directory.path));
+                    result.warnings.push(super::unreadable(
+                        format!("cannot scan {}: {error}", directory.path),
+                        Some(Path::new(&directory.path)),
+                        Some(&error),
+                    ));
                 }
             };
             let handle = match open_directory(&directory.path) {
@@ -1552,9 +1583,11 @@ mod windows {
                 Ok(item) => item,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => {
-                    result
-                        .warnings
-                        .push(format!("cannot scan {}: {error}", directory.path));
+                    result.warnings.push(super::unreadable(
+                        format!("cannot scan {}: {error}", directory.path),
+                        Some(Path::new(&directory.path)),
+                        Some(&error),
+                    ));
                     continue;
                 }
             };
@@ -1586,9 +1619,10 @@ mod windows {
                     sink(super::entry_from_metadata(path_text, name, &metadata), None);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => result.warnings.push(format!(
-                    "metadata unavailable for {}: {error}",
-                    path.display()
+                Err(error) => result.warnings.push(super::unreadable(
+                    format!("metadata unavailable for {}: {error}", path.display()),
+                    Some(&path),
+                    Some(&error),
                 )),
             }
         }
@@ -1911,7 +1945,7 @@ mod scan_tests {
         assert!(result
             .warnings
             .iter()
-            .any(|warning| warning.contains("missing")));
+            .any(|warning| warning.message.contains("missing")));
     }
 
     #[test]
@@ -2172,7 +2206,7 @@ mod scan_tests {
         assert!(result
             .notices
             .iter()
-            .any(|notice| notice.contains("non-Unicode")));
+            .any(|notice| notice.message.contains("non-Unicode")));
         assert!(result.warnings.is_empty());
     }
 
@@ -2195,7 +2229,7 @@ mod scan_tests {
         assert!(result
             .notices
             .iter()
-            .any(|notice| notice.contains("non-Unicode")));
+            .any(|notice| notice.message.contains("non-Unicode")));
         assert!(result.warnings.is_empty());
     }
 }

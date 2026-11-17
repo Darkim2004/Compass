@@ -1,7 +1,8 @@
 //! Ordered index changes and subtree rescans that produce them.
 
 use super::scope::{identity, remove_key_subtree, Scope};
-use compass_core::{path_identity_key, Entry, VolumeId};
+use compass_core::condition::code;
+use compass_core::{path_identity_key, Condition, Entry, Severity, VolumeId};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -21,16 +22,16 @@ pub(super) struct Delta {
     /// delta is applied, before its upserts index the directory again.
     moved: Vec<(VolumeId, u64)>,
     upserts: BTreeMap<String, Entry>,
-    path_issues: BTreeMap<String, String>,
-    path_notices: BTreeMap<String, String>,
+    path_issues: BTreeMap<String, Condition>,
+    path_notices: BTreeMap<String, Condition>,
 }
 
 pub(super) struct DeltaParts {
     pub(super) removals: Vec<String>,
     pub(super) moved: Vec<(VolumeId, u64)>,
     pub(super) upserts: Vec<Entry>,
-    pub(super) path_issues: BTreeMap<String, String>,
-    pub(super) path_notices: BTreeMap<String, String>,
+    pub(super) path_issues: BTreeMap<String, Condition>,
+    pub(super) path_notices: BTreeMap<String, Condition>,
 }
 
 impl Delta {
@@ -59,12 +60,12 @@ impl Delta {
         self.upserts.insert(key, entry);
     }
 
-    pub(super) fn issue(&mut self, path: &Path, message: String) {
-        self.path_issues.insert(identity(path), message);
+    pub(super) fn issue(&mut self, path: &Path, condition: Condition) {
+        self.path_issues.insert(identity(path), condition);
     }
 
-    pub(super) fn notice(&mut self, path: &Path, message: String) {
-        self.path_notices.insert(identity(path), message);
+    pub(super) fn notice(&mut self, path: &Path, condition: Condition) {
+        self.path_notices.insert(identity(path), condition);
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -102,23 +103,48 @@ pub(super) fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
             for entry in result.entries {
                 delta.upsert(entry);
             }
-            if let Some(summary) = summarize(&result.warnings) {
+            if let Some(summary) = summarize(path, &result.warnings) {
                 delta.issue(path, summary);
             }
-            if let Some(summary) = summarize(&result.notices) {
+            if let Some(summary) = summarize(path, &result.notices) {
                 delta.notice(path, summary);
             }
         }
-        Err(err) => delta.issue(path, format!("scan {} failed: {err:#}", path.display())),
+        Err(err) => delta.issue(
+            path,
+            Condition::warning(
+                code::SCAN_FAILED,
+                format!("scan {} failed: {err:#}", path.display()),
+            )
+            .with_path(path.display().to_string()),
+        ),
     }
 }
 
-fn summarize(messages: &[String]) -> Option<String> {
-    let first = messages.first()?;
-    Some(match messages.len() {
-        1 => first.clone(),
-        count => format!("{first} (and {} more)", count - 1),
-    })
+/// One condition for everything a rescan of `path` reported: the first
+/// message, with a count of the others. Access denied only if all of them
+/// were, since that code is retried far less often.
+fn summarize(path: &Path, conditions: &[Condition]) -> Option<Condition> {
+    let first = conditions.first()?;
+    let code = if conditions
+        .iter()
+        .all(|condition| condition.code == first.code)
+    {
+        first.code.as_str()
+    } else if first.severity == Severity::Info {
+        code::SCAN_NON_UNICODE
+    } else {
+        code::SCAN_FAILED
+    };
+    let message = match conditions.len() {
+        1 => first.message.clone(),
+        count => format!("{} (and {} more)", first.message, count - 1),
+    };
+    Some(
+        Condition::new(first.severity, code, message)
+            .with_path(path.display().to_string())
+            .with_count(u32::try_from(conditions.len()).unwrap_or(u32::MAX)),
+    )
 }
 
 #[cfg(test)]
@@ -156,7 +182,10 @@ mod tests {
     fn delta_batches_match_sequential_application() {
         let mut delta = Delta::default();
         delta.upsert(entry("C:\\w\\a.txt"));
-        delta.issue(Path::new("C:\\w\\b.txt"), "denied".into());
+        delta.issue(
+            Path::new("C:\\w\\b.txt"),
+            Condition::warning(code::SCAN_ACCESS_DENIED, "denied"),
+        );
         delta.remove(Path::new("C:\\W"));
         delta.upsert(entry("C:\\w\\c.txt"));
         delta.upsert(entry("C:\\w-old\\d.txt"));

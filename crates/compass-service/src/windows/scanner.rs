@@ -5,12 +5,14 @@ use super::journal::{record_journal_counts, replay_journals, VolumeJournal};
 use super::persistence::{commit_delta, Persistence};
 use super::scope::{identity, path_eq, path_is_under, OwnedScope, Scope};
 use super::seed::scan_all;
-use super::state::{IndexCell, SharedState, REPLAY_ISSUE};
+use super::state::{IndexCell, SharedState, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
 use super::watch::{watch_targets, WatchSet, WatchSignal};
 use crate::log;
 use anyhow::{Context, Result};
+use compass_core::condition::code;
+use compass_core::Condition;
 use compass_windows::{
-    file_reference_number, query_usn_cursor, query_usn_journal, volume_root, UsnCursor,
+    file_reference_number, query_usn_cursor, query_usn_journal, unreadable, volume_root, UsnCursor,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -387,9 +389,15 @@ fn scanner_loop(mut scanner: Scanner, resumed: Option<Vec<VolumeJournal>>) {
                     // A replaced or truncated journal invalidates its cursor.
                     catching_up = false;
                     journals.clear();
-                    match scanner.full_scan(Some(format!(
-                        "USN journal replay failed; index rescanned: {err:#}"
-                    ))) {
+                    let reason = format!("USN journal replay failed; index rescanned: {err:#}");
+                    // Shown while the scan runs; finishing it clears this.
+                    if let Ok(mut state) = scanner.shared.write() {
+                        state.set_issue(
+                            JOURNAL_READ_ISSUE,
+                            Some(Condition::error(code::JOURNAL_READ_FAILED, reason.clone())),
+                        );
+                    }
+                    match scanner.full_scan(Some(reason)) {
                         Some(fresh) => journals = fresh,
                         None => return,
                     }
@@ -435,7 +443,14 @@ fn incremental_scan(
                 continue;
             }
             Err(error) => {
-                delta.issue(&path, format!("cannot read {}: {error}", path.display()));
+                delta.issue(
+                    &path,
+                    unreadable(
+                        format!("cannot read {}: {error}", path.display()),
+                        Some(&path),
+                        Some(&error),
+                    ),
+                );
                 continue;
             }
             Ok(_) => {}

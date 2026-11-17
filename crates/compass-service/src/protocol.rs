@@ -8,7 +8,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use anyhow::{anyhow, bail, Context, Result};
-use compass_core::{Entry, SearchRequest};
+use compass_core::{Condition, Entry, SearchRequest};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
@@ -39,11 +39,18 @@ pub struct Status {
     /// or an incremental journal/watcher update (Unix seconds).
     pub last_update_unix: Option<i64>,
     pub scan_in_progress: bool,
+    /// The messages of `conditions`, for clients that predate them.
     pub warnings: Vec<String>,
     /// Why the most recent recovery rescan ran. The rescan itself resolves the
     /// condition, so this is informational and does not affect `complete`.
     #[serde(default)]
     pub last_rescan_reason: Option<String>,
+    /// As in a search reply. Absent from older services.
+    #[serde(default)]
+    pub indexing: bool,
+    /// As in a search reply. Absent from older services.
+    #[serde(default)]
+    pub conditions: Vec<Condition>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -55,6 +62,9 @@ enum WireReply {
         /// Absent from older services.
         #[serde(default)]
         indexing: bool,
+        /// Absent from older services.
+        #[serde(default)]
+        conditions: Vec<Condition>,
     },
     SearchChunk {
         entries: Vec<Entry>,
@@ -94,6 +104,7 @@ pub(crate) fn write_reply(stream: &mut impl Write, reply: &Reply) -> Result<()> 
                     complete: response.complete,
                     warnings: response.warnings.clone(),
                     indexing: response.indexing,
+                    conditions: response.conditions.clone(),
                 },
             )?;
             write_search_chunks(stream, &response.entries)?;
@@ -169,13 +180,14 @@ pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
                 complete,
                 warnings,
                 indexing,
+                conditions,
             } if search.is_none() => {
                 search = Some(compass_core::Response {
                     entries: Vec::new(),
                     complete,
                     warnings,
                     indexing,
-                    conditions: Vec::new(),
+                    conditions,
                 });
             }
             WireReply::SearchChunk { entries } => {
@@ -323,13 +335,16 @@ mod tests {
     }
 
     #[test]
-    fn completeness_and_indexing_round_trip_and_an_older_start_frame_is_not_indexing() {
+    fn completeness_indexing_and_conditions_round_trip_and_an_older_start_frame_lacks_them() {
         let sent = compass_core::Response {
             entries: vec![entry("C:\\a\\one.txt")],
             complete: false,
             warnings: vec!["scanning".into()],
             indexing: true,
-            conditions: Vec::new(),
+            conditions: vec![compass_core::Condition::info(
+                compass_core::condition::code::INDEX_LOADING,
+                "scanning",
+            )],
         };
         let mut bytes = Vec::new();
         write_reply(&mut bytes, &Reply::Search(sent.clone())).unwrap();
@@ -350,6 +365,12 @@ mod tests {
         };
         assert!(!received.complete && !received.indexing);
         assert_eq!(received.warnings, ["denied"]);
+        // Nor `conditions`: a newer client reads its warnings as legacy ones.
+        assert!(received.conditions.is_empty());
+        assert_eq!(
+            received.conditions(),
+            [compass_core::Condition::legacy("denied")]
+        );
     }
 
     #[test]

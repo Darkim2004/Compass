@@ -4,6 +4,8 @@ use super::journal::VolumeJournal;
 use super::scope::{identity, path_eq, path_is_under};
 use super::state::{SharedState, WATCH_ISSUE};
 use anyhow::{Context, Result};
+use compass_core::condition::code;
+use compass_core::Condition;
 use compass_windows::volume_root;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
@@ -79,7 +81,13 @@ impl WatchSet {
                 }
                 Err(err) => updates.push((
                     key,
-                    Some(format!("cannot watch {}: {err}", target.display())),
+                    Some(
+                        Condition::warning(
+                            code::WATCH_UNAVAILABLE,
+                            format!("cannot watch {}: {err}", target.display()),
+                        )
+                        .with_path(target.display().to_string()),
+                    ),
                 )),
             }
         }
