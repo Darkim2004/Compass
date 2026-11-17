@@ -40,17 +40,33 @@ impl Severity {
     }
 }
 
-/// A severity a newer peer invented reads as a warning, so that the frame
-/// carrying it is not refused.
-impl<'de> Deserialize<'de> for Severity {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let name = String::deserialize(deserializer)?;
-        Ok(match name.as_str() {
+impl Severity {
+    /// The name on the wire and in the store: `info`, `warning`, `error`,
+    /// `fatal`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Info => "info",
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+            Severity::Fatal => "fatal",
+        }
+    }
+
+    /// The severity `name` names. One a newer peer invented reads as a
+    /// warning, so that what carries it is not refused.
+    pub fn from_name(name: &str) -> Self {
+        match name {
             "info" => Severity::Info,
             "error" => Severity::Error,
             "fatal" => Severity::Fatal,
             _ => Severity::Warning,
-        })
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Severity {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Severity::from_name(&String::deserialize(deserializer)?))
     }
 }
 

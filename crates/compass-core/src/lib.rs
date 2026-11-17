@@ -495,7 +495,7 @@ fn parse_attribute_filter(value: &str) -> Result<AttributeFilter> {
     })
 }
 
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// How far a volume's change journal has been applied to the stored
 /// entries. It is saved in the same transaction as the changes it covers,
@@ -654,8 +654,8 @@ impl Store {
         }
         if version < SCHEMA_VERSION {
             // Version 1 keyed rows by the raw path, so its rows cannot satisfy
-            // the identity-key invariant; version 2 had no volume state. The
-            // cache is rebuilt by the next scan.
+            // the identity-key invariant; version 2 had no volume state. Version 3 had no
+            // recovery state. The cache is rebuilt by the next scan.
             connection.execute_batch(
                 "BEGIN IMMEDIATE;
                  DROP INDEX IF EXISTS entries_name_idx;
@@ -663,6 +663,7 @@ impl Store {
                  DROP TABLE IF EXISTS volumes;
                  DROP TABLE IF EXISTS names;
                  DROP TABLE IF EXISTS meta;
+                 DROP TABLE IF EXISTS recovery;
                  CREATE TABLE entries (
                     key TEXT PRIMARY KEY NOT NULL,
                     path TEXT NOT NULL,
@@ -692,7 +693,14 @@ impl Store {
                     key TEXT PRIMARY KEY NOT NULL,
                     value TEXT NOT NULL
                  ) WITHOUT ROWID;
-                 PRAGMA user_version = 3;
+                 CREATE TABLE recovery (
+                    key TEXT PRIMARY KEY NOT NULL,
+                    path TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    code TEXT NOT NULL,
+                    message TEXT NOT NULL
+                 ) WITHOUT ROWID;
+                 PRAGMA user_version = 4;
                  COMMIT;",
             )?;
         }
@@ -793,7 +801,8 @@ impl Store {
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
         transaction.execute_batch(
-            "DELETE FROM entries; DELETE FROM volumes; DELETE FROM names; DELETE FROM meta;",
+            "DELETE FROM entries; DELETE FROM volumes; DELETE FROM names; DELETE FROM meta;
+             DELETE FROM recovery;",
         )?;
         let (count, name_bytes) = insert_entries(&transaction, entries)?;
         write_meta(
@@ -850,7 +859,20 @@ impl Store {
         volumes: &[VolumeImage<'_>],
         meta: &[(&str, &str)],
     ) -> Result<()> {
-        self.save_index_limited(index, volumes, meta, MAX_DOOMED_KEYS)
+        self.save_index_limited(index, volumes, meta, &[], MAX_DOOMED_KEYS)
+    }
+
+    /// [`Store::save_index`] that also makes `recovery` the saved recovery
+    /// state: the paths the index could not cover, each a condition with
+    /// its path (see [`Store::recovery`]).
+    pub fn save_index_with_recovery(
+        &mut self,
+        index: &SearchIndex,
+        volumes: &[VolumeImage<'_>],
+        meta: &[(&str, &str)],
+        recovery: &[Condition],
+    ) -> Result<()> {
+        self.save_index_limited(index, volumes, meta, recovery, MAX_DOOMED_KEYS)
     }
 
     fn save_index_limited(
@@ -858,11 +880,14 @@ impl Store {
         index: &SearchIndex,
         volumes: &[VolumeImage<'_>],
         meta: &[(&str, &str)],
+        recovery: &[Condition],
         doomed_limit: usize,
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
         sync_entries(&transaction, index, doomed_limit)?;
         sync_volumes(&transaction, volumes)?;
+        transaction.execute("DELETE FROM recovery", [])?;
+        insert_recovery(&transaction, recovery)?;
         let mut wanted: Vec<(&str, String)> = vec![
             (ENTRY_COUNT, index.len().to_string()),
             (NAME_BYTES, index.name_bytes().to_string()),
@@ -899,11 +924,33 @@ impl Store {
         volumes: &[VolumeChange],
         meta: &[(&str, &str)],
     ) -> Result<()> {
+        self.apply_checkpointed_with_recovery(upserts, removed_paths, volumes, meta, &[])
+    }
+
+    /// [`Store::apply_checkpointed`] that keeps the recovery state in step,
+    /// as the live index keeps its path conditions: a removed path drops
+    /// the recovery paths at and under it, an upserted entry its own, and
+    /// then `recovery` is added (replacing any for the same path).
+    pub fn apply_checkpointed_with_recovery(
+        &mut self,
+        upserts: &[Entry],
+        removed_paths: &[String],
+        volumes: &[VolumeChange],
+        meta: &[(&str, &str)],
+        recovery: &[Condition],
+    ) -> Result<()> {
         let transaction = self.connection.transaction()?;
         for path in removed_paths {
             delete_subtree_in(&transaction, path)?;
         }
         insert_entries(&transaction, upserts)?;
+        {
+            let mut forget = transaction.prepare_cached("DELETE FROM recovery WHERE key = ?1")?;
+            for entry in upserts {
+                forget.execute([path_identity_key(&entry.path)])?;
+            }
+        }
+        insert_recovery(&transaction, recovery)?;
         for volume in volumes {
             let key = &volume.checkpoint.volume;
             write_checkpoint(&transaction, &volume.checkpoint)?;
@@ -970,6 +1017,33 @@ impl Store {
             }
         }
         Ok(true)
+    }
+
+    /// The saved recovery state: the paths a saved index could not cover
+    /// (a folder the service may not read, say), each as the condition
+    /// that says so, in path order. A start that resumes from the index
+    /// restores them, so the index stays as incomplete as it was and the
+    /// paths are retried.
+    pub fn recovery(&self) -> Result<Vec<Condition>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT path, severity, code, message FROM recovery ORDER BY key")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut conditions = Vec::new();
+        for row in rows {
+            let (path, severity, code, message) = row?;
+            conditions.push(
+                Condition::new(Severity::from_name(&severity), &code, message).with_path(path),
+            );
+        }
+        Ok(conditions)
     }
 
     /// Set one note, keeping the others.
@@ -1449,6 +1523,33 @@ fn delete_subtree_in(transaction: &Transaction<'_>, path: &str) -> Result<()> {
     transaction
         .prepare_cached("DELETE FROM entries WHERE key >= ?1 AND key < ?2")?
         .execute([&lower, &upper])?;
+    // A recovery path goes with the path it is about.
+    transaction
+        .prepare_cached("DELETE FROM recovery WHERE key = ?1 OR (key >= ?2 AND key < ?3)")?
+        .execute([&key, &lower, &upper])?;
+    Ok(())
+}
+
+/// Insert or replace recovery paths (conditions without a path are not
+/// recovery state and are skipped).
+fn insert_recovery(transaction: &Transaction<'_>, recovery: &[Condition]) -> Result<()> {
+    let mut statement = transaction.prepare_cached(
+        "INSERT INTO recovery (key, path, severity, code, message) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(key) DO UPDATE SET path=excluded.path, severity=excluded.severity,
+           code=excluded.code, message=excluded.message",
+    )?;
+    for condition in recovery {
+        let Some(path) = &condition.path else {
+            continue;
+        };
+        statement.execute(params![
+            path_identity_key(path),
+            path,
+            condition.severity.name(),
+            condition.code,
+            condition.message
+        ])?;
+    }
     Ok(())
 }
 
@@ -2965,6 +3066,60 @@ mod tests {
     }
 
     #[test]
+    fn recovery_paths_are_saved_with_the_index_and_follow_its_changes() {
+        let denied = |path: &str| {
+            Condition::warning(
+                condition::code::SCAN_ACCESS_DENIED,
+                format!("cannot scan {path}: Access is denied"),
+            )
+            .with_path(path)
+        };
+        let mut store = Store::in_memory().unwrap();
+        let index = SearchIndex::new(vec![entry("C:/w", "w", None, true, 0)]);
+        store
+            .save_index_with_recovery(
+                &index,
+                &[],
+                &[],
+                &[
+                    denied("C:/w/private"),
+                    denied("C:/w/b/locked"),
+                    denied("C:/w/c"),
+                    // Not recovery state: no path.
+                    Condition::warning(condition::code::SCAN_FAILED, "scan failed"),
+                ],
+            )
+            .unwrap();
+        let paths = |store: &Store| -> Vec<String> {
+            store
+                .recovery()
+                .unwrap()
+                .into_iter()
+                .map(|condition| condition.path.unwrap())
+                .collect()
+        };
+        assert_eq!(paths(&store), ["C:/w/b/locked", "C:/w/c", "C:/w/private"]);
+        assert_eq!(store.recovery().unwrap()[2], denied("C:/w/private"));
+
+        // A removal takes the recovery paths under it, an indexed entry its
+        // own; new ones are added, by path identity.
+        store
+            .apply_checkpointed_with_recovery(
+                &[entry("C:/W/Private", "Private", None, true, 0)],
+                &["C:/w/b".to_owned()],
+                &[],
+                &[],
+                &[denied("C:/w/d"), denied("C:/W/C")],
+            )
+            .unwrap();
+        assert_eq!(paths(&store), ["C:/W/C", "C:/w/d"]);
+
+        // A plain save holds no recovery state.
+        store.save_index(&index, &[], &[]).unwrap();
+        assert!(store.recovery().unwrap().is_empty());
+    }
+
+    #[test]
     fn save_index_removes_notes_that_are_no_longer_given() {
         let index = SearchIndex::default();
         let mut store = Store::in_memory().unwrap();
@@ -3037,7 +3192,7 @@ mod tests {
         let mut store = Store::in_memory().unwrap();
         store.save_index(&first, &[], &[]).unwrap();
         let before = rows_changed(&store);
-        store.save_index_limited(&second, &[], &[], 2).unwrap();
+        store.save_index_limited(&second, &[], &[], &[], 2).unwrap();
         // Everything was deleted and 17 records inserted again.
         assert!(rows_changed(&store) - before >= 20 + 17);
         assert_eq!(stored_entries(&store), live_entries(&second));
@@ -3046,7 +3201,7 @@ mod tests {
         let mut store = Store::in_memory().unwrap();
         store.save_index(&first, &[], &[]).unwrap();
         let before = rows_changed(&store);
-        store.save_index_limited(&second, &[], &[], 3).unwrap();
+        store.save_index_limited(&second, &[], &[], &[], 3).unwrap();
         assert!(rows_changed(&store) - before <= 3 + 1 + 2);
         assert_eq!(stored_entries(&store), live_entries(&second));
     }
