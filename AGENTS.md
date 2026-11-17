@@ -77,6 +77,19 @@ replay.
 - Hard links: every name is kept; an unknown name without a rename record is
   an added name, not a move.
 
+**Conditions** ([§8.1](docs/ARCHITECTURE.md#81-conditions)).
+- Everything the service, CLI or launcher reports as wrong or worth knowing
+  is a `Condition`: a severity and a stable code from the table in §8.1. No
+  client parses message text; it branches on severity, code, `complete` and
+  `indexing`. The service never sends `fatal`.
+- A new code is an addition, with its row in that table; a code is never
+  reused for another meaning.
+- `complete` is derived from the conditions: not indexing, the last scan
+  complete, and nothing of severity warning or above outstanding. Info never
+  counts, and neither do the `store.` conditions (user decisions).
+- A gap made only of `scan.access_denied` is retried hourly, then daily, not
+  every 15 minutes (user decision); other gaps keep the 15-minute check.
+
 **Persistence** ([§3.5](docs/ARCHITECTURE.md#35-store-the-sqlite-cache)). The
 store is a cache: old schemas are rebuilt, never migrated. A journal batch
 commits entries, names and position together. Raise `SCHEMA_VERSION` for a

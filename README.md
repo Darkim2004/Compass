@@ -374,7 +374,9 @@ mix with the paths.
     }
   ],
   "complete": true,
-  "warnings": []
+  "warnings": [],
+  "indexing": false,
+  "conditions": []
 }
 ```
 
@@ -386,7 +388,15 @@ mix with the paths.
 | `is_dir` | `true` for folders |
 | `attributes` | Windows attribute bits: 1 read-only, 2 hidden, 4 system, 16 directory, 32 archive, 1024 reparse point |
 | `complete` | `false` if the index might be missing files (still scanning, or an error is pending) |
-| `warnings` | human-readable reasons when `complete` is `false`, plus notices |
+| `warnings` | the messages of `conditions`, human-readable, for scripts written before conditions existed |
+| `indexing` | `true` while the index is still changing on its own (a scan, loading the cache, catching up after a restart); an incomplete reply that is not indexing has a gap that asking again will not fill |
+| `conditions` | what the service reports, each with a `severity` (`info`, `warning`, `error`), a stable `code` such as `scan.access_denied`, a `message`, the `path` when one path is the cause, and a `count` for a condition that stands for several. Scripts should branch on `severity` and `code`, never on the message |
+
+Conditions are listed most severe first; the service bounds the list (at most
+eight of one code and severity, then one that says how many more, and 32 in
+all). An `info` condition is shown but never makes the index incomplete, and
+neither does a problem saving the index to disk. The codes and what raises
+them are in [ARCHITECTURE.md §8.1](docs/ARCHITECTURE.md#81-conditions).
 
 Exit codes, useful in scripts:
 
@@ -408,7 +418,9 @@ Exit codes, useful in scripts:
 | `last_full_scan_unix` | when the last full scan finished (Unix seconds) |
 | `last_update_unix` | when the index last changed, including live updates (Unix seconds) |
 | `scan_in_progress` | `true` while a full scan is running |
-| `warnings` | open problems, e.g. inaccessible folders or skipped names |
+| `indexing` | `true` while the index is still changing on its own (as in search results) |
+| `warnings` | the messages of `conditions` |
+| `conditions` | open problems and notes, e.g. inaccessible folders or skipped names, each with a `severity`, a `code`, a `message`, and sometimes a `path` and a `count` (as in search results, see [ARCHITECTURE.md §8.1](docs/ARCHITECTURE.md#81-conditions)) |
 | `last_rescan_reason` | why the most recent recovery rescan happened, if any (informational) |
 
 The index updates itself as files change. The installed service scans a drive
@@ -417,7 +429,9 @@ journal, and a restart picks up from where it stopped, including whatever
 changed in between, without scanning again. It scans again by itself when it
 has to: the roots or exclusions changed, the journal was replaced or no
 longer reaches back far enough, or something could not be read or placed (a
-check every 15 minutes, while that is so). Folders it can only watch, as in
+check every 15 minutes, while that is so; a gap made only of folders it is
+denied access to is retried after an hour, then daily, since a scan cannot
+change that until the permissions do). Folders it can only watch, as in
 foreground mode, are still rescanned every 15 minutes. If results ever look
 wrong, an administrator can force a fresh scan with `compass index rebuild`.
 
@@ -464,9 +478,25 @@ exposed. The CLI refuses to talk to a pipe not owned by SYSTEM or
 Administrators, so another program cannot pose as the service.
 
 The service logs to `%ProgramData%\Compass\logs\service.log` (readable by
-administrators; about 1 MB, with one older copy kept as `service.log.1`). Files
-whose names are not valid Unicode are skipped and mentioned in
-`compass status` warnings, but do not make results incomplete.
+administrators; about 1 MB, with one older copy kept as `service.log.1`). A
+line is the time, a level (`INFO`, `WARN`, `ERROR` or `FATAL`), the code of the
+condition it reports when it reports one, and the message, so the log says
+what `compass status` says. Files whose names are not valid Unicode are
+skipped and mentioned in `compass status` conditions (severity `info`), but do
+not make results incomplete.
+
+If the service stops because it cannot start or serve, it logs a `FATAL` line
+and the Service Control Manager records a service-specific exit code, which
+Event Viewer shows without opening the log:
+
+| Exit code | Cause | Code in the log |
+| --- | --- | --- |
+| 1 | any other failure | `host.failed` |
+| 2 | the data directory `%ProgramData%\Compass` cannot be created or protected | `host.data_directory` |
+| 3 | `config.json` cannot be read or is invalid | `host.configuration` |
+| 4 | the pipe cannot be served, for example another process already owns its name | `host.pipe` |
+
+Windows restarts the service after a failure (after 5 s, then 30 s).
 
 ## Building from source
 
@@ -540,6 +570,11 @@ has the development run and the details. There is no installer yet.
 Settings are in `%APPDATA%\Compass\ui-settings.json`, created with the
 defaults on first start. Changes apply at the next start. A missing or invalid
 field takes its default and is reported in a notification.
+
+The launcher keeps a log in `%LOCALAPPDATA%\Compass\logs\compass-ui.log`
+(about 1 MiB, with one older copy as `compass-ui.log.1`): its start, the
+notifications it showed, when the service stopped or started answering, and
+actions that failed, with their paths. It never records what you type.
 
 | Field | Default | Meaning |
 | --- | --- | --- |

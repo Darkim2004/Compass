@@ -53,7 +53,8 @@ Optional:
 ```
 Cargo.toml              workspace (edition 2021, release: thin LTO, 1 codegen unit, stripped)
 crates/
-  compass-core/         records, query parsing and matching, SearchIndex, SQLite Store (portable)
+  compass-core/         records, query parsing and matching, SearchIndex, SQLite Store, conditions (portable)
+  compass-log/          size-capped rotating log file shared by the service and the launcher (portable)
   compass-windows/      directory walker, drive discovery, raw NTFS APIs (Windows code behind cfg)
   compass-service/      service host, indexing worker, IPC, installation; compass-service.exe
   compass-cli/          the compass.exe command
@@ -146,7 +147,8 @@ $env:COMPASS_PIPE_NAME = '\\.\pipe\Compass.Development'
 ```
 
 `COMPASS_EXCLUSIONS` (also `;`-separated) adds excluded subtrees. Logs go to
-`<data dir>\logs\service.log` and are mirrored to the terminal. The data
+`<data dir>\logs\service.log` (written by `compass-log`) and are mirrored to
+the terminal. The data
 directory is always excluded from indexing.
 
 Foreground mode uses a directory walk plus filesystem notifications, **not**
@@ -380,10 +382,11 @@ Notes:
   `config.json` it indexes every fixed drive. Use `--no-start` (or write
   `config.json` first) whenever the roots must be limited. The service is
   still registered for automatic start, so it also starts at the next boot.
-- **Check which backend ran.** A `compass status` warning like
-  `USN unavailable for C:\; using watcher and periodic scans: ...` means the
+- **Check which backend ran.** A `compass status` condition with code
+  `scan.journal_unavailable` (severity `info`), like
+  `USN unavailable for C:\; using watcher and periodic scans: ...`, means the
   NTFS path failed and the service fell back to walking and notifications.
-  No such warning, and live changes appearing within about 2 s, means the
+  No such condition, and live changes appearing within about 2 s, means the
   journal is in use.
 - **Check whether a start scanned or resumed.** `service.log` says
   `resumed from the saved index in ...; replaying the changes since` when the
@@ -394,7 +397,8 @@ Notes:
   1.4 s on 510k entries (see [BENCHMARKS.md](docs/BENCHMARKS.md)), and a
   periodic scan runs only when one is due.
 - **Corrupt or newer-version `index.db`** is renamed to `index.db.bad`, with a
-  warning, and rebuilt. `index.db-wal` and `index.db-shm` sit beside the
+  `store.corrupt` warning (in `compass status` until the rebuilt database holds
+  the whole index, and in `service.log`), and rebuilt. `index.db-wal` and `index.db-shm` sit beside the
   database (WAL mode) and are normal.
 - **`compass status`** shows `last_full_scan_unix` (the last full scan) and
   `last_update_unix` (the last change of any kind). Watching the second one
@@ -432,14 +436,14 @@ live NTFS test and service management work without a UAC prompt.
 ## 7. Checking Linux
 
 The service is Windows-only for now, but `compass-core` and the portable
-service modules (`launch`, `protocol`, `log`) must keep building and passing
+service modules (`launch`, `protocol`) and `compass-log` must keep building and passing
 their tests on Linux. In WSL, use a separate target directory so Linux and
 Windows artifacts do not mix, and the Linux Rust toolchain rather than the
 Windows `.tools` one:
 
 ```bash
 cd /mnt/c/path/to/compass
-CARGO_TARGET_DIR=target/linux cargo test -p compass-core
+CARGO_TARGET_DIR=target/linux cargo test -p compass-core -p compass-log
 CARGO_TARGET_DIR=target/linux cargo clippy -p compass-service --all-targets -- -D warnings
 CARGO_TARGET_DIR=target/linux cargo test -p compass-service
 ```
@@ -478,8 +482,20 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
 **Changing the `Status` or search JSON**
 
 These are printed to users and parsed by scripts. Update the README tables
-alongside the change. Missing optional fields deserialize as `None`, so
-additions are compatible.
+alongside the change. Missing optional fields deserialize as `None` (or a
+`#[serde(default)]` value, as `indexing` and `conditions` do), so additions are
+compatible.
+
+**A new condition (something the service, CLI or launcher reports)**
+
+1. Give it a severity by what the reader can do about it (ARCHITECTURE.md
+   §8.1) and a new lowercase dotted code in `compass_core::condition::code`,
+   added to `code::ALL`. Never reuse a code for another meaning.
+2. Add its row to the table in ARCHITECTURE.md §8.1 (a test fails until every
+   code is there).
+3. Decide whether it makes the index incomplete: warning and above do, except
+   the store's (`store.` codes); info never does. Decide how it clears.
+4. Nothing may parse the message: a client that needs to branch uses the code.
 
 **Changing the SQLite schema**
 
@@ -535,7 +551,8 @@ anything user-visible) and, if a rule for agents changes,
 | Win32 error **5** opening `\\.\C:` or managing the service | The terminal is not elevated. Raw volume access and SCM changes need a real administrator token. `fsutil usn queryjournal C:` working does not prove the raw handle can be opened. |
 | Win32 error **1** from an `FSCTL_*` call | NTFS did not recognize the control code; check it against the SDK (§8). |
 | `64-bit mode not compiled in` / `Invalid bfd target` | A 32-bit MinGW is first on `PATH`; put `.tools\mingw64\bin` first. |
-| CLI exit code **3** | Not an error: the index is incomplete (scan in progress, or an unresolved warning), so results may be missing entries. `compass status` lists why. |
+| CLI exit code **3** | Not an error: the index is incomplete (scan in progress, or an unresolved warning), so results may be missing entries. `compass status` lists why, each condition with a severity and a code ([ARCHITECTURE.md §8.1](docs/ARCHITECTURE.md#81-conditions)). |
+| The service stops with a service-specific exit code **1** to **4** | Its last `FATAL` line in `service.log` has the cause: 1 `host.failed` (any other), 2 `host.data_directory` (the data directory cannot be created or protected), 3 `host.configuration` (`config.json` unreadable or invalid), 4 `host.pipe` (the pipe cannot be served, for example another process owns the name). |
 | `compass status` warns about the cached index, or searches return nothing right after a start | The pipe answers before the cache is loaded; results are flagged incomplete (exit code 3) until the load finishes and, after a restart, the journal replay catches up. |
 | CLI cannot connect to a foreground host | The CLI and the host must use the same `COMPASS_PIPE_NAME`. |
 | "cannot find the path specified" for a pipe name set in Git Bash | Git Bash rewrote the `\\.\pipe\...` value; set `COMPASS_PIPE_NAME` from PowerShell. |
