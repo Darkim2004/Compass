@@ -87,8 +87,11 @@ replay.
 - `complete` is derived from the conditions: not indexing, the last scan
   complete, and nothing of severity warning or above outstanding. Info never
   counts, and neither do the `store.` conditions (user decisions).
-- A gap made only of `scan.access_denied` is retried hourly, then daily, not
-  every 15 minutes (user decision); other gaps keep the 15-minute check.
+- A path with `scan.access_denied` is saved with the index as recovery
+  state, restored when it is resumed, and retried on its own, an hour after
+  it is first seen and then daily, with no full scan (user decision); it
+  leaves `complete` false but does not stop a resume. Other gaps keep the
+  15-minute full-scan check and stop a resume.
 
 **Persistence** ([§3.5](docs/ARCHITECTURE.md#35-store-the-sqlite-cache)). The
 store is a cache: old schemas are rebuilt, never migrated. A journal batch

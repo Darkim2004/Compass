@@ -429,9 +429,11 @@ journal, and a restart picks up from where it stopped, including whatever
 changed in between, without scanning again. It scans again by itself when it
 has to: the roots or exclusions changed, the journal was replaced or no
 longer reaches back far enough, or something could not be read or placed (a
-check every 15 minutes, while that is so; a gap made only of folders it is
-denied access to is retried after an hour, then daily, since a scan cannot
-change that until the permissions do). Folders it can only watch, as in
+check every 15 minutes, while that is so). Folders it is denied access to are
+not a reason, since a scan cannot read them until the permissions change:
+the service remembers them across restarts, reads just those folders again
+an hour after it first sees them, then daily, and until they can be read,
+results are reported as incomplete. Folders it can only watch, as in
 foreground mode, are still rescanned every 15 minutes. If results ever look
 wrong, an administrator can force a fresh scan with `compass index rebuild`.
 
