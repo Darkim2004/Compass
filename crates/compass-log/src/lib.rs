@@ -7,9 +7,9 @@
 //! process may also mirror every line to stderr. Before `init`, or if the
 //! file cannot be written, lines go to stderr only.
 //!
-//! A line is `<local time> <LEVEL> [<code>] <message>`: the level is the
-//! severity's label (`INFO`, `WARN`, `ERROR`, `FATAL`), and a line about a
-//! condition carries its code, so the log says what a client is told.
+//! A line is `<local time> <LEVEL> <message>`; the level is the severity's
+//! label (`INFO`, `WARN`, `ERROR`, `FATAL`). A line about a condition has its
+//! code between the two, so the log says what a client is told.
 
 use compass_core::{Condition, Severity};
 use std::fs::{File, OpenOptions};

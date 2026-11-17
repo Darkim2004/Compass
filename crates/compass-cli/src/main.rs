@@ -1,6 +1,6 @@
 use anyhow::{bail, Result};
 use clap::Parser;
-use compass_core::SearchRequest;
+use compass_core::{Response, SearchRequest};
 use compass_service::{Reply, Request};
 use std::io::{self, Write};
 
@@ -144,44 +144,63 @@ fn run() -> Result<i32> {
         _ => bail!("unexpected service response"),
     };
     let mut stdout = io::BufWriter::new(io::stdout().lock());
-    let write_result: io::Result<()> = (|| {
-        if args.json {
-            serde_json::to_writer(&mut stdout, &response)?;
-            writeln!(stdout)?;
-        } else {
-            for entry in &response.entries {
-                if args.print0 {
-                    write!(stdout, "{}\0", entry.path)?;
-                } else {
-                    writeln!(
-                        stdout,
-                        "{}",
-                        entry
-                            .path
-                            .replace('\n', "\\n")
-                            .replace('\r', "\\r")
-                            .replace('\x1b', "\\x1b")
-                    )?;
-                }
-            }
-        }
-        stdout.flush()
-    })();
-    if let Err(e) = write_result {
+    if let Err(e) = write_results(&mut stdout, &response, args.json, args.print0) {
         if e.kind() != io::ErrorKind::BrokenPipe {
             return Err(e.into());
         }
     }
-    for warning in &response.warnings {
-        eprintln!("compass: {warning}");
+    let _ = write_warnings(&mut io::stderr().lock(), &response);
+    Ok(exit_code(&response))
+}
+
+/// The results on stdout: the whole reply as JSON (its `conditions`
+/// included), or one path per line.
+fn write_results(
+    out: &mut impl Write,
+    response: &Response,
+    json: bool,
+    print0: bool,
+) -> io::Result<()> {
+    if json {
+        serde_json::to_writer(&mut *out, response)?;
+        writeln!(out)?;
+    } else {
+        for entry in &response.entries {
+            if print0 {
+                write!(out, "{}\0", entry.path)?;
+            } else {
+                writeln!(
+                    out,
+                    "{}",
+                    entry
+                        .path
+                        .replace('\n', "\\n")
+                        .replace('\r', "\\r")
+                        .replace('\x1b', "\\x1b")
+                )?;
+            }
+        }
     }
-    Ok(if !response.complete {
+    out.flush()
+}
+
+/// Each warning as `compass: <message>` on stderr, as before conditions.
+fn write_warnings(err: &mut impl Write, response: &Response) -> io::Result<()> {
+    for warning in &response.warnings {
+        writeln!(err, "compass: {warning}")?;
+    }
+    Ok(())
+}
+
+/// See the README: 3 for an incomplete reply, 1 for no match, 0 otherwise.
+fn exit_code(response: &Response) -> i32 {
+    if !response.complete {
         3
     } else if response.entries.is_empty() {
         1
     } else {
         0
-    })
+    }
 }
 
 /// Refuse a kind given where extensions now go: `--type` took `file`, `dir`
@@ -244,5 +263,61 @@ mod tests {
         }
         assert!(check_extensions(&parse(&["x", "--type", ".dir"]).extensions).is_ok());
         assert!(check_extensions(&parse(&["x", "--type", "dir,pdf"]).extensions).is_ok());
+    }
+
+    #[test]
+    fn json_carries_the_conditions_and_text_and_exit_codes_are_unchanged() {
+        use compass_core::condition::code;
+        use compass_core::Condition;
+
+        let entry = |path: &str| compass_core::Entry {
+            path: path.into(),
+            name: path.rsplit('\\').next().unwrap().into(),
+            size: Some(1),
+            created: None,
+            modified: None,
+            is_dir: false,
+            attributes: 0,
+        };
+        let response = Response {
+            entries: vec![entry("C:\\w\\a.txt")],
+            complete: false,
+            warnings: vec!["cannot scan C:\\w\\private: Access is denied".into()],
+            indexing: false,
+            conditions: vec![Condition::warning(
+                code::SCAN_ACCESS_DENIED,
+                "cannot scan C:\\w\\private: Access is denied",
+            )
+            .with_path("C:\\w\\private")],
+        };
+
+        let mut json = Vec::new();
+        write_results(&mut json, &response, true, false).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(value["conditions"][0]["code"], "scan.access_denied");
+        assert_eq!(value["conditions"][0]["severity"], "warning");
+        assert_eq!(value["warnings"][0], response.warnings[0]);
+
+        let mut text = Vec::new();
+        write_results(&mut text, &response, false, false).unwrap();
+        assert_eq!(String::from_utf8(text).unwrap(), "C:\\w\\a.txt\n");
+        let mut err = Vec::new();
+        write_warnings(&mut err, &response).unwrap();
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "compass: cannot scan C:\\w\\private: Access is denied\n"
+        );
+
+        assert_eq!(exit_code(&response), 3);
+        let complete = Response {
+            complete: true,
+            ..response.clone()
+        };
+        assert_eq!(exit_code(&complete), 0);
+        let empty = Response {
+            entries: Vec::new(),
+            ..complete
+        };
+        assert_eq!(exit_code(&empty), 1);
     }
 }

@@ -19,6 +19,7 @@ work and known bugs are GitHub issues.
 6. [`compass-cli`: the `compass` command](#6-compass-cli-the-compass-command)
 7. [Lifecycles: startup, full scans, live updates, shutdown](#7-lifecycles)
 8. [Completeness: when results are trustworthy](#8-completeness-when-results-are-trustworthy)
+   ([8.1 Conditions](#81-conditions))
 9. [Threads and locking](#9-threads-and-locking)
 10. [Security model](#10-security-model)
 11. [Testing](#11-testing)
@@ -37,32 +38,36 @@ the results. Searching never walks the disk: it only consults the in-memory
 index, which is why a query over millions of files takes microseconds to
 milliseconds.
 
-The Cargo workspace has four crates and produces two executables:
+The Cargo workspace has five crates and produces two executables:
 
 ```mermaid
 graph TD
     cli["compass-cli<br/><i>compass.exe</i>"]
     service["compass-service<br/><i>compass-service.exe + library</i>"]
     windows["compass-windows<br/>filesystem adapters"]
-    core["compass-core<br/>records, search, SQLite store"]
+    log["compass-log<br/>rotating log file"]
+    core["compass-core<br/>records, search, conditions, SQLite store"]
 
     cli -->|"Request / Reply types,<br/>request(), manage_service()"| service
     cli -->|"SearchRequest, local validation"| core
     service --> windows
+    service --> log
     service --> core
-    windows -->|"Entry"| core
+    windows -->|"Entry, Condition"| core
+    log -->|"Severity, Condition"| core
 ```
 
 | Crate | Depends on | Role |
 | --- | --- | --- |
-| `compass-core` | nothing Compass-specific | The data model (`Entry`, `SearchRequest`, `Response`), the in-memory `SearchIndex`, query parsing and matching, and the SQLite `Store`. No OS APIs, so it builds and tests on any platform. |
+| `compass-core` | nothing Compass-specific | The data model (`Entry`, `SearchRequest`, `Response`), the conditions every component reports with (`Condition`, `Severity`, the codes of §8.1), the in-memory `SearchIndex`, query parsing and matching, and the SQLite `Store`. No OS APIs, so it builds and tests on any platform. |
+| `compass-log` | core | The size-capped, rotating log file that the service and the launcher write, one line per message, with the severity and, for a condition, its code (§5.1). Portable. |
 | `compass-windows` | core | Turns the filesystem into `Entry` records: a portable recursive walker, fixed-drive discovery, and the raw NTFS APIs (MFT enumeration, USN journal reads, open-by-file-ID). Windows-only code is behind `cfg(windows)`. |
-| `compass-service` | core, windows | The host: Windows service (SCM) integration, the foreground development host, the indexing worker, change tracking, persistence, the named-pipe server and client, and installation. Also a library, so the CLI can reuse its IPC client. |
+| `compass-service` | core, log, windows | The host: Windows service (SCM) integration, the foreground development host, the indexing worker, change tracking, persistence, the named-pipe server and client, and installation. Also a library, so the CLI can reuse its IPC client. |
 | `compass-cli` | core, service | The `compass` command: argument parsing, local query validation, sending requests, formatting output, exit codes. |
 
-A fifth crate, `compass-ui`, is the graphical launcher (§13). It is a client of
+A sixth crate, `compass-ui`, is the graphical launcher (§13). It is a client of
 the host like the CLI, with its own executable and a web page in `ui/`; the rest
-of this document is about the four crates above.
+of this document is about the five crates above.
 
 The host runs in one of two modes:
 
@@ -99,10 +104,10 @@ sequenceDiagram
     Server->>State: read lock
     State->>Index: search(request)
     Index-->>State: matching entries
-    State-->>Server: Response {entries, complete, warnings}
+    State-->>Server: Response {entries, complete, indexing, conditions}
     Server-->>Client: SearchStart, SearchChunk..., SearchEnd frames
     Client-->>CLI: Reply::Search(Response)
-    CLI->>CLI: print paths, warnings to stderr, exit 0/1/3
+    CLI->>CLI: print paths, warning messages to stderr, exit 0/1/3
 ```
 
 1. **The CLI builds a `SearchRequest`** from its arguments (`--under` is made
@@ -114,7 +119,7 @@ sequenceDiagram
    to the service, and writes the request as one length-prefixed JSON frame.
 4. **The server thread** for that connection takes a *read* lock on the shared
    `State` and calls `State::query`, which runs `SearchIndex::search` and
-   attaches the index's current completeness and warnings.
+   attaches the index's current completeness and conditions (§8.1).
 5. **The reply is streamed as frames**, so a huge result set never needs to fit
    in one 4 MiB message. Each entry is serialized once, straight into the frame
    being filled.
@@ -164,7 +169,21 @@ codes the README documents are kept.
 while the index is still changing on its own (a full scan, the cached index
 loading, the replay after a restart), so an incomplete reply that is not
 indexing has a lasting gap that asking again will not fill (issue #5;
-`#[serde(default)]`, absent from older replies).
+`#[serde(default)]`, absent from older replies), and `conditions`: what the
+service knows to be wrong or worth knowing, each a `Condition` with a
+severity and a stable code (§8.1; `#[serde(default)]`, absent from older
+replies). `warnings` stays, holding the conditions' messages, for clients that
+predate conditions; `Response::conditions()` returns the conditions, or one
+legacy warning (code `legacy`) per message when a reply has only `warnings`
+(`conditions_or_legacy`).
+
+**`condition.rs`** defines the vocabulary of §8.1: `Severity` (info, warning,
+error, fatal, ordered; a severity a newer peer invents deserializes as
+warning, so its frame is not refused), `Condition` (`severity`, `code`,
+`message`, an optional `path`, and a `count`, 1 by default, for a condition
+that stands for several occurrences), and the `code` module, whose constants
+are the codes (`code::ALL` lists them, and a test checks that each is in the
+table of §8.1).
 
 ### 3.2 Path identity
 
@@ -571,14 +590,18 @@ stale values; `FileIdReader::metadata` reads the file's own record by ID
 - **Files that disappear mid-walk are silently skipped** (a normal race). A
   missing *root* is reported as a warning.
 - **Names that are not valid Unicode are skipped** (a whole directory when the
-  directory name is bad) and reported as *notices*, which are informational
-  (see §8).
+  directory name is bad) and reported as `scan.non_unicode` conditions, which
+  are info (see §8.1).
 - **It checks the cancel flag between entries** and returns early with
   `cancelled = true`.
 
 `ScanResult` carries `entries`, `warnings` (coverage gaps), `notices` (policy
-skips) and `cancelled`. `discover_roots()` returns the fixed drives that have
-drive letters.
+skips) and `cancelled`; the last two lists hold `Condition`s. A path that could
+not be read is a warning made by `unreadable(message, path, io_error)`, whose
+code is `scan.access_denied` when the error is `PermissionDenied` and
+`scan.failed` otherwise: access denied lasts until someone changes the
+permissions, and the scanner retries it far less often (§7.3).
+`discover_roots()` returns the fixed drives that have drive letters.
 
 ### 4.2 The NTFS backend
 
@@ -621,7 +644,6 @@ src/
 ├── main.rs           compass-service.exe: parse args, dispatch
 ├── launch.rs         Launch modes and argument parsing          (portable)
 ├── protocol.rs       Request/Reply/Status + wire framing         (portable)
-├── log.rs            size-capped service log                     (portable)
 ├── unsupported.rs    non-Windows stubs                           (portable)
 ├── test_support.rs   shared test fixtures
 └── windows/
@@ -658,9 +680,12 @@ src/
 - **`protocol.rs`** defines the messages and the framing both sides use:
   - `Request` is `Search(Box<SearchRequest>)`, `Status` or `Rebuild`.
   - `Reply` is `Search(Response)`, `Status(Status)`, `Ack` or `Error(String)`.
+    `Status` carries the same `indexing` and `conditions` as a search reply
+    (both `#[serde(default)]`, so a status from an older service still
+    parses).
   - Every frame is a 4-byte little-endian length followed by JSON, at most
     `MAX_MESSAGE` (4 MiB) per frame. Search replies are sent as one
-    `SearchStart` frame (completeness, warnings and `indexing`), as many `SearchChunk`
+    `SearchStart` frame (completeness, warnings, `indexing` and `conditions`), as many `SearchChunk`
     frames as needed (each entry serialized once, straight into the frame being
     filled, which is closed just under the limit), then `SearchEnd`; any
     other reply is one `Single` frame. `read_reply_frames` rejects
@@ -669,12 +694,29 @@ src/
     reply to send back, and returns `Err` only for a broken stream.
   - Nothing here is pipe-specific, so a future Unix-socket transport can reuse
     it. Its tests run on Linux.
-- **`log.rs`** writes timestamped `INFO`/`WARN`/`ERROR` lines to
-  `<data dir>\logs\service.log`, rotating it to `service.log.1` at about
-  1 MiB. Foreground hosts also mirror to stderr. Before `log::init`, or if the
-  file cannot be written, lines go to stderr.
+- **The log** is the `compass-log` crate (below); the service uses it as
+  `log` and writes `<data dir>\logs\service.log`.
 - **`unsupported.rs`** makes every entry point return "supported only on
   Windows", so the crate still compiles (and its portable tests run) on Linux.
+
+**`compass-log`** (`crates/compass-log`, portable) is the log writer the
+service and the launcher share. `init(dir, file_name, mirror_stderr)` opens
+`<dir>\<file_name>` (the service passes `<data dir>\logs` and `service.log`,
+which inherits the data directory's SYSTEM and Administrators ACL; the
+launcher writes `compass-ui.log` in `%LOCALAPPDATA%\Compass\logs`) and rotates it to
+`<file_name>.1` at about 1 MiB, keeping one old copy. Foreground hosts also
+mirror to stderr. Before `init`, or if the file cannot be written, lines go to
+stderr.
+
+A line is `<local time> <LEVEL> <code> <message>`, without the code for a
+bare message: the level is the severity's label (`INFO`, `WARN`, `ERROR`,
+`FATAL`, padded to five characters) and a line about a condition carries its
+code, so the log says what a client is told, for example
+`WARN  scan.access_denied cannot read C:\x: Access is denied`. `info`,
+`warn` and `error` write a bare message; `condition` logs a `Condition` at its
+severity with its code; `fatal(code, message)` is for the process that cannot
+go on. The state logs a condition once, when it appears or changes, and
+`resolved: <key>` when it clears (§5.4).
 
 ### 5.2 Host lifecycle: `host.rs`, `config.rs`, `install.rs`, `path_env.rs`
 
@@ -684,8 +726,21 @@ src/
   `service_main` on a new thread. `run_foreground` skips the SCM.
 - `run_host` registers the stop source: an SCM control handler (Stop/Shutdown)
   or a Ctrl+C handler. It reports `StartPending`, runs `host`, and finally
-  reports `Stopped` with exit code 0, or a *service-specific* code 1 on failure
-  so that Windows applies the configured restart actions.
+  reports `Stopped` with exit code 0, or a *service-specific* code on failure,
+  so that Windows applies the configured restart actions. The code says why
+  (`HostFailure`, attached to the error as context where the failure arises,
+  and found at any depth of the chain), so the SCM and the event log show the
+  cause without the service log:
+
+  | Exit code | Cause | Logged as |
+  | --- | --- | --- |
+  | 1 | any other failure | `FATAL host.failed` |
+  | 2 | the data directory cannot be created or protected | `FATAL host.data_directory` |
+  | 3 | `config.json` cannot be read or is invalid | `FATAL host.configuration` |
+  | 4 | the pipe cannot be served, for example the first instance is owned by another process, or the listener failed | `FATAL host.pipe` |
+
+  The failure is logged before the status is reported, with the `FATAL`
+  level; the service never sends a fatal condition in a reply (§8.1).
 - `host` performs the startup sequence in §7.1, waits for a stop, and shuts
   down cleanly (§7.5).
 
@@ -819,28 +874,62 @@ None of these four call Windows APIs; they model the index and its health.
   because replaying a journal record changes what is known of a volume, and
   that must not wait for the state (§9);
 - the last full scan's outcome: `scan_complete`, `scan_in_progress`,
-  `scan_warnings`, `scan_notices`, `last_full_scan_unix`, `last_rescan_reason`;
+  `scan_conditions` (the scan's conditions, aggregated), `last_full_scan_unix`,
+  `last_rescan_reason`;
 - `last_update_unix`, the time of the last change of any kind (a full scan, a
   partial NTFS publish, or an incremental delta);
-- four condition maps, which together decide completeness (§8): `path_issues`
-  and `path_notices` keyed by path identity, and `issues` and `notices` keyed
-  by category (`watch:<root>`, `journal:<volume>`, `persist`, `cache`,
-  `replay`, `non-unicode:<volume>`).
+- three more maps of `Condition`s, which with `scan_conditions` decide
+  completeness (§8): `path_issues` and `path_notices` keyed by path identity
+  (from the incremental scans: a path that could not be read, a name skipped
+  by policy), and `issues` keyed by category and of any severity: `watch:<root>`,
+  `journal:<volume>`, `journal-read`, `persist`, `store-corrupt`, `cache`,
+  `replay` and `non-unicode:<volume>`.
 
 The fields are private: every change goes through a method that owns that
 transition (`loading`, `publish_cached`, `resume`, `begin_full_scan`,
 `publish_partial`, `finish_full_scan`, `apply_delta`, `set_issue`,
-`set_notice`, `replace_watch_issues`). `finish_full_scan` takes a `FullScan`
+`replace_watch_issues`). `finish_full_scan` takes a `FullScan`
 whose `index` is the cell the scan built, which its journals already refer
 to; `publish_cached` and `publish_partial` put a new cell in place.
 `apply_delta` first drops the records under the directories the delta lists
 as moved, then applies removals and upserts to the index. A host starts in `State::loading()`:
-no results yet and a `cache` issue saying that the cached index is still
-being read, which `publish_cached` clears. `needs_reconciliation` tells the
-scanner whether anything is outstanding that only a full scan settles (§7.3).
-`set_condition` logs only real changes, both new problems and `resolved: …`.
-Warnings returned to clients are capped at 32, the last one replaced by
-"N additional warnings omitted".
+no results yet and a `cache` condition (`index.loading`) saying that the
+cached index is still being read, which `publish_cached` clears.
+
+`set_issue(key, Option<Condition>)` sets or clears the condition under a key
+and logs only real changes: the condition, at its severity and with its code,
+when it appears or changes, and `resolved: <key>` when it clears. (It
+replaced `set_issue` and `set_notice`: a notice is now an info condition.)
+
+What the state derives from the conditions (the rules are in §8):
+
+- `complete` is not indexing, the last scan complete, and no condition of
+  severity warning or above whose code does not start with `store.`. Info
+  never counts, and the store's conditions never do: a store that cannot be
+  written leaves the index right, only unsaved (user decision, issue #20).
+- `indexing` is a scan running or the `cache` or `replay` condition present.
+- `has_outstanding()` is what makes a saved index not resumable, and what
+  `Persistence` checks before lifting that mark: the last scan incomplete, a
+  path issue, or a category condition of severity warning or above that is not
+  the store's. It has the meaning `needs_reconciliation` had. It does not tell
+  how soon a scan is due: an index whose only gaps are access denied is still
+  not resumable (§12).
+- `reconciliation()` tells the scanner whether and how soon a full scan
+  would settle something (§7.3): `Reconcile::None` when nothing is
+  outstanding, `Reconcile::Unreadable` when everything outstanding is
+  `scan.access_denied` (a scan cannot change that until someone changes the
+  permissions), and `Reconcile::Now` otherwise. An incomplete scan that names
+  no cause counts as `Now`.
+
+The conditions in a reply are ordered most severe first, then in the order of
+their sources. Each code at each severity is listed at most 8 times; one more
+condition of that code and severity stands in for the rest, with their
+`count` and the message "N more of this kind omitted", so thousands of
+unreadable folders become a few paths and a number. A reply holds at most 32
+conditions: past that, the last is `conditions.truncated`, whose `count` is
+the number of occurrences it stands for, whose severity is the worst of the
+conditions it replaces, and whose message reads "N additional warnings
+omitted". `warnings` holds the messages of the same list.
 
 **`delta.rs`: `Delta`** accumulates removals, upserts, and per-path issues and
 notices in the order they were observed. The index and the store apply *all
@@ -857,8 +946,10 @@ from the disk; stale records never outlive it. The store knows nothing of
 this: it is still updated by path, the old path's range deleted and the
 rescanned entries upserted. `finish` converts it into `DeltaParts` for
 application. `rescan_into(path)`
-walks a subtree and upserts everything in it, recording warnings as a
-summarized path issue.
+walks a subtree and upserts everything in it, recording what it could not read
+as one summarized path issue: a condition for the path with the first
+message and a count of the others, `scan.access_denied` only when every one
+was denied (that code is retried far less often) and `scan.failed` otherwise.
 
 **`scope.rs`**: `Scope` is a borrowed view of what is indexed (roots,
 exclusions) plus the stop flag.
@@ -871,8 +962,10 @@ exclusions) plus the stop flag.
   `remove_key_subtree` all compare by identity key, so they agree with the
   index and the store.
 
-**`persistence.rs`: `Persistence`** wraps the `Store` and a `dirty` flag. The
-store is opened lazily, by the scanner thread, so no failure of the cache can
+**`persistence.rs`: `Persistence`** wraps the `Store`, a record of a failing
+store (`failing`: since when, how many attempts, why, when to try again; the
+store is "dirty" while it is set) and, after an unusable database was set
+aside, why (`corrupt`). The store is opened lazily, by the scanner thread, so no failure of the cache can
 keep the host from starting (§7.4).
 
 - `load_into` opens the database and publishes the index it holds
@@ -895,11 +988,14 @@ keep the host from starting (§7.4).
   transaction; when nothing is outstanding any more the mark is lifted by a
   later, separate write, so an interruption in between only costs the next
   start a scan. If the store write fails, the live index is still updated,
-  the store is marked dirty, and a `persist` issue is raised. While dirty,
-  incremental writes are skipped (the store no longer mirrors memory).
-  Instead, `retry_snapshot` brings the whole store up to date with the live
-  index and the journals' names (through `replace_all`, so only what differs
-  is written), at most once a minute, until it succeeds.
+  the store is marked failing, and `report` raises `store.write_failed` (key `persist`). While
+  failing, incremental writes are skipped (the store no longer mirrors
+  memory). Instead, `retry_snapshot` brings the whole store up to date with
+  the live index and the journals' names (through `replace_all`, so only what
+  differs is written) on a back-off, until it succeeds (§7.4).
+- `report(&mut State)` publishes the store's two conditions: `store.write_failed`
+  (a warning at the first failed write, an error once it has kept failing for
+  10 minutes) and `store.corrupt`. Neither makes the index incomplete (§8).
 
 ### 5.5 Indexing: `scanner.rs`, `seed.rs`, `journal.rs`, `volume.rs`, `watch.rs`, `metadata.rs`
 
@@ -917,13 +1013,15 @@ reads):
 2. collects triggers: `ScanTrigger::Full` (a rebuild request), watcher paths,
    and watcher rescan requests;
 3. runs a **full scan** if one was requested, or if 15 minutes have passed
-   and one is due (`periodic_scan_is_due`, §7.3). It first drops the old
+   and one is due (`periodic_scan_is_due`, §7.3: the access-denied back-off
+   included). It first drops the old
    journals, because they refer to the index being replaced and would keep
    all of it in memory for as long as the scan runs;
 4. **drains the USN journals** every 2 s (up to 64 buffers per poll,
    committing each with the position it reached). A journal read error means
    the cursor is no longer valid, so it triggers a full scan with that
-   reason;
+   reason, and sets a `journal.read_failed` error (key `journal-read`) while
+   the scan runs; finishing the scan clears it;
 5. applies **watcher changes** as an incremental scan: deduplicate to the
    topmost changed paths, remove each, and re-walk it (or just remove it if it
    no longer exists);
@@ -931,12 +1029,32 @@ reads):
 
 **`seed.rs`** performs full scans (§7.2). `scan_all` marks the scan in
 progress, builds a `Seed` (the new index itself, as an `IndexCell` that the
-volumes' trees are in from the start, plus warnings, notices, journals and
+volumes' trees are in from the start, plus the scan's conditions, journals and
 incompleteness) via `seed_ntfs` or a plain walk, persists it straight from
 the index together with the journal positions (`publish_seed`, which holds the
 index for reading while `Persistence::replace_all` runs), and swaps it in with
 `finish_full_scan`. Walk results go directly into the seed's index; there is
 no intermediate map of every record.
+
+What a scan reports, and at which severity (the codes are in §8.1):
+
+- **Portable walk.** A folder or file it cannot read is a warning,
+  `scan.access_denied` or `scan.failed`, and makes the scan incomplete;
+  names skipped for not being Unicode are `scan.non_unicode` (info);
+  `scan.no_roots` (warning) when no root is configured or available.
+- **NTFS metadata walk.** A folder it cannot list is *info*: the names the
+  MFT enumeration found in it are then read one by one, so the folder is not
+  a gap by itself. A name whose metadata cannot be read is the gap: one
+  warning per code with the number of names, `scan.access_denied` for those
+  denied and `scan.failed` for the rest, and it makes the scan incomplete. A
+  metadata walk that fails as a whole is `scan.failed` as info, for the same
+  reason.
+- **No journal.** A volume or root that is scanned and followed without its
+  change journal (USN unavailable, or the NTFS seed failed and the walk was
+  used) is `scan.journal_unavailable`, info: its results are right and the
+  watcher keeps them fresh.
+- **Progress.** While the names are published and their metadata is not
+  read yet, `index.metadata_pending` (info).
 
 **`volume.rs`: `VolumeTree`** is one NTFS volume's view of the files the
 search index knows by ID (§3.3), with the Windows side of it. It used to be a
@@ -1058,8 +1176,11 @@ the set when a later record for the same file places or deletes it, since
 nothing is then missing from the index any more. A directory renamed from an
 origin nothing can work out is different: what the index held at the old path
 is stale wherever that was, so it is counted (`lost_origins`) until a full
-scan. `record_journal_counts` turns these, and the non-Unicode set, into the
-`journal:` issue and the `non-unicode:` notice.
+scan. `record_journal_counts` turns these into the `journal:` condition
+(`journal.unplaceable`, a warning, counting the entries) and the non-Unicode
+set into the `non-unicode:` condition (`scan.non_unicode`, info). A path that
+a record names and whose metadata cannot be read is a path issue,
+`scan.access_denied` or `scan.failed`.
 
 For the store, a journal gives its `checkpoint` (volume, root ID, journal
 ID, next USN) and, per batch, a `VolumeChange` (`take_change`): the
@@ -1075,7 +1196,8 @@ no longer written; a leftover one is deleted at start.
   compared by path identity like everything else) as `WatchSignal::Paths`, and turns watcher errors or possible event loss into
   `WatchSignal::Rescan`.
 - `sync(targets)` watches and unwatches roots to match `targets`, and records a
-  `watch:` issue for any root it cannot watch.
+  `watch:` condition (`watch.unavailable`, a warning) for any root it cannot
+  watch.
 - `watch_targets` decides which roots need watching: all of them without the
   NTFS backend, otherwise only those on volumes without an active journal.
 
@@ -1092,18 +1214,21 @@ Clap parsing:
 | Command | Action |
 | --- | --- |
 | `compass service install [--no-start]\|start\|stop\|uninstall [--purge]` | `parse_service_command`, then `compass_service::manage_service`, printing any messages it returns (needs an administrator terminal). |
-| `compass status` | `Request::Status`, printed as pretty JSON. |
+| `compass status` | `Request::Status`, printed as pretty JSON, with `indexing` and `conditions` (§8.1). |
 | `compass index rebuild` | `Request::Rebuild` (the service checks for administrator rights). |
 | `compass search <query> …` | Search for a name that collides with a reserved word, such as `status`. |
 | anything else | A search. |
 
 Output is one path per line, with `\n`, `\r` and ESC escaped so a hostile
 filename cannot inject terminal control sequences. With `--print0`, paths are
-NUL-separated and unescaped; with `--json`, the whole `Response` is printed.
-A closed stdout (for example `| Select-Object -First 5`) is not an error.
-Warnings go to stderr. The exit code is `3` whenever the response is
+NUL-separated and unescaped; with `--json`, the whole `Response` is printed,
+its `conditions` (severity, code, message, path, count) included, which is how
+a script reads them without parsing a message. A closed stdout (for example
+`| Select-Object -First 5`) is not an error. Warning messages go to stderr as
+`compass: <message>`, one per entry of `warnings`, whatever the severity of the
+condition behind them. The exit code is `3` whenever the response is
 incomplete, even if there are matches, because the results may be missing
-entries.
+entries; text output and exit codes did not change with conditions.
 
 `--type` takes extensions (`--ext` is an alias) and `--kind` takes
 `file|dir|any`. They were renamed on 2026-11-14 (`--ext` became `--type`,
@@ -1142,8 +1267,8 @@ sequenceDiagram
 
 The pipe answers from the first moment. While the cached index is being read
 (a second or two for half a million entries, several on a cold disk) a search
-returns nothing, with `complete = false` and the warning "loading the cached
-index", instead of failing to connect; and since the SCM is told `Running`
+returns nothing, with `complete = false`, `indexing` and the info condition
+`index.loading` ("loading the cached index"), instead of failing to connect; and since the SCM is told `Running`
 without waiting for the load (which runs on the scanner thread), a large index
 on a slow disk cannot run into its 30-second start timeout. After the load,
 searches run against the cached index and keep reporting `complete = false` until it has been brought up to date, so the CLI
@@ -1242,16 +1367,17 @@ listed`, `index written to the store`).
 
 If a volume has no usable journal or enumeration fails, Compass falls back to
 the portable walk for those roots, uses notifications for them, and adds a
-warning.
+`scan.journal_unavailable` condition (info: the results are right).
 
 **After either path:** the store is brought to the new index (§3.5: only the
 rows that differ are written, so a scan that finds almost what was there
 writes almost nothing) and then
-the new index replaces the old one, the scan's warnings, notices and
-completeness are recorded, and every per-path, journal and notice condition is
-cleared, since the fresh scan reconciles them. Watch issues are re-evaluated by
-the following `WatchSet::sync`. A full scan is cancelled (publishing nothing)
-if a stop arrives.
+the new index replaces the old one, the scan's conditions and completeness are
+recorded, and every per-path and category condition (journal ones, including
+`journal.read_failed`, and the non-Unicode ones) is cleared, since the fresh
+scan reconciles them. The watch conditions are re-evaluated by the following
+`WatchSet::sync`, and the store's by `Persistence::report` (§7.4). A full scan
+is cancelled (publishing nothing) if a stop arrives.
 
 ### 7.3 Live updates
 
@@ -1263,19 +1389,35 @@ if a stop arrives.
 
 The periodic scan is the only thing that notices a change on a root no journal
 covers when a notification is lost, and the only thing that settles
-outstanding conditions. So it is due (`Scanner::periodic_scan_is_due`) when a
-root is not followed through a journal (always in foreground mode), or when
-`State::needs_reconciliation` holds: the last scan was incomplete, a path could
-not be read, a journal record could not be placed, or a root cannot be
-watched. When every root is followed through its journal and nothing is
-outstanding, a scan would find nothing new, at the price of reading the whole
-volume again and holding back live updates meanwhile, so none runs: a healthy
-installed service scans once, when it is first started, and from then on only
-follows the journal, across restarts too (§7.1).
+outstanding conditions. The scanner checks every 15 minutes, and a scan is due
+(`Scanner::periodic_scan_is_due`) when:
+
+- a root is not followed through a journal (always in foreground mode); or
+- `State::reconciliation()` is `Now`: the last scan was incomplete for a
+  reason other than access denied, a path could not be read for another
+  reason, a journal record could not be placed, or a root cannot be watched
+  (a scan can settle these); or
+- it is `Unreadable`, that is, everything outstanding is `scan.access_denied`,
+  and the `UnreadableRetry` back-off has run out. A scan cannot close that gap
+  until someone changes the permissions, and each scan reads the whole volume
+  and holds back live updates, so the first retry comes 1 hour after the scan
+  that left the gap, and the later ones every 24 hours while it lasts. A scan
+  that leaves no such gap resets the back-off. This is the user's decision
+  for issue #20.
+
+Rebuild requests and watcher rescans are unaffected by the back-off. When
+every root is followed through its journal and nothing is outstanding, a scan
+would find nothing new, at the price of reading the whole volume again and
+holding back live updates meanwhile, so none runs: a healthy installed
+service scans once, when it is first started, and from then on only follows
+the journal, across restarts too (§7.1). (An index whose only gaps are denied
+access is not a healthy one in this sense: it is not resumable, so a restart
+scans, §12.)
 
 Both incremental sources produce a `Delta`, committed through `commit_delta`
 (store first, then index). Watcher overflow or errors, and journal read
-failures, escalate to a full scan.
+failures, escalate to a full scan; a journal read failure shows as the
+`journal.read_failed` error until that scan finishes.
 
 **A directory that moves** is the one change a journal record makes to more
 than the record's own path. Replay moves the directory's node in the index at
@@ -1299,19 +1441,33 @@ what happens to the file:
   as not a database, a row holds a value of the wrong type, or its schema
   version is newer than this build knows (after a downgrade). The file is
   renamed to `index.db.bad`, replacing any earlier one, its write-ahead log
-  is removed, a warning is logged, and a new database is created and filled
-  by the scan. This holds whether the fault shows when opening, when loading
-  or on a later write. Before this, such a file made the host fail at every
-  start, and the SCM's recovery actions restarted it in a loop.
+  is removed, and a new database is created and filled by the scan. The
+  `store.corrupt` warning says so (it is also logged). This holds whether the
+  fault shows when opening, when loading or on a later write. Before this,
+  such a file made the host fail at every start, and the SCM's recovery
+  actions restarted it in a loop. `store.corrupt` clears once the replacement
+  holds the whole index, that is, after a successful full save; if the
+  database was set aside and rebuilt within one save, no state ever showed it,
+  and the log line is its only record.
 - **Anything else** (a locked file, an access check, a full disk): the file
-  is left alone. At start the host serves an empty index, raises a `persist`
-  issue and tries again later.
+  is left alone. At start the host serves an empty index, raises
+  `store.write_failed` and tries again later.
 
-If writing the store fails, the live index is updated anyway, the store is
-marked dirty, and a `persist` issue makes the index incomplete. About once a
-minute the scanner brings the store up to date with the live index
-(`Persistence::replace_all`, reopening it if needed; only rows that differ
-are written, and if the database file was replaced, that is all of them). When that succeeds, the issue clears.
+If writing the store fails, the live index is updated anyway and the store is
+marked failing: `store.write_failed` is raised as a warning at the first
+failed write. The scanner then brings the store up to date with the live
+index (`Persistence::replace_all`, reopening it if needed; only rows that
+differ are written, and if the database file was replaced, that is all of
+them) on a back-off: the first retry after 15 s, then after twice as long
+each time, up to 5 minutes between attempts.
+When a save succeeds, the condition clears. If writes keep failing for 10
+minutes with changes unsaved, it becomes an error, because the index is not
+being saved.
+
+Neither store condition makes the index incomplete (§8): the index in memory
+is right, it is only not being saved, and a client that treated this as
+"results may be missing" would be wrong. The cost shows elsewhere: a restart
+before a save succeeds starts from an older cache.
 
 ### 7.5 Shutdown
 
@@ -1331,33 +1487,125 @@ When a stop arrives (SCM Stop/Shutdown or Ctrl+C):
 
 ## 8. Completeness: when results are trustworthy
 
-`State::complete()` is true only when **all** of these hold:
+`complete` is derived from the conditions (§8.1). `State::complete()` is
 
-- the last full scan finished with full coverage (`scan_complete`);
-- no scan is currently running;
-- there are no unresolved `path_issues` (for example "metadata unavailable for
-  …");
-- there are no category `issues` (`watch:`, `journal:`, `persist`, `cache`
-  while the cached index is loading, and `replay` while a resumed index is
-  catching up with the journal).
+> not indexing, **and** the last full scan finished with full coverage, **and**
+> no condition of severity warning or above is outstanding, except the
+> store's (codes that start with `store.`).
+
+Where "outstanding" covers the last scan's conditions, the category
+conditions (`issues`) and the per-path ones (`path_issues`). In terms of the
+sources:
+
+- a full scan is not running, the cached index is not loading (`cache`) and a
+  resumed index is not catching up with the journal (`replay`): that is
+  *indexing*;
+- the last full scan was complete (`scan_complete`);
+- there is no unresolved path condition (for example "metadata unavailable
+  for …") and no category condition of severity warning or above: a root
+  that cannot be watched (`watch:`), changed entries that could not be placed
+  (`journal:`), a journal that could not be read (`journal-read`).
+
+Two kinds of condition never count. **Info** (a policy, or progress that
+`indexing` already reports): names skipped for not being Unicode, a volume
+followed without its journal, the metadata still being read. **The store's**
+(`store.write_failed`, `store.corrupt`): the index in memory is right, only its
+copy on disk is not (user decision, issue #20; §7.4).
 
 How conditions clear:
 
-- **Per-path issues** clear when that path is later indexed or removed.
-- **Category issues** clear when their cause succeeds: the watch is
+- **Per-path conditions** clear when that path is later indexed or removed.
+- **Category conditions** clear when their cause succeeds: the watch is
   established, every record that could not be placed has been placed or its
-  file deleted, the store write succeeds, the replay catches up.
-- **A full scan** reconciles everything except watch issues.
+  file deleted, a store write succeeds (`store.corrupt`: once the replacement
+  database holds the whole index), the replay catches up, the cache is loaded.
+- **A full scan** reconciles everything except the watch and store
+  conditions, which are re-evaluated by their owners (`WatchSet::sync`,
+  `Persistence::report`). It also clears `journal.read_failed`, since the
+  scan is the recovery.
 
 Replies also say whether the index is **indexing** (`State::indexing`): a
-full scan is running, or the `cache` or `replay` issue is present. That is
+full scan is running, or the `cache` or `replay` condition is present. That is
 the part of incompleteness that settles on its own; what remains incomplete
 once nothing is indexing is a lasting gap, which a client need not keep
 asking about (the launcher backs off, §13.4).
 
-*Notices* (non-Unicode names skipped by policy) are reported with the warnings
-but never affect completeness: they describe a deliberate choice, not a gap.
-Files that vanish before they can be read are silent removals, not warnings.
+Files that vanish before they can be read are silent removals, not
+conditions.
+
+### 8.1 Conditions
+
+A **condition** is what the service, the CLI or the launcher says when
+something is wrong or worth knowing: a severity, a stable code, a message for
+people, and optionally the path it is about and a count (an aggregate of
+many occurrences). The type is `compass_core::Condition`; the service sends
+the list in `Response::conditions` and `Status::conditions` and in the
+`SearchStart` frame, the log writes the same code on its line, and the CLI's
+`--json` prints it. Severity is defined by what the reader can do, not by who
+noticed it:
+
+| Severity | Meaning in Compass |
+| --- | --- |
+| `info` | Normal operation or a policy; nothing is lacking that the user could expect to find. A scan, the cache load or the replay running; names skipped for not being Unicode. |
+| `warning` | The component works and its results are right as far as they go, but coverage or freshness has a gap that does not close by itself soon: an unreadable folder, a root that cannot be watched, a store write that failed. |
+| `error` | One request or action failed, or a promise is broken; the component carries on and the user can act (change the input, retry, ask an administrator): an invalid query, a failed action, a journal that cannot be read, a store that keeps failing. |
+| `fatal` | The component cannot do its job at all, and nothing it can do alone changes that: the launcher cannot reach the service, or the service cannot start. |
+
+The rules:
+
+- **The service never sends `fatal`.** If a condition is fatal for the
+  service, it has stopped: it logs `FATAL` with the code and exits with a
+  service-specific code (§5.2). A client derives fatal from the transport (no
+  pipe, no reply in time, a refused connection).
+- **No client parses message text.** Messages are for people. A client decides
+  from `severity`, `code`, `complete` and `indexing`. A reply from a service
+  that predates conditions has only `warnings`; `Response::conditions()` turns
+  each into a `legacy` warning.
+- **A code is never reused** for another meaning, and a new one is an
+  addition. Every code is in the table below (a test checks it). A severity
+  that a peer does not know reads as a warning, so the frame is not refused.
+- **Info travels but does not affect completeness.** The client decides
+  whether to show it.
+- **A failed request is never rewritten to a lower severity because a
+  fallback exists.** A condition changes severity on its own only where it is
+  retried (`store.write_failed`, from warning to error).
+- **A condition that settles by itself in seconds is info** even though
+  `complete` is false: the client reads `indexing`, not the severity.
+
+The service bounds the list in a reply (§5.4): most severe first, at most 8
+per code and severity with one stand-in for the rest, at most 32 in all.
+
+Every code, with the severity it is raised at and what raises it. A client of
+the service sees only the codes the service sends; the others are the
+launcher's own, in the same shape, and `host.*` appear only in the log.
+
+| Code | Severity | Raised by / meaning |
+| --- | --- | --- |
+| `scan.access_denied` | warning | A folder or file could not be read because access was denied (a full scan's walk, a rescan, journal replay, or an NTFS name whose metadata could not be read, counted). Makes the scan incomplete. Retried hourly, then daily (§7.3). Info when the NTFS metadata walk cannot list a folder: the names in it are read one by one. |
+| `scan.failed` | warning | The same for any other read failure; also a scan that failed as a whole, and a rescan that failed. Info when the NTFS metadata walk as a whole or one of its folders cannot be read. |
+| `scan.non_unicode` | info | Entries skipped because their names are not valid Unicode, from a scan or from journal replay (policy). Never makes the index incomplete. |
+| `scan.no_roots` | warning | No root is configured or available to scan. |
+| `scan.journal_unavailable` | info | A volume or root is scanned and followed without its change journal (USN unavailable, or the NTFS seed failed and the walk was used); the watcher and periodic scans keep it fresh. |
+| `index.loading` | info | The cached index is being read; results are not available yet. |
+| `index.replaying` | info | A resumed index is catching up with the changes made since Compass last ran. |
+| `index.metadata_pending` | info | The names are searchable; their metadata is still being read by the running full scan. |
+| `watch.unavailable` | warning | A root that needs watching cannot be watched, so changes there are noticed only by the periodic scan. |
+| `journal.unplaceable` | warning | Changed entries the journal reported could not be placed, so the index may be stale there; the next periodic scan reconciles them. Counts the entries. |
+| `journal.read_failed` | error | A change journal could not be read; the cursor is no longer valid and a full scan follows, which clears the condition. |
+| `store.write_failed` | warning, then error | The index could not be saved (or the cache could not be loaded). A warning at the first failed write, retried on a back-off; an error when it has kept failing for 10 minutes with changes unsaved. Cleared when a save succeeds. Never makes the index incomplete (§7.4). |
+| `store.corrupt` | warning | An unusable database was set aside as `index.db.bad` and is being rebuilt. Cleared once the replacement holds the whole index. Never makes the index incomplete (§7.4). |
+| `host.data_directory` | fatal | Logged as the service stops (exit code 2), never sent: the data directory cannot be created or protected. |
+| `host.configuration` | fatal | Logged as the service stops (exit code 3), never sent: `config.json` cannot be read or is invalid. |
+| `host.pipe` | fatal | Logged as the service stops (exit code 4), never sent: the pipe cannot be served, for example the first instance is owned by another process. |
+| `host.failed` | fatal | Logged as the service stops (exit code 1), never sent: any other failure. |
+| `conditions.truncated` | that of the worst it replaces | Stands for the conditions beyond the bound of a reply; its `count` is the number of occurrences they stand for. |
+| `legacy` | warning | Made by a client from a `warnings` string of a service that predates conditions. |
+| `service.not_running` | fatal | Raised by the launcher: there is no pipe, so the service is not running. |
+| `service.not_responding` | fatal | Raised by the launcher: the service did not answer within the deadline. |
+| `service.refused` | fatal | Raised by the launcher: the connection was refused, for example the pipe is not owned by SYSTEM or Administrators. |
+| `service.error` | error | Raised by the launcher: a request to the service failed for another reason, for example the service replied with an error. |
+| `query.invalid` | error | Raised by the launcher: the query or a filter is invalid. |
+| `action.failed` | error | Raised by the launcher: opening, revealing or copying a result failed. |
 
 ---
 
@@ -1430,9 +1678,10 @@ module):
 
 | Area | What is covered |
 | --- | --- |
-| core | The compiled query (the bit-parallel edit distance against the table distance on random strings, each kind of edit, patterns longer than a word, stems and extensions against the standard library, the literal text wildcards require, including alternatives and unreadable patterns), that wildcard, extension and stem-signature candidates lose no match against a check of every record, one case folding for every kind of query, bounded growth after trimming, substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, exact path rebuilding (separators, `C:\` and `/` roots, UNC), component identity (case, separators, final sigma), in-place metadata refreshes, pruning and compaction, batched directory removal and re-creation, tree-based and case-sensitive `--under`, early stop at the limit, posting-list encoding, seeking and intersection, SQLite round trips, identity-keyed upserts, range deletes, schema replacement, write-ahead-log mode, store faults (a corrupt file, a newer schema) against environment failures, a cancelled load, volume state saved with the entries and moved by each batch, files known by ID (found at the nodes their records use, a renamed directory taking its names and records along, a parent named before it is known and placed later, every name of a hard-linked file kept until each is removed, a record inserted with its file ID, names that differ only in case, files surviving the removal of their records and compaction, names added in any order), and the differential save (an empty store round trip, only changed rows written, only changed files' names rewritten, notes no longer given removed, the result equal to the index after random changes, the fallback to a rewrite). Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
+| core | The compiled query (the bit-parallel edit distance against the table distance on random strings, each kind of edit, patterns longer than a word, stems and extensions against the standard library, the literal text wildcards require, including alternatives and unreadable patterns), that wildcard, extension and stem-signature candidates lose no match against a check of every record, one case folding for every kind of query, bounded growth after trimming, substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, exact path rebuilding (separators, `C:\` and `/` roots, UNC), component identity (case, separators, final sigma), in-place metadata refreshes, pruning and compaction, batched directory removal and re-creation, tree-based and case-sensitive `--under`, early stop at the limit, posting-list encoding, seeking and intersection, SQLite round trips, identity-keyed upserts, range deletes, schema replacement, write-ahead-log mode, store faults (a corrupt file, a newer schema) against environment failures, a cancelled load, volume state saved with the entries and moved by each batch, files known by ID (found at the nodes their records use, a renamed directory taking its names and records along, a parent named before it is known and placed later, every name of a hard-linked file kept until each is removed, a record inserted with its file ID, names that differ only in case, files surviving the removal of their records and compaction, names added in any order), and the differential save (an empty store round trip, only changed rows written, only changed files' names rewritten, notes no longer given removed, the result equal to the index after random changes, the fallback to a rewrite), and the conditions (the serialized form, an unknown severity reading as a warning, a reply without `conditions` reading as legacy warnings, and every code being in the table of §8.1). Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
 | windows | USN record parsing (including malformed and unpaired-surrogate records), the `FSCTL_*` codes against the Windows SDK, when a journal continues from a cursor, file-ID resolution, the batch directory listing (file references, hard links sharing an ID, listed metadata against a metadata read, metadata by file ID, directories larger than one buffer, paths beyond `MAX_PATH`), walker exclusions (case-insensitive, below a directory), symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus an ignored live NTFS test that needs elevation. |
-| service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan), warning limits, tree derivation over the index, hard-link bookkeeping, entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and the resumable mark, partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file), the scope note, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
+| service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, which only for the access-denied back-off, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the access-denied retry schedule, the host's exit code and code per cause, tree derivation over the index, hard-link bookkeeping, entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and the resumable mark, partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file), the scope note, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
+| log | The size cap and rotation to one old copy, and the line format with and without a code. |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
 | compass-ui | `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, and only the newest waiting request runs. `layout`: placement and fitting at several screen sizes and scales. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
 | ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 24 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry and its backoff, status messages), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
@@ -1478,6 +1727,12 @@ disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.md#6-testing-
   no directory listing, so a scan does not index them, but a journal record
   for one is indexed by replay. After a reboot that was the single path a
   resumed index had and a rebuilt one lacked.
+- **A gap made only of denied access is retried rarely, and is not resumed
+  from.** A folder the service cannot read stays unread until someone changes
+  its permissions, so the periodic scan retries after 1 hour and then every 24
+  hours instead of every 15 minutes (§7.3). But such an index still has
+  something outstanding (`State::has_outstanding`), so it is not saved as
+  resumable, and every restart does a full scan instead of resuming.
 - **The installed service is validated by hand, not automatically.** A
   whole-drive run on a VM (392k entries; see [BENCHMARKS.md](BENCHMARKS.md))
   covered install, NTFS replay, update bursts, restarts, crashes, a reboot,
@@ -1569,8 +1824,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   whether the executable is an installed copy (`is_installed`: under
   `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). The file is read once, at
   start, and written only by the launcher, never by the service. Problems are
-  reported with a notification (`notify`): a release build has no console, so
-  stderr is invisible.
+  reported with a notification (`notify`), which also writes them to the
+  launcher's log (§13.1, `shell.rs`): a release build has no console.
 - `layout.rs` holds the window's numbers: width 680, the bar 56, rows of 40
   with 8 above and below, the footer 40, at most 8 rows (an expanded window of
   8 rows is 432 logical px; `ui/src/theme.css` and `App.tsx` use the same
@@ -1656,6 +1911,14 @@ TypeScript and Tailwind v4, in the system's WebView2.
   170 apps, about 1 s in a debug build, about 2 MB of private bytes in the
   launcher process.
 - `shell.rs` builds the application and owns its behaviour:
+  - the launcher's log (issue #20), started first: `compass-log` writing
+    `%LOCALAPPDATA%\Compass\logs\compass-ui.log` (1 MiB, one rotated copy;
+    local, not roaming, because it describes one machine), mirrored to stderr
+    in development builds. It records the start (version, settings file,
+    hotkey registered), every notification at its severity, each change of
+    whether the service answers, action failures (`action.failed`, with
+    their paths), and catalog, tray, border and icon failures. It never
+    records what is typed;
   - plugins: single-instance (first, so a second launch only shows the
     window), global-shortcut, autostart, opener and notification; and the
     asynchronous `icon` URI scheme, handed to `shell_icon::Icons`;
@@ -1709,7 +1972,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     window, recreates the settings file from the settings in effect if it was
     deleted, and opens it, with a notification on failure;
   - the hotkey toggles the window; registration tries the candidates in order
-    and reports why earlier ones failed through a notification and stderr;
+    and reports why earlier ones failed through a notification (logged, with
+    the hotkey finally registered);
   - the tray (Show, Open settings file, Quit; left click shows) names the
     active hotkey in its tooltip;
   - autostart (HKCU Run, argument `--hidden`) is synced to the setting only
@@ -1849,18 +2113,26 @@ and `capabilities/default.json` still grants `core:default` only.
    waiting is never run or answered.
 3. The worker builds the request (`build_request`), validates it locally and
    sends it with `request_with_timeout` and a total deadline of 2 s, connection
-   wait included (see §5.3). The outcome is told apart as follows: a spent
-   deadline (the client's "did not reply within" message, or a timed-out I/O
-   error) is `not_responding`; a missing pipe is `not_running`; the service's
-   own error or any other failure is `failed`; a local validation failure is
-   `invalid`; no query is `empty`. A reply that completes is `ok`, with the
-   service's `complete` flag and warnings.
+   wait included (see §5.3). The outcome is told apart by the error's type,
+   never its text (`compass_service::unreachable`, issue #20): a spent
+   deadline (the client's `NoReply` context, or a timed-out I/O error) is
+   `not_responding`; a missing pipe is `not_running`; a pipe whose owner the
+   client refuses is `failed` with code `service.refused`; the service's own
+   error or any other failure is `failed` with `service.error`; a local
+   validation failure is `invalid` (`query.invalid`); no query is `empty`.
+   Every failure carries the `severity` and `code` of §8.1 (fatal for the
+   three unreachable cases, error otherwise) next to its `message`. A reply
+   that completes is `ok`, with the service's `complete` flag, warnings and
+   conditions (legacy ones from an older service). The worker logs each
+   change of whether the service answers (`ServiceLog`), never a query.
    **Apps (issue #16).** When the service is not running, not responding or
    failed, the apps that match still answer (`apps_alone`). The reply is
    `ok` but incomplete, with the warning "The Compass service is not
    running: only applications are shown" (or "is not responding", "The
-   search failed"), and `indexing: true` so the page keeps retrying every
-   second and the files come back with the service. With no app to show,
+   search failed"), `indexing: true` so the page keeps retrying every
+   second and the files come back with the service, and the failure's own
+   condition (still fatal for an unreachable service: a fallback does not
+   lower a failure's severity). With no app to show,
    the failure stands as it is.
    An `ok` reply is merged with the application catalog
    (`merge`, `catalog/`), unless the query asks for files: a wildcard, or a
