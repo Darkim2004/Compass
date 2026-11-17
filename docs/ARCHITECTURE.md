@@ -3,10 +3,11 @@
 This document walks through Compass piece by piece: what each crate and module
 is responsible for, the data structures behind it, and how the pieces
 cooperate when you search, when files change, and when the service starts and
-stops. It describes the code as of 2026-11-11. [DEVELOPMENT.md](../DEVELOPMENT.md)
-covers setup, the build and test loop, and change checklists;
-[AGENTS.md](../AGENTS.md) holds the rules to keep, open issues and
-environment lessons. This file is the explanation.
+stops. It is the authoritative description of the design and its invariants;
+keep it in step with the code. [DEVELOPMENT.md](../DEVELOPMENT.md) covers
+setup, the build and test loop, and change checklists;
+[CODING_STANDARDS.md](CODING_STANDARDS.md) the coding conventions; planned
+work and known bugs are GitHub issues.
 
 ## Contents
 
@@ -153,6 +154,11 @@ before metadata (see §7.2).
 clients and services interoperate, and an older service ignores it.)
 Filters are carried as *strings* (`">10MiB"`, `">=2026-01-01"`) and parsed by
 the index, so the CLI and service always agree on their meaning.
+
+A plain query is a case-insensitive filename substring; fuzzy matching and
+ranking are opt-in. `SearchRequest` and `Response` are shared by the CLI and
+the service, so they are a compatibility contract: the CLI behaviour and exit
+codes the README documents are kept.
 
 **`Response`** is `entries` plus `complete`, `warnings` and `indexing`: true
 while the index is still changing on its own (a full scan, the cached index
@@ -389,6 +395,15 @@ where it is has to be asked of the file system.
    Comparisons fold with `fold`. All weights are constants at the top of
    `rank.rs`.
 
+   Some of these choices are user decisions, recorded so they are not
+   undone by accident: exact name and exact stem are one tier; an
+   application stem that ends with the query at a word start
+   (`Google Chrome.lnk` for `chrome`) joins that tier (2026-11-15); the tie
+   order above. Folders get no exact-name or recency bonus because their
+   times follow their contents (issue #6: folders outranked the application
+   they hold). A differential test compares ranked results with a full
+   score-and-sort of every match; keep it passing.
+
 Fuzzy matching compares the filename *stem* unless the query contains a dot,
 and defaults to 1 edit for queries of up to five characters, otherwise 2.
 
@@ -584,7 +599,9 @@ an elevated administrator:
 USN record parsing (`parse_records`) bounds-checks every offset, and keeps
 names that are not valid UTF-16 as a lossy string with
 `name_is_unicode = false`. That way their IDs still help resolve paths, even
-though the names themselves are never indexed.
+though the names themselves are never indexed. A USN record's timestamp is
+the time of the journal event, not a file time, and is never stored as one:
+file times always come from the file's own metadata.
 
 Some exports (`scan`, `ChangeWatcher`, `enumerate_ntfs`,
 `enumerate_ntfs_with_ids`) are only used by this crate's own tests. The service
@@ -749,6 +766,9 @@ message and does not fail the install or purge.
   shared by the wait for a free instance and every operation. Each operation
   first checks it (`Limit::expired`), so buffered data is not read past it,
   and a reply completed after it is rejected.
+- The client never calls `SetNamedPipeHandleState`: the pipe ACL grants
+  clients only read and write data, and the call failed with `Access is
+  denied`, taking every query down with it.
 
 **`server.rs`**:
 
@@ -1085,6 +1105,11 @@ Warnings go to stderr. The exit code is `3` whenever the response is
 incomplete, even if there are matches, because the results may be missing
 entries.
 
+`--type` takes extensions (`--ext` is an alias) and `--kind` takes
+`file|dir|any`. They were renamed on 2026-11-14 (`--ext` became `--type`,
+`--type` became `--kind`); the wire fields `extensions` and `kind` did not
+change, and an old kind value given to `--type` is refused with a hint.
+
 ---
 
 ## 7. Lifecycles
@@ -1409,7 +1434,7 @@ module):
 | windows | USN record parsing (including malformed and unpaired-surrogate records), the `FSCTL_*` codes against the Windows SDK, when a journal continues from a cursor, file-ID resolution, the batch directory listing (file references, hard links sharing an ID, listed metadata against a metadata read, metadata by file ID, directories larger than one buffer, paths beyond `MAX_PATH`), walker exclusions (case-insensitive, below a directory), symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus an ignored live NTFS test that needs elevation. |
 | service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan), warning limits, tree derivation over the index, hard-link bookkeeping, entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and the resumable mark, partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file), the scope note, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
-| compass-ui | 41 tests and one ignored. `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, and only the newest waiting request runs. `layout`: placement and fitting at several screen sizes and scales. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. The ignored one is the clipboard round trip, which would overwrite the clipboard. |
+| compass-ui | `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, and only the newest waiting request runs. `layout`: placement and fitting at several screen sizes and scales. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
 | ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 24 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry and its backoff, status messages), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
 | launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, rows, keys, mouse, states, failed actions, Esc, reopening), `check-service.mjs` (not running, applications without the service, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
 | install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). |
@@ -1501,7 +1526,11 @@ disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.md#6-testing-
 - **Content search** (local embeddings) is a later, separate pipeline. Its
   authorization must not inherit the "everyone sees every filename" decision.
 
-See [AGENTS.md](../AGENTS.md) for the full list of priorities.
+Planned work and its priorities are GitHub issues in the project "Compass'
+features": among them #1 (`\$Extend`), #37 (hard links outside the roots),
+#38 (open files' sizes), #39 (volume identity), #40 (untested journal and
+volume cases), #41 (readiness detail), #43 (memory), #46 (Linux) and #47
+(content search).
 
 ---
 
@@ -1512,13 +1541,14 @@ signed-in user, in the user's session: a hidden, resident search bar that a
 global hotkey shows, which searches through the service pipe as an ordinary
 client like the CLI and can open, reveal or copy what it finds. It uses the
 existing `Search` request and nothing is added to the pipe protocol for it
-(§10 applies: it can read what any local user can). This is Steps 2 and 3 of
-the launcher plan; inline filters and completion (#22) do not exist yet.
+(§10 applies: it can read what any local user can). Inline filters and
+completion (#22) do not exist yet.
 
 The Rust side is `crates/compass-ui`, built on Tauri 2. The Tauri dependencies
 are `cfg(windows)` and `build.rs` runs `tauri_build` only for a Windows target,
 so the workspace still builds on Linux without WebKitGTK; there `main.rs` only
-prints that the launcher runs on Windows. The page is `ui/`: Vite, React 19,
+prints that the launcher runs on Windows. `build.rs` also watches `icons/`,
+which `tauri_build` does not, so a changed icon triggers a rebuild. The page is `ui/`: Vite, React 19,
 TypeScript and Tailwind v4, in the system's WebView2.
 
 ### 13.1 Rust modules
@@ -1536,11 +1566,15 @@ TypeScript and Tailwind v4, in the system's WebView2.
   true) is typo tolerance for plain query text. The module also normalizes
   hotkeys (`Win`, `Windows` and `Meta` become `Super` for the parser), lists the
   candidates (the configured one, `Win+Alt+Space`, `Ctrl+Alt+Space`) and decides
-  whether the executable is an installed copy (`is_installed`). The file is
-  read once, at start.
+  whether the executable is an installed copy (`is_installed`: under
+  `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). The file is read once, at
+  start, and written only by the launcher, never by the service. Problems are
+  reported with a notification (`notify`): a release build has no console, so
+  stderr is invisible.
 - `layout.rs` holds the window's numbers: width 680, the bar 56, rows of 40
   with 8 above and below, the footer 40, at most 8 rows (an expanded window of
-  8 rows is 432 logical px; `ui/src/theme.css` uses the same values).
+  8 rows is 432 logical px; `ui/src/theme.css` and `App.tsx` use the same
+  values, and a change goes to all three).
   `fitted_rows` reduces the rows to what a monitor's work area allows (never
   below one, keeping an 8 px margin at the top and bottom), and
   `window_position` gives the top-left corner: centred horizontally, the top at
@@ -1567,7 +1601,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
 - `shell_icon.rs` serves Windows shell icons to the page through the
   asynchronous `icon://` URI scheme (§13.5).
 - `catalog/` is the per-user application catalog (issue #16), merged into
-  the results by `search.rs` (§13.4). It lists the Start menu's "All apps"
+  the results by `search.rs` (§13.4). The index, the service and the CLI do
+  not know about it. It lists the Start menu's "All apps"
   (`shell:AppsFolder`) as one `App` per logical application, never grouped by
   name:
   - identity: a packaged app is its AUMID; a desktop app is its target and
@@ -1634,16 +1669,23 @@ TypeScript and Tailwind v4, in the system's WebView2.
     fitted expanded height), by equal minimum and maximum sizes
     (`set_fixed_size`), shows and focuses it and emits `compass://shown`. The
     window is `resizable` only because a non-resizable undecorated window
-    keeps a dialog frame that breaks the Acrylic tint, so `forbid_resizing`
-    removes Tauri's edge drag strip and makes every sizing hit test answer
-    `HTBORDER`;
+    keeps an 8 px dialog frame where the Acrylic shows untinted, so
+    `forbid_resizing` destroys the edge drag strip Tauri adds to resizable
+    undecorated windows (`TAURI_DRAG_RESIZE_WINDOW`) and subclasses the
+    window so that every sizing hit test answers `HTBORDER` (dragging an edge
+    used to shrink the window). `remove_border` clears both the DWM border
+    colour and the caption colour: the accent showed on the edges and as a
+    1 px line at the top;
   - it hides on focus loss and when closing is requested (the close is
     prevented, so the window stays resident). Every hide goes through
     `hide_window`, which emits `compass://hidden` so that the page stops
     retrying and drops what it was waiting to do, and sets WebView2's memory
     target to low (`ICoreWebView2_19::SetMemoryUsageTargetLevel`; `show` sets
     it back to normal): the page stays loaded and running, and WebView2 trims
-    its working set (issue #4). The run loop ignores an exit
+    its working set (issue #4). The page is never suspended instead: that
+    would cost the instant show. A change here is measured with
+    `memory.ps1`, shown and hidden, back to back with the build before it.
+    The run loop ignores an exit
     request without an explicit exit code, so only the tray's Quit ends the
     process. If the environment variable `COMPASS_UI_STAY_OPEN` is set (to
     anything), losing focus does not hide the window: the window scripts use it
@@ -1734,7 +1776,9 @@ a small store runs what it asks for, and the components only draw.
   plain DOM list, or one muted row for a message ("No matches", "The Compass
   service is not running", "... not responding", or the text of an invalid or
   failed search). `ResultRow` is a 40 px row: icon, name (dimmed for hidden or
-  system files), the folder with a middle ellipsis (`paths.ts`) and the type
+  system files; applications and shortcuts are shown without `.exe`, `.lnk`,
+  `.url` and `.appref-ms`, by `displayName` and `HIDDEN_EXTENSIONS` in
+  `fileTypes.ts`, while paths, matching and actions keep the real name), the folder with a middle ellipsis (`paths.ts`) and the type
   label (`fileTypes.ts`, one editable table). A mouse move selects a row only
   against a known earlier position of the pointer, forgotten when the pointer
   leaves the window and when the window is shown; otherwise a window that opened
@@ -1837,10 +1881,12 @@ and `capabilities/default.json` still grants `core:default` only.
      a row with the same score. The list is cut to `limit`.
    - **App rows:** an app row has `app: true`, the path
      `shell:AppsFolder\<launch name>` and the display name. Its icon comes
-     from that shell item, and Enter starts it through the Shell's app list.
+     from that shell item, and Enter starts it through the Shell's app list
+     (`actions::is_app` routes it).
      "Open folder" and "Copy path" act on a desktop app's program; for a
      packaged app, "Open folder" says it has no folder to show and "Copy
-     path" copies the `shell:AppsFolder` path.
+     path" copies the `shell:AppsFolder` path. A "Show alternatives" action
+     for the rows an app replaced was dropped (user decision, 2026-11-15).
 
    Typing cost nothing measurable: keystroke-to-paint stays at the next frame
    (p50 13 ms, p95 14.5 ms on the fixture).
@@ -1914,7 +1960,7 @@ extraction, and its tests drive it with a fake one, without the Shell):
   median on the VM's 510k entries, 47 ms through the pipe on the 1.17M-entry
   index below; at most the 2 s deadline when the service misbehaves).
 - A one- or two-character query, or a wildcard, is slow because of the search
-  itself, so the 100 ms p95 target holds from 3 characters on (measured in
+  itself, so the 100 ms p95 target holds from 3 characters on (#3; measured in
   the window on a 1.17M-entry index: p50 62 ms and p95 125 ms over all
   keystrokes, 63 to 64 ms p95 from 3 characters on, 212 ms p95 for one or two;
   [BENCHMARKS.md](BENCHMARKS.md#launcher-window-keystroke-to-paint-and-memory-2026-11-15)).
@@ -1929,7 +1975,8 @@ extraction, and its tests drive it with a fake one, without the Shell):
 - Autostart is registered only for an installed copy, and there is no
   packaging, so it has no effect today.
 - Keys typed within a few tenths of a second of the hotkey, on the very first
-  show after launch, may lose the first character (seen once; not diagnosed).
+  show after launch, may lose the first character (seen once; not diagnosed;
+  #44).
 - Not checked by hand: Ctrl+Shift+C in the real window (the clipboard round
   trip is an ignored Rust test), "Open with" for a file with no program, a
   cancelled elevation prompt, revealing a folder or a drive root, a shell
@@ -1937,6 +1984,7 @@ extraction, and its tests drive it with a fake one, without the Shell):
   tested with a fake extractor), the tray menu, a hotkey held by another
   program, real typing and the real hotkey (the window scripts drive the page
   instead), several monitors or scaling other than 200 %, the light theme,
-  Windows 10, and the keystroke-to-paint numbers on the VM's index.
+  Windows 10, and the keystroke-to-paint numbers on the VM's index (#32,
+  #45).
 - Inline flags (#22: inline filters such as `:type`, completion, the Tab behaviours) do
   not exist yet; the page sends the typed text as the query.

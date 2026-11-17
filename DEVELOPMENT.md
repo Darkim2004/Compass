@@ -2,16 +2,19 @@
 
 This guide is for people working on Compass itself: setting up a machine,
 the everyday build and test loop, running the indexer locally, testing the
-installed service safely, and the checklists for common kinds of change.
+installed service safely, the checklists for common kinds of change, and
+troubleshooting.
 
 Related documents:
 
 | Document | Read it for |
 | --- | --- |
 | [README.md](README.md) | What Compass does and how to use it (the user-facing contract). |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works, crate by crate and module by module. |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Issues, branches, commits and pull requests. |
+| [CODING_STANDARDS.md](docs/CODING_STANDARDS.md) | How code is written: Rust, TypeScript, tests, comments. |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works, crate by crate and module by module, and the invariants to keep. |
 | [BENCHMARKS.md](docs/BENCHMARKS.md) | The search benchmark, and measurements of scans, searches, restarts and memory on a real drive. |
-| [AGENTS.md](AGENTS.md) | Rules to keep, open issues and environment lessons. Written for AI coding agents, but useful to anyone. |
+| [AGENTS.md](AGENTS.md) | Instructions for AI coding agents. |
 
 ## 1. Setting up a machine
 
@@ -22,6 +25,8 @@ Compass is developed on Windows 10/11 x64. You need:
 - **Visual Studio C++ Build Tools.** The SQLite library is compiled from its
   bundled C sources, so a working C compiler is required, not just Rust.
 - **Git**.
+- **Node.js 24** with npm, for the launcher's page (CI uses 24; the page's
+  check scripts run `.ts` files directly, which older versions cannot).
 
 Optional:
 
@@ -30,7 +35,14 @@ Optional:
   `.tools\rustup`, and a 64-bit MinGW in `.tools\mingw64`). Select it for the
   current PowerShell session with `. .\scripts\dev-env.ps1`. The 64-bit MinGW
   must come first on `PATH`; a 32-bit `C:\MinGW` earlier on `PATH` causes
-  `64-bit mode not compiled in` / `Invalid bfd target` link errors.
+  `64-bit mode not compiled in` / `Invalid bfd target` link errors. If the
+  script policy blocks dot-sourcing, set the same variables by hand:
+
+  ```powershell
+  $env:CARGO_HOME = "$PWD\.tools\cargo"
+  $env:RUSTUP_HOME = "$PWD\.tools\rustup"
+  $env:PATH = "$PWD\.tools\cargo\bin;$PWD\.tools\mingw64\bin;$env:PATH"
+  ```
 - **WSL Ubuntu with Rust and GCC**, to check that the portable crates still
   build and pass their tests on Linux (§7).
 - **A disposable Windows VM or Windows Sandbox**, to test the installed
@@ -75,28 +87,41 @@ as `cargo test -p compass-service journal`. Add `--offline` when dependencies
 are already downloaded and the network is unavailable; a failed download is an
 environment problem, not a code failure.
 
-Before pushing, run what CI runs on Windows:
+Before pushing, run what a pull request's CI runs on Windows:
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo build -p compass-cli -p compass-service
+powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target/debug
+```
+
+and, after a change to `ui/`, the page's checks (from `ui/`, see
+[Checking the page](#checking-the-page)): `npm run build`,
+`node scripts/check-search.ts`, `npm run check-icons`.
+
+What CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs:
+
+| Job | Runner | Pull request | Push to `main` |
+| --- | --- | --- | --- |
+| `windows` | Windows | fmt, Clippy, `cargo test --workspace`, a debug build of the CLI and service, smoke test on `target/debug` | the same checks, then `cargo build --workspace --release --target-dir target-release` and the smoke test on `target-release/release` |
+| `launcher-page` | Ubuntu, Node 24 | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-icons` | the same |
+| `portable-core` | Ubuntu | `cargo test -p compass-core` | the same |
+
+Pull requests skip the release build (thin LTO and one codegen unit make it
+slow). When a change could behave differently in release, run it yourself:
+
+```powershell
 cargo build --workspace --release
 powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target/release
 ```
 
-CI also runs `cargo test -p compass-core` on Ubuntu. Keep `Cargo.lock`
-committed. To keep pull requests quick, their CI smoke-tests debug binaries
-and skips the release build, which runs after each merge to `main`: run the
-release build and its smoke test yourself when a change could behave
-differently there. Dependencies are cached by `Swatinem/rust-cache`, saved
-only from `main`.
+Dependencies are cached by `Swatinem/rust-cache`, saved only from `main`.
+Keep `Cargo.lock` committed. A documentation-only change needs no build.
 
-Work on a GitHub issue goes on a branch named `fix/<issue number>` (for
-example `fix/6`) and reaches `main` through a pull request. Every commit
-names the issue (`#6` in the subject, or a `Refs #6` line in the body). The
-pull request says `Fixes #6` when it resolves the whole issue, which closes
-it on merge, and `Refs #6` plus what remains otherwise.
+Branches, commits and pull requests follow
+[CONTRIBUTING.md](CONTRIBUTING.md#branches).
 
 ## 4. Running the indexer locally
 
@@ -140,7 +165,7 @@ total deadline) and can open, reveal or copy a result. It needs a host to talk
 to: the installed service, or a foreground host started as in the section
 above (set the same `COMPASS_PIPE_NAME` for the launcher).
 
-Prerequisites, besides the Rust toolchain: Node.js (LTS) with npm, and the
+Prerequisites, besides the Rust toolchain: Node.js 24 with npm, and the
 WebView2 runtime (part of Windows 11). There is no global Tauri CLI to install:
 it is a devDependency of `ui/`. Install the frontend once:
 
@@ -174,8 +199,25 @@ Notes:
 - With the GNU toolchain the executable needs `WebView2Loader.dll` beside it.
   Cargo puts it in `target\<profile>\`; copying the exe elsewhere without it
   fails to start. The linker also prints `.rsrc merge failure: multiple
-  non-default manifests`, which is only a warning (the exe keeps Tauri's
-  manifest; MinGW's default one is dropped).
+  non-default manifests`, which is only a warning: Tauri's manifest (Common
+  Controls v6) and MinGW's `default-manifest.o` (long paths, asInvoker,
+  linked by GCC's specs) are both language 0x0409, and the exe keeps Tauri's
+  as manifest 1, the one that matters.
+- A running `compass-ui.exe` cannot be relinked, and a second launch only
+  shows the first instance. Test with a copy (`start.ps1` does) so the build
+  output stays free.
+- `COMPASS_PIPE_NAME` must reach the launcher unchanged. Git Bash rewrites a
+  `\\.\pipe\...` value on its way into a program's environment ("cannot find
+  the path specified"): set it from PowerShell, or from Node's `spawn`
+  environment.
+- Icons: the app icon is generated from `crates/compass-ui/icons-source.svg`
+  with `npx tauri icon` (then delete the mobile and macOS outputs); the tray
+  icon from `icons-tray-source.svg` with `npm run tray-icon` in `ui/`
+  (supersampled 16x and box-averaged, because a direct small render was
+  lopsided); the search bar's icon is `ui/src/assets/compass.svg`. Explorer
+  caches icons: to check one, extract it
+  (`[System.Drawing.Icon]::ExtractAssociatedIcon`), and refresh the cache
+  with `ie4uinit.exe -show`.
 - Settings are in `%APPDATA%\Compass\ui-settings.json` (see the
   [README](README.md#launcher-preview)); the tray menu's "Open settings file"
   opens it, recreating it from the settings in effect if it was deleted. Changes apply at the next start. A copy run from `target` never
@@ -200,7 +242,7 @@ does; the checks import nothing from Tauri):
 
 ```powershell
 npx tsc --noEmit                  # types (npm run typecheck also regenerates the icons)
-node scripts/check-search.ts      # the search state machine (src/search.ts), 20 scenarios
+node scripts/check-search.ts      # the search state machine (src/search.ts)
 npm run check-icons               # the icon lookup and the type labels; runs after gen-icons
 ```
 
@@ -208,8 +250,11 @@ npm run check-icons               # the icon lookup and the type labels; runs af
 `src/search.ts` and the row path helpers: stale replies, the deferred Enter,
 the selection rules, the retry. `check-icons.ts` needs the generated files
 (`npm run gen-icons`). The Rust side has its own unit tests in `compass-ui`
-(`cargo test -p compass-ui`); one, the clipboard round trip, is ignored
-because it would overwrite the clipboard.
+(`cargo test -p compass-ui`). They never open programs, Explorer windows or
+the clipboard: the clipboard round trip is ignored because it would overwrite
+the clipboard, and two catalog tests are ignored because they read this
+machine's Start menu (`cargo test -p compass-ui live_ -- --ignored
+--nocapture` runs them).
 
 #### Checking the real window, without keystrokes
 
@@ -365,14 +410,24 @@ Notes:
 
 ### Driving a VM over SSH
 
-Windows' OpenSSH server works well for scripted VM tests. Two things to know:
-the remote default shell is `cmd`, and `cmd` limits a command line to 8191
-characters. Instead of passing long scripts inline, copy a `.ps1` file over
-with `scp` and run
+Windows' OpenSSH server works well for scripted VM tests. The remote default
+shell is `cmd`, which limits a command line to 8191 characters and mangles
+quotes. Instead of passing scripts inline, copy a `.ps1` file over with `scp`
+and run
 `ssh user@vm "powershell -NoProfile -ExecutionPolicy Bypass -File C:\path\script.ps1"`.
 An administrator's SSH session runs with a full (High integrity) token, so the
-live NTFS test and service management work without a UAC prompt. Keep VM
-credentials out of the repository.
+live NTFS test and service management work without a UAC prompt.
+
+- Copy the sources to a scratch folder on the VM rather than changing a
+  checkout there.
+- In Windows PowerShell 5.1, redirect cargo through
+  `cmd /c "cargo ... > log.txt 2>&1"`: PowerShell's own redirection turns
+  cargo's stderr into error records. `Diff` is an alias there
+  (`Compare-Object`), not a diff program.
+- Compare timings back to back, in the same session: the file cache changes
+  them a lot.
+- The VM's address can change between sessions. Keep credentials and
+  addresses out of the repository.
 
 ## 7. Checking Linux
 
@@ -464,28 +519,24 @@ which silently pushed the service onto its slower fallback.
 
 ## 9. Conventions
 
-- Clippy runs with warnings denied, and code is formatted with `rustfmt`.
-- Gate Windows-only code with `cfg(windows)`. The non-Windows build must still
-  compile; `unsupported.rs` provides the stubs.
-- In the service, `State` fields are private and every transition is a method.
-  Build large structures (new indexes) *outside* the write lock and only swap
-  them in under it. The index has a lock of its own (`IndexCell`): take it
-  after the state's lock, never before, and never hold it while reading the
-  file system.
-- Unknown metadata is `None`, never zero, and fails metadata filters.
-- USN timestamps describe journal events. Never use them as file times.
-- Files that vanish mid-scan are silent removals, not warnings.
-- When behaviour or structure changes, update [ARCHITECTURE.md](docs/ARCHITECTURE.md),
-  the README (for anything user-visible), and [AGENTS.md](AGENTS.md).
+Coding conventions (formatting, errors, `unsafe`, platform boundaries, lock
+order, tests, comments) are in
+[CODING_STANDARDS.md](docs/CODING_STANDARDS.md); the invariants of the index,
+the journal and the pipe are in [ARCHITECTURE.md](docs/ARCHITECTURE.md). When
+behaviour or structure changes, update ARCHITECTURE.md, the README (for
+anything user-visible) and, if a rule for agents changes,
+[AGENTS.md](AGENTS.md), in the same pull request.
 
 ## 10. Troubleshooting
 
 | Symptom | Meaning and fix |
 | --- | --- |
-| `An Application Control policy has blocked this file` / OS error **4551** | A machine policy blocks running freshly built binaries (build scripts, proc-macro DLLs, tests). It is not a compiler error, and reinstalling Rust does not help. Fix the policy, or build where it allows local binaries. |
+| `An Application Control policy has blocked this file` / OS error **4551** | A machine policy blocks running freshly built binaries (build scripts, proc-macro DLLs, tests). It is not a compiler error, and reinstalling Rust does not help. Note which file was blocked; have the policy changed by whoever owns it, or build where it allows local binaries. Do not disable security settings to get past it. |
 | Win32 error **5** opening `\\.\C:` or managing the service | The terminal is not elevated. Raw volume access and SCM changes need a real administrator token. `fsutil usn queryjournal C:` working does not prove the raw handle can be opened. |
 | Win32 error **1** from an `FSCTL_*` call | NTFS did not recognize the control code; check it against the SDK (§8). |
 | `64-bit mode not compiled in` / `Invalid bfd target` | A 32-bit MinGW is first on `PATH`; put `.tools\mingw64\bin` first. |
 | CLI exit code **3** | Not an error: the index is incomplete (scan in progress, or an unresolved warning), so results may be missing entries. `compass status` lists why. |
 | `compass status` warns about the cached index, or searches return nothing right after a start | The pipe answers before the cache is loaded; results are flagged incomplete (exit code 3) until the load finishes and, after a restart, the journal replay catches up. |
 | CLI cannot connect to a foreground host | The CLI and the host must use the same `COMPASS_PIPE_NAME`. |
+| "cannot find the path specified" for a pipe name set in Git Bash | Git Bash rewrote the `\\.\pipe\...` value; set `COMPASS_PIPE_NAME` from PowerShell. |
+| `Ã`, `Â` or `â€` in a source file or document | The file was re-encoded (for example by PowerShell 5.1). Restore it from git and edit it as UTF-8; in Rust literals, write non-ASCII characters as `\u{...}`. |
