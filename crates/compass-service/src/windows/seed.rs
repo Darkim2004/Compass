@@ -25,6 +25,9 @@ struct Seed {
     /// Warnings make the scan incomplete (`incomplete` says so); info
     /// conditions do not.
     conditions: Vec<Condition>,
+    /// The paths the scan could not read because access was denied, each
+    /// with its path: recovery state, not a reason to rescan (issue #49).
+    unreadable: Vec<Condition>,
     journals: Vec<VolumeJournal>,
     incomplete: bool,
 }
@@ -66,11 +69,13 @@ pub(super) fn scan_all(
         ));
         seed.incomplete = true;
     }
-    // A later start may resume from this scan if it left nothing out and
-    // every root is followed through a journal from here on.
+    // A later start may resume from this scan if it left nothing out but
+    // the paths it was denied (saved with it) and every root is followed
+    // through a journal from here on.
     let resumable = !seed.incomplete
         && !seed.journals.is_empty()
         && watch_targets(scope.roots, &seed.journals, ntfs_enabled).is_empty();
+    let unreadable = seed.unreadable.clone();
     let notes = Notes {
         scope: scope_note,
         resumable,
@@ -78,6 +83,7 @@ pub(super) fn scan_all(
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .map(|elapsed| elapsed.as_secs() as i64),
+        recovery: &unreadable,
     };
     Some(publish_seed(
         shared,
@@ -116,11 +122,14 @@ fn publish_seed(
         .conditions
         .iter()
         .filter(|condition| condition.severity >= Severity::Warning)
-        .count();
+        .count()
+        + seed.unreadable.len();
+    let unreadable = !seed.unreadable.is_empty();
     let scan = FullScan {
         index: seed.index,
         conditions: seed.conditions,
         complete: !seed.incomplete,
+        unreadable: seed.unreadable,
         rescan_reason,
     };
     if let Ok(mut state) = shared.write() {
@@ -133,6 +142,8 @@ fn publish_seed(
         started.elapsed(),
         if seed.incomplete {
             "incomplete"
+        } else if unreadable {
+            "complete but for paths denied to the service"
         } else {
             "complete"
         }
@@ -319,14 +330,10 @@ fn seed_volume(
         return false;
     };
     let read = reading.elapsed();
-    // A folder the walk could not list is information here, not a gap:
-    // the names the enumeration found in it are read one by one below, and
-    // those that cannot be read are the gap.
-    seed.conditions
-        .extend(metadata.warnings.into_iter().map(|condition| Condition {
-            severity: Severity::Info,
-            ..condition
-        }));
+    // A folder the walk could not list is not a gap by itself: the names
+    // the enumeration found in it are read one by one below, and those that
+    // cannot be read are the gap. Kept until then, to tell which.
+    let unlisted = metadata.warnings;
 
     // The partial publish holds exactly this volume's MFT names.
     let unwalked: Vec<Entry> = match shared.read() {
@@ -352,8 +359,10 @@ fn seed_volume(
         read_index(&seed.index).len(),
         unwalked.len()
     ));
-    // Files whose metadata cannot be read: access denied, and the rest.
-    let (mut denied, mut failed) = (0usize, 0usize);
+    // Files whose metadata cannot be read: access denied (by path), and
+    // the rest (counted).
+    let mut denied: Vec<Condition> = Vec::new();
+    let mut failed = 0usize;
     for entry in unwalked {
         if scope.cancelled() {
             return false;
@@ -364,8 +373,14 @@ fn seed_volume(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 if !entry.is_dir {
-                    if error.kind() == std::io::ErrorKind::PermissionDenied {
-                        denied += 1;
+                    let path = Path::new(&entry.path);
+                    let condition = compass_windows::unreadable(
+                        format!("metadata unavailable for {}: {error}", path.display()),
+                        Some(path),
+                        Some(&error),
+                    );
+                    if condition.code == code::SCAN_ACCESS_DENIED {
+                        denied.push(condition);
                     } else {
                         failed += 1;
                     }
@@ -374,27 +389,67 @@ fn seed_volume(
             }
         }
     }
-    for (count, code, why) in [
-        (denied, code::SCAN_ACCESS_DENIED, " (access denied)"),
-        (failed, code::SCAN_FAILED, ""),
-    ] {
-        if count == 0 {
-            continue;
-        }
+    let (unreadable, listing) = unreadable_subtrees(unlisted, denied);
+    seed.unreadable.extend(unreadable);
+    seed.conditions.extend(listing);
+    if failed > 0 {
         seed.incomplete = true;
         seed.conditions.push(
             Condition::warning(
-                code,
+                code::SCAN_FAILED,
                 format!(
-                    "metadata is unavailable for {count} NTFS files under {}{why}",
+                    "metadata is unavailable for {failed} NTFS files under {}",
                     volume.display()
                 ),
             )
             .with_path(volume.display().to_string())
-            .with_count(u32::try_from(count).unwrap_or(u32::MAX)),
+            .with_count(u32::try_from(failed).unwrap_or(u32::MAX)),
         );
     }
     true
+}
+
+/// The paths to save as recovery state for files whose metadata was denied
+/// (`denied`), given the folders the walk could not list (`unlisted`): a
+/// denied file under such a folder is covered by the folder, which is what
+/// a retry reads again; any other is its own. Returns them, and the
+/// conditions of the other unlisted folders, as information: every name in
+/// those was read on its own, so nothing is missing there.
+fn unreadable_subtrees(
+    unlisted: Vec<Condition>,
+    denied: Vec<Condition>,
+) -> (Vec<Condition>, Vec<Condition>) {
+    let folder_of = |file: &str| {
+        unlisted
+            .iter()
+            .enumerate()
+            .filter(|(_, folder)| folder.code == code::SCAN_ACCESS_DENIED)
+            .filter_map(|(index, folder)| Some((index, folder.path.as_deref()?)))
+            .filter(|(_, folder)| path_is_under(Path::new(file), Path::new(folder)))
+            // The deepest such folder.
+            .max_by_key(|(_, folder)| folder.len())
+            .map(|(index, _)| index)
+    };
+    let mut covering = vec![false; unlisted.len()];
+    let mut unreadable = Vec::new();
+    for file in denied {
+        match file.path.as_deref().and_then(folder_of) {
+            Some(index) => covering[index] = true,
+            None => unreadable.push(file),
+        }
+    }
+    let mut listing = Vec::new();
+    for (folder, covers) in unlisted.into_iter().zip(covering) {
+        if covers {
+            unreadable.push(folder);
+        } else {
+            listing.push(Condition {
+                severity: Severity::Info,
+                ..folder
+            });
+        }
+    }
+    (unreadable, listing)
 }
 
 /// A volume or root scanned and followed without its change journal. Its
@@ -504,8 +559,15 @@ fn seed_portable(roots: &[PathBuf], scope: &Scope, seed: &mut Seed) {
     let mut index = write_index(&seed.index);
     match scope.walk_into(roots, |entry| index.insert(entry)) {
         Ok(result) => {
-            seed.incomplete |= !result.warnings.is_empty();
-            seed.conditions.extend(result.warnings);
+            // What was denied is recovery state; anything else is a gap.
+            for warning in result.warnings {
+                if warning.code == code::SCAN_ACCESS_DENIED && warning.path.is_some() {
+                    seed.unreadable.push(warning);
+                } else {
+                    seed.incomplete = true;
+                    seed.conditions.push(warning);
+                }
+            }
             seed.conditions.extend(result.notices);
         }
         Err(err) => {
@@ -524,6 +586,49 @@ mod tests {
     use crate::test_support::entry;
     use crate::windows::state::State;
     use std::sync::{Arc, RwLock};
+
+    #[test]
+    fn denied_files_are_saved_as_the_unlisted_folder_that_holds_them() {
+        let condition = |code: &str, path: &str| {
+            Condition::warning(code, format!("cannot read {path}")).with_path(path)
+        };
+        let unlisted = vec![
+            condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private"),
+            condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\deeper"),
+            // Every name in it was read on its own: information only.
+            condition(code::SCAN_ACCESS_DENIED, "C:\\w\\listable-by-name"),
+            condition(code::SCAN_FAILED, "C:\\w\\busy"),
+        ];
+        let denied = vec![
+            condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\a.txt"),
+            condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\deeper\\b.txt"),
+            condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\c.txt"),
+            // Under no unlisted folder: saved as itself.
+            condition(code::SCAN_ACCESS_DENIED, "C:\\w\\locked.txt"),
+        ];
+        let (unreadable, listing) = unreadable_subtrees(unlisted, denied);
+        let paths = |conditions: &[Condition]| -> Vec<String> {
+            conditions
+                .iter()
+                .map(|condition| condition.path.clone().unwrap())
+                .collect()
+        };
+        assert_eq!(
+            paths(&unreadable),
+            [
+                "C:\\w\\locked.txt",
+                "C:\\w\\private",
+                "C:\\w\\private\\deeper"
+            ]
+        );
+        assert!(unreadable
+            .iter()
+            .all(|condition| condition.severity == Severity::Warning));
+        assert_eq!(paths(&listing), ["C:\\w\\listable-by-name", "C:\\w\\busy"]);
+        assert!(listing
+            .iter()
+            .all(|condition| condition.severity == Severity::Info));
+    }
 
     #[test]
     fn partial_publish_keeps_other_volumes_cached_results() {
@@ -687,6 +792,7 @@ mod tests {
             scope: "test",
             resumable: false,
             full_scan_unix: None,
+            recovery: &[],
         };
         publish_seed(shared, persistence, seed, &notes, None, Instant::now());
     }

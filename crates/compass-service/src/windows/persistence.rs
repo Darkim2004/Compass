@@ -49,10 +49,13 @@ pub(super) struct Notes<'a> {
     pub(super) scope: &'a str,
     /// Whether a later start may resume from the saved state: every root
     /// is followed through a journal and nothing is outstanding that only
-    /// a full scan settles.
+    /// a full scan settles (`State::needs_full_scan`).
     pub(super) resumable: bool,
     /// When the last full scan finished.
     pub(super) full_scan_unix: Option<i64>,
+    /// The paths the index could not cover, to restore when resuming
+    /// (`State::recovery`).
+    pub(super) recovery: &'a [Condition],
 }
 
 /// The state an earlier run left in the store.
@@ -61,6 +64,8 @@ pub(super) struct Saved {
     pub(super) resumable: bool,
     pub(super) full_scan_unix: Option<i64>,
     pub(super) checkpoints: Vec<Checkpoint>,
+    /// See `Notes::recovery`.
+    pub(super) recovery: Vec<Condition>,
 }
 
 /// The SQLite cache plus whether it has fallen behind the live index.
@@ -268,15 +273,18 @@ impl Persistence {
             if let Some(full_scan) = &full_scan {
                 meta.push((FULL_SCAN, full_scan));
             }
+            let recovery = notes.recovery;
             let mut result = self
                 .store()
-                .and_then(|store| store.save_index(index, &volumes, &meta));
+                .and_then(|store| store.save_index_with_recovery(index, &volumes, &meta, recovery));
             if let Err(error) = &result {
                 if store_fault(error).is_some() {
                     result = self
                         .replace_faulty_store(error)
                         .and_then(|()| self.store())
-                        .and_then(|store| store.save_index(index, &volumes, &meta));
+                        .and_then(|store| {
+                            store.save_index_with_recovery(index, &volumes, &meta, recovery)
+                        });
                 }
             }
             result
@@ -317,6 +325,7 @@ impl Persistence {
                 .ok()?
                 .and_then(|time| time.parse().ok()),
             checkpoints: store.checkpoints().ok()?,
+            recovery: store.recovery().ok()?,
         };
         self.resumable = Some(saved.resumable);
         Some(saved)
@@ -361,12 +370,14 @@ impl Persistence {
         // still run, and only this (scanner) thread ever takes the write lock.
         match shared.read() {
             Ok(state) => {
+                let recovery = state.recovery();
                 let notes = Notes {
                     scope,
                     resumable: every_root_journaled
-                        && !state.has_outstanding()
+                        && !state.needs_full_scan()
                         && !journals.iter().any(VolumeJournal::has_unresolved),
                     full_scan_unix: state.status().last_full_scan_unix,
+                    recovery: &recovery,
                 };
                 let index = state.index();
                 // A failure is recorded by `replace_all`.
@@ -470,8 +481,15 @@ pub(super) fn commit_delta(
     }
     let delta = delta.finish();
     if !persistence.dirty() {
-        let outstanding = !delta.path_issues.is_empty()
-            || journals.iter().any(|journal| journal.has_unresolved());
+        // Paths denied to the service are saved as recovery state instead:
+        // they do not keep the saved index from being resumed (issue #49).
+        let (recovery, others): (Vec<&Condition>, Vec<&Condition>) =
+            delta.path_issues.values().partition(|condition| {
+                condition.code == code::SCAN_ACCESS_DENIED && condition.path.is_some()
+            });
+        let recovery: Vec<Condition> = recovery.into_iter().cloned().collect();
+        let outstanding =
+            !others.is_empty() || journals.iter().any(|journal| journal.has_unresolved());
         let meta: &[(&str, &str)] = if outstanding {
             &[(RESUMABLE, "0")]
         } else {
@@ -482,7 +500,13 @@ pub(super) fn commit_delta(
             .map(VolumeJournal::take_change)
             .collect();
         let applied = persistence.store().and_then(|store| {
-            store.apply_checkpointed(&delta.upserts, &delta.removals, &volumes, meta)
+            store.apply_checkpointed_with_recovery(
+                &delta.upserts,
+                &delta.removals,
+                &volumes,
+                meta,
+                &recovery,
+            )
         });
         if applied.is_ok() && outstanding {
             persistence.resumable = Some(false);
@@ -507,7 +531,7 @@ pub(super) fn commit_delta(
     }
     if every_root_journaled && !persistence.dirty() && persistence.resumable == Some(false) {
         let settled = !journals.iter().any(|journal| journal.has_unresolved())
-            && shared.read().is_ok_and(|state| !state.has_outstanding());
+            && shared.read().is_ok_and(|state| !state.needs_full_scan());
         if settled
             && persistence
                 .store()
@@ -532,6 +556,7 @@ mod tests {
         scope: "test",
         resumable: false,
         full_scan_unix: None,
+        recovery: &[],
     };
 
     fn loading() -> SharedState {
@@ -741,6 +766,76 @@ mod tests {
         let reloaded = loading();
         assert!(Persistence::at(path).load_into(&reloaded, || true));
         assert_eq!(reloaded.read().unwrap().status().indexed_entries, 1);
+    }
+
+    #[test]
+    fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
+        let denied = |path: &str| {
+            Condition::warning(
+                code::SCAN_ACCESS_DENIED,
+                format!("{path}: Access is denied"),
+            )
+            .with_path(path)
+        };
+        let dir = TempDir::new();
+        let path = dir.0.join("index.db");
+        let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
+        let mut persistence = Persistence::at(path.clone());
+        persistence
+            .replace_all(
+                &SearchIndex::new(vec![entry("C:\\a\\one.txt")]),
+                &mut [],
+                &Notes {
+                    recovery: &[denied("C:\\a\\private")],
+                    ..NOTES
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            persistence.saved().unwrap().recovery,
+            [denied("C:\\a\\private")]
+        );
+
+        // A delta that is denied a path saves it, and does not mark the
+        // saved index as not to be resumed from.
+        persistence.resumable = Some(true);
+        let mut delta = Delta::default();
+        delta.issue(Path::new("C:\\a\\locked"), denied("C:\\a\\locked"));
+        commit_delta(&shared, &mut persistence, delta, &mut [], false);
+        assert_eq!(persistence.resumable, Some(true));
+        assert_eq!(
+            persistence.saved().unwrap().recovery,
+            [denied("C:\\a\\locked"), denied("C:\\a\\private")]
+        );
+        // Any other failure does.
+        let mut delta = Delta::default();
+        delta.issue(
+            Path::new("C:\\a\\busy"),
+            Condition::warning(code::SCAN_FAILED, "busy").with_path("C:\\a\\busy"),
+        );
+        commit_delta(&shared, &mut persistence, delta, &mut [], false);
+        assert_eq!(persistence.resumable, Some(false));
+
+        // Read at last (as a retry would): the path leaves the recovery
+        // state, live and saved.
+        let mut delta = Delta::default();
+        delta.upsert(entry("C:\\a\\locked"));
+        commit_delta(&shared, &mut persistence, delta, &mut [], false);
+        assert_eq!(
+            persistence.saved().unwrap().recovery,
+            [denied("C:\\a\\private")]
+        );
+        assert!(shared.read().unwrap().recovery().is_empty());
+        drop(persistence);
+
+        // What a later start restores.
+        let reloaded = loading();
+        let mut persistence = Persistence::at(path);
+        assert!(persistence.load_into(&reloaded, || true));
+        assert_eq!(
+            persistence.saved().unwrap().recovery,
+            [denied("C:\\a\\private")]
+        );
     }
 
     #[test]

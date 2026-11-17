@@ -5,7 +5,7 @@ use super::journal::{record_journal_counts, replay_journals, VolumeJournal};
 use super::persistence::{commit_delta, Persistence};
 use super::scope::{identity, path_eq, path_is_under, OwnedScope, Scope};
 use super::seed::scan_all;
-use super::state::{IndexCell, Reconcile, SharedState, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
+use super::state::{IndexCell, SharedState, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
 use super::watch::{watch_targets, WatchSet, WatchSignal};
 use crate::log;
 use anyhow::{Context, Result};
@@ -14,7 +14,8 @@ use compass_core::Condition;
 use compass_windows::{
     file_reference_number, query_usn_cursor, query_usn_journal, unreadable, volume_root, UsnCursor,
 };
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -117,40 +118,48 @@ struct Scanner {
     unreadable: UnreadableRetry,
 }
 
-/// When to scan again while the only gap is access denied: a scan cannot
-/// close it until someone changes the permissions, and each one reads the
-/// whole volume. The first retry comes after an hour (the permissions may
-/// have been fixed meanwhile), the later ones daily (issue #20).
+/// When to read again each path that could not be read because access was
+/// denied (issue #49). A full scan cannot read them either until someone
+/// changes the permissions, and it reads the whole volume, so instead the
+/// scanner rescans just those paths: the first time an hour after it saw
+/// them (the permissions may have been fixed meanwhile), then once a day
+/// while they stay unreadable.
 #[derive(Default)]
 struct UnreadableRetry {
-    /// Full scans in a row that left such a gap.
-    scans: u32,
-    /// When the next retry is due, once scheduled.
-    at: Option<Instant>,
+    /// When each path is next due, by path identity key.
+    paths: HashMap<String, Instant>,
 }
 
 const UNREADABLE_FIRST_RETRY: Duration = Duration::from_secs(60 * 60);
 const UNREADABLE_LATER_RETRIES: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl UnreadableRetry {
-    /// Whether the retry is due at `now`; schedules it on the first ask.
-    fn due(&mut self, now: Instant) -> bool {
-        let delay = if self.scans <= 1 {
-            UNREADABLE_FIRST_RETRY
-        } else {
-            UNREADABLE_LATER_RETRIES
-        };
-        now >= *self.at.get_or_insert(now + delay)
+    /// The paths of `unreadable` (key, path) whose retry is due at `now`.
+    /// A path seen for the first time is scheduled, and one no longer
+    /// unreadable is forgotten.
+    fn due(&mut self, unreadable: &[(String, String)], now: Instant) -> Vec<(String, String)> {
+        self.paths
+            .retain(|key, _| unreadable.iter().any(|(known, _)| known == key));
+        unreadable
+            .iter()
+            .filter(|(key, _)| {
+                let at = self
+                    .paths
+                    .entry(key.clone())
+                    .or_insert(now + UNREADABLE_FIRST_RETRY);
+                now >= *at
+            })
+            .cloned()
+            .collect()
     }
 
-    /// A full scan finished, `still` leaving only such a gap or not.
-    fn after_scan(&mut self, still: bool) {
-        self.scans = if still {
-            self.scans.saturating_add(1)
-        } else {
-            0
-        };
-        self.at = None;
+    /// `key` was retried at `now`; `still` if it is still unreadable.
+    fn retried(&mut self, key: &str, still: bool, now: Instant) {
+        if !still {
+            self.paths.remove(key);
+        } else if let Some(at) = self.paths.get_mut(key) {
+            *at = now + UNREADABLE_LATER_RETRIES;
+        }
     }
 }
 
@@ -205,7 +214,11 @@ impl Scanner {
             &self.coverage,
             &self.scope_note,
         );
-        let (journals, last_full_scan) = match saved {
+        let Resumed {
+            journals,
+            last_full_scan,
+            recovery,
+        } = match saved {
             Ok(saved) => saved,
             Err(Some(reason)) => {
                 log::info(&format!("not resuming from the saved index: {reason}"));
@@ -220,7 +233,7 @@ impl Scanner {
         ));
         self.watches.sync(&[], &self.shared);
         if let Ok(mut state) = self.shared.write() {
-            state.resume(last_full_scan);
+            state.resume(last_full_scan, recovery);
         }
         Some(journals)
     }
@@ -237,36 +250,76 @@ impl Scanner {
         )?;
         let targets = watch_targets(&self.coverage.roots, &journals, self.ntfs_enabled);
         self.watches.sync(&targets, &self.shared);
-        let still_unreadable = self
-            .shared
-            .read()
-            .is_ok_and(|state| state.reconciliation() == Reconcile::Unreadable);
-        self.unreadable.after_scan(still_unreadable);
         Some(journals)
     }
 
     /// Whether the periodic full scan should run. It is the only thing
     /// that notices changes on roots no journal covers when a notification
     /// is lost, and the only thing that settles outstanding conditions (a
-    /// journal record that could not be placed, an unreadable path, a
-    /// failed watch). When every root is followed through its journal and
-    /// nothing is outstanding it would find nothing new, at the price of
-    /// reading the whole volume again and holding back live updates
-    /// meanwhile, so it is skipped. When all that is outstanding is access
-    /// denied it runs on `UnreadableRetry`'s much longer back-off.
-    fn periodic_scan_is_due(&mut self, journals: &[VolumeJournal]) -> bool {
+    /// journal record that could not be placed, a path that failed to be
+    /// read, a failed watch). When every root is followed through its
+    /// journal and nothing is outstanding it would find nothing new, at the
+    /// price of reading the whole volume again and holding back live
+    /// updates meanwhile, so it is skipped. Paths denied to the service are
+    /// not a reason: `retry_unreadable` reads them again on their own.
+    fn periodic_scan_is_due(&self, journals: &[VolumeJournal]) -> bool {
         let uncovered =
             !watch_targets(&self.coverage.roots, journals, self.ntfs_enabled).is_empty();
-        let reconcile = self
-            .shared
-            .read()
-            .map_or(Reconcile::Now, |state| state.reconciliation());
-        let due = match reconcile {
-            Reconcile::None => false,
-            Reconcile::Now => true,
-            Reconcile::Unreadable => self.unreadable.due(Instant::now()),
+        uncovered
+            || self
+                .shared
+                .read()
+                .map_or(true, |state| state.needs_full_scan())
+    }
+
+    /// Rescan the paths that could not be read because access was denied
+    /// whose retry is due (`UnreadableRetry`), and only those, as an
+    /// incremental update. A path that can be read now is indexed and its
+    /// condition, live and saved, goes; one that cannot is tried again a
+    /// day later.
+    fn retry_unreadable(&mut self, journals: &[VolumeJournal]) {
+        let now = Instant::now();
+        let unreadable = match self.shared.read() {
+            Ok(state) => state.unreadable_paths(),
+            Err(_) => return,
         };
-        uncovered || due
+        let due = self.unreadable.due(&unreadable, now);
+        if due.is_empty() {
+            return;
+        }
+        log::info(&format!(
+            "reading again {} paths that could not be read",
+            due.len()
+        ));
+        let scope = self.coverage.scope();
+        let mut delta = Delta::default();
+        for (_, path) in &due {
+            if scope.cancelled() {
+                return;
+            }
+            // Not removed first: nothing under it was read, and what the
+            // journal placed there meanwhile is current.
+            rescan_into(Path::new(path), &scope, &mut delta);
+        }
+        let every_root_journaled = self.every_root_journaled(journals);
+        commit_delta(
+            &self.shared,
+            &mut self.persistence,
+            delta,
+            &mut [],
+            every_root_journaled,
+        );
+        let still: HashSet<String> = match self.shared.read() {
+            Ok(state) => state
+                .unreadable_paths()
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect(),
+            Err(_) => return,
+        };
+        for (key, _) in due {
+            self.unreadable.retried(&key, still.contains(&key), now);
+        }
     }
 
     /// Drain the journals in bounded steps, committing each buffer with the
@@ -310,6 +363,14 @@ impl Scanner {
 /// noted in `index`, the index loaded from the same store. An error is why the saved state cannot
 /// be resumed (`None` when there is none to speak of, or when stopping).
 ///
+/// What a start resumes from: the journals to carry on with, when the
+/// saved index was last fully scanned, and its recovery state.
+struct Resumed {
+    journals: Vec<VolumeJournal>,
+    last_full_scan: Option<i64>,
+    recovery: Vec<Condition>,
+}
+
 /// Resuming is only sound when the saved state says it is (see
 /// `persistence::Notes`), when it covers exactly what is to be indexed
 /// now, and when every volume's journal still holds every record since the
@@ -320,7 +381,7 @@ fn saved_journals(
     index: &IndexCell,
     coverage: &OwnedScope,
     scope_note: &str,
-) -> std::result::Result<(Vec<VolumeJournal>, Option<i64>), Option<&'static str>> {
+) -> std::result::Result<Resumed, Option<&'static str>> {
     let saved = persistence.saved().ok_or(None)?;
     if !saved.resumable {
         return Err(Some("it was not left complete"));
@@ -369,7 +430,11 @@ fn saved_journals(
     if journals.is_empty() || !watch_targets(&coverage.roots, &journals, true).is_empty() {
         return Err(Some("a root is not covered by a change journal"));
     }
-    Ok((journals, saved.full_scan_unix))
+    Ok(Resumed {
+        journals,
+        last_full_scan: saved.full_scan_unix,
+        recovery: saved.recovery,
+    })
 }
 
 /// Run the worker. `resumed` holds the journals to carry on from when the
@@ -418,6 +483,10 @@ fn scanner_loop(mut scanner: Scanner, resumed: Option<Vec<VolumeJournal>>) {
         if Instant::now() >= next_periodic {
             next_periodic = Instant::now() + RESCAN_INTERVAL;
             full_scan |= scanner.periodic_scan_is_due(&journals);
+            // A full scan would read them anyway.
+            if !full_scan {
+                scanner.retry_unreadable(&journals);
+            }
         }
         if full_scan {
             changed_paths.clear();
@@ -542,29 +611,42 @@ mod tests {
     use std::sync::RwLock;
 
     #[test]
-    fn denied_access_is_retried_after_an_hour_then_daily() {
+    fn each_denied_path_is_retried_an_hour_after_it_is_seen_then_daily() {
         let start = Instant::now();
+        let path = |name: &str| (format!("c:/w/{name}"), format!("C:\\w\\{name}"));
         let mut retry = UnreadableRetry::default();
-        // The first full scan leaves folders it may not read.
-        retry.after_scan(true);
-        assert!(!retry.due(start));
-        assert!(!retry.due(start + UNREADABLE_FIRST_RETRY - Duration::from_secs(1)));
-        assert!(retry.due(start + UNREADABLE_FIRST_RETRY));
+        assert!(retry.due(&[path("a")], start).is_empty());
+        let hour = start + UNREADABLE_FIRST_RETRY;
+        // `b` is seen later, and is due an hour after that.
+        assert!(retry
+            .due(&[path("a"), path("b")], start + Duration::from_secs(600))
+            .is_empty());
+        assert_eq!(retry.due(&[path("a"), path("b")], hour), [path("a")]);
 
-        // That retry changed nothing: the next one is a day later.
-        let second = start + UNREADABLE_FIRST_RETRY;
-        retry.after_scan(true);
-        assert!(!retry.due(second));
-        assert!(!retry.due(second + UNREADABLE_FIRST_RETRY));
-        assert!(retry.due(second + UNREADABLE_LATER_RETRIES));
-        retry.after_scan(true);
-        assert!(!retry.due(second + UNREADABLE_LATER_RETRIES));
+        // Still denied: a day later. `b`'s first retry comes on its own.
+        retry.retried(&path("a").0, true, hour);
+        let b_due = start + Duration::from_secs(600) + UNREADABLE_FIRST_RETRY;
+        assert_eq!(retry.due(&[path("a"), path("b")], b_due), [path("b")]);
+        retry.retried(&path("b").0, false, b_due);
+        assert!(retry
+            .due(
+                &[path("a")],
+                hour + UNREADABLE_LATER_RETRIES - Duration::from_secs(1)
+            )
+            .is_empty());
+        assert_eq!(
+            retry.due(&[path("a")], hour + UNREADABLE_LATER_RETRIES),
+            [path("a")]
+        );
 
-        // A scan that settles it (or leaves another gap) starts over.
-        retry.after_scan(false);
-        let later = second + UNREADABLE_LATER_RETRIES * 3;
-        assert!(!retry.due(later));
-        assert!(retry.due(later + UNREADABLE_FIRST_RETRY));
+        // A path no longer unreadable is forgotten: seen again, it starts over.
+        let later = hour + UNREADABLE_LATER_RETRIES * 3;
+        assert!(retry.due(&[], later).is_empty());
+        assert!(retry.due(&[path("a")], later).is_empty());
+        assert_eq!(
+            retry.due(&[path("a")], later + UNREADABLE_FIRST_RETRY),
+            [path("a")]
+        );
     }
 
     #[test]
@@ -651,6 +733,7 @@ mod tests {
                 scope: &note,
                 resumable: true,
                 full_scan_unix: Some(1_700_000_000),
+                recovery: &[],
             };
             Persistence::at(store_path.clone())
                 .replace_all(&read_index(&index), &mut journals, &notes)
@@ -671,9 +754,12 @@ mod tests {
         let mut persistence = Persistence::at(store_path.clone());
         assert!(persistence.load_into(&shared, || true));
         let index = shared.read().unwrap().index_cell();
-        let (mut journals, last_full_scan) =
-            saved_journals(&mut persistence, &index, &coverage, &note)
-                .expect("the saved state resumes");
+        let Resumed {
+            mut journals,
+            last_full_scan,
+            ..
+        } = saved_journals(&mut persistence, &index, &coverage, &note)
+            .expect("the saved state resumes");
         assert_eq!(last_full_scan, Some(1_700_000_000));
         let target = query_usn_cursor(&volume).unwrap().next_usn;
         let scope = coverage.scope();
@@ -721,7 +807,9 @@ mod tests {
             indexed.len()
         );
         let index = again.read().unwrap().index_cell();
-        let (journals, _) = saved_journals(&mut persistence, &index, &coverage, &note).unwrap();
+        let journals = saved_journals(&mut persistence, &index, &coverage, &note)
+            .unwrap()
+            .journals;
         assert!(journals[0].checkpoint().next_usn >= target);
         // Other roots, exclusions or versions do not resume from this state.
         assert_eq!(
