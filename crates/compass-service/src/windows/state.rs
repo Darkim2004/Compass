@@ -223,11 +223,21 @@ impl State {
     }
 
     pub(super) fn set_issue(&mut self, key: impl Into<String>, message: Option<String>) {
-        set_condition(&mut self.issues, key.into(), message, log::Level::Warn);
+        set_condition(
+            &mut self.issues,
+            key.into(),
+            message,
+            compass_core::Severity::Warning,
+        );
     }
 
     pub(super) fn set_notice(&mut self, key: impl Into<String>, message: Option<String>) {
-        set_condition(&mut self.notices, key.into(), message, log::Level::Info);
+        set_condition(
+            &mut self.notices,
+            key.into(),
+            message,
+            compass_core::Severity::Info,
+        );
     }
 
     /// Replace the watch conditions with `updates`, one per watched root.
@@ -310,12 +320,12 @@ fn set_condition(
     map: &mut BTreeMap<String, String>,
     key: String,
     message: Option<String>,
-    level: log::Level,
+    level: compass_core::Severity,
 ) {
     match message {
         Some(message) => {
             if map.get(&key) != Some(&message) {
-                log::write(level, &message);
+                log::write(level, None, &message);
                 map.insert(key, message);
             }
         }
