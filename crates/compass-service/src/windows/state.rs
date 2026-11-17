@@ -1,7 +1,7 @@
 //! Live index state and the conditions that decide its completeness.
 
 use super::delta::DeltaParts;
-use super::scope::remove_key_subtree;
+use super::scope::{key_is_under, remove_key_subtree};
 use crate::log;
 use crate::Status;
 use anyhow::Result;
@@ -393,13 +393,25 @@ impl State {
     }
 
     /// Apply an incremental update and record it as the latest one.
+    /// Path conditions are settled as `Delta` describes: by a removal or a
+    /// rescan at or above their path, or a file's upsert.
     pub(super) fn apply_delta(&mut self, delta: DeltaParts) {
-        for path in &delta.removals {
-            let key = path_identity_key(path);
-            remove_key_subtree(&mut self.path_issues, &key);
-            remove_key_subtree(&mut self.path_notices, &key);
+        let unreadable_before = self.unreadable_paths();
+        let removed: Vec<String> = delta
+            .removals
+            .iter()
+            .map(|path| path_identity_key(path))
+            .collect();
+        let rescanned: Vec<String> = delta
+            .rescanned
+            .iter()
+            .map(|path| path_identity_key(path))
+            .collect();
+        for key in removed.iter().chain(&rescanned) {
+            remove_key_subtree(&mut self.path_issues, key);
+            remove_key_subtree(&mut self.path_notices, key);
         }
-        for entry in &delta.upserts {
+        for entry in delta.upserts.iter().filter(|entry| !entry.is_dir) {
             let key = path_identity_key(&entry.path);
             self.path_issues.remove(&key);
             self.path_notices.remove(&key);
@@ -421,6 +433,19 @@ impl State {
         }
         self.path_notices.extend(delta.path_notices);
         self.last_update_unix = now_unix();
+        // A denied path that is settled says so: nothing else would, since
+        // only what is still wrong is reported.
+        for (key, path) in unreadable_before {
+            if self.path_issues.contains_key(&key) {
+                continue;
+            }
+            let under = |roots: &[String]| roots.iter().any(|root| key_is_under(&key, root));
+            if under(&removed) && !under(&rescanned) {
+                log::info(&format!("{path} no longer exists"));
+            } else {
+                log::info(&format!("{path} can be read again"));
+            }
+        }
     }
 }
 
@@ -517,6 +542,7 @@ mod tests {
     use super::*;
     use crate::test_support::entry;
     use crate::windows::delta::Delta;
+    use compass_core::Entry;
     use std::path::Path;
 
     fn denied(path: &str) -> Condition {
@@ -575,6 +601,40 @@ mod tests {
         state.apply_delta(delta.finish());
         assert!(state.complete());
         assert_eq!(state.index().len(), 0);
+    }
+
+    #[test]
+    fn only_reading_a_denied_folder_again_settles_it() {
+        // Issue #51: a journal record about the folder reads its own
+        // metadata, not what is in it.
+        let folder = Entry {
+            is_dir: true,
+            ..entry("C:\\w\\private")
+        };
+        let mut state = State::new(vec![entry("C:\\w\\a.txt"), folder.clone()]);
+        state.finish_full_scan(denied_to(vec![
+            denied("C:\\w\\private"),
+            denied("C:\\w\\private\\deeper"),
+        ]));
+        let mut delta = Delta::default();
+        delta.upsert(folder.clone());
+        state.apply_delta(delta.finish());
+        assert!(!state.complete());
+        assert_eq!(state.recovery().len(), 2);
+
+        // Read again in full: everything under it is settled, and what is
+        // still wrong is reported again.
+        let mut delta = Delta::default();
+        delta.rescanned(Path::new("C:\\w\\private"));
+        delta.upsert(folder);
+        delta.issue(Path::new("C:\\w\\private"), denied("C:\\w\\private"));
+        state.apply_delta(delta.finish());
+        assert_eq!(state.recovery(), [denied("C:\\w\\private")]);
+
+        let mut delta = Delta::default();
+        delta.rescanned(Path::new("C:\\w\\private"));
+        state.apply_delta(delta.finish());
+        assert!(state.complete());
     }
 
     #[test]

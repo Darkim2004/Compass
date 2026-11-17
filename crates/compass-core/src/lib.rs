@@ -539,6 +539,17 @@ pub struct VolumeImage<'a> {
     pub names: &'a dyn Fn(&mut NameVisitor<'_>),
 }
 
+/// How a batch changes the recovery state
+/// ([`Store::apply_checkpointed_with_recovery`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Recovery<'a> {
+    /// Recovery paths to add.
+    pub add: &'a [Condition],
+    /// Paths whose contents were read again: the recovery paths at and
+    /// under them are settled (before `add` is added).
+    pub rescanned: &'a [String],
+}
+
 /// What a batch of journal records changed on a volume, besides entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VolumeChange {
@@ -924,33 +935,44 @@ impl Store {
         volumes: &[VolumeChange],
         meta: &[(&str, &str)],
     ) -> Result<()> {
-        self.apply_checkpointed_with_recovery(upserts, removed_paths, volumes, meta, &[])
+        self.apply_checkpointed_with_recovery(
+            upserts,
+            removed_paths,
+            volumes,
+            meta,
+            &Recovery::default(),
+        )
     }
 
     /// [`Store::apply_checkpointed`] that keeps the recovery state in step,
-    /// as the live index keeps its path conditions: a removed path drops
-    /// the recovery paths at and under it, an upserted entry its own, and
-    /// then `recovery` is added (replacing any for the same path).
+    /// as the live index keeps its path conditions: a removed path or a
+    /// rescanned one drops the recovery paths at and under it, an upserted
+    /// file its own (a directory's entry is its own metadata, not what is in
+    /// it), and then `recovery.add` is added (replacing any for the same
+    /// path).
     pub fn apply_checkpointed_with_recovery(
         &mut self,
         upserts: &[Entry],
         removed_paths: &[String],
         volumes: &[VolumeChange],
         meta: &[(&str, &str)],
-        recovery: &[Condition],
+        recovery: &Recovery<'_>,
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
         for path in removed_paths {
             delete_subtree_in(&transaction, path)?;
         }
+        for path in recovery.rescanned {
+            delete_recovery_subtree(&transaction, &path_identity_key(path))?;
+        }
         insert_entries(&transaction, upserts)?;
         {
             let mut forget = transaction.prepare_cached("DELETE FROM recovery WHERE key = ?1")?;
-            for entry in upserts {
+            for entry in upserts.iter().filter(|entry| !entry.is_dir) {
                 forget.execute([path_identity_key(&entry.path)])?;
             }
         }
-        insert_recovery(&transaction, recovery)?;
+        insert_recovery(&transaction, recovery.add)?;
         for volume in volumes {
             let key = &volume.checkpoint.volume;
             write_checkpoint(&transaction, &volume.checkpoint)?;
@@ -1524,9 +1546,15 @@ fn delete_subtree_in(transaction: &Transaction<'_>, path: &str) -> Result<()> {
         .prepare_cached("DELETE FROM entries WHERE key >= ?1 AND key < ?2")?
         .execute([&lower, &upper])?;
     // A recovery path goes with the path it is about.
+    delete_recovery_subtree(transaction, &key)
+}
+
+/// Delete the recovery paths at and under `key`.
+fn delete_recovery_subtree(transaction: &Transaction<'_>, key: &str) -> Result<()> {
+    let (lower, upper) = descendant_key_range(key);
     transaction
         .prepare_cached("DELETE FROM recovery WHERE key = ?1 OR (key >= ?2 AND key < ?3)")?
-        .execute([&key, &lower, &upper])?;
+        .execute([key, &lower, &upper])?;
     Ok(())
 }
 
@@ -3101,18 +3129,40 @@ mod tests {
         assert_eq!(paths(&store), ["C:/w/b/locked", "C:/w/c", "C:/w/private"]);
         assert_eq!(store.recovery().unwrap()[2], denied("C:/w/private"));
 
-        // A removal takes the recovery paths under it, an indexed entry its
-        // own; new ones are added, by path identity.
+        // A removal takes the recovery paths under it; new ones are added,
+        // by path identity. A folder's own entry says nothing about what is
+        // in it, so its recovery path stays.
         store
             .apply_checkpointed_with_recovery(
                 &[entry("C:/W/Private", "Private", None, true, 0)],
                 &["C:/w/b".to_owned()],
                 &[],
                 &[],
-                &[denied("C:/w/d"), denied("C:/W/C")],
+                &Recovery {
+                    add: &[denied("C:/w/d"), denied("C:/W/C"), denied("C:/w/e.txt")],
+                    rescanned: &[],
+                },
             )
             .unwrap();
-        assert_eq!(paths(&store), ["C:/W/C", "C:/w/d"]);
+        assert_eq!(
+            paths(&store),
+            ["C:/W/C", "C:/w/d", "C:/w/e.txt", "C:/w/private"]
+        );
+
+        // A rescan settles everything under it, a file's entry its own.
+        store
+            .apply_checkpointed_with_recovery(
+                &[entry("C:/w/E.txt", "E.txt", Some(1), false, 0)],
+                &[],
+                &[],
+                &[],
+                &Recovery {
+                    add: &[],
+                    rescanned: &["C:/W/private".to_owned(), "C:/w/c".to_owned()],
+                },
+            )
+            .unwrap();
+        assert_eq!(paths(&store), ["C:/w/d"]);
 
         // A plain save holds no recovery state.
         store.save_index(&index, &[], &[]).unwrap();

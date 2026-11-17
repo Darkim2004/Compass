@@ -113,10 +113,14 @@ impl VolumeJournal {
 }
 
 /// Read one buffer from every journal; returns the delta and whether any
-/// cursor moved (more records may follow).
+/// cursor moved (more records may follow). `denied` holds the identity
+/// keys of the folders that could not be read because access was denied
+/// (`State::unreadable_paths`): a record about one of them has it read
+/// again in full, since a permission change is such a record.
 pub(super) fn replay_journals(
     journals: &mut [VolumeJournal],
     scope: &Scope,
+    denied: &HashSet<String>,
 ) -> Result<(Delta, bool)> {
     let mut delta = Delta::default();
     let mut cursors_moved = false;
@@ -129,7 +133,7 @@ pub(super) fn replay_journals(
         // read, so one metadata read per unmoved file reflects them all.
         let mut stat_cache = HashSet::new();
         for change in changes {
-            apply_usn_change(journal, &change, scope, &mut delta, &mut stat_cache);
+            apply_usn_change(journal, &change, scope, &mut delta, &mut stat_cache, denied);
         }
     }
     Ok((delta, cursors_moved))
@@ -144,6 +148,7 @@ fn apply_usn_change(
     scope: &Scope,
     delta: &mut Delta,
     stat_cache: &mut HashSet<u64>,
+    denied: &HashSet<String>,
 ) {
     let id = change.file_reference_number;
     let reason = change.reason;
@@ -182,7 +187,7 @@ fn apply_usn_change(
         return;
     }
     if change.file_attributes & attribute::DIRECTORY != 0 {
-        apply_directory_change(journal, change, scope, delta, stat_cache);
+        apply_directory_change(journal, change, scope, delta, stat_cache, denied);
     } else {
         apply_file_change(journal, change, link, scope, delta, stat_cache);
     }
@@ -322,6 +327,7 @@ fn apply_directory_change(
     scope: &Scope,
     delta: &mut Delta,
     stat_cache: &mut HashSet<u64>,
+    denied: &HashSet<String>,
 ) {
     let id = change.file_reference_number;
     let renamed = change.reason & usn_reason::RENAME_NEW_NAME != 0;
@@ -410,8 +416,10 @@ fn apply_directory_change(
         Ok(entry) => {
             let is_dir = entry.is_dir;
             delta.upsert(entry);
-            if is_dir && entered {
-                // Descendants' paths changed (or entered the scope).
+            // Descendants' paths changed (or entered the scope), or the
+            // folder could not be read and its permissions may have changed:
+            // its own metadata says nothing about what is in it (issue #51).
+            if is_dir && (entered || denied.contains(&identity(&path))) {
                 rescan_into(&path, scope, delta);
             }
         }
@@ -506,6 +514,16 @@ mod tests {
 
     /// Apply records against `roots` with no exclusions, one stat cache per call.
     fn apply_all(journal: &mut VolumeJournal, roots: &[PathBuf], records: &[UsnChange]) -> Delta {
+        apply_all_denied(journal, roots, records, &HashSet::new())
+    }
+
+    /// `apply_all` with `denied` the folders that could not be read.
+    fn apply_all_denied(
+        journal: &mut VolumeJournal,
+        roots: &[PathBuf],
+        records: &[UsnChange],
+        denied: &HashSet<String>,
+    ) -> Delta {
         let scope = Scope {
             roots,
             exclusions: &[],
@@ -514,7 +532,7 @@ mod tests {
         let mut delta = Delta::default();
         let mut stat_cache = HashSet::new();
         for record in records {
-            apply_usn_change(journal, record, &scope, &mut delta, &mut stat_cache);
+            apply_usn_change(journal, record, &scope, &mut delta, &mut stat_cache, denied);
         }
         delta
     }
@@ -676,6 +694,47 @@ mod tests {
     }
 
     #[test]
+    fn a_record_about_a_denied_folder_reads_it_again_in_full() {
+        // A permission change on a folder the service could not read: its
+        // own metadata settles nothing (issue #51); reading it again does.
+        use compass_windows::file_reference_number;
+        let (_temp, root) = real_temp();
+        let parent = root.join("parent");
+        let private = parent.join("private");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(private.join("inner.txt"), "a").unwrap();
+        let parent_id = file_reference_number(&parent).unwrap();
+        let private_id = file_reference_number(&private).unwrap();
+        let roots = vec![root.clone()];
+        let record = directory(
+            private_id,
+            parent_id,
+            "private",
+            usn_reason::SECURITY_CHANGE | usn_reason::CLOSE,
+        );
+
+        // Any other folder: its metadata only.
+        let mut journal = journal_at(&root);
+        let parts = apply_all(&mut journal, &roots, std::slice::from_ref(&record)).finish();
+        assert_eq!(upserted(&parts), vec![key(&private)]);
+        assert!(parts.rescanned.is_empty());
+
+        // A denied one: read again in full.
+        let mut journal = journal_at(&root);
+        let denied = HashSet::from([key(&private)]);
+        let parts = apply_all_denied(&mut journal, &roots, &[record], &denied).finish();
+        assert_eq!(
+            upserted(&parts),
+            vec![key(&private), key(&private.join("inner.txt"))]
+        );
+        assert_eq!(
+            parts.rescanned,
+            vec![private.to_string_lossy().into_owned()]
+        );
+        assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
+    }
+
+    #[test]
     fn a_directory_renamed_below_a_parent_the_tree_cannot_place_is_moved() {
         // The tree knows the directory, but not its parent: the parent's
         // path comes from the file system (an anchor). The directory's old
@@ -762,7 +821,14 @@ mod tests {
         let mut delta = Delta::default();
         let mut stat_cache = HashSet::new();
         let new_name = directory(moved_id, parent_id, "new", usn_reason::RENAME_NEW_NAME);
-        apply_usn_change(&mut journal, &new_name, &scope, &mut delta, &mut stat_cache);
+        apply_usn_change(
+            &mut journal,
+            &new_name,
+            &scope,
+            &mut delta,
+            &mut stat_cache,
+            &HashSet::new(),
+        );
         let parts = delta.finish();
         assert!(parts.removals.is_empty(), "{:?}", parts.removals);
         assert_eq!(
@@ -783,7 +849,14 @@ mod tests {
             "new",
             usn_reason::RENAME_NEW_NAME | usn_reason::CLOSE,
         );
-        apply_usn_change(&mut journal, &closed, &scope, &mut delta, &mut stat_cache);
+        apply_usn_change(
+            &mut journal,
+            &closed,
+            &scope,
+            &mut delta,
+            &mut stat_cache,
+            &HashSet::new(),
+        );
         assert!(delta.is_empty(), "the directory was walked a second time");
     }
 
@@ -1305,7 +1378,7 @@ mod tests {
         let mut check = |step: &str, index: &mut SearchIndex| {
             let target = query_usn_cursor(&volume).unwrap().next_usn;
             for _ in 0..4096 {
-                let (delta, _) = replay_journals(&mut journals, &scope).unwrap();
+                let (delta, _) = replay_journals(&mut journals, &scope, &HashSet::new()).unwrap();
                 let parts = delta.finish();
                 index.apply_changes(parts.upserts, &parts.removals);
                 if journals[0].cursor.next_usn >= target {
@@ -1377,10 +1450,24 @@ mod tests {
         let write = change(50, ROOT_ID, "log.txt", usn_reason::DATA_EXTEND, false);
         let mut delta = Delta::default();
         let mut stat_cache = HashSet::new();
-        apply_usn_change(&mut journal, &write, &scope, &mut delta, &mut stat_cache);
+        apply_usn_change(
+            &mut journal,
+            &write,
+            &scope,
+            &mut delta,
+            &mut stat_cache,
+            &HashSet::new(),
+        );
         // If the second record re-read metadata, it would now see the file gone.
         std::fs::remove_file(&file).unwrap();
-        apply_usn_change(&mut journal, &write, &scope, &mut delta, &mut stat_cache);
+        apply_usn_change(
+            &mut journal,
+            &write,
+            &scope,
+            &mut delta,
+            &mut stat_cache,
+            &HashSet::new(),
+        );
         let parts = delta.finish();
         assert_eq!(parts.upserts.len(), 1);
         assert!(parts.removals.is_empty());

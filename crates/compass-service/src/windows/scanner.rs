@@ -334,7 +334,16 @@ impl Scanner {
             if scope.cancelled() {
                 break;
             }
-            let (delta, moved) = replay_journals(journals, &scope)?;
+            // Read each step: a step may have read a denied folder again.
+            let denied: HashSet<String> = match self.shared.read() {
+                Ok(state) => state
+                    .unreadable_paths()
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect(),
+                Err(_) => HashSet::new(),
+            };
+            let (delta, moved) = replay_journals(journals, &scope, &denied)?;
             commit_delta(
                 &self.shared,
                 &mut self.persistence,
@@ -764,7 +773,7 @@ mod tests {
         let target = query_usn_cursor(&volume).unwrap().next_usn;
         let scope = coverage.scope();
         for _ in 0..4096 {
-            let (delta, _) = replay_journals(&mut journals, &scope).unwrap();
+            let (delta, _) = replay_journals(&mut journals, &scope, &HashSet::new()).unwrap();
             commit_delta(&shared, &mut persistence, delta, &mut journals, true);
             if journals[0].checkpoint().next_usn >= target {
                 break;
