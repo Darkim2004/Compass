@@ -5,7 +5,7 @@ use super::journal::{record_journal_counts, replay_journals, VolumeJournal};
 use super::persistence::{commit_delta, Persistence};
 use super::scope::{identity, path_eq, path_is_under, OwnedScope, Scope};
 use super::seed::scan_all;
-use super::state::{IndexCell, SharedState, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
+use super::state::{IndexCell, Reconcile, SharedState, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
 use super::watch::{watch_targets, WatchSet, WatchSignal};
 use crate::log;
 use anyhow::{Context, Result};
@@ -88,6 +88,7 @@ pub(super) fn start_scanner(
                 watches,
                 scan_rx,
                 watch_rx,
+                unreadable: UnreadableRetry::default(),
             };
             // Then carry on from where the previous run stopped, if the
             // cache allows it; otherwise scan.
@@ -112,6 +113,45 @@ struct Scanner {
     watch_rx: mpsc::Receiver<WatchSignal>,
     /// What is indexed and how, as saved with the index; see `scope_note`.
     scope_note: String,
+    /// When to reconcile a gap made only of denied access.
+    unreadable: UnreadableRetry,
+}
+
+/// When to scan again while the only gap is access denied: a scan cannot
+/// close it until someone changes the permissions, and each one reads the
+/// whole volume. The first retry comes after an hour (the permissions may
+/// have been fixed meanwhile), the later ones daily (issue #20).
+#[derive(Default)]
+struct UnreadableRetry {
+    /// Full scans in a row that left such a gap.
+    scans: u32,
+    /// When the next retry is due, once scheduled.
+    at: Option<Instant>,
+}
+
+const UNREADABLE_FIRST_RETRY: Duration = Duration::from_secs(60 * 60);
+const UNREADABLE_LATER_RETRIES: Duration = Duration::from_secs(24 * 60 * 60);
+
+impl UnreadableRetry {
+    /// Whether the retry is due at `now`; schedules it on the first ask.
+    fn due(&mut self, now: Instant) -> bool {
+        let delay = if self.scans <= 1 {
+            UNREADABLE_FIRST_RETRY
+        } else {
+            UNREADABLE_LATER_RETRIES
+        };
+        now >= *self.at.get_or_insert(now + delay)
+    }
+
+    /// A full scan finished, `still` leaving only such a gap or not.
+    fn after_scan(&mut self, still: bool) {
+        self.scans = if still {
+            self.scans.saturating_add(1)
+        } else {
+            0
+        };
+        self.at = None;
+    }
 }
 
 /// Bumped when a change to indexing means a saved index must not be
@@ -197,6 +237,11 @@ impl Scanner {
         )?;
         let targets = watch_targets(&self.coverage.roots, &journals, self.ntfs_enabled);
         self.watches.sync(&targets, &self.shared);
+        let still_unreadable = self
+            .shared
+            .read()
+            .is_ok_and(|state| state.reconciliation() == Reconcile::Unreadable);
+        self.unreadable.after_scan(still_unreadable);
         Some(journals)
     }
 
@@ -207,15 +252,21 @@ impl Scanner {
     /// failed watch). When every root is followed through its journal and
     /// nothing is outstanding it would find nothing new, at the price of
     /// reading the whole volume again and holding back live updates
-    /// meanwhile, so it is skipped.
-    fn periodic_scan_is_due(&self, journals: &[VolumeJournal]) -> bool {
+    /// meanwhile, so it is skipped. When all that is outstanding is access
+    /// denied it runs on `UnreadableRetry`'s much longer back-off.
+    fn periodic_scan_is_due(&mut self, journals: &[VolumeJournal]) -> bool {
         let uncovered =
             !watch_targets(&self.coverage.roots, journals, self.ntfs_enabled).is_empty();
-        uncovered
-            || self
-                .shared
-                .read()
-                .map_or(true, |state| state.needs_reconciliation())
+        let reconcile = self
+            .shared
+            .read()
+            .map_or(Reconcile::Now, |state| state.reconciliation());
+        let due = match reconcile {
+            Reconcile::None => false,
+            Reconcile::Now => true,
+            Reconcile::Unreadable => self.unreadable.due(Instant::now()),
+        };
+        uncovered || due
     }
 
     /// Drain the journals in bounded steps, committing each buffer with the
@@ -489,6 +540,32 @@ mod tests {
     use crate::windows::test_support::{rename_with_retry, TempDir};
     use compass_core::Store;
     use std::sync::RwLock;
+
+    #[test]
+    fn denied_access_is_retried_after_an_hour_then_daily() {
+        let start = Instant::now();
+        let mut retry = UnreadableRetry::default();
+        // The first full scan leaves folders it may not read.
+        retry.after_scan(true);
+        assert!(!retry.due(start));
+        assert!(!retry.due(start + UNREADABLE_FIRST_RETRY - Duration::from_secs(1)));
+        assert!(retry.due(start + UNREADABLE_FIRST_RETRY));
+
+        // That retry changed nothing: the next one is a day later.
+        let second = start + UNREADABLE_FIRST_RETRY;
+        retry.after_scan(true);
+        assert!(!retry.due(second));
+        assert!(!retry.due(second + UNREADABLE_FIRST_RETRY));
+        assert!(retry.due(second + UNREADABLE_LATER_RETRIES));
+        retry.after_scan(true);
+        assert!(!retry.due(second + UNREADABLE_LATER_RETRIES));
+
+        // A scan that settles it (or leaves another gap) starts over.
+        retry.after_scan(false);
+        let later = second + UNREADABLE_LATER_RETRIES * 3;
+        assert!(!retry.due(later));
+        assert!(retry.due(later + UNREADABLE_FIRST_RETRY));
+    }
 
     #[test]
     fn the_scope_note_tells_apart_what_is_indexed_but_not_how_it_is_spelled() {

@@ -69,6 +69,17 @@ pub(super) struct FullScan {
     pub(super) rescan_reason: Option<String>,
 }
 
+/// What a full scan would settle; see `State::reconciliation`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reconcile {
+    /// Nothing.
+    None,
+    /// Something a scan may well settle: due at the next periodic scan.
+    Now,
+    /// Only paths that could not be read because access was denied.
+    Unreadable,
+}
+
 /// Whether a condition is a gap in what the index covers. Info is not, and
 /// neither is the store: a store that cannot be written leaves the index
 /// right, only unsaved (user decision, issue #20).
@@ -158,9 +169,28 @@ impl State {
         !self.scan_complete || !self.path_issues.is_empty() || self.issues.values().any(is_gap)
     }
 
-    /// Whether the scanner should reconcile with a full scan.
-    pub(super) fn needs_reconciliation(&self) -> bool {
-        self.has_outstanding()
+    /// Whether, and how soon, the scanner should reconcile with a full
+    /// scan: at the next periodic scan for anything outstanding, except
+    /// when all that is outstanding is access denied. A scan cannot change
+    /// that until someone changes the permissions, so it is retried far
+    /// less often (`Reconcile::Unreadable`, issue #20).
+    pub(super) fn reconciliation(&self) -> Reconcile {
+        let denied = |condition: &Condition| condition.code == code::SCAN_ACCESS_DENIED;
+        let scan_gaps: Vec<&Condition> =
+            self.scan_conditions.iter().filter(|c| is_gap(c)).collect();
+        // An incomplete scan that names no cause (none has finished yet,
+        // say) is reconciled at once.
+        let scan_now =
+            !self.scan_complete && (scan_gaps.is_empty() || !scan_gaps.iter().all(|c| denied(c)));
+        let path_now = !self.path_issues.values().all(denied);
+        let issue_now = self.issues.values().any(is_gap);
+        if scan_now || path_now || issue_now {
+            Reconcile::Now
+        } else if !self.scan_complete || !self.path_issues.is_empty() {
+            Reconcile::Unreadable
+        } else {
+            Reconcile::None
+        }
     }
 
     /// State serving `search` until the first scan.
@@ -610,7 +640,7 @@ mod tests {
             codes(&response.conditions),
             [code::STORE_WRITE_FAILED, code::STORE_CORRUPT]
         );
-        assert!(!state.needs_reconciliation());
+        assert_eq!(state.reconciliation(), Reconcile::None);
         // A full scan does not settle the store's conditions.
         state.finish_full_scan(finished(true, Vec::new()));
         assert_eq!(state.conditions().len(), 2);
@@ -620,9 +650,9 @@ mod tests {
     fn only_conditions_a_scan_can_settle_ask_for_reconciliation() {
         let mut state = State::new(vec![entry("C:\\w\\a.txt")]);
         // No full scan has completed yet.
-        assert!(state.needs_reconciliation());
+        assert_eq!(state.reconciliation(), Reconcile::Now);
         state.scan_complete = true;
-        assert!(!state.needs_reconciliation());
+        assert_eq!(state.reconciliation(), Reconcile::None);
 
         // The store is retried on its own, and a replay is under way.
         state.set_issue(
@@ -637,31 +667,79 @@ mod tests {
             Some(Condition::info(code::INDEX_REPLAYING, "replaying")),
         );
         assert!(!state.complete());
-        assert!(!state.needs_reconciliation());
+        assert_eq!(state.reconciliation(), Reconcile::None);
         // Notices describe policy, not a gap.
         state.set_issue(
             "non-unicode:c:",
             Some(Condition::info(code::SCAN_NON_UNICODE, "skipped 2 entries")),
         );
-        assert!(!state.needs_reconciliation());
+        assert_eq!(state.reconciliation(), Reconcile::None);
 
         state.set_issue(
             format!("{JOURNAL_ISSUE}c:"),
             Some(Condition::warning(code::JOURNAL_UNPLACEABLE, "3 unplaced")),
         );
-        assert!(state.needs_reconciliation());
+        assert_eq!(state.reconciliation(), Reconcile::Now);
         state.set_issue(format!("{JOURNAL_ISSUE}c:"), None);
         state.set_issue(
             format!("{WATCH_ISSUE}d:/data"),
             Some(Condition::warning(code::WATCH_UNAVAILABLE, "cannot watch")),
         );
-        assert!(state.needs_reconciliation());
+        assert_eq!(state.reconciliation(), Reconcile::Now);
         state.set_issue(format!("{WATCH_ISSUE}d:/data"), None);
 
         let mut delta = Delta::default();
-        delta.issue(Path::new("C:\\w\\b.txt"), denied("C:\\w\\b.txt"));
+        delta.issue(
+            Path::new("C:\\w\\b.txt"),
+            Condition::warning(code::SCAN_FAILED, "metadata unavailable"),
+        );
         state.apply_delta(delta.finish());
-        assert!(state.needs_reconciliation());
+        assert_eq!(state.reconciliation(), Reconcile::Now);
+    }
+
+    #[test]
+    fn a_gap_made_only_of_denied_access_is_reconciled_apart() {
+        // A scan left incomplete by folders it may not read.
+        let mut state = State::new(Vec::new());
+        state.finish_full_scan(finished(
+            false,
+            vec![
+                denied("C:\\w\\private"),
+                Condition::info(code::SCAN_NON_UNICODE, "skipped"),
+            ],
+        ));
+        assert_eq!(state.reconciliation(), Reconcile::Unreadable);
+        assert!(state.has_outstanding() && !state.complete());
+
+        // The same from a delta, after a complete scan.
+        let mut state = State::new(Vec::new());
+        state.finish_full_scan(finished(true, Vec::new()));
+        let mut delta = Delta::default();
+        delta.issue(Path::new("C:\\w\\x"), denied("C:\\w\\x"));
+        state.apply_delta(delta.finish());
+        assert_eq!(state.reconciliation(), Reconcile::Unreadable);
+
+        // Anything else outstanding makes it due as before.
+        state.set_issue(
+            format!("{JOURNAL_ISSUE}c:"),
+            Some(Condition::warning(code::JOURNAL_UNPLACEABLE, "3 unplaced")),
+        );
+        assert_eq!(state.reconciliation(), Reconcile::Now);
+
+        let mut state = State::new(Vec::new());
+        state.finish_full_scan(finished(
+            false,
+            vec![
+                denied("C:\\w\\private"),
+                Condition::warning(code::SCAN_FAILED, "cannot scan C:\\w\\busy"),
+            ],
+        ));
+        assert_eq!(state.reconciliation(), Reconcile::Now);
+
+        // An interrupted scan, or none yet, names no cause: due at once.
+        let mut state = State::new(Vec::new());
+        state.finish_full_scan(finished(false, Vec::new()));
+        assert_eq!(state.reconciliation(), Reconcile::Now);
     }
 
     #[test]
