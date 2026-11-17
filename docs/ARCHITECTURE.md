@@ -890,7 +890,9 @@ transition (`loading`, `publish_cached`, `resume`, `begin_full_scan`,
 `publish_partial`, `finish_full_scan`, `apply_delta`, `set_issue`,
 `replace_watch_issues`). `finish_full_scan` takes a `FullScan`
 whose `index` is the cell the scan built, which its journals already refer
-to; `publish_cached` and `publish_partial` put a new cell in place.
+to, and logs the scan's conditions as they are aggregated for replies, each
+at its severity and with its code; `publish_cached` and `publish_partial`
+put a new cell in place.
 `apply_delta` first drops the records under the directories the delta lists
 as moved, then applies removals and upserts to the index. A host starts in `State::loading()`:
 no results yet and a `cache` condition (`index.loading`) saying that the

@@ -335,6 +335,11 @@ impl State {
             self.last_rescan_reason = scan.rescan_reason;
         }
         self.scan_conditions = aggregated(scan.conditions.iter().collect());
+        // What the scan found, as clients will be told it: aggregated, so a
+        // volume of unreadable folders is a few lines and a count.
+        for condition in &self.scan_conditions {
+            log::condition(condition);
+        }
         self.scan_in_progress = false;
         self.scan_complete = scan.complete;
         // A full scan reconciles every per-path and journal condition.
