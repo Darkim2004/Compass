@@ -17,17 +17,25 @@
 
 use super::delta::Delta;
 use super::journal::VolumeJournal;
-use super::state::{IndexCell, SharedState, PERSIST_ISSUE};
+use super::state::{IndexCell, SharedState, State, CORRUPT_ISSUE, PERSIST_ISSUE};
 use super::volume::VolumeTree;
 use crate::log;
 use anyhow::{anyhow, Context, Result};
+use compass_core::condition::code;
 use compass_core::{
-    store_fault, Checkpoint, NameVisitor, SearchIndex, Store, VolumeChange, VolumeImage,
+    store_fault, Checkpoint, Condition, NameVisitor, SearchIndex, Store, VolumeChange, VolumeImage,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const PERSIST_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+/// After a failed write the store is rewritten from the live index, first
+/// after this long, then after twice as long each time, up to
+/// `PERSIST_RETRY_MAX`.
+const PERSIST_RETRY_FIRST: Duration = Duration::from_secs(15);
+const PERSIST_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+/// A store that has kept failing this long, with changes still unsaved, is
+/// an error rather than a warning: the index is not being saved.
+const PERSIST_ESCALATION: Duration = Duration::from_secs(10 * 60);
 
 // Keys of the notes saved with the index.
 const RESUMABLE: &str = "resumable";
@@ -62,11 +70,25 @@ pub(super) struct Persistence {
     path: Option<PathBuf>,
     /// `None` until opened, and again after a failure to open.
     store: Option<Store>,
-    dirty: bool,
-    retry_at: Instant,
+    /// Set while the store has fallen behind the live index (it is
+    /// "dirty"): incremental writes are skipped and the whole store is
+    /// rewritten instead, on a back-off.
+    failing: Option<Failing>,
+    /// Why an unusable database was set aside, until a whole index has been
+    /// saved to the one that replaced it.
+    corrupt: Option<String>,
     /// Whether the store is currently marked as one to resume from, once
     /// that is known (read at start, or written by a save).
     resumable: Option<bool>,
+}
+
+/// A store that keeps failing: since when, how often, why, and when to try
+/// again.
+struct Failing {
+    since: Instant,
+    attempts: u32,
+    retry_at: Instant,
+    message: String,
 }
 
 impl Persistence {
@@ -76,8 +98,8 @@ impl Persistence {
         Self {
             path: None,
             store: Some(store),
-            dirty: false,
-            retry_at: Instant::now(),
+            failing: None,
+            corrupt: None,
             resumable: None,
         }
     }
@@ -87,10 +109,53 @@ impl Persistence {
         Self {
             path: Some(path),
             store: None,
-            dirty: false,
-            retry_at: Instant::now(),
+            failing: None,
+            corrupt: None,
             resumable: None,
         }
+    }
+
+    /// Whether the store has fallen behind the live index.
+    pub(super) fn dirty(&self) -> bool {
+        self.failing.is_some()
+    }
+
+    /// Record a failed write: a warning at once, retried on a back-off.
+    fn fail(&mut self, message: String) {
+        let now = Instant::now();
+        let (since, attempts) = match &self.failing {
+            Some(failing) => (failing.since, failing.attempts.saturating_add(1)),
+            None => (now, 1),
+        };
+        self.failing = Some(Failing {
+            since,
+            attempts,
+            retry_at: now + retry_delay(attempts),
+            message,
+        });
+    }
+
+    /// Show the store's conditions in `state`: a failing store (an error
+    /// once it has failed for `PERSIST_ESCALATION`) and a database that was
+    /// set aside. Neither makes the index incomplete: the index is right,
+    /// it is only not being saved.
+    pub(super) fn report(&self, state: &mut State) {
+        let write = self.failing.as_ref().map(|failing| {
+            if failing.since.elapsed() >= PERSIST_ESCALATION {
+                Condition::error(
+                    code::STORE_WRITE_FAILED,
+                    format!(
+                        "{}; nothing has been saved for {} minutes or more",
+                        failing.message,
+                        PERSIST_ESCALATION.as_secs() / 60
+                    ),
+                )
+            } else {
+                Condition::warning(code::STORE_WRITE_FAILED, failing.message.clone())
+            }
+        });
+        state.set_issue(PERSIST_ISSUE, write);
+        state.set_issue(CORRUPT_ISSUE, self.corrupt.clone().map(corrupt_condition));
     }
 
     /// Open the cache and publish the index it holds, so searches have
@@ -106,15 +171,12 @@ impl Persistence {
         keep_going: impl FnMut() -> bool,
     ) -> bool {
         let started = Instant::now();
-        let (index, issue) = match self.load(keep_going) {
-            Ok(Some(index)) => (index, None),
+        let index = match self.load(keep_going) {
+            Ok(Some(index)) => index,
             Ok(None) => return false,
             Err(error) => {
-                self.set_dirty(true);
-                (
-                    SearchIndex::default(),
-                    Some(format!("cannot load the cached index: {error:#}")),
-                )
+                self.fail(format!("cannot load the cached index: {error:#}"));
+                SearchIndex::default()
             }
         };
         log::info(&format!(
@@ -124,7 +186,7 @@ impl Persistence {
         ));
         if let Ok(mut state) = shared.write() {
             state.publish_cached(index);
-            state.set_issue(PERSIST_ISSUE, issue);
+            self.report(&mut state);
         }
         true
     }
@@ -149,7 +211,11 @@ impl Persistence {
                 .path
                 .as_deref()
                 .ok_or_else(|| anyhow!("the index store is not available"))?;
-            self.store = Some(open_store(path)?);
+            let (store, corrupt) = open_store(path)?;
+            self.store = Some(store);
+            if corrupt.is_some() {
+                self.corrupt = corrupt;
+            }
         }
         Ok(self.store.as_mut().expect("just opened"))
     }
@@ -163,7 +229,7 @@ impl Persistence {
             .path
             .as_deref()
             .ok_or_else(|| anyhow!("the index store is not available"))?;
-        quarantine(path, error)?;
+        self.corrupt = Some(quarantine(path, error)?);
         self.store = Some(Store::open(path).context("create a new index database")?);
         Ok(())
     }
@@ -179,6 +245,7 @@ impl Persistence {
         notes: &Notes<'_>,
     ) -> Result<()> {
         let resumable;
+        let corrupt_before = self.corrupt.is_some();
         let result = {
             let names: Vec<_> = journals
                 .iter()
@@ -214,20 +281,31 @@ impl Persistence {
             }
             result
         };
-        if result.is_ok() {
-            for journal in journals {
-                journal.saved_whole();
+        match &result {
+            Ok(()) => {
+                for journal in journals {
+                    journal.saved_whole();
+                }
+                self.resumable = Some(resumable);
+                self.failing = None;
+                // The replacement now holds the whole index: rebuilt.
+                if let Some(message) = self.corrupt.take() {
+                    if !corrupt_before {
+                        // Set aside and rebuilt within this save, so the
+                        // state never showed it: this is its only record.
+                        log::condition(&corrupt_condition(message));
+                    }
+                }
             }
-            self.resumable = Some(resumable);
+            Err(error) => self.fail(format!("failed to persist index; will retry: {error:#}")),
         }
-        self.set_dirty(result.is_err());
         result
     }
 
     /// What an earlier run left in the store, if it can be read and the
     /// store is in step with the index just loaded from it.
     pub(super) fn saved(&mut self) -> Option<Saved> {
-        if self.dirty {
+        if self.dirty() {
             return None;
         }
         let store = self.store().ok()?;
@@ -265,16 +343,9 @@ impl Persistence {
         })
     }
 
-    fn set_dirty(&mut self, dirty: bool) {
-        self.dirty = dirty;
-        if dirty {
-            self.retry_at = Instant::now() + PERSIST_RETRY_INTERVAL;
-        }
-    }
-
     /// After a failed write the store no longer mirrors memory, so later
     /// deltas cannot be applied to it incrementally. Rewrite it from the
-    /// live index, at most once per retry interval.
+    /// live index once the back-off since the last attempt has passed.
     pub(super) fn retry_snapshot(
         &mut self,
         shared: &SharedState,
@@ -282,45 +353,56 @@ impl Persistence {
         scope: &str,
         every_root_journaled: bool,
     ) {
-        if !self.dirty || Instant::now() < self.retry_at {
-            return;
+        match &self.failing {
+            Some(failing) if Instant::now() >= failing.retry_at => {}
+            _ => return,
         }
         // Written under the read lock rather than from a copy: searches
         // still run, and only this (scanner) thread ever takes the write lock.
-        let result = match shared.read() {
+        match shared.read() {
             Ok(state) => {
                 let notes = Notes {
                     scope,
                     resumable: every_root_journaled
-                        && !state.needs_reconciliation()
+                        && !state.has_outstanding()
                         && !journals.iter().any(VolumeJournal::has_unresolved),
                     full_scan_unix: state.status().last_full_scan_unix,
                 };
                 let index = state.index();
-                self.replace_all(&index, journals, &notes)
+                // A failure is recorded by `replace_all`.
+                let _ = self.replace_all(&index, journals, &notes);
             }
             Err(_) => return,
-        };
+        }
         if let Ok(mut state) = shared.write() {
-            state.set_issue(
-                PERSIST_ISSUE,
-                result
-                    .err()
-                    .map(|err| format!("cannot persist index updates; will retry: {err:#}")),
-            );
+            self.report(&mut state);
         }
     }
 }
 
-/// Open the database at `path`. One that is unusable is set aside first,
-/// so this only fails for reasons that may pass.
-fn open_store(path: &Path) -> Result<Store> {
+/// How long to wait after the `attempts`-th failed write in a row.
+fn retry_delay(attempts: u32) -> Duration {
+    let doublings = attempts.saturating_sub(1).min(16);
+    PERSIST_RETRY_FIRST
+        .saturating_mul(1 << doublings)
+        .min(PERSIST_RETRY_MAX)
+}
+
+fn corrupt_condition(message: String) -> Condition {
+    Condition::warning(code::STORE_CORRUPT, message)
+}
+
+/// Open the database at `path`, with why it had to be replaced if it did.
+/// One that is unusable is set aside first, so this only fails for reasons
+/// that may pass.
+fn open_store(path: &Path) -> Result<(Store, Option<String>)> {
     match Store::open(path) {
         Err(error) if store_fault(&error).is_some() => {
-            quarantine(path, &error)?;
-            Store::open(path).context("create a new index database")
+            let corrupt = quarantine(path, &error)?;
+            let store = Store::open(path).context("create a new index database")?;
+            Ok((store, Some(corrupt)))
         }
-        other => other.context("open the index database"),
+        other => Ok((other.context("open the index database")?, None)),
     }
 }
 
@@ -333,15 +415,16 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// Move an unusable database out of the way as `<name>.bad`, replacing any
 /// earlier one, so a new database can take its place. Its write-ahead log
 /// and rollback journal describe the old file and must not meet the new
-/// one, so they are removed.
-fn quarantine(path: &Path, error: &anyhow::Error) -> Result<()> {
+/// one, so they are removed. Returns what happened, for the `store.corrupt`
+/// condition (which is what logs it).
+fn quarantine(path: &Path, error: &anyhow::Error) -> Result<String> {
     let bad = with_suffix(path, ".bad");
-    log::warn(&format!(
+    let message = format!(
         "the index database {} is unusable ({error:#}); keeping it as {} and rebuilding the \
          cache from a scan",
         path.display(),
         bad.display()
-    ));
+    );
     if let Err(renamed) = std::fs::rename(path, &bad) {
         // No copy can be kept; a new database is still worth more.
         std::fs::remove_file(path).with_context(|| {
@@ -354,7 +437,7 @@ fn quarantine(path: &Path, error: &anyhow::Error) -> Result<()> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let _ = std::fs::remove_file(with_suffix(path, suffix));
     }
-    Ok(())
+    Ok(message)
 }
 
 /// Persist a delta, then apply it to the live index. The live index is
@@ -386,8 +469,7 @@ pub(super) fn commit_delta(
         return;
     }
     let delta = delta.finish();
-    let mut persist_error = None;
-    if !persistence.dirty {
+    if !persistence.dirty() {
         let outstanding = !delta.path_issues.is_empty()
             || journals.iter().any(|journal| journal.has_unresolved());
         let meta: &[(&str, &str)] = if outstanding {
@@ -406,29 +488,26 @@ pub(super) fn commit_delta(
             persistence.resumable = Some(false);
         }
         if let Err(err) = applied {
-            persistence.set_dirty(true);
+            persistence.fail(format!("cannot persist index updates; will retry: {err:#}"));
             if store_fault(&err).is_some() {
                 // A new database cannot take a delta: it gets the whole
-                // index, and without waiting for the retry interval.
+                // index, and without waiting for the back-off.
                 let _ = persistence.replace_faulty_store(&err);
-                persistence.retry_at = Instant::now();
+                if let Some(failing) = &mut persistence.failing {
+                    failing.retry_at = Instant::now();
+                }
             }
-            persist_error = Some(format!("cannot persist index updates; will retry: {err:#}"));
         }
     }
     if let Ok(mut state) = shared.write() {
         if !unchanged {
             state.apply_delta(delta);
         }
-        if persist_error.is_some() {
-            state.set_issue(PERSIST_ISSUE, persist_error);
-        }
+        persistence.report(&mut state);
     }
-    if every_root_journaled && !persistence.dirty && persistence.resumable == Some(false) {
+    if every_root_journaled && !persistence.dirty() && persistence.resumable == Some(false) {
         let settled = !journals.iter().any(|journal| journal.has_unresolved())
-            && shared
-                .read()
-                .is_ok_and(|state| !state.needs_reconciliation());
+            && shared.read().is_ok_and(|state| !state.has_outstanding());
         if settled
             && persistence
                 .store()
@@ -467,6 +546,78 @@ mod tests {
         shared.read().unwrap().status().warnings
     }
 
+    /// The codes of the store's conditions in `shared`.
+    fn store_codes(shared: &SharedState) -> Vec<String> {
+        shared
+            .read()
+            .unwrap()
+            .status()
+            .conditions
+            .into_iter()
+            .map(|condition| condition.code)
+            .filter(|code| code.starts_with("store."))
+            .collect()
+    }
+
+    #[test]
+    fn retries_back_off_and_a_lasting_failure_becomes_an_error() {
+        assert_eq!(retry_delay(1), PERSIST_RETRY_FIRST);
+        assert_eq!(retry_delay(2), PERSIST_RETRY_FIRST * 2);
+        assert_eq!(retry_delay(4), PERSIST_RETRY_FIRST * 8);
+        assert_eq!(
+            retry_delay(5),
+            PERSIST_RETRY_MAX.min(PERSIST_RETRY_FIRST * 16)
+        );
+        assert_eq!(retry_delay(u32::MAX), PERSIST_RETRY_MAX);
+        // At least a handful of attempts before a failure becomes an error.
+        let attempts_before_escalation = (1..)
+            .scan(Duration::ZERO, |elapsed, attempt| {
+                *elapsed += retry_delay(attempt);
+                (*elapsed < PERSIST_ESCALATION).then_some(attempt)
+            })
+            .count();
+        assert!(
+            attempts_before_escalation >= 5,
+            "{attempts_before_escalation}"
+        );
+
+        let shared = loading();
+        let mut persistence = Persistence::new(Store::in_memory().unwrap());
+        persistence.fail("cannot persist index updates; will retry: disk full".into());
+        persistence.fail("cannot persist index updates; will retry: disk full".into());
+        let failing = persistence.failing.as_ref().unwrap();
+        assert_eq!(failing.attempts, 2);
+        assert!(failing.retry_at >= Instant::now() + PERSIST_RETRY_FIRST);
+        persistence.report(&mut shared.write().unwrap());
+        let severity = |shared: &SharedState| {
+            shared
+                .read()
+                .unwrap()
+                .status()
+                .conditions
+                .iter()
+                .find(|condition| condition.code == code::STORE_WRITE_FAILED)
+                .map(|condition| condition.severity)
+        };
+        assert_eq!(severity(&shared), Some(compass_core::Severity::Warning));
+
+        // Failing for longer than the escalation threshold: an error.
+        let since = Instant::now()
+            .checked_sub(PERSIST_ESCALATION + Duration::from_secs(1))
+            .unwrap();
+        persistence.failing.as_mut().unwrap().since = since;
+        persistence.report(&mut shared.write().unwrap());
+        assert_eq!(severity(&shared), Some(compass_core::Severity::Error));
+
+        // A save that succeeds clears it.
+        persistence
+            .replace_all(&SearchIndex::default(), &mut [], &NOTES)
+            .unwrap();
+        persistence.report(&mut shared.write().unwrap());
+        assert_eq!(severity(&shared), None);
+        assert!(!persistence.dirty());
+    }
+
     #[test]
     fn a_healthy_cache_is_published_and_clears_the_loading_condition() {
         let dir = TempDir::new();
@@ -497,10 +648,11 @@ mod tests {
         assert!(persistence.load_into(&shared, || true));
         let status = shared.read().unwrap().status();
         assert_eq!(status.indexed_entries, 0);
-        assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+        assert_eq!(store_codes(&shared), [code::STORE_CORRUPT]);
         assert_eq!(std::fs::read(&bad).unwrap(), vec![0x5a; 8192]);
 
-        // The new database works and is the one a later start loads.
+        // The new database works and is the one a later start loads. Once
+        // it holds the whole index, the database is rebuilt.
         persistence
             .replace_all(
                 &SearchIndex::new(vec![entry("C:\\a\\fresh.txt")]),
@@ -508,6 +660,8 @@ mod tests {
                 &NOTES,
             )
             .unwrap();
+        persistence.report(&mut shared.write().unwrap());
+        assert!(store_codes(&shared).is_empty());
         drop(persistence);
         let reloaded = loading();
         assert!(Persistence::at(path).load_into(&reloaded, || true));
@@ -527,7 +681,7 @@ mod tests {
         assert!(persistence.load_into(&shared, || true));
         let status = shared.read().unwrap().status();
         assert_eq!(status.indexed_entries, 0);
-        assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+        assert_eq!(store_codes(&shared), [code::STORE_CORRUPT]);
         assert!(with_suffix(&path, ".bad").exists());
         persistence
             .replace_all(
@@ -569,7 +723,7 @@ mod tests {
         assert!(warnings[0].contains("cannot load the cached index"));
         assert!(path.join("keep.txt").exists());
         assert!(!with_suffix(&path, ".bad").exists());
-        assert!(persistence.dirty);
+        assert!(persistence.dirty());
 
         // The index works from memory meanwhile.
         let mut delta = Delta::default();
@@ -579,9 +733,9 @@ mod tests {
 
         // Once the obstacle is gone, the retry writes the whole index.
         std::fs::remove_dir_all(&path).unwrap();
-        persistence.retry_at = Instant::now();
+        persistence.failing.as_mut().unwrap().retry_at = Instant::now();
         persistence.retry_snapshot(&shared, &mut [], "test", false);
-        assert!(!persistence.dirty);
+        assert!(!persistence.dirty());
         assert!(persist_warnings(&shared).is_empty());
         drop(persistence);
         let reloaded = loading();

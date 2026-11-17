@@ -6,8 +6,9 @@ use super::scope::{identity, path_is_under, Scope};
 use super::state::{SharedState, JOURNAL_ISSUE, NON_UNICODE_NOTICE};
 use super::volume::{Link, Unplaced, VolumeTree};
 use anyhow::{Context, Result};
-use compass_core::{attribute, Checkpoint, NameVisitor, SearchIndex, VolumeChange};
-use compass_windows::{replay_usn_journal, usn_reason, UsnChange, UsnCursor};
+use compass_core::condition::code;
+use compass_core::{attribute, Checkpoint, Condition, NameVisitor, SearchIndex, VolumeChange};
+use compass_windows::{replay_usn_journal, unreadable, usn_reason, UsnChange, UsnCursor};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -289,7 +290,11 @@ fn refresh_links(
                 delta.remove(&path);
                 delta.issue(
                     &path,
-                    format!("metadata unavailable for {}: {error}", path.display()),
+                    unreadable(
+                        format!("metadata unavailable for {}: {error}", path.display()),
+                        Some(&path),
+                        Some(&error),
+                    ),
                 );
             }
         }
@@ -415,7 +420,11 @@ fn apply_directory_change(
             delta.remove(&path);
             delta.issue(
                 &path,
-                format!("metadata unavailable for {}: {error}", path.display()),
+                unreadable(
+                    format!("metadata unavailable for {}: {error}", path.display()),
+                    Some(&path),
+                    Some(&error),
+                ),
             );
         }
     }
@@ -428,22 +437,30 @@ pub(super) fn record_journal_counts(shared: &SharedState, journals: &[VolumeJour
             state.set_issue(
                 format!("{JOURNAL_ISSUE}{volume}"),
                 journal.has_unresolved().then(|| {
-                    format!(
-                        "{} changed entries under {} could not be placed; the next periodic \
-                         scan will reconcile them",
-                        journal.unresolved.len() + journal.lost_origins,
-                        journal.volume.display()
+                    let count = journal.unresolved.len() + journal.lost_origins;
+                    Condition::warning(
+                        code::JOURNAL_UNPLACEABLE,
+                        format!(
+                            "{count} changed entries under {} could not be placed; the next \
+                             periodic scan will reconcile them",
+                            journal.volume.display()
+                        ),
                     )
+                    .with_count(u32::try_from(count).unwrap_or(u32::MAX))
                 }),
             );
-            state.set_notice(
+            state.set_issue(
                 format!("{NON_UNICODE_NOTICE}{volume}"),
                 (!journal.non_unicode.is_empty()).then(|| {
-                    format!(
-                        "skipped {} changed entries with non-Unicode names under {}",
-                        journal.non_unicode.len(),
-                        journal.volume.display()
+                    let count = journal.non_unicode.len();
+                    Condition::info(
+                        code::SCAN_NON_UNICODE,
+                        format!(
+                            "skipped {count} changed entries with non-Unicode names under {}",
+                            journal.volume.display()
+                        ),
                     )
+                    .with_count(u32::try_from(count).unwrap_or(u32::MAX))
                 }),
             );
         }
@@ -991,11 +1008,9 @@ mod tests {
                 // As after a scan: the state serves the index the journal
                 // follows its volume in.
                 index: journal.tree.index_cell(),
-                warnings: Vec::new(),
-                notices: Vec::new(),
+                conditions: Vec::new(),
                 complete: true,
                 rescan_reason: None,
-                persist_error: None,
             });
         let mut persistence = Persistence::new(Store::in_memory().unwrap());
         let notes = Notes {
@@ -1407,11 +1422,9 @@ mod tests {
         let shared = Arc::new(RwLock::new(State::new(Vec::new())));
         shared.write().unwrap().finish_full_scan(FullScan {
             index: Arc::clone(&index),
-            warnings: Vec::new(),
-            notices: Vec::new(),
+            conditions: Vec::new(),
             complete: true,
             rescan_reason: None,
-            persist_error: None,
         });
         let indexed = || {
             let mut keys: Vec<String> = read_index(&index)

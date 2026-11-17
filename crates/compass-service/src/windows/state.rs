@@ -5,17 +5,29 @@ use super::scope::remove_key_subtree;
 use crate::log;
 use crate::Status;
 use anyhow::Result;
-use compass_core::{path_identity_key, Response, SearchIndex, SearchRequest};
+use compass_core::condition::code;
+use compass_core::{path_identity_key, Condition, Response, SearchIndex, SearchRequest, Severity};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_STATUS_WARNINGS: usize = 32;
+/// At most this many conditions go in a reply; the last one then stands
+/// for the rest (`conditions.truncated`).
+const MAX_REPLY_CONDITIONS: usize = 32;
+/// At most this many conditions of one code and severity are listed; one
+/// more stands for the rest, with their count.
+const MAX_CONDITIONS_PER_CODE: usize = 8;
 
-// Keys for conditions in `State::issues` and `State::notices`.
+// Keys for conditions in `State::issues`.
 pub(super) const WATCH_ISSUE: &str = "watch:";
 pub(super) const JOURNAL_ISSUE: &str = "journal:";
+/// A journal could not be read; the full scan that follows clears it.
+pub(super) const JOURNAL_READ_ISSUE: &str = "journal-read";
 pub(super) const PERSIST_ISSUE: &str = "persist";
+/// An unusable database was set aside; cleared once its replacement holds
+/// the whole index.
+pub(super) const CORRUPT_ISSUE: &str = "store-corrupt";
 /// The saved index was resumed and the changes made since are still being
 /// replayed from the journal.
 pub(super) const REPLAY_ISSUE: &str = "replay";
@@ -50,12 +62,18 @@ pub(super) fn write_index(cell: &IndexCell) -> RwLockWriteGuard<'_, SearchIndex>
 pub(super) struct FullScan {
     /// The index the scan built, which its journals already refer to.
     pub(super) index: IndexCell,
-    pub(super) warnings: Vec<String>,
-    pub(super) notices: Vec<String>,
+    /// What the scan found wrong (warnings) or skipped by policy (info).
+    pub(super) conditions: Vec<Condition>,
     pub(super) complete: bool,
     /// Recorded as the last rescan reason when present.
     pub(super) rescan_reason: Option<String>,
-    pub(super) persist_error: Option<String>,
+}
+
+/// Whether a condition is a gap in what the index covers. Info is not, and
+/// neither is the store: a store that cannot be written leaves the index
+/// right, only unsaved (user decision, issue #20).
+fn is_gap(condition: &Condition) -> bool {
+    condition.severity >= Severity::Warning && !condition.code.starts_with("store.")
 }
 
 /// Live index plus the conditions that decide whether it is complete.
@@ -63,9 +81,10 @@ pub(super) struct FullScan {
 /// Completeness combines the last full scan with unresolved conditions
 /// found since. Per-path conditions clear when that path is later indexed
 /// or removed; other conditions clear when their cause succeeds, and every
-/// non-watch condition is reconciled by the next full scan. Notices (such
-/// as skipped non-Unicode names) are reported but never make the index
-/// incomplete: they describe policy, not a coverage gap.
+/// condition but the watch and store ones is reconciled by the next full
+/// scan. Info conditions (such as skipped non-Unicode names) are reported
+/// but never make the index incomplete: they describe policy or progress,
+/// not a coverage gap.
 pub(super) struct State {
     search: IndexCell,
     last_full_scan_unix: Option<i64>,
@@ -73,16 +92,16 @@ pub(super) struct State {
     last_rescan_reason: Option<String>,
     scan_in_progress: bool,
     scan_complete: bool,
-    scan_warnings: Vec<String>,
-    scan_notices: Vec<String>,
-    /// Keyed by path identity.
-    path_issues: BTreeMap<String, String>,
-    /// Keyed by category (see the `*_ISSUE` constants).
-    issues: BTreeMap<String, String>,
-    /// Keyed by path identity.
-    path_notices: BTreeMap<String, String>,
-    /// Keyed by category (see the `*_NOTICE` constants).
-    notices: BTreeMap<String, String>,
+    /// From the last full scan (or the one under way), aggregated.
+    scan_conditions: Vec<Condition>,
+    /// Keyed by path identity; warnings.
+    path_issues: BTreeMap<String, Condition>,
+    /// Keyed by path identity; info. Kept apart from `path_issues` because
+    /// one rescan can report both for the same path.
+    path_notices: BTreeMap<String, Condition>,
+    /// Keyed by category (see the `*_ISSUE` and `*_NOTICE` keys), of any
+    /// severity.
+    issues: BTreeMap<String, Condition>,
 }
 
 impl State {
@@ -93,12 +112,15 @@ impl State {
 
     /// The state a host starts in: no results yet, because the cached
     /// index is still being loaded. Requests are answered meanwhile, as
-    /// incomplete and with a warning that says why.
+    /// incomplete, indexing, and with a condition that says why.
     pub(super) fn loading() -> Self {
         let mut state = Self::with_index(SearchIndex::default());
         state.issues.insert(
             LOADING_ISSUE.into(),
-            "loading the cached index; results are not available yet".into(),
+            Condition::info(
+                code::INDEX_LOADING,
+                "loading the cached index; results are not available yet",
+            ),
         );
         state
     }
@@ -118,22 +140,27 @@ impl State {
         self.last_full_scan_unix = last_full_scan_unix;
         self.issues.insert(
             REPLAY_ISSUE.into(),
-            "replaying the changes made since Compass last ran".into(),
+            Condition::info(
+                code::INDEX_REPLAYING,
+                "replaying the changes made since Compass last ran",
+            ),
         );
     }
 
     /// Whether something is outstanding that only a full scan settles: an
     /// incomplete last scan, a path that could not be read, journal
     /// records that could not be placed, or a root that cannot be watched.
-    /// A lagging store is not (it is retried on its own and says nothing
-    /// about the index), nor is a replay still catching up.
+    /// The store is not (it is retried on its own and says nothing about
+    /// the index), nor is anything of severity info (a replay catching up,
+    /// names skipped by policy). A saved index with something outstanding
+    /// is not resumed from.
+    pub(super) fn has_outstanding(&self) -> bool {
+        !self.scan_complete || !self.path_issues.is_empty() || self.issues.values().any(is_gap)
+    }
+
+    /// Whether the scanner should reconcile with a full scan.
     pub(super) fn needs_reconciliation(&self) -> bool {
-        !self.scan_complete
-            || !self.path_issues.is_empty()
-            || self
-                .issues
-                .keys()
-                .any(|key| key != PERSIST_ISSUE && key != REPLAY_ISSUE)
+        self.has_outstanding()
     }
 
     /// State serving `search` until the first scan.
@@ -145,12 +172,10 @@ impl State {
             last_rescan_reason: None,
             scan_in_progress: false,
             scan_complete: false,
-            scan_warnings: Vec::new(),
-            scan_notices: Vec::new(),
+            scan_conditions: Vec::new(),
             path_issues: BTreeMap::new(),
-            issues: BTreeMap::new(),
             path_notices: BTreeMap::new(),
-            notices: BTreeMap::new(),
+            issues: BTreeMap::new(),
         }
     }
 
@@ -166,12 +191,13 @@ impl State {
 
     /// Run a search, reporting the index's current completeness with it.
     pub(super) fn query(&self, request: &SearchRequest) -> Result<Response> {
+        let conditions = self.conditions();
         Ok(Response {
             entries: self.index().search(request)?,
             complete: self.complete(),
-            warnings: self.warnings(),
+            warnings: messages(&conditions),
             indexing: self.indexing(),
-            conditions: Vec::new(),
+            conditions,
         })
     }
 
@@ -185,69 +211,74 @@ impl State {
             || self.issues.contains_key(REPLAY_ISSUE)
     }
 
+    /// Not indexing, the last scan complete, and no gap (`is_gap`) left.
     fn complete(&self) -> bool {
-        self.scan_complete
-            && !self.scan_in_progress
-            && self.path_issues.is_empty()
-            && self.issues.is_empty()
+        !self.indexing()
+            && self.scan_complete
+            && !self
+                .scan_conditions
+                .iter()
+                .chain(self.issues.values())
+                .chain(self.path_issues.values())
+                .any(is_gap)
     }
 
-    fn warnings(&self) -> Vec<String> {
-        let total = self.scan_warnings.len()
-            + self.issues.len()
-            + self.path_issues.len()
-            + self.scan_notices.len()
-            + self.notices.len()
-            + self.path_notices.len();
-        let all = self
-            .scan_warnings
+    /// Every condition, most severe first, bounded for a reply.
+    fn conditions(&self) -> Vec<Condition> {
+        let mut all: Vec<&Condition> = self
+            .scan_conditions
             .iter()
             .chain(self.issues.values())
             .chain(self.path_issues.values())
-            .chain(self.scan_notices.iter())
-            .chain(self.notices.values())
-            .chain(self.path_notices.values());
-        bounded(total, all.cloned())
+            .chain(self.path_notices.values())
+            .collect();
+        // Stable: within a severity, the order of the sources is kept.
+        all.sort_by_key(|condition| Reverse(condition.severity));
+        bounded(aggregated(all))
     }
 
     pub(super) fn status(&self) -> Status {
+        let conditions = self.conditions();
         Status {
             indexed_entries: self.index().len(),
             complete: self.complete(),
             last_full_scan_unix: self.last_full_scan_unix,
             last_update_unix: self.last_update_unix,
             scan_in_progress: self.scan_in_progress,
-            warnings: self.warnings(),
+            warnings: messages(&conditions),
             last_rescan_reason: self.last_rescan_reason.clone(),
+            indexing: self.indexing(),
+            conditions,
         }
     }
 
-    pub(super) fn set_issue(&mut self, key: impl Into<String>, message: Option<String>) {
-        set_condition(
-            &mut self.issues,
-            key.into(),
-            message,
-            compass_core::Severity::Warning,
-        );
-    }
-
-    pub(super) fn set_notice(&mut self, key: impl Into<String>, message: Option<String>) {
-        set_condition(
-            &mut self.notices,
-            key.into(),
-            message,
-            compass_core::Severity::Info,
-        );
+    /// Set (`Some`) or clear (`None`) the condition under `key`, logging
+    /// only actual changes.
+    pub(super) fn set_issue(&mut self, key: impl Into<String>, condition: Option<Condition>) {
+        let key = key.into();
+        match condition {
+            Some(condition) => {
+                if self.issues.get(&key) != Some(&condition) {
+                    log::condition(&condition);
+                    self.issues.insert(key, condition);
+                }
+            }
+            None => {
+                if self.issues.remove(&key).is_some() {
+                    log::info(&format!("resolved: {key}"));
+                }
+            }
+        }
     }
 
     /// Replace the watch conditions with `updates`, one per watched root.
     /// Conditions of roots that are no longer watched are dropped.
-    pub(super) fn replace_watch_issues(&mut self, updates: Vec<(String, Option<String>)>) {
+    pub(super) fn replace_watch_issues(&mut self, updates: Vec<(String, Option<Condition>)>) {
         self.issues.retain(|key, _| {
             !key.starts_with(WATCH_ISSUE) || updates.iter().any(|(watched, _)| watched == key)
         });
-        for (key, message) in updates {
-            self.set_issue(key, message);
+        for (key, condition) in updates {
+            self.set_issue(key, condition);
         }
     }
 
@@ -260,7 +291,10 @@ impl State {
         self.search = new_index_cell(index);
         self.last_update_unix = now_unix();
         self.scan_in_progress = true;
-        self.scan_warnings = vec!["NTFS names loaded; metadata scan is in progress".into()];
+        self.scan_conditions = vec![Condition::info(
+            code::INDEX_METADATA_PENDING,
+            "NTFS names loaded; metadata scan is in progress",
+        )];
     }
 
     pub(super) fn finish_full_scan(&mut self, scan: FullScan) {
@@ -270,17 +304,17 @@ impl State {
         if scan.rescan_reason.is_some() {
             self.last_rescan_reason = scan.rescan_reason;
         }
-        self.scan_warnings = bounded_warnings(scan.warnings);
-        self.scan_notices = bounded_warnings(scan.notices);
+        self.scan_conditions = aggregated(scan.conditions.iter().collect());
         self.scan_in_progress = false;
         self.scan_complete = scan.complete;
         // A full scan reconciles every per-path and journal condition.
-        // Watch conditions are re-evaluated by the caller's watch sync.
+        // Watch conditions are re-evaluated by the caller's watch sync, and
+        // the store's by `Persistence::report`.
         self.path_issues.clear();
         self.path_notices.clear();
-        self.notices.clear();
-        self.issues.retain(|key, _| key.starts_with(WATCH_ISSUE));
-        self.set_issue(PERSIST_ISSUE, scan.persist_error);
+        self.issues.retain(|key, _| {
+            key.starts_with(WATCH_ISSUE) || key == PERSIST_ISSUE || key == CORRUPT_ISSUE
+        });
     }
 
     /// Apply an incremental update and record it as the latest one.
@@ -304,36 +338,14 @@ impl State {
             }
             index.apply_changes(delta.upserts, &delta.removals);
         }
-        for (key, message) in delta.path_issues {
-            if self.path_issues.get(&key) != Some(&message) {
-                log::warn(&message);
+        for (key, condition) in delta.path_issues {
+            if self.path_issues.get(&key) != Some(&condition) {
+                log::condition(&condition);
             }
-            self.path_issues.insert(key, message);
+            self.path_issues.insert(key, condition);
         }
         self.path_notices.extend(delta.path_notices);
         self.last_update_unix = now_unix();
-    }
-}
-
-/// Insert or clear a keyed condition, logging only actual changes.
-fn set_condition(
-    map: &mut BTreeMap<String, String>,
-    key: String,
-    message: Option<String>,
-    level: compass_core::Severity,
-) {
-    match message {
-        Some(message) => {
-            if map.get(&key) != Some(&message) {
-                log::write(level, None, &message);
-                map.insert(key, message);
-            }
-        }
-        None => {
-            if map.remove(&key).is_some() {
-                log::info(&format!("resolved: {key}"));
-            }
-        }
     }
 }
 
@@ -344,20 +356,85 @@ fn now_unix() -> Option<i64> {
         .map(|d| d.as_secs() as i64)
 }
 
-fn bounded_warnings(warnings: Vec<String>) -> Vec<String> {
-    bounded(warnings.len(), warnings.into_iter())
+/// The messages of `conditions`, for clients that predate them.
+fn messages(conditions: &[Condition]) -> Vec<String> {
+    conditions
+        .iter()
+        .map(|condition| condition.message.clone())
+        .collect()
 }
 
-/// At most `MAX_STATUS_WARNINGS` of the `total` warnings, the last one
-/// replaced by a count of those omitted. Takes no more than it keeps.
-fn bounded(total: usize, warnings: impl Iterator<Item = String>) -> Vec<String> {
-    if total <= MAX_STATUS_WARNINGS {
-        return warnings.collect();
+/// `conditions`, with each code and severity listed at most
+/// `MAX_CONDITIONS_PER_CODE` times: one more condition of that code and
+/// severity stands for the rest, with their count, where the first of them
+/// was. Thousands of unreadable folders become a few paths and a count, and
+/// what each code says about completeness is kept.
+fn aggregated(conditions: Vec<&Condition>) -> Vec<Condition> {
+    // (code, severity) -> (listed, index of the stand-in in `kept`).
+    let mut groups: Vec<(&str, Severity, usize, Option<usize>)> = Vec::new();
+    let mut kept: Vec<Condition> = Vec::new();
+    for condition in conditions {
+        let group = match groups.iter().position(|(code, severity, ..)| {
+            *code == condition.code && *severity == condition.severity
+        }) {
+            Some(group) => group,
+            None => {
+                groups.push((&condition.code, condition.severity, 0, None));
+                groups.len() - 1
+            }
+        };
+        let (_, _, listed, rest) = &mut groups[group];
+        if *listed < MAX_CONDITIONS_PER_CODE {
+            *listed += 1;
+            kept.push(condition.clone());
+            continue;
+        }
+        match rest {
+            Some(index) => {
+                let stand_in = &mut kept[*index];
+                stand_in.count = stand_in.count.saturating_add(condition.count);
+                stand_in.message = format!("{} more of this kind omitted", stand_in.count);
+            }
+            None => {
+                *rest = Some(kept.len());
+                kept.push(Condition {
+                    severity: condition.severity,
+                    code: condition.code.clone(),
+                    message: format!("{} more of this kind omitted", condition.count),
+                    path: None,
+                    count: condition.count,
+                });
+            }
+        }
     }
-    let kept = MAX_STATUS_WARNINGS - 1;
-    let mut bounded: Vec<String> = warnings.take(kept).collect();
-    bounded.push(format!("{} additional warnings omitted", total - kept));
-    bounded
+    kept
+}
+
+/// At most `MAX_REPLY_CONDITIONS` conditions: past it, the last one is a
+/// `conditions.truncated` that counts the rest, as severe as the worst of
+/// them.
+fn bounded(mut conditions: Vec<Condition>) -> Vec<Condition> {
+    if conditions.len() <= MAX_REPLY_CONDITIONS {
+        return conditions;
+    }
+    let rest = conditions.split_off(MAX_REPLY_CONDITIONS - 1);
+    let severity = rest
+        .iter()
+        .map(|condition| condition.severity)
+        .max()
+        .unwrap_or(Severity::Info);
+    let count = rest
+        .iter()
+        .fold(0u32, |sum, condition| sum.saturating_add(condition.count));
+    conditions.push(
+        Condition::new(
+            severity,
+            code::CONDITIONS_TRUNCATED,
+            format!("{} additional warnings omitted", rest.len()),
+        )
+        .with_count(count),
+    );
+    conditions
 }
 
 #[cfg(test)]
@@ -367,6 +444,30 @@ mod tests {
     use crate::windows::delta::Delta;
     use std::path::Path;
 
+    fn denied(path: &str) -> Condition {
+        Condition::warning(
+            code::SCAN_ACCESS_DENIED,
+            format!("cannot scan {path}: Access is denied"),
+        )
+        .with_path(path)
+    }
+
+    fn finished(complete: bool, conditions: Vec<Condition>) -> FullScan {
+        FullScan {
+            index: new_index_cell(SearchIndex::new(vec![entry("C:\\w\\a.txt")])),
+            conditions,
+            complete,
+            rescan_reason: None,
+        }
+    }
+
+    fn codes(conditions: &[Condition]) -> Vec<&str> {
+        conditions
+            .iter()
+            .map(|condition| condition.code.as_str())
+            .collect()
+    }
+
     #[test]
     fn path_issues_clear_when_the_path_is_indexed_or_removed() {
         let mut state = State::new(vec![entry("C:\\w\\a.txt"), entry("C:\\w\\b.txt")]);
@@ -374,16 +475,16 @@ mod tests {
         assert!(state.complete());
 
         let mut delta = Delta::default();
-        delta.issue(Path::new("C:\\w\\a.txt"), "access denied".into());
-        delta.issue(Path::new("C:\\w\\b.txt"), "access denied".into());
+        delta.issue(Path::new("C:\\w\\a.txt"), denied("C:\\w\\a.txt"));
+        delta.issue(Path::new("C:\\w\\b.txt"), denied("C:\\w\\b.txt"));
         state.apply_delta(delta.finish());
         assert!(!state.complete());
-        assert_eq!(state.warnings().len(), 2);
+        assert_eq!(state.conditions().len(), 2);
 
         let mut delta = Delta::default();
         delta.upsert(entry("C:\\W\\A.TXT"));
         state.apply_delta(delta.finish());
-        assert_eq!(state.warnings(), vec!["access denied".to_string()]);
+        assert_eq!(state.conditions(), vec![denied("C:\\w\\b.txt")]);
 
         let mut delta = Delta::default();
         delta.remove(Path::new("C:\\w"));
@@ -396,8 +497,9 @@ mod tests {
     fn a_loading_state_answers_as_incomplete_until_the_cache_is_published() {
         let mut state = State::loading();
         let response = state.query(&SearchRequest::default()).unwrap();
-        assert!(response.entries.is_empty() && !response.complete);
-        assert_eq!(response.warnings.len(), 1);
+        assert!(response.entries.is_empty() && !response.complete && response.indexing);
+        assert_eq!(codes(&response.conditions), [code::INDEX_LOADING]);
+        assert_eq!(response.conditions[0].severity, Severity::Info);
         assert!(response.warnings[0].contains("loading the cached index"));
 
         state.publish_cached(SearchIndex::new(vec![entry("C:\\w\\a.txt")]));
@@ -405,7 +507,7 @@ mod tests {
         assert_eq!(response.entries.len(), 1);
         // Still incomplete: no scan has confirmed the cache yet.
         assert!(!response.complete);
-        assert!(response.warnings.is_empty());
+        assert!(response.warnings.is_empty() && response.conditions.is_empty());
     }
 
     #[test]
@@ -421,20 +523,97 @@ mod tests {
 
         state.begin_full_scan();
         assert!(indexing(&state));
-        state.finish_full_scan(FullScan {
-            index: new_index_cell(SearchIndex::new(vec![entry("C:\\w\\a.txt")])),
-            warnings: vec!["cannot scan C:\\w\\private: Access is denied".into()],
-            notices: Vec::new(),
-            complete: false,
-            rescan_reason: None,
-            persist_error: None,
-        });
+        state.finish_full_scan(finished(false, vec![denied("C:\\w\\private")]));
         // A folder that cannot be read: incomplete, but nothing is under way.
         let response = state.query(&SearchRequest::default()).unwrap();
         assert!(!response.complete && !response.indexing);
+        assert_eq!(codes(&response.conditions), [code::SCAN_ACCESS_DENIED]);
 
         state.publish_partial(SearchIndex::new(Vec::new()));
         assert!(indexing(&state));
+    }
+
+    /// `complete` is: not indexing, the last scan complete, and no
+    /// condition of severity warning or above that is not the store's.
+    #[test]
+    fn completeness_is_derived_from_indexing_the_scan_and_the_conditions() {
+        let path_issue = |state: &mut State| {
+            let mut delta = Delta::default();
+            delta.issue(Path::new("C:\\w\\x"), denied("C:\\w\\x"));
+            state.apply_delta(delta.finish());
+        };
+        let notice = |state: &mut State| {
+            state.set_issue(
+                format!("{NON_UNICODE_NOTICE}c:"),
+                Some(Condition::info(code::SCAN_NON_UNICODE, "skipped 2 entries")),
+            );
+        };
+        for scanning in [false, true] {
+            for loading in [false, true] {
+                for replaying in [false, true] {
+                    for with_path_issue in [false, true] {
+                        for with_notice in [false, true] {
+                            let mut state = State::new(vec![entry("C:\\w\\a.txt")]);
+                            state.finish_full_scan(finished(true, Vec::new()));
+                            if scanning {
+                                state.begin_full_scan();
+                            }
+                            if loading {
+                                state.issues.insert(
+                                    LOADING_ISSUE.into(),
+                                    Condition::info(code::INDEX_LOADING, "loading"),
+                                );
+                            }
+                            if replaying {
+                                state.resume(None);
+                            }
+                            if with_path_issue {
+                                path_issue(&mut state);
+                            }
+                            if with_notice {
+                                notice(&mut state);
+                            }
+                            let response = state.query(&SearchRequest::default()).unwrap();
+                            let indexing = scanning || loading || replaying;
+                            let case = format!(
+                                "scanning {scanning}, loading {loading}, replaying {replaying}, \
+                                 path issue {with_path_issue}, notice {with_notice}"
+                            );
+                            assert_eq!(response.indexing, indexing, "{case}");
+                            assert_eq!(response.complete, !indexing && !with_path_issue, "{case}");
+                            // The relation, from the list itself.
+                            let gap = response.conditions.iter().any(is_gap);
+                            assert_eq!(response.complete, !indexing && !gap, "{case}");
+                            assert_eq!(state.status().complete, response.complete, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_failing_store_is_reported_but_leaves_the_index_complete() {
+        let mut state = State::new(vec![entry("C:\\w\\a.txt")]);
+        state.finish_full_scan(finished(true, Vec::new()));
+        state.set_issue(
+            PERSIST_ISSUE,
+            Some(Condition::error(code::STORE_WRITE_FAILED, "cannot persist")),
+        );
+        state.set_issue(
+            CORRUPT_ISSUE,
+            Some(Condition::warning(code::STORE_CORRUPT, "set aside")),
+        );
+        let response = state.query(&SearchRequest::default()).unwrap();
+        assert!(response.complete);
+        assert_eq!(
+            codes(&response.conditions),
+            [code::STORE_WRITE_FAILED, code::STORE_CORRUPT]
+        );
+        assert!(!state.needs_reconciliation());
+        // A full scan does not settle the store's conditions.
+        state.finish_full_scan(finished(true, Vec::new()));
+        assert_eq!(state.conditions().len(), 2);
     }
 
     #[test]
@@ -446,23 +625,41 @@ mod tests {
         assert!(!state.needs_reconciliation());
 
         // The store is retried on its own, and a replay is under way.
-        state.set_issue(PERSIST_ISSUE, Some("cannot persist".into()));
-        state.set_issue(REPLAY_ISSUE, Some("replaying".into()));
+        state.set_issue(
+            PERSIST_ISSUE,
+            Some(Condition::warning(
+                code::STORE_WRITE_FAILED,
+                "cannot persist",
+            )),
+        );
+        state.set_issue(
+            REPLAY_ISSUE,
+            Some(Condition::info(code::INDEX_REPLAYING, "replaying")),
+        );
         assert!(!state.complete());
         assert!(!state.needs_reconciliation());
         // Notices describe policy, not a gap.
-        state.set_notice("non-unicode:c:", Some("skipped 2 entries".into()));
+        state.set_issue(
+            "non-unicode:c:",
+            Some(Condition::info(code::SCAN_NON_UNICODE, "skipped 2 entries")),
+        );
         assert!(!state.needs_reconciliation());
 
-        state.set_issue(format!("{JOURNAL_ISSUE}c:"), Some("3 unplaced".into()));
+        state.set_issue(
+            format!("{JOURNAL_ISSUE}c:"),
+            Some(Condition::warning(code::JOURNAL_UNPLACEABLE, "3 unplaced")),
+        );
         assert!(state.needs_reconciliation());
         state.set_issue(format!("{JOURNAL_ISSUE}c:"), None);
-        state.set_issue(format!("{WATCH_ISSUE}d:/data"), Some("cannot watch".into()));
+        state.set_issue(
+            format!("{WATCH_ISSUE}d:/data"),
+            Some(Condition::warning(code::WATCH_UNAVAILABLE, "cannot watch")),
+        );
         assert!(state.needs_reconciliation());
         state.set_issue(format!("{WATCH_ISSUE}d:/data"), None);
 
         let mut delta = Delta::default();
-        delta.issue(Path::new("C:\\w\\b.txt"), "access denied".into());
+        delta.issue(Path::new("C:\\w\\b.txt"), denied("C:\\w\\b.txt"));
         state.apply_delta(delta.finish());
         assert!(state.needs_reconciliation());
     }
@@ -479,14 +676,7 @@ mod tests {
         assert_eq!(state.status().last_full_scan_unix, None);
         assert!(state.status().last_update_unix.is_some());
 
-        state.finish_full_scan(FullScan {
-            index: new_index_cell(SearchIndex::new(Vec::new())),
-            warnings: Vec::new(),
-            notices: Vec::new(),
-            complete: true,
-            rescan_reason: None,
-            persist_error: None,
-        });
+        state.finish_full_scan(finished(true, Vec::new()));
         let status = state.status();
         assert!(status.last_full_scan_unix.is_some());
         assert_eq!(status.last_update_unix, status.last_full_scan_unix);
@@ -495,34 +685,88 @@ mod tests {
     #[test]
     fn notices_are_reported_without_making_the_index_incomplete() {
         let mut state = State::new(vec![entry("C:\\w\\a.txt")]);
-        state.scan_complete = true;
-        state.scan_notices = vec!["skipped 1 entry with a non-Unicode name".into()];
-        state.set_notice("non-unicode:c:", Some("skipped 2 changed entries".into()));
+        state.finish_full_scan(finished(
+            true,
+            vec![Condition::info(
+                code::SCAN_NON_UNICODE,
+                "skipped 1 entry with a non-Unicode name",
+            )],
+        ));
+        state.set_issue(
+            "non-unicode:c:",
+            Some(Condition::info(
+                code::SCAN_NON_UNICODE,
+                "skipped 2 changed entries",
+            )),
+        );
         let mut delta = Delta::default();
-        delta.notice(Path::new("C:\\w"), "skipped an entry under C:\\w".into());
+        delta.notice(
+            Path::new("C:\\w"),
+            Condition::info(code::SCAN_NON_UNICODE, "skipped an entry under C:\\w"),
+        );
         state.apply_delta(delta.finish());
         assert!(state.complete());
-        assert_eq!(state.warnings().len(), 3);
+        let status = state.status();
+        assert_eq!(status.warnings.len(), 3);
+        assert!(status
+            .conditions
+            .iter()
+            .all(|condition| condition.severity == Severity::Info));
     }
 
     #[test]
-    fn warnings_beyond_the_limit_are_counted_instead_of_listed() {
-        let many: Vec<String> = (0..40).map(|i| format!("warning {i}")).collect();
-        let scan = bounded_warnings(many.clone());
-        assert_eq!(scan.len(), MAX_STATUS_WARNINGS);
-        assert_eq!(
-            scan[..MAX_STATUS_WARNINGS - 1],
-            many[..MAX_STATUS_WARNINGS - 1]
-        );
-        assert_eq!(scan.last().unwrap(), "9 additional warnings omitted");
-        assert_eq!(bounded_warnings(many[..32].to_vec()), many[..32]);
-
-        // Status warnings combine sources under the same limit.
+    fn many_conditions_of_one_code_become_a_few_paths_and_a_count() {
+        let many: Vec<Condition> = (0..1000).map(|i| denied(&format!("C:\\w\\{i}"))).collect();
         let mut state = State::new(Vec::new());
-        state.scan_warnings = scan;
-        state.set_issue("persist", Some("cannot persist".into()));
-        let warnings = state.warnings();
-        assert_eq!(warnings.len(), MAX_STATUS_WARNINGS);
-        assert_eq!(warnings.last().unwrap(), "2 additional warnings omitted");
+        state.finish_full_scan(finished(false, many));
+        state.set_issue(
+            "non-unicode:c:",
+            Some(Condition::info(code::SCAN_NON_UNICODE, "skipped")),
+        );
+        let conditions = state.conditions();
+        assert_eq!(conditions.len(), MAX_CONDITIONS_PER_CODE + 2);
+        assert!(conditions[..MAX_CONDITIONS_PER_CODE]
+            .iter()
+            .all(|condition| condition.path.is_some() && condition.count == 1));
+        let rest = &conditions[MAX_CONDITIONS_PER_CODE];
+        assert_eq!(rest.code, code::SCAN_ACCESS_DENIED);
+        assert_eq!(rest.severity, Severity::Warning);
+        assert_eq!(rest.count as usize, 1000 - MAX_CONDITIONS_PER_CODE);
+        assert_eq!(rest.path, None);
+        // Info comes after the warnings.
+        assert_eq!(conditions.last().unwrap().code, code::SCAN_NON_UNICODE);
+        assert!(!state.complete());
+    }
+
+    #[test]
+    fn conditions_beyond_the_limit_are_counted_instead_of_listed() {
+        // Forty distinct codes: none aggregates, so the reply bound applies.
+        let codes: Vec<String> = (0..40).map(|i| format!("test.code_{i}")).collect();
+        let many: Vec<Condition> = codes
+            .iter()
+            .map(|code| Condition::info(code, format!("notice {code}")))
+            .collect();
+        let mut state = State::new(Vec::new());
+        state.finish_full_scan(finished(true, many));
+        state.set_issue(
+            PERSIST_ISSUE,
+            Some(Condition::warning(
+                code::STORE_WRITE_FAILED,
+                "cannot persist",
+            )),
+        );
+        let status = state.status();
+        assert_eq!(status.conditions.len(), MAX_REPLY_CONDITIONS);
+        assert_eq!(status.warnings.len(), MAX_REPLY_CONDITIONS);
+        // The warning comes first, whatever its source.
+        assert_eq!(status.conditions[0].code, code::STORE_WRITE_FAILED);
+        let truncated = status.conditions.last().unwrap();
+        assert_eq!(truncated.code, code::CONDITIONS_TRUNCATED);
+        assert_eq!(truncated.count, 41 - (MAX_REPLY_CONDITIONS as u32 - 1));
+        assert_eq!(truncated.severity, Severity::Info);
+        assert_eq!(
+            status.warnings.last().unwrap(),
+            &format!("{} additional warnings omitted", truncated.count)
+        );
     }
 }
