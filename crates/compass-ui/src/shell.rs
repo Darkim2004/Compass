@@ -229,7 +229,9 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         Err(error) => notices.push(format!("searching is unavailable: {error}")),
     }
     if let Err(error) = forbid_resizing(&window) {
-        notices.push(format!("the window's edges may still resize it: {error}"));
+        notices.push(format!(
+            "the window's edges may still resize it, and Alt may swallow the next key: {error}"
+        ));
     }
     let backdrop = windows_version::OsVersion::current().build >= WINDOWS_11_BUILD;
     if backdrop {
@@ -629,6 +631,8 @@ fn set_fixed_size(window: &WebviewWindow, height: f64) -> tauri::Result<()> {
 ///   filtered: every sizing answer becomes `HTBORDER`, an edge that does not
 ///   size.
 ///
+/// The same subclass keeps the window out of menu mode (`opens_menu`).
+///
 /// Must run on the thread that created the window (setup does).
 fn forbid_resizing(window: &WebviewWindow) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
@@ -646,18 +650,30 @@ fn forbid_resizing(window: &WebviewWindow) -> Result<(), String> {
         if !child.is_null() {
             DestroyWindow(child);
         }
-        if SetWindowSubclass(hwnd, Some(no_sizing_edges), NO_SIZING_SUBCLASS, 0) == 0 {
+        if SetWindowSubclass(hwnd, Some(window_messages), WINDOW_SUBCLASS, 0) == 0 {
             return Err("SetWindowSubclass failed".into());
         }
     }
     Ok(())
 }
 
-/// The id of `no_sizing_edges` among the window's subclasses.
-const NO_SIZING_SUBCLASS: usize = 0x436f_6d70; // "Comp"
+/// The id of `window_messages` among the window's subclasses.
+const WINDOW_SUBCLASS: usize = 0x436f_6d70; // "Comp"
 
-/// Answer `HTBORDER` wherever the window would offer to be sized.
-unsafe extern "system" fn no_sizing_edges(
+/// Whether a message would put the window in menu mode: `SC_KEYMENU`, which
+/// `DefWindowProc` sends when Alt is pressed and released alone in the window
+/// (or with a mnemonic key). The window has no menu, so menu mode only
+/// swallowed the next key: an Alt press that reached the shown window, during
+/// the Alt+Space hotkey for instance, lost the first character typed (#44).
+/// The low four bits of `wparam` are used by the system and ignored.
+fn opens_menu(message: u32, wparam: usize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_SYSCOMMAND};
+    message == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_KEYMENU as usize
+}
+
+/// Answer `HTBORDER` wherever the window would offer to be sized, and drop
+/// what would enter menu mode.
+unsafe extern "system" fn window_messages(
     hwnd: windows_sys::Win32::Foundation::HWND,
     message: u32,
     wparam: windows_sys::Win32::Foundation::WPARAM,
@@ -669,6 +685,10 @@ unsafe extern "system" fn no_sizing_edges(
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         HTBORDER, HTBOTTOMRIGHT, HTLEFT, WM_NCHITTEST,
     };
+    if opens_menu(message, wparam) {
+        // Handled: a WM_SYSCOMMAND handler returns zero.
+        return 0;
+    }
     // SAFETY: forwarding the message unchanged to the next handler.
     let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     // HTLEFT (10) to HTBOTTOMRIGHT (17) are the sizing edges and corners.
@@ -855,6 +875,23 @@ mod tests {
             browser_arguments(Some(" 9333 ")),
             (format!("{DEFAULT} --remote-debugging-port=9333"), None)
         );
+    }
+
+    #[test]
+    fn only_the_key_menu_command_is_dropped() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SC_CLOSE, SC_KEYMENU, SC_MOVE, WM_KEYUP, WM_SYSCOMMAND, WM_SYSKEYUP,
+        };
+        let key_menu = SC_KEYMENU as usize;
+        // The system's low bits, as in a real lone Alt tap, change nothing.
+        assert!(opens_menu(WM_SYSCOMMAND, key_menu));
+        assert!(opens_menu(WM_SYSCOMMAND, key_menu | 0x2));
+        // Alt+F4 and the other commands keep working.
+        assert!(!opens_menu(WM_SYSCOMMAND, SC_CLOSE as usize));
+        assert!(!opens_menu(WM_SYSCOMMAND, SC_MOVE as usize | 0x2));
+        // The keys themselves still reach the page.
+        assert!(!opens_menu(WM_SYSKEYUP, key_menu));
+        assert!(!opens_menu(WM_KEYUP, key_menu));
     }
 
     #[test]

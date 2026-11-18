@@ -1,8 +1,12 @@
 // The window's behaviour against the fixture host: sizes, keys, mouse, the
 // states of the results area, failed actions, Esc, reopening.
 // `node check-window.mjs [screenshot.png]`, after `start.ps1`.
-import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { connect, check, finish, sleep, FIXTURE } from './lib.mjs'
+
+const SCRIPTS = dirname(fileURLToPath(import.meta.url))
 
 const p = await connect()
 const metrics = () =>
@@ -26,6 +30,16 @@ let s = await p.state()
 let m = await metrics()
 check(!s.expanded && m.h === 56 && s.rows.length === 0, 'empty query: collapsed, bar only (56 px)', { s, m })
 check(m.focus === 'compass-input', 'the input has the focus')
+
+// A lone Alt press in the window does not enter menu mode, which swallowed the
+// next key (#44). `keymenu.ps1` posts the command it produces; no key is typed.
+const menu = JSON.parse(
+  spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(SCRIPTS, 'keymenu.ps1')], { encoding: 'utf8' })
+    .stdout.trim()
+    .split(/\r?\n/)
+    .pop(),
+)
+check(menu.visible && (menu.after & 0x4) === 0, 'SC_KEYMENU (a lone Alt press) does not enter menu mode', menu)
 
 // Typing.
 await p.type('note')
