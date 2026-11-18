@@ -2,7 +2,8 @@
 //!
 //! `Shell` is the real `Source`: the Start menu's app list
 //! (`shell:AppsFolder`), package manifests, the execution aliases and the
-//! Start Menu shortcuts. `CatalogHandle` owns one builder thread. It builds
+//! Start Menu shortcuts; with `FIXTURE_VARIABLE` set, a fixture folder's
+//! shortcuts alone. `CatalogHandle` owns one builder thread. It builds
 //! once at startup and again when the catalog has grown stale and the window
 //! is shown. A build never blocks searching or showing: until the first
 //! one ends, the catalog is empty and the launcher works as before.
@@ -35,14 +36,30 @@ use windows::Win32::UI::Shell::{
 /// How old a catalog may be before showing the window rebuilds it.
 const STALE_AFTER: Duration = Duration::from_secs(600);
 
+/// For the window scripts (DEVELOPMENT.md): a folder that replaces the
+/// machine's Start menu. The catalog then holds only the apps its shortcuts
+/// make (`shortcut::as_apps`), so the scripts' results do not depend on what
+/// the machine has installed. Unset, the catalog is the machine's.
+pub const FIXTURE_VARIABLE: &str = "COMPASS_UI_CATALOG_FOLDER";
+
 /// The Shell, the file system and the user's environment.
 pub struct Shell {
     aliases: Option<PathBuf>,
     shortcuts: Vec<Root>,
+    /// The fixture folder of `FIXTURE_VARIABLE`: the app list is made from
+    /// `shortcuts` rather than read from `shell:AppsFolder`.
+    apps_from_shortcuts: bool,
 }
 
 impl Shell {
     pub fn new() -> Self {
+        if let Some(folder) = fixture_folder() {
+            return Self {
+                aliases: None,
+                shortcuts: vec![Root { folder, depth: 12 }],
+                apps_from_shortcuts: true,
+            };
+        }
         let under = |variable: &str, rest: &str| {
             std::env::var_os(variable).map(|base| PathBuf::from(base).join(rest))
         };
@@ -72,8 +89,16 @@ impl Shell {
             .into_iter()
             .flatten()
             .collect(),
+            apps_from_shortcuts: false,
         }
     }
+}
+
+/// The folder `FIXTURE_VARIABLE` names, if it is set and not empty.
+fn fixture_folder() -> Option<PathBuf> {
+    std::env::var_os(FIXTURE_VARIABLE)
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from)
 }
 
 impl Shell {
@@ -94,6 +119,9 @@ impl Shell {
             });
         }
         // A folder for each package registered for this user.
+        if self.apps_from_shortcuts {
+            return folders;
+        }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             folders.push(Watched {
                 folder: PathBuf::from(local).join("Packages"),
@@ -115,6 +143,9 @@ fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
 
 impl Source for Shell {
     fn apps(&mut self, problems: &mut Vec<String>) -> Vec<ShellApp> {
+        if self.apps_from_shortcuts {
+            return shortcut::as_apps(&shortcut::read_all(&self.shortcuts, problems));
+        }
         match apps_folder(problems) {
             Ok(apps) => apps,
             Err(error) => {
@@ -272,6 +303,12 @@ struct State {
 impl CatalogHandle {
     /// Start the builder thread; it builds the first catalog at once.
     pub fn start() -> std::io::Result<Self> {
+        if let Some(folder) = fixture_folder() {
+            compass_log::info(&format!(
+                "the app catalog holds only the shortcuts of {} ({FIXTURE_VARIABLE})",
+                folder.display()
+            ));
+        }
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 catalog: Arc::new(Catalog::default()),

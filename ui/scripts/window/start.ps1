@@ -10,9 +10,15 @@
 #
 # -Pipe: use a host that is already running on that pipe (a real index, for
 # bench.mjs) instead of starting the fixture host.
+#
+# With the fixture host, the launcher's app catalog is the fixture's Start Menu
+# folder alone (COMPASS_UI_CATALOG_FOLDER), so the checks do not depend on the
+# applications this machine has installed (#56). -RealCatalog keeps the
+# machine's catalog; so does -Pipe, whose real index goes with it.
 param(
     [string]$Pipe = '',
-    [int]$Port = 9333
+    [int]$Port = 9333,
+    [switch]$RealCatalog
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
@@ -38,6 +44,10 @@ if (-not (Test-Path $fixture)) {
 }
 New-Item -ItemType Directory -Force (Join-Path $test 'data'), (Join-Path $test 'bin') | Out-Null
 
+$env:COMPASS_UI_CATALOG_FOLDER = ''
+if ($Pipe -eq '' -and -not $RealCatalog) {
+    $env:COMPASS_UI_CATALOG_FOLDER = Join-Path $fixture 'Start Menu\Programs'
+}
 if ($Pipe -eq '') {
     $Pipe = '\\.\pipe\Compass.UiTest'
     $env:COMPASS_DATA_DIR = Join-Path $test 'data'
@@ -59,4 +69,5 @@ $env:COMPASS_UI_DEVTOOLS_PORT = "$Port"
 $launcher = Start-Process -FilePath "$test\bin\compass-ui.exe" -PassThru
 Set-Content -LiteralPath "$test\ui.pid" -Value $launcher.Id -Encoding ascii
 Start-Sleep -Seconds 3
-"launcher $($launcher.Id) on $Pipe, DevTools port $Port"
+$catalog = if (-not [string]::IsNullOrEmpty($env:COMPASS_UI_CATALOG_FOLDER)) { 'the fixture catalog' } else { "this machine's catalog" }
+"launcher $($launcher.Id) on $Pipe, DevTools port $Port, $catalog"

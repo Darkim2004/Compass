@@ -60,6 +60,38 @@ pub fn expand_variables(text: &str, lookup: impl Fn(&str) -> Option<String>) -> 
     out
 }
 
+/// The app list the Shell would show if `shortcuts` were the whole Start
+/// menu: each shortcut to a program is a desktop app, named after the
+/// shortcut, with the program and arguments it starts, and launched by the
+/// program's path (`shell:AppsFolder\C:\...\app.exe`). For the fixture
+/// catalog of the window scripts (`discover::FIXTURE_VARIABLE`); unlike the
+/// Shell it does not merge shortcuts with the same target.
+pub fn as_apps(shortcuts: &[Shortcut]) -> Vec<super::ShellApp> {
+    shortcuts
+        .iter()
+        .filter(|shortcut| !shortcut.target.is_empty())
+        .map(|shortcut| {
+            let file = shortcut.path.rsplit(['\\', '/']).next().unwrap_or_default();
+            let name = match file.len().checked_sub(4) {
+                Some(end)
+                    if file.is_char_boundary(end) && file[end..].eq_ignore_ascii_case(".lnk") =>
+                {
+                    &file[..end]
+                }
+                _ => file,
+            };
+            super::ShellApp {
+                name: name.to_string(),
+                parsing_name: shortcut.target.clone(),
+                aumid: shortcut.aumid.clone(),
+                target: Some(shortcut.target.clone()),
+                arguments: shortcut.arguments.clone(),
+                install_path: None,
+            }
+        })
+        .collect()
+}
+
 /// Every shortcut under `roots`, read without resolving it (no search for
 /// a moved target, no network). The calling thread must be in a COM
 /// apartment. A shortcut that cannot be read is noted and skipped.

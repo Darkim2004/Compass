@@ -10,9 +10,9 @@ import net from 'node:net'
 const PIPE = '\\\\.\\pipe\\Compass.UiTest'
 const p = await connect()
 
-// The queries match a fixture file and, being that specific, no application
-// (the catalog is this machine's: `report` alone finds AMD's Bug Report Tool):
-// with the host down, an application would still be shown.
+// The queries match a fixture file and no application (the catalog is the
+// fixture's Start Menu, start.ps1): with the host down, an application would
+// still be shown.
 p.show()
 await p.set('')
 let s = await p.set('q3 report')
@@ -29,12 +29,11 @@ await p.type('s')
 s = await p.until((x) => x.status === 'not_running', 'the not running row', 5000)
 check(s.statusRow === 'The Compass service is not running', `"not running" row ${Date.now() - started} ms after typing with the host stopped`, s.statusRow)
 
-// Applications do not need the service (issue #16): every Windows has a
-// Notepad in its Start menu.
+// Applications do not need the service (issue #16): the fixture's app.
 await p.set('notepad')
 s = await p.until((x) => x.status === 'ok' && !x.pending, 'applications without the service', 5000).catch((e) => ({ error: String(e) }))
 check(
-  s.rows?.some((path) => path.startsWith('shell:AppsFolder\\')) &&
+  s.rows?.join() === `shell:AppsFolder\\${FIXTURE}\\Projects\\alpha\\notepad-copy.exe` &&
     s.footerWarning === 'The Compass service is not running: only applications are shown',
   'with the host stopped, an application query shows the application and why files are missing',
   s,
