@@ -669,6 +669,7 @@ mod windows {
     const FSCTL_ENUM_USN_DATA: u32 = ctl_code(44, METHOD_NEITHER);
     const FSCTL_READ_USN_JOURNAL: u32 = ctl_code(46, METHOD_NEITHER);
     const FSCTL_QUERY_USN_JOURNAL: u32 = ctl_code(61, METHOD_BUFFERED);
+    const FSCTL_READ_FILE_USN_DATA: u32 = ctl_code(58, METHOD_NEITHER);
     const FSCTL_QUERY_FILE_LAYOUT: u32 = ctl_code(157, METHOD_NEITHER);
     const QUERY_FILE_LAYOUT_RESTART: u32 = 0x1;
     const QUERY_FILE_LAYOUT_INCLUDE_NAMES: u32 = 0x2;
@@ -1314,6 +1315,41 @@ mod windows {
         }
         Ok(((info.index_high as u64) << 32) | info.index_low as u64)
     }
+    /// The file ID of the file behind `handle` and of the directory that
+    /// holds the name it was opened by, from the file's USN record
+    /// (`FSCTL_READ_FILE_USN_DATA`), without opening anything else. `None`
+    /// where the file system keeps no such record in version 2 (anything
+    /// but NTFS).
+    fn own_file_ref(handle: Handle) -> Option<FileRef> {
+        // A record's header and a name of the longest length fit.
+        let mut buffer = vec![0u8; 1024];
+        let mut returned = 0u32;
+        // SAFETY: `handle` is open, `buffer` outlives the synchronous call
+        // and its length is the one passed; the control code takes no input.
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_READ_FILE_USN_DATA,
+                null_mut(),
+                0,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                &mut returned,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let record = parse_records(buffer.get(..returned as usize)?)
+            .ok()?
+            .into_iter()
+            .next()?;
+        Some(FileRef {
+            id: record.id,
+            parent: record.parent,
+        })
+    }
     pub fn file_reference_number(path: &Path) -> Result<u64> {
         file_reference(open_path(path)?.0)
     }
@@ -1596,10 +1632,18 @@ mod windows {
         let listable = metadata.is_dir()
             || (metadata.file_type().is_symlink()
                 && fs::metadata(root).is_ok_and(|target| target.is_dir()));
-        sink(
-            super::entry_from_metadata(root_text.clone(), name, &metadata),
-            None,
-        );
+        let entry = super::entry_from_metadata(root_text.clone(), name, &metadata);
+        // A directory root is reported once it is open, with its file ID,
+        // like every entry below it (issue #53). A root that is a link is
+        // not: the handle is the target's, and the target's ID is not the
+        // ID of the name the root has. Nor is a volume's root, which has no
+        // parent and which callers know by its ID already.
+        let mut unopened_root = if metadata.is_dir() && root.parent().is_some() {
+            Some(entry)
+        } else {
+            sink(entry, None);
+            None
+        };
         if !listable {
             return true;
         }
@@ -1635,10 +1679,16 @@ mod windows {
             let handle = match open_directory(&directory.path) {
                 Ok(handle) => handle,
                 Err(error) => {
+                    if let Some(entry) = unopened_root.take() {
+                        sink(entry, None);
+                    }
                     report(error, result);
                     continue;
                 }
             };
+            if let Some(entry) = unopened_root.take() {
+                sink(entry, own_file_ref(handle.as_raw_handle() as Handle));
+            }
             let own_id = directory
                 .id
                 .or_else(|| file_reference(handle.as_raw_handle() as Handle).ok());
@@ -2050,6 +2100,7 @@ mod windows {
             assert_eq!(super::FSCTL_ENUM_USN_DATA, 0x0009_00B3);
             assert_eq!(super::FSCTL_READ_USN_JOURNAL, 0x0009_00BB);
             assert_eq!(super::FSCTL_QUERY_USN_JOURNAL, 0x0009_00F4);
+            assert_eq!(super::FSCTL_READ_FILE_USN_DATA, 0x0009_00EB);
             assert_eq!(super::FSCTL_QUERY_FILE_LAYOUT, 0x0009_0277);
             assert_eq!(std::mem::size_of::<super::QueryFileLayoutInput>(), 32);
         }
@@ -2293,6 +2344,47 @@ mod scan_tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_root_that_is_a_junction_is_walked_without_the_targets_file_reference() {
+        use super::{file_reference_number, scan_each_with_refs, FileRef};
+        use std::process::Command;
+        use std::sync::atomic::AtomicBool;
+
+        let temp = TempTree::new();
+        let target = temp.path().join("target");
+        let junction = temp.path().join("junction");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("a.txt"), "a").unwrap();
+        let output = Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .expect("run mklink to create a test junction");
+        assert!(
+            output.status.success(),
+            "could not create test junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let mut seen: Vec<(String, Option<FileRef>)> = Vec::new();
+        scan_each_with_refs(
+            std::slice::from_ref(&junction),
+            &[],
+            &AtomicBool::new(false),
+            |entry, file| seen.push((entry.name, file)),
+        )
+        .unwrap();
+        // The root's name is the junction's, so the target directory's ID
+        // would give that directory a second name; the entries in it are
+        // still listed in the target.
+        assert_eq!(seen[0], ("junction".to_owned(), None));
+        let target_id = file_reference_number(&target).unwrap();
+        assert_eq!(seen[1].0, "a.txt");
+        assert_eq!(seen[1].1.map(|file| file.parent), Some(target_id));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn scan_prunes_and_does_not_follow_excluded_junctions() {
         use std::process::Command;
 
@@ -2368,7 +2460,15 @@ mod scan_tests {
         let root_id = file_reference_number(&root).unwrap();
         let sub_id = file_reference_number(&sub).unwrap();
         let reference = |name: &str| seen[name].1.expect("a file reference");
-        assert_eq!(seen["root"].1, None);
+        // The root too, so that the names directly in it are recognized as
+        // the ones the walk indexed (issue #53).
+        assert_eq!(
+            reference("root"),
+            FileRef {
+                id: root_id,
+                parent: file_reference_number(temp.path()).unwrap()
+            }
+        );
         assert_eq!(
             reference("sub"),
             FileRef {
