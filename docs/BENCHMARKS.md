@@ -34,6 +34,47 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Hard links named outside the roots (2026-11-18)
+
+Issue #37: a full scan now also reads the volume's file layout
+(`FSCTL_QUERY_FILE_LAYOUT` with names), so that a file whose other names
+are all outside the roots is read from its own record. Measured on the test
+VM (Windows 11, 6 logical processors, 3.3 GiB, the C: volume with 476,000
+MFT records), installed service, release builds of `main` and of the change,
+back to back, with each configuration run as `main`, change, change, `main`.
+
+The two enumerations alone (a standalone program, four alternating runs, 1
+MiB buffers):
+
+| Pass over the MFT | Time | Names | Peak private |
+| --- | ---: | ---: | ---: |
+| `FSCTL_ENUM_USN_DATA` | 787-815 ms | 476,161, one per file | 124 MiB |
+| `FSCTL_QUERY_FILE_LAYOUT` with names | 917-971 ms | 815,026: 284,541 DOS aliases, 91,767 names of 37,461 files with several | 160 MiB |
+
+The program keeps every name; the service keeps only the 91,767 names of
+files with several. The buffer size (64 KiB to 4 MiB) changes nothing. The
+enumeration always reported a file's first name and never a second one.
+
+Full scans (the first scan after installing, and `compass index rebuild`):
+
+| Roots | Build | Names searchable | First scan | Rebuild | Peak private |
+| --- | --- | ---: | ---: | ---: | ---: |
+| whole drive, 530,600 entries | `main` | 2.63 s | 11.30 s | 10.18-10.20 s | 217 MiB |
+| | change | 2.55-2.62 s | 11.46-11.49 s | 10.03-10.28 s | 229 MiB |
+| `C:\Windows\System32`, `C:\Users`, 120,700 entries | `main` | 1.87 s | 5.18-5.24 s | 4.46-4.47 s | 147-149 MiB |
+| | change | 1.82-1.83 s | 5.39-5.46 s | 4.76 s | 157-159 MiB |
+
+(`main`'s first whole-drive run, 23.5 s with a cold file cache, is left out.)
+The layout pass takes 0.85-0.95 s on its own thread while the walk runs. On a
+whole drive the walk takes 5 s and hides it; with smaller roots the walk
+takes 0.7 s and the scan waits about 0.3 s for it. Peak memory rises by about
+10 MiB, the names held until they are adopted. With the smaller roots the
+change finds 20 more files with several names (14,715 read by ID against
+14,695); their listings happened to be current, so the indexed System32
+metadata was identical. Started before the enumeration instead, the two
+passes slowed each other to 1.5-1.6 s each and names became searchable
+0.7 s later, so the pass starts after the early publish.
+
 ## Ranked search (2026-11-14)
 
 `benchmark_one_million_entries` also prints ranked fuzzy searches
