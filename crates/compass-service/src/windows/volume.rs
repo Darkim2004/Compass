@@ -9,7 +9,7 @@
 
 use super::state::{read_index, write_index, IndexCell};
 use compass_core::{attribute, Entry, FileName, NameVisitor, NoPath, SearchIndex, VolumeId};
-use compass_windows::{path_from_file_reference, FileRef, VolumeSnapshot};
+use compass_windows::{path_from_file_reference, FileRef, NtfsRecord, VolumeSnapshot};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -58,8 +58,9 @@ pub(super) enum Unplaced {
 /// resolve.
 ///
 /// A file with hard links has several names. MFT enumeration reports one
-/// name per file; the others are learned from the directory walk of a full
-/// scan and from journal records as they appear.
+/// name per file; the others are learned from the directory walk and the
+/// volume's file layout during a full scan, and from journal records as
+/// they appear.
 ///
 /// Every method takes the index's lock for itself, briefly, and none is
 /// called with it held: reading the file system happens in between, and
@@ -430,6 +431,29 @@ impl VolumeTree {
         several
     }
 
+    /// Take over every name of the files with several that `linked`
+    /// (`enumerate_linked_names`) reports, for the files this tree already
+    /// knows: the enumeration and the walk may both have missed some, when
+    /// a file's other names lie outside the indexed roots. Returns the files
+    /// that thereby have several names. Files the tree does not know (NTFS's
+    /// own, which the enumeration leaves out) are left alone.
+    pub(super) fn adopt_links(&mut self, linked: &[NtfsRecord]) -> Vec<u64> {
+        let mut several = Vec::new();
+        self.change(|index, own| {
+            for record in linked {
+                let id = record.file_reference_number;
+                let parent = record.parent_file_reference_number;
+                if index.name_count(own, id) == 0 || index.has_name(own, id, parent, &record.name) {
+                    continue;
+                }
+                if index.add_name(own, id, parent, &record.name, record.name_is_unicode) {
+                    several.push(id);
+                }
+            }
+        });
+        several
+    }
+
     /// Drop the records at and below directory `id` from the index at
     /// once, keeping what is known of the files: for a directory that moved
     /// to where nothing is indexed.
@@ -549,6 +573,31 @@ mod tests {
         tree.add_link(31, Link::new(11, "y", true));
         tree.insert(31, 10, "z", true);
         assert_eq!(tree.links(31), vec![Link::new(10, "z", true)]);
+    }
+
+    #[test]
+    fn linked_names_are_adopted_only_for_known_files() {
+        let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
+        tree.insert(10, 5, "one", true);
+        tree.insert(11, 5, "two", true);
+        tree.add_link(30, Link::new(10, "a.txt", true));
+        tree.add_link(31, Link::new(10, "c.txt", true));
+        tree.add_link(31, Link::new(11, "d.txt", true));
+        let linked = [
+            // Known under its first name: gains the second.
+            record(30, 10, "a.txt", attribute::ARCHIVE),
+            record(30, 11, "b.txt", attribute::ARCHIVE),
+            // Already known under both.
+            record(31, 10, "c.txt", attribute::ARCHIVE),
+            record(31, 11, "d.txt", attribute::ARCHIVE),
+            // Unknown to the tree (one of NTFS's own files, say).
+            record(40, 10, "e.txt", attribute::ARCHIVE),
+            record(40, 11, "f.txt", attribute::ARCHIVE),
+        ];
+        assert_eq!(tree.adopt_links(&linked), vec![30]);
+        assert!(tree.has_link(30, 11, "b.txt") && tree.links(30).len() == 2);
+        assert_eq!(tree.links(31).len(), 2);
+        assert!(!tree.contains(40));
     }
 
     #[test]

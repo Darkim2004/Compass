@@ -414,6 +414,25 @@ pub fn enumerate_volume(path: &Path, cancel: &AtomicBool) -> Result<VolumeSnapsh
     }
 }
 
+/// Every name of each file that has more than one (hard links) on the NTFS
+/// volume containing `path`, read from the volume's file layout
+/// (`FSCTL_QUERY_FILE_LAYOUT`). `enumerate_volume` reports one name per
+/// file, so without this a file whose other names lie where no directory
+/// walk reaches is not known to have them. DOS 8.3 aliases are not names of
+/// their own and are left out. Fails early with an error once `cancel` is
+/// raised.
+pub fn enumerate_linked_names(path: &Path, cancel: &AtomicBool) -> Result<Vec<NtfsRecord>> {
+    #[cfg(windows)]
+    {
+        windows::enumerate_linked_names(path, cancel)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, cancel);
+        anyhow::bail!("NTFS file layout queries are available only on Windows")
+    }
+}
+
 /// Resolve the current DOS path of a file reference on the volume containing
 /// `volume_path` by opening it by ID (no content access is requested).
 pub fn path_from_file_reference(volume_path: &Path, file_reference_number: u64) -> Result<PathBuf> {
@@ -650,6 +669,12 @@ mod windows {
     const FSCTL_ENUM_USN_DATA: u32 = ctl_code(44, METHOD_NEITHER);
     const FSCTL_READ_USN_JOURNAL: u32 = ctl_code(46, METHOD_NEITHER);
     const FSCTL_QUERY_USN_JOURNAL: u32 = ctl_code(61, METHOD_BUFFERED);
+    const FSCTL_QUERY_FILE_LAYOUT: u32 = ctl_code(157, METHOD_NEITHER);
+    const QUERY_FILE_LAYOUT_RESTART: u32 = 0x1;
+    const QUERY_FILE_LAYOUT_INCLUDE_NAMES: u32 = 0x2;
+    /// A name in the DOS namespace only: the 8.3 alias of another name of
+    /// the same file in the same directory.
+    const FILE_LAYOUT_NAME_ENTRY_DOS: u32 = 0x2;
     const V2_HEADER: usize = 60;
     const BUFFER_SIZE: usize = 1024 * 1024;
 
@@ -847,6 +872,138 @@ mod windows {
         Ok(records)
     }
 
+    pub fn enumerate_linked_names(
+        path: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<super::NtfsRecord>> {
+        let volume_path = volume_root(path)?;
+        let volume = open_volume(&volume_path)?;
+        let mut buffer = vec![0u8; BUFFER_SIZE];
+        let mut names = Vec::new();
+        let mut flags = QUERY_FILE_LAYOUT_RESTART | QUERY_FILE_LAYOUT_INCLUDE_NAMES;
+        loop {
+            ensure!(
+                !cancel.load(Ordering::Relaxed),
+                "NTFS file layout query of {} was cancelled",
+                volume_path.display()
+            );
+            let mut input = QueryFileLayoutInput {
+                filter_entry_count: 0,
+                flags,
+                filter_type: 0,
+                reserved: 0,
+                filter: [0; 2],
+            };
+            let mut returned = 0u32;
+            // SAFETY: `volume` is an open volume handle, `input` and
+            // `buffer` outlive the synchronous call, and the lengths passed
+            // are theirs.
+            let ok = unsafe {
+                DeviceIoControl(
+                    volume.0,
+                    FSCTL_QUERY_FILE_LAYOUT,
+                    (&mut input as *mut QueryFileLayoutInput).cast(),
+                    size_of::<QueryFileLayoutInput>() as u32,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as u32,
+                    &mut returned,
+                    null_mut(),
+                )
+            };
+            if ok == 0 {
+                let error = unsafe { GetLastError() };
+                if error == 38 {
+                    break;
+                } // ERROR_HANDLE_EOF
+                bail!(
+                    "FSCTL_QUERY_FILE_LAYOUT failed for {} (Win32 error {error})",
+                    volume_path.display()
+                );
+            }
+            // Later calls continue where the previous one stopped.
+            flags &= !QUERY_FILE_LAYOUT_RESTART;
+            let returned = buffer.get(..returned as usize).unwrap_or(&buffer);
+            let files = parse_layout(returned, &mut names).with_context(|| {
+                format!("invalid file layout returned for {}", volume_path.display())
+            })?;
+            if files == 0 {
+                break;
+            }
+        }
+        Ok(names)
+    }
+
+    /// Append to `names` every name of each file in one
+    /// `FSCTL_QUERY_FILE_LAYOUT` output buffer that has more than one, DOS
+    /// aliases left out. Returns how many files the buffer described.
+    fn parse_layout(bytes: &[u8], names: &mut Vec<super::NtfsRecord>) -> Result<usize> {
+        // QUERY_FILE_LAYOUT_OUTPUT: FileEntryCount, FirstFileOffset, ...
+        let files = get_u32(bytes, 0)? as usize;
+        let mut offset = get_u32(bytes, 4)? as usize;
+        let mut own: Vec<(u64, &[u8])> = Vec::new();
+        for _ in 0..files {
+            // FILE_LAYOUT_ENTRY; its offsets are relative to itself.
+            let entry = bytes
+                .get(offset..)
+                .ok_or_else(|| anyhow!("file layout entry outside the buffer"))?;
+            let next = get_u32(entry, 4)? as usize;
+            let attributes = get_u32(entry, 12)?;
+            let id = get_u64(entry, 16)?;
+            let mut at = get_u32(entry, 24)? as usize;
+            own.clear();
+            while at != 0 {
+                // FILE_LAYOUT_NAME_ENTRY; the next one is relative to it.
+                let name = entry
+                    .get(at..)
+                    .ok_or_else(|| anyhow!("file layout name outside the buffer"))?;
+                let next_name = get_u32(name, 0)? as usize;
+                let flags = get_u32(name, 4)?;
+                let parent = get_u64(name, 8)?;
+                let length = get_u32(name, 16)? as usize;
+                ensure!(length % 2 == 0, "file layout name has odd byte length");
+                let units = name
+                    .get(24..24 + length)
+                    .ok_or_else(|| anyhow!("file layout name exceeds the buffer"))?;
+                if flags != FILE_LAYOUT_NAME_ENTRY_DOS {
+                    own.push((parent, units));
+                }
+                at = if next_name == 0 { 0 } else { at + next_name };
+            }
+            if own.len() > 1 {
+                names.extend(own.iter().map(|&(parent, units)| {
+                    let (name, name_is_unicode) = record_name(units);
+                    super::NtfsRecord {
+                        file_reference_number: id,
+                        parent_file_reference_number: parent,
+                        name,
+                        name_is_unicode,
+                        attributes,
+                    }
+                }));
+            }
+            if next == 0 {
+                break;
+            }
+            offset += next;
+        }
+        Ok(files)
+    }
+
+    /// A record's UTF-16 file name, and whether it is valid Unicode. One
+    /// unrepresentable name must not fail a whole buffer: the record is kept
+    /// (its ID and parent still matter for path resolution) with a lossy
+    /// name, and callers skip indexing it.
+    fn record_name(bytes: &[u8]) -> (String, bool) {
+        let units = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>();
+        match String::from_utf16(&units) {
+            Ok(name) => (name, true),
+            Err(_) => (String::from_utf16_lossy(&units), false),
+        }
+    }
+
     fn build_subtree_entries(
         root: &Path,
         root_id: u64,
@@ -1012,6 +1169,16 @@ mod windows {
         low: i64,
         high: i64,
     }
+    /// QUERY_FILE_LAYOUT_INPUT without a filter (`FilterType` NONE). The
+    /// filter union is 16 bytes (a CLUSTER_RANGE).
+    #[repr(C)]
+    struct QueryFileLayoutInput {
+        filter_entry_count: u32,
+        flags: u32,
+        filter_type: u32,
+        reserved: u32,
+        filter: [u64; 2],
+    }
     #[repr(C)]
     struct ReadJournalData {
         start: i64,
@@ -1043,17 +1210,8 @@ mod windows {
                     name_offset <= len && name_len <= len - name_offset,
                     "USN filename exceeds record"
                 );
-                let units = record[name_offset..name_offset + name_len]
-                    .chunks_exact(2)
-                    .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
-                    .collect::<Vec<_>>();
-                // One unrepresentable name must not fail the whole buffer:
-                // keep the record (its ID and parent still matter for path
-                // resolution) and let callers skip indexing it.
-                let (name, name_is_unicode) = match String::from_utf16(&units) {
-                    Ok(name) => (name, true),
-                    Err(_) => (String::from_utf16_lossy(&units), false),
-                };
+                let (name, name_is_unicode) =
+                    record_name(&record[name_offset..name_offset + name_len]);
                 output.push(Record {
                     id: get_u64(record, 8)?,
                     parent: get_u64(record, 16)?,
@@ -1736,6 +1894,99 @@ mod windows {
             assert!(parse_records(&bytes).is_err());
         }
 
+        /// One name in a file layout: its flags, its parent's ID and itself.
+        type LayoutName<'a> = (u32, u64, &'a str);
+
+        /// A `FSCTL_QUERY_FILE_LAYOUT` output buffer describing `files`,
+        /// each an ID and its names.
+        fn layout(files: &[(u64, &[LayoutName])]) -> Vec<u8> {
+            let mut bytes = vec![0u8; 16];
+            bytes[0..4].copy_from_slice(&(files.len() as u32).to_le_bytes());
+            bytes[4..8].copy_from_slice(&16u32.to_le_bytes());
+            for (index, (id, names)) in files.iter().enumerate() {
+                let mut entry = vec![0u8; 40];
+                entry[0..4].copy_from_slice(&1u32.to_le_bytes());
+                entry[12..16].copy_from_slice(&0x20u32.to_le_bytes());
+                entry[16..24].copy_from_slice(&id.to_le_bytes());
+                if !names.is_empty() {
+                    entry[24..28].copy_from_slice(&40u32.to_le_bytes());
+                }
+                for (position, (flags, parent, name)) in names.iter().enumerate() {
+                    let units = name
+                        .encode_utf16()
+                        .flat_map(u16::to_le_bytes)
+                        .collect::<Vec<_>>();
+                    let mut record = vec![0u8; (24 + units.len()).next_multiple_of(8)];
+                    if position + 1 < names.len() {
+                        let length = record.len() as u32;
+                        record[0..4].copy_from_slice(&length.to_le_bytes());
+                    }
+                    record[4..8].copy_from_slice(&flags.to_le_bytes());
+                    record[8..16].copy_from_slice(&parent.to_le_bytes());
+                    record[16..20].copy_from_slice(&(units.len() as u32).to_le_bytes());
+                    record[24..24 + units.len()].copy_from_slice(&units);
+                    entry.extend(record);
+                }
+                if index + 1 < files.len() {
+                    let length = entry.len() as u32;
+                    entry[4..8].copy_from_slice(&length.to_le_bytes());
+                }
+                bytes.extend(entry);
+            }
+            bytes
+        }
+
+        #[test]
+        fn file_layout_names_only_files_with_several_and_never_their_dos_aliases() {
+            use super::parse_layout;
+            const PRIMARY: u32 = 1;
+            const DOS: u32 = 2;
+            let bytes = layout(&[
+                // One name and its 8.3 alias: a single name.
+                (
+                    5,
+                    &[(PRIMARY, 1, "Long name.txt"), (DOS, 1, "LONGNA~1.TXT")],
+                ),
+                // A name that is its own 8.3 form.
+                (6, &[(PRIMARY | DOS, 1, "a.txt")]),
+                // A hard link: a second name in another directory.
+                (
+                    7,
+                    &[
+                        (PRIMARY, 1, "Linked file.txt"),
+                        (DOS, 1, "LINKED~1.TXT"),
+                        (0, 2, "other.txt"),
+                    ],
+                ),
+                (8, &[]),
+            ]);
+            let mut names = Vec::new();
+            assert_eq!(parse_layout(&bytes, &mut names).unwrap(), 4);
+            let names: Vec<_> = names
+                .iter()
+                .map(|record| {
+                    (
+                        record.file_reference_number,
+                        record.parent_file_reference_number,
+                        record.name.as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(names, vec![(7, 1, "Linked file.txt"), (7, 2, "other.txt")]);
+        }
+
+        #[test]
+        fn rejects_a_file_layout_name_past_the_buffer() {
+            use super::parse_layout;
+            let mut bytes = layout(&[(7, &[(1, 1, "a.txt"), (0, 2, "b.txt")])]);
+            // The first name's length, made larger than the buffer.
+            bytes[16 + 40 + 16..16 + 40 + 20].copy_from_slice(&4096u32.to_le_bytes());
+            assert!(parse_layout(&bytes, &mut Vec::new()).is_err());
+            let mut bytes = layout(&[(7, &[(1, 1, "a.txt")])]);
+            bytes[4..8].copy_from_slice(&4096u32.to_le_bytes());
+            assert!(parse_layout(&bytes, &mut Vec::new()).is_err());
+        }
+
         #[test]
         fn keeps_a_record_with_an_unpaired_surrogate_name() {
             let mut bytes = sample();
@@ -1799,6 +2050,8 @@ mod windows {
             assert_eq!(super::FSCTL_ENUM_USN_DATA, 0x0009_00B3);
             assert_eq!(super::FSCTL_READ_USN_JOURNAL, 0x0009_00BB);
             assert_eq!(super::FSCTL_QUERY_USN_JOURNAL, 0x0009_00F4);
+            assert_eq!(super::FSCTL_QUERY_FILE_LAYOUT, 0x0009_0277);
+            assert_eq!(std::mem::size_of::<super::QueryFileLayoutInput>(), 32);
         }
 
         #[test]
@@ -1807,6 +2060,57 @@ mod windows {
                 super::path_from_file_reference(&std::env::temp_dir(), 0x0000_ffff_ffff_fff0)
                     .is_err()
             );
+        }
+
+        #[test]
+        #[ignore = "requires an administrator and a local NTFS temporary directory"]
+        fn live_ntfs_layout_names_every_hard_link() {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!("compass-layout-{nonce}"));
+            let (one, two) = (root.join("one"), root.join("two"));
+            std::fs::create_dir_all(&one).unwrap();
+            std::fs::create_dir_all(&two).unwrap();
+            // A long name, which gets an 8.3 alias where those are made.
+            let first = one.join(format!("first name {nonce}.txt"));
+            let linked = two.join(format!("second name {nonce}.txt"));
+            let single = one.join(format!("single {nonce}.txt"));
+            std::fs::write(&first, "x").unwrap();
+            std::fs::hard_link(&first, &linked).unwrap();
+            std::fs::write(&single, "y").unwrap();
+            let result = (|| -> anyhow::Result<()> {
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                let names = crate::enumerate_linked_names(&root, &cancel)?;
+                let id = crate::file_reference_number(&first)?;
+                let mut found: Vec<(u64, String)> = names
+                    .iter()
+                    .filter(|record| record.file_reference_number == id)
+                    .map(|record| (record.parent_file_reference_number, record.name.clone()))
+                    .collect();
+                found.sort();
+                let mut expected = vec![
+                    (crate::file_reference_number(&one)?, file_name(&first)),
+                    (crate::file_reference_number(&two)?, file_name(&linked)),
+                ];
+                expected.sort();
+                anyhow::ensure!(found == expected, "names {found:?}, expected {expected:?}");
+                let single_id = crate::file_reference_number(&single)?;
+                anyhow::ensure!(
+                    !names
+                        .iter()
+                        .any(|record| record.file_reference_number == single_id),
+                    "a file with one name was reported"
+                );
+                Ok(())
+            })();
+            std::fs::remove_dir_all(&root).unwrap();
+            result.unwrap();
+        }
+
+        fn file_name(path: &std::path::Path) -> String {
+            path.file_name().unwrap().to_string_lossy().into_owned()
         }
 
         #[test]

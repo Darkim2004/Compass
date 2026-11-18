@@ -10,7 +10,10 @@ use super::watch::watch_targets;
 use crate::log;
 use compass_core::condition::code;
 use compass_core::{attribute, Condition, Entry, SearchIndex, Severity, VolumeId};
-use compass_windows::{enumerate_volume, query_usn_cursor, volume_root, FileIdReader};
+use compass_windows::{
+    enumerate_linked_names, enumerate_volume, query_usn_cursor, volume_root, FileIdReader,
+    NtfsRecord,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -243,18 +246,27 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
             );
         }
         // The index being built gets its names from the walk, which sees
-        // every name of a file; the enumeration fills in what the walk does
-        // not reach.
+        // every name inside the roots; the enumeration and the file layout
+        // fill in what the walk does not reach.
         let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), volume.clone(), root_id);
-        if !seed_volume(
-            shared,
-            scope,
-            &volume,
-            &volume_roots,
-            &mut tree,
-            Some(enumerated_volume),
-            &mut seed,
-        ) {
+        let finished = std::thread::scope(|threads| {
+            // The other names of files with several, which the enumeration
+            // leaves out, are read alongside the walk. Not alongside the
+            // enumeration: the two passes over the MFT slow each other down,
+            // and names would be searchable later.
+            let linked = threads.spawn(|| read_linked_names(&volume, scope));
+            seed_volume(
+                shared,
+                scope,
+                &volume,
+                &volume_roots,
+                &mut tree,
+                Some(enumerated_volume),
+                || linked.join().unwrap_or_default(),
+                &mut seed,
+            )
+        });
+        if !finished {
             break;
         }
         seed.journals.push(VolumeJournal::new(volume, cursor, tree));
@@ -281,6 +293,11 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
 /// which knows every name the enumeration reported: the ones the walk did
 /// not reach (outside the roots, excluded, not listable) are taken over
 /// from it, so that journal records about them can still be placed.
+/// `linked_names` gives every name of the volume's files with several,
+/// which the enumeration reports one of: without them, a file whose other
+/// names are all outside the roots would keep the size and times its
+/// listing shows (issue #37).
+#[allow(clippy::too_many_arguments)] // Each is a distinct input of one volume's scan.
 fn seed_volume(
     shared: &SharedState,
     scope: &Scope,
@@ -288,6 +305,7 @@ fn seed_volume(
     volume_roots: &[PathBuf],
     tree: &mut VolumeTree,
     enumerated: Option<VolumeId>,
+    linked_names: impl FnOnce() -> Vec<NtfsRecord>,
     seed: &mut Seed,
 ) -> bool {
     // The MFT pass supplies names and stable IDs. A separate metadata
@@ -325,6 +343,7 @@ fn seed_volume(
         // another has several.
         linked.extend(tree.adopt_names(&state.index(), enumerated));
     }
+    linked.extend(tree.adopt_links(&linked_names()));
     let reading = Instant::now();
     let Some(linked) = refresh_linked_files(scope, volume, tree, linked, &seed.index) else {
         return false;
@@ -452,15 +471,42 @@ fn unreadable_subtrees(
     (unreadable, listing)
 }
 
+/// Every name of the files with several on `volume` (see `seed_volume`).
+/// Without them the scan is what it was before they were read: a file
+/// whose other names are all outside the roots may list stale values, so a
+/// failure is logged, not reported.
+fn read_linked_names(volume: &Path, scope: &Scope) -> Vec<NtfsRecord> {
+    let started = Instant::now();
+    match enumerate_linked_names(volume, scope.cancel) {
+        Ok(names) => {
+            log::info(&format!(
+                "{}: {} names of files with several read in {:.1?}",
+                volume.display(),
+                names.len(),
+                started.elapsed()
+            ));
+            names
+        }
+        Err(_) if scope.cancelled() => Vec::new(),
+        Err(err) => {
+            log::warn(&format!(
+                "{}: the names of files with several were not read: {err:#}",
+                volume.display()
+            ));
+            Vec::new()
+        }
+    }
+}
+
 /// A volume or root scanned and followed without its change journal. Its
 /// results are right, and the watcher keeps them fresh: information.
 fn journal_unavailable(path: &Path, message: String) -> Condition {
     Condition::info(code::SCAN_JOURNAL_UNAVAILABLE, message).with_path(path.display().to_string())
 }
 
-/// Give every name of each file in `linked` (files found under more than
-/// one name) the metadata of the file itself. Returns how many files that
-/// is, or `None` when cancelled.
+/// Give every indexed name of each file in `linked` (files known under
+/// more than one name) the metadata of the file itself. Returns how many
+/// files had an indexed name and were read, or `None` when cancelled.
 ///
 /// A directory listing reports the directory's own copy of a file's size
 /// and timestamps, and NTFS only refreshes the copy in the directory the
@@ -479,7 +525,6 @@ fn refresh_linked_files(
 ) -> Option<usize> {
     linked.sort_unstable();
     linked.dedup();
-    let count = linked.len();
     if linked.is_empty() {
         return Some(0);
     }
@@ -487,30 +532,42 @@ fn refresh_linked_files(
     let Ok(reader) = FileIdReader::open(volume) else {
         return Some(0);
     };
+    let mut read = 0;
     for id in linked {
         if scope.cancelled() {
             return None;
+        }
+        // Only names the walk indexed: others are out of scope, and most
+        // files with several names have none in scope unless a whole drive
+        // is indexed.
+        let indexed: Vec<(String, Box<str>)> = tree
+            .links(id)
+            .into_iter()
+            .filter_map(|link| {
+                let path = tree.link_path(&link, volume).ok()?;
+                let path = path.to_string_lossy().into_owned();
+                read_index(index)
+                    .contains_path(&path)
+                    .then_some((path, link.name))
+            })
+            .collect();
+        if indexed.is_empty() {
+            continue;
         }
         // Gone since it was listed (its delete record follows), or not
         // readable: the listed values stay.
         let Ok(stat) = reader.metadata(id) else {
             continue;
         };
+        read += 1;
         if stat.attributes & attribute::DIRECTORY != 0 {
             continue;
         }
-        for link in tree.links(id) {
-            let Ok(path) = tree.link_path(&link, volume) else {
-                continue;
-            };
-            let path = path.to_string_lossy();
-            // Only names the walk indexed: others are out of scope.
-            if !read_index(index).contains_path(&path) {
-                continue;
-            }
-            write_index(index).insert(Entry {
-                path: path.into_owned(),
-                name: link.name.into_string(),
+        let mut index = write_index(index);
+        for (path, name) in indexed {
+            index.insert(Entry {
+                path,
+                name: name.into_string(),
                 size: Some(stat.size),
                 created: Some(stat.created),
                 modified: Some(stat.modified),
@@ -519,7 +576,7 @@ fn refresh_linked_files(
             });
         }
     }
-    Some(count)
+    Some(read)
 }
 
 /// Make one volume's names searchable while keeping every other cached
@@ -684,7 +741,14 @@ mod tests {
         let mut seed = Seed::default();
         let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), root.clone(), 0);
         assert!(seed_volume(
-            &shared, &scope, &root, &roots, &mut tree, None, &mut seed
+            &shared,
+            &scope,
+            &root,
+            &roots,
+            &mut tree,
+            None,
+            Vec::new,
+            &mut seed
         ));
         let mut found: Vec<(String, Option<u64>)> = read_index(&seed.index)
             .active_entries()
@@ -738,7 +802,14 @@ mod tests {
             cancel: &cancel,
         };
         assert!(seed_volume(
-            &shared, &scope, &root, &roots, &mut tree, None, &mut seed
+            &shared,
+            &scope,
+            &root,
+            &roots,
+            &mut tree,
+            None,
+            Vec::new,
+            &mut seed
         ));
         let mut sizes: Vec<(String, Option<u64>)> = read_index(&seed.index)
             .active_entries()
@@ -768,6 +839,73 @@ mod tests {
         assert!(!seed.incomplete && seed.conditions.is_empty());
     }
 
+    #[test]
+    fn a_file_whose_other_name_is_outside_the_roots_is_read_from_the_file() {
+        // Issue #37: the enumeration reports the file under its name inside
+        // the roots, the walk sees only that name, and the file was last
+        // written through its other one, so the inside listing is stale.
+        use crate::windows::test_support::TempDir;
+        use compass_windows::{file_reference_number, NtfsRecord};
+        use std::sync::atomic::AtomicBool;
+
+        let temp = TempDir::new();
+        let (root, out) = (temp.0.join("root"), temp.0.join("out"));
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let (inside, outside) = (sub.join("a.txt"), out.join("b.txt"));
+        std::fs::write(&inside, "x").unwrap();
+        std::fs::hard_link(&inside, &outside).unwrap();
+        let id = |path: &Path| file_reference_number(path).unwrap();
+        let (volume_id, root_id, sub_id, out_id) = (id(&temp.0), id(&root), id(&sub), id(&out));
+        let file_id = id(&outside);
+        // Last, since opening a name refreshes its directory's copy.
+        std::fs::write(&outside, "now eleven!").unwrap();
+
+        let mut seed = Seed::default();
+        let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), temp.0.clone(), volume_id);
+        tree.insert(root_id, volume_id, "root", true);
+        tree.insert(sub_id, root_id, "sub", true);
+        tree.insert(out_id, volume_id, "out", true);
+        tree.note_name(file_id, sub_id, "a.txt");
+        let name = |parent, name: &str| NtfsRecord {
+            file_reference_number: file_id,
+            parent_file_reference_number: parent,
+            name: name.into(),
+            name_is_unicode: true,
+            attributes: attribute::ARCHIVE,
+        };
+        let linked = vec![name(sub_id, "a.txt"), name(out_id, "b.txt")];
+
+        let shared = Arc::new(RwLock::new(State::new(Vec::new())));
+        let cancel = AtomicBool::new(false);
+        let roots = vec![root.clone()];
+        let scope = Scope {
+            roots: &roots,
+            exclusions: &[],
+            cancel: &cancel,
+        };
+        assert!(seed_volume(
+            &shared,
+            &scope,
+            &temp.0,
+            &roots,
+            &mut tree,
+            None,
+            || linked,
+            &mut seed
+        ));
+        let sizes: Vec<(String, Option<u64>)> = read_index(&seed.index)
+            .active_entries()
+            .filter(|entry| !entry.is_dir)
+            .map(|entry| (entry.name, entry.size))
+            .collect();
+        assert_eq!(sizes, vec![("a.txt".into(), Some(11))]);
+        // Journal records about the outside name now refresh the inside one.
+        assert_eq!(tree.links(file_id).len(), 2);
+        assert!(!seed.incomplete && seed.conditions.is_empty());
+    }
+
     /// What `seed_ntfs` does with one volume after enumerating it.
     fn run_volume_pipeline(
         shared: &SharedState,
@@ -786,6 +924,7 @@ mod tests {
             scope.roots,
             &mut tree,
             None,
+            Vec::new,
             &mut seed
         ));
         let notes = Notes {
