@@ -287,8 +287,12 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   file, an application with a Start Menu shortcut, some 60 notes, a
   `node_modules` folder), starts a foreground host on it with its own pipe
   (`\\.\pipe\Compass.UiTest`) and data directory, and starts a copy of the
-  release launcher on that pipe. `-Pipe <name>` uses a host that is already
-  running instead (a real index, for `bench.mjs`); `-Port` changes the DevTools
+  release launcher on that pipe. Its app catalog is the fixture's
+  `Start Menu\Programs` alone (`COMPASS_UI_CATALOG_FOLDER`), so the checks
+  give the same rows on any machine: the fixture's shortcut is the app
+  "Notepad Copy". `-RealCatalog` keeps this machine's catalog instead.
+  `-Pipe <name>` uses a host that is already running instead (a real index,
+  for `bench.mjs`), with this machine's catalog; `-Port` changes the DevTools
   port (9333 by default; the scripts read `COMPASS_UI_DEVTOOLS_PORT`).
   `stop.ps1` ends both (`start.ps1` runs it first, so a rerun starts clean).
 - `check-window.mjs` checks sizes, focus, the ranked rows, keys, mouse,

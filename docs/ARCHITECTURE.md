@@ -1986,9 +1986,17 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `Update.exe`, each `app-<version>\X.exe` is a duplicate of that stub's
     app.
 
-  `manifest.rs`, `alias::parse`, `shortcut::expand_variables` and `build`
-  are pure and tested against a fake `Source`. `discover.rs` is the Shell
-  side, and `CatalogHandle` runs it on its own thread. That thread builds
+  `manifest.rs`, `alias::parse`, `shortcut::expand_variables`,
+  `shortcut::as_apps` and `build` are pure and tested against a fake
+  `Source`. `discover.rs` is the Shell side, and `CatalogHandle` runs it on
+  its own thread. For the window scripts, `COMPASS_UI_CATALOG_FOLDER`
+  (`discover::FIXTURE_VARIABLE`) names a folder that replaces the
+  machine's Start menu: the app list is that folder's shortcuts, one
+  desktop app each (`shortcut::as_apps`, as the Shell lists a Start Menu
+  shortcut, launched by the program's path), with no packages or aliases,
+  and only that folder is watched. The checks then do not depend on what
+  the machine has installed (#56). Unset, as in normal use, the catalog is
+  the machine's; the ignored `live_` tests are the real-catalog checks. That thread builds
   at startup, and again when apps come or go, or when the window is shown
   with a catalog older than 10 minutes. It is in a COM apartment only while
   it builds; nothing waits for it.
@@ -2059,8 +2067,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
     request without an explicit exit code, so only the tray's Quit ends the
     process. If the environment variable `COMPASS_UI_STAY_OPEN` is set (to
     anything), losing focus does not hide the window: the window scripts use it
-    to drive the page from outside (DEVELOPMENT.md). For the same scripts,
-    `COMPASS_UI_DEVTOOLS_PORT` opens WebView2's DevTools on that port: the
+    to drive the page from outside (DEVELOPMENT.md); they also set
+    `COMPASS_UI_CATALOG_FOLDER` (the fixture catalog, `catalog/` above).
+    For the same scripts, `COMPASS_UI_DEVTOOLS_PORT` opens WebView2's DevTools on that port: the
     window is created at setup (`"create": false` in `tauri.conf.json`) from
     its configuration, with wry's default browser arguments
     (`browser_arguments`) plus `--remote-debugging-port`; an invalid port is

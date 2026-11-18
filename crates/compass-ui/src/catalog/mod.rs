@@ -698,6 +698,53 @@ mod tests {
     }
 
     #[test]
+    fn a_fixture_folder_of_shortcuts_is_a_catalog_of_its_own() {
+        // The window scripts' fixture (`discover::FIXTURE_VARIABLE`): the
+        // folder's shortcuts are the whole Start menu.
+        let shortcuts = vec![
+            shortcut(
+                "C:\\Fixture\\Start Menu\\Programs\\Notepad Copy.lnk",
+                "C:\\Fixture\\Projects\\alpha\\notepad-copy.exe",
+                "",
+            ),
+            shortcut(
+                "C:\\Fixture\\Start Menu\\Programs\\Tool Safe.LNK",
+                "C:\\Tool\\tool.exe",
+                "--safe",
+            ),
+            // A shortcut to a shell item has no program: no app.
+            shortcut("C:\\Fixture\\Start Menu\\Programs\\Settings.lnk", "", ""),
+        ];
+        let mut fake = Fake {
+            apps: shortcut::as_apps(&shortcuts),
+            shortcuts,
+            ..Fake::default()
+        };
+        let catalog = build(&mut fake);
+        let names: Vec<&str> = catalog.apps.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["Notepad Copy", "Tool Safe"]);
+        let notepad = &catalog.apps[0];
+        assert_eq!(
+            notepad.launch_name,
+            "C:\\Fixture\\Projects\\alpha\\notepad-copy.exe"
+        );
+        assert!(!notepad.packaged);
+        // Its shortcut and its program are rows the app takes the place of.
+        for row in [
+            "C:\\Fixture\\Start Menu\\Programs\\Notepad Copy.lnk",
+            "C:\\Fixture\\Projects\\alpha\\notepad-copy.exe",
+        ] {
+            assert_eq!(
+                catalog.app_of(row).map(|app| app.name.as_str()),
+                Some("Notepad Copy"),
+                "{row}"
+            );
+        }
+        // A program started with arguments is not the app itself.
+        assert!(catalog.app_of("C:\\Tool\\tool.exe").is_none());
+    }
+
+    #[test]
     fn different_arguments_or_folders_are_different_apps() {
         let mut fake = Fake {
             apps: vec![
