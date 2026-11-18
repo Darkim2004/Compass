@@ -292,7 +292,10 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   port (9333 by default; the scripts read `COMPASS_UI_DEVTOOLS_PORT`).
   `stop.ps1` ends both (`start.ps1` runs it first, so a rerun starts clean).
 - `check-window.mjs` checks sizes, focus, the ranked rows, keys, mouse,
-  the states of the results area, failed actions, Esc and reopening.
+  the states of the results area, failed actions, Esc and reopening, and
+  that a lone Alt press does not put the window in menu mode (#44): its
+  helper `keymenu.ps1` posts the `WM_SYSCOMMAND` that press produces to the
+  window, a window message rather than a keystroke.
 - `check-service.mjs` stops and restarts the fixture host, and runs a fake
   server that accepts and never replies, to check the "not running" and "not
   responding" rows and the recovery by the retry.

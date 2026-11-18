@@ -1791,7 +1791,7 @@ module):
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
 | compass-ui | `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, and only the newest waiting request runs. `layout`: placement and fitting at several screen sizes and scales. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
 | ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 24 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry and its backoff, status messages), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
-| launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, rows, keys, mouse, states, failed actions, Esc, reopening), `check-service.mjs` (not running, applications without the service, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
+| launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, no menu mode on Alt, rows, keys, mouse, states, failed actions, Esc, reopening; `keymenu.ps1` posts the window message a lone Alt press produces), `check-service.mjs` (not running, applications without the service, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
 | install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). |
 
 `scripts/smoke-test.ps1` uses already-built binaries (`-BuildDir`, by default
@@ -2039,7 +2039,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `forbid_resizing` destroys the edge drag strip Tauri adds to resizable
     undecorated windows (`TAURI_DRAG_RESIZE_WINDOW`) and subclasses the
     window so that every sizing hit test answers `HTBORDER` (dragging an edge
-    used to shrink the window). `remove_border` clears both the DWM border
+    used to shrink the window). The same subclass drops `SC_KEYMENU`, the
+    command a lone Alt press and release sends: the window has no menu, and
+    the menu mode it entered swallowed the next key, so an Alt press that
+    reached the shown window (a second Alt during the Alt+Space hotkey) lost
+    the first character typed (#44). `remove_border` clears both the DWM border
     colour and the caption colour: the accent showed on the edges and as a
     1 px line at the top;
   - it hides on focus loss and when closing is requested (the close is
@@ -2349,9 +2353,6 @@ extraction, and its tests drive it with a fake one, without the Shell):
   interface: the gear opens it.
 - Autostart is registered only for an installed copy, and there is no
   packaging, so it has no effect today.
-- Keys typed within a few tenths of a second of the hotkey, on the very first
-  show after launch, may lose the first character (seen once; not diagnosed;
-  #44).
 - Not checked by hand: Ctrl+Shift+C in the real window (the clipboard round
   trip is an ignored Rust test), "Open with" for a file with no program, a
   cancelled elevation prompt, revealing a folder or a drive root, a shell
