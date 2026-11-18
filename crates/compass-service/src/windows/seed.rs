@@ -559,10 +559,10 @@ fn refresh_linked_files(
         let Ok(stat) = reader.metadata(id) else {
             continue;
         };
-        read += 1;
         if stat.attributes & attribute::DIRECTORY != 0 {
             continue;
         }
+        read += 1;
         let mut index = write_index(index);
         for (path, name) in indexed {
             index.insert(Entry {
@@ -904,6 +904,79 @@ mod tests {
         // Journal records about the outside name now refresh the inside one.
         assert_eq!(tree.links(file_id).len(), 2);
         assert!(!seed.incomplete && seed.conditions.is_empty());
+    }
+
+    #[test]
+    fn names_directly_in_a_root_are_not_taken_for_second_names() {
+        // Issue #53: the walk reported the root without its file ID, so the
+        // enumeration's names of the files directly in it looked like other
+        // names of those files, which were then read again by ID.
+        use crate::windows::test_support::TempDir;
+        use compass_windows::{file_reference_number, NtfsRecord, VolumeSnapshot};
+        use std::sync::atomic::AtomicBool;
+
+        let temp = TempDir::new();
+        let mid = temp.0.join("mid");
+        let root = mid.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "abc").unwrap();
+        let id = |path: &Path| file_reference_number(path).unwrap();
+        let (volume_id, mid_id, root_id, file_id) = (id(&temp.0), id(&mid), id(&root), id(&file));
+        let record = |id, parent, name: &str, attributes| NtfsRecord {
+            file_reference_number: id,
+            parent_file_reference_number: parent,
+            name: name.into(),
+            name_is_unicode: true,
+            attributes,
+        };
+        // What the enumeration reports: one name per file.
+        let snapshot = VolumeSnapshot {
+            volume_root: temp.0.clone(),
+            root_file_reference_number: volume_id,
+            records: vec![
+                record(mid_id, volume_id, "mid", attribute::DIRECTORY),
+                record(root_id, mid_id, "root", attribute::DIRECTORY),
+                record(file_id, root_id, "a.txt", attribute::ARCHIVE),
+            ],
+        };
+
+        let cancel = AtomicBool::new(false);
+        let roots = vec![root.clone()];
+        let scope = Scope {
+            roots: &roots,
+            exclusions: &[],
+            cancel: &cancel,
+        };
+        let mut early = SearchIndex::default();
+        let (enumerated, _) =
+            index_snapshot(&mut early, snapshot, |path| scope.contains(path), true);
+
+        // What `seed_volume` does before reading files with several names.
+        let seed = Seed::default();
+        let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), temp.0.clone(), volume_id);
+        let mut linked = Vec::new();
+        scope
+            .walk_with_refs(&roots, |entry, file| {
+                if tree.index_walked(entry, file) {
+                    linked.extend(file.map(|file| file.id));
+                }
+            })
+            .unwrap();
+        // The walk alone names the root by its ID. Without that, whether
+        // the file below was taken for a hard link depended on the order
+        // of the IDs, in which the enumeration's names are taken over.
+        assert_eq!(tree.known_path(root_id).as_ref(), Some(&root));
+        linked.extend(tree.adopt_names(&early, enumerated));
+        // The file in the root is not reported. The root itself may be:
+        // the walk did not reach its parent, whose name can be taken over
+        // after the root's, and a directory is then read once and skipped.
+        assert!(!linked.contains(&file_id), "{linked:?}");
+        assert!(linked.iter().all(|&id| id == root_id), "{linked:?}");
+        for (id, path) in [(file_id, &file), (root_id, &root), (mid_id, &mid)] {
+            assert_eq!(tree.links(id).len(), 1, "{}", path.display());
+            assert_eq!(tree.known_path(id).as_ref(), Some(path));
+        }
     }
 
     /// What `seed_ntfs` does with one volume after enumerating it.
