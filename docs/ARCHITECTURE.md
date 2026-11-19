@@ -1997,6 +1997,15 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `Update.exe`, each `app-<version>\X.exe` is a duplicate of that stub's
     app.
 
+  A desktop app whose program is verifiably gone (a shortcut an uninstall
+  left behind) is left out: no row launches nothing, and the shortcut stays
+  a file row. `Source::exists` answers only for a fixed local drive
+  (`GetDriveTypeW`); a network share, a removable drive or a refused read
+  is not known, and keeps the app. The program checked is the one the
+  shortcut starts (Squirrel's `Update.exe`, not its stub). The check runs
+  with each build, so a program removed without touching its shortcut goes
+  at the next rebuild.
+
   `manifest.rs`, `alias::parse`, `shortcut::expand_variables`,
   `shortcut::as_apps` and `build` are pure and tested against a fake
   `Source`. `discover.rs` is the Shell side, and `CatalogHandle` runs it on
@@ -2008,14 +2017,20 @@ TypeScript and Tailwind v4, in the system's WebView2.
   and only that folder is watched. The checks then do not depend on what
   the machine has installed (#56). Unset, as in normal use, the catalog is
   the machine's; the ignored `live_` tests are the real-catalog checks. That thread builds
-  at startup, and again when apps come or go, or when the window is shown
-  with a catalog older than 10 minutes. It is in a COM apartment only while
-  it builds; nothing waits for it.
+  at startup, and again when apps come, go or change, or when the window is
+  shown with a catalog older than 10 minutes. It is in a COM apartment only
+  while it builds; nothing waits for it.
 
-  `watch.rs` waits on change notifications (names only: files and folders
-  created, deleted or renamed) for the Start Menus, Quick Launch, the
-  desktops, the execution aliases, and `%LOCALAPPDATA%\Packages`, which
-  gets a folder for each package registered for the user. After a change it
+  `watch.rs` waits on change notifications for the Start Menus, Quick
+  Launch, the desktops, the execution aliases, and `%LOCALAPPDATA%\Packages`,
+  which gets a folder for each package registered for the user. Files and
+  folders created, deleted or renamed count everywhere; a file written
+  counts too, except in `Packages`, because a shortcut edited in place (a
+  new target or arguments) keeps its name. Saving a document on a desktop
+  therefore asks for a rebuild too, which is harmless. Windows may report a
+  folder's own write time up to about 2 s after the files written in it
+  (1.7 s measured), so the count of rebuilds is a matter of timing where
+  writes are watched; the watcher's burst test watches names only. After a change it
   waits until the folders have been quiet for 2 s and asks for a rebuild,
   then a second one 10 s later unless another change comes first: the
   Shell lists a new shortcut in its app list about 3 s after the file
@@ -2027,7 +2042,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   every 60 s of quiet while some folder is missing, so one created later is
   watched too. Measured in the real window: a shortcut
   added to the Start Menu shows as an app about 13 s later, and one deleted
-  goes about 13 s later. Shortcuts are read with `IShellLinkW` without `Resolve`, a fresh
+  goes about 13 s later. The Shell's app list shows a shortcut's new target
+  about 3 s after an edit in place (2.7 s measured), so the second rebuild
+  picks it up. Shortcuts are read with `IShellLinkW` without `Resolve`, a fresh
   object for each (a reused one kept the previous shortcut's AUMID). A failing
   item is skipped and noted in `problems`. On the development machine:
   170 apps, about 1 s in a debug build, about 2 MB of private bytes in the
