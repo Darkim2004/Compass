@@ -27,6 +27,9 @@ pub struct Settings {
     pub autostart: bool,
     /// Tolerate typos in plain query text of 3 characters or more.
     pub fuzzy: bool,
+    /// Remember the flag values used, to offer them first. Off, nothing is
+    /// recorded or read; the history file is left alone.
+    pub history: bool,
 }
 
 impl Default for Settings {
@@ -37,6 +40,7 @@ impl Default for Settings {
             limit: 50,
             autostart: true,
             fuzzy: true,
+            history: true,
         }
     }
 }
@@ -108,6 +112,7 @@ fn parse(text: &str) -> Result<(Settings, Option<String>), String> {
                 "limit" => settings.limit = parsed.limit,
                 "autostart" => settings.autostart = parsed.autostart,
                 "fuzzy" => settings.fuzzy = parsed.fuzzy,
+                "history" => settings.history = parsed.history,
                 _ => unreachable!("deny_unknown_fields"),
             },
             Err(error) => problems.push(format!("{name}: {error}")),
@@ -217,6 +222,12 @@ mod tests {
         let (settings, problem) = parse(r#"{ "fuzzy": false }"#).unwrap();
         assert_eq!((settings.fuzzy, problem), (false, None));
         assert!(Settings::default().fuzzy);
+        let (settings, problem) = parse(r#"{ "history": false }"#).unwrap();
+        assert_eq!((settings.history, problem), (false, None));
+        assert!(Settings::default().history);
+        let (settings, problem) = parse(r#"{ "history": "no" }"#).unwrap();
+        assert!(settings.history);
+        assert!(problem.unwrap().contains("history"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // `window.__compass`: the hook the keystroke-to-paint benchmark and outside
 // tests drive the page with.
 
-import { footerWarning, isExpanded, retryDelay } from './search'
+import { footerWarning, ghost, isExpanded, retryDelay } from './search'
 import { changeText, getState, subscribe } from './store'
 
 interface Sample {
@@ -48,14 +48,16 @@ function measure(text: string): Promise<Sample> {
   return new Promise((resolve, reject) => {
     const start = performance.now()
     changeText(text)
-    const revision = getState().revision
+    // The text is parsed first (issue #60); its revision is known after.
+    const typed = getState().full
 
     const outcome = (): { status: string; rows: number } | null => {
       const state = getState()
-      if (state.revision !== revision) return { status: 'superseded', rows: 0 }
+      if (state.full !== typed) return { status: 'superseded', rows: 0 }
+      if (state.parsing !== null) return null
       if (!isExpanded(state)) return { status: 'empty', rows: 0 }
       const shown = state.shown
-      if (shown === null || shown.revision !== revision) return null
+      if (state.awaiting !== null || shown === null || shown.revision !== state.revision) return null
       return { status: shown.status, rows: shown.entries.length }
     }
     const finish = (result: { status: string; rows: number }) => {
@@ -86,12 +88,16 @@ function snapshot(): unknown {
   const state = getState()
   return {
     text: state.text,
-    query: state.query,
+    chips: state.chips,
+    /** The chips and the input as searched, trimmed. */
+    query: state.full.trim(),
+    ghost: ghost(state),
+    parsing: state.parsing !== null,
     revision: state.revision,
     session: state.session,
     visible: state.visible,
     expanded: isExpanded(state),
-    pending: state.awaiting !== null,
+    pending: state.awaiting !== null || state.parsing !== null,
     rowsRevision: state.shown?.revision ?? null,
     status: state.shown?.status ?? null,
     rows: state.shown?.entries.map((entry) => entry.path) ?? [],

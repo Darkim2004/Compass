@@ -6,7 +6,7 @@ import { LIST_ID, ResultList } from './components/ResultList'
 import { forgetPointer, rowId } from './components/ResultRow'
 import { SearchBar } from './components/SearchBar'
 import { installMeasuringHook } from './measure'
-import { footerWarning, isExpanded } from './search'
+import { footerNote, footerWarning, ghost, isExpanded } from './search'
 import { changeText, connect, dispatch, getState, subscribe } from './store'
 import type { Appearance } from './types'
 
@@ -17,6 +17,7 @@ const LIST_PADDING = 8
 // Module-level so the memoized rows always get the same functions.
 const hoverRow = (index: number) => dispatch({ type: 'hover', index })
 const openRow = (index: number) => dispatch({ type: 'click', index })
+const removeChip = (index: number) => dispatch({ type: 'removeChip', index })
 
 function applyAppearance({ theme, backdrop }: Appearance) {
   const root = document.documentElement
@@ -75,8 +76,23 @@ function onKeyDown(event: KeyboardEvent, input: HTMLInputElement | null, list: H
       dispatch({ type: 'escape' })
       return
     case 'Tab':
-      // Step 4 gives Tab its meaning; for now it only keeps the focus.
+      // Accept the completion or make the flag a chip; the focus stays.
       event.preventDefault()
+      if (noCommand && !event.shiftKey) dispatch({ type: 'tab' })
+      return
+    case 'Backspace':
+      // At the start of the input the last chip becomes text again.
+      if (
+        noCommand &&
+        input !== null &&
+        document.activeElement === input &&
+        input.selectionStart === 0 &&
+        input.selectionEnd === 0 &&
+        getState().chips.length > 0
+      ) {
+        event.preventDefault()
+        dispatch({ type: 'unchip' })
+      }
       return
   }
   // Ctrl+Shift+C copies the selected path; plain Ctrl+C stays text copy.
@@ -119,6 +135,15 @@ export default function App() {
     if (list.current !== null) list.current.scrollTop = 0
   }, [state.signals.scrollTop])
 
+  // The text changed under the caret (a chip made or undone, a completion
+  // accepted): put it where the state says.
+  useLayoutEffect(() => {
+    const field = input.current
+    if (field === null || state.signals.caret === 0) return
+    const caret = getState().caret ?? field.value.length
+    field.setSelectionRange(caret, caret)
+  }, [state.signals.caret])
+
   const { selected } = state
   useLayoutEffect(() => {
     const row = document.getElementById(rowId(selected))
@@ -128,7 +153,11 @@ export default function App() {
   }, [state.signals.reveal])
 
   const shown = state.shown
-  const warning = useMemo(() => footerWarning({ shown }), [shown])
+  const { view, parsing } = state
+  const warning = useMemo(
+    () => footerWarning({ shown }) ?? footerNote({ shown, view, parsing }),
+    [shown, view, parsing],
+  )
   const expanded = isExpanded(state)
   const entries = shown?.entries ?? []
   const active = expanded && selected >= 0 && selected < entries.length ? rowId(selected) : undefined
@@ -139,6 +168,9 @@ export default function App() {
         ref={input}
         value={state.text}
         onChange={changeText}
+        chips={state.chips}
+        onRemoveChip={removeChip}
+        ghost={ghost(state)}
         activeDescendant={active}
         controls={expanded ? LIST_ID : undefined}
       />

@@ -7,8 +7,9 @@
 //! waiting is never answered (the page ignores stale answers anyway).
 
 use crate::catalog::Catalog;
+use crate::query_syntax::{self, Context, Plan};
 use compass_core::condition::code;
-use compass_core::{Condition, Entry, Scorer, SearchIndex, SearchRequest, Severity};
+use compass_core::{Condition, Entry, Scorer, SearchRequest, Severity};
 use compass_service::{Reply, Request, Unreachable};
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -58,9 +59,9 @@ impl From<Entry> for Row {
 
 /// Whether the query asks for files rather than apps: a wildcard, or a
 /// name with an extension (`notepad.exe`; an extension has a letter, so
-/// `python 3.14` is not one). These keep the service's rows as they are,
-/// until Step 4's inline filters say more.
-fn is_file_search(query: &str) -> bool {
+/// `python 3.14` is not one). Such text drops the apps
+/// (`query_syntax::shows_apps`, issue #64).
+pub(crate) fn is_file_search(query: &str) -> bool {
     has_wildcard(query)
         || query.rsplit_once('.').is_some_and(|(stem, extension)| {
             !stem.trim().is_empty()
@@ -87,7 +88,8 @@ fn words(name: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The service's `rows` with the catalog's apps merged in (issue #16), at
-/// most `limit`.
+/// most `limit`. Only for a search whose filters keep apps (the plan's
+/// `apps`, issue #64).
 ///
 /// Every row is scored with the core's ranking (`Scorer`). An app scores
 /// as its Start Menu shortcut would, by its name or any of its keys, and at
@@ -95,14 +97,8 @@ fn words(name: &str) -> impl Iterator<Item = &str> {
 /// verifiably is an app shown is dropped: the app takes its place. The
 /// rows keep the service's order among themselves; an app comes before a
 /// row with the same score.
-pub fn merge(
-    rows: Vec<Row>,
-    catalog: &Catalog,
-    scorer: &Scorer,
-    query: &str,
-    limit: usize,
-) -> Vec<Row> {
-    if catalog.apps.is_empty() || is_file_search(query) {
+pub fn merge(rows: Vec<Row>, catalog: &Catalog, scorer: &Scorer, limit: usize) -> Vec<Row> {
+    if catalog.apps.is_empty() {
         return rows;
     }
     // Never increasing, so the service's order is kept even where the time
@@ -290,23 +286,28 @@ pub struct SearchReply {
     pub outcome: Outcome,
 }
 
-/// The request for what was typed, or `None` when there is nothing to
-/// search for. Ranked, files and folders alike. Fuzzy only applies to plain
-/// query text: the core refuses it for a wildcard query (and for no query
-/// or an exact one, which Step 4's filters will be able to ask for).
-pub fn build_request(text: &str, limit: usize, fuzzy: bool) -> Option<SearchRequest> {
-    let query = text.trim();
-    if query.is_empty() {
-        return None;
+/// The launcher's settings for a search, as the parser takes them.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub limit: usize,
+    pub fuzzy: bool,
+}
+
+/// The profile folder, for `~`.
+pub fn home() -> Option<String> {
+    std::env::home_dir().and_then(|home| home.into_os_string().into_string().ok())
+}
+
+impl Options {
+    /// The parser's context now: today's local date and the profile folder.
+    pub fn context<'a>(&self, home: Option<&'a str>) -> Context<'a> {
+        Context {
+            today: chrono::Local::now().date_naive(),
+            home,
+            fuzzy: self.fuzzy,
+            limit: self.limit,
+        }
     }
-    Some(SearchRequest {
-        query: Some(query.to_owned()),
-        fuzzy: fuzzy && !has_wildcard(query),
-        kind: "any".into(),
-        limit: Some(limit),
-        rank: true,
-        ..SearchRequest::default()
-    })
 }
 
 /// The characters that make a query a wildcard pattern in the core
@@ -317,34 +318,58 @@ fn has_wildcard(query: &str) -> bool {
         .any(|character| matches!(character, '*' | '?' | '[' | '{'))
 }
 
-/// Build, validate locally and send one search, then merge the catalog's
-/// apps into the answer.
+/// What `text` plans without contacting the service: `Err` with the
+/// outcome when nothing is sent (nothing to search for, an invalid value,
+/// or filters that exclude each other), else the request and whether apps
+/// are merged. The parser has validated the request as the service would.
+fn plan(parsed: query_syntax::Parsed) -> Result<(SearchRequest, bool, Vec<Condition>), Outcome> {
+    match parsed.plan {
+        Plan::Nothing => Err(Outcome::Empty),
+        Plan::Invalid(message) => Err(Outcome::invalid(message)),
+        Plan::NoMatch => Err(Outcome::Ok {
+            entries: Vec::new(),
+            complete: true,
+            warnings: Vec::new(),
+            indexing: false,
+            conditions: parsed.notes,
+        }),
+        Plan::Search { request, apps } => Ok((*request, apps, parsed.notes)),
+    }
+}
+
+/// Parse, send one search, then merge the catalog's apps into the answer
+/// when its filters keep them. `settled`: the user paused, so the word being
+/// typed counts as finished (`query_syntax`).
 pub(crate) fn run(
     text: &str,
-    limit: usize,
-    fuzzy: bool,
+    settled: bool,
+    options: Options,
     catalog: &Catalog,
     service: &mut ServiceLog,
 ) -> Outcome {
-    let Some(request) = build_request(text, limit, fuzzy) else {
-        return Outcome::Empty;
+    let home = home();
+    let parsed = query_syntax::parse(text, &options.context(home.as_deref()), settled);
+    let (request, apps, notes) = match plan(parsed) {
+        Ok(planned) => planned,
+        Err(outcome) => return outcome,
     };
-    // The same validation the service runs, without the round trip.
-    if let Err(error) = SearchIndex::new(Vec::new()).search(&request) {
-        return Outcome::invalid(format!("{error:#}"));
-    }
-    let scorer = Scorer::new(&request).ok();
-    let query = request.query.clone().unwrap_or_default();
+    let limit = options.limit;
+    let scorer = if apps {
+        Scorer::new(&request).ok()
+    } else {
+        None
+    };
     let request = Request::Search(Box::new(request));
     let reply = compass_service::request_with_timeout(request, REPLY_DEADLINE);
     service.observe(&reply);
     let outcome = match reply {
         Ok(Reply::Search(response)) => {
-            let conditions = response.conditions();
+            let mut conditions = response.conditions();
+            conditions.extend(notes);
             let rows = response.entries.into_iter().map(Row::from).collect();
             return Outcome::Ok {
                 entries: match &scorer {
-                    Some(scorer) => merge(rows, catalog, scorer, &query, limit),
+                    Some(scorer) => merge(rows, catalog, scorer, limit),
                     None => rows,
                 },
                 complete: response.complete,
@@ -358,7 +383,7 @@ pub(crate) fn run(
         Err(error) => failure(&error),
     };
     match &scorer {
-        Some(scorer) => apps_alone(outcome, catalog, scorer, &query, limit),
+        Some(scorer) => apps_alone(outcome, catalog, scorer, limit),
         None => outcome,
     }
 }
@@ -367,13 +392,7 @@ pub(crate) fn run(
 /// apps that match, as an incomplete reply whose warning says why files
 /// are missing, so the page keeps retrying and shows the files once the
 /// service is back. With no app to show, the failure as it is.
-pub fn apps_alone(
-    outcome: Outcome,
-    catalog: &Catalog,
-    scorer: &Scorer,
-    query: &str,
-    limit: usize,
-) -> Outcome {
+pub fn apps_alone(outcome: Outcome, catalog: &Catalog, scorer: &Scorer, limit: usize) -> Outcome {
     let (why, severity, code) = match &outcome {
         Outcome::NotRunning { severity, code, .. } => {
             ("The Compass service is not running", *severity, *code)
@@ -384,7 +403,7 @@ pub fn apps_alone(
         Outcome::Failed { severity, code, .. } => ("The search failed", *severity, *code),
         _ => return outcome,
     };
-    let apps = merge(Vec::new(), catalog, scorer, query, limit);
+    let apps = merge(Vec::new(), catalog, scorer, limit);
     if apps.is_empty() {
         return outcome;
     }
@@ -458,6 +477,7 @@ impl ServiceLog {
 struct Job {
     seq: u64,
     text: String,
+    settled: bool,
 }
 
 /// The newest request not yet started, and the signal that one arrived.
@@ -473,20 +493,19 @@ impl Searcher {
     /// when a reply arrives; `deliver` is called on the worker with each
     /// answer.
     pub fn start(
-        limit: usize,
-        fuzzy: bool,
+        options: Options,
         catalog: impl Fn() -> Arc<Catalog> + Send + 'static,
         deliver: impl Fn(SearchReply) + Send + 'static,
     ) -> std::io::Result<Self> {
         let mut service = ServiceLog::default();
         Self::with(
-            move |text| run(text, limit, fuzzy, &catalog(), &mut service),
+            move |text, settled| run(text, settled, options, &catalog(), &mut service),
             deliver,
         )
     }
 
     fn with(
-        mut run: impl FnMut(&str) -> Outcome + Send + 'static,
+        mut run: impl FnMut(&str, bool) -> Outcome + Send + 'static,
         deliver: impl Fn(SearchReply) + Send + 'static,
     ) -> std::io::Result<Self> {
         let slot: Slot = Arc::default();
@@ -509,7 +528,7 @@ impl Searcher {
                 };
                 deliver(SearchReply {
                     seq: job.seq,
-                    outcome: run(&job.text),
+                    outcome: run(&job.text, job.settled),
                 });
             })?;
         Ok(Self { slot })
@@ -517,9 +536,9 @@ impl Searcher {
 
     /// Search for `text`; a request still waiting for the worker is
     /// replaced and never answered.
-    pub fn submit(&self, seq: u64, text: String) {
+    pub fn submit(&self, seq: u64, text: String, settled: bool) {
         let (waiting, arrived) = &*self.slot;
-        *waiting.lock().unwrap_or_else(|lock| lock.into_inner()) = Some(Job { seq, text });
+        *waiting.lock().unwrap_or_else(|lock| lock.into_inner()) = Some(Job { seq, text, settled });
         arrived.notify_one();
     }
 }
@@ -529,70 +548,70 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    #[test]
-    fn typed_text_becomes_a_ranked_request_for_files_and_folders() {
-        let request = build_request("  discord ", 50, true).unwrap();
-        assert_eq!(
-            request,
-            SearchRequest {
-                query: Some("discord".into()),
-                fuzzy: true,
-                kind: "any".into(),
-                limit: Some(50),
-                rank: true,
-                ..SearchRequest::default()
-            }
-        );
-        assert!(!build_request("discord", 8, false).unwrap().fuzzy);
-        assert_eq!(
-            build_request("my file", 8, true).unwrap().query.unwrap(),
-            "my file"
-        );
-    }
-
-    #[test]
-    fn nothing_typed_sends_nothing() {
-        assert_eq!(build_request("", 50, true), None);
-        assert_eq!(build_request("  \t ", 50, true), None);
-    }
-
-    /// Whatever is typed, the request must pass the core's validation with
-    /// the fuzzy setting on: the core refuses fuzzy for wildcard queries.
-    #[test]
-    fn every_built_request_passes_the_core_validation() {
-        let index = SearchIndex::new(Vec::new());
-        for text in [
-            "a",
-            "ab",
-            "abc",
-            "*.rs",
-            "repo?t",
-            "[ab]c",
-            "{a,b}",
-            "a*b?c",
-            "C:\\x",
-            ":)",
-            "\"q\"",
-            "caf\u{e9}",
-            "a b c",
-            "]",
-            "}",
-        ] {
-            for fuzzy in [true, false] {
-                let request = build_request(text, 50, fuzzy).unwrap();
-                assert_eq!(request.fuzzy, fuzzy && !has_wildcard(text), "{text}");
-                if let Err(error) = index.search(&request) {
-                    panic!("{text:?} (fuzzy {fuzzy}) was refused: {error:#}");
-                }
-            }
+    fn context() -> Context<'static> {
+        Context {
+            today: chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap(),
+            home: Some("C:\\Users\\A"),
+            fuzzy: true,
+            limit: 50,
         }
-        // And the wildcard test is the core's: a fuzzy request the builder
-        // would not have made is refused for exactly these characters.
+    }
+
+    /// The ranked request plain `query` sends.
+    fn build_request(query: &str) -> SearchRequest {
+        match plan(query_syntax::parse(query, &context(), false)) {
+            Ok((request, _, _)) => request,
+            Err(outcome) => panic!("{query:?}: {outcome:?}"),
+        }
+    }
+
+    #[test]
+    fn what_is_not_sent_has_its_outcome() {
+        let outcome = |text: &str| plan(query_syntax::parse(text, &context(), false)).unwrap_err();
+        assert_eq!(outcome(""), Outcome::Empty);
+        assert_eq!(outcome(":typ"), Outcome::Empty);
+        assert!(matches!(
+            outcome("x :size >1XB y"),
+            Outcome::Invalid {
+                code: code::QUERY_INVALID,
+                ..
+            }
+        ));
+        // Filters that exclude each other: no rows, complete, and the note.
+        let Outcome::Ok {
+            entries,
+            complete,
+            conditions,
+            ..
+        } = outcome("x :kind image :type pdf")
+        else {
+            panic!();
+        };
+        assert!(entries.is_empty() && complete);
+        assert_eq!(conditions[0].code, code::QUERY_EXTENSIONS_EXCLUDED);
+        let (_, apps, notes) = plan(query_syntax::parse(
+            "x :kind dir :kind file",
+            &context(),
+            false,
+        ))
+        .unwrap();
+        assert!(apps);
+        assert_eq!(notes[0].code, code::QUERY_FLAG_REPEATED);
+    }
+
+    /// The launcher's wildcard test is the core's: a fuzzy request is
+    /// refused for exactly these characters.
+    #[test]
+    fn wildcards_are_the_cores() {
+        let index = compass_core::SearchIndex::new(Vec::new());
         for character in ['*', '?', '[', '{'] {
-            let mut request = build_request("abc", 50, true).unwrap();
+            let mut request = build_request("abc");
             request.query = Some(format!("ab{character}c"));
+            assert!(has_wildcard(request.query.as_deref().unwrap()));
             assert!(index.search(&request).is_err(), "{character}");
         }
+        assert!(!has_wildcard("a]b}c"));
+        assert!(index.search(&build_request("a]b}c")).is_ok());
     }
 
     /// The code and severity of a failure.
@@ -750,7 +769,7 @@ mod tests {
     }
 
     fn scorer(query: &str) -> Scorer {
-        Scorer::new(&build_request(query, 50, true).unwrap()).unwrap()
+        Scorer::new(&build_request(query)).unwrap()
     }
 
     fn file(path: &str) -> Row {
@@ -773,22 +792,16 @@ mod tests {
     }
 
     fn merged(query: &str, paths: &[&str], limit: usize) -> Vec<String> {
-        merge(
-            service(query, paths),
-            &catalog(),
-            &scorer(query),
-            query,
-            limit,
-        )
-        .into_iter()
-        .map(|row| {
-            if row.app {
-                format!("app {}", row.name)
-            } else {
-                row.path
-            }
-        })
-        .collect()
+        merge(service(query, paths), &catalog(), &scorer(query), limit)
+            .into_iter()
+            .map(|row| {
+                if row.app {
+                    format!("app {}", row.name)
+                } else {
+                    row.path
+                }
+            })
+            .collect()
     }
 
     #[test]
@@ -817,7 +830,7 @@ mod tests {
 
     #[test]
     fn an_app_row_launches_through_the_apps_folder() {
-        let rows = merge(Vec::new(), &catalog(), &scorer("settings"), "settings", 50);
+        let rows = merge(Vec::new(), &catalog(), &scorer("settings"), 50);
         assert_eq!(
             rows,
             [Row {
@@ -860,25 +873,10 @@ mod tests {
     }
 
     #[test]
-    fn file_searches_and_an_empty_catalog_change_nothing() {
-        for query in ["notepad.exe", "note*", "n?tepad"] {
-            let rows = service("notepad", &[NOTEPAD_ALIAS, "C:\\Windows\\notepad.exe"]);
-            let scorer = Scorer::new(&build_request(query, 50, true).unwrap()).unwrap();
-            assert_eq!(
-                merge(rows.clone(), &catalog(), &scorer, query, 50),
-                rows,
-                "{query}"
-            );
-        }
+    fn an_empty_catalog_changes_nothing() {
         let rows = service("notepad", &[NOTEPAD_ALIAS, "C:\\Windows\\notepad.exe"]);
         assert_eq!(
-            merge(
-                rows.clone(),
-                &Catalog::default(),
-                &scorer("notepad"),
-                "notepad",
-                50
-            ),
+            merge(rows.clone(), &Catalog::default(), &scorer("notepad"), 50),
             rows
         );
     }
@@ -908,7 +906,7 @@ mod tests {
     #[test]
     fn a_typo_in_one_word_of_an_app_name_finds_it() {
         let apps = |query: &str| -> Vec<String> {
-            merge(Vec::new(), &catalog(), &scorer(query), query, 50)
+            merge(Vec::new(), &catalog(), &scorer(query), 50)
                 .into_iter()
                 .map(|row| row.name)
                 .collect()
@@ -928,13 +926,7 @@ mod tests {
     #[test]
     fn without_the_service_the_apps_still_answer() {
         let not_running = || Outcome::not_running("no pipe".into());
-        let outcome = apps_alone(
-            not_running(),
-            &catalog(),
-            &scorer("settings"),
-            "settings",
-            50,
-        );
+        let outcome = apps_alone(not_running(), &catalog(), &scorer("settings"), 50);
         let Outcome::Ok {
             entries,
             complete,
@@ -960,27 +952,17 @@ mod tests {
         assert_eq!(conditions[0].severity, Severity::Fatal);
         let silent = Outcome::not_responding("late".into());
         assert!(matches!(
-            apps_alone(silent, &catalog(), &scorer("wt"), "wt", 50),
+            apps_alone(silent, &catalog(), &scorer("wt"), 50),
             // `wt` is Terminal only through its alias, a file: no app.
             Outcome::NotResponding { .. }
         ));
-        for query in ["zzz", "notepad.exe"] {
-            let scorer = Scorer::new(&build_request(query, 50, true).unwrap()).unwrap();
-            assert_eq!(
-                apps_alone(not_running(), &catalog(), &scorer, query, 50),
-                not_running(),
-                "{query}"
-            );
-        }
+        assert_eq!(
+            apps_alone(not_running(), &catalog(), &scorer("zzz"), 50),
+            not_running()
+        );
         let invalid = Outcome::invalid("bad".into());
         assert_eq!(
-            apps_alone(
-                invalid.clone(),
-                &catalog(),
-                &scorer("settings"),
-                "settings",
-                50
-            ),
+            apps_alone(invalid.clone(), &catalog(), &scorer("settings"), 50),
             invalid
         );
     }
@@ -1008,7 +990,7 @@ mod tests {
         let (release, released) = mpsc::channel::<()>();
         let (delivered, deliveries) = mpsc::channel::<SearchReply>();
         let searcher = Searcher::with(
-            move |text| {
+            move |text, _| {
                 started.send(text.to_owned()).unwrap();
                 released.recv().unwrap();
                 Outcome::invalid(text.to_owned())
@@ -1018,11 +1000,11 @@ mod tests {
         .unwrap();
         let wait = Duration::from_secs(10);
 
-        searcher.submit(1, "d".into());
+        searcher.submit(1, "d".into(), false);
         assert_eq!(starts.recv_timeout(wait).unwrap(), "d");
         // Typed while the first is with the service: only the last waits.
-        searcher.submit(2, "di".into());
-        searcher.submit(3, "dis".into());
+        searcher.submit(2, "di".into(), false);
+        searcher.submit(3, "dis".into(), false);
         release.send(()).unwrap();
         assert_eq!(deliveries.recv_timeout(wait).unwrap().seq, 1);
         assert_eq!(starts.recv_timeout(wait).unwrap(), "dis");

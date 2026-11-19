@@ -187,6 +187,9 @@ pub mod code {
     pub const QUERY_INVALID: &str = "query.invalid";
     /// Explicit extensions outside the kind's category were left out (info).
     pub const QUERY_EXTENSIONS_EXCLUDED: &str = "query.extensions_excluded";
+    /// A flag typed in the launcher's bar more than once; the last one
+    /// counts (info).
+    pub const QUERY_FLAG_REPEATED: &str = "query.flag_repeated";
     pub const ACTION_FAILED: &str = "action.failed";
 
     /// Every code, for the documentation check.
@@ -216,6 +219,7 @@ pub mod code {
         SERVICE_ERROR,
         QUERY_INVALID,
         QUERY_EXTENSIONS_EXCLUDED,
+        QUERY_FLAG_REPEATED,
         ACTION_FAILED,
     ];
 }

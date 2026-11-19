@@ -2,7 +2,10 @@ import { memo } from 'react'
 import { Keycap } from './Keycap'
 
 interface FooterProps {
-  /** The first warning of an incomplete reply, with all of them for the tooltip. */
+  /**
+   * The first warning of an incomplete reply, or else the first note about
+   * the typed flags, with all of them for the tooltip.
+   */
   warning: { first: string; all: readonly string[] } | null
   onSettings: () => void
 }

@@ -586,7 +586,7 @@ under the cursor, about a fifth down from the top. It searches through the
 Compass service, so the service must be running (installed, or a foreground
 host on the same pipe). The hotkey toggles the bar; Esc clears the text, then
 hides it; it also hides when it loses focus. A tray icon (Show, Open settings
-file, Quit) is the way back in, and a second launch just shows the bar. On
+file, Clear history, Quit) is the way back in, and a second launch just shows the bar. On
 Windows 11 the bar has an Acrylic background; on Windows 10 it is a solid
 colour.
 
@@ -600,13 +600,58 @@ file's icon, its name, its folder and its type (Application, PDF, Folder and
 so on); applications and shortcuts are shown without `.exe`, `.lnk`, `.url` or
 `.appref-ms`, as in the Start menu. Hidden and system files are dimmed.
 
+### Filters in the bar
+
+The CLI's filters can be typed in the bar as flags, `:name` or `--name`:
+`report :type pdf :in ~\Work`. A value with spaces goes in quotes
+(`:in "C:\My Files"`). Values mean what they mean in the CLI: kinds and
+categories, relative dates and `~` are read the same way.
+
+| Flag | Aliases | Takes |
+| --- | --- | --- |
+| `:type` | `:ext`, `--type`, `--ext` | extensions, `pdf,docx` |
+| `:kind` | `--kind` | `file`, `folder` (or `dir`), `any`, or a category: `app`, `image`, `video`, `audio`, `document`, `archive`, `code` |
+| `:in` | `:under`, `--in`, `--under` | a full folder path; `~` is your profile folder |
+| `:path` | `--path` | a wildcard pattern or text the path must contain |
+| `:exact` | `--exact` | nothing; whole names only, without typos |
+| `:case` | `:case-sensitive`, `--case`, `--case-sensitive` | nothing |
+| `:fuzzy`, `:no-fuzzy` | `--fuzzy`, `--no-fuzzy` | nothing; turn typo tolerance on or off for this search |
+| `:size` | `--size` | `>10MB`, as `--size` |
+| `:created`, `:modified` | `--created`, `--modified` | `today`, `yesterday`, `7d`, `2w`, `3m`, or a comparison such as `>=2026-01-15` |
+| `:attributes` | `:attr`, `--attributes`, `--attr` | `hidden,!system`, as `--attr` |
+
+- A word is a flag only if its name is known: `C:\x` and `:)` are searched as
+  typed. A word in quotes is always searched as typed, so `":type"` finds a
+  file named `:type`.
+- `:type` and `:attributes` given twice add up; for any other flag the last
+  one counts, and the footer says so.
+- `:kind` and `:type` together ask for what both allow: `:kind image :type png,pdf`
+  searches for `png` and says `pdf` was left out. When they have nothing in
+  common, the list says so and nothing is searched.
+- A flag still being typed (`:typ`, `:modified >=2026-`) is left out until it
+  is complete, so the results stay as they were. If it is still not valid
+  once you type a space after it, or after a short pause, the list shows
+  what is wrong instead of results.
+- A finished flag becomes a chip in front of the text. Backspace at the start
+  of the text turns the last chip back into text; a chip's × removes it.
+- Flag names and values are completed as you type, shown faintly after the
+  text: Tab accepts the suggestion and makes the flag a chip. Extensions,
+  kinds and the folders under the one typed after `:in` are suggested, the
+  values you used before first.
+
+Apps from the Start menu are shown along with files only when the filters
+could match them: not with `:type`, `:in`, `:path`, `:size`, the dates or
+`:attributes`, nor with `:kind dir` or a category other than `app`.
+`:kind app` shows the apps and the files with an application's extension.
+
 | Key | Action |
 | --- | --- |
+| Tab | accept the suggestion, or make the flag being typed a chip |
 | Up / Down, PgUp / PgDn | move the selection (the mouse also selects a row when it moves over it) |
 | Enter, or a click | open the selected item, as a double click in Explorer would |
 | Ctrl+Enter | open its folder in Explorer with the item selected |
 | Ctrl+Shift+C | copy its path (Ctrl+C stays a text copy in the box) |
-| Esc | clear the text; on an empty box, hide the bar |
+| Esc | clear the text and the chips; on an empty box, hide the bar |
 
 An action that works hides the bar. One that fails (the file has just been
 deleted, say) leaves it open with the reason in an error row, which goes away with
@@ -642,13 +687,22 @@ The launcher keeps a log in `%LOCALAPPDATA%\Compass\logs\compass-ui.log`
 notifications it showed, when the service stopped or started answering, and
 actions that failed, with their paths. It never records what you type.
 
+The launcher's history, `%LOCALAPPDATA%\Compass\ui-history.json`, is a
+separate file: it keeps the values you used with `:type`, `:kind` and `:in`,
+each with how often and when it was last used, so that completion offers them
+first. A value is recorded when you open, show or copy a result of a search
+that used it, not as you type. It keeps at most 200 values per flag, dropping
+the least used first. The tray's "Clear history" deletes it (so does deleting
+the file), and the `history` setting turns it off.
+
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `hotkey` | `"Alt+Space"` | Shortcut that shows the bar, such as `Ctrl+Shift+K`; `Win` is accepted for the Windows key. If it cannot be registered, `Win+Alt+Space` and then `Ctrl+Alt+Space` are tried, and a notification says which is active. |
 | `theme` | `"system"` | `"system"` follows Windows; `"light"` or `"dark"` forces one. |
 | `limit` | `50` | Results asked of the service per search, 1 to 200 (a larger value becomes 200 and is reported). |
 | `autostart` | `true` | Start at login, hidden in the tray. Applies only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`), so it has no effect yet. |
-| `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. |
+| `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. `:fuzzy` and `:no-fuzzy` override it for one search. |
+| `history` | `true` | Remember the values used with `:type`, `:kind` and `:in`, to suggest them first. `false` neither records nor reads the history, and leaves its file alone. |
 
 ## Development
 

@@ -2,9 +2,9 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { Appearance, SearchReply } from './types'
+import type { Appearance, ParseView, SearchReply } from './types'
 
-export type { Appearance, Entry, ReplyStatus, SearchReply } from './types'
+export type { Appearance, Entry, ParseView, ReplyStatus, SearchReply } from './types'
 
 let warned = false
 /** Outside Tauri (plain `npm run dev` in a browser) every call fails; say so once. */
@@ -49,9 +49,17 @@ export function hide(): void {
   send('hide')
 }
 
-/** The answer comes later as a `results` event; an overtaken request may never be answered. */
-export function search(text: string, seq: number): Promise<void> {
-  return call<void>('search', { text, seq })
+/**
+ * The answer comes later as a `results` event; an overtaken request may never
+ * be answered. `settled`: the user paused, so a draft flag counts as finished.
+ */
+export function search(text: string, seq: number, settled: boolean): Promise<void> {
+  return call<void>('search', { text, seq, settled })
+}
+
+/** The flags, plan and completion of what is typed (issue #60). */
+export function parse(text: string, settled: boolean): Promise<ParseView> {
+  return call<ParseView>('parse', { text, settled })
 }
 
 export function setExpanded(expanded: boolean): void {
@@ -65,16 +73,19 @@ export function openSettings(): void {
 // The three actions resolve once Rust has acted (it then hides the window)
 // and reject with a message.
 
-export function open(path: string): Promise<void> {
-  return call<void>('open', { path })
+// `query` is the text of the search the path came from: Rust records the flag
+// values it used for completion (issue #63).
+
+export function open(path: string, query: string | null): Promise<void> {
+  return call<void>('open', { path, query })
 }
 
-export function reveal(path: string): Promise<void> {
-  return call<void>('reveal', { path })
+export function reveal(path: string, query: string | null): Promise<void> {
+  return call<void>('reveal', { path, query })
 }
 
-export function copyPath(path: string): Promise<void> {
-  return call<void>('copy_path', { path })
+export function copyPath(path: string, query: string | null): Promise<void> {
+  return call<void>('copy_path', { path, query })
 }
 
 export interface Handlers {

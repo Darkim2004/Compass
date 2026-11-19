@@ -13,6 +13,9 @@ tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
 anyhow = "1"
+# Today's date for the relative dates typed in the bar (`:modified 7d`), as
+# the CLI resolves them.
+chrono = { version = "0.4", features = ["clock"] }
 compass-core = { path = "../compass-core" }
 compass-service = { path = "../compass-service" }
 compass-log = { path = "../compass-log" }

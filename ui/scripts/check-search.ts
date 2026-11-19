@@ -2,7 +2,9 @@
 // path helpers. Run from ui/:  node scripts/check-search.ts
 import assert from 'node:assert/strict'
 import {
+  footerNote,
   footerWarning,
+  ghost,
   initialState,
   isExpanded,
   NO_MATCHES,
@@ -13,13 +15,15 @@ import {
   retryDelay,
   rowsAreCurrent,
   selectedEntry,
+  SETTLE_MS,
+  settleDelay,
   step,
   wantsRetry,
   type Effect,
   type SearchEvent,
   type SearchState,
 } from '../src/search.ts'
-import type { Entry, SearchReply } from '../src/types.ts'
+import type { Entry, FlagView, ParseView, SearchReply } from '../src/types.ts'
 import { parentPath, splitForEllipsis } from '../src/paths.ts'
 
 const entry = (path: string, attributes = 0): Entry => ({
@@ -31,6 +35,30 @@ const entry = (path: string, attributes = 0): Entry => ({
 })
 
 type Body = SearchReply extends infer R ? (R extends unknown ? Omit<R, 'seq'> : never) : never
+
+/** How Rust parses text without flags: one search per trimmed text. */
+function plainParse(full: string): ParseView {
+  const key = full.trim()
+  return key === ''
+    ? { status: 'nothing', flags: [], notes: [], completion: null }
+    : { status: 'search', key, flags: [], notes: [], completion: null }
+}
+
+/** A flag of a parse, by its text inside `full`. */
+function flagIn(full: string, flag: string, options: Partial<FlagView> = {}): FlagView {
+  const start = full.indexOf(flag)
+  assert.ok(start >= 0, `${flag} is in ${full}`)
+  const end = start + flag.length
+  return {
+    start,
+    end,
+    chip: flag,
+    finished: end < full.length && /\s/.test(full[end]),
+    draft: false,
+    problem: null,
+    ...options,
+  }
+}
 
 /** Drives the pure module the way the store does, recording the effects. */
 class Driver {
@@ -44,8 +72,27 @@ class Driver {
     return next.effects
   }
 
-  type(text: string): Effect[] {
-    return this.send({ type: 'input', text })
+  /**
+   * Types `text` and answers the parse it asks for, with `answer` or else as
+   * Rust parses plain text (no flags): the effects of both, parses left out.
+   */
+  type(text: string, answer?: (full: string) => ParseView, caret: number | null = null): Effect[] {
+    return this.parsed(this.send({ type: 'input', text, caret }), answer)
+  }
+
+  /** Answers the parses among `effects` (and those that follow) with `answer`. */
+  parsed(effects: Effect[], answer: (full: string) => ParseView = plainParse): Effect[] {
+    const out: Effect[] = []
+    let pending = effects
+    while (pending.length > 0) {
+      const next: Effect[] = []
+      for (const effect of pending) {
+        if (effect.type === 'parse') next.push(...this.send({ type: 'parsed', seq: effect.seq, view: answer(effect.text) }))
+        else out.push(effect)
+      }
+      pending = next
+    }
+    return out
   }
 
   /** The seq of the latest search sent. */
@@ -113,7 +160,7 @@ scenario('a query change searches at once and expands; whitespace alone changes 
   assert.equal(isExpanded(d.state), false)
   const effects = d.type(' a ')
   assert.deepEqual(effects, [
-    { type: 'search', text: 'a', seq: 1 },
+    { type: 'search', text: ' a ', seq: 1, settled: false },
     { type: 'setExpanded', expanded: true },
   ])
   assert.equal(d.state.revision, 1)
@@ -121,7 +168,7 @@ scenario('a query change searches at once and expands; whitespace alone changes 
   assert.deepEqual(d.type('a'), [], 'same trimmed query: same revision, nothing sent')
   assert.equal(d.state.revision, 1)
   const next = d.type('ab')
-  assert.deepEqual(next, [{ type: 'search', text: 'ab', seq: 2 }], 'still expanded: no resize')
+  assert.deepEqual(next, [{ type: 'search', text: 'ab', seq: 2, settled: false }], 'still expanded: no resize')
   assert.equal(d.state.revision, 2)
 })
 
@@ -283,7 +330,7 @@ scenario('retry is wanted for incomplete or unreachable replies only, while visi
     assert.equal(wantsRetry(d.state), expected, `${body.status} complete=${'complete' in body ? body.complete : '-'}`)
     const effects = d.send({ type: 'retry' })
     if (expected) {
-      assert.deepEqual(effects, [{ type: 'search', text: 'a', seq: 2 }], 'same query, new seq')
+      assert.deepEqual(effects, [{ type: 'search', text: 'a', seq: 2, settled: false }], 'same query, new seq')
       assert.equal(d.state.revision, 1, 'same revision')
       assert.equal(wantsRetry(d.state), false, 'not while the retry is pending')
     } else {
@@ -452,8 +499,8 @@ scenario('Enter, Ctrl+Enter and Ctrl+Shift+C are ignored on stale rows', () => {
   d.ok(d.seq, AB)
   assert.deepEqual(opens(d.effects.slice(-1)), [AB[0]], 'the deferred Enter opened the new first row')
   d.send({ type: 'move', delta: 1 })
-  assert.deepEqual(d.send({ type: 'reveal' }), [{ type: 'reveal', path: AB[1], epoch: d.state.actionEpoch }])
-  assert.deepEqual(d.send({ type: 'copyPath' }), [{ type: 'copyPath', path: AB[1], epoch: d.state.actionEpoch }])
+  assert.deepEqual(d.send({ type: 'reveal' }), [{ type: 'reveal', path: AB[1], epoch: d.state.actionEpoch, query: 'ab' }])
+  assert.deepEqual(d.send({ type: 'copyPath' }), [{ type: 'copyPath', path: AB[1], epoch: d.state.actionEpoch, query: 'ab' }])
 })
 
 scenario('a deferred Enter fires once, for its revision and session', () => {
@@ -589,7 +636,7 @@ scenario('shown starts a session, focuses, and reruns a non-empty query', () => 
   d.ok(d.seq, A)
   d.send({ type: 'hidden' })
   const effects = d.send({ type: 'shown' })
-  assert.deepEqual(effects, [{ type: 'search', text: 'a', seq: 2 }])
+  assert.deepEqual(effects, [{ type: 'search', text: 'a', seq: 2, settled: false }])
   assert.equal(d.state.session, 2)
   assert.equal(d.state.revision, 1, 'same revision')
   assert.equal(rowsAreCurrent(d.state), true, 'the rows shown are still current')
@@ -616,6 +663,224 @@ scenario('a failed action shows an error until the next query change, action or 
   d.send({ type: 'actionFailed', epoch: third.epoch, message: 'no' })
   d.send({ type: 'shown' })
   assert.equal(d.state.actionError, null, 'showing the window clears it')
+})
+
+// --- Inline flags: drafts, chips, completion (issues #60 to #62) -------------
+
+/**
+ * A parse that knows the flags given: each found in the text is a flag, a
+ * draft when listed in `drafts` (with `problem`). The key is the text without
+ * its drafts, so a draft leaves the search as it was.
+ */
+function flagParse(
+  flags: string[],
+  { drafts = [] as string[], problem = null as string | null, completion = null as string | null } = {},
+): (full: string) => ParseView {
+  return (full) => {
+    const found = [...flags, ...drafts]
+      .filter((flag) => full.includes(flag))
+      .map((flag) => flagIn(full, flag, drafts.includes(flag) ? { draft: true, problem } : {}))
+      .sort((a, b) => a.start - b.start)
+    let key = full
+    for (const draft of drafts) key = key.replace(draft, '')
+    key = key.split(/\s+/).filter(Boolean).sort().join(' ')
+    const plan: ParseView =
+      key === ''
+        ? { status: 'nothing', flags: [], notes: [], completion: null }
+        : { status: 'search', key, flags: [], notes: [], completion: null }
+    return { ...plan, flags: found, completion }
+  }
+}
+
+scenario('a draft flag keeps the rows and sends nothing new', () => {
+  const d = new Driver()
+  d.type('report')
+  d.ok(d.seq, A)
+  const revision = d.state.revision
+  const parse = flagParse([], { drafts: [':typ'], problem: ':typ is not a flag' })
+  assert.deepEqual(d.type('report :typ', parse), [], 'the same request: no search, no resize')
+  assert.equal(d.state.revision, revision)
+  assert.equal(rowsAreCurrent(d.state), true, 'the rows still answer the text')
+  assert.deepEqual(d.paths, A)
+  assert.equal(d.state.text, 'report :typ', 'a draft stays text')
+  assert.deepEqual(d.state.chips, [])
+})
+
+scenario('a finished flag becomes a chip once white space follows it', () => {
+  const d = new Driver()
+  const parse = flagParse([':type pdf'])
+  d.type('report :type pdf', parse)
+  assert.deepEqual(d.state.chips, [], 'the flag being typed stays text')
+  const caret = d.state.signals.caret
+  const effects = d.type('report :type pdf ', parse)
+  assert.deepEqual(d.state.chips, [':type pdf'])
+  assert.equal(d.state.text, 'report ')
+  assert.equal(d.state.caret, 'report '.length, 'the caret stays after what was typed')
+  assert.equal(d.state.signals.caret, caret + 1)
+  assert.equal(d.state.full, ':type pdf report ')
+  assert.deepEqual(searches(effects), [], 'the chip changes nothing in the request')
+  // The parser works on the chips and the input together.
+  d.type('report final', parse)
+  assert.equal(d.state.full, ':type pdf report final')
+  assert.equal(searches(d.effects.slice(-1))[0]?.type, 'search')
+})
+
+scenario('a flag edited before the caret stays text; pasted flags are all chipped', () => {
+  const d = new Driver()
+  const parse = flagParse([':type pdf', ':in C:\\x'])
+  // The caret is inside `:type pdf`, which a space already follows.
+  d.type(':type pdf report', parse, 4)
+  assert.deepEqual(d.state.chips, [], 'being edited: no chip')
+  const e = new Driver()
+  e.type(':type pdf report :in C:\\x ', parse)
+  assert.deepEqual(e.state.chips, [':type pdf', ':in C:\\x'], 'in the order typed')
+  assert.equal(e.state.text, 'report ')
+})
+
+scenario('an invalid value or an empty intersection is a muted row, and nothing is sent', () => {
+  const d = new Driver()
+  d.type('a')
+  d.ok(d.seq, A)
+  const invalid = (): ParseView => ({
+    status: 'invalid',
+    message: ':size >1XB: unknown size unit',
+    flags: [],
+    notes: [],
+    completion: null,
+  })
+  const before = d.state.lastSeq
+  assert.deepEqual(searches(d.type('a :size >1XB ', invalid)), [])
+  assert.equal(d.state.lastSeq, before)
+  assert.equal(d.state.shown?.status, 'invalid')
+  assert.equal(d.state.shown?.message, ':size >1XB: unknown size unit')
+  assert.equal(isExpanded(d.state), true)
+  assert.equal(wantsRetry(d.state), false)
+  const note = 'The type pdf is not in the image category, so nothing can match.'
+  const noMatch = (): ParseView => ({
+    status: 'no_match',
+    flags: [],
+    notes: [{ severity: 'info', code: 'query.extensions_excluded', message: note, count: 1 }],
+    completion: null,
+  })
+  assert.deepEqual(searches(d.type('a :kind image :type pdf', noMatch)), [])
+  assert.deepEqual(d.paths, [])
+  assert.equal(d.state.shown?.message, note, 'the note is the muted row')
+  assert.equal(footerNote(d.state), null, 'and not the footer too')
+})
+
+scenario('a note shows in the footer while rows are shown', () => {
+  const d = new Driver()
+  const message = ':kind is given more than once; the last one counts.'
+  const noted = (full: string): ParseView => ({
+    ...plainParse(full),
+    notes: [{ severity: 'info', code: 'query.flag_repeated', message, count: 1 }],
+  })
+  d.type('a :kind file :kind dir', noted)
+  d.ok(d.seq, A)
+  assert.deepEqual(footerNote(d.state), { first: message, all: [message] })
+  assert.equal(footerWarning(d.state), null, 'a note is not a warning')
+})
+
+scenario('a draft with a problem settles after the pause, then shows it', () => {
+  const d = new Driver()
+  const parse = flagParse([], { drafts: [':modified >=2026-'], problem: ':modified >=2026-: invalid date' })
+  d.type('report')
+  d.ok(d.seq, A)
+  d.type('report :modified >=2026-', parse)
+  assert.equal(settleDelay(d.state), SETTLE_MS)
+  const effects = d.send({ type: 'settle' })
+  assert.deepEqual(effects, [{ type: 'parse', text: 'report :modified >=2026-', seq: d.state.lastParse, settled: true }])
+  assert.equal(settleDelay(d.state), null, 'not while that parse is out')
+  d.parsed(effects, () => ({
+    status: 'invalid',
+    message: ':modified >=2026-: invalid date',
+    flags: [],
+    notes: [],
+    completion: null,
+  }))
+  assert.equal(d.state.shown?.message, ':modified >=2026-: invalid date')
+  assert.equal(settleDelay(d.state), null, 'settled once')
+  // Typing on starts over.
+  d.type('report :modified >=2026-0', parse)
+  assert.equal(d.state.settled, false)
+  assert.equal(settleDelay(d.state), SETTLE_MS)
+  // A draft without a problem (a value flag with no value yet) never settles.
+  const quiet = flagParse([], { drafts: [':type'] })
+  d.type('report :type', quiet)
+  assert.equal(settleDelay(d.state), null)
+})
+
+scenario('Tab accepts the completion and makes the flag a chip', () => {
+  const d = new Driver()
+  const typing = flagParse([':type p'], { completion: 'df' })
+  d.type('report :type p', typing)
+  assert.equal(ghost(d.state), 'df')
+  d.type('report :type p', typing, 3)
+  assert.equal(ghost(d.state), null, 'only with the caret at the end')
+  d.type('report :type p', typing)
+  const effects = d.parsed(d.send({ type: 'tab' }), flagParse([':type pdf']))
+  assert.deepEqual(d.state.chips, [':type pdf'])
+  assert.equal(d.state.text, 'report ')
+  assert.equal(searches(effects).length, 1, 'pdf is a new request')
+  // Tab with nothing to complete chips the flag at the end.
+  const e = new Driver()
+  const parse = flagParse([':exact'])
+  e.type('report :exact', parse)
+  e.parsed(e.send({ type: 'tab' }), parse)
+  assert.deepEqual(e.state.chips, [':exact'])
+  assert.equal(e.state.text, 'report ')
+  // On a draft with a problem it shows the problem at once.
+  const f = new Driver()
+  f.type('report :typ', flagParse([], { drafts: [':typ'], problem: 'not a flag' }))
+  assert.deepEqual(f.send({ type: 'tab' }), [{ type: 'parse', text: 'report :typ', seq: f.state.lastParse, settled: true }])
+})
+
+scenario('Backspace at the start turns the last chip into text; × removes a chip', () => {
+  const d = new Driver()
+  const parse = flagParse([':type pdf', ':exact'])
+  d.type(':type pdf :exact report', parse, ':type pdf :exact '.length)
+  assert.deepEqual(d.state.chips, [':type pdf', ':exact'])
+  assert.equal(d.state.text, 'report')
+  d.parsed(d.send({ type: 'unchip' }), parse)
+  assert.deepEqual(d.state.chips, [':type pdf'])
+  assert.equal(d.state.text, ':exact report', 'editable again, and not chipped at once')
+  assert.equal(d.state.caret, ':exact'.length)
+  d.parsed(d.send({ type: 'removeChip', index: 0 }), parse)
+  assert.deepEqual(d.state.chips, [])
+  assert.equal(d.state.full, ':exact report')
+  assert.deepEqual(d.send({ type: 'unchip' }), [], 'no chip: nothing')
+  // Esc clears the chips with the text.
+  d.type(':exact report ', parse, 7)
+  assert.deepEqual(d.state.chips, [':exact'])
+  d.parsed(d.send({ type: 'escape' }))
+  assert.deepEqual([d.state.chips, d.state.text, isExpanded(d.state)], [[], '', false])
+})
+
+scenario('an Enter pressed before the parse answers opens the new rows', () => {
+  const d = new Driver()
+  d.type('a')
+  d.ok(d.seq, A)
+  const typed = d.send({ type: 'input', text: 'ab' })
+  d.send({ type: 'enter' })
+  assert.notEqual(d.state.deferredEnter, null)
+  d.parsed(typed)
+  assert.deepEqual(opens(d.ok(d.seq, AB)), [AB[0]])
+  // A draft: the rows already answer, so it opens when the parse does.
+  const e = new Driver()
+  e.type('a')
+  e.ok(e.seq, A)
+  const draft = e.send({ type: 'input', text: 'a :typ' })
+  e.send({ type: 'enter' })
+  assert.deepEqual(opens(e.parsed(draft, flagParse([], { drafts: [':typ'] }))), [A[0]])
+})
+
+scenario('an action names the text of the search its row came from', () => {
+  const d = new Driver()
+  const parse = flagParse([':type pdf'])
+  d.type('report :type pdf', parse)
+  d.ok(d.seq, A)
+  const action = actionOf(d.send({ type: 'enter' }), 'open')
+  assert.equal(action.query, 'report :type pdf')
 })
 
 // --- Paths --------------------------------------------------------------------
