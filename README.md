@@ -31,15 +31,15 @@ attributes), so a search answers immediately instead of walking the disk
 every time.
 
 ```powershell
-compass report                      # files whose name contains "report"
+compass report                      # files whose name contains "report", best first
 compass '*.pdf' --under 'C:\Work'   # PDF files anywhere below C:\Work
-compass repotr --fuzzy              # tolerate typos: finds "report.docx"
+compass repotr                      # tolerates typos: finds "report.docx"
 ```
 
 - **Instant results:** reads the NTFS master file table and follows the
   change journal, so the index stays current without rescanning.
-- **Smart ranking:** with `--rank` (always on in the launcher), exact names,
-  applications and recent files come first; `--fuzzy` tolerates typos.
+- **Smart ranking:** exact names, applications and recent files come first,
+  and typos are tolerated (`--no-rank` and `--no-fuzzy` turn this off).
 - **Rich filters:** extension, kind, size, dates, attributes and folder.
 - **Script-friendly:** plain paths, NUL-separated output or JSON, with
   meaningful exit codes.
@@ -117,10 +117,15 @@ The query is compared against the **file or folder name only** (for example
 
 | Mode | How to use it | `report` matches | Notes |
 | --- | --- | --- | --- |
-| Substring (default) | `compass report` | `Report.pdf`, `old_report_v2.txt` | Case-insensitive by default. |
+| Substring and typos (default) | `compass report` | `Report.pdf`, `old_report_v2.txt`, `reprot.txt` | Names containing the query, plus names a few typos away from it (from 3 characters on). Case-insensitive by default; best matches first (see [Ranking](#ranking)). |
+| Substring only | `compass report --no-fuzzy` | `Report.pdf`, `old_report_v2.txt` | Only names containing the query as typed. |
 | Exact name | `compass report.pdf --exact` | only `report.pdf` / `REPORT.PDF` | The whole name must be equal. |
 | Wildcard | `compass 'rep*.pdf'` | `report.pdf`, `rep1.pdf` | Used automatically when the query contains `*`, `?`, `[` or `{`. The pattern must match the **whole** name. |
-| Fuzzy | `compass repotr --fuzzy` | `report.pdf`, `reprot.txt` | Tolerates typos. Results are ranked best match first. |
+
+Typos are tolerated by default only where they make sense: not for a
+wildcard pattern, an exact name, or a search without a query, which match as
+they always did. Asking for `--fuzzy` explicitly with any of these is an
+error.
 
 Wildcard syntax:
 
@@ -141,20 +146,21 @@ number of edits:
   full name is compared instead.
 - Queries of up to five characters allow 1 edit, longer ones allow 2. Override
   with `--max-edits 0`, `1` or `2`.
-- Results are sorted by number of edits, then by name, then by path (with
-  `--rank`, see [Ranking](#ranking)).
+- Results are ranked (see [Ranking](#ranking)); with `--no-rank --fuzzy`
+  they are sorted by number of edits, then by name, then by path.
 - Fuzzy queries cannot contain wildcards and cannot be combined with `--exact`.
 
 ### Ranking
 
-Without `--rank`, results come in index order and a search stops at `--limit`.
-With `--rank` the search looks at every match and returns the best ones first,
-so `--limit` keeps the best results instead of the first. It is off by default.
+By default the search looks at every match and returns the best ones first,
+so `--limit` keeps the best results instead of the first. With `--no-rank`,
+results come in index order and a search stops at `--limit`, which is faster
+when any match will do. `--rank` is still accepted and changes nothing.
 
 Match quality comes first, best to worst: the whole name or its name without
 extension equals the query (`discord` finds `Discord.exe`), the name starts
 with the query, the query starts a word (after a character that is not a letter
-or digit, or at a camelCase hump), one typo (only with `--fuzzy`), a plain
+or digit, or at a camelCase hump), one typo (not with `--no-fuzzy`), a plain
 substring, two or more typos. A name equal to the query and a name whose stem
 equals it are one tier. So is an application (`.exe`, `.lnk`, `.appref-ms`)
 whose name without extension ends with the query at a word start: `chrome`
@@ -186,18 +192,20 @@ dropped, so a flood of equal or noisy matches cannot push a better one out.
 Remaining ties go to the shorter name, then the shallower path (fewer
 components), then the order of the index.
 
-`--rank --fuzzy` also matches names that merely contain the query, because
-plain `--fuzzy` compares whole names without extension, so `disc` would miss
-`Discord` (three edits away). A name matches if it contains the query or is
-within the edit limit. With `--rank`, a query is fuzzy only from three
-characters on; a shorter one matches as a plain substring, because one edit
-away from one or two characters is nearly every short name. Plain `--fuzzy`
-without `--rank` has no such minimum. `--rank` with `--fuzzy` still cannot be
-combined with wildcards or `--exact`.
+A ranked fuzzy search also matches names that merely contain the query,
+because unranked fuzzy matching (`--no-rank --fuzzy`) compares whole names
+without extension, so `disc` would miss `Discord` (three edits away). A name
+matches if it contains the query or is within the edit limit. Ranked, a query
+is fuzzy only from three characters on; a shorter one matches as a plain
+substring, because one edit away from one or two characters is nearly every
+short name. `--no-rank --fuzzy` has no such minimum. For the same reason
+`--no-rank` also turns the default typo tolerance off: `--no-rank` alone
+gives plain substring matches in index order.
 
-`rank` is a new optional field of the request (`SearchRequest.rank`, default
-`false`), so this is a backward-compatible addition: older clients are
-unaffected, and an older service ignores the field.
+`rank` is an optional field of the request (`SearchRequest.rank`, default
+`false`), so it was a backward-compatible addition: older clients are
+unaffected, and an older service ignores the field. Ranking and fuzzy
+matching are the CLI's defaults, not the request's.
 
 ### Filters
 
@@ -208,16 +216,35 @@ only filters, e.g. `compass --type iso --size '>1GiB'`.
 
 **Location**
 
-- `--under DIR` keeps only entries inside `DIR` (at any depth). A relative
-  path is resolved against the current directory, so `compass notes --under .`
-  searches the current folder.
+- `--under DIR` (alias `--in`) keeps only entries inside `DIR` (at any
+  depth). A relative path is resolved against the current directory, so
+  `compass notes --under .` searches the current folder. A leading `~` is your
+  profile folder (`--under ~\Documents`); for a folder literally named `~`,
+  write `.\~`.
 - `--path PATTERN` matches the **full path**. Without wildcards it is a
   substring test (`--path 'Projects\2026'`); with wildcards the pattern must
   match the whole path, and `*` does not cross a `\`, so use `**` for "any
   folders" (`--path 'C:\Work\**\draft*'`). `\` and `/` are interchangeable.
 
-**Kind** — `--kind file` (default), `--kind dir`, or `--kind any`.
-Folders are **not** returned unless you ask for `dir` or `any`.
+**Kind** — `--kind file` (default), `--kind dir` (or `folder`), or
+`--kind any`. Folders are **not** returned unless you ask for `dir` or `any`.
+A kind can also be a category of files, which stands for its extensions:
+
+| Category | Extensions |
+| --- | --- |
+| `app` | exe, lnk, appref-ms |
+| `image` | jpg, jpeg, png, gif, bmp, webp, tif, tiff, heic, heif, avif, svg, ico, psd, raw, dng, cr2, nef, arw |
+| `video` | mp4, mkv, avi, mov, wmv, webm, m4v, mpg, mpeg, flv, 3gp, m2ts |
+| `audio` | mp3, wav, flac, aac, m4a, ogg, opus, wma, aiff, mid, midi |
+| `document` | pdf, doc, docx, odt, rtf, txt, md, xls, xlsx, ods, csv, ppt, pptx, odp, epub |
+| `archive` | zip, rar, 7z, tar, gz, tgz, bz2, xz, zst, iso, cab |
+| `code` | rs, c, h, cpp, hpp, cc, cs, java, kt, go, py, js, mjs, ts, tsx, jsx, rb, php, swift, sh, ps1, bat, cmd, lua, sql, html, css, json, toml, yaml, yml, xml |
+
+A category combined with `--type` keeps only the extensions in both, like any
+two filters: `--kind image --type png,pdf` finds PNG files, and a note on
+standard error says `pdf` was left out. When they have no extension in
+common (`--kind image --type pdf`), nothing can match: Compass says so on
+standard error and exits with code 1 without asking the service.
 
 **Type (extensions)** — `--type pdf,docx` (comma-separated, leading dot
 optional, case-insensitive by default). `--ext` is an alias. Files without an
@@ -253,12 +280,21 @@ for the whole day:
 | `'<=2026-01-15'` | up to the end of 15 January |
 | `'!=2026-01-15'` | any day except 15 January |
 
+Relative dates count local calendar days, today included:
+
+| Expression | Matches |
+| --- | --- |
+| `today`, `yesterday` | that whole day |
+| `7d` | the last 7 days: today and the 6 before it |
+| `2w` | the last 14 days |
+| `3m` | from the same day 3 months ago (the month's last day if it is shorter) |
+
 Each date option can be given only once, so a range such as "during
 January" cannot be written as two `--modified` bounds; for a single day use
 `--modified 2026-01-15`, otherwise use one bound and filter the `--json`
 timestamps yourself.
 
-**Attributes** — `--attr LIST`, a comma-separated list of Windows attributes.
+**Attributes** — `--attr LIST` (alias `--attributes`), a comma-separated list of Windows attributes.
 Prefix a name with `!` (or `-`) to require that the attribute is *not* set.
 All listed conditions must hold.
 
@@ -273,7 +309,7 @@ All listed conditions must hold.
 
 Example: `--attr '!hidden,!system'` hides hidden and system entries.
 
-**Case** — `--case-sensitive` makes the query, `--path`, `--under` and
+**Case** — `--case-sensitive` (alias `--case`) makes the query, `--path`, `--under` and
 `--type` comparisons case-sensitive. Windows itself treats names
 case-insensitively, so this is rarely needed.
 
@@ -284,19 +320,40 @@ excluded by any size or date filter rather than treated as zero.
 ### Examples
 
 ```powershell
-compass budget                                     # names containing "budget"
+compass budget                                     # names containing "budget", best first
 compass budget --kind any                          # ...including folders
 compass report.pdf --exact                         # exactly this name
 compass '*.{jpg,png}' --under 'D:\Photos'          # images under D:\Photos
-compass --type mp4,mkv --size '>1GiB'               # large videos anywhere
+compass --kind video --size '>1GiB'                # large videos anywhere
 compass --path 'C:\Work\**\draft*' --modified '>=2026-01-01'
-compass invoice --created '>=2026-10-01' --type pdf
-compass --kind dir --under 'C:\Work' --limit 20    # first 20 folders in C:\Work
-compass --attr hidden --under $HOME                # hidden files in your profile
-compass setings --fuzzy --max-edits 1              # finds "settings.json"
-compass discord --kind any --limit 5 --rank        # the 5 best matches, apps first
+compass invoice --modified 7d --type pdf           # PDFs changed in the last 7 days
+compass --kind dir --under 'C:\Work' --limit 20    # 20 folders in C:\Work
+compass --attr hidden --under ~                    # hidden files in your profile
+compass setings --max-edits 1                      # finds "settings.json"
+compass discord --kind any --limit 5               # the 5 best matches, apps first
+compass budget --no-rank --no-fuzzy                # as before 2026-11-19: index order, no typos
 compass '*.log' --json                             # paths plus size, dates, attributes
 ```
+
+### Changed 2026-11-19
+
+Searches are ranked and tolerate typos by default, as in the launcher:
+
+- `--rank` is the default; `--no-rank` gives index order, stopping at
+  `--limit`.
+- Typos are tolerated by default for plain query text; `--no-fuzzy` turns
+  this off. `--no-rank` also turns it off, so `--no-rank` alone is the old
+  default. `--fuzzy` is still accepted: with `--no-rank` it is the old
+  `--fuzzy`.
+- A match a few typos away now counts as a match, so a search that used to
+  exit with 1 (no match) may now exit with 0. `--no-rank --no-fuzzy` gives
+  the old results.
+- Giving `--fuzzy` with `--no-fuzzy`, or `--rank` with `--no-rank`, is an
+  error, like any option given twice.
+- New: the aliases `--in`, `--case` and `--attributes`; `--kind folder` and
+  file categories; relative dates; `~` in `--under`.
+- The request sent to the service is unchanged (`rank` and `fuzzy` are
+  fields it already had), so older services work with the new CLI.
 
 ### Changed 2026-11-14
 
@@ -322,19 +379,19 @@ which is sent to the service. The table lists every field.
 | --- | --- | --- | --- |
 | `QUERY` (positional) | `query` | text, wildcard pattern, or fuzzy text | none (match every name) |
 | `--path PATTERN` | `path` | full-path substring or wildcard pattern | none |
-| `--under DIR` | `under` | directory path, absolute or relative | none (all indexed roots) |
+| `--under DIR` (alias `--in`) | `under` | directory path, absolute or relative; a leading `~` is your profile folder | none (all indexed roots) |
 | `--exact` | `exact` | flag; cannot be used with `--fuzzy` | off |
-| `--case-sensitive` | `case_sensitive` | flag | off (case-insensitive) |
-| `--fuzzy` | `fuzzy` | flag; requires a query without wildcards | off |
-| `--max-edits N` | `max_edits` | `0`, `1`, `2`; requires `--fuzzy` | 1 for queries of ≤5 characters, else 2 |
+| `--case-sensitive` (alias `--case`) | `case_sensitive` | flag | off (case-insensitive) |
+| `--fuzzy`, `--no-fuzzy` | `fuzzy` | flags; tolerate typos, or not. An explicit `--fuzzy` requires a query without wildcards | on for ranked plain text; off for a wildcard, `--exact`, no query or `--no-rank` |
+| `--max-edits N` | `max_edits` | `0`, `1`, `2`; requires fuzzy matching | 1 for queries of ≤5 characters, else 2 |
 | `--type LIST` (alias `--ext`) | `extensions` | comma-separated, e.g. `pdf,docx` | none (any extension) |
 | `--size EXPR` | `size` | e.g. `'>10MiB'`, `'<=500KB'` | none |
-| `--created EXPR` | `created` | e.g. `'>=2026-01-01'`, RFC 3339 timestamp | none |
+| `--created EXPR` | `created` | e.g. `'>=2026-01-01'`, RFC 3339 timestamp, `today`, `yesterday`, `7d`, `2w`, `3m` | none |
 | `--modified EXPR` | `modified` | as `--created` | none |
-| `--kind KIND` | `kind` | `file`, `dir`, `any` | `file` |
-| `--attr LIST` | `attributes` | `hidden`, `system`, `readonly`, `archive`, `reparse`, `directory`, each optionally prefixed with `!` | none |
+| `--kind KIND` | `kind` (and `extensions` for a category) | `file`, `dir` (or `folder`), `any`, or a category: `app`, `image`, `video`, `audio`, `document`, `archive`, `code` | `file` |
+| `--attr LIST` (alias `--attributes`) | `attributes` | `hidden`, `system`, `readonly`, `archive`, `reparse`, `directory`, each optionally prefixed with `!` | none |
 | `--limit N` | `limit` | maximum number of results | unlimited |
-| `--rank` | `rank` | flag; best matches first (see [Ranking](#ranking)) | off |
+| `--rank`, `--no-rank` | `rank` | flags; best matches first, or index order (see [Ranking](#ranking)) | ranked |
 
 Output options (not part of `SearchRequest`):
 
@@ -345,14 +402,14 @@ Output options (not part of `SearchRequest`):
 | `--help`, `--version` | show help or version |
 
 Requests are validated before they are sent, so a mistake such as
-`--size '>10XB'` or `--max-edits 1` without `--fuzzy` is reported immediately
+`--size '>10XB'` or `--max-edits 1` with `--no-fuzzy` is reported immediately
 with exit code 2.
 
 ## Output and exit codes
 
-By default Compass prints one absolute path per line. Non-fuzzy results are
-listed in index order, not alphabetically; fuzzy results are ranked by edit
-distance, and `--rank` orders any search best first. Control
+By default Compass prints one absolute path per line, best match first. With
+`--no-rank` results are listed in index order, not alphabetically, and with
+`--no-rank --fuzzy` by edit distance. Control
 characters in paths are escaped (`\n`, `\r`, `\x1b`) so they cannot disturb
 the terminal; use `--print0` or `--json` when you need the raw path. Warnings
 (for example while the first scan is still running) go to standard error, so they do not

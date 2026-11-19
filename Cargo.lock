@@ -653,6 +653,7 @@ name = "compass-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "compass-core",
  "compass-service",
