@@ -64,6 +64,10 @@ pub trait Source {
     /// The `app-<version>` folders of a Squirrel install in `folder`, or
     /// none when `folder` holds no `Update.exe`.
     fn squirrel_versions(&mut self, folder: &str) -> Vec<String>;
+    /// Whether a file or folder is at `path`; `None` when that is not
+    /// known for sure and at once (a network or removable drive, a read
+    /// refused).
+    fn exists(&mut self, path: &str) -> Option<bool>;
 }
 
 /// One logical application.
@@ -170,7 +174,10 @@ pub fn build(source: &mut impl Source) -> Catalog {
             });
             package_app(&item, aumid, install_path, applications)
         } else {
-            desktop_app(&item, source)
+            match desktop_app(&item, source) {
+                Some(app) => app,
+                None => continue,
+            }
         };
         match by_id.get(&app.id) {
             Some(&index) => merge(&mut apps[index], app),
@@ -250,12 +257,17 @@ fn package_app(
     app
 }
 
-fn desktop_app(item: &ShellApp, source: &mut impl Source) -> App {
-    let started = item
-        .target
-        .as_deref()
-        .filter(|target| !target.is_empty())
-        .map(|target| started(target, &item.arguments));
+/// A desktop app, or none when the program its shortcut starts is
+/// verifiably gone (a shortcut an uninstall left behind): a row that
+/// launches nothing would hide the shortcut's file row. A program that
+/// cannot be checked keeps its app.
+fn desktop_app(item: &ShellApp, source: &mut impl Source) -> Option<App> {
+    let raw = item.target.as_deref().filter(|target| !target.is_empty());
+    // What the shortcut itself starts: Squirrel's `Update.exe`, not its stub.
+    if raw.is_some_and(|target| source.exists(target) == Some(false)) {
+        return None;
+    }
+    let started = raw.map(|target| started(target, &item.arguments));
     let target = started.as_ref().map(|(target, _)| target.as_str());
     let arguments = started
         .as_ref()
@@ -292,7 +304,7 @@ fn desktop_app(item: &ShellApp, source: &mut impl Source) -> App {
             }
         }
     }
-    app
+    Some(app)
 }
 
 /// What `target` with `arguments` starts, as a program and its arguments.
@@ -403,6 +415,8 @@ mod tests {
         shortcuts: Vec<Shortcut>,
         /// Squirrel installs: folder → its `app-<version>` folders.
         squirrel: HashMap<String, Vec<String>>,
+        /// What `exists` answers for a path; anything else exists.
+        found: HashMap<String, Option<bool>>,
         manifest_reads: usize,
     }
 
@@ -425,6 +439,9 @@ mod tests {
         }
         fn squirrel_versions(&mut self, folder: &str) -> Vec<String> {
             self.squirrel.get(folder).cloned().unwrap_or_default()
+        }
+        fn exists(&mut self, path: &str) -> Option<bool> {
+            self.found.get(path).copied().unwrap_or(Some(true))
         }
     }
 
@@ -496,6 +513,30 @@ mod tests {
         );
         assert!(catalog.app_of("C:\\Desktop\\YouTube.lnk").is_none());
         assert!(catalog.app_of("C:\\Desktop\\Chrome guest.lnk").is_none());
+    }
+
+    #[test]
+    fn an_app_whose_program_is_gone_is_left_out() {
+        let gone = "C:\\Program Files\\Old\\old.exe";
+        let away = "\\\\server\\tools\\tool.exe";
+        let left_behind = "C:\\Start Menu\\Old.lnk";
+        let mut fake = Fake {
+            apps: vec![
+                desktop("Old", gone, ""),
+                desktop("Tool", away, ""),
+                desktop("Chrome", CHROME, ""),
+            ],
+            shortcuts: vec![shortcut(left_behind, gone, "")],
+            found: HashMap::from([(gone.to_owned(), Some(false)), (away.to_owned(), None)]),
+            ..Fake::default()
+        };
+        let catalog = build(&mut fake);
+        let names: Vec<&str> = catalog.apps.iter().map(|app| app.name.as_str()).collect();
+        // A program that cannot be checked keeps its app.
+        assert_eq!(names, ["Tool", "Chrome"]);
+        // The shortcut left behind stays a file row of its own.
+        assert!(catalog.app_of(left_behind).is_none());
+        assert!(catalog.app_of(gone).is_none());
     }
 
     #[test]

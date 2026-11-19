@@ -20,11 +20,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows::core::{Interface, PWSTR};
+use windows::core::{Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Storage::EnhancedStorage::{
     PKEY_AppUserModel_ID, PKEY_Link_Arguments, PKEY_Link_TargetParsingPath,
 };
+use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
 use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
 use windows::Win32::UI::Shell::{
@@ -102,7 +103,9 @@ fn fixture_folder() -> Option<PathBuf> {
 }
 
 impl Shell {
-    /// The folders whose changes may add or remove apps.
+    /// The folders whose changes may add, remove or change apps. A shortcut
+    /// or an alias may be rewritten in place (a new target, arguments or
+    /// package), so their writes count too.
     pub fn watched(&self) -> Vec<Watched> {
         let mut folders: Vec<Watched> = self
             .shortcuts
@@ -110,15 +113,18 @@ impl Shell {
             .map(|root| Watched {
                 folder: root.folder.clone(),
                 subtree: root.depth > 0,
+                writes: true,
             })
             .collect();
         if let Some(aliases) = &self.aliases {
             folders.push(Watched {
                 folder: aliases.clone(),
                 subtree: true,
+                writes: true,
             });
         }
-        // A folder for each package registered for this user.
+        // A folder for each package registered for this user: only its
+        // coming and going matters.
         if self.apps_from_shortcuts {
             return folders;
         }
@@ -126,6 +132,7 @@ impl Shell {
             folders.push(Watched {
                 folder: PathBuf::from(local).join("Packages"),
                 subtree: false,
+                writes: false,
             });
         }
         folders
@@ -188,6 +195,42 @@ impl Source for Shell {
                     .is_some_and(|prefix| prefix.eq_ignore_ascii_case("app-"))
             })
             .collect()
+    }
+
+    fn exists(&mut self, path: &str) -> Option<bool> {
+        exists_locally(path)
+    }
+}
+
+/// `GetDriveTypeW`'s answers for a fixed disk and a RAM disk (WinBase.h;
+/// the SDK's constants are behind a feature this crate does not build).
+const DRIVE_FIXED: u32 = 3;
+const DRIVE_RAMDISK: u32 = 6;
+
+/// Whether a file or folder is at `path`, for a path on a local fixed
+/// drive. A network share or a removable drive may be slow or away, a
+/// refused read proves nothing: those are not known (`None`).
+fn exists_locally(path: &str) -> Option<bool> {
+    let root: Vec<u16> = drive_root(path)?.encode_utf16().chain([0]).collect();
+    // SAFETY: `root` is NUL-terminated and outlives the call.
+    let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+    if kind != DRIVE_FIXED && kind != DRIVE_RAMDISK {
+        return None;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Some(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// The root (`C:\`) of a path that starts with a drive letter.
+fn drive_root(path: &str) -> Option<String> {
+    match path.as_bytes() {
+        [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic() => {
+            Some(format!("{}:\\", char::from(*letter)))
+        }
+        _ => None,
     }
 }
 
@@ -404,6 +447,40 @@ fn run(shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_drive_letter_paths_have_a_root() {
+        assert_eq!(drive_root("c:\\Tools\\a.exe").as_deref(), Some("c:\\"));
+        assert_eq!(drive_root("D:/a.exe").as_deref(), Some("D:\\"));
+        for path in [
+            "\\\\server\\share\\a.exe",
+            "\\\\?\\C:\\a.exe",
+            "C:a.exe",
+            "a.exe",
+            "::{GUID}",
+            "",
+        ] {
+            assert_eq!(drive_root(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_missing_local_file_is_known_missing_and_a_share_is_not_known() {
+        let folder = std::env::temp_dir().join(format!("compass-ui-exists-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("app.exe");
+        std::fs::write(&file, b"x").unwrap();
+        let text = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+        assert_eq!(exists_locally(&text(&file)), Some(true));
+        assert_eq!(exists_locally(&text(&folder)), Some(true));
+        assert_eq!(exists_locally(&text(&folder.join("gone.exe"))), Some(false));
+        assert_eq!(
+            exists_locally(&text(&folder.join("gone\\app.exe"))),
+            Some(false)
+        );
+        assert_eq!(exists_locally("\\\\server\\share\\app.exe"), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     /// The real catalog of this machine:
     /// `cargo test -p compass-ui live_catalog -- --ignored --nocapture`.

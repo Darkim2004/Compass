@@ -1,12 +1,16 @@
-//! Rebuild the catalog when apps come and go (issue #16, Phase 4).
+//! Rebuild the catalog when apps come, go or change (issue #16, Phase 4).
 //!
 //! One thread waits on change notifications for the folders where apps
 //! appear and disappear: the Start Menus, Quick Launch (with the taskbar's
 //! pins), the desktops, the execution aliases, and `%LOCALAPPDATA%\Packages`,
-//! which gets a folder for each package registered for the user. Names
-//! only: a file or folder created, deleted or renamed. A burst of changes (an
-//! installer at work) is waited out until the folders have been quiet for
-//! a while, then a rebuild is asked for, and a second one later.
+//! which gets a folder for each package registered for the user. A file or
+//! folder created, deleted or renamed counts, and so does a file written,
+//! except in `Packages`: a shortcut edited in place keeps its name and
+//! changes only its content. A burst of changes (an installer at work) is
+//! waited out until the folders have been quiet for a while, then a rebuild
+//! is asked for, and a second one later. Saving a document on a desktop
+//! asks for them too, harmlessly: a rebuild runs on the catalog's own
+//! thread and replaces the catalog when done.
 //!
 //! The notifications stay open and are re-armed after each signal
 //! (`FindNextChangeNotification`): Windows keeps a change that comes before
@@ -22,15 +26,17 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
-    FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+    FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
 };
 use windows::Win32::System::Threading::{WaitForMultipleObjects, INFINITE};
 
-/// A folder to watch, and whether everything below it too.
+/// A folder to watch, whether everything below it too, and whether files
+/// written count as well as names.
 #[derive(Clone, Debug)]
 pub struct Watched {
     pub folder: PathBuf,
     pub subtree: bool,
+    pub writes: bool,
 }
 
 /// How long the folders must stay quiet after a change before the rebuild
@@ -45,7 +51,10 @@ pub struct Timing {
 
 /// The Shell lists a new shortcut in its app list about 3 s after the file
 /// appears (2.8 s measured on 2026-11-15), and an installer may take
-/// longer: hence a second rebuild 10 s after the first.
+/// longer: hence a second rebuild 10 s after the first. Where writes are
+/// watched, Windows may report a folder's own write time a while after the
+/// files written in it (up to 1.7 s measured on 2026-11-19), which usually
+/// falls within the settling time; a later one is one more rebuild.
 pub const TIMING: Timing = Timing {
     settle: Duration::from_secs(2),
     again: Duration::from_secs(10),
@@ -137,13 +146,13 @@ impl Notifications {
                 .encode_wide()
                 .chain([0])
                 .collect();
+            let mut filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME;
+            if watched.writes {
+                filter |= FILE_NOTIFY_CHANGE_LAST_WRITE;
+            }
             // SAFETY: `name` is NUL-terminated and outlives the call.
             let opened = unsafe {
-                FindFirstChangeNotificationW(
-                    PCWSTR(name.as_ptr()),
-                    watched.subtree,
-                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME,
-                )
+                FindFirstChangeNotificationW(PCWSTR(name.as_ptr()), watched.subtree, filter)
             };
             if let Ok(handle) = opened {
                 if !handle.is_invalid() {
@@ -206,6 +215,8 @@ mod tests {
         let below = folder.join("Programs");
         std::fs::create_dir_all(&below).unwrap();
         let (sender, changes) = mpsc::channel();
+        // Names only: a folder's write time, reported late or not at all,
+        // would make the count of rebuilds a matter of timing.
         let timing = Timing {
             settle: Duration::from_millis(300),
             again: Duration::from_millis(1500),
@@ -216,11 +227,13 @@ mod tests {
                 Watched {
                     folder: folder.clone(),
                     subtree: true,
+                    writes: false,
                 },
                 // Not there: left out, the rest is still watched.
                 Watched {
                     folder: folder.join("missing"),
                     subtree: false,
+                    writes: false,
                 },
             ],
             timing,
@@ -255,6 +268,53 @@ mod tests {
             .recv_timeout(wait)
             .expect("a rebuild for a change before the second");
         changes.recv_timeout(wait).expect("then its second rebuild");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_shortcut_edited_in_place_asks_for_a_rebuild_where_writes_are_watched() {
+        let folder = std::env::temp_dir().join(format!(
+            "compass-ui-watch-writes-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        let below = folder.join("Programs");
+        std::fs::create_dir_all(&below).unwrap();
+        let edited = below.join("app.lnk");
+        std::fs::write(&edited, b"a target").unwrap();
+        // Outlast the late report of the folder's write time.
+        thread::sleep(Duration::from_secs(3));
+        let timing = Timing {
+            settle: Duration::from_millis(300),
+            again: Duration::from_secs(60),
+            retry: Duration::from_secs(60),
+        };
+        let watcher = |writes: bool| {
+            let (sender, changes) = mpsc::channel();
+            let watched = Watched {
+                folder: folder.clone(),
+                subtree: true,
+                writes,
+            };
+            spawn(vec![watched], timing, move || {
+                let _ = sender.send(());
+            })
+            .unwrap();
+            changes
+        };
+        let with_writes = watcher(true);
+        let names_only = watcher(false);
+        thread::sleep(Duration::from_millis(500));
+        assert!(with_writes.try_recv().is_err(), "nothing changed yet");
+        // Same name, new content: a new target or new arguments.
+        std::fs::write(&edited, b"another target").unwrap();
+        with_writes
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a rebuild for the edited shortcut");
+        assert!(
+            names_only.recv_timeout(Duration::from_secs(1)).is_err(),
+            "a name was not changed"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
