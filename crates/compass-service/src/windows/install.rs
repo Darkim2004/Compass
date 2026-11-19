@@ -3,7 +3,7 @@
 use super::config::data_dir;
 use super::path_env::{add_to_machine_path, remove_from_machine_path};
 use super::scope::path_eq;
-use super::security::protect_directory;
+use super::security::{is_administrator, protect_directory};
 use super::{wide, SERVICE_DISPLAY_NAME, SERVICE_NAME};
 use crate::{service_launch_arguments, ServiceCommand};
 use anyhow::{anyhow, bail, Context, Result};
@@ -12,13 +12,15 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 use windows_service::service::{
-    ServiceAccess, ServiceAction, ServiceActionType, ServiceErrorControl, ServiceFailureActions,
-    ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceType,
+    Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceErrorControl,
+    ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceType,
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+use windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
 use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
 
 pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
+    require_administrator(command, is_administrator()?)?;
     let manager = ServiceManager::local_computer(
         None::<&str>,
         ServiceManagerAccess::CONNECT
@@ -27,9 +29,9 @@ pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
     )
     .context("connect to Service Control Manager")?;
     let open = |access: ServiceAccess| {
-        manager
-            .open_service(SERVICE_NAME, access)
-            .context("open Compass service")
+        installed(manager.open_service(SERVICE_NAME, access))?.ok_or_else(|| {
+            anyhow!("Compass service is not installed; install it with `compass service install`")
+        })
     };
     match command {
         ServiceCommand::Install { start } => install_service(&manager, start),
@@ -44,18 +46,21 @@ pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
             Ok(Vec::new())
         }
         ServiceCommand::Uninstall { purge } => {
-            if let Ok(service) = manager.open_service(
+            let mut messages = Vec::new();
+            match installed(manager.open_service(
                 SERVICE_NAME,
                 ServiceAccess::STOP | ServiceAccess::DELETE | ServiceAccess::QUERY_STATUS,
-            ) {
-                stop_service(&service)?;
-                service.delete().context("delete Compass service")?;
+            ))? {
+                Some(service) => {
+                    stop_service(&service)?;
+                    service.delete().context("delete Compass service")?;
+                }
+                None => messages.push("Compass service is not installed.".to_string()),
             }
             if !purge {
-                return Ok(Vec::new());
+                return Ok(messages);
             }
             let current = std::env::current_exe().ok();
-            let mut messages = Vec::new();
             let install_dir = install_dir()?;
             for dir in [install_dir.clone(), data_dir(false)?] {
                 messages.extend(purge_directory(&dir, current.as_deref())?);
@@ -75,6 +80,38 @@ pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
             }
             Ok(messages)
         }
+    }
+}
+
+/// Refuse `command` without administrator rights, which every management
+/// command needs, before it does anything: otherwise the first call to the
+/// Service Control Manager fails with a bare "Access is denied".
+fn require_administrator(command: ServiceCommand, administrator: bool) -> Result<()> {
+    if administrator {
+        return Ok(());
+    }
+    let action = match command {
+        ServiceCommand::Install { .. } => "install",
+        ServiceCommand::Start => "start",
+        ServiceCommand::Stop => "stop",
+        ServiceCommand::Uninstall { .. } => "uninstall",
+    };
+    bail!(
+        "administrator rights are required to {action} the Compass service; open the terminal with \"Run as administrator\" and try again"
+    )
+}
+
+/// The opened service, or `None` when it is not installed. Any other failure
+/// to open it is an error, never taken for "not installed".
+fn installed<S>(opened: std::result::Result<S, windows_service::Error>) -> Result<Option<S>> {
+    match opened {
+        Ok(service) => Ok(Some(service)),
+        Err(windows_service::Error::Winapi(err))
+            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err).context("open Compass service"),
     }
 }
 
@@ -181,7 +218,7 @@ fn delete_at_restart(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn stop_service(service: &windows_service::service::Service) -> Result<()> {
+fn stop_service(service: &Service) -> Result<()> {
     use windows_service::service::ServiceState;
     let current = service
         .query_status()
@@ -219,10 +256,7 @@ fn distribution_executable(current: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>> {
-    if manager
-        .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS)
-        .is_ok()
-    {
+    if installed(manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS))?.is_some() {
         bail!("Compass service is already installed; uninstall it before reinstalling");
     }
     let install_dir = install_dir()?;
@@ -336,6 +370,56 @@ mod tests {
         fs::write(root.join("index.db"), "db").unwrap();
         fs::write(root.join("config.json"), "{}").unwrap();
         fs::write(root.join("logs").join("service.log"), "log").unwrap();
+    }
+
+    #[test]
+    fn management_without_administrator_rights_says_how_to_get_them() {
+        let commands = [
+            (ServiceCommand::Install { start: true }, "install"),
+            (ServiceCommand::Start, "start"),
+            (ServiceCommand::Stop, "stop"),
+            (ServiceCommand::Uninstall { purge: true }, "uninstall"),
+        ];
+        for (command, action) in commands {
+            let message = require_administrator(command, false)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                message,
+                format!(
+                    "administrator rights are required to {action} the Compass service; open the terminal with \"Run as administrator\" and try again"
+                )
+            );
+            require_administrator(command, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_a_missing_service_counts_as_not_installed() {
+        let os_error = |code: u32| {
+            windows_service::Error::Winapi(std::io::Error::from_raw_os_error(code as i32))
+        };
+        assert_eq!(installed(Ok(7)).unwrap(), Some(7));
+        assert_eq!(
+            installed::<()>(Err(os_error(ERROR_SERVICE_DOES_NOT_EXIST))).unwrap(),
+            None
+        );
+        // Uninstall used to take any failure to open the service, such as
+        // access denied, for "not installed" and report success.
+        let denied = installed::<()>(Err(os_error(
+            windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED,
+        )))
+        .unwrap_err();
+        assert!(
+            format!("{denied:#}").starts_with("open Compass service: "),
+            "{denied:#}"
+        );
+    }
+
+    #[test]
+    fn administrator_rights_are_read_from_the_process_token() {
+        // Either answer is right, depending on how the tests were started.
+        is_administrator().unwrap();
     }
 
     #[test]

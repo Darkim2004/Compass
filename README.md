@@ -469,6 +469,13 @@ administrator terminal:
 | `compass index rebuild` | discard the current index and rescan everything |
 | `compass status` | show index status (no elevation needed) |
 
+Run from a terminal without administrator rights, a `compass service` command
+does nothing and says that administrator rights are required (exit code 2):
+open the terminal with "Run as administrator" and run it again. `start` and
+`stop` fail when the service is not installed; `uninstall` then succeeds and
+says the service is not installed (with `--purge`, it still removes the
+programs and data).
+
 If you run `uninstall --purge` with the installed `compass.exe` itself, that
 file is still running and cannot be deleted. It is moved to your temporary
 folder and Windows deletes it at the next restart.
