@@ -555,7 +555,7 @@ anything user-visible) and, if a rule for agents changes,
 | Symptom | Meaning and fix |
 | --- | --- |
 | `An Application Control policy has blocked this file` / OS error **4551** | A machine policy blocks running freshly built binaries (build scripts, proc-macro DLLs, tests). It is not a compiler error, and reinstalling Rust does not help. Note which file was blocked; have the policy changed by whoever owns it, or build where it allows local binaries. Do not disable security settings to get past it. |
-| Win32 error **5** opening `\\.\C:` or managing the service | The terminal is not elevated. Raw volume access and SCM changes need a real administrator token. `fsutil usn queryjournal C:` working does not prove the raw handle can be opened. |
+| Win32 error **5** opening `\\.\C:`, or "administrator rights are required" managing the service | The terminal is not elevated. Raw volume access and SCM changes need a real administrator token. `fsutil usn queryjournal C:` working does not prove the raw handle can be opened. |
 | Win32 error **1** from an `FSCTL_*` call | NTFS did not recognize the control code; check it against the SDK (§8). |
 | `64-bit mode not compiled in` / `Invalid bfd target` | A 32-bit MinGW is first on `PATH`; put `.tools\mingw64\bin` first. |
 | CLI exit code **3** | Not an error: the index is incomplete (scan in progress, or an unresolved warning), so results may be missing entries. `compass status` lists why, each condition with a severity and a code ([ARCHITECTURE.md §8.1](docs/ARCHITECTURE.md#81-conditions)). |

@@ -155,6 +155,19 @@ fn sid_string(sid: PSID) -> String {
 /// Check the client's token for Administrators membership. Clients connect
 /// at identification level, which is sufficient for this check.
 pub(super) fn client_is_administrator(pipe: HANDLE) -> Result<bool> {
+    if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
+        return Err(std::io::Error::last_os_error()).context("identify pipe client");
+    }
+    let result = is_administrator();
+    unsafe { RevertToSelf() };
+    result
+}
+
+/// Whether the calling thread's token (the one it impersonates, otherwise
+/// the process's) is in Administrators. An administrator's filtered UAC token,
+/// as in a terminal not run as administrator, holds the group only to deny
+/// access, so it is not counted.
+pub(super) fn is_administrator() -> Result<bool> {
     let mut sid = [0u8; SECURITY_MAX_SID_SIZE];
     let mut sid_len = sid.len() as u32;
     if unsafe {
@@ -168,20 +181,9 @@ pub(super) fn client_is_administrator(pipe: HANDLE) -> Result<bool> {
     {
         return Err(std::io::Error::last_os_error()).context("create Administrators SID");
     }
-    if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
-        return Err(std::io::Error::last_os_error()).context("identify pipe client");
-    }
     let mut is_member = 0;
-    let result =
-        unsafe { CheckTokenMembership(null_mut(), sid.as_mut_ptr().cast(), &mut is_member) };
-    let auth_error = if result == 0 {
-        Some(std::io::Error::last_os_error())
-    } else {
-        None
-    };
-    unsafe { RevertToSelf() };
-    if let Some(err) = auth_error {
-        return Err(err).context("check Administrators membership");
+    if unsafe { CheckTokenMembership(null_mut(), sid.as_mut_ptr().cast(), &mut is_member) } == 0 {
+        return Err(std::io::Error::last_os_error()).context("check Administrators membership");
     }
     Ok(is_member != 0)
 }

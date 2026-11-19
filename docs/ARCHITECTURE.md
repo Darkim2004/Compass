@@ -786,6 +786,16 @@ go on. The state logs a condition once, when it appears or changes, and
 **`install.rs`** implements `manage_service(ServiceCommand)`, which returns
 messages for the caller to print.
 
+- **Every command** first checks that the process's token is in
+  Administrators (`is_administrator`), before it connects to the Service
+  Control Manager or touches a file. Without the rights it fails with one
+  sentence naming the command and "Run as administrator", instead of the
+  Service Control Manager's bare "Access is denied". A filtered UAC token, as
+  in a terminal not run as administrator, does not count.
+- **Opening the service** (`installed`) tells "not installed"
+  (`ERROR_SERVICE_DOES_NOT_EXIST`) apart from any other failure, which is
+  reported with its detail and never taken for "not installed". Start and
+  stop fail with a message when the service is not installed.
 - **Install** requires that the service does not exist yet. It creates
   `C:\Program Files\Compass` with an ACL (SYSTEM and Administrators full
   control; Users read and execute), and copies `compass-service.exe` and,
@@ -799,9 +809,9 @@ messages for the caller to print.
   `config.json`, so the roots can be set before anything is indexed. An
   existing `config.json` is left alone.
 - **Stop** sends a stop and polls for up to 30 s.
-- **Uninstall** stops and deletes the service if it exists (so it succeeds
-  when the service is already gone), keeping the install and data
-  directories.
+- **Uninstall** stops and deletes the service if it exists, keeping the
+  install and data directories. When the service is already gone it still
+  succeeds, and says that it is not installed.
 - **Uninstall `--purge`** then deletes both directories (`purge_directory`)
   and the `PATH` entry; a plain uninstall keeps the entry, since it keeps the
   programs.
@@ -881,8 +891,9 @@ message and does not fail the install or purge.
 - `ObjectOwner` reads a kernel object's owner SID; `verify_server_owner`
   accepts only SYSTEM or Administrators (or, with a pipe-name override, the
   current user, because foreground hosts run as that user).
-- `client_is_administrator` briefly identifies as the pipe client, checks
-  Administrators membership with `CheckTokenMembership`, and reverts.
+- `is_administrator` checks the calling thread's token for Administrators
+  membership with `CheckTokenMembership`; `client_is_administrator` briefly
+  identifies as the pipe client, runs it, and reverts.
 - `protect_directory` applies a protected (non-inherited) DACL to a directory.
 
 ### 5.4 Index state: `state.rs`, `delta.rs`, `scope.rs`, `persistence.rs`

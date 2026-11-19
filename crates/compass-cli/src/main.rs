@@ -9,7 +9,7 @@ use std::io::{self, Write};
     name = "compass",
     version,
     about = "Fast indexed file search for Windows",
-    after_help = "Management: compass service install [--no-start] | start | stop | uninstall [--purge]\nStatus: compass status\nRebuild: compass index rebuild\nUse compass search <query> to search for a reserved command name.\nQuote wildcard patterns and comparisons in PowerShell."
+    after_help = "Management (administrator terminal): compass service install [--no-start] | start | stop | uninstall [--purge]\nStatus: compass status\nRebuild: compass index rebuild\nUse compass search <query> to search for a reserved command name.\nQuote wildcard patterns and comparisons in PowerShell."
 )]
 struct Args {
     query: Option<String>,
