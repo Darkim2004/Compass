@@ -185,6 +185,8 @@ pub mod code {
     pub const SERVICE_REFUSED: &str = "service.refused";
     pub const SERVICE_ERROR: &str = "service.error";
     pub const QUERY_INVALID: &str = "query.invalid";
+    /// Explicit extensions outside the kind's category were left out (info).
+    pub const QUERY_EXTENSIONS_EXCLUDED: &str = "query.extensions_excluded";
     pub const ACTION_FAILED: &str = "action.failed";
 
     /// Every code, for the documentation check.
@@ -213,6 +215,7 @@ pub mod code {
         SERVICE_REFUSED,
         SERVICE_ERROR,
         QUERY_INVALID,
+        QUERY_EXTENSIONS_EXCLUDED,
         ACTION_FAILED,
     ];
 }

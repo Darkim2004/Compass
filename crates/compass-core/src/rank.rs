@@ -84,8 +84,10 @@ const _: () = assert!(
 const BEST_TYPO_SCORE: i32 =
     MatchClass::Typo as i32 * CLASS_STEP + RECENCY_BONUS + APPLICATION_BONUS + START_MENU_BONUS;
 
-/// Extensions of applications, without their dot.
-const APPLICATIONS: [&str; 3] = ["exe", "lnk", "appref-ms"];
+/// Extensions of applications, without their dot. Also the `app` kind
+/// category (`input.rs`), so that what ranks as an app is what that kind
+/// finds.
+pub(crate) const APPLICATIONS: [&str; 3] = ["exe", "lnk", "appref-ms"];
 
 /// Where applications are listed: consecutive ancestors, folded, from the
 /// top down.

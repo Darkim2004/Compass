@@ -4,6 +4,9 @@ Two kinds of measurement are recorded here: a synthetic search benchmark of
 the in-memory index, and measurements of the installed service indexing a
 real drive (see the last section). Command lines use the flag names in effect
 since 2026-11-14, when `--ext` became `--type` and `--type` became `--kind`.
+Command lines from before 2026-11-19 ran with that time's defaults, unranked
+and not fuzzy: `compass notpad --fuzzy` then is `compass notpad --no-rank
+--fuzzy` now.
 
 The one-million-entry benchmark is an ignored Rust test in `compass-core`. Run
 it from the repository root in release mode:
@@ -33,6 +36,30 @@ The benchmark also prints an estimate of the index's retained payload
 plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
+
+## The CLI ranked and fuzzy by default (2026-11-19)
+
+Issue #34 made the CLI's searches ranked, and fuzzy where fuzzy applies
+(`input::fuzzy_by_default`), instead of unranked and not fuzzy. The search
+code did not change, so both defaults are measured in the same run:
+`benchmark_one_million_entries` prints each case with the old and the new
+default. Local release run on 1M synthetic entries, p95 of 10 calls, no
+limit unless stated:
+
+| Search | Matches | Old default (unranked) | New default (ranked, fuzzy) |
+| --- | ---: | ---: | ---: |
+| `document-0900` | 999 | 0.37 ms | 42.0 ms |
+| `documnet-0900123` (a typo) | 0 / 59 | 6 µs | 5.7 ms |
+| `doc` | 999,800 | 226 ms | 348 ms |
+| `doc --limit 20` | 20 | 1.9 ms | 68.4 ms |
+| `--type txt` (no query, not fuzzy) | 1,000,000 | 233 ms | 341 ms |
+
+A ranked search visits every match and a ranked fuzzy one also counts the
+shared trigrams of its candidates, so a selective query costs tens of
+milliseconds instead of under one, and `--limit` no longer stops the search
+early. These costs are the launcher's for every keystroke (§ "Ranked search"
+below). A search returning a million paths is dominated by building them
+either way, and is about 50% slower ranked. `--no-rank` keeps the old cost.
 
 ## Hard links named outside the roots (2026-11-18)
 

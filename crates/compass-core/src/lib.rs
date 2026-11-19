@@ -93,6 +93,7 @@ impl Response {
 
 pub mod condition;
 mod index;
+pub mod input;
 mod matcher;
 mod postings;
 mod rank;
@@ -2827,6 +2828,41 @@ mod tests {
                 })
                 .collect();
             eprintln!("scan {query:?} rank={rank}: p95={:.2?}", p95(&timings));
+        }
+        // The CLI's defaults before issue #34 (unranked, not fuzzy) and
+        // after it (ranked, fuzzy where fuzzy applies). Without a limit both
+        // return every match; with one, only an unranked search stops early.
+        for (query, extension, limit) in [
+            (Some("document-0900"), None, None),
+            // One typo away from one name: found only with fuzzy.
+            (Some("documnet-0900123"), None, None),
+            (Some("doc"), None, None),
+            (Some("doc"), None, Some(20)),
+            (None, Some("txt"), None),
+        ] {
+            for rank in [false, true] {
+                let mut request = SearchRequest {
+                    query: query.map(str::to_owned),
+                    extensions: extension.into_iter().map(str::to_owned).collect(),
+                    limit,
+                    rank,
+                    ..Default::default()
+                };
+                request.fuzzy = input::fuzzy_by_default(&request);
+                let mut hits = 0;
+                let timings: Vec<_> = (0..10)
+                    .map(|_| {
+                        let started = Instant::now();
+                        hits = index.search(&request).unwrap().len();
+                        started.elapsed()
+                    })
+                    .collect();
+                eprintln!(
+                    "cli default {query:?} type={extension:?} limit={limit:?} rank={rank} fuzzy={}: hits={hits} p95={:.2?}",
+                    request.fuzzy,
+                    p95(&timings)
+                );
+            }
         }
         eprintln!(
             "1M entries: build={:.2?}; 100 searches each: exact hits={} p95={:.2?}, substring hits={} p95={:.2?}, wildcard hits={} p95={:.2?}, fuzzy-short hits={} p95={:.2?}; estimated retained index payload={:.1} MiB (array, arena and posting capacities plus hash table buckets; excludes allocator overhead)",

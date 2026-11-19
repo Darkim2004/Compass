@@ -111,7 +111,8 @@ sequenceDiagram
 ```
 
 1. **The CLI builds a `SearchRequest`** from its arguments (`--under` is made
-   absolute here, because only the client knows its current directory).
+   absolute here, because only the client knows its current directory, and
+   the values of `compass_core::input` are resolved, §3.4).
 2. **It validates locally** by running the query against an empty
    `SearchIndex`. Every parse error (a bad size like `>10XB`, a fuzzy query with
    wildcards) surfaces immediately without contacting the service.
@@ -134,7 +135,9 @@ sequenceDiagram
 The data model, query validation, path identity and the SQLite store are in
 `crates/compass-core/src/lib.rs`; the index is in `index.rs`, the compiled
 query in `matcher.rs`, the posting lists in `postings.rs` and the ranked
-search (opt-in, `SearchRequest::rank`) in `rank.rs`.
+search (opt-in in the request, `SearchRequest::rank`) in `rank.rs`. What
+people type for a filter in either client is resolved in `input.rs` (§3.4)
+before a request exists.
 
 ### 3.1 The data model
 
@@ -454,13 +457,15 @@ so that checking a candidate allocates nothing:
 - *Tolerant matching.* With `rank` and `fuzzy` the matcher is
   `NameMatcher::Tolerant`: a name matches if it contains the query (folded
   unless the search is case-sensitive) or its stem is within the edit budget.
-  Plain `--fuzzy` compares whole stems, so `disc` would miss `Discord` (three
-  edits away). The stored stem signature still screens the fuzzy part. Plain
-  `--fuzzy` keeps its meaning and its order (distance, name, path).
+  Unranked fuzzy (`fuzzy` without `rank`, the CLI's `--no-rank --fuzzy`)
+  compares whole stems, so `disc` would miss `Discord` (three edits away).
+  The stored stem signature still screens the fuzzy part. Unranked fuzzy
+  keeps its meaning and its order (distance, name, path), and is never a
+  client's default (`input::fuzzy_by_default`).
   A ranked query is fuzzy only from three characters on
   (`RANKED_FUZZY_MIN_CHARS` in `matcher.rs`); a shorter one compiles to a
   plain substring matcher, since one edit from one or two characters is
-  nearly every short name. Plain `--fuzzy` has no minimum. Once the ranking
+  nearly every short name. Unranked fuzzy has no minimum. Once the ranking
   heap is full and its worst score is above the best a one-edit match could
   reach (`BEST_TYPO_SCORE`), `Ranking::typos_can_enter` turns false and
   `NameMatcher::distance_with` no longer computes edit distances for names
@@ -477,6 +482,30 @@ so that checking a candidate allocates nothing:
   (with short forms such as `h` and `ro`), negated with a `!` or `-` prefix.
   `hidden` also matches names starting with a dot.
 - **Kind**: `file` (the default), `dir` or `any`.
+
+**Values typed by people (`input.rs`).** The CLI and the launcher share the
+forms people type that the request does not know, and resolve them before a
+request exists, so a value means the same in both and the service and the
+protocol never see them (issue #34):
+
+- a kind: `folder` is `dir`; a category (`app`, `image`, `video`, `audio`,
+  `document`, `archive`, `code`) is `file` plus the category's extensions.
+  `app` is `rank.rs`'s `APPLICATIONS`, so what that kind finds is what ranks
+  as an application;
+- a category with explicit extensions intersects (user decision): the
+  explicit extensions outside the category are left out with an info
+  condition, `query.extensions_excluded`. When none is left the result is
+  `Extensions::Disjoint`, and the client sends no request; it is never sent
+  as `extensions: []`, which means any extension;
+- relative dates (`today`, `yesterday`, `7d`, `2w`, `3m`) become the date
+  forms above, in local calendar days;
+- a leading `~` in a folder is the profile folder;
+- `fuzzy_by_default`: fuzzy applies unasked only to a ranked request with
+  plain query text, and steps aside for a wildcard, an exact name or no
+  query, where an explicit fuzzy request is refused.
+
+"Today" and the profile folder are arguments, so nothing in the module reads
+the clock or the environment.
 
 ### 3.5 `Store`: the SQLite cache
 
@@ -1307,9 +1336,21 @@ incomplete, even if there are matches, because the results may be missing
 entries; text output and exit codes did not change with conditions.
 
 `--type` takes extensions (`--ext` is an alias) and `--kind` takes
-`file|dir|any`. They were renamed on 2026-11-14 (`--ext` became `--type`,
-`--type` became `--kind`); the wire fields `extensions` and `kind` did not
-change, and an old kind value given to `--type` is refused with a hint.
+`file|dir|any`, `folder` or a category. They were renamed on 2026-11-14
+(`--ext` became `--type`, `--type` became `--kind`); the wire fields
+`extensions` and `kind` did not change, and an old kind value given to
+`--type` is refused with a hint.
+
+Since 2026-11-19 (issue #34) the CLI's defaults are the launcher's: ranked,
+and fuzzy where `input::fuzzy_by_default` says it applies. `--no-rank` and
+`--no-fuzzy` turn them off; `--rank` and `--fuzzy` are still accepted, and a
+switch with its opposite is refused, as clap refuses any option given twice.
+The request's own defaults (`rank` and `fuzzy` false) did not change, so the
+protocol did not. `search_request` builds and validates the request with
+the shared values resolved. When `--kind`'s category and `--type` share no
+extension, it sends nothing: the CLI prints an empty, complete reply with the
+`query.extensions_excluded` condition and exits 1. The launcher's names
+`--in`, `--case` and `--attributes` are aliases.
 
 ---
 
@@ -1721,6 +1762,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `service.refused` | fatal | Raised by the launcher: the connection was refused, for example the pipe is not owned by SYSTEM or Administrators. |
 | `service.error` | error | Raised by the launcher: a request to the service failed for another reason, for example the service replied with an error. |
 | `query.invalid` | error | Raised by the launcher: the query or a filter is invalid. |
+| `query.extensions_excluded` | info | Raised by the CLI (and the launcher, #60) before sending: extensions given with `--type` that are not in the category `--kind` names are left out (`compass_core::input`). When none is left, no request is sent and nothing matches. The result is exactly what was asked for, so it never makes a reply incomplete. |
 | `action.failed` | error | Raised by the launcher: opening, revealing or copying a result failed. |
 
 ---

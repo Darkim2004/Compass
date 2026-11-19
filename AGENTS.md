@@ -52,6 +52,13 @@ service and the CLI.
 - `SearchRequest`/`Response` are a contract shared by CLI and service; new
   fields default to "no change". Keep the README's CLI behaviour and exit
   codes.
+- What a typed value means (kind aliases and categories, relative dates,
+  `~`, when fuzzy applies by default) is decided once, in
+  `compass_core::input`, for the CLI and the launcher alike, never in one
+  client. User decisions: the CLI is ranked and fuzzy by default
+  (`--no-rank`, `--no-fuzzy`), files only; a category and explicit
+  extensions intersect, and an empty intersection sends no request (exit 1),
+  never `extensions: []`.
 - Ranking: all weights are constants at the top of `rank.rs`; the top `limit`
   is exact; match class dominates. User decisions: exact name and exact stem
   are one tier (plus an app stem ending with the query at a word start);

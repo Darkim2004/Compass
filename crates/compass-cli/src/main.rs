@@ -1,6 +1,8 @@
 use anyhow::{bail, Result};
+use chrono::NaiveDate;
 use clap::Parser;
-use compass_core::{Response, SearchRequest};
+use compass_core::input::{self, Extensions, Kind};
+use compass_core::{Condition, Response, SearchRequest};
 use compass_service::{Reply, Request};
 use std::io::{self, Write};
 
@@ -15,15 +17,21 @@ struct Args {
     query: Option<String>,
     #[arg(long)]
     path: Option<String>,
-    #[arg(long)]
+    /// Only entries inside this folder; `~` is your profile folder.
+    #[arg(long, visible_alias = "in")]
     under: Option<String>,
     #[arg(long, conflicts_with = "fuzzy")]
     exact: bool,
-    #[arg(long)]
+    #[arg(long, visible_alias = "case")]
     case_sensitive: bool,
-    #[arg(long)]
+    /// Tolerate typos. The default for ranked plain text, so needed only
+    /// with --no-rank.
+    #[arg(long, conflicts_with = "no_fuzzy")]
     fuzzy: bool,
-    #[arg(long, requires="fuzzy", value_parser=clap::value_parser!(u8).range(0..=2))]
+    /// Match only the typed text, without typos.
+    #[arg(long)]
+    no_fuzzy: bool,
+    #[arg(long, conflicts_with = "no_fuzzy", value_parser = clap::value_parser!(u8).range(0..=2))]
     max_edits: Option<u8>,
     // Until 2026-11-14 `--type` took the kind (now `--kind`) and only `--ext`
     // took extensions; `--ext` stays as an alias.
@@ -37,22 +45,29 @@ struct Args {
     extensions: Vec<String>,
     #[arg(long, allow_hyphen_values = true)]
     size: Option<String>,
+    /// A date comparison (>=2026-01-15), or today, yesterday, 7d, 2w, 3m.
     #[arg(long, allow_hyphen_values = true)]
     created: Option<String>,
+    /// As --created.
     #[arg(long, allow_hyphen_values = true)]
     modified: Option<String>,
-    /// Files, folders or both.
-    #[arg(long, default_value = "file", value_parser = ["file", "dir", "any"])]
-    kind: String,
-    #[arg(long = "attr", value_delimiter = ',')]
+    /// file, dir (or folder), any, or a category of files: app, image,
+    /// video, audio, document, archive, code.
+    #[arg(long, default_value = "file", value_parser = parse_kind)]
+    kind: Kind,
+    #[arg(long = "attr", visible_alias = "attributes", value_delimiter = ',')]
     attributes: Vec<String>,
     #[arg(long)]
     limit: Option<usize>,
-    /// Best matches first: exact names, then prefixes, word starts and
-    /// substrings, applications and shallow paths ahead of the rest. With
-    /// --fuzzy, names containing the query match too.
-    #[arg(long)]
+    /// Best matches first (the default): exact names, then prefixes, word
+    /// starts and substrings, applications and shallow paths ahead of the
+    /// rest.
+    #[arg(long, conflicts_with = "no_rank")]
     rank: bool,
+    /// Results in index order, stopping at --limit; also turns the default
+    /// fuzzy matching off.
+    #[arg(long)]
+    no_rank: bool,
     #[arg(long, conflicts_with = "print0")]
     json: bool,
     #[arg(long)]
@@ -115,42 +130,114 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let args = Args::parse_from(raw);
-    check_extensions(&args.extensions)?;
-    let req = SearchRequest {
-        query: args.query,
-        path: args.path,
-        under: args.under.map(|path| {
-            std::path::absolute(&path)
-                .map(|absolute| absolute.to_string_lossy().into_owned())
-                .unwrap_or(path)
-        }),
-        exact: args.exact,
-        case_sensitive: args.case_sensitive,
-        fuzzy: args.fuzzy,
-        max_edits: args.max_edits.map(usize::from),
-        extensions: args.extensions,
-        size: args.size,
-        created: args.created,
-        modified: args.modified,
-        kind: args.kind,
-        attributes: args.attributes,
-        limit: args.limit,
-        rank: args.rank,
+    let (json, print0) = (args.json, args.print0);
+    let home = std::env::home_dir();
+    let search = search_request(
+        args,
+        chrono::Local::now().date_naive(),
+        home.as_deref().and_then(|home| home.to_str()),
+    )?;
+    let response = match search.request {
+        Some(request) => match compass_service::request(Request::Search(Box::new(request)))? {
+            Reply::Search(response) => response,
+            Reply::Error(e) => bail!("{e}"),
+            _ => bail!("unexpected service response"),
+        },
+        // The filters exclude each other: certainly no match, and nothing
+        // to ask the service.
+        None => Response::new(Vec::new()),
     };
-    compass_core::SearchIndex::new(Vec::new()).search(&req)?;
-    let response = match compass_service::request(Request::Search(Box::new(req)))? {
-        Reply::Search(response) => response,
-        Reply::Error(e) => bail!("{e}"),
-        _ => bail!("unexpected service response"),
-    };
+    let response = with_note(response, search.note);
     let mut stdout = io::BufWriter::new(io::stdout().lock());
-    if let Err(e) = write_results(&mut stdout, &response, args.json, args.print0) {
+    if let Err(e) = write_results(&mut stdout, &response, json, print0) {
         if e.kind() != io::ErrorKind::BrokenPipe {
             return Err(e.into());
         }
     }
     let _ = write_warnings(&mut io::stderr().lock(), &response);
     Ok(exit_code(&response))
+}
+
+/// A search as the arguments ask for it.
+#[derive(Debug)]
+struct Search {
+    /// Validated; `None` when the filters exclude each other, so that
+    /// nothing can match and no request is sent.
+    request: Option<SearchRequest>,
+    /// What to report about the filters (`query.extensions_excluded`).
+    note: Option<Condition>,
+}
+
+/// The request for `args`, with the values both clients share resolved
+/// (`compass_core::input`) and the CLI's defaults applied: ranked, and
+/// fuzzy where fuzzy applies. Validated as the service would, so a mistake
+/// is reported without contacting it. `today` and the profile folder `home`
+/// are passed in for the tests.
+fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Search> {
+    check_extensions(&args.extensions)?;
+    let resolve_date = |value: Option<String>| {
+        value
+            .map(|value| input::resolve_date(&value, today))
+            .transpose()
+    };
+    let under = match args.under {
+        Some(path) => {
+            let path = input::expand_home(&path, home)?;
+            Some(
+                std::path::absolute(&path)
+                    .map(|absolute| absolute.to_string_lossy().into_owned())
+                    .unwrap_or(path),
+            )
+        }
+        None => None,
+    };
+    let category = args.kind.category;
+    let extensions = input::extensions(category, &args.extensions);
+    let note = extensions.condition(category, &args.extensions);
+    let mut request = SearchRequest {
+        query: args.query,
+        path: args.path,
+        under,
+        exact: args.exact,
+        case_sensitive: args.case_sensitive,
+        fuzzy: false,
+        max_edits: args.max_edits.map(usize::from),
+        extensions: match &extensions {
+            Extensions::Filter { extensions, .. } => extensions.clone(),
+            // Only to validate the rest: this request is never sent.
+            Extensions::Disjoint => args.extensions,
+        },
+        size: args.size,
+        created: resolve_date(args.created)?,
+        modified: resolve_date(args.modified)?,
+        kind: args.kind.kind.to_owned(),
+        attributes: args.attributes,
+        limit: args.limit,
+        rank: !args.no_rank,
+    };
+    request.fuzzy = args.fuzzy || (!args.no_fuzzy && input::fuzzy_by_default(&request));
+    compass_core::SearchIndex::new(Vec::new()).search(&request)?;
+    Ok(Search {
+        request: (extensions != Extensions::Disjoint).then_some(request),
+        note,
+    })
+}
+
+/// `response` with the CLI's own note added to its conditions and, for the
+/// stderr lines, its warnings.
+fn with_note(mut response: Response, note: Option<Condition>) -> Response {
+    if let Some(note) = note {
+        // Converted first, so a reply from a service that predates
+        // conditions keeps its warnings as conditions.
+        response.conditions = response.conditions();
+        response.warnings.push(note.message.clone());
+        response.conditions.push(note);
+    }
+    response
+}
+
+fn parse_kind(value: &str) -> Result<Kind, String> {
+    input::parse_kind(value).map_err(|error| error.to_string())
 }
 
 /// The results on stdout: the whole reply as JSON (its `conditions`
@@ -247,10 +334,170 @@ mod tests {
 
     #[test]
     fn kind_takes_the_kind_and_defaults_to_files() {
-        assert_eq!(parse(&["x"]).kind, "file");
-        assert_eq!(parse(&["x", "--kind", "dir"]).kind, "dir");
-        assert_eq!(parse(&["x", "--kind", "any"]).kind, "any");
+        assert_eq!(parse(&["x"]).kind.kind, "file");
+        assert_eq!(parse(&["x", "--kind", "dir"]).kind.kind, "dir");
+        assert_eq!(parse(&["x", "--kind", "folder"]).kind.kind, "dir");
+        assert_eq!(parse(&["x", "--kind", "any"]).kind.kind, "any");
+        let image = parse(&["x", "--kind", "image"]).kind;
+        assert_eq!(
+            (image.kind, image.category),
+            ("file", Some(input::Category::Image))
+        );
         assert!(Args::try_parse_from(["compass", "x", "--kind", "pdf"]).is_err());
+    }
+
+    const TODAY: (i32, u32, u32) = (2026, 11, 19);
+
+    /// The request `arguments` send, with a fixed today and profile folder.
+    fn search(arguments: &[&str]) -> Result<Search> {
+        let today = NaiveDate::from_ymd_opt(TODAY.0, TODAY.1, TODAY.2).unwrap();
+        search_request(parse(arguments), today, Some("C:\\Users\\A"))
+    }
+
+    fn sent(arguments: &[&str]) -> SearchRequest {
+        let search = search(arguments).unwrap();
+        assert_eq!(search.note, None, "{arguments:?}");
+        search.request.expect("a request is sent")
+    }
+
+    #[test]
+    fn searches_are_ranked_and_fuzzy_by_default() {
+        let request = sent(&["report"]);
+        assert!(request.rank && request.fuzzy);
+        assert_eq!(request.kind, "file");
+        assert_eq!(request.limit, None);
+        // Fuzzy steps aside where it does not apply, instead of failing.
+        for arguments in [
+            &["*.pdf"][..],
+            &["rep?rt"],
+            &["report.pdf", "--exact"],
+            &["--type", "iso"],
+            &[""],
+        ] {
+            let request = sent(arguments);
+            assert!(request.rank && !request.fuzzy, "{arguments:?}");
+        }
+        // Unranked fuzzy matches typos only: never a default.
+        let request = sent(&["report", "--no-rank"]);
+        assert!(!request.rank && !request.fuzzy);
+        let request = sent(&["report", "--no-fuzzy"]);
+        assert!(request.rank && !request.fuzzy);
+        // The old flags still work and still mean what they did.
+        let request = sent(&["report", "--no-rank", "--fuzzy"]);
+        assert!(!request.rank && request.fuzzy);
+        assert_eq!(sent(&["report", "--rank", "--fuzzy"]), sent(&["report"]));
+        assert_eq!(
+            sent(&["setings", "--max-edits", "1"]).max_edits,
+            Some(1),
+            "the default fuzzy takes an edit budget"
+        );
+    }
+
+    #[test]
+    fn contradictory_or_misplaced_switches_are_refused() {
+        for arguments in [
+            &["x", "--fuzzy", "--no-fuzzy"][..],
+            &["x", "--rank", "--no-rank"],
+            &["x", "--exact", "--fuzzy"],
+            &["x", "--no-fuzzy", "--max-edits", "1"],
+            &["x", "--size", "1", "--size", "2"],
+        ] {
+            let parsed =
+                Args::try_parse_from(std::iter::once("compass").chain(arguments.iter().copied()));
+            assert!(parsed.is_err(), "{arguments:?}");
+        }
+        // An explicit fuzzy request where fuzzy cannot apply is still an
+        // error (exit 2), as is an edit budget without fuzzy.
+        for arguments in [
+            &["*.pdf", "--fuzzy"][..],
+            &["--type", "iso", "--fuzzy"],
+            &["*.pdf", "--max-edits", "1"],
+            &["x", "--no-rank", "--max-edits", "1"],
+        ] {
+            assert!(search(arguments).is_err(), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn the_launchers_names_are_aliases() {
+        assert_eq!(
+            sent(&["x", "--in", "C:\\Work"]),
+            sent(&["x", "--under", "C:\\Work"])
+        );
+        assert_eq!(sent(&["x", "--case"]), sent(&["x", "--case-sensitive"]));
+        assert_eq!(
+            sent(&["x", "--attributes", "hidden,!system"]),
+            sent(&["x", "--attr", "hidden,!system"])
+        );
+    }
+
+    #[test]
+    fn shared_values_are_resolved_before_sending() {
+        let request = sent(&["x", "--modified", "7d", "--created", "today"]);
+        assert_eq!(request.modified.as_deref(), Some(">=2026-11-13"));
+        assert_eq!(request.created.as_deref(), Some("=2026-11-19"));
+        assert_eq!(
+            sent(&["x", "--modified", ">=2026-01-15"])
+                .modified
+                .as_deref(),
+            Some(">=2026-01-15")
+        );
+        assert!(search(&["x", "--modified", "0d"]).is_err());
+
+        let absolute = |path: &str| {
+            std::path::absolute(path)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(
+            sent(&["x", "--under", "~\\Documents"]).under,
+            Some(absolute("C:\\Users\\A\\Documents"))
+        );
+        assert_eq!(
+            sent(&["x", "--in", "~"]).under,
+            Some(absolute("C:\\Users\\A"))
+        );
+
+        let request = sent(&["x", "--kind", "image"]);
+        assert_eq!(request.kind, "file");
+        assert_eq!(request.extensions, input::Category::Image.extensions());
+        assert_eq!(sent(&["x", "--kind", "folder"]).kind, "dir");
+    }
+
+    #[test]
+    fn a_category_and_the_types_intersect() {
+        let search_ = search(&["x", "--kind", "image", "--type", "png,pdf"]).unwrap();
+        let request = search_.request.unwrap();
+        assert_eq!(request.extensions, ["png"]);
+        let note = search_.note.unwrap();
+        assert_eq!(
+            note.code,
+            compass_core::condition::code::QUERY_EXTENSIONS_EXCLUDED
+        );
+        assert_eq!(note.severity, compass_core::Severity::Info);
+
+        // Nothing in common: no request at all, and never `extensions: []`.
+        let none = search(&["x", "--kind", "image", "--type", "pdf"]).unwrap();
+        assert_eq!(none.request, None);
+        assert!(none.note.is_some());
+        // The rest is still validated first (exit 2, not 1).
+        assert!(search(&["x", "--kind", "image", "--type", "pdf", "--size", ">10XB"]).is_err());
+
+        // What is printed: an empty, complete reply with the note, exit 1.
+        let response = with_note(Response::new(Vec::new()), none.note);
+        assert_eq!(exit_code(&response), 1);
+        let mut err = Vec::new();
+        write_warnings(&mut err, &response).unwrap();
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "compass: The type pdf is not in the image category, so nothing can match.\n"
+        );
+        let mut json = Vec::new();
+        write_results(&mut json, &response, true, false).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(value["conditions"][0]["code"], "query.extensions_excluded");
+        assert_eq!(value["entries"], serde_json::json!([]));
     }
 
     #[test]
