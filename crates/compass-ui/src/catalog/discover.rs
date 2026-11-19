@@ -487,6 +487,10 @@ mod tests {
     #[test]
     #[ignore = "reads this machine's Start menu, packages and aliases"]
     fn live_results_on_this_machine() {
+        const OPTIONS: crate::search::Options = crate::search::Options {
+            limit: 50,
+            fuzzy: true,
+        };
         let catalog = build_now();
         let queries = std::env::var("COMPASS_LIVE_QUERIES")
             .unwrap_or_else(|_| "chrome,discord,notepad".into());
@@ -494,8 +498,8 @@ mod tests {
             println!("== {query} (raw rows a shown app would claim)");
             if let crate::search::Outcome::Ok { entries, .. } = crate::search::run(
                 query,
-                50,
-                true,
+                false,
+                OPTIONS,
                 &Catalog::default(),
                 &mut Default::default(),
             ) {
@@ -509,7 +513,7 @@ mod tests {
                 }
             }
             println!("== {query}");
-            match crate::search::run(query, 50, true, &catalog, &mut Default::default()) {
+            match crate::search::run(query, false, OPTIONS, &catalog, &mut Default::default()) {
                 crate::search::Outcome::Ok { entries, .. } => {
                     for (rank, row) in entries.iter().enumerate() {
                         if row.app {

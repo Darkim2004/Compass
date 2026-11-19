@@ -63,3 +63,37 @@ interface Failure {
 }
 
 export type ReplyStatus = SearchReply['status']
+
+/** A flag read out of the typed text (`query_syntax::FlagView`). Offsets are UTF-16 units, as JS strings count. */
+export interface FlagView {
+  start: number
+  end: number
+  /** The flag as a chip keeps it; parsed again it is the same flag. */
+  chip: string
+  /** White space follows it: the user has typed past it. */
+  finished: boolean
+  /** Left out of the request: still being typed, or not yet valid. */
+  draft: boolean
+  /** What is wrong with a draft, shown once it is finished or after a pause. */
+  problem: string | null
+}
+
+/** The answer of the `parse` command (`query_syntax::View`). */
+export type ParseView = (
+  | {
+      /** `key` is the same for texts that send the same request. */
+      status: 'search'
+      key: string
+    }
+  /** Nothing to search for. */
+  | { status: 'nothing' }
+  /** The filters exclude each other: no rows, `notes` says why. */
+  | { status: 'no_match' }
+  | { status: 'invalid'; message: string }
+) & {
+  flags: FlagView[]
+  /** Info notes: a repeated flag, types a category left out. */
+  notes: Condition[]
+  /** The rest of the word being typed, accepted with Tab. */
+  completion: string | null
+}

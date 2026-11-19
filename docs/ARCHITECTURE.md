@@ -1763,6 +1763,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `service.error` | error | Raised by the launcher: a request to the service failed for another reason, for example the service replied with an error. |
 | `query.invalid` | error | Raised by the launcher: the query or a filter is invalid. |
 | `query.extensions_excluded` | info | Raised by the CLI (and the launcher, #60) before sending: extensions given with `--type` that are not in the category `--kind` names are left out (`compass_core::input`). When none is left, no request is sent and nothing matches. The result is exactly what was asked for, so it never makes a reply incomplete. |
+| `query.flag_repeated` | info | Raised by the launcher before sending: a flag typed in the bar more than once, other than `:type` and `:attributes`, which combine (`query_syntax.rs`). The last one counts. Never makes a reply incomplete. |
 | `action.failed` | error | Raised by the launcher: opening, revealing or copying a result failed. |
 
 ---
@@ -1952,8 +1953,9 @@ signed-in user, in the user's session: a hidden, resident search bar that a
 global hotkey shows, which searches through the service pipe as an ordinary
 client like the CLI and can open, reveal or copy what it finds. It uses the
 existing `Search` request and nothing is added to the pipe protocol for it
-(§10 applies: it can read what any local user can). Inline filters and
-completion (#22) do not exist yet.
+(§10 applies: it can read what any local user can). Flags typed in the bar
+(`:type pdf`) are read by the launcher itself and become fields of that
+request (#22).
 
 The Rust side is `crates/compass-ui`, built on Tauri 2. The Tauri dependencies
 are `cfg(windows)` and `build.rs` runs `tauri_build` only for a Windows target,
@@ -1970,11 +1972,12 @@ TypeScript and Tailwind v4, in the system's WebView2.
   so their tests also run on Linux; `actions`, `shell`, `shell_icon` and
   `catalog::discover` are `cfg(windows)`.
 - `settings.rs` reads `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`,
-  `limit`, `autostart`, `fuzzy`), creates it with defaults when missing, takes
+  `limit`, `autostart`, `fuzzy`, `history`), creates it with defaults when missing, takes
   the default for a missing or invalid field and returns a problem text for the
   notification. `limit` is 1 to 200 (`MAX_LIMIT`: the list is plain DOM, not
   virtualized); a larger value becomes 200 and is reported. `fuzzy` (default
-  true) is typo tolerance for plain query text. The module also normalizes
+  true) is typo tolerance for plain query text. `history` (default true)
+  turns the history of used flag values on (`history.rs`). The module also normalizes
   hotkeys (`Win`, `Windows` and `Meta` become `Super` for the parser), lists the
   candidates (the configured one, `Win+Alt+Space`, `Ctrl+Alt+Space`) and decides
   whether the executable is an installed copy (`is_installed`: under
@@ -1991,14 +1994,84 @@ TypeScript and Tailwind v4, in the system's WebView2.
   `window_position` gives the top-left corner: centred horizontally, the top at
   22 % of the work area but raised so the window stays inside it, never above
   the top margin. It is pure arithmetic, tested without a window.
-- `search.rs` turns what was typed into a request and runs it (§13.4).
-  `build_request` makes a ranked `SearchRequest` for files and folders
-  (`rank`, `kind: any`, the settings' `limit`), with fuzzy on only for plain
-  text: the core rejects fuzzy for a wildcard query (`*`, `?`, `[`, `{`), so the
-  builder turns it off there; an empty text builds nothing. `run` validates the
-  request locally with the core (an invalid one is not sent) and sends it with
-  `compass_service::request_with_timeout` and a total deadline of 2 s.
-  `Searcher` is the one worker thread and its slot of one waiting request.
+- `query_syntax.rs` reads the flags out of the typed text (issue #60). It is
+  pure (today's date, the profile folder and the settings are passed in as a
+  `Context`) and returns a `Parsed`: the `Plan`, the flags with their byte
+  spans, and info notes.
+  - Syntax: a flag is `:name` or `--name`, from the table `FLAGS` (each
+    flag's names, the bar's first; the CLI's names are aliases). A value flag
+    takes the next word or a quoted one; a switch takes none. A word counts
+    as a flag only if its name is known; an unquoted word that is an
+    unfinished prefix of a known name (`:typ`, `--ty`, `:`) is a draft, and
+    any other word is query text (`C:\x`, `:)`). A quoted word is text,
+    unless it directly follows a value flag; there are no escapes. The query
+    is the text words, joined by the white space between them, or by one
+    space where a flag stood between.
+  - Values: what a value means is `compass_core::input`'s, as in the CLI
+    (§6). Each value is checked on its own (the core's validation of a
+    request holding only that field, `parse_kind`, `resolve_date`,
+    `expand_home`), then the whole request is validated without `under`
+    (an empty index answers a missing folder before checking the rest). An
+    `:in` path must be absolute after `~` (`C:` alone is `C:\`; user
+    decision of 2026-11-19: the launcher has no working folder).
+  - Repeats: `:type` and `:attributes` combine; any other flag repeated is
+    `query.flag_repeated` and the last counts (`:fuzzy` and `:no-fuzzy` are
+    one setting). `:exact` turns fuzzy off, typed or from the setting;
+    otherwise `fuzzy` is the typed switch or the setting through
+    `fuzzy_by_default`.
+  - Drafts: a draft name, a value flag without a value, or a value that
+    fails its check while it is the word being typed (no white space after
+    it) is left out of the request, with its `problem`. Once white space
+    follows it, or the text is parsed as `settled` (the page's pause), a
+    problem makes the plan `Invalid`. A value flag without a value never
+    has one.
+  - Plans: `Nothing` (no query and no filter), `Search { request, apps }`,
+    `NoMatch` (a category and `:type` share no extension; never sent as
+    `extensions: []`), `Invalid(message)`.
+  - Apps (issue #64, user decisions of 2026-11-19): `shows_apps` keeps the
+    catalog's apps for `:kind file`, `any` and `app` and for the switches,
+    and drops them for `:kind dir`, any other category, any `:type`, `:in`,
+    `:path`, `:size`, the dates and `:attributes` (an app row has none of
+    these), and for plain text that asks for files (`is_file_search`).
+  - `View` is a parse as the page receives it: spans in UTF-16 units, each
+    flag's `chip` text (canonical name, value quoted only where needed; it
+    parses back to the same flag), the notes, the completion, and a `key`
+    (the request serialized) that is the same for texts planning the same
+    search. `used_values` gives the history what a search applied;
+    `completing` says what the last word is being typed as.
+- `completion.rs` completes that last word (issue #62): a flag name (the
+  bar's names in table order, then the aliases, with a space after), the last
+  extension of a `:type` list (used ones first, then every category's,
+  skipping those already listed), a `:kind` (used, then `file`, `folder`,
+  `any` and the categories, only values `parse_kind` accepts), or an `:in`
+  folder (used folders under what is typed, then the subfolders of its
+  parent; outside quotes, names with spaces are skipped). Its `Sources` are
+  the history and `folders.rs`.
+- `folders.rs` lists subfolders for that completion on one thread with a
+  slot of one request and a cache (10 s, 32 parents, failures included). A
+  caller waits at most its deadline (100 ms from the `parse` command) and
+  gets nothing when the listing is late; it is cached when it arrives. A
+  network folder that hangs costs one thread and no suggestions, never a
+  frozen bar.
+- `history.rs` and `frecency.rs` keep the flag values used (issue #63):
+  `%LOCALAPPDATA%\Compass\ui-history.json` (per machine, not roaming; user
+  decision of 2026-11-19), per key (`type`, `kind`, `in`) a value with a
+  count and the time of its last use. Frecency is the count halved every 30
+  days since the last use; `ranked` orders by it and the cap of 200 values per
+  key drops the lowest. `type` and `kind` values compare without case, `in`
+  folders by `path_identity_key`. Saving replaces the file atomically; a
+  missing file is an empty history, a corrupt or unknown one an empty history
+  and a notification. A value is recorded when an action runs on a row of a
+  search that used it (`shell.rs`), never per keystroke. `frecency.rs` is its
+  own unit so that the history of opened items (#65) reuses it; the two
+  histories keep separate files (decision of 2026-11-19).
+- `search.rs` runs a search (§13.4). `run` parses the text
+  (`query_syntax::parse`, with today's local date and the profile folder),
+  turns a plan that sends nothing into its outcome (`Empty`, `Invalid`, or an
+  `ok` reply with no rows and the note for `NoMatch`), and sends the request
+  with `compass_service::request_with_timeout` and a total deadline of 2 s;
+  the parse's notes are added to the reply's conditions. `Searcher` is the
+  one worker thread and its slot of one waiting request.
 - `actions.rs` is what a result can be asked to do: `open` (`ShellExecuteExW`
   with the default verb and the item's folder as working directory; "Open
   with" when nothing is associated; a cancelled prompt is not an error),
@@ -2150,10 +2223,16 @@ TypeScript and Tailwind v4, in the system's WebView2.
   - the commands of §13.3: `search` hands the page's text to the `Searcher`
     started at setup with the settings' `limit` and `fuzzy` (the answer goes
     out as `compass://results`; if the worker thread cannot start, a
-    notification says searching is unavailable); `set_expanded` resizes the
+    notification says searching is unavailable); `parse` (asynchronous, off
+    the UI thread) returns the `View` of a text with its completion, from the
+    managed `Bar` (the settings, the profile folder, the history unless
+    `history` is off, and the folder lister); `set_expanded` resizes the
     window between the bar and the bar plus rows and footer; `open`, `reveal`
     and `copy_path` run an `actions` function on a blocking thread and hide
     the window when it worked, or reject with the reason when it did not;
+    when it worked and the page named the search's text, the values that
+    search used are recorded in the history, on a blocking thread; the tray's
+    "Clear history" (disabled when `history` is off) deletes it;
     `open_settings` is the footer's gear and the tray's item: it hides the
     window, recreates the settings file from the settings in effect if it was
     deleted, and opens it, with a notification on failure;
@@ -2181,48 +2260,87 @@ a small store runs what it asks for, and the components only draw.
   Tauri (plain `npm run dev` in a browser) every call fails and a warning is
   logged once.
 - `search.ts` is the state machine: `step(state, event)` returns the new state
-  and a list of effects, and imports nothing at run time. It has four counters:
-  the *revision* (raised every time the trimmed query changes), the *seq* (the
-  number of one `search` call; only the latest is awaited), the *session*
-  (raised every time the window is shown) and an *action epoch* (so that the
-  failure of an old action is not shown against a newer query). The state is
-  the text and query, the rows shown with the revision they answer, the
-  selection, the request awaited, the deferred Enter and the action error.
-  - Events: `input`, `reply`, `retry`, `shown`, `hidden`, `move` (arrows,
-    PgUp, PgDn), `hover`, `click`, `enter`, `reveal`, `copyPath`, `escape`,
+  and a list of effects, and imports nothing at run time. The *full text* is
+  the chips and the input's text joined by spaces; Rust parses it and the
+  *key* of its parse says what it plans (the request, the invalid value, the
+  empty intersection, or nothing). It has five counters: the *revision*
+  (raised every time the key changes), the *seq* (the number of one `search`
+  call; only the latest is awaited), the parse number (only the latest parse
+  is used), the *session* (raised every time the window is shown) and an
+  *action epoch* (so that the failure of an old action is not shown against a
+  newer query). The state is the chips, the text and caret, the full text,
+  key and latest parse, the rows shown with the revision and text they answer,
+  the selection, the request awaited, the deferred Enter and the action error.
+  - Events: `input` (with the caret), `parsed`, `settle`, `reply`, `retry`,
+    `shown`, `hidden`, `move` (arrows, PgUp, PgDn), `hover`, `click`,
+    `enter`, `reveal`, `copyPath`, `escape`, `tab`, `unchip`, `removeChip`,
     `actionFailed`.
-  - Effects: `search` (text and seq), `setExpanded`, `open`, `reveal`,
-    `copyPath` (path and epoch) and `hide`. The window is expanded exactly when
-    the query is not empty.
+  - Effects: `parse` (text, number, settled), `search` (text, seq,
+    settled), `setExpanded`, `open`, `reveal`, `copyPath` (path, epoch and the
+    text of the search the row came from, for the history) and `hide`. The
+    window is expanded exactly when the key is not empty.
+  - Chips (issue #61): when a parse answers, each flag in the input that is
+    neither a draft nor invalid and that white space typed before the caret
+    follows becomes a chip, its `chip` text appended to the chips in the
+    order typed and its span removed from the input; the caret moves with the
+    text. So the flag being typed or edited stays text, and pasted flags are
+    all chipped. `tab` accepts the completion (`ghost`, shown only with the
+    caret at the end) and chips the flag ending the text; with nothing to
+    complete it chips that flag, or settles a draft at the end. `unchip`
+    (Backspace at the start of the input) turns the last chip back into text
+    with the caret after it; `removeChip` is a chip's ×. Esc clears the chips
+    with the text.
+  - Drafts: a parse whose key is unchanged (a draft added, white space)
+    keeps the rows, which stay current, and sends nothing. While a draft with
+    a problem stands, `settleDelay` asks for a pause of `SETTLE_MS` (800 ms);
+    then the text is parsed again as settled, and its problem, if any, shows.
+  - Plans that send nothing show at once: an invalid value as the muted
+    row (status `invalid`), an empty intersection as an empty `ok` with its
+    note as the muted row. `footerNote` gives the parse's first note to the
+    footer while rows are shown.
   - Rules it enforces: a reply is used only if its `seq` is the one awaited,
     so a stale one is dropped; old rows stay while a newer query runs (no
     flicker), and a click on one opens it; Enter acts at once only on rows of
     the current revision, otherwise it is remembered as a *deferred Enter*,
-    bound to the revision and the session, which fires when that reply comes and
-    is dropped by a changed query, Esc, hiding, moving the selection, or a
+    bound to the revision and the session, which fires when that reply comes
+    (or when the parse answers with the same key) and
+    is dropped by a changed text, Esc, hiding, moving the selection, or a
     failed request; a reply to a new revision selects the first row, while a
     refresh of the same revision (the rerun on show, the retry) keeps the
     selected entry by path and the scroll; Esc clears a non-empty text, then
     hides; `wantsRetry` says when the same query is sent again and
     `retryDelay` after how long (§13.4).
-  - `scripts/check-search.ts` drives it through 24 scenarios under plain Node.
+  - `scripts/check-search.ts` drives it through 34 scenarios under plain Node;
+    its driver answers each parse as Rust parses plain text, or with the flags
+    a scenario gives.
 - `store.ts` holds the one state, runs the effects through `api.ts` and owns
-  the retry timer (armed with `retryDelay`, 1 to 30 s). Components read it with
+  the retry timer (armed with `retryDelay`, 1 to 30 s) and the settle timer
+  (armed once per parse that leaves a draft with a problem). A `parse`
+  command that fails outright is answered as plain text, so that the search
+  still reports what is wrong. Components read it with
   `useSyncExternalStore` and handlers call `dispatch`, so none closes over a
   stale state. A `search` command that fails outright becomes a `failed` reply
   so that the query is not left pending. `connect` attaches the shell's events
   and tells Rust the size the page is in (after a reload, Rust may still hold
   the previous page's size).
 - `App.tsx` handles the keys (Up, Down, PgUp, PgDn, Enter, Ctrl+Enter,
-  Ctrl+Shift+C, Esc; Tab only keeps the focus until inline flags (#22) give it a meaning;
+  Ctrl+Shift+C, Esc, Tab, and Backspace with the caret at the start of the
+  input while there are chips; the input's caret moves are reported too, and
+  the `caret` signal puts the caret back after the text changed under it;
   typing while something else has the focus goes to the input), applies the
   appearance given by the `appearance` command (called at start, because the
   event may fire before the page listens) and the `compass://appearance` event
   (a `data-theme` attribute when a theme is forced, and a `no-backdrop` class
   when there is no Acrylic, which makes the page paint a solid surface), and
   turns the state's counters into focus and scrolling.
-- Components (`components/`): `SearchBar` is the 56 px bar (the compass icon,
-  inlined SVG following the text colour, and the input). `ResultList` is the
+- Components (`components/`): `SearchBar` is the 56 px bar: the compass icon
+  (inlined SVG following the text colour), the chips, and the input. The
+  chips are a row of their own before the input, because spans drawn over an
+  input lose the caret's place once they have padding: each is a 28 px
+  squircle (`--spacing-chip`) with the name muted, the value in the text
+  colour and a ×, and the row scrolls sideways past 60 % of the bar. The ghost
+  completion is a copy of the input's text, invisible, followed by the
+  completion in the faint colour, laid under the input in the same font. `ResultList` is the
   plain DOM list, or one muted row for a message ("No matches", "The Compass
   service is not running", "... not responding", or the text of an invalid or
   failed search). `ResultRow` is a 40 px row: icon, name (dimmed for hidden or
@@ -2270,9 +2388,10 @@ pins it). Commands report a failure by rejecting with a plain string.
 | --- | --- | --- |
 | `hide` (command) | page to Rust | No payload. Hide the window (and emit `compass://hidden`). |
 | `appearance` (command) | page to Rust | Returns `{ theme, backdrop }`: `theme` is `light`, `dark` or null to follow Windows. |
-| `search` (command) | page to Rust | `{ text, seq }`. Returns at once; the answer comes as `compass://results` with the same `seq`. A request overtaken before it started is never answered. |
+| `search` (command) | page to Rust | `{ text, seq, settled }`: the full text, parsed again by the worker as the page's parse saw it (`settled` absent means false). Returns at once; the answer comes as `compass://results` with the same `seq`. A request overtaken before it started is never answered. |
+| `parse` (command) | page to Rust | `{ text, settled }`. Returns the `View` of §13.1 (`query_syntax.rs`): `status` (`search` with its `key`, `nothing`, `no_match`, `invalid` with its `message`), `flags` (UTF-16 `start` and `end`, `chip`, `finished`, `draft`, `problem`), `notes` and `completion`. |
 | `set_expanded` (command) | page to Rust | `{ expanded }`. Size the window as the bar alone (56 px) or as bar, rows and footer; the top stays where `show` put it. |
-| `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path }`. Resolve once the action has worked (the window is then hidden); reject with a sentence for the error row. |
+| `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path, query }`: `query` is the text of the search the row came from, or null. Resolve once the action has worked (the window is then hidden, and the values the search used are recorded in the history); reject with a sentence for the error row. |
 | `open_settings` (command) | page to Rust | No payload. Open `ui-settings.json` (the footer's gear). |
 | `compass://shown` (event) | Rust to page | No payload. The window was just shown: focus the input and select the query, search it again. |
 | `compass://hidden` (event) | Rust to page | No payload. The window was hidden by any route: stop retrying, drop a deferred Enter. |
@@ -2285,11 +2404,17 @@ and `capabilities/default.json` still grants `core:default` only.
 
 ### 13.4 The search flow
 
-1. Every change of the input is an `input` event. If the trimmed query changed,
-   the revision is raised and, unless the query is empty, the state machine
-   emits a `search` effect with the next `seq`. An empty query sends nothing,
-   collapses the window and forgets the request outstanding, so its reply cannot
-   bring rows back. There is no debounce.
+1. Every change of the input is an `input` event. If the full text changed,
+   the state machine emits a `parse` effect, and the `parse` command answers
+   it at once (a few milliseconds; up to 100 ms more the first time a folder
+   is listed for `:in`). A text of white space only is not parsed: it plans
+   nothing. When the parse answers, finished flags become chips, and if its
+   key changed the revision is raised and the plan is taken into effect: a
+   search emits a `search` effect with the next `seq`; an invalid value or an
+   empty intersection shows its muted row at once; nothing to search for
+   collapses the window and forgets the request outstanding, so its reply
+   cannot bring rows back. An unchanged key (a draft flag added, white space)
+   keeps the rows and sends nothing. There is no debounce.
 2. `search.rs` has one worker thread and a slot of one. The command stores the
    job in the slot and returns, replacing any job still waiting; the worker
    takes the slot, runs the job and emits `compass://results`. So at most one
@@ -2297,8 +2422,8 @@ and `capabilities/default.json` still grants `core:default` only.
    healthy service an old query delays the newest by at most one search, and
    with a misbehaving one by at most the deadline. A request overtaken while
    waiting is never run or answered.
-3. The worker builds the request (`build_request`), validates it locally and
-   sends it with `request_with_timeout` and a total deadline of 2 s, connection
+3. The worker parses the text again (`run`; the parser has validated the
+   request as the service would) and sends it with `request_with_timeout` and a total deadline of 2 s, connection
    wait included (see §5.3). The outcome is told apart by the error's type,
    never its text (`compass_service::unreachable`, issue #20): a spent
    deadline (the client's `NoReply` context, or a timed-out I/O error) is
@@ -2321,9 +2446,11 @@ and `capabilities/default.json` still grants `core:default` only.
    lower a failure's severity). With no app to show,
    the failure stands as it is.
    An `ok` reply is merged with the application catalog
-   (`merge`, `catalog/`), unless the query asks for files: a wildcard, or a
-   name with an extension (`notepad.exe`, `report.pdf`; `python 3.14` is not
-   one).
+   (`merge`, `catalog/`) when the plan keeps apps (`shows_apps`, §13.1:
+   not for filters an app cannot pass, nor when the query asks for files, a
+   wildcard or a name with an extension such as `notepad.exe` or
+   `report.pdf`; `python 3.14` is not one). Apps alone answer an unreachable
+   service under the same condition.
    - **Scoring:** every row and every app is scored with `compass_core::Scorer`,
      the ranking of the index from a path's text. An app scores as its
      Start Menu shortcut would
@@ -2441,5 +2568,8 @@ extraction, and its tests drive it with a fake one, without the Shell):
   instead), several monitors or scaling other than 200 %, the light theme,
   Windows 10, and the keystroke-to-paint numbers on the VM's index (#32,
   #45).
-- Inline flags (#22: inline filters such as `:type`, completion, the Tab behaviours) do
-  not exist yet; the page sends the typed text as the query.
+- The ghost completion shows only while the input's text fits in the bar:
+  the copy under the input does not follow its sideways scroll, so past that
+  width the completion falls outside and is clipped.
+- Only `:type`, `:kind` and `:in` have completion and history; `:modified`
+  and the other value flags suggest nothing.

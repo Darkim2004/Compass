@@ -11,7 +11,17 @@ mod actions;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod catalog;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod completion;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod folders;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod frecency;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod history;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod layout;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod query_syntax;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod search;
 #[cfg_attr(not(windows), allow(dead_code))]

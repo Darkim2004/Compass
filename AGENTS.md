@@ -133,6 +133,14 @@ index lock. Long work checks the stop flag.
   destroyed. Sizes are shared by `layout.rs`, `theme.css` and `App.tsx`.
 - Catalog identity is an AUMID or a target plus arguments, never a name; a
   file row is dropped only when it verifiably is an app shown.
+- Flags typed in the bar are read only by `query_syntax.rs` (its `FLAGS`
+  table); the page never tokenizes, it chips what the parse returns and
+  searches when the parse's key changes. User decisions (2026-11-19): `:in`
+  takes a full path only; apps are kept for `:kind file`, `any` and `app` and
+  the switches, and dropped by every other filter (`shows_apps`); the history
+  of used values is `%LOCALAPPDATA%\Compass\ui-history.json`, on by default
+  (`history`), cleared from the tray, 200 values per flag, recorded only when
+  an action runs on a result.
 - Shell icons and actions never block the rows or the UI thread.
 
 ## Implementing, testing and validating

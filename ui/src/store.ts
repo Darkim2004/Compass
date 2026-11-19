@@ -8,6 +8,7 @@ import {
   initialState,
   isExpanded,
   retryDelay,
+  settleDelay,
   step,
   type Effect,
   type SearchEvent,
@@ -17,6 +18,9 @@ import {
 let state = initialState()
 const listeners = new Set<() => void>()
 let retryTimer: number | undefined
+let settleTimer: number | undefined
+/** The parse the settle timer was armed for. */
+let settleView: SearchState['view'] = null
 
 export function getState(): SearchState {
   return state
@@ -36,20 +40,39 @@ export function dispatch(event: SearchEvent): void {
   // The search leaves before React hears of the change.
   next.effects.forEach(run)
   syncRetry()
+  syncSettle()
   if (changed) [...listeners].forEach((listener) => listener())
 }
 
-/** The input's change handler; the measuring hook types through it too. */
-export function changeText(text: string): void {
-  dispatch({ type: 'input', text })
+/**
+ * The input's change handler, with its caret when known; the measuring hook
+ * types through it too.
+ */
+export function changeText(text: string, caret: number | null = null): void {
+  dispatch({ type: 'input', text, caret })
 }
 
 function run(effect: Effect): void {
   switch (effect.type) {
+    case 'parse': {
+      const { seq, text } = effect
+      api
+        .parse(text, effect.settled)
+        .then((view) => dispatch({ type: 'parsed', seq, view }))
+        .catch((error: unknown) => {
+          // Without the parse the text is still searched as it is, so that
+          // the search reports what is wrong.
+          api.warnOnce(error)
+          const plain = text.trim()
+          const plan = plain === '' ? { status: 'nothing' as const } : { status: 'search' as const, key: plain }
+          dispatch({ type: 'parsed', seq, view: { ...plan, flags: [], notes: [], completion: null } })
+        })
+      return
+    }
     case 'search': {
       const { seq } = effect
       // A command that fails outright would leave the query pending for ever.
-      api.search(effect.text, seq).catch((error: unknown) => {
+      api.search(effect.text, seq, effect.settled).catch((error: unknown) => {
         api.warnOnce(error)
         dispatch({ type: 'reply', reply: { seq, status: 'failed', message: api.errorMessage(error) } })
       })
@@ -65,7 +88,7 @@ function run(effect: Effect): void {
     case 'reveal':
     case 'copyPath': {
       const { epoch } = effect
-      api[effect.type](effect.path).catch((error: unknown) => {
+      api[effect.type](effect.path, effect.query).catch((error: unknown) => {
         dispatch({ type: 'actionFailed', epoch, message: api.errorMessage(error) })
       })
       return
@@ -87,6 +110,24 @@ function syncRetry(): void {
   } else if (delay === null && retryTimer !== undefined) {
     window.clearTimeout(retryTimer)
     retryTimer = undefined
+  }
+}
+
+// The pause after a draft flag (issue #61): armed once for each parse that
+// leaves a draft with a problem, and dropped when the text changes.
+function syncSettle(): void {
+  const delay = settleDelay(state)
+  if (delay === null || state.view !== settleView) {
+    window.clearTimeout(settleTimer)
+    settleTimer = undefined
+    settleView = null
+  }
+  if (delay !== null && settleTimer === undefined) {
+    settleView = state.view
+    settleTimer = window.setTimeout(() => {
+      settleTimer = undefined
+      dispatch({ type: 'settle' })
+    }, delay)
   }
 }
 

@@ -4,8 +4,12 @@
 
 use crate::actions;
 use crate::catalog::discover::CatalogHandle;
+use crate::completion::{self, Sources};
+use crate::folders::Folders;
+use crate::history::{self, History};
 use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
-use crate::search::Searcher;
+use crate::query_syntax::{self, View};
+use crate::search::{self, Options, Searcher};
 use crate::settings::{self, Settings};
 use crate::shell_icon::Icons;
 use compass_core::condition::code;
@@ -145,6 +149,7 @@ pub fn run() {
             hide,
             appearance,
             search,
+            parse,
             set_expanded,
             open,
             reveal,
@@ -194,6 +199,11 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         expanded: false,
         expanded_height: layout::expanded_height(layout::MAX_ROWS),
     }));
+    let options = Options {
+        limit: settings.limit,
+        fuzzy: settings.fuzzy,
+    };
+    app.manage(Bar::start(options, settings.history, &mut notices));
 
     let window = create_window(app, &mut notices)?;
     // The applications of the Start menu, built in the background (issue
@@ -211,8 +221,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     };
     let page = window.clone();
     match Searcher::start(
-        settings.limit,
-        settings.fuzzy,
+        options,
         move || {
             catalog
                 .as_ref()
@@ -268,7 +277,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
             failures.join("; ")
         )),
     }
-    tray(app, active.as_deref())?;
+    tray(app, active.as_deref(), settings.history)?;
     sync_autostart(app, &settings, &mut notices);
 
     // The launcher works, with something less than asked for.
@@ -352,12 +361,19 @@ fn register_hotkey(app: &AppHandle, configured: &str) -> (Option<String>, Vec<St
     (None, failures)
 }
 
-fn tray(app: &AppHandle, hotkey: Option<&str>) -> tauri::Result<()> {
+fn tray(app: &AppHandle, hotkey: Option<&str>, history_on: bool) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
             &MenuItem::with_id(app, "show", "Show", true, hotkey)?,
             &MenuItem::with_id(app, "settings", "Open settings file", true, None::<&str>)?,
+            &MenuItem::with_id(
+                app,
+                "clear_history",
+                "Clear history",
+                history_on,
+                None::<&str>,
+            )?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
         ],
@@ -373,6 +389,7 @@ fn tray(app: &AppHandle, hotkey: Option<&str>) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show(app),
             "settings" => open_settings(app),
+            "clear_history" => app.state::<Bar>().clear_history(),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -741,8 +758,112 @@ fn hide(window: WebviewWindow) {
 /// carrying the same `seq`; a request overtaken by a newer one before it
 /// started is never answered.
 #[tauri::command]
-fn search(searcher: State<'_, Searcher>, text: String, seq: u64) {
-    searcher.submit(seq, text);
+fn search(searcher: State<'_, Searcher>, text: String, seq: u64, settled: Option<bool>) {
+    searcher.submit(seq, text, settled.unwrap_or(false));
+}
+
+/// How long a parse waits for a parent folder's listing it does not have
+/// yet; past it the bar has no folder suggestion until the listing arrives.
+const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What the bar's parse, completion and history need (issues #60, #62,
+/// #63).
+struct Bar {
+    options: Options,
+    home: Option<String>,
+    /// `None` when the `history` setting is off: nothing is read or
+    /// recorded.
+    history: Option<Mutex<History>>,
+    /// `None` when its thread cannot start: no folder suggestions.
+    folders: Option<Folders>,
+}
+
+impl Bar {
+    fn start(options: Options, history_on: bool, notices: &mut Vec<String>) -> Self {
+        let history = history_on.then(|| match history::default_path() {
+            Some(path) => {
+                let (history, problem) = History::load(path);
+                notices.extend(problem);
+                history
+            }
+            None => {
+                compass_log::warn("LOCALAPPDATA is not set: the history is kept in memory only");
+                History::empty()
+            }
+        });
+        let folders = Folders::start()
+            .inspect_err(|error| {
+                compass_log::warn(&format!("folder suggestions are unavailable: {error}"));
+            })
+            .ok();
+        Self {
+            options,
+            home: search::home(),
+            history: history.map(Mutex::new),
+            folders,
+        }
+    }
+
+    /// Record the values a search used, once an action ran on one of its
+    /// results (issue #63). Nothing typed is logged, so neither is a failure
+    /// to save, beyond the fact.
+    fn remember(&self, text: &str) {
+        let Some(history) = &self.history else {
+            return;
+        };
+        let context = self.options.context(self.home.as_deref());
+        let uses = query_syntax::used_values(&query_syntax::parse(text, &context, false));
+        if uses.is_empty() {
+            return;
+        }
+        let mut history = history.lock().unwrap_or_else(|lock| lock.into_inner());
+        if let Err(error) = history.record(&uses, unix_now()) {
+            compass_log::warn(&format!("cannot save the history: {error}"));
+        }
+    }
+
+    fn clear_history(&self) {
+        if let Some(history) = &self.history {
+            let mut history = history.lock().unwrap_or_else(|lock| lock.into_inner());
+            match history.clear() {
+                Ok(()) => compass_log::info("history cleared"),
+                Err(error) => compass_log::warn(&format!("cannot delete the history: {error}")),
+            }
+        }
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+impl Sources for Bar {
+    fn recent(&self, key: &str) -> Vec<String> {
+        match &self.history {
+            Some(history) => history
+                .lock()
+                .unwrap_or_else(|lock| lock.into_inner())
+                .ranked(key, unix_now()),
+            None => Vec::new(),
+        }
+    }
+
+    fn subfolders(&self, parent: &str) -> Option<Vec<String>> {
+        self.folders.as_ref()?.subfolders(parent, FOLDER_WAIT)
+    }
+}
+
+/// Read the flags out of what is typed (`query_syntax`), with the
+/// completion of its last word. Asynchronous: listing a folder for `:in`
+/// may wait up to `FOLDER_WAIT`, never on the UI thread.
+#[tauri::command]
+async fn parse(bar: State<'_, Bar>, text: String, settled: bool) -> Result<View, String> {
+    let context = bar.options.context(bar.home.as_deref());
+    let parsed = query_syntax::parse(&text, &context, settled);
+    let completion = completion::complete(&text, bar.home.as_deref(), bar.inner());
+    Ok(View::new(&text, parsed, completion))
 }
 
 /// Show the results below the bar, or the bar alone. The top stays where
@@ -771,6 +892,7 @@ async fn act(
     window: WebviewWindow,
     action: fn(&str) -> anyhow::Result<()>,
     path: String,
+    query: Option<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || action(&path))
         .await
@@ -781,16 +903,21 @@ async fn act(
             message
         })?;
     hide_window(&window);
+    // The values the search used, for completion (issue #63).
+    if let Some(query) = query {
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || app.state::<Bar>().remember(&query));
+    }
     Ok(())
 }
 
 #[tauri::command]
-async fn open(window: WebviewWindow, path: String) -> Result<(), String> {
-    act(window, actions::open, path).await
+async fn open(window: WebviewWindow, path: String, query: Option<String>) -> Result<(), String> {
+    act(window, actions::open, path, query).await
 }
 
 #[tauri::command]
-async fn reveal(window: WebviewWindow, path: String) -> Result<(), String> {
+async fn reveal(window: WebviewWindow, path: String, query: Option<String>) -> Result<(), String> {
     let path = match app_program(&window, &path) {
         AppProgram::NotAnApp => path,
         AppProgram::Program(program) => program,
@@ -803,17 +930,21 @@ async fn reveal(window: WebviewWindow, path: String) -> Result<(), String> {
             return Err("This app is no longer in the Start menu.".into());
         }
     };
-    act(window, actions::reveal, path).await
+    act(window, actions::reveal, path, query).await
 }
 
 #[tauri::command]
-async fn copy_path(window: WebviewWindow, path: String) -> Result<(), String> {
+async fn copy_path(
+    window: WebviewWindow,
+    path: String,
+    query: Option<String>,
+) -> Result<(), String> {
     // A packaged app's path is the one it is started by.
     let path = match app_program(&window, &path) {
         AppProgram::Program(program) => program,
         _ => path,
     };
-    act(window, actions::copy_path, path).await
+    act(window, actions::copy_path, path, query).await
 }
 
 /// What an app row's "Open folder" and "Copy path" act on.

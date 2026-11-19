@@ -87,6 +87,8 @@
   --spacing-row: 40px;
   --spacing-footer: 40px;
   --spacing-window: 680px;
+  /* A flag chip in the bar (issue #61); inside the bar, so the window's sizes do not change. */
+  --spacing-chip: 28px;
 }
 
 html,
@@ -149,6 +151,11 @@ body {
 
   .results-scroll::-webkit-scrollbar-button {
     display: none;
+  }
+
+  /* The chips scroll sideways when they outgrow their share of the bar, without a scrollbar. */
+  .chip-row {
+    scrollbar-width: none;
   }
 
   /* The window resizes in one step; the content fades and slides in. */
