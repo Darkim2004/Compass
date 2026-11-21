@@ -16,6 +16,7 @@
   --footer-top: rgba(0, 0, 0, 0.015);
   --footer-bottom: rgba(0, 0, 0, 0.045);
   --scrollbar: rgba(0, 0, 0, 0.18);
+  --scrollbar-hover: rgba(0, 0, 0, 0.32);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -32,6 +33,7 @@
     --footer-top: rgba(0, 0, 0, 0.04);
     --footer-bottom: rgba(0, 0, 0, 0.12);
     --scrollbar: rgba(255, 255, 255, 0.2);
+    --scrollbar-hover: rgba(255, 255, 255, 0.34);
   }
 }
 
@@ -49,6 +51,7 @@
   --footer-top: rgba(0, 0, 0, 0.015);
   --footer-bottom: rgba(0, 0, 0, 0.045);
   --scrollbar: rgba(0, 0, 0, 0.18);
+  --scrollbar-hover: rgba(0, 0, 0, 0.32);
 }
 
 :root[data-theme="dark"] {
@@ -64,6 +67,7 @@
   --footer-top: rgba(0, 0, 0, 0.04);
   --footer-bottom: rgba(0, 0, 0, 0.12);
   --scrollbar: rgba(255, 255, 255, 0.2);
+  --scrollbar-hover: rgba(255, 255, 255, 0.34);
 }
 
 /* Tokens are referenced with var() so the theme overrides above take effect at runtime. */
@@ -136,21 +140,11 @@ body {
   }
 
   /*
-   * A thin thumb with no track and no arrow buttons. The standard
-   * `scrollbar-width: thin` keeps the arrows on Windows, and setting it
-   * would switch these rules off.
+   * No native scrollbar: it would take its width from the rows and move their
+   * right column. ResultList draws a thumb over the rows' margin instead.
    */
-  .results-scroll::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  .results-scroll::-webkit-scrollbar-thumb {
-    border-radius: 3px;
-    background: var(--scrollbar);
-  }
-
-  .results-scroll::-webkit-scrollbar-button {
-    display: none;
+  .results-scroll {
+    scrollbar-width: none;
   }
 
   /* The chips scroll sideways when they outgrow their share of the bar, without a scrollbar. */

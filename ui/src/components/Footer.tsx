@@ -18,16 +18,23 @@ const HINTS: ReadonlyArray<{ label: string; keys: readonly string[] }> = [
 
 function Gear() {
   return (
-    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
-      <circle cx="8" cy="8" r="2.1" />
-      <path d="M6.9 1.6h2.2l.35 1.7 1.2.7 1.65-.55 1.1 1.9-1.3 1.15v1.4l1.3 1.15-1.1 1.9-1.65-.55-1.2.7-.35 1.7H6.9l-.35-1.7-1.2-.7-1.65.55-1.1-1.9 1.3-1.15v-1.4L2.6 5.35l1.1-1.9 1.65.55 1.2-.7z" strokeLinejoin="round" />
+    // Six teeth around the hub, both centred on (8, 8).
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.5" />
+      <path
+        d="M6.68 1.28H9.32L9.74 3.32 11.18 4.16 13.16 3.5 14.48 5.78 12.92 7.16V8.84L14.48 10.22 13.16 12.5 11.18 11.84 9.74 12.68 9.32 14.72H6.68L6.26 12.68 4.82 11.84 2.84 12.5 1.52 10.22 3.08 8.84V7.16L1.52 5.78 2.84 3.5 4.82 4.16 6.26 3.32Z"
+        strokeLinejoin="round"
+      />
     </svg>
   )
 }
 
 export const Footer = memo(function Footer({ warning, onSettings }: FooterProps) {
   return (
-    <div className="footer-surface flex h-footer shrink-0 items-center gap-3 pr-4 pl-2">
+    // The gear's centre is on the column of the bar's and the rows' icons (30px
+    // from the left), the note starts where the rows' names do (52px) and the
+    // hints end where their type labels do (20px from the right).
+    <div className="footer-surface flex h-footer shrink-0 items-center gap-2 pr-5 pl-4">
       <button
         type="button"
         tabIndex={-1}

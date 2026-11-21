@@ -33,7 +33,8 @@ export function SearchBar({
   ref,
 }: SearchBarProps) {
   return (
-    <div className="flex h-bar shrink-0 items-center gap-3 px-[18px]">
+    // The icon's centre and the text's start line up with the rows' icon and name (30px and 52px).
+    <div className="flex h-bar shrink-0 items-center gap-2.5 px-[18px]">
       {/* Inlined so the icon follows currentColor. */}
       <span
         aria-hidden="true"
@@ -51,8 +52,9 @@ export function SearchBar({
                 key={`${index}:${chip}`}
                 className="squircle flex h-chip shrink-0 items-center gap-1 bg-chip pr-1 pl-2.5 text-[14px] [--r:7px]"
               >
-                <span className="text-muted">{name}</span>
-                {chipValue !== '' && <span className="text-text">{chipValue}</span>}
+                {/* Trimmed to the capitals, so the text and the ✕ are centred on the same line. */}
+                <span className="text-muted [text-box:trim-both_cap_alphabetic]">{name}</span>
+                {chipValue !== '' && <span className="text-text [text-box:trim-both_cap_alphabetic]">{chipValue}</span>}
                 <button
                   type="button"
                   tabIndex={-1}
@@ -62,8 +64,8 @@ export function SearchBar({
                   onClick={() => onRemoveChip(index)}
                   className="squircle grid size-5 place-items-center text-faint [--r:5px] hover:bg-selection hover:text-text"
                 >
-                  <svg viewBox="0 0 10 10" width="8" height="8" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-                    <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" strokeLinecap="round" />
+                  <svg viewBox="0 0 10 10" width="10" height="10" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                    <path d="M1.75 1.75l6.5 6.5M8.25 1.75l-6.5 6.5" strokeLinecap="round" />
                   </svg>
                 </button>
               </span>
