@@ -16,8 +16,11 @@ const metrics = () =>
     rows: document.querySelectorAll('[role=option]').length,
     selectedRows: [...document.querySelectorAll('[role=option][aria-selected=true]')].map((r) => r.id),
     active: document.getElementById('compass-input').getAttribute('aria-activedescendant'),
-    alert: document.querySelector('[role=alert]')?.textContent ?? null,
+    // The cards above the results, the status region that announces them and
+    // the count, and the muted row before the list ("No matches").
+    cards: [...document.querySelectorAll('[data-notices] > div')].map((card) => card.textContent),
     status: document.querySelector('[role=status]')?.textContent ?? null,
+    empty: document.getElementById('compass-results')?.previousElementSibling?.textContent ?? null,
   } })()`)
 const rowBox = (index) =>
   p.eval(`(() => { const r = document.getElementById('compass-row-${index}').getBoundingClientRect(); const l = document.getElementById('compass-results').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, x: r.left + 200, y: r.top + r.height / 2, listTop: l.top, listBottom: l.bottom } })()`)
@@ -115,7 +118,7 @@ check(m.focus === 'compass-input', 'the input keeps the focus after mouse use')
 // No matches, hidden files.
 s = await p.set('zzzzqqqq')
 m = await metrics()
-check(s.status === 'ok' && s.rows.length === 0 && m.status === 'No matches', 'no results: a muted "No matches" row', m.status)
+check(s.status === 'ok' && s.rows.length === 0 && m.empty === 'No matches' && m.status === 'No matches', 'no results: a muted "No matches" row, announced', m)
 s = await p.set('hidden-notes')
 // The muted text colour, resolved the same way as the name's.
 const dim = await p.eval(`(() => {
@@ -127,6 +130,8 @@ const dim = await p.eval(`(() => {
   return { name: getComputedStyle(document.querySelector('#compass-row-0 span')).color, expected }
 })()`)
 check(s.rows.length === 1 && dim.name === dim.expected, 'a hidden file shows its name in the muted colour', dim)
+const kind = await p.eval(`document.querySelector('#compass-row-0 > span:last-child').textContent`)
+check(kind.endsWith(' · Hidden'), 'and says so in its type label, not by colour alone', kind)
 
 // Wildcards go through with fuzzy off.
 s = await p.set('*.pdf')
@@ -144,7 +149,7 @@ renameSync(real, missing)
 await p.key('Enter')
 s = await p.until((x) => x.actionError !== null, 'the action error', 4000).catch((e) => ({ error: String(e) }))
 m = await metrics()
-check(typeof s.actionError === 'string' && m.alert === s.actionError && s.visible, 'Enter on a vanished file: error row, window stays open', s.actionError ?? s)
+check(typeof s.actionError === 'string' && m.cards.includes(s.actionError) && m.status.includes(s.actionError) && s.visible, 'Enter on a vanished file: error row, window stays open', s.actionError ?? s)
 console.log('     error text:', s.actionError)
 await p.key('Enter', { ctrl: true })
 s = await p.until((x) => x.actionError !== null, 'the reveal error', 4000).catch((e) => ({ error: String(e) }))
@@ -223,7 +228,7 @@ const errorRow = (x) => x.notices.find((notice) => notice.kind === 'error')?.mes
 check(/not a flag/.test(errorRow(s)), 'once finished, an unknown flag shows why in an error row', s.notices)
 check(s.stale && s.rows.length > 0 && s.selected === -1, 'the earlier rows stay, stale, with nothing selected', s)
 m = await metrics()
-check(m.alert !== null && /not a flag/.test(m.alert), 'the error row is announced', m.alert)
+check(/not a flag/.test(m.status ?? ''), 'the error is announced by the status region', m.status)
 await p.key('ArrowDown')
 s = await p.state()
 check(s.selected === 0, 'an arrow selects a stale row again', s.selected)

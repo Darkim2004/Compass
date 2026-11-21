@@ -3,12 +3,12 @@ import type { MouseEvent as ReactMouseEvent } from 'react'
 import * as api from './api'
 import { AlertView } from './components/AlertView'
 import { Footer } from './components/Footer'
-import { Notices, StaleCaption } from './components/Notices'
+import { Notices, StaleCaption, staleCaption } from './components/Notices'
 import { LIST_ID, ResultList } from './components/ResultList'
 import { forgetPointer, rowId } from './components/ResultRow'
 import { SearchBar } from './components/SearchBar'
 import { installMeasuringHook } from './measure'
-import { emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
+import { announcement, emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
 import { changeText, connect, dispatch, getState, subscribe } from './store'
 import type { Appearance } from './types'
 
@@ -193,12 +193,17 @@ export default function App() {
             selected={selected}
             message={emptyMessage(state)}
             stale={stale}
+            label={stale && shown !== null ? staleCaption(shown.text) : 'Results'}
             onHover={hoverRow}
             onOpen={openRow}
           />
           <Footer onSettings={api.openSettings} />
         </div>
       )}
+      {/* Always present, so each change is announced: the messages and the result count. */}
+      <div role="status" className="sr-only">
+        {announcement(state)}
+      </div>
     </div>
   )
 }

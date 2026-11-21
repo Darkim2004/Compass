@@ -662,8 +662,11 @@ when they do, unless you move the selection or change the text first.
 Notes and errors are compact cards above the results, with the rows' margins
 and corners and not selectable: an error card (soft red, a circled "!") for a
 failed action, an invalid value or an error the service reports, then an info
-card (light blue, a circled "i") for each note about the typed flags. Each card
-is cut at the window's width, with the whole text on hover.
+card (light blue, a circled "i") for each note about the typed flags. A long
+message wraps onto more lines, and its text can be selected to copy it.
+
+Hidden and system files show their name in a dimmer colour and say so beside
+their type, as in `Document · Hidden`.
 
 While an error row shows, the rows of the last valid search stay below it,
 dimmed, under a muted caption, `Results for “query”`. Nothing is selected, so Enter

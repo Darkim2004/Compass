@@ -7,7 +7,14 @@ import { hasFailed, isLoaded, load, shellIconPixels } from '../nativeIcons'
 import { parentPath, splitForEllipsis } from '../paths'
 import { VisibilityContext } from '../visibility'
 
-const HIDDEN_OR_SYSTEM = 0x2 | 0x4
+const HIDDEN = 0x2
+const SYSTEM = 0x4
+
+/** Said beside the type, so a hidden or system file is not told by its dimmer name alone. */
+function attributeLabel(attributes: number): string | null {
+  if ((attributes & SYSTEM) !== 0) return 'System'
+  return (attributes & HIDDEN) !== 0 ? 'Hidden' : null
+}
 
 export function rowId(index: number): string {
   return `compass-row-${index}`
@@ -41,7 +48,7 @@ function pointerMoved(event: MouseEvent): boolean {
   return before !== null && (before.x !== lastPointer.x || before.y !== lastPointer.y)
 }
 
-function RowIcon({ entry }: { entry: Entry }) {
+function RowIcon({ entry, faded }: { entry: Entry; faded: boolean }) {
   const visibility = useContext(VisibilityContext)
   const image = useRef<HTMLImageElement>(null)
   const [, rerender] = useReducer((n: number) => n + 1, 0)
@@ -71,7 +78,7 @@ function RowIcon({ entry }: { entry: Entry }) {
       width={20}
       height={20}
       draggable={false}
-      className="size-5 shrink-0"
+      className={`size-5 shrink-0 ${faded ? 'opacity-55' : ''}`}
     />
   )
 }
@@ -80,7 +87,10 @@ export const ResultRow = memo(function ResultRow({ entry, index, selected, stale
   // An app row's path is its launch name in the Shell's app list: no folder to show.
   const parent = entry.app === true ? '' : parentPath(entry.path)
   const { head, tail } = splitForEllipsis(parent)
-  const dim = (entry.attributes & HIDDEN_OR_SYSTEM) !== 0
+  const attribute = attributeLabel(entry.attributes)
+  // Stale rows step down one text token each, and only their icon fades:
+  // dimmed with opacity, their text fell below 4.5:1 (issue #69).
+  const faded = stale && !selected
 
   const onMouseMove = (event: MouseEvent) => {
     if (pointerMoved(event)) onHover(index)
@@ -93,12 +103,14 @@ export const ResultRow = memo(function ResultRow({ entry, index, selected, stale
       aria-selected={selected}
       onMouseMove={onMouseMove}
       onClick={() => onOpen(index)}
-      className={`squircle mx-2 flex h-row cursor-default items-center gap-3 px-3 [--r:8px] ${selected ? 'bg-selection' : stale ? 'opacity-55' : ''}`}
+      className={`squircle relative mx-2 flex h-row cursor-default items-center gap-3 px-3 [--r:8px] ${selected ? 'bg-selection' : ''}`}
     >
-      <RowIcon entry={entry} />
+      {/* 3 by 16 px at the leading edge, centred: the selection seen without the tint. */}
+      {selected && <div aria-hidden="true" className="selection-bar absolute top-3 left-0.5 h-4 w-[3px] rounded-full" />}
+      <RowIcon entry={entry} faded={faded} />
       <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
         {/* The name keeps its width; only when it alone is too long does it truncate. */}
-        <span className={`max-w-full shrink-0 truncate text-[14px] ${dim ? 'text-muted' : 'text-text'}`}>
+        <span className={`max-w-full shrink-0 truncate text-[14px] ${attribute !== null || faded ? 'text-muted' : 'text-text'}`}>
           {displayName(entry)}
         </span>
         {parent !== '' && (
@@ -109,7 +121,9 @@ export const ResultRow = memo(function ResultRow({ entry, index, selected, stale
           </span>
         )}
       </div>
-      <span className="shrink-0 text-[12px] text-muted">{typeLabel(entry)}</span>
+      <span className={`shrink-0 text-[12px] ${faded ? 'text-faint' : 'text-muted'}`}>
+        {attribute === null ? typeLabel(entry) : `${typeLabel(entry)} · ${attribute}`}
+      </span>
     </div>
   )
 })
