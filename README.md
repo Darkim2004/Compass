@@ -635,6 +635,14 @@ categories, relative dates and `~` are read the same way.
   below it, dimmed.
 - A finished flag becomes a chip in front of the text. Backspace at the start
   of the text turns the last chip back into text; a chip's × removes it.
+  When the chips would take more than about 40 % of the bar, the older ones
+  collapse into a `+N` chip, so the newest chip and the text keep their room.
+  Click `+N` for a small list of the hidden flags, each with its ×.
+- From the keyboard, ← at the start of the text moves onto the chips, the
+  newest first: ← and → move between them (→ past the last returns to the
+  text), Delete or Backspace removes the chip, and Enter or ↓ on `+N` opens
+  its list, where ↑ / ↓ move, Delete removes a flag and Esc returns to `+N`.
+  Esc, Tab or typing goes back to the text.
 - Flag names and values are completed as you type, shown faintly after the
   text: Tab accepts the suggestion and makes the flag a chip. Extensions,
   kinds and the folders under the one typed after `:in` are suggested, the

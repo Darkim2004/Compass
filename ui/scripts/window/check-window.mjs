@@ -211,6 +211,75 @@ check(s.text === ':type pdf report ', 'Backspace at the start turns the chip bac
 await p.key('Escape')
 await p.until((x) => x.text === '' && x.chips.length === 0, 'cleared')
 
+// Many chips: the older ones collapse into "+N", the newest stays in reach and
+// the text keeps its room (issue #69).
+await p.set(':kind file :type txt :type pdf :size >1KB :modified >2026-01-01 notes')
+s = await p.until((x) => !x.parsing && x.chips.length === 5, 'five chips')
+const chipBar = await p.eval(`(() => ({
+  more: document.querySelector('.chip-row > button')?.textContent ?? null,
+  shown: [...document.querySelectorAll('.chip-row > span')].map((chip) => chip.textContent),
+  input: document.getElementById('compass-input').getBoundingClientRect().width,
+}))()`)
+check(
+  /^\+\d$/.test(chipBar.more ?? '') && chipBar.shown.at(-1)?.startsWith(':modified') && chipBar.input > 300,
+  'older chips collapse into +N, the newest stays and the text keeps its room',
+  chipBar,
+)
+const popover = () =>
+  p.eval(`(() => { const list = document.getElementById('compass-more-chips'); return list === null ? null : {
+    items: [...list.querySelectorAll('li')].map((item) => item.textContent),
+    focus: document.activeElement?.id || document.activeElement?.getAttribute('aria-label') || null,
+  } })()`)
+// By mouse: a click lists the collapsed chips; Esc closes the list, not the query.
+await p.eval(`document.querySelector('.chip-row > button').click()`)
+await sleep(100)
+let list = await popover()
+check(list?.items.length === 4 && list.items[0].startsWith(':kind') && list.focus === 'compass-input', '+N lists the hidden chips, the focus stays in the text', list)
+await p.key('Escape')
+await sleep(100)
+s = await p.state()
+check((await popover()) === null && s.chips.length === 5, 'Esc closes the list and keeps the query', s.chips)
+// By keyboard: ← from the start of the text walks the chips (the newest first,
+// then "+N"), Enter on "+N" opens its list, Delete removes, Esc goes back.
+const focused = () => p.eval(`document.activeElement?.id || document.activeElement?.getAttribute('aria-label') || null`)
+await p.eval(`document.getElementById('compass-input').setSelectionRange(0, 0)`)
+await p.key('ArrowLeft')
+await sleep(50)
+check((await focused()) === 'Remove :modified >2026-01-01', '← at the start moves to the newest chip', await focused())
+await p.key('ArrowLeft')
+await sleep(50)
+check((await focused()) === '4 more filters', '← again reaches +N', await focused())
+await p.key('Enter')
+await sleep(100)
+list = await popover()
+check(list?.focus === 'Remove :kind file', 'Enter on +N opens its list on the first chip', list)
+await p.key('ArrowDown')
+await sleep(50)
+check((await popover())?.focus === 'Remove :type txt', '↓ moves to the next', (await popover())?.focus)
+await p.key('Delete')
+s = await p.until((x) => !x.parsing && x.chips.length === 4, 'a chip removed from the list')
+check(!s.chips.includes(':type txt') && (await popover())?.focus === 'Remove :type pdf', 'Delete removes it and the focus stays in the list', { chips: s.chips, list: await popover() })
+await p.key('Escape')
+await sleep(100)
+check((await popover()) === null && (await focused()) === '3 more filters', 'Esc closes the list, back on +N', await focused())
+await p.key('ArrowRight')
+await sleep(50)
+await p.key('Delete')
+s = await p.until((x) => !x.parsing && x.chips.length === 3, 'the newest chip removed')
+check(!s.chips.includes(':modified >2026-01-01') && (await focused()) === 'compass-input', 'Delete on the newest chip removes it and returns to the text', { chips: s.chips, focus: await focused() })
+await p.key('Escape')
+await p.until((x) => x.text === '' && x.chips.length === 0, 'cleared')
+// A list taller than the window scrolls inside it (issue #69).
+await p.set(['txt', 'pdf', 'png', 'jpg', 'zip', 'docx', 'xlsx', 'pptx', 'csv', 'md', 'rs', 'ts', 'json', 'toml'].map((t) => `:type ${t}`).join(' ') + ' notes')
+await p.until((x) => !x.parsing && x.chips.length === 14, 'fourteen chips')
+await p.eval(`document.querySelector('.chip-row > button').click()`)
+await sleep(100)
+const tall = await p.eval(`(() => { const l = document.getElementById('compass-more-chips'); return { bottom: l.getBoundingClientRect().bottom, window: innerHeight, scrolls: l.scrollHeight > l.clientHeight } })()`)
+check(tall.bottom <= tall.window && tall.scrolls, 'a long list stays inside the window and scrolls', tall)
+await p.key('Escape')
+await p.key('Escape')
+await p.until((x) => x.text === '' && x.chips.length === 0, 'cleared')
+
 await p.type('report :ty')
 s = await p.until((x) => !x.parsing && x.ghost !== null, 'a completion')
 check(s.ghost === 'pe ', 'a flag name is completed', s.ghost)
