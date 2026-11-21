@@ -693,9 +693,9 @@ searches it again.
 If the service cannot be reached (not running, not answering within 2 seconds,
 or a pipe the launcher does not trust), the window shows a message below the
 bar instead of the results and the footer, whatever is typed, and even when
-applications would match: "Search unavailable", with a sentence saying
-whether Compass couldn't connect, the service is not responding or the
-connection is not trusted, and a Retry button. Enter retries at once; the
+applications would match: "Search unavailable", with a sentence saying what
+is wrong and what to do (for a service that is not running, to start it with
+`compass service start` as administrator), and a Retry button. Enter retries at once; the
 arrows and the mouse do nothing there. The window shows the bar first and
 the message after 200 ms, so a service that answers at once never flashes
 it. While the bar is visible the service is tried again every second, and

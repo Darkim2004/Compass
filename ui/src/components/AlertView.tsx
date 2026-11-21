@@ -8,14 +8,17 @@ interface AlertViewProps {
   onRetry: () => void
 }
 
+/** What went wrong and what to do about it, by code (issue #69). */
 function sentence(code: string | null): string {
   switch (code) {
+    case 'service.not_running':
+      return "The Compass service isn't running. Start it with compass service start as administrator, then retry."
     case 'service.not_responding':
-      return 'The search service is not responding.'
+      return "The Compass service isn't responding. Retry in a moment."
     case 'service.refused':
-      return "Compass doesn't trust the search service's connection."
+      return "Compass doesn't trust the connection to its service."
     default:
-      return "Compass couldn't connect to the search service."
+      return "Compass couldn't connect to its service. Retry in a moment."
   }
 }
 
@@ -61,14 +64,15 @@ export function AlertView({ code, message, onRetry }: AlertViewProps) {
         <UnplugIcon />
       </div>
       <div className="mt-3 text-[15px] font-semibold text-text">Search unavailable</div>
-      <div className="mt-1 max-w-full truncate text-[13px] text-muted" title={message ?? undefined}>
+      {/* Up to two lines rather than cut, and selectable to copy the command. */}
+      <div className="mt-1 max-w-[460px] text-[13px] text-balance text-muted select-text" title={message ?? undefined}>
         {sentence(code)}
       </div>
       <button
         type="button"
         tabIndex={-1}
         onClick={onRetry}
-        className="squircle mt-4 flex h-8 items-center gap-2 bg-chip pr-1.5 pl-3 text-[13px] text-text [--r:8px] hover:bg-selection"
+        className="squircle mt-4 flex h-8 items-center gap-2 bg-chip pr-1.5 pl-3 text-[13px] text-text [--r:11px] hover:bg-selection"
       >
         Retry
         <Keycap>↵</Keycap>
