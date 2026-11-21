@@ -1844,7 +1844,7 @@ module):
 | log | The size cap and rotation to one old copy, and the line format with and without a code. |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
 | compass-ui | `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, only the newest waiting search and the newest waiting probe run (a search first), a probe tells an unreachable service from one that answers by the error's type, and a probe's reply serializes flat. `layout`: placement and fitting at several screen sizes and scales, and the alert's height and placement. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
-| ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 47 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry and its backoff, stale rows under an error, the fatal screen and its gate, the probe), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
+| ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 48 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry and its backoff, stale rows under an error, the fatal screen and its gate, the probe, what the status region says), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
 | launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, no menu mode on Alt, rows, keys, mouse, states, the error row, stale rows and arrow selection, failed actions, Esc, reopening; `keymenu.ps1` posts the window message a lone Alt press produces), `check-service.mjs` (the fatal screen: not running, an application query, an empty query, the bar before the screen on show, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
 | install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). |
 
@@ -2365,7 +2365,7 @@ a small store runs what it asks for, and the components only draw.
     selected entry by path and the scroll; Esc clears a non-empty text, then
     hides; `wantsRetry` says when the same query is sent again and
     `retryDelay` after how long (§13.4).
-  - `scripts/check-search.ts` drives it through 47 scenarios under plain Node;
+  - `scripts/check-search.ts` drives it through 48 scenarios under plain Node;
     its driver answers each parse as Rust parses plain text, or with the flags
     a scenario gives.
 - `store.ts` holds the one state, runs the effects through `api.ts` and owns
@@ -2395,21 +2395,51 @@ a small store runs what it asks for, and the components only draw.
   chips are a row of their own before the input, because spans drawn over an
   input lose the caret's place once they have padding: each is a 28 px
   squircle (`--spacing-chip`) with the name muted, the value in the text
-  colour and a ×, and the row scrolls sideways past 60 % of the bar. The ghost
+  colour and a ×. The newest chips that fit in 40 % of the bar
+  (`CHIP_SHARE`, measured on an invisible copy of every chip) are shown,
+  always at least one, and the older ones collapse into a leading `+N` chip.
+  `ChipPopover` lists them under it, each with its ×, on the window's solid
+  surface (a non-modal `role="dialog"`, at most the window's height, then it
+  scrolls with a thin thumb). A click on `+N` opens it with the focus left in
+  the input. From the keyboard, ← at the start of the input moves the focus
+  onto the chips, the newest first: `+N` and each chip's × are the stops,
+  ← and → move between them (→ past the last returns to the input), Delete
+  or Backspace removes a chip (the focus goes to the next newer one, or the
+  input), and Enter, Space or ↓ on `+N` opens its list with the focus on the
+  first ×, where ↑ and ↓ move, Delete, Backspace or Enter remove, and Esc or
+  → go back to `+N`. Esc or Tab return to the input, as does typing, which
+  keeps the key. A focused chip or `+N` has an inset ring in
+  `--selection-edge` (at least 3:1 against the chip and the bar). Esc in the
+  input closes an open list before the window's Esc; a click outside,
+  editing the text or the window losing the focus also closes it. A newest
+  chip wider than its room scrolls sideways, without a scrollbar, with a fade
+  over the hidden edge (`--fade-start`, `--fade-end`). The input is named "Search files and apps" whatever the
+  placeholder, and described by a visually hidden hint listing the chips and
+  what Tab completes (`aria-autocomplete="both"`). The ghost
   completion is a copy of the input's text, invisible, followed by the
   completion in the faint colour, laid under the input in the same font. `ResultList` is the
-  plain DOM list, or the one muted row "No matches". `Notices` draws the
+  plain DOM list, named "Results" (or "Results for “…”" while its rows are
+  stale), with the muted row "No matches" before it, outside the listbox,
+  which holds options only. `Notices` draws the
   messages above it (issue #21): compact tinted cards with the rows' margins
-  and corner, 32 px each, not options of the listbox, so the arrows and Enter
-  pass them by; an error card (`role="alert"`, the error colour on
+  and corner, 32 px for one line, not options of the listbox, so the arrows
+  and Enter pass them by; an error card (the error colour on
   `--error-surface` with an `--error-border`, a circled "!") for a failed
-  action, an invalid value or a service error, then an info card
-  (`role="status"`, the `--info` blue on `--info-surface` and
-  `--info-border`, a circled "i") for each note of the parse. Each is cut at the window's width and has its
-  whole text as a tooltip. `StaleCaption` is the muted line "Results for
-  “…”" above stale rows, which `ResultRow` draws at 55 % opacity unless
-  selected. `ResultRow` is a 40 px row: icon, name (dimmed for hidden or
-  system files; applications and shortcuts are shown without `.exe`, `.lnk`,
+  action, an invalid value or a service error, then an info card (the
+  `--info` blue on `--info-surface` and `--info-border`, a circled "i") for
+  each note of the parse. A long message wraps, and its text is selectable.
+  The cards carry no live role: one visually hidden `role="status"` region
+  in `App`, always present, says `announcement` (`search.ts`): the
+  messages, then "No matches" or the count of current rows ("12 results",
+  English plural rules). `StaleCaption` is the muted line "Results for
+  “…”" above stale rows; `ResultRow` draws a stale row one text token down
+  (name muted, path and type faint) with its icon at 55 % opacity, unless
+  selected, so its text keeps 4.5:1. `ResultRow` is a 40 px row; selected,
+  it has the `--selection` tint and a 3 by 16 px bar at its leading edge in
+  `--selection-edge` (at least 3:1 against the row and the tint, which alone
+  is 1.2-1.3:1; `Highlight` in high contrast mode, which drops the tint): icon, name
+  (dimmed for hidden or system files, which also say `Hidden` or `System`
+  beside the type, so they are not told by colour alone; applications and shortcuts are shown without `.exe`, `.lnk`,
   `.url` and `.appref-ms`, by `displayName` and `HIDDEN_EXTENSIONS` in
   `fileTypes.ts`, while paths, matching and actions keep the real name), the folder with a middle ellipsis (`paths.ts`) and the type
   label (`fileTypes.ts`, one editable table). A mouse move selects a row only
@@ -2423,11 +2453,14 @@ a small store runs what it asks for, and the components only draw.
   a body of 216 px with a round badge holding an unplugged plug drawn in
   the error colour, the title "Search
   unavailable", a sentence chosen by the condition's code
-  (`service.not_running`: "Compass couldn't connect to the search service.";
-  `service.not_responding`: "The search service is not responding.";
-  `service.refused`: "Compass doesn't trust the search service's
-  connection."), the service's own message as its tooltip, never shown
-  otherwise, and a Retry button with the Enter keycap. It is also shown for
+  (`service.not_running`: "The Compass service isn't running. Start it with
+  compass service start as administrator, then retry.";
+  `service.not_responding`: "The Compass service isn't responding. Retry in
+  a moment."; `service.refused`: "Compass doesn't trust the connection to
+  its service."; any other: "Compass couldn't connect to its service. Retry
+  in a moment."), up to two lines and selectable, the service's own message
+  as its tooltip, never shown otherwise, and a Retry button with the Enter
+  keycap. It is also shown for
   an empty query, once the gate has opened.
 - Icons. `icons/` resolves a row's icon from the file name (`index.ts`): exact
   name, then extension (the longest compound first), then, for folders, the
