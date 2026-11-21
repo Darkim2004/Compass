@@ -7,10 +7,12 @@ import { ResultRow } from './ResultRow'
 interface ResultListProps {
   entries: readonly Entry[]
   selected: number
-  /** The single muted row shown instead of entries (no matches, a service state, an invalid query). */
+  /** The muted row shown instead of entries ("No matches"). */
   message: string | null
   /** The entries answer the last valid query, under an error (issue #21). */
   stale: boolean
+  /** The listbox's name: "Results", or which query stale rows answer. */
+  label: string
   onHover: (index: number) => void
   onOpen: (index: number) => void
   /** Receives the scrolling element (for scrolling and page sizes). */
@@ -108,7 +110,7 @@ function useOverlayThumb(list: RefObject<HTMLDivElement | null>, rowCount: numbe
   }
 }
 
-export function ResultList({ entries, selected, message, stale, onHover, onOpen, listRef }: ResultListProps) {
+export function ResultList({ entries, selected, message, stale, label, onHover, onOpen, listRef }: ResultListProps) {
   const [visibility] = useState(createVisibility)
   const { place, thumb } = useOverlayThumb(listRef, entries.length)
 
@@ -127,33 +129,33 @@ export function ResultList({ entries, selected, message, stale, onHover, onOpen,
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      {entries.length === 0 && message !== null && (
+        // Outside the listbox, which holds options only; App's live region announces it.
+        <div className="mx-2 mt-2 flex h-row shrink-0 items-center px-3 text-[14px] text-muted">
+          <span className="truncate">{message}</span>
+        </div>
+      )}
       <div
         ref={attach}
         id={LIST_ID}
         role="listbox"
-        aria-label="Results"
+        aria-label={label}
         onScroll={place}
         className="results-scroll relative min-h-0 flex-1 overflow-y-auto py-2"
       >
-        {entries.length === 0 && message !== null ? (
-          <div role="status" className="mx-2 flex h-row items-center px-3 text-[14px] text-muted">
-            <span className="truncate">{message}</span>
-          </div>
-        ) : (
-          <VisibilityContext value={visibility}>
-            {entries.map((entry, index) => (
-              <ResultRow
-                key={entry.path}
-                entry={entry}
-                index={index}
-                selected={index === selected}
-                stale={stale}
-                onHover={onHover}
-                onOpen={onOpen}
-              />
-            ))}
-          </VisibilityContext>
-        )}
+        <VisibilityContext value={visibility}>
+          {entries.map((entry, index) => (
+            <ResultRow
+              key={entry.path}
+              entry={entry}
+              index={index}
+              selected={index === selected}
+              stale={stale}
+              onHover={onHover}
+              onOpen={onOpen}
+            />
+          ))}
+        </VisibilityContext>
       </div>
       {thumb}
     </div>

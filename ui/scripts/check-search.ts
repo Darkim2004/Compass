@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import {
   ALERT_DELAY_MS,
+  announcement,
   emptyMessage,
   ghost,
   initialState,
@@ -329,6 +330,23 @@ scenario('an error keeps the rows of the last valid query, stale and unselected 
   assert.deepEqual(d.paths, [], 'no earlier rows: the error row alone')
   assert.equal(isStale(d.state), false)
   assert.equal(emptyMessage(d.state), null, 'and no "No matches" under it')
+})
+
+scenario('the status region says the messages, then the count or "No matches" (issue #69)', () => {
+  const d = new Driver()
+  assert.equal(announcement(d.state), '', 'nothing while the bar is alone')
+  d.type('a')
+  d.ok(d.seq, A)
+  assert.equal(announcement(d.state), '3 results')
+  d.type('ab')
+  d.ok(d.seq, [AB[0]])
+  assert.equal(announcement(d.state), '1 result', 'English plural rules')
+  d.type('abc')
+  d.reply(d.seq, { status: 'failed', message: 'Service error.', severity: 'error', code: 'service.error' })
+  assert.equal(announcement(d.state), 'Service error.', 'stale rows are not counted')
+  d.type('zz')
+  d.ok(d.seq, [])
+  assert.equal(announcement(d.state), NO_MATCHES)
 })
 
 scenario('stale rows open once selected again by the arrows or the pointer', () => {

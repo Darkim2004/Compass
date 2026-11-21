@@ -329,6 +329,26 @@ export function wantsRetry(state: SearchState): boolean {
   return shown !== null && shown.revision === state.revision && !shown.complete
 }
 
+const plural = new Intl.PluralRules('en')
+
+/**
+ * What the window's status region says to a screen reader (issue #69): the
+ * messages above the results, then "No matches" or how many rows answer.
+ * Empty outside the results, where the fatal screen announces itself.
+ */
+export function announcement(state: SearchState): string {
+  if (viewOf(state) !== 'results') return ''
+  const parts = notices(state).map((notice) => notice.message)
+  const empty = emptyMessage(state)
+  const shown = state.shown
+  if (empty !== null) parts.push(empty)
+  else if (shown !== null && rowsAreCurrent(state)) {
+    const count = shown.entries.length
+    parts.push(`${count} ${plural.select(count) === 'one' ? 'result' : 'results'}`)
+  }
+  return parts.join(' ')
+}
+
 /**
  * Whether to probe the service again: it is down, the window is visible,
  * and no search will find out (the text plans none), so the fatal screen
