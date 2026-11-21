@@ -96,7 +96,7 @@ export const ResultRow = memo(function ResultRow({ entry, index, selected, onHov
       <RowIcon entry={entry} />
       <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
         {/* The name keeps its width; only when it alone is too long does it truncate. */}
-        <span className={`max-w-full shrink-0 truncate text-[14px] text-text ${dim ? 'opacity-55' : ''}`}>
+        <span className={`max-w-full shrink-0 truncate text-[14px] ${dim ? 'text-muted' : 'text-text'}`}>
           {displayName(entry)}
         </span>
         {parent !== '' && (

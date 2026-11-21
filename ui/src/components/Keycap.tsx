@@ -10,7 +10,7 @@ export function Keycap({ children }: { children: string }) {
   const glyph = GLYPHS[children]
   return (
     <kbd
-      className={`squircle inline-flex h-5 min-w-5 items-center justify-center bg-chip font-sans text-[11px] leading-none text-muted [--r:5px] ${glyph === undefined ? 'px-1.5' : 'px-1'}`}
+      className={`squircle inline-flex h-5 min-w-5 items-center justify-center bg-chip font-sans text-[12px] leading-none text-muted [--r:5px] ${glyph === undefined ? 'px-1.5' : 'px-1'}`}
     >
       {glyph === undefined ? (
         // Trimmed to the capitals, so the text is centred like the drawn glyphs.
