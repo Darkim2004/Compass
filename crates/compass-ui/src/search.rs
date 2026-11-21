@@ -4,7 +4,9 @@
 //! One worker thread sends the requests, one at a time. While it waits for
 //! a reply only the newest request is kept: typing ahead of the service
 //! costs one search, not one per keystroke, and a request overtaken while
-//! waiting is never answered (the page ignores stale answers anyway).
+//! waiting is never answered (the page ignores stale answers anyway). The
+//! page's probe of whether the service answers (issue #21) goes through the
+//! same worker, one waiting at most, and never ahead of a search.
 
 use crate::catalog::Catalog;
 use crate::query_syntax::{self, Context, Plan};
@@ -198,12 +200,12 @@ pub enum Outcome {
         entries: Vec<Row>,
         complete: bool,
         warnings: Vec<String>,
-        /// The service is still indexing, or (for `apps_alone`) cannot be
-        /// reached: the page asks again within a second rather than backing
-        /// off as it does under a lasting warning (issue #5).
+        /// The service is still indexing: the page asks again within a
+        /// second rather than backing off as it does under a lasting
+        /// warning (issue #5).
         indexing: bool,
         /// The service's conditions (one legacy warning per message from
-        /// an older service), or, for `apps_alone`, why only apps answer.
+        /// an older service).
         conditions: Vec<Condition>,
     },
     /// Nothing to search for; nothing was sent.
@@ -362,12 +364,14 @@ pub(crate) fn run(
     let request = Request::Search(Box::new(request));
     let reply = compass_service::request_with_timeout(request, REPLY_DEADLINE);
     service.observe(&reply);
-    let outcome = match reply {
+    // Without the service nothing answers, apps included: the page shows
+    // the failure (issue #21).
+    match reply {
         Ok(Reply::Search(response)) => {
             let mut conditions = response.conditions();
             conditions.extend(notes);
             let rows = response.entries.into_iter().map(Row::from).collect();
-            return Outcome::Ok {
+            Outcome::Ok {
                 entries: match &scorer {
                     Some(scorer) => merge(rows, catalog, scorer, limit),
                     None => rows,
@@ -376,48 +380,11 @@ pub(crate) fn run(
                 warnings: response.warnings,
                 indexing: response.indexing,
                 conditions,
-            };
+            }
         }
         Ok(Reply::Error(message)) => Outcome::failed(message),
         Ok(_) => Outcome::failed("unexpected reply from the Compass service".into()),
         Err(error) => failure(&error),
-    };
-    match &scorer {
-        Some(scorer) => apps_alone(outcome, catalog, scorer, limit),
-        None => outcome,
-    }
-}
-
-/// Without the service the catalog still answers (issue #16, Phase 4): the
-/// apps that match, as an incomplete reply whose warning says why files
-/// are missing, so the page keeps retrying and shows the files once the
-/// service is back. With no app to show, the failure as it is.
-pub fn apps_alone(outcome: Outcome, catalog: &Catalog, scorer: &Scorer, limit: usize) -> Outcome {
-    let (why, severity, code) = match &outcome {
-        Outcome::NotRunning { severity, code, .. } => {
-            ("The Compass service is not running", *severity, *code)
-        }
-        Outcome::NotResponding { severity, code, .. } => {
-            ("The Compass service is not responding", *severity, *code)
-        }
-        Outcome::Failed { severity, code, .. } => ("The search failed", *severity, *code),
-        _ => return outcome,
-    };
-    let apps = merge(Vec::new(), catalog, scorer, limit);
-    if apps.is_empty() {
-        return outcome;
-    }
-    let warning = format!("{why}: only applications are shown");
-    Outcome::Ok {
-        entries: apps,
-        complete: false,
-        // The failure keeps its severity: a fallback does not make it any
-        // less of one (issue #20).
-        conditions: vec![Condition::new(severity, code, warning.clone())],
-        warnings: vec![warning],
-        // Not indexing, but recovery is what the user waits for: keep the
-        // short retry of an unreachable service.
-        indexing: true,
     }
 }
 
@@ -474,16 +441,98 @@ impl ServiceLog {
     }
 }
 
-struct Job {
-    seq: u64,
-    text: String,
-    settled: bool,
+/// Whether the service can be reached, as the probe found it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ServiceState {
+    /// The service answered (or failed in a way that does not say it is
+    /// unreachable: a search reports its own error).
+    Ok,
+    /// Fatal: the service cannot be reached, and why. `code` is what the
+    /// page decides from, never `message`.
+    Down {
+        severity: Severity,
+        code: &'static str,
+        message: String,
+    },
 }
 
-/// The newest request not yet started, and the signal that one arrived.
-type Slot = Arc<(Mutex<Option<Job>>, Condvar)>;
+/// The answer to the page's probe number `seq`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ServiceReply {
+    pub seq: u64,
+    #[serde(flatten)]
+    pub state: ServiceState,
+}
 
-/// Hands the page's searches to the worker thread.
+/// What a `Request::Status` reply says of reachability, by the error's type
+/// (never its text). Any reply, `Reply::Error` included, means the service
+/// answered.
+fn classify(reply: &anyhow::Result<Reply>) -> ServiceState {
+    let Err(error) = reply else {
+        return ServiceState::Ok;
+    };
+    let code = match compass_service::unreachable(error) {
+        Some(Unreachable::NotRunning) => code::SERVICE_NOT_RUNNING,
+        Some(Unreachable::NotResponding) => code::SERVICE_NOT_RESPONDING,
+        Some(Unreachable::Refused) => code::SERVICE_REFUSED,
+        None => return ServiceState::Ok,
+    };
+    ServiceState::Down {
+        severity: Severity::Fatal,
+        code,
+        message: format!("{error:#}"),
+    }
+}
+
+/// Ask the service for its status, only to know whether it answers.
+fn probe(seq: u64, service: &mut ServiceLog) -> ServiceReply {
+    let reply = compass_service::request_with_timeout(Request::Status, REPLY_DEADLINE);
+    service.observe(&reply);
+    ServiceReply {
+        seq,
+        state: classify(&reply),
+    }
+}
+
+/// What the worker is asked to do.
+#[derive(Debug)]
+enum Job {
+    Search {
+        seq: u64,
+        text: String,
+        settled: bool,
+    },
+    Probe {
+        seq: u64,
+    },
+}
+
+/// What the worker delivers: one event per kind of job.
+#[derive(Debug)]
+pub enum Answer {
+    Search(SearchReply),
+    Service(ServiceReply),
+}
+
+/// The newest search and the newest probe not yet started.
+#[derive(Default)]
+struct Waiting {
+    search: Option<Job>,
+    probe: Option<Job>,
+}
+
+impl Waiting {
+    /// A search first: a probe never overtakes one.
+    fn take(&mut self) -> Option<Job> {
+        self.search.take().or_else(|| self.probe.take())
+    }
+}
+
+/// The waiting jobs, and the signal that one arrived.
+type Slot = Arc<(Mutex<Waiting>, Condvar)>;
+
+/// Hands the page's searches and probes to the worker thread.
 pub struct Searcher {
     slot: Slot,
 }
@@ -495,18 +544,24 @@ impl Searcher {
     pub fn start(
         options: Options,
         catalog: impl Fn() -> Arc<Catalog> + Send + 'static,
-        deliver: impl Fn(SearchReply) + Send + 'static,
+        deliver: impl Fn(Answer) + Send + 'static,
     ) -> std::io::Result<Self> {
         let mut service = ServiceLog::default();
         Self::with(
-            move |text, settled| run(text, settled, options, &catalog(), &mut service),
+            move |job| match job {
+                Job::Search { seq, text, settled } => Answer::Search(SearchReply {
+                    seq,
+                    outcome: run(&text, settled, options, &catalog(), &mut service),
+                }),
+                Job::Probe { seq } => Answer::Service(probe(seq, &mut service)),
+            },
             deliver,
         )
     }
 
     fn with(
-        mut run: impl FnMut(&str, bool) -> Outcome + Send + 'static,
-        deliver: impl Fn(SearchReply) + Send + 'static,
+        mut work: impl FnMut(Job) -> Answer + Send + 'static,
+        deliver: impl Fn(Answer) + Send + 'static,
     ) -> std::io::Result<Self> {
         let slot: Slot = Arc::default();
         let worker = Arc::clone(&slot);
@@ -526,19 +581,26 @@ impl Searcher {
                             .unwrap_or_else(|lock| lock.into_inner());
                     }
                 };
-                deliver(SearchReply {
-                    seq: job.seq,
-                    outcome: run(&job.text, job.settled),
-                });
+                deliver(work(job));
             })?;
         Ok(Self { slot })
     }
 
-    /// Search for `text`; a request still waiting for the worker is
-    /// replaced and never answered.
+    /// Search for `text`; a search still waiting for the worker is replaced
+    /// and never answered.
     pub fn submit(&self, seq: u64, text: String, settled: bool) {
+        self.put(|waiting| waiting.search = Some(Job::Search { seq, text, settled }));
+    }
+
+    /// Ask whether the service answers; the answer is a `ServiceReply`. A
+    /// probe still waiting is replaced and never answered.
+    pub fn probe(&self, seq: u64) {
+        self.put(|waiting| waiting.probe = Some(Job::Probe { seq }));
+    }
+
+    fn put(&self, set: impl FnOnce(&mut Waiting)) {
         let (waiting, arrived) = &*self.slot;
-        *waiting.lock().unwrap_or_else(|lock| lock.into_inner()) = Some(Job { seq, text, settled });
+        set(&mut waiting.lock().unwrap_or_else(|lock| lock.into_inner()));
         arrived.notify_one();
     }
 }
@@ -924,50 +986,6 @@ mod tests {
     }
 
     #[test]
-    fn without_the_service_the_apps_still_answer() {
-        let not_running = || Outcome::not_running("no pipe".into());
-        let outcome = apps_alone(not_running(), &catalog(), &scorer("settings"), 50);
-        let Outcome::Ok {
-            entries,
-            complete,
-            warnings,
-            indexing,
-            conditions,
-        } = outcome
-        else {
-            panic!("{outcome:?}");
-        };
-        assert_eq!(entries.len(), 1);
-        assert!(entries[0].app);
-        // Incomplete, and retried at the short pace of an unreachable
-        // service: the files come back with it.
-        assert!(!complete && indexing);
-        assert_eq!(
-            warnings,
-            ["The Compass service is not running: only applications are shown"]
-        );
-        // Still the unreachable service's failure, as severe as it was.
-        assert_eq!(conditions.len(), 1);
-        assert_eq!(conditions[0].code, code::SERVICE_NOT_RUNNING);
-        assert_eq!(conditions[0].severity, Severity::Fatal);
-        let silent = Outcome::not_responding("late".into());
-        assert!(matches!(
-            apps_alone(silent, &catalog(), &scorer("wt"), 50),
-            // `wt` is Terminal only through its alias, a file: no app.
-            Outcome::NotResponding { .. }
-        ));
-        assert_eq!(
-            apps_alone(not_running(), &catalog(), &scorer("zzz"), 50),
-            not_running()
-        );
-        let invalid = Outcome::invalid("bad".into());
-        assert_eq!(
-            apps_alone(invalid.clone(), &catalog(), &scorer("settings"), 50),
-            invalid
-        );
-    }
-
-    #[test]
     fn file_searches_are_told_from_app_names() {
         for query in ["notepad.exe", "report.PDF", "node.js", "*.rs", "a?c"] {
             assert!(is_file_search(query), "{query}");
@@ -984,38 +1002,188 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_the_newest_waiting_request_is_run() {
+    /// A worker that records what it starts and holds each job until
+    /// released.
+    struct Held {
+        searcher: Searcher,
+        starts: mpsc::Receiver<String>,
+        release: mpsc::Sender<()>,
+        answers: mpsc::Receiver<Answer>,
+    }
+
+    fn held() -> Held {
         let (started, starts) = mpsc::channel::<String>();
         let (release, released) = mpsc::channel::<()>();
-        let (delivered, deliveries) = mpsc::channel::<SearchReply>();
+        let (delivered, answers) = mpsc::channel::<Answer>();
         let searcher = Searcher::with(
-            move |text, _| {
-                started.send(text.to_owned()).unwrap();
+            move |job| {
+                let answer = match job {
+                    Job::Search { seq, text, .. } => {
+                        started.send(text.clone()).unwrap();
+                        Answer::Search(SearchReply {
+                            seq,
+                            outcome: Outcome::invalid(text),
+                        })
+                    }
+                    Job::Probe { seq } => {
+                        started.send(format!("probe {seq}")).unwrap();
+                        Answer::Service(ServiceReply {
+                            seq,
+                            state: ServiceState::Ok,
+                        })
+                    }
+                };
                 released.recv().unwrap();
-                Outcome::invalid(text.to_owned())
+                answer
             },
-            move |reply| delivered.send(reply).unwrap(),
+            move |answer| delivered.send(answer).unwrap(),
         )
         .unwrap();
-        let wait = Duration::from_secs(10);
+        Held {
+            searcher,
+            starts,
+            release,
+            answers,
+        }
+    }
 
-        searcher.submit(1, "d".into(), false);
-        assert_eq!(starts.recv_timeout(wait).unwrap(), "d");
+    const WAIT: Duration = Duration::from_secs(10);
+
+    fn search_seq(answer: Answer) -> (u64, Outcome) {
+        match answer {
+            Answer::Search(reply) => (reply.seq, reply.outcome),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_the_newest_waiting_request_is_run() {
+        let held = held();
+        held.searcher.submit(1, "d".into(), false);
+        assert_eq!(held.starts.recv_timeout(WAIT).unwrap(), "d");
         // Typed while the first is with the service: only the last waits.
-        searcher.submit(2, "di".into(), false);
-        searcher.submit(3, "dis".into(), false);
-        release.send(()).unwrap();
-        assert_eq!(deliveries.recv_timeout(wait).unwrap().seq, 1);
-        assert_eq!(starts.recv_timeout(wait).unwrap(), "dis");
-        release.send(()).unwrap();
-        let reply = deliveries.recv_timeout(wait).unwrap();
+        held.searcher.submit(2, "di".into(), false);
+        held.searcher.submit(3, "dis".into(), false);
+        held.release.send(()).unwrap();
+        assert_eq!(search_seq(held.answers.recv_timeout(WAIT).unwrap()).0, 1);
+        assert_eq!(held.starts.recv_timeout(WAIT).unwrap(), "dis");
+        held.release.send(()).unwrap();
         assert_eq!(
-            (reply.seq, reply.outcome),
+            search_seq(held.answers.recv_timeout(WAIT).unwrap()),
             (3, Outcome::invalid("dis".into()))
         );
         // Nothing ran for the request that was overtaken.
-        assert!(starts.try_recv().is_err());
-        assert!(deliveries.try_recv().is_err());
+        assert!(held.starts.try_recv().is_err());
+        assert!(held.answers.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_newer_probe_replaces_an_older_waiting_one() {
+        let held = held();
+        held.searcher.probe(1);
+        assert_eq!(held.starts.recv_timeout(WAIT).unwrap(), "probe 1");
+        held.searcher.probe(2);
+        held.searcher.probe(3);
+        held.release.send(()).unwrap();
+        assert!(matches!(
+            held.answers.recv_timeout(WAIT).unwrap(),
+            Answer::Service(ServiceReply { seq: 1, .. })
+        ));
+        assert_eq!(held.starts.recv_timeout(WAIT).unwrap(), "probe 3");
+        held.release.send(()).unwrap();
+        assert!(matches!(
+            held.answers.recv_timeout(WAIT).unwrap(),
+            Answer::Service(ServiceReply { seq: 3, .. })
+        ));
+        assert!(held.starts.try_recv().is_err());
+        assert!(held.answers.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_waiting_search_runs_before_a_waiting_probe() {
+        let held = held();
+        held.searcher.submit(1, "first".into(), false);
+        assert_eq!(held.starts.recv_timeout(WAIT).unwrap(), "first");
+        // The probe came first, the search second: the search still goes
+        // first, then the probe, and a search and a probe do not replace
+        // each other.
+        held.searcher.probe(2);
+        held.searcher.submit(3, "second".into(), false);
+        held.release.send(()).unwrap();
+        assert_eq!(held.starts.recv_timeout(WAIT).unwrap(), "second");
+        held.release.send(()).unwrap();
+        assert_eq!(held.starts.recv_timeout(WAIT).unwrap(), "probe 2");
+        held.release.send(()).unwrap();
+        let seqs: Vec<u64> = (0..3)
+            .map(|_| match held.answers.recv_timeout(WAIT).unwrap() {
+                Answer::Search(reply) => reply.seq,
+                Answer::Service(reply) => reply.seq,
+            })
+            .collect();
+        assert_eq!(seqs, [1, 3, 2]);
+    }
+
+    #[test]
+    fn a_probe_tells_unreachable_from_answering_by_error_type() {
+        let io = |kind| anyhow::Error::from(std::io::Error::from(kind));
+        let down = |code, error: anyhow::Error| {
+            let state = classify(&Err(error));
+            let ServiceState::Down {
+                severity,
+                code: found,
+                ..
+            } = state
+            else {
+                panic!("{state:?}");
+            };
+            assert_eq!((severity, found), (Severity::Fatal, code));
+        };
+        down(
+            code::SERVICE_NOT_RUNNING,
+            io(std::io::ErrorKind::NotFound).context("anything"),
+        );
+        down(
+            code::SERVICE_NOT_RESPONDING,
+            io(std::io::ErrorKind::TimedOut).context("the pipe has vanished"),
+        );
+        // Any reply is an answer, an error reply too.
+        assert_eq!(classify(&Ok(Reply::Error("busy".into()))), ServiceState::Ok);
+        // Not known to be unreachable, whatever the words: a search will
+        // report its own error.
+        assert_eq!(
+            classify(&Err(io(std::io::ErrorKind::PermissionDenied))),
+            ServiceState::Ok
+        );
+        assert_eq!(
+            classify(&Err(anyhow::anyhow!("the Compass service is not running"))),
+            ServiceState::Ok
+        );
+    }
+
+    #[test]
+    fn a_service_reply_is_one_flat_object_tagged_with_its_state() {
+        let up = ServiceReply {
+            seq: 4,
+            state: ServiceState::Ok,
+        };
+        assert_eq!(
+            serde_json::to_value(&up).unwrap(),
+            serde_json::json!({ "seq": 4, "state": "ok" })
+        );
+        let down = ServiceReply {
+            seq: 5,
+            state: ServiceState::Down {
+                severity: Severity::Fatal,
+                code: code::SERVICE_NOT_RESPONDING,
+                message: "late".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&down).unwrap(),
+            serde_json::json!({
+                "seq": 5, "state": "down", "severity": "fatal",
+                "code": "service.not_responding", "message": "late"
+            })
+        );
     }
 }

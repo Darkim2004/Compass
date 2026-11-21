@@ -29,10 +29,7 @@ export type SearchReply = { seq: number } & (
       entries: Entry[]
       complete: boolean
       warnings: string[]
-      /**
-       * The service is still indexing, or cannot be reached and only apps
-       * answer: retry at the short pace. Absent means false (issue #5).
-       */
+      /** The service is still indexing: retry at the short pace. Absent means false (issue #5). */
       indexing?: boolean
       /** The service's conditions (issue #20). Not read by the page yet. */
       conditions?: Condition[]
@@ -42,6 +39,16 @@ export type SearchReply = { seq: number } & (
   | ({ status: 'not_running'; message: string } & Failure)
   | ({ status: 'not_responding'; message: string } & Failure)
   | ({ status: 'failed'; message: string } & Failure)
+)
+
+/**
+ * The answer of a probe of the service (`compass://service`, issue #21):
+ * whether it can be reached, and if not, the fatal condition saying why
+ * (`service.not_running`, `service.not_responding`, `service.refused`).
+ */
+export type ServiceProbe = { seq: number } & (
+  | { state: 'ok' }
+  | { state: 'down'; severity: Severity; code: string; message: string }
 )
 
 /** `compass_core::Severity`. */
@@ -56,7 +63,7 @@ export interface Condition {
   count: number
 }
 
-/** What a failed search is, as a condition (issue #20). Not read by the page yet. */
+/** What a failed search is, as a condition (issue #20): a fatal one is the fatal screen (issue #21). */
 interface Failure {
   severity?: Severity
   code?: string

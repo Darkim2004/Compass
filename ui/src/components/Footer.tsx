@@ -2,11 +2,6 @@ import { memo } from 'react'
 import { Keycap } from './Keycap'
 
 interface FooterProps {
-  /**
-   * The first warning of an incomplete reply, or else the first note about
-   * the typed flags, with all of them for the tooltip.
-   */
-  warning: { first: string; all: readonly string[] } | null
   onSettings: () => void
 }
 
@@ -29,11 +24,10 @@ function Gear() {
   )
 }
 
-export const Footer = memo(function Footer({ warning, onSettings }: FooterProps) {
+export const Footer = memo(function Footer({ onSettings }: FooterProps) {
   return (
     // The gear's centre is on the column of the bar's and the rows' icons (30px
-    // from the left), the note starts where the rows' names do (52px) and the
-    // hints end where their type labels do (20px from the right).
+    // from the left), the hints end where their type labels do (20px from the right).
     <div className="footer-surface flex h-footer shrink-0 items-center gap-2 pr-5 pl-4">
       <button
         type="button"
@@ -45,9 +39,8 @@ export const Footer = memo(function Footer({ warning, onSettings }: FooterProps)
       >
         <Gear />
       </button>
-      <span className="min-w-0 flex-1 truncate text-[12px] text-muted" title={warning?.all.join('\n') || undefined}>
-        {warning?.first}
-      </span>
+      {/* The footer holds the gear and the keys only (issue #21). */}
+      <span className="flex-1" />
       <div className="flex shrink-0 items-center gap-4 text-[12px] text-muted">
         {HINTS.map(({ label, keys }) => (
           <span key={label} className="flex items-center gap-1.5">

@@ -1,7 +1,7 @@
 // `window.__compass`: the hook the keystroke-to-paint benchmark and outside
 // tests drive the page with.
 
-import { footerWarning, ghost, isExpanded, retryDelay } from './search'
+import { emptyMessage, ghost, isStale, listedEntries, notices, retryDelay, viewOf, type SearchState } from './search'
 import { changeText, getState, subscribe } from './store'
 
 interface Sample {
@@ -55,10 +55,10 @@ function measure(text: string): Promise<Sample> {
       const state = getState()
       if (state.full !== typed) return { status: 'superseded', rows: 0 }
       if (state.parsing !== null) return null
-      if (!isExpanded(state)) return { status: 'empty', rows: 0 }
-      const shown = state.shown
-      if (state.awaiting !== null || shown === null || shown.revision !== state.revision) return null
-      return { status: shown.status, rows: shown.entries.length }
+      if (state.key === '') return { status: 'empty', rows: 0 }
+      if (state.awaiting !== null) return null
+      const status = currentStatus(state)
+      return status === null ? null : { status, rows: status === 'ok' ? (state.shown?.entries.length ?? 0) : 0 }
     }
     const finish = (result: { status: string; rows: number }) => {
       afterPaint().then(() => resolve({ text, ms: performance.now() - start, ...result }), reject)
@@ -84,8 +84,15 @@ async function replay(texts: string[]): Promise<Sample[]> {
   return samples
 }
 
+/** How the current revision was answered: a failure's status, `ok`, or null while unanswered. */
+function currentStatus(state: SearchState): string | null {
+  if (state.failure !== null && state.failure.revision === state.revision) return state.failure.status
+  return state.shown !== null && state.shown.revision === state.revision ? 'ok' : null
+}
+
 function snapshot(): unknown {
   const state = getState()
+  const view = viewOf(state)
   return {
     text: state.text,
     chips: state.chips,
@@ -96,14 +103,22 @@ function snapshot(): unknown {
     revision: state.revision,
     session: state.session,
     visible: state.visible,
-    expanded: isExpanded(state),
+    /** `bar`, `results` or `alert` (the fatal screen). */
+    view,
+    expanded: view !== 'bar',
     pending: state.awaiting !== null || state.parsing !== null,
     rowsRevision: state.shown?.revision ?? null,
-    status: state.shown?.status ?? null,
-    rows: state.shown?.entries.map((entry) => entry.path) ?? [],
+    status: currentStatus(state),
+    /** The rows listed: the current ones, or the stale ones under an error. */
+    rows: listedEntries(state).map((entry) => entry.path),
+    stale: isStale(state),
     selected: state.selected,
-    statusRow: state.shown?.message ?? null,
-    footerWarning: footerWarning(state)?.first ?? null,
+    /** The muted "No matches" row. */
+    emptyRow: emptyMessage(state),
+    /** The error and info rows above the results. */
+    notices: notices(state),
+    service: state.service,
+    fatalCode: state.fatal?.code ?? null,
     actionError: state.actionError,
     deferredEnter: state.deferredEnter !== null,
     seq: state.lastSeq,

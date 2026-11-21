@@ -1843,9 +1843,9 @@ module):
 | service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, that denied paths leave the index incomplete but resumable and settle when read, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the per-path schedule of the denied-path retry, a resumed index getting its saved unreadable paths back, denied paths saved as recovery state by a delta without marking the index not resumable, denied files saved as the unlisted folder that holds them, the host's exit code and code per cause, tree derivation over the index, hard-link bookkeeping (names adopted from the file layout only for known files), entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and the resumable mark, partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file, a file whose other name is outside the roots read from the file, names directly in a root not taken for second names), the scope note, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | log | The size cap and rotation to one old copy, and the line format with and without a code. |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
-| compass-ui | `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, and only the newest waiting request runs. `layout`: placement and fitting at several screen sizes and scales. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
-| ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 24 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry and its backoff, status messages), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
-| launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, no menu mode on Alt, rows, keys, mouse, states, failed actions, Esc, reopening; `keymenu.ps1` posts the window message a lone Alt press produces), `check-service.mjs` (not running, applications without the service, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
+| compass-ui | `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, only the newest waiting search and the newest waiting probe run (a search first), a probe tells an unreachable service from one that answers by the error's type, and a probe's reply serializes flat. `layout`: placement and fitting at several screen sizes and scales, and the alert's height and placement. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
+| ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 47 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry and its backoff, stale rows under an error, the fatal screen and its gate, the probe), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
+| launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, no menu mode on Alt, rows, keys, mouse, states, the error row, stale rows and arrow selection, failed actions, Esc, reopening; `keymenu.ps1` posts the window message a lone Alt press produces), `check-service.mjs` (the fatal screen: not running, an application query, an empty query, the bar before the screen on show, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
 | install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). |
 
 `scripts/smoke-test.ps1` uses already-built binaries (`-BuildDir`, by default
@@ -1987,13 +1987,18 @@ TypeScript and Tailwind v4, in the system's WebView2.
   launcher's log (§13.1, `shell.rs`): a release build has no console.
 - `layout.rs` holds the window's numbers: width 680, the bar 56, rows of 40
   with 8 above and below, the footer 40, at most 8 rows (an expanded window of
-  8 rows is 432 logical px; `ui/src/theme.css` and `App.tsx` use the same
-  values, and a change goes to all three).
+  8 rows is 432 logical px), and the alert's body 216 (`ALERT_BODY_HEIGHT`,
+  `--spacing-alert`), so the alert window is 272 (`ALERT_HEIGHT`);
+  `ui/src/theme.css` and `App.tsx` use the same values, and a change goes to
+  all three.
   `fitted_rows` reduces the rows to what a monitor's work area allows (never
   below one, keeping an 8 px margin at the top and bottom), and
   `window_position` gives the top-left corner: centred horizontally, the top at
   22 % of the work area but raised so the window stays inside it, never above
-  the top margin. It is pure arithmetic, tested without a window.
+  the top margin. `alert_height` shrinks the alert to the work area as
+  `fitted_rows` does the rows (never below the bar), and `placement_height`
+  is the taller of the two views, the one `show` positions from. It is pure
+  arithmetic, tested without a window.
 - `query_syntax.rs` reads the flags out of the typed text (issue #60). It is
   pure (today's date, the profile folder and the settings are passed in as a
   `Context`) and returns a `Parsed`: the `Plan`, the flags with their byte
@@ -2071,7 +2076,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
   `ok` reply with no rows and the note for `NoMatch`), and sends the request
   with `compass_service::request_with_timeout` and a total deadline of 2 s;
   the parse's notes are added to the reply's conditions. `Searcher` is the
-  one worker thread and its slot of one waiting request.
+  one worker thread and its waiting jobs: the newest search and the newest
+  probe, a search first. `probe` sends `Request::Status` through
+  `request_with_timeout`, only to know whether the service answers
+  (issue #21); it classifies the error by its type, as a search does, and
+  never adds a pipe operation.
 - `actions.rs` is what a result can be asked to do: `open` (`ShellExecuteExW`
   with the default verb and the item's folder as working directory; "Open
   with" when nothing is associated; a cancelled prompt is not an error),
@@ -2178,12 +2187,14 @@ TypeScript and Tailwind v4, in the system's WebView2.
     asynchronous `icon` URI scheme, handed to `shell_icon::Icons`;
   - the window comes from `tauri.conf.json` (hidden, undecorated,
     transparent, shadow, always on top, no taskbar button, 680x56 logical
-    px). `show` places it on the monitor under the cursor from the *fitted
-    expanded* geometry (`layout::fitted_rows` and `window_position`, above), so
-    the bar is at the same place whether the window shows only the bar or the
-    rows too, and the expanded window always fits the work area. It sizes it
-    for its current state, remembered in `Geometry` (expanded or not, and the
-    fitted expanded height), by equal minimum and maximum sizes
+    px). `show` places it on the monitor under the cursor from the taller of the
+    *fitted expanded* and the alert geometry (`layout::placement_height`,
+    `fitted_rows` and `window_position`, above), so the bar is at the same
+    place whether the window shows only the bar, the rows or the alert, and
+    each view always fits the work area. It sizes it
+    for its current view, remembered in `Geometry` (the `WindowView`: bar,
+    results or alert, and the fitted expanded and alert heights), by equal
+    minimum and maximum sizes
     (`set_fixed_size`), shows and focuses it and emits `compass://shown`. The
     window is `resizable` only because a non-resizable undecorated window
     keeps an 8 px dialog frame where the Acrylic shows untinted, so
@@ -2226,14 +2237,17 @@ TypeScript and Tailwind v4, in the system's WebView2.
     notification says searching is unavailable); `parse` (asynchronous, off
     the UI thread) returns the `View` of a text with its completion, from the
     managed `Bar` (the settings, the profile folder, the history unless
-    `history` is off, and the folder lister); `set_expanded` resizes the
-    window between the bar and the bar plus rows and footer; `open`, `reveal`
+    `history` is off, and the folder lister); `probe` asks the `Searcher`
+    whether the service answers (answered as `compass://service`);
+    `set_view` resizes the window between the bar, the bar plus rows and
+    footer, and the bar plus the alert; `open`, `reveal`
     and `copy_path` run an `actions` function on a blocking thread and hide
     the window when it worked, or reject with the reason when it did not;
     when it worked and the page named the search's text, the values that
     search used are recorded in the history, on a blocking thread; the tray's
     "Clear history" (disabled when `history` is off) deletes it;
-    `open_settings` is the footer's gear and the tray's item: it hides the
+    `open_settings` is the footer's gear and the tray's item (the alert has no
+    gear, so the tray is the way to the settings there): it hides the
     window, recreates the settings file from the settings in effect if it was
     deleted, and opens it, with a notification on failure;
   - the hotkey toggles the window; registration tries the candidates in order
@@ -2255,7 +2269,7 @@ The page keeps its logic out of the components: a pure state machine decides,
 a small store runs what it asks for, and the components only draw.
 
 - `types.ts` holds the payload types of the contract with Rust (`Appearance`,
-  `Entry`, `SearchReply`) and imports nothing, so the Node check scripts can
+  `Entry`, `SearchReply`, `ServiceProbe`) and imports nothing, so the Node check scripts can
   use it. `api.ts` wraps the commands and events with those types. Outside
   Tauri (plain `npm run dev` in a browser) every call fails and a warning is
   logged once.
@@ -2269,16 +2283,43 @@ a small store runs what it asks for, and the components only draw.
   is used), the *session* (raised every time the window is shown) and an
   *action epoch* (so that the failure of an old action is not shown against a
   newer query). The state is the chips, the text and caret, the full text,
-  key and latest parse, the rows shown with the revision and text they answer,
-  the selection, the request awaited, the deferred Enter and the action error.
+  key and latest parse, the rows shown with the revision and text they answer
+  (`shown`), the `failure` of the current revision (why it has no rows of its
+  own: an invalid value or a failed search, with its status, code and message,
+  and whether it is fatal), what is known of the service (`service`: `unknown`,
+  `ok` or `down`, and for `down` the `fatal` condition's code and message),
+  the `gate` (see below), the probe numbers (`lastProbe`, and `probing`
+  while one is out), the selection, the request awaited, the deferred Enter
+  and the action error.
   - Events: `input` (with the caret), `parsed`, `settle`, `reply`, `retry`,
-    `shown`, `hidden`, `move` (arrows, PgUp, PgDn), `hover`, `click`,
-    `enter`, `reveal`, `copyPath`, `escape`, `tab`, `unchip`, `removeChip`,
-    `actionFailed`.
+    `shown`, `hidden`, `service` (the answer of a probe), `gate`, `retryNow`
+    (the fatal screen's Retry or Enter), `move` (arrows, PgUp, PgDn), `hover`,
+    `click`, `enter`, `reveal`, `copyPath`, `escape`, `tab`, `unchip`,
+    `removeChip`, `actionFailed`.
   - Effects: `parse` (text, number, settled), `search` (text, seq,
-    settled), `setExpanded`, `open`, `reveal`, `copyPath` (path, epoch and the
-    text of the search the row came from, for the history) and `hide`. The
-    window is expanded exactly when the key is not empty.
+    settled), `probe` (seq), `startGate` (session, ms), `setView`, `open`,
+    `reveal`, `copyPath` (path, epoch and the text of the search the row came
+    from, for the history) and `hide`.
+  - The window's view (issue #21), `viewOf(state)`: `alert` when the service
+    is `down` and the `gate` is open, whatever is typed; else `results` when
+    the key is not empty; else `bar`. The exported `step` appends a `setView`
+    effect whenever an event changes the view. The gate is closed by `shown`
+    and by `hidden` and opened by a `gate` event for the current session,
+    `ALERT_DELAY_MS` (200 ms) after `shown` (effect `startGate`): the bar
+    paints first, and a service that answers within the delay never shows the
+    screen. `shown` also finds out whether the service answers: it sends the
+    rerun search, or a probe when the text plans no search.
+  - Whether the service is down: a search reply with severity `fatal` (for a
+    reply without a severity, the status `not_running` or `not_responding`)
+    sets `service` to `down` and `fatal` to its code and message; an `ok`
+    reply sets it `ok`, and so does a `failed` one with another severity (the
+    service answered with an error). A probe's answer sets it the same way.
+    `wantsProbe` is true while the window is visible, the service is `down`,
+    the text plans no search and no probe is out; then `retryDelay` is
+    `RETRY_MIN_MS` and the `retry` event sends a probe. A `retryNow` sends the
+    search, or else a probe, at once, only on the fatal screen and with
+    nothing outstanding. On the fatal screen Enter is `retryNow`, and the
+    arrows, hover, clicks and actions do nothing.
   - Chips (issue #61): when a parse answers, each flag in the input that is
     neither a draft nor invalid and that white space typed before the caret
     follows becomes a chip, its `chip` text appended to the chips in the
@@ -2294,10 +2335,24 @@ a small store runs what it asks for, and the components only draw.
     keeps the rows, which stay current, and sends nothing. While a draft with
     a problem stands, `settleDelay` asks for a pause of `SETTLE_MS` (800 ms);
     then the text is parsed again as settled, and its problem, if any, shows.
-  - Plans that send nothing show at once: an invalid value as the muted
-    row (status `invalid`), an empty intersection as an empty `ok` with its
-    note as the muted row. `footerNote` gives the parse's first note to the
-    footer while rows are shown.
+  - Plans that send nothing show at once: an invalid value is a `failure`
+    with status `invalid` and code `query.invalid` (an error row, and the
+    rows of the last valid query stay as stale rows); an empty intersection
+    is an empty `ok` whose notes are shown as info rows over the muted "No
+    matches" row.
+  - Stale rows (issue #21): while the current revision has a non-fatal
+    failure (an invalid value, or a search the service failed) and rows are
+    held, `isStale` is true and `listedEntries` returns them, dimmed, with
+    the selection cleared, so that an Enter meant for the text being fixed
+    opens nothing. `move` and `hover` select them as usual, and then Enter,
+    Ctrl+Enter and Ctrl+Shift+C act on the selection; a click opens the row
+    clicked. A change of the key clears the failure, and the next reply
+    replaces the rows.
+  - `notices` lists the rows above the results: the action error, then the
+    current revision's failure, as errors, then the parse's notes as info
+    rows. `emptyMessage` is "No matches" when a reply has no rows and there
+    is no failure. The `Shown` rows no longer carry a status or a message,
+    and the footer no longer takes anything from the state.
   - Rules it enforces: a reply is used only if its `seq` is the one awaited,
     so a stale one is dropped; old rows stay while a newer query runs (no
     flicker), and a click on one opens it; Enter acts at once only on rows of
@@ -2310,12 +2365,14 @@ a small store runs what it asks for, and the components only draw.
     selected entry by path and the scroll; Esc clears a non-empty text, then
     hides; `wantsRetry` says when the same query is sent again and
     `retryDelay` after how long (§13.4).
-  - `scripts/check-search.ts` drives it through 34 scenarios under plain Node;
+  - `scripts/check-search.ts` drives it through 47 scenarios under plain Node;
     its driver answers each parse as Rust parses plain text, or with the flags
     a scenario gives.
 - `store.ts` holds the one state, runs the effects through `api.ts` and owns
-  the retry timer (armed with `retryDelay`, 1 to 30 s) and the settle timer
-  (armed once per parse that leaves a draft with a problem). A `parse`
+  the retry timer (armed with `retryDelay`, 1 to 30 s), the settle timer
+  (armed once per parse that leaves a draft with a problem) and the gate
+  timer (one per show). A `probe` command that fails outright is answered as
+  `ok`, so that the probe is not left outstanding. A `parse`
   command that fails outright is answered as plain text, so that the search
   still reports what is wrong. Components read it with
   `useSyncExternalStore` and handlers call `dispatch`, so none closes over a
@@ -2341,9 +2398,17 @@ a small store runs what it asks for, and the components only draw.
   colour and a ×, and the row scrolls sideways past 60 % of the bar. The ghost
   completion is a copy of the input's text, invisible, followed by the
   completion in the faint colour, laid under the input in the same font. `ResultList` is the
-  plain DOM list, or one muted row for a message ("No matches", "The Compass
-  service is not running", "... not responding", or the text of an invalid or
-  failed search). `ResultRow` is a 40 px row: icon, name (dimmed for hidden or
+  plain DOM list, or the one muted row "No matches". `Notices` draws the
+  messages above it (issue #21): compact tinted cards with the rows' margins
+  and corner, 32 px each, not options of the listbox, so the arrows and Enter
+  pass them by; an error card (`role="alert"`, the error colour on
+  `--error-surface` with an `--error-border`, a circled "!") for a failed
+  action, an invalid value or a service error, then an info card
+  (`role="status"`, the `--info` blue on `--info-surface` and
+  `--info-border`, a circled "i") for each note of the parse. Each is cut at the window's width and has its
+  whole text as a tooltip. `StaleCaption` is the muted line "Results for
+  “…”" above stale rows, which `ResultRow` draws at 55 % opacity unless
+  selected. `ResultRow` is a 40 px row: icon, name (dimmed for hidden or
   system files; applications and shortcuts are shown without `.exe`, `.lnk`,
   `.url` and `.appref-ms`, by `displayName` and `HIDDEN_EXTENSIONS` in
   `fileTypes.ts`, while paths, matching and actions keep the real name), the folder with a middle ellipsis (`paths.ts`) and the type
@@ -2351,9 +2416,19 @@ a small store runs what it asks for, and the components only draw.
   against a known earlier position of the pointer, forgotten when the pointer
   leaves the window and when the window is shown; otherwise a window that opened
   or grew under a still pointer selected the row beneath it. `Footer` has the
-  gear, the incomplete-results warning (the reply's first warning, the rest as
-  a tooltip, or "Results may be incomplete" when it carries none) and the key
-  hints (`Keycap`). An action error shows as a row above the list.
+  gear and the key hints (`Keycap`) and nothing else: no warning and no
+  note (user decision, issue #21), so nothing in the window says that the
+  index is incomplete or still indexing until the Details view (#70).
+  `AlertView` is the fatal screen, in place of the results and the footer:
+  a body of 216 px with a round badge holding an unplugged plug drawn in
+  the error colour, the title "Search
+  unavailable", a sentence chosen by the condition's code
+  (`service.not_running`: "Compass couldn't connect to the search service.";
+  `service.not_responding`: "The search service is not responding.";
+  `service.refused`: "Compass doesn't trust the search service's
+  connection."), the service's own message as its tooltip, never shown
+  otherwise, and a Retry button with the Enter keycap. It is also shown for
+  an empty query, once the gate has opened.
 - Icons. `icons/` resolves a row's icon from the file name (`index.ts`): exact
   name, then extension (the longest compound first), then, for folders, the
   folder name, then the generic icon, from `material-icon-theme` (5.40.0).
@@ -2370,8 +2445,9 @@ a small store runs what it asks for, and the components only draw.
   lookup and the labels.
 - `measure.ts` installs `window.__compass`, with `replay(texts)` (sets each
   text through the page's own change handler and times it to the paint of its
-  reply) and `state()` (a snapshot). The benchmark and the window scripts use
-  it.
+  reply) and `state()` (a snapshot: among others the `view`, `rows` as listed,
+  `stale`, `emptyRow`, `notices`, `service` and `fatalCode`). The benchmark
+  and the window scripts use it.
 - `theme.css` defines the colour tokens (light, dark through
   `prefers-color-scheme`, and the explicit `data-theme` overrides), the fonts
   (Segoe UI Variable) and the sizes as Tailwind theme values. The page
@@ -2390,13 +2466,15 @@ pins it). Commands report a failure by rejecting with a plain string.
 | `appearance` (command) | page to Rust | Returns `{ theme, backdrop }`: `theme` is `light`, `dark` or null to follow Windows. |
 | `search` (command) | page to Rust | `{ text, seq, settled }`: the full text, parsed again by the worker as the page's parse saw it (`settled` absent means false). Returns at once; the answer comes as `compass://results` with the same `seq`. A request overtaken before it started is never answered. |
 | `parse` (command) | page to Rust | `{ text, settled }`. Returns the `View` of §13.1 (`query_syntax.rs`): `status` (`search` with its `key`, `nothing`, `no_match`, `invalid` with its `message`), `flags` (UTF-16 `start` and `end`, `chip`, `finished`, `draft`, `problem`), `notes` and `completion`. |
-| `set_expanded` (command) | page to Rust | `{ expanded }`. Size the window as the bar alone (56 px) or as bar, rows and footer; the top stays where `show` put it. |
+| `probe` (command) | page to Rust | `{ seq }`. Ask whether the service answers, with `Request::Status` and the same 2 s deadline as a search. Returns at once; the answer comes as `compass://service` with the same `seq`. A probe overtaken before it started is never answered; a waiting search runs first. |
+| `set_view` (command) | page to Rust | `{ view }`: `bar`, `results` or `alert`. Size the window as the bar alone (56 px), as bar, rows and footer, or as bar and the fatal screen (272 px); the top stays where `show` put it. |
 | `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path, query }`: `query` is the text of the search the row came from, or null. Resolve once the action has worked (the window is then hidden, and the values the search used are recorded in the history); reject with a sentence for the error row. |
-| `open_settings` (command) | page to Rust | No payload. Open `ui-settings.json` (the footer's gear). |
+| `open_settings` (command) | page to Rust | No payload. Open `ui-settings.json` (the footer's gear; the tray has the same item). |
 | `compass://shown` (event) | Rust to page | No payload. The window was just shown: focus the input and select the query, search it again. |
 | `compass://hidden` (event) | Rust to page | No payload. The window was hidden by any route: stop retrying, drop a deferred Enter. |
 | `compass://appearance` (event) | Rust to page | The same `{ theme, backdrop }`, sent at startup. |
-| `compass://results` (event) | Rust to page | `{ seq, status, ... }`, flat. `status` is `ok` (with `entries`, `complete`, `warnings`), `empty` (nothing to search for), `invalid`, `not_running`, `not_responding` or `failed` (each with `message`). An entry is `{ path, name, is_dir, attributes, modified }` (Windows attribute bits; Unix seconds or null). |
+| `compass://results` (event) | Rust to page | `{ seq, status, ... }`, flat. `status` is `ok` (with `entries`, `complete`, `warnings`), `empty` (nothing to search for), `invalid`, `not_running`, `not_responding` or `failed` (each with `message`). An entry is `{ path, name, is_dir, attributes, modified }` (Windows attribute bits; Unix seconds or null). A failure also carries the `severity` and `code` of §8.1; the page takes `fatal` for the unreachable service. |
+| `compass://service` (event) | Rust to page | The answer to a `probe`: `{ seq, state: "ok" }`, or `{ seq, state: "down", severity: "fatal", code, message }` with `code` one of `service.not_running`, `service.not_responding`, `service.refused`. Any reply of the service, an error reply included, is `ok`. |
 | `icon://` (URI scheme) | page to Rust | `http://icon.localhost/icon?path=<full path>&size=<px>&v=<modified>`, answered with a PNG or a status (§13.5). |
 
 The CSP allows images from `self`, `data:`, `icon:` and `http://icon.localhost`,
@@ -2410,18 +2488,23 @@ and `capabilities/default.json` still grants `core:default` only.
    is listed for `:in`). A text of white space only is not parsed: it plans
    nothing. When the parse answers, finished flags become chips, and if its
    key changed the revision is raised and the plan is taken into effect: a
-   search emits a `search` effect with the next `seq`; an invalid value or an
-   empty intersection shows its muted row at once; nothing to search for
-   collapses the window and forgets the request outstanding, so its reply
-   cannot bring rows back. An unchanged key (a draft flag added, white space)
+   search emits a `search` effect with the next `seq`; an invalid value
+   shows its error row at once, over the rows of the last valid query; an
+   empty intersection shows its notes over a "No matches" row; nothing to
+   search for collapses the window to the bar (unless the fatal screen is
+   up) and forgets the request outstanding, so its reply cannot bring rows
+   back. An unchanged key (a draft flag added, white space)
    keeps the rows and sends nothing. There is no debounce.
-2. `search.rs` has one worker thread and a slot of one. The command stores the
-   job in the slot and returns, replacing any job still waiting; the worker
-   takes the slot, runs the job and emits `compass://results`. So at most one
-   request is with the service and one waits, and the newest wins: with a
-   healthy service an old query delays the newest by at most one search, and
-   with a misbehaving one by at most the deadline. A request overtaken while
-   waiting is never run or answered.
+2. `search.rs` has one worker thread and two slots of one, one for a search
+   and one for a probe. The command stores the job in its slot and returns,
+   replacing a job of its kind still waiting; the worker takes the search if
+   there is one, else the probe, runs it and emits `compass://results` or
+   `compass://service`. So at most one request is with the service and one
+   search and one probe wait, and the newest wins: with a healthy service an
+   old query delays the newest by at most one search, and with a
+   misbehaving one by at most the deadline. A request overtaken while
+   waiting is never run or answered, and a probe never goes ahead of a
+   search.
 3. The worker parses the text again (`run`; the parser has validated the
    request as the service would) and sends it with `request_with_timeout` and a total deadline of 2 s, connection
    wait included (see §5.3). The outcome is told apart by the error's type,
@@ -2436,21 +2519,17 @@ and `capabilities/default.json` still grants `core:default` only.
    that completes is `ok`, with the service's `complete` flag, warnings and
    conditions (legacy ones from an older service). The worker logs each
    change of whether the service answers (`ServiceLog`), never a query.
-   **Apps (issue #16).** When the service is not running, not responding or
-   failed, the apps that match still answer (`apps_alone`). The reply is
-   `ok` but incomplete, with the warning "The Compass service is not
-   running: only applications are shown" (or "is not responding", "The
-   search failed"), `indexing: true` so the page keeps retrying every
-   second and the files come back with the service, and the failure's own
-   condition (still fatal for an unreachable service: a fallback does not
-   lower a failure's severity). With no app to show,
-   the failure stands as it is.
-   An `ok` reply is merged with the application catalog
-   (`merge`, `catalog/`) when the plan keeps apps (`shows_apps`, §13.1:
-   not for filters an app cannot pass, nor when the query asks for files, a
-   wildcard or a name with an extension such as `notepad.exe` or
-   `report.pdf`; `python 3.14` is not one). Apps alone answer an unreachable
-   service under the same condition.
+   A probe takes the same path with `Request::Status`: an error of an
+   unreachable type is `down` with severity `fatal` and the same three
+   codes, and any other result, a reply of the service included, is `ok`.
+   **Apps (issue #16).** An `ok` reply is merged with the application
+   catalog (`merge`, `catalog/`) when the plan keeps apps (`shows_apps`,
+   §13.1: not for filters an app cannot pass, nor when the query asks for
+   files, a wildcard or a name with an extension such as `notepad.exe` or
+   `report.pdf`; `python 3.14` is not one). Without the service nothing
+   answers, apps included: the failure stands and the page shows the fatal
+   screen (user decision on issue #21, which replaced the earlier one that
+   matching apps answer alone).
    - **Scoring:** every row and every app is scored with `compass_core::Scorer`,
      the ranking of the index from a path's text. An app scores as its
      Start Menu shortcut would
@@ -2476,21 +2555,28 @@ and `capabilities/default.json` still grants `core:default` only.
    Typing cost nothing measurable: keystroke-to-paint stays at the next frame
    (p50 13 ms, p95 14.5 ms on the fixture).
 4. The page uses a reply only if its `seq` is the one awaited. An `ok` reply
-   becomes the rows shown (and "No matches" when empty); every other status
-   becomes one muted message row and clears the selection and a deferred
-   Enter.
-5. **Retry.** `wantsRetry` is true when the window is visible, nothing is
-   outstanding, the rows shown answer the current revision and the reply was
-   incomplete or the status was `not_running`, `not_responding` or `failed`.
-   The store then arms a timer for `retryDelay`, started from the reply and
+   becomes the rows shown (and "No matches" when empty) and marks the
+   service `ok`. Any other status leaves the rows as they are, as stale rows
+   when the failure is not fatal, records the failure for the revision, and
+   clears the selection and a deferred Enter. A fatal failure (by severity,
+   or by status for a reply without one) marks the service `down`, and with
+   the gate open the window shows the fatal screen; any other failure is an
+   error row above the stale rows, and a `failed` reply also marks the
+   service `ok`, since it answered.
+5. **Retry.** `wantsRetry` is true when the window is visible, the text
+   plans a search, nothing is outstanding, and the current revision either
+   failed (any failure but an invalid value) or its rows are incomplete. The
+   store then arms a timer for `retryDelay`, started from the reply and
    not on a fixed beat, so a request that took its whole deadline is not
    overtaken by the next one. The retry sends the same query under a new
    `seq`, keeping the revision, so it is a refresh: the selection follows its
    entry by path. It stops when a complete reply arrives or the window is
-   hidden.
+   hidden. When the service is `down` and the text plans no search
+   (`wantsProbe`), the same timer, at one second, sends a probe instead, so
+   that the fatal screen leaves once the service answers, whatever is typed.
    **Backoff (issue #5).** The delay is one second while the answer is
    expected to change: the reply is `indexing` (a scan, the cache load or the
-   replay; also `apps_alone`) or the service could not be reached. An
+   replay) or the service could not be reached. An
    incomplete reply that is not indexing has a lasting gap, such as a folder
    the host may not read; each refresh that answers exactly as the one before
    (same rows in the same order, same warnings) doubles the delay, 1, 2, 4,
@@ -2498,14 +2584,21 @@ and `capabilities/default.json` still grants `core:default` only.
    showing the window start over from one second (the rerun on show is that
    first fast refresh). Without the backoff a window left open on a query
    made the service run a full search every second.
-6. **Rerun on show.** `compass://shown` raises the session and, if the query is
-   not empty, sends it again (a refresh, with the same selection rules), so a
-   reopened window does not show rows from before the files changed. `show` sizes
-   the window for its state first, so a kept query does not appear clipped.
+6. **Rerun on show.** `compass://shown` raises the session, closes the gate
+   and starts it (`ALERT_DELAY_MS`), and, if the query is not empty, sends
+   it again (a refresh, with the same selection rules), so a reopened window
+   does not show rows from before the files changed; with nothing to search
+   it sends a probe instead. `show` sizes the window for its previous view
+   first, so a kept query does not appear clipped; a window that was on the
+   fatal screen goes back to the bar (or the results) at once and shows the
+   screen again after the gate if the service is still down, so a service
+   that answers never flashes it.
 
-The footer's warning is the reply's first warning when the reply is incomplete
-(incomplete can also mean a lasting access, watcher or persistence problem, not
-only a scan under way), or "Results may be incomplete" when there is none.
+The window does not report that the index is incomplete or still being built:
+the footer no longer shows the reply's warnings (an incomplete reply can also
+mean a lasting access, watcher or persistence problem, not only a scan under
+way), and the conditions the reply carries (§8.1) are not shown until the
+Details view (issue #70).
 
 ### 13.5 Shell icons
 

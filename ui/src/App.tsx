@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import * as api from './api'
+import { AlertView } from './components/AlertView'
 import { Footer } from './components/Footer'
+import { Notices, StaleCaption } from './components/Notices'
 import { LIST_ID, ResultList } from './components/ResultList'
 import { forgetPointer, rowId } from './components/ResultRow'
 import { SearchBar } from './components/SearchBar'
 import { installMeasuringHook } from './measure'
-import { footerNote, footerWarning, ghost, isExpanded } from './search'
+import { emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
 import { changeText, connect, dispatch, getState, subscribe } from './store'
 import type { Appearance } from './types'
 
@@ -18,6 +20,7 @@ const LIST_PADDING = 8
 const hoverRow = (index: number) => dispatch({ type: 'hover', index })
 const openRow = (index: number) => dispatch({ type: 'click', index })
 const removeChip = (index: number) => dispatch({ type: 'removeChip', index })
+const retryNow = () => dispatch({ type: 'retryNow' })
 
 function applyAppearance({ theme, backdrop }: Appearance) {
   const root = document.documentElement
@@ -152,15 +155,16 @@ export default function App() {
     // render); a hover or a refresh must not scroll.
   }, [state.signals.reveal])
 
-  const shown = state.shown
-  const { view, parsing } = state
-  const warning = useMemo(
-    () => footerWarning({ shown }) ?? footerNote({ shown, view, parsing }),
-    [shown, view, parsing],
+  const { shown, failure, revision, actionError, view: parse } = state
+  const rows = useMemo(
+    () => notices({ actionError, failure, revision, view: parse }),
+    [actionError, failure, revision, parse],
   )
-  const expanded = isExpanded(state)
-  const entries = shown?.entries ?? []
-  const active = expanded && selected >= 0 && selected < entries.length ? rowId(selected) : undefined
+  const windowView = viewOf(state)
+  const results = windowView === 'results'
+  const stale = isStale(state)
+  const entries = listedEntries(state)
+  const active = results && selected >= 0 && selected < entries.length ? rowId(selected) : undefined
 
   return (
     <div className="flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)">
@@ -172,28 +176,27 @@ export default function App() {
         onRemoveChip={removeChip}
         ghost={ghost(state)}
         activeDescendant={active}
-        controls={expanded ? LIST_ID : undefined}
+        controls={results ? LIST_ID : undefined}
       />
-      {expanded && (
+      {windowView === 'alert' && (
         <div className="expand-in flex min-h-0 flex-1 flex-col" onMouseDown={keepFocus}>
-          {state.actionError !== null && (
-            <div
-              role="alert"
-              title={state.actionError}
-              className="mx-2 mt-2 flex h-row shrink-0 items-center px-3 text-[13px] text-error"
-            >
-              <span className="truncate">{state.actionError}</span>
-            </div>
-          )}
+          <AlertView code={state.fatal?.code ?? null} message={state.fatal?.message ?? null} onRetry={retryNow} />
+        </div>
+      )}
+      {results && (
+        <div className="expand-in flex min-h-0 flex-1 flex-col" onMouseDown={keepFocus}>
+          <Notices notices={rows} />
+          {stale && shown !== null && <StaleCaption text={shown.text} />}
           <ResultList
             listRef={list}
             entries={entries}
             selected={selected}
-            message={shown?.message ?? null}
+            message={emptyMessage(state)}
+            stale={stale}
             onHover={hoverRow}
             onOpen={openRow}
           />
-          <Footer warning={warning} onSettings={api.openSettings} />
+          <Footer onSettings={api.openSettings} />
         </div>
       )}
     </div>

@@ -6,10 +6,10 @@
 import * as api from './api'
 import {
   initialState,
-  isExpanded,
   retryDelay,
   settleDelay,
   step,
+  viewOf,
   type Effect,
   type SearchEvent,
   type SearchState,
@@ -19,6 +19,7 @@ let state = initialState()
 const listeners = new Set<() => void>()
 let retryTimer: number | undefined
 let settleTimer: number | undefined
+let gateTimer: number | undefined
 /** The parse the settle timer was armed for. */
 let settleView: SearchState['view'] = null
 
@@ -78,8 +79,26 @@ function run(effect: Effect): void {
       })
       return
     }
-    case 'setExpanded':
-      api.setExpanded(effect.expanded)
+    case 'probe': {
+      const { seq } = effect
+      // A command that fails outright would leave the probe outstanding for
+      // ever. It is answered as reachable: it proved nothing, and a search
+      // still finds out.
+      api.probe(seq).catch((error: unknown) => {
+        api.warnOnce(error)
+        dispatch({ type: 'service', probe: { seq, state: 'ok' } })
+      })
+      return
+    }
+    case 'startGate': {
+      // One timer per show; a gate for an older session is ignored by the state.
+      window.clearTimeout(gateTimer)
+      const { session } = effect
+      gateTimer = window.setTimeout(() => dispatch({ type: 'gate', session }), effect.ms)
+      return
+    }
+    case 'setView':
+      api.setView(effect.view)
       return
     case 'hide':
       api.hide()
@@ -141,10 +160,11 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
     shown: () => dispatch({ type: 'shown' }),
     hidden: () => dispatch({ type: 'hidden' }),
     results: (reply) => dispatch({ type: 'reply', reply }),
+    service: (probe) => dispatch({ type: 'service', probe }),
   })
   // The appearance event may have fired before the listener existed.
   api.appearance().then(onAppearance).catch(api.warnOnce)
   // After a reload the shell may still hold the size of the previous page.
-  api.setExpanded(isExpanded(state))
+  api.setView(viewOf(state))
   return detach
 }

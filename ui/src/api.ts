@@ -2,9 +2,9 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { Appearance, ParseView, SearchReply } from './types'
+import type { Appearance, ParseView, SearchReply, ServiceProbe } from './types'
 
-export type { Appearance, Entry, ParseView, ReplyStatus, SearchReply } from './types'
+export type { Appearance, Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe } from './types'
 
 let warned = false
 /** Outside Tauri (plain `npm run dev` in a browser) every call fails; say so once. */
@@ -62,8 +62,14 @@ export function parse(text: string, settled: boolean): Promise<ParseView> {
   return call<ParseView>('parse', { text, settled })
 }
 
-export function setExpanded(expanded: boolean): void {
-  send('set_expanded', { expanded })
+/** Whether the service can be reached; the answer comes later as a `service` event (issue #21). */
+export function probe(seq: number): Promise<void> {
+  return call<void>('probe', { seq })
+}
+
+/** Size the window for what it shows: the bar alone, the results, or the fatal screen. */
+export function setView(view: 'bar' | 'results' | 'alert'): void {
+  send('set_view', { view })
 }
 
 export function openSettings(): void {
@@ -93,6 +99,7 @@ export interface Handlers {
   shown: () => void
   hidden: () => void
   results: (reply: SearchReply) => void
+  service: (probe: ServiceProbe) => void
 }
 
 function on<T>(event: string, handler: (payload: T) => void): () => void {
@@ -125,6 +132,7 @@ export function subscribe(handlers: Handlers): () => void {
     on<null>('compass://shown', handlers.shown),
     on<null>('compass://hidden', handlers.hidden),
     on<SearchReply>('compass://results', handlers.results),
+    on<ServiceProbe>('compass://service', handlers.service),
   ]
   return () => detach.forEach((off) => off())
 }

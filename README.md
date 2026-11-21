@@ -624,14 +624,15 @@ categories, relative dates and `~` are read the same way.
   typed. A word in quotes is always searched as typed, so `":type"` finds a
   file named `:type`.
 - `:type` and `:attributes` given twice add up; for any other flag the last
-  one counts, and the footer says so.
+  one counts, and a note above the results says so.
 - `:kind` and `:type` together ask for what both allow: `:kind image :type png,pdf`
-  searches for `png` and says `pdf` was left out. When they have nothing in
-  common, the list says so and nothing is searched.
+  searches for `png` and a note says `pdf` was left out. When they have nothing in
+  common, a note says so, the list reads "No matches" and nothing is searched.
 - A flag still being typed (`:typ`, `:modified >=2026-`) is left out until it
   is complete, so the results stay as they were. If it is still not valid
-  once you type a space after it, or after a short pause, the list shows
-  what is wrong instead of results.
+  once you type a space after it, or after a short pause, an error row above
+  the results says what is wrong, and the rows of the last valid search stay
+  below it, dimmed.
 - A finished flag becomes a chip in front of the text. Backspace at the start
   of the text turns the last chip back into text; a chip's × removes it.
 - Flag names and values are completed as you type, shown faintly after the
@@ -658,14 +659,37 @@ deleted, say) leaves it open with the reason in an error row, which goes away wi
 the next query. Enter pressed before the results arrive opens the first one
 when they do, unless you move the selection or change the text first.
 
-The footer has a gear that opens the settings file, and the keys above. When
-the results may be incomplete (the service is still scanning, or reports a
-problem) it shows the service's first warning, with the rest on hover. If the
-service is not running, the list says so; if it does not answer within 2
-seconds it says "not responding". Either way, and while results are
-incomplete, the search is repeated every second while the bar is visible, so
-the rows appear without retyping once the service is back. Opening the bar
-again with the old text searches it again.
+Notes and errors are compact cards above the results, with the rows' margins
+and corners and not selectable: an error card (soft red, a circled "!") for a
+failed action, an invalid value or an error the service reports, then an info
+card (light blue, a circled "i") for each note about the typed flags. Each card
+is cut at the window's width, with the whole text on hover.
+
+While an error row shows, the rows of the last valid search stay below it,
+dimmed, under a muted caption, `Results for “query”`. Nothing is selected, so Enter
+opens nothing at first; the arrow keys, PgUp / PgDn and the mouse select a
+row as usual, and then Enter, Ctrl+Enter and Ctrl+Shift+C act on it. A click
+opens the row clicked.
+
+The footer has a gear that opens the settings file, and the keys above. It
+does not report the state of the index: nothing in the window says that
+results may be incomplete or that the service is still scanning. While
+results are incomplete, the search is repeated while the bar is visible
+(every second at first, then less often if the answer does not change), so
+the rows complete without retyping. Opening the bar again with the old text
+searches it again.
+
+If the service cannot be reached (not running, not answering within 2 seconds,
+or a pipe the launcher does not trust), the window shows a message below the
+bar instead of the results and the footer, whatever is typed, and even when
+applications would match: "Search unavailable", with a sentence saying
+whether Compass couldn't connect, the service is not responding or the
+connection is not trusted, and a Retry button. Enter retries at once; the
+arrows and the mouse do nothing there. The window shows the bar first and
+the message after 200 ms, so a service that answers at once never flashes
+it. While the bar is visible the service is tried again every second, and
+the results return without retyping once it answers. Settings are reachable
+from the tray's "Open settings file" there.
 
 To build it you need Node.js 24 in addition to Rust. From the repository
 root:

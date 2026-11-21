@@ -12,6 +12,12 @@
   --chip: rgba(0, 0, 0, 0.06);
   --border: rgba(0, 0, 0, 0.1);
   --error: rgba(176, 38, 28, 0.88);
+  --info: rgba(0, 92, 184, 0.92);
+  --info-surface: rgba(0, 92, 184, 0.06);
+  --info-border: rgba(0, 92, 184, 0.22);
+  --error-surface: rgba(176, 38, 28, 0.06);
+  --error-border: rgba(176, 38, 28, 0.22);
+  --alert-badge: rgba(0, 0, 0, 0.06);
   /* The footer's slight vertical gradient, laid over the window surface. */
   --footer-top: rgba(0, 0, 0, 0.015);
   --footer-bottom: rgba(0, 0, 0, 0.045);
@@ -29,7 +35,13 @@
     --selection: rgba(255, 255, 255, 0.09);
     --chip: rgba(255, 255, 255, 0.08);
     --border: rgba(255, 255, 255, 0.12);
-    --error: rgba(255, 140, 128, 0.9);
+    --error: rgba(255, 155, 145, 1);
+    --info: rgba(140, 190, 255, 0.9);
+    --info-surface: rgba(140, 190, 255, 0.1);
+    --info-border: rgba(140, 190, 255, 0.28);
+    --error-surface: rgba(255, 140, 128, 0.1);
+    --error-border: rgba(255, 140, 128, 0.28);
+    --alert-badge: rgba(0, 0, 0, 0.3);
     --footer-top: rgba(0, 0, 0, 0.04);
     --footer-bottom: rgba(0, 0, 0, 0.12);
     --scrollbar: rgba(255, 255, 255, 0.2);
@@ -48,6 +60,12 @@
   --chip: rgba(0, 0, 0, 0.06);
   --border: rgba(0, 0, 0, 0.1);
   --error: rgba(176, 38, 28, 0.88);
+  --info: rgba(0, 92, 184, 0.92);
+  --info-surface: rgba(0, 92, 184, 0.06);
+  --info-border: rgba(0, 92, 184, 0.22);
+  --error-surface: rgba(176, 38, 28, 0.06);
+  --error-border: rgba(176, 38, 28, 0.22);
+  --alert-badge: rgba(0, 0, 0, 0.06);
   --footer-top: rgba(0, 0, 0, 0.015);
   --footer-bottom: rgba(0, 0, 0, 0.045);
   --scrollbar: rgba(0, 0, 0, 0.18);
@@ -63,7 +81,13 @@
   --selection: rgba(255, 255, 255, 0.09);
   --chip: rgba(255, 255, 255, 0.08);
   --border: rgba(255, 255, 255, 0.12);
-  --error: rgba(255, 140, 128, 0.9);
+  --error: rgba(255, 155, 145, 1);
+  --info: rgba(140, 190, 255, 0.9);
+  --info-surface: rgba(140, 190, 255, 0.1);
+  --info-border: rgba(140, 190, 255, 0.28);
+  --error-surface: rgba(255, 140, 128, 0.1);
+  --error-border: rgba(255, 140, 128, 0.28);
+  --alert-badge: rgba(0, 0, 0, 0.3);
   --footer-top: rgba(0, 0, 0, 0.04);
   --footer-bottom: rgba(0, 0, 0, 0.12);
   --scrollbar: rgba(255, 255, 255, 0.2);
@@ -80,6 +104,7 @@
   --color-chip: var(--chip);
   --color-edge: var(--border);
   --color-error: var(--error);
+  --color-info: var(--info);
 }
 
 @theme {
@@ -93,6 +118,8 @@
   --spacing-window: 680px;
   /* A flag chip in the bar (issue #61); inside the bar, so the window's sizes do not change. */
   --spacing-chip: 28px;
+  /* The fatal screen below the bar (issue #21): `ALERT_BODY_HEIGHT` in layout.rs. */
+  --spacing-alert: 216px;
 }
 
 html,

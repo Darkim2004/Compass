@@ -9,6 +9,8 @@ interface ResultListProps {
   selected: number
   /** The single muted row shown instead of entries (no matches, a service state, an invalid query). */
   message: string | null
+  /** The entries answer the last valid query, under an error (issue #21). */
+  stale: boolean
   onHover: (index: number) => void
   onOpen: (index: number) => void
   /** Receives the scrolling element (for scrolling and page sizes). */
@@ -106,7 +108,7 @@ function useOverlayThumb(list: RefObject<HTMLDivElement | null>, rowCount: numbe
   }
 }
 
-export function ResultList({ entries, selected, message, onHover, onOpen, listRef }: ResultListProps) {
+export function ResultList({ entries, selected, message, stale, onHover, onOpen, listRef }: ResultListProps) {
   const [visibility] = useState(createVisibility)
   const { place, thumb } = useOverlayThumb(listRef, entries.length)
 
@@ -145,6 +147,7 @@ export function ResultList({ entries, selected, message, onHover, onOpen, listRe
                 entry={entry}
                 index={index}
                 selected={index === selected}
+                stale={stale}
                 onHover={onHover}
                 onOpen={onOpen}
               />
