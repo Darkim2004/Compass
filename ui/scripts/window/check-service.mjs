@@ -36,7 +36,7 @@ check(
   `fatal screen ${Date.now() - started} ms after typing with the host stopped (${m.h} px)`,
   { s, m },
 )
-check(/couldn't connect/.test(m.alert ?? ''), 'it says the service cannot be reached', m.alert)
+check(/isn't running/.test(m.alert ?? ''), 'it says the service cannot be reached', m.alert)
 
 // No applications alone without the service (decision on #21, replacing #16's).
 await p.set('notepad')
@@ -67,7 +67,7 @@ await new Promise((resolve, reject) => silent.listen(PIPE, resolve).on('error', 
 started = Date.now()
 s = await p.until((x) => x.fatalCode === 'service.not_responding', 'not responding', 8000)
 m = await screen()
-check(/not responding/.test(m.alert ?? ''), `"not responding" after ${Date.now() - started} ms with a silent server`, m.alert)
+check(/isn't responding/.test(m.alert ?? ''), `"not responding" after ${Date.now() - started} ms with a silent server`, m.alert)
 // Typing while the service is silent: the newest query is answered after at most one deadline.
 started = Date.now()
 await p.type('-')

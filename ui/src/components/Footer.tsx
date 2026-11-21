@@ -32,8 +32,8 @@ export const Footer = memo(function Footer({ onSettings }: FooterProps) {
       <button
         type="button"
         tabIndex={-1}
-        aria-label="Settings"
-        title="Settings"
+        aria-label="Open settings file"
+        title="Open settings file"
         onClick={onSettings}
         className="squircle grid size-7 shrink-0 place-items-center text-muted [--r:6px] hover:bg-selection hover:text-text"
       >
