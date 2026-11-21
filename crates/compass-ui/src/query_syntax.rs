@@ -1219,7 +1219,7 @@ mod tests {
         };
         assert_eq!(
             invalid("x :size >10XB y"),
-            ":size >10XB: unknown size unit 'XB'"
+            ":size >10XB: unknown size unit 'XB'; expected B, KB, MB, GB, TB or KiB, MiB, GiB, TiB"
         );
         assert!(invalid("x :kind pdf y").starts_with(":kind pdf: unknown kind 'pdf'"));
         assert!(invalid("x :attr shiny y").contains("unknown attribute"));
@@ -1424,10 +1424,10 @@ mod tests {
             serde_json::to_value(view("x :size >1XB y")).unwrap(),
             serde_json::json!({
                 "status": "invalid",
-                "message": ":size >1XB: unknown size unit 'XB'",
+                "message": ":size >1XB: unknown size unit 'XB'; expected B, KB, MB, GB, TB or KiB, MiB, GiB, TiB",
                 "flags": [{
                     "start": 2, "end": 12, "chip": ":size >1XB", "finished": true,
-                    "draft": true, "problem": ":size >1XB: unknown size unit 'XB'"
+                    "draft": true, "problem": ":size >1XB: unknown size unit 'XB'; expected B, KB, MB, GB, TB or KiB, MiB, GiB, TiB"
                 }],
                 "notes": [],
                 "completion": null,

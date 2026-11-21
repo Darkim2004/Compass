@@ -405,7 +405,9 @@ fn parse_size_filter(value: &str) -> Result<NumericFilter> {
         "mi" | "mib" => 1_048_576.0,
         "gi" | "gib" => 1_073_741_824.0,
         "ti" | "tib" => 1_099_511_627_776.0,
-        _ => bail!("unknown size unit '{suffix}'"),
+        _ => {
+            bail!("unknown size unit '{suffix}'; expected B, KB, MB, GB, TB or KiB, MiB, GiB, TiB")
+        }
     };
     Ok(NumericFilter {
         op,
@@ -486,7 +488,9 @@ fn parse_attribute_filter(value: &str) -> Result<AttributeFilter> {
         "archive" | "a" => (attribute::ARCHIVE, false, false),
         "reparse" | "reparse-point" | "symlink" => (attribute::REPARSE_POINT, false, false),
         "directory" | "dir" => (attribute::DIRECTORY, false, true),
-        other => bail!("unknown attribute '{other}'"),
+        other => bail!(
+            "unknown attribute '{other}'; expected hidden, system, readonly, archive, reparse or directory, with ! to exclude"
+        ),
     };
     Ok(AttributeFilter {
         mask,
