@@ -301,8 +301,10 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   helper `keymenu.ps1` posts the `WM_SYSCOMMAND` that press produces to the
   window, a window message rather than a keystroke.
 - `check-service.mjs` stops and restarts the fixture host, and runs a fake
-  server that accepts and never replies, to check the "not running" and "not
-  responding" rows and the recovery by the retry.
+  server that accepts and never replies, to check the fatal screen (service
+  not running, an application query, an empty query, the bar alone first and
+  the screen after its 200 ms gate when the window is shown again, service not
+  responding) and the recovery by the retry.
 - `check-actions.mjs` runs the real actions on a fixture file. **It opens the
   file's program and an Explorer window on your desktop and closes them
   again**, and uses the clipboard only if it holds plain text (which it puts

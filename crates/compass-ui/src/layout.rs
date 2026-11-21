@@ -10,6 +10,10 @@ pub const ROW_HEIGHT: f64 = 40.0;
 /// The space above the first row and below the last.
 pub const LIST_PADDING: f64 = 8.0;
 pub const FOOTER_HEIGHT: f64 = 40.0;
+/// The alert's body below the bar: what the page shows when the service
+/// cannot be reached (issue #21).
+pub const ALERT_BODY_HEIGHT: f64 = 216.0;
+pub const ALERT_HEIGHT: f64 = BAR_HEIGHT + ALERT_BODY_HEIGHT;
 /// Rows visible without scrolling, when the monitor has room for them.
 pub const MAX_ROWS: u32 = 8;
 /// Where the window's top sits, as a fraction of the work area's height.
@@ -33,6 +37,21 @@ pub fn fitted_rows(area_height: f64) -> u32 {
         return 1;
     }
     ((for_rows / ROW_HEIGHT).floor() as u32).min(MAX_ROWS)
+}
+
+/// The alert window's height on a work area `area_height` logical px tall:
+/// `ALERT_HEIGHT`, or what fits with the margins kept, and never less than
+/// the bar.
+pub fn alert_height(area_height: f64) -> f64 {
+    // `min` and `max` ignore a NaN: an unknown area keeps the full alert.
+    ALERT_HEIGHT.min(area_height - 2.0 * MARGIN).max(BAR_HEIGHT)
+}
+
+/// The height the window is positioned from on a work area `area_height`
+/// logical px tall: the taller of its expanded and alert heights, so that
+/// the bar's top is the same in every view and none runs off the screen.
+pub fn placement_height(area_height: f64) -> f64 {
+    expanded_height(fitted_rows(area_height)).max(alert_height(area_height))
 }
 
 /// The window's top-left corner, in physical px, for a work area at
@@ -159,6 +178,76 @@ mod tests {
                 y >= margin as i32 && y as u32 + height + margin <= area_height,
                 "{area_height} px at {scale}: {rows} rows, top {y}, height {height}"
             );
+        }
+    }
+
+    #[test]
+    fn the_alert_is_the_bar_and_its_body_and_shrinks_to_the_area() {
+        assert_eq!(ALERT_HEIGHT, 272.0);
+        assert_eq!(alert_height(1040.0), 272.0);
+        // Exactly enough, and one pixel short of it.
+        assert_eq!(alert_height(272.0 + 16.0), 272.0);
+        assert_eq!(alert_height(272.0 + 15.0), 271.0);
+        // Never below the bar.
+        assert_eq!(alert_height(60.0), BAR_HEIGHT);
+        assert_eq!(alert_height(0.0), BAR_HEIGHT);
+        assert_eq!(alert_height(f64::NAN), ALERT_HEIGHT);
+    }
+
+    /// The bar is at the same top in the bar, results and alert views, and
+    /// every view is inside the work area with both margins at every scale.
+    #[test]
+    fn the_alert_stays_inside_the_work_area_and_the_bar_does_not_move() {
+        for (area_height, scale) in [
+            (1040u32, 1.0),
+            (1032, 1.25),
+            (1032, 1.5),
+            (1032, 1.75),
+            (1032, 2.0),
+            (1032, 2.5),
+            (1032, 3.0),
+            (720, 1.0),
+            (2112, 1.5),
+        ] {
+            let physical = |logical: f64| (logical * scale).round() as u32;
+            let area = f64::from(area_height) / scale;
+            let margin = physical(MARGIN);
+            let (_, top) = window_position(
+                0,
+                0,
+                1920,
+                area_height,
+                physical(WIDTH),
+                physical(placement_height(area)),
+                margin,
+            );
+            let views = [
+                BAR_HEIGHT,
+                expanded_height(fitted_rows(area)),
+                alert_height(area),
+            ];
+            for height in views.map(physical) {
+                // The window is placed from the tallest view, so a view's
+                // own position is that one's.
+                assert!(
+                    top >= margin as i32 && top as u32 + height + margin <= area_height,
+                    "{area_height} px at {scale}: top {top}, height {height}"
+                );
+            }
+            assert!(alert_height(area) >= BAR_HEIGHT);
+            // Placing from the tallest view never moves the bar below what
+            // the expanded view alone gives, except to make room for the
+            // alert.
+            let (_, expanded_top) = window_position(
+                0,
+                0,
+                1920,
+                area_height,
+                physical(WIDTH),
+                physical(expanded_height(fitted_rows(area))),
+                margin,
+            );
+            assert!(top <= expanded_top);
         }
     }
 }

@@ -11,23 +11,47 @@
 //   draft flag added, white space changed) have the same key;
 // - revision: a counter raised every time the key changes;
 // - seq: the number of one `search` call; only the latest one is awaited;
-// - session: a counter raised every time the window is shown.
+// - session: a counter raised every time the window is shown;
+// - view: what the window shows (`viewOf`): the bar alone, the results below
+//   it, or the fatal screen of an unreachable service (issue #21).
 
-import type { Entry, ParseView, ReplyStatus, SearchReply } from './types'
+import type { Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe } from './types'
 
-/** What the results area displays, with the revision it answers. */
+/** The rows the results area displays, with the revision they answer. */
 export interface Shown {
   readonly revision: number
-  /** The full text it answers, for the history of used values (issue #63). */
+  /** The full text they answer, for the history of used values (issue #63). */
   readonly text: string
-  readonly status: ReplyStatus
   readonly entries: readonly Entry[]
-  /** The single muted row shown when there are no entries. */
-  readonly message: string | null
   readonly complete: boolean
   readonly warnings: readonly string[]
   /** The answer may soon change on its own (see `SearchReply`). */
   readonly indexing: boolean
+}
+
+/**
+ * Why the current revision has no rows of its own: an invalid value, or a
+ * search that failed. The rows shown, if any, answer an earlier query.
+ */
+export interface Failure {
+  readonly revision: number
+  readonly status: Exclude<ReplyStatus, 'ok' | 'empty'>
+  /** The condition's code (§8.1), when known. */
+  readonly code: string | null
+  readonly message: string
+  /** The service cannot be reached: the fatal screen, not an error row. */
+  readonly fatal: boolean
+}
+
+/** Whether the service answers, as the last search or probe found. */
+export type ServiceState = 'unknown' | 'ok' | 'down'
+
+export type WindowView = 'bar' | 'results' | 'alert'
+
+/** A row above the results: an error, or an info note about the typed flags. */
+export interface Notice {
+  readonly kind: 'error' | 'info'
+  readonly message: string
 }
 
 export interface SearchState {
@@ -57,8 +81,20 @@ export interface SearchState {
   readonly lastSeq: number
   /** The latest request while its reply is outstanding. */
   readonly awaiting: { readonly seq: number; readonly revision: number } | null
-  /** Stays as it is while a newer query is pending, so the rows do not flicker. */
+  /**
+   * Stays as it is while a newer query is pending, so the rows do not
+   * flicker, and under a failure, as the stale rows of the last valid query.
+   */
   readonly shown: Shown | null
+  readonly failure: Failure | null
+  readonly service: ServiceState
+  /** Why the service is down: the fatal condition's code and message. */
+  readonly fatal: { readonly code: string | null; readonly message: string } | null
+  /** `ALERT_DELAY_MS` has passed since the window was shown in this session. */
+  readonly gate: boolean
+  readonly lastProbe: number
+  /** The probe outstanding, or null. */
+  readonly probing: number | null
   /** Index into `shown.entries`, or -1. */
   readonly selected: number
   readonly deferredEnter: { readonly revision: number; readonly session: number } | null
@@ -107,13 +143,23 @@ export type SearchEvent =
   /** A chip's ×. */
   | { type: 'removeChip'; index: number }
   | { type: 'actionFailed'; epoch: number; message: string }
+  /** The answer of a probe of the service. */
+  | { type: 'service'; probe: ServiceProbe }
+  /** `ALERT_DELAY_MS` passed since the window was shown in `session`. */
+  | { type: 'gate'; session: number }
+  /** The fatal screen's Retry (its button, or Enter). */
+  | { type: 'retryNow' }
 
 export type ActionKind = 'open' | 'reveal' | 'copyPath'
 
 export type Effect =
   | { type: 'parse'; text: string; seq: number; settled: boolean }
   | { type: 'search'; text: string; seq: number; settled: boolean }
-  | { type: 'setExpanded'; expanded: boolean }
+  /** Ask whether the service can be reached; answered by a `service` event. */
+  | { type: 'probe'; seq: number }
+  /** Send `gate` for `session` after `ms`. */
+  | { type: 'startGate'; session: number; ms: number }
+  | { type: 'setView'; view: WindowView }
   /** `query`: the full text of the search the path came from. */
   | { type: ActionKind; path: string; epoch: number; query: string | null }
   | { type: 'hide' }
@@ -124,10 +170,13 @@ export interface Step {
 }
 
 export const NO_MATCHES = 'No matches'
-export const NOT_RUNNING = 'The Compass service is not running'
-export const NOT_RESPONDING = 'The Compass service is not responding'
-/** Shown in the footer for an incomplete reply that carries no warning. */
-export const INCOMPLETE = 'Results may be incomplete'
+
+/**
+ * How long after showing the window the fatal screen may open (issue #21):
+ * the bar paints first, and a service found again within it never shows
+ * the screen.
+ */
+export const ALERT_DELAY_MS = 200
 
 /** The retry's pace while the answer is expected to change. */
 export const RETRY_MIN_MS = 1000
@@ -156,6 +205,12 @@ export function initialState(): SearchState {
     lastSeq: 0,
     awaiting: null,
     shown: null,
+    failure: null,
+    service: 'unknown',
+    fatal: null,
+    gate: false,
+    lastProbe: 0,
+    probing: null,
     selected: -1,
     deferredEnter: null,
     retryDelay: RETRY_MIN_MS,
@@ -188,13 +243,66 @@ function searches(key: string): boolean {
   return key.startsWith('search:')
 }
 
-export function isExpanded(state: SearchState): boolean {
-  return state.key !== ''
+/**
+ * What the window shows: the fatal screen once the service is known to be
+ * down and the gate has opened, whatever is typed; else the results while
+ * the text plans something; else the bar alone.
+ */
+export function viewOf(state: Pick<SearchState, 'service' | 'gate' | 'key'>): WindowView {
+  if (state.service === 'down' && state.gate) return 'alert'
+  return state.key === '' ? 'bar' : 'results'
 }
 
 /** Whether the rows shown answer the text as it is now. */
 export function rowsAreCurrent(state: SearchState): boolean {
-  return state.parsing === null && state.shown !== null && state.shown.revision === state.revision
+  return (
+    state.parsing === null &&
+    state.failure === null &&
+    state.shown !== null &&
+    state.shown.revision === state.revision
+  )
+}
+
+/** The failure of the current revision that an error row shows, or null. */
+function errorFailure(state: Pick<SearchState, 'failure' | 'revision'>): Failure | null {
+  const failure = state.failure
+  return failure !== null && !failure.fatal && failure.revision === state.revision ? failure : null
+}
+
+/**
+ * Whether the rows shown are those of the last valid query under an error
+ * (issue #21): drawn dimmed under their caption; Enter opens one only once
+ * it is selected again by the arrows or the pointer.
+ */
+export function isStale(state: Pick<SearchState, 'failure' | 'revision' | 'shown'>): boolean {
+  return errorFailure(state) !== null && (state.shown?.entries.length ?? 0) > 0
+}
+
+/** The rows the results area lists: the current ones, or the stale ones under an error. */
+export function listedEntries(state: Pick<SearchState, 'failure' | 'revision' | 'shown'>): readonly Entry[] {
+  if (state.shown === null) return []
+  if (errorFailure(state) !== null) return isStale(state) ? state.shown.entries : []
+  return state.shown.entries
+}
+
+/** The muted row in place of rows: a search that found nothing. */
+export function emptyMessage(state: Pick<SearchState, 'failure' | 'revision' | 'shown'>): string | null {
+  const shown = state.shown
+  if (shown === null || state.failure !== null || shown.entries.length > 0) return null
+  return NO_MATCHES
+}
+
+/**
+ * The rows above the results: the errors (a failed action, an invalid
+ * value, a search the service failed), then the parse's info notes.
+ */
+export function notices(state: Pick<SearchState, 'actionError' | 'failure' | 'revision' | 'view'>): Notice[] {
+  const rows: Notice[] = []
+  if (state.actionError !== null) rows.push({ kind: 'error', message: state.actionError })
+  const failure = errorFailure(state)
+  if (failure !== null) rows.push({ kind: 'error', message: failure.message })
+  for (const note of state.view?.notes ?? []) rows.push({ kind: 'info', message: note.message })
+  return rows
 }
 
 export function selectedEntry(state: SearchState): Entry | null {
@@ -214,20 +322,20 @@ export function ghost(state: SearchState): string | null {
  * was incomplete or the service could not be reached.
  */
 export function wantsRetry(state: SearchState): boolean {
-  const shown = state.shown
   if (!state.visible || !searches(state.key) || state.awaiting !== null || state.parsing !== null) return false
-  if (shown === null || shown.revision !== state.revision) return false
-  switch (shown.status) {
-    case 'ok':
-      return !shown.complete
-    case 'not_running':
-    case 'not_responding':
-    case 'failed':
-      return true
-    case 'invalid':
-    case 'empty':
-      return false
-  }
+  const failure = state.failure
+  if (failure !== null && failure.revision === state.revision) return failure.status !== 'invalid'
+  const shown = state.shown
+  return shown !== null && shown.revision === state.revision && !shown.complete
+}
+
+/**
+ * Whether to probe the service again: it is down, the window is visible,
+ * and no search will find out (the text plans none), so the fatal screen
+ * leaves once the service is back (issue #21).
+ */
+export function wantsProbe(state: SearchState): boolean {
+  return state.visible && state.service === 'down' && !searches(state.key) && state.probing === null
 }
 
 /**
@@ -237,9 +345,11 @@ export function wantsRetry(state: SearchState): boolean {
  * has a lasting gap (a folder the service may not read): each refresh that
  * answers exactly as before doubles the wait, up to `RETRY_MAX_MS`, and any
  * change, a query change or showing the window starts over from one second.
+ * A down service with nothing to search is probed every second.
  */
 export function retryDelay(state: SearchState): number | null {
-  return wantsRetry(state) ? state.retryDelay : null
+  if (wantsRetry(state)) return state.retryDelay
+  return wantsProbe(state) ? RETRY_MIN_MS : null
 }
 
 /**
@@ -251,26 +361,18 @@ export function settleDelay(state: SearchState): number | null {
   return state.view.flags.some((flag) => flag.draft && flag.problem !== null) ? SETTLE_MS : null
 }
 
-/** The footer's warning for the reply shown, when that reply is incomplete. */
-export function footerWarning({ shown }: Pick<SearchState, 'shown'>): { first: string; all: readonly string[] } | null {
-  if (shown === null || shown.status !== 'ok' || shown.complete) return null
-  return { first: shown.warnings[0] ?? INCOMPLETE, all: shown.warnings }
-}
-
 /**
- * The footer's note about the text (a repeated flag, types a category left
- * out), while rows are shown; with no rows the note is the muted row.
+ * Every step, with the window's size following its view: a `setView`
+ * whenever the event changed what the window shows.
  */
-export function footerNote(
-  state: Pick<SearchState, 'shown' | 'view' | 'parsing'>,
-): { first: string; all: readonly string[] } | null {
-  const notes = state.view?.notes ?? []
-  if (notes.length === 0 || state.parsing !== null || !state.shown?.entries.length) return null
-  const all = notes.map((note) => note.message)
-  return { first: all[0], all }
+export function step(state: SearchState, event: SearchEvent): Step {
+  const next = stepIn(state, event)
+  const view = viewOf(next.state)
+  if (view === viewOf(state)) return next
+  return { state: next.state, effects: [...next.effects, { type: 'setView', view }] }
 }
 
-export function step(state: SearchState, event: SearchEvent): Step {
+function stepIn(state: SearchState, event: SearchEvent): Step {
   switch (event.type) {
     case 'input':
       return input(state, state.chips, event.text, event.caret ?? null)
@@ -281,11 +383,18 @@ export function step(state: SearchState, event: SearchEvent): Step {
     case 'reply':
       return reply(state, event.reply)
     case 'retry':
-      return wantsRetry(state) ? send(state) : just(state)
+      if (wantsRetry(state)) return send(state)
+      return wantsProbe(state) ? probe(state) : just(state)
     case 'shown':
       return shown(state)
     case 'hidden':
-      return just({ ...state, visible: false, deferredEnter: null })
+      return just({ ...state, visible: false, deferredEnter: null, gate: false })
+    case 'service':
+      return serviceAnswer(state, event.probe)
+    case 'gate':
+      return event.session === state.session && state.visible ? just({ ...state, gate: true }) : just(state)
+    case 'retryNow':
+      return retryNow(state)
     case 'move':
       return move(state, event.delta)
     case 'hover':
@@ -323,6 +432,31 @@ function send(state: SearchState): Step {
     state: { ...state, lastSeq: seq, awaiting: { seq, revision: state.revision } },
     effects: [{ type: 'search', text: state.full, seq, settled: state.settled }],
   }
+}
+
+/** Asks whether the service can be reached. */
+function probe(state: SearchState): Step {
+  const seq = state.lastProbe + 1
+  return { state: { ...state, lastProbe: seq, probing: seq }, effects: [{ type: 'probe', seq }] }
+}
+
+function serviceAnswer(state: SearchState, answer: ServiceProbe): Step {
+  if (answer.seq !== state.probing) return just(state)
+  const next = { ...state, probing: null }
+  return just(
+    answer.state === 'down'
+      ? { ...next, service: 'down', fatal: { code: answer.code, message: answer.message } }
+      : { ...next, service: 'ok', fatal: null },
+  )
+}
+
+/** The fatal screen's Retry: the search, or else a probe, at once. */
+function retryNow(state: SearchState): Step {
+  if (viewOf(state) !== 'alert' || state.awaiting !== null || state.probing !== null || state.parsing !== null) {
+    return just(state)
+  }
+  const next = { ...state, retryDelay: RETRY_MIN_MS }
+  return searches(state.key) ? send(next) : probe(next)
 }
 
 /** Asks Rust to parse the full text as it is now. */
@@ -405,28 +539,27 @@ function replan(state: SearchState, key: string, view: ParseView | null): Step {
     retryDelay: RETRY_MIN_MS,
     actionError: null,
     actionEpoch: state.actionEpoch + 1,
+    failure: null,
   }
-  const resize: Effect[] =
-    (key === '') === (state.key === '') ? [] : [{ type: 'setExpanded', expanded: key !== '' }]
-  if (searches(key)) {
-    const sent = send(next)
-    return { state: sent.state, effects: [...sent.effects, ...resize] }
-  }
+  if (searches(key)) return send(next)
   // Nothing is sent: the request still out is no longer awaited.
   const settledState: SearchState = { ...next, awaiting: null, deferredEnter: null, selected: -1 }
-  if (key === '') return { state: { ...settledState, shown: null }, effects: resize }
-  const invalid = view?.status === 'invalid'
-  const shownNow: Shown = {
-    revision,
-    text: state.full,
-    status: invalid ? 'invalid' : 'ok',
-    entries: [],
-    message: view?.status === 'invalid' ? view.message : (view?.notes[0]?.message ?? NO_MATCHES),
-    complete: true,
-    warnings: [],
-    indexing: false,
+  if (key === '') return just({ ...settledState, shown: null })
+  if (view?.status === 'invalid') {
+    // The rows of the last valid query stay, stale, with nothing selected:
+    // an Enter meant for the text being fixed must not open one of them.
+    const failure: Failure = {
+      revision,
+      status: 'invalid',
+      code: 'query.invalid',
+      message: view.message,
+      fatal: false,
+    }
+    return just({ ...settledState, failure })
   }
-  return { state: { ...settledState, shown: shownNow }, effects: resize }
+  // The filters exclude each other: no rows, and the notes say why.
+  const shownNow: Shown = { revision, text: state.full, entries: [], complete: true, warnings: [], indexing: false }
+  return just({ ...settledState, shown: shownNow })
 }
 
 /**
@@ -512,8 +645,13 @@ function shown(state: SearchState): Step {
     actionError: null,
     actionEpoch: state.actionEpoch + 1,
     signals: { ...state.signals, focus: state.signals.focus + 1 },
+    // The fatal screen waits for the gate, so the bar paints first.
+    gate: false,
   }
-  return searches(next.key) && next.parsing === null ? send(next) : just(next)
+  const gate: Effect = { type: 'startGate', session: next.session, ms: ALERT_DELAY_MS }
+  // The rerun tells whether the service answers; with nothing to search, a probe does.
+  const ask = searches(next.key) ? (next.parsing === null ? send(next) : just(next)) : probe(next)
+  return { state: ask.state, effects: [gate, ...ask.effects] }
 }
 
 function reply(state: SearchState, message: SearchReply): Step {
@@ -522,9 +660,14 @@ function reply(state: SearchState, message: SearchReply): Step {
   // `awaiting` is replaced on every key change, so this is the current revision.
   const revision = awaiting.revision
 
+  if (message.status === 'empty') {
+    return just({ ...state, awaiting: null, deferredEnter: null, selected: -1, failure: null, shown: null })
+  }
   if (message.status !== 'ok') {
-    // A failed request opens nothing: the deferred Enter goes with it.
-    return just({
+    const fatal = isFatal(message)
+    // A failed request opens nothing: the deferred Enter goes with it. The
+    // rows stay, as the stale rows of the last valid query (issue #21).
+    const failed: SearchState = {
       ...state,
       awaiting: null,
       deferredEnter: null,
@@ -532,17 +675,11 @@ function reply(state: SearchState, message: SearchReply): Step {
       // An unreachable service keeps the short retry: its recovery is what
       // the user is waiting for.
       retryDelay: RETRY_MIN_MS,
-      shown: {
-        revision,
-        text: state.full,
-        status: message.status,
-        entries: [],
-        message: statusMessage(message),
-        complete: true,
-        warnings: [],
-        indexing: false,
-      },
-    })
+      failure: { revision, status: message.status, code: message.code ?? null, message: message.message, fatal },
+    }
+    if (fatal) return just({ ...failed, service: 'down', fatal: { code: message.code ?? null, message: message.message } })
+    // The service answered with an error, or Rust refused the text: it is reachable.
+    return just(message.status === 'failed' ? { ...failed, service: 'ok', fatal: null } : failed)
   }
 
   const previous = state.shown
@@ -570,7 +707,7 @@ function reply(state: SearchState, message: SearchReply): Step {
   const unchanged =
     previous !== null &&
     previous.revision === revision &&
-    previous.status === 'ok' &&
+    state.failure === null &&
     !previous.indexing &&
     previous.complete === message.complete &&
     (entries === previous.entries || (entries.length === 0 && previous.entries.length === 0)) &&
@@ -584,16 +721,10 @@ function reply(state: SearchState, message: SearchReply): Step {
     selected,
     signals,
     retryDelay,
-    shown: {
-      revision,
-      text: state.full,
-      status: 'ok',
-      entries,
-      message: entries.length > 0 ? null : (state.view?.notes[0]?.message ?? NO_MATCHES),
-      complete: message.complete,
-      warnings,
-      indexing,
-    },
+    failure: null,
+    service: 'ok',
+    fatal: null,
+    shown: { revision, text: state.full, entries, complete: message.complete, warnings, indexing },
   }
 
   const deferred = state.deferredEnter
@@ -604,25 +735,21 @@ function reply(state: SearchState, message: SearchReply): Step {
   return just(next)
 }
 
-function statusMessage(message: Exclude<SearchReply, { status: 'ok' }>): string | null {
-  switch (message.status) {
-    case 'empty':
-      return null
-    case 'not_running':
-      return NOT_RUNNING
-    case 'not_responding':
-      return NOT_RESPONDING
-    case 'invalid':
-    case 'failed':
-      return message.message
-  }
+/**
+ * Whether a failed search means the service cannot be reached: decided by
+ * the severity (§8.1), and by the status for a reply that carries none.
+ */
+function isFatal(message: Exclude<SearchReply, { status: 'ok' | 'empty' }>): boolean {
+  if (message.severity !== undefined) return message.severity === 'fatal'
+  return message.status === 'not_running' || message.status === 'not_responding'
 }
 
 function move(state: SearchState, delta: number): Step {
+  if (viewOf(state) === 'alert') return just(state)
   // Pressing a selection key means the user is choosing a row themselves,
   // even when the selection has nowhere to go.
   const base = state.deferredEnter === null ? state : { ...state, deferredEnter: null }
-  const count = state.shown?.entries.length ?? 0
+  const count = listedEntries(state).length
   if (count === 0) return just(base)
   const selected = Math.min(count - 1, Math.max(0, state.selected + delta))
   return just({
@@ -633,20 +760,23 @@ function move(state: SearchState, delta: number): Step {
 }
 
 function hover(state: SearchState, index: number): Step {
-  const count = state.shown?.entries.length ?? 0
-  if (index < 0 || index >= count || index === state.selected) return just(state)
+  const count = listedEntries(state).length
+  if (viewOf(state) === 'alert' || index < 0 || index >= count || index === state.selected) return just(state)
   return just({ ...state, selected: index, deferredEnter: null })
 }
 
 function click(state: SearchState, index: number): Step {
   // Old rows included: you clicked what you saw.
-  const entry = state.shown?.entries[index]
-  if (!entry) return just(state)
+  const entry = listedEntries(state)[index]
+  if (viewOf(state) === 'alert' || !entry) return just(state)
   return act({ ...state, selected: index }, 'open', entry.path)
 }
 
 function enter(state: SearchState): Step {
-  if (rowsAreCurrent(state)) {
+  if (viewOf(state) === 'alert') return retryNow(state)
+  // Stale rows open only once selected again: the selection was cleared
+  // when the query became invalid.
+  if (rowsAreCurrent(state) || (state.parsing === null && isStale(state))) {
     const entry = selectedEntry(state)
     return entry ? act(state, 'open', entry.path) : just(state)
   }
@@ -661,7 +791,8 @@ function enter(state: SearchState): Step {
 }
 
 function actOnSelection(state: SearchState, kind: ActionKind): Step {
-  const entry = rowsAreCurrent(state) ? selectedEntry(state) : null
+  const ready = viewOf(state) !== 'alert' && (rowsAreCurrent(state) || (state.parsing === null && isStale(state)))
+  const entry = ready ? selectedEntry(state) : null
   return entry ? act(state, kind, entry.path) : just(state)
 }
 

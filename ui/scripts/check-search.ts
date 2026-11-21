@@ -2,14 +2,14 @@
 // path helpers. Run from ui/:  node scripts/check-search.ts
 import assert from 'node:assert/strict'
 import {
-  footerNote,
-  footerWarning,
+  ALERT_DELAY_MS,
+  emptyMessage,
   ghost,
   initialState,
-  isExpanded,
+  isStale,
+  listedEntries,
   NO_MATCHES,
-  NOT_RESPONDING,
-  NOT_RUNNING,
+  notices,
   RETRY_MAX_MS,
   RETRY_MIN_MS,
   retryDelay,
@@ -18,6 +18,8 @@ import {
   SETTLE_MS,
   settleDelay,
   step,
+  viewOf,
+  wantsProbe,
   wantsRetry,
   type Effect,
   type SearchEvent,
@@ -119,14 +121,18 @@ class Driver {
     return delay
   }
 
+  /** The rows listed: the current ones, or the stale ones under an error. */
   get paths(): string[] {
-    return this.state.shown?.entries.map((e) => e.path) ?? []
+    return listedEntries(this.state).map((e) => e.path)
   }
 
   get selectedPath(): string | undefined {
     return selectedEntry(this.state)?.path
   }
 }
+
+/** Whether the window shows more than the bar. */
+const isExpanded = (state: SearchState) => viewOf(state) !== 'bar'
 
 const opens = (effects: Effect[]) => effects.filter((e) => e.type === 'open').map((e) => ('path' in e ? e.path : ''))
 const searches = (effects: Effect[]) => effects.filter((e) => e.type === 'search')
@@ -161,7 +167,7 @@ scenario('a query change searches at once and expands; whitespace alone changes 
   const effects = d.type(' a ')
   assert.deepEqual(effects, [
     { type: 'search', text: ' a ', seq: 1, settled: false },
-    { type: 'setExpanded', expanded: true },
+    { type: 'setView', view: 'results' },
   ])
   assert.equal(d.state.revision, 1)
   assert.equal(isExpanded(d.state), true)
@@ -178,7 +184,7 @@ scenario('an empty query sends nothing, clears the rows and collapses', () => {
   d.ok(d.seq, A)
   assert.deepEqual(d.paths, A)
   const effects = d.type('')
-  assert.deepEqual(effects, [{ type: 'setExpanded', expanded: false }])
+  assert.deepEqual(effects, [{ type: 'setView', view: 'bar' }])
   assert.equal(d.state.shown, null)
   assert.equal(d.state.selected, -1)
   assert.equal(isExpanded(d.state), false)
@@ -290,25 +296,70 @@ scenario('selection moves without wrapping; PgUp/PgDn clamp', () => {
 
 // --- Status rows ---------------------------------------------------------------
 
-scenario('status replies show a single muted row', () => {
-  const cases: Array<[Body, string]> = [
-    [{ status: 'ok', entries: [], complete: true, warnings: [] }, NO_MATCHES],
-    [{ status: 'invalid', message: 'bad filter' }, 'bad filter'],
-    [{ status: 'not_running', message: 'pipe missing' }, NOT_RUNNING],
-    [{ status: 'not_responding', message: 'timeout' }, NOT_RESPONDING],
-    [{ status: 'failed', message: 'service error' }, 'service error'],
-  ]
-  for (const [body, text] of cases) {
+scenario('an empty answer shows the muted "No matches" row', () => {
+  const d = new Driver()
+  d.type('a')
+  d.reply(d.seq, { status: 'ok', entries: [], complete: true, warnings: [] })
+  assert.equal(emptyMessage(d.state), NO_MATCHES)
+  assert.deepEqual(notices(d.state), [])
+})
+
+scenario('an error keeps the rows of the last valid query, stale and unselected (issue #21)', () => {
+  const cases = [
+    { status: 'failed', message: 'service error', severity: 'error', code: 'service.error' },
+    { status: 'invalid', message: 'bad filter', severity: 'error', code: 'query.invalid' },
+  ] as const satisfies readonly Body[]
+  for (const body of cases) {
     const d = new Driver()
     d.type('a')
     d.ok(d.seq, A)
     d.type('ab')
     d.reply(d.seq, body)
-    assert.deepEqual(d.paths, [], `${body.status}: rows replaced`)
-    assert.equal(d.state.shown?.message, text, `${body.status}: message`)
+    assert.deepEqual(d.paths, A, `${body.status}: the earlier rows stay`)
+    assert.equal(isStale(d.state), true, `${body.status}: stale`)
+    assert.deepEqual(notices(d.state), [{ kind: 'error', message: body.message }])
+    assert.equal(emptyMessage(d.state), null)
     assert.equal(d.state.selected, -1)
-    assert.equal(selectedEntry(d.state), null)
+    assert.equal(viewOf(d.state), 'results', 'an error is not the fatal screen')
+    assert.deepEqual(opens(d.send({ type: 'enter' })), [], `${body.status}: Enter opens nothing unselected`)
   }
+  const d = new Driver()
+  d.type('a')
+  d.reply(d.seq, { status: 'failed', message: 'service error', severity: 'error', code: 'service.error' })
+  assert.deepEqual(d.paths, [], 'no earlier rows: the error row alone')
+  assert.equal(isStale(d.state), false)
+  assert.equal(emptyMessage(d.state), null, 'and no "No matches" under it')
+})
+
+scenario('stale rows open once selected again by the arrows or the pointer', () => {
+  const d = new Driver()
+  d.type('a')
+  d.ok(d.seq, A)
+  d.type('ab')
+  d.reply(d.seq, { status: 'failed', message: 'x', severity: 'error', code: 'service.error' })
+  d.send({ type: 'move', delta: 1 })
+  assert.equal(d.state.selected, 0, 'the first arrow selects the first stale row')
+  assert.deepEqual(opens(d.send({ type: 'enter' })), [A[0]])
+  const reveal = d.send({ type: 'reveal' })
+  assert.equal(actionOf(reveal, 'reveal').path, A[0], 'Ctrl+Enter acts on it too')
+  assert.equal(actionOf(reveal, 'reveal').query, 'a', 'with the text the rows answer')
+  d.send({ type: 'hover', index: 2 })
+  assert.deepEqual(opens(d.send({ type: 'enter' })), [A[2]], 'hovering selects as on current rows')
+  assert.deepEqual(opens(d.send({ type: 'click', index: 1 })), [A[1]], 'a click opens what is seen')
+})
+
+scenario('a valid query again drops the error and the stale rows give way to its own', () => {
+  const d = new Driver()
+  d.type('a')
+  d.ok(d.seq, A)
+  d.type('ab')
+  d.reply(d.seq, { status: 'failed', message: 'x', severity: 'error', code: 'service.error' })
+  d.type('abc')
+  assert.deepEqual(notices(d.state), [], 'the error goes with the query change')
+  assert.equal(isStale(d.state), false)
+  d.ok(d.seq, AB)
+  assert.deepEqual(d.paths, AB)
+  assert.equal(d.state.selected, 0)
 })
 
 // --- Retry ---------------------------------------------------------------------
@@ -457,14 +508,154 @@ scenario('a query change or showing the window starts the backoff over; hiding s
   assert.equal(retryDelay(d.state), RETRY_MIN_MS, 'a new query')
 })
 
-scenario('the footer shows the first warning of an incomplete reply', () => {
+scenario('the warnings of an incomplete reply are not shown in the window (issue #21)', () => {
   const d = new Driver()
   d.type('a')
   d.ok(d.seq, A, false, ['first', 'second'])
-  assert.deepEqual(footerWarning(d.state), { first: 'first', all: ['first', 'second'] })
+  assert.deepEqual(notices(d.state), [], 'no row: warnings wait for Details (#70)')
+  assert.equal(isStale(d.state), false, 'the rows are current')
+  assert.equal(d.state.selected, 0)
+})
+
+// --- The fatal screen (issue #21) ----------------------------------------------
+
+const NOT_RUNNING: Body = { status: 'not_running', message: 'no pipe', severity: 'fatal', code: 'service.not_running' }
+const down = (seq: number) =>
+  ({ type: 'service', probe: { seq, state: 'down', severity: 'fatal', code: 'service.not_running', message: 'no pipe' } }) as const
+
+/** A shown window whose probe found the service down, before the gate opens. */
+function downOnShow(): Driver {
+  const d = new Driver()
+  d.send({ type: 'shown' })
+  d.send(down(d.state.lastProbe))
+  return d
+}
+
+scenario('a down service shows the fatal screen only once the gate opens, empty query included', () => {
+  const d = downOnShow()
+  assert.equal(d.state.service, 'down')
+  assert.equal(viewOf(d.state), 'bar', 'the bar paints first')
+  assert.deepEqual(d.send({ type: 'gate', session: d.state.session }), [{ type: 'setView', view: 'alert' }])
+  assert.equal(viewOf(d.state), 'alert')
+  assert.equal(d.state.fatal?.code, 'service.not_running')
+})
+
+scenario('a service found again before the gate never shows the fatal screen', () => {
+  const d = downOnShow()
+  assert.equal(wantsProbe(d.state), true)
+  assert.equal(retryDelay(d.state), RETRY_MIN_MS)
+  const effects = d.send({ type: 'retry' })
+  assert.deepEqual(effects, [{ type: 'probe', seq: d.state.lastProbe }])
+  d.send({ type: 'service', probe: { seq: d.state.lastProbe, state: 'ok' } })
+  assert.deepEqual(d.send({ type: 'gate', session: d.state.session }), [], 'no resize')
+  assert.equal(viewOf(d.state), 'bar')
+})
+
+scenario('the fatal screen leaves at once when the service answers', () => {
+  const d = downOnShow()
+  d.send({ type: 'gate', session: d.state.session })
   d.send({ type: 'retry' })
-  d.ok(d.seq, A, true, ['ignored'])
-  assert.equal(footerWarning(d.state), null)
+  assert.deepEqual(d.send({ type: 'service', probe: { seq: d.state.lastProbe, state: 'ok' } }), [
+    { type: 'setView', view: 'bar' },
+  ])
+  assert.equal(retryDelay(d.state), null, 'and stops probing')
+})
+
+scenario('a gate of an older session or after hiding is ignored', () => {
+  const d = downOnShow()
+  const first = d.state.session
+  d.send({ type: 'hidden' })
+  assert.deepEqual(d.send({ type: 'gate', session: first }), [], 'hidden')
+  d.send({ type: 'shown' })
+  assert.deepEqual(d.send({ type: 'gate', session: first }), [], 'an older session')
+  assert.equal(viewOf(d.state), 'bar')
+  d.send({ type: 'gate', session: d.state.session })
+  assert.equal(viewOf(d.state), 'alert', 'still down from before: the current gate opens it')
+})
+
+scenario('hiding closes the gate: the window shows the bar first again', () => {
+  const d = downOnShow()
+  d.send({ type: 'gate', session: d.state.session })
+  assert.deepEqual(d.send({ type: 'hidden' }), [{ type: 'setView', view: 'bar' }])
+  assert.equal(retryDelay(d.state), null, 'no probing while hidden')
+})
+
+scenario('an answer to an older probe is ignored', () => {
+  const d = downOnShow()
+  d.send({ type: 'retry' })
+  const late = d.state.lastProbe - 1
+  d.send({ type: 'service', probe: { seq: late, state: 'ok' } })
+  assert.equal(d.state.service, 'down')
+  assert.equal(d.state.probing, d.state.lastProbe, 'the newer one is still awaited')
+})
+
+scenario('a search to a down service opens the fatal screen; typing on keeps it until a reply answers', () => {
+  const d = new Driver()
+  d.send({ type: 'shown' })
+  d.send({ type: 'service', probe: { seq: d.state.lastProbe, state: 'ok' } })
+  d.send({ type: 'gate', session: d.state.session })
+  d.type('a')
+  assert.deepEqual(d.reply(d.seq, NOT_RUNNING), [{ type: 'setView', view: 'alert' }])
+  assert.deepEqual(notices(d.state), [], 'a fatal failure is not an error row')
+  assert.equal(retryDelay(d.state), RETRY_MIN_MS)
+  assert.equal(wantsProbe(d.state), false, 'the search retries, not a probe')
+  assert.deepEqual(searches(d.type('ab')), [{ type: 'search', text: 'ab', seq: d.seq, settled: false }])
+  assert.equal(viewOf(d.state), 'alert', 'still down until a reply says otherwise')
+  assert.deepEqual(d.ok(d.seq, AB), [{ type: 'setView', view: 'results' }])
+  assert.deepEqual(d.paths, AB)
+})
+
+scenario('a fatal failure is told by its severity: refused is fatal, a service error is not', () => {
+  const d = new Driver()
+  d.send({ type: 'shown' })
+  d.send({ type: 'gate', session: d.state.session })
+  d.type('a')
+  d.reply(d.seq, { status: 'failed', message: 'not the service', severity: 'fatal', code: 'service.refused' })
+  assert.equal(viewOf(d.state), 'alert')
+  assert.equal(d.state.fatal?.code, 'service.refused')
+  d.retry()
+  d.reply(d.seq, { status: 'failed', message: 'oops', severity: 'error', code: 'service.error' })
+  assert.equal(viewOf(d.state), 'results', 'the service answered')
+  assert.deepEqual(notices(d.state), [{ kind: 'error', message: 'oops' }])
+  const old = new Driver()
+  old.send({ type: 'gate', session: old.state.session })
+  old.type('a')
+  old.reply(old.seq, { status: 'not_responding', message: 'late' })
+  assert.equal(old.state.service, 'down', 'a reply without severity: by its status')
+})
+
+scenario('down with a query that sends nothing: the probe keeps checking', () => {
+  const d = downOnShow()
+  d.send({ type: 'gate', session: d.state.session })
+  d.send({ type: 'retry' })
+  d.send(down(d.state.lastProbe))
+  d.type('a :size >1XB', () => ({ status: 'invalid', message: 'bad size', flags: [], notes: [], completion: null }))
+  assert.equal(viewOf(d.state), 'alert')
+  assert.equal(wantsProbe(d.state), true)
+})
+
+scenario('on the fatal screen Enter retries at once; arrows, hover and clicks do nothing', () => {
+  const d = new Driver()
+  d.send({ type: 'shown' })
+  d.send({ type: 'service', probe: { seq: d.state.lastProbe, state: 'ok' } })
+  d.type('a')
+  d.ok(d.seq, A)
+  d.send({ type: 'hidden' })
+  d.send({ type: 'shown' })
+  d.send({ type: 'gate', session: d.state.session })
+  d.reply(d.seq, NOT_RUNNING)
+  assert.equal(viewOf(d.state), 'alert')
+  const selected = d.state.selected
+  d.send({ type: 'move', delta: 1 })
+  d.send({ type: 'hover', index: 2 })
+  assert.equal(d.state.selected, selected)
+  assert.deepEqual(d.send({ type: 'click', index: 0 }), [])
+  assert.deepEqual(d.send({ type: 'enter' }), [{ type: 'search', text: 'a', seq: d.seq, settled: false }])
+  assert.deepEqual(d.send({ type: 'enter' }), [], 'not again while that one is out')
+  d.reply(d.seq, NOT_RUNNING)
+  d.type('')
+  assert.equal(viewOf(d.state), 'alert', 'an empty query keeps the fatal screen')
+  assert.deepEqual(d.send({ type: 'retryNow' }), [{ type: 'probe', seq: d.state.lastProbe }], 'the button probes')
 })
 
 // --- Enter, deferred Enter, actions -----------------------------------------
@@ -539,7 +730,7 @@ scenario('a deferred Enter fires once, for its revision and session', () => {
   g.send({ type: 'enter' })
   assert.deepEqual(opens(g.ok(g.seq, [])), [])
   assert.equal(g.state.deferredEnter, null)
-  assert.equal(g.state.shown?.message, NO_MATCHES)
+  assert.equal(emptyMessage(g.state), NO_MATCHES)
 })
 
 scenario('a deferred Enter is dropped by each of its five causes', () => {
@@ -590,7 +781,7 @@ scenario('a deferred Enter is dropped by each of its five causes', () => {
   assert.equal(d.state.deferredEnter, null, 'hover')
   assert.deepEqual(opens(d.ok(d.seq, AB)), [])
 
-  // 5. The request fails: the state row shows and nothing opens.
+  // 5. The request fails: its error or the fatal screen shows and nothing opens.
   const failures: Body[] = [
     { status: 'invalid', message: 'x' },
     { status: 'not_running', message: 'x' },
@@ -618,7 +809,7 @@ scenario('a click opens the row clicked, even on old rows', () => {
 scenario('Escape clears a non-empty input, else hides', () => {
   const d = new Driver()
   d.type('a')
-  assert.deepEqual(d.send({ type: 'escape' }), [{ type: 'setExpanded', expanded: false }])
+  assert.deepEqual(d.send({ type: 'escape' }), [{ type: 'setView', view: 'bar' }])
   assert.equal(d.state.text, '')
   d.type('   ')
   assert.deepEqual(d.send({ type: 'escape' }), [], 'white space only: cleared, no hide')
@@ -629,14 +820,25 @@ scenario('Escape clears a non-empty input, else hides', () => {
 scenario('shown starts a session, focuses, and reruns a non-empty query', () => {
   const d = new Driver()
   const focus = d.state.signals.focus
-  assert.deepEqual(d.send({ type: 'shown' }), [], 'empty query: nothing sent')
+  assert.deepEqual(
+    d.send({ type: 'shown' }),
+    [
+      { type: 'startGate', session: 1, ms: ALERT_DELAY_MS },
+      { type: 'probe', seq: 1 },
+    ],
+    'empty query: no search, the gate and a probe',
+  )
   assert.equal(d.state.session, 1)
   assert.equal(d.state.signals.focus, focus + 1)
+  d.send({ type: 'service', probe: { seq: 1, state: 'ok' } })
   d.type('a')
   d.ok(d.seq, A)
   d.send({ type: 'hidden' })
   const effects = d.send({ type: 'shown' })
-  assert.deepEqual(effects, [{ type: 'search', text: 'a', seq: 2, settled: false }])
+  assert.deepEqual(effects, [
+    { type: 'startGate', session: 2, ms: ALERT_DELAY_MS },
+    { type: 'search', text: 'a', seq: 2, settled: false },
+  ])
   assert.equal(d.state.session, 2)
   assert.equal(d.state.revision, 1, 'same revision')
   assert.equal(rowsAreCurrent(d.state), true, 'the rows shown are still current')
@@ -737,7 +939,7 @@ scenario('a flag edited before the caret stays text; pasted flags are all chippe
   assert.equal(e.state.text, 'report ')
 })
 
-scenario('an invalid value or an empty intersection is a muted row, and nothing is sent', () => {
+scenario('an invalid value is an error row over stale rows, an empty intersection an info row; nothing is sent', () => {
   const d = new Driver()
   d.type('a')
   d.ok(d.seq, A)
@@ -751,8 +953,10 @@ scenario('an invalid value or an empty intersection is a muted row, and nothing 
   const before = d.state.lastSeq
   assert.deepEqual(searches(d.type('a :size >1XB ', invalid)), [])
   assert.equal(d.state.lastSeq, before)
-  assert.equal(d.state.shown?.status, 'invalid')
-  assert.equal(d.state.shown?.message, ':size >1XB: unknown size unit')
+  assert.deepEqual(notices(d.state), [{ kind: 'error', message: ':size >1XB: unknown size unit' }])
+  assert.deepEqual(d.paths, A, 'the rows of the last valid query stay')
+  assert.equal(isStale(d.state), true)
+  assert.equal(d.state.selected, -1, 'with nothing selected')
   assert.equal(isExpanded(d.state), true)
   assert.equal(wantsRetry(d.state), false)
   const note = 'The type pdf is not in the image category, so nothing can match.'
@@ -764,11 +968,12 @@ scenario('an invalid value or an empty intersection is a muted row, and nothing 
   })
   assert.deepEqual(searches(d.type('a :kind image :type pdf', noMatch)), [])
   assert.deepEqual(d.paths, [])
-  assert.equal(d.state.shown?.message, note, 'the note is the muted row')
-  assert.equal(footerNote(d.state), null, 'and not the footer too')
+  assert.deepEqual(notices(d.state), [{ kind: 'info', message: note }], 'the note is an info row')
+  assert.equal(emptyMessage(d.state), NO_MATCHES, 'over the muted "No matches" row')
+  assert.equal(isStale(d.state), false)
 })
 
-scenario('a note shows in the footer while rows are shown', () => {
+scenario('a note is an info row over the rows, which stay current', () => {
   const d = new Driver()
   const message = ':kind is given more than once; the last one counts.'
   const noted = (full: string): ParseView => ({
@@ -777,8 +982,10 @@ scenario('a note shows in the footer while rows are shown', () => {
   })
   d.type('a :kind file :kind dir', noted)
   d.ok(d.seq, A)
-  assert.deepEqual(footerNote(d.state), { first: message, all: [message] })
-  assert.equal(footerWarning(d.state), null, 'a note is not a warning')
+  assert.deepEqual(notices(d.state), [{ kind: 'info', message }])
+  assert.equal(isStale(d.state), false)
+  assert.equal(rowsAreCurrent(d.state), true)
+  assert.deepEqual(opens(d.send({ type: 'enter' })), [A[0]], 'Enter passes the note by')
 })
 
 scenario('a draft with a problem settles after the pause, then shows it', () => {
@@ -798,7 +1005,7 @@ scenario('a draft with a problem settles after the pause, then shows it', () => 
     notes: [],
     completion: null,
   }))
-  assert.equal(d.state.shown?.message, ':modified >=2026-: invalid date')
+  assert.deepEqual(notices(d.state), [{ kind: 'error', message: ':modified >=2026-: invalid date' }])
   assert.equal(settleDelay(d.state), null, 'settled once')
   // Typing on starts over.
   d.type('report :modified >=2026-0', parse)

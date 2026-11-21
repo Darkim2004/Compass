@@ -17,6 +17,8 @@ interface ResultRowProps {
   entry: Entry
   index: number
   selected: boolean
+  /** The row answers the last valid query, not the text as it is (issue #21): dimmed unless selected. */
+  stale: boolean
   onHover: (index: number) => void
   onOpen: (index: number) => void
 }
@@ -74,7 +76,7 @@ function RowIcon({ entry }: { entry: Entry }) {
   )
 }
 
-export const ResultRow = memo(function ResultRow({ entry, index, selected, onHover, onOpen }: ResultRowProps) {
+export const ResultRow = memo(function ResultRow({ entry, index, selected, stale, onHover, onOpen }: ResultRowProps) {
   // An app row's path is its launch name in the Shell's app list: no folder to show.
   const parent = entry.app === true ? '' : parentPath(entry.path)
   const { head, tail } = splitForEllipsis(parent)
@@ -91,7 +93,7 @@ export const ResultRow = memo(function ResultRow({ entry, index, selected, onHov
       aria-selected={selected}
       onMouseMove={onMouseMove}
       onClick={() => onOpen(index)}
-      className={`squircle mx-2 flex h-row cursor-default items-center gap-3 px-3 [--r:8px] ${selected ? 'bg-selection' : ''}`}
+      className={`squircle mx-2 flex h-row cursor-default items-center gap-3 px-3 [--r:8px] ${selected ? 'bg-selection' : stale ? 'opacity-55' : ''}`}
     >
       <RowIcon entry={entry} />
       <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">

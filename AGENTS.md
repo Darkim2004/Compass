@@ -141,6 +141,16 @@ index lock. Long work checks the stop flag.
   of used values is `%LOCALAPPDATA%\Compass\ui-history.json`, on by default
   (`history`), cleared from the tray, 200 values per flag, recorded only when
   an action runs on a result.
+- Errors and the unreachable service (user decisions, 2026-11-21): a service
+  that cannot be reached is the fatal screen, whatever is typed and even when
+  apps would match (the launcher has no apps-only answer); the page decides
+  by the condition's severity and code, never by message text, and a `probe`
+  uses the existing `Status` request, not a new pipe operation. An invalid
+  value or a failed search keeps the last valid query's rows, dimmed, with
+  nothing selected. The footer is the gear and the key hints only; nothing in
+  the window says the index is incomplete or still indexing until the Details
+  view (#70) exists. Notes about typed flags are info rows above the results,
+  not options of the list.
 - Shell icons and actions never block the rows or the UI thread.
 
 ## Implementing, testing and validating

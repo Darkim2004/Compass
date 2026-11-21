@@ -69,7 +69,7 @@ for (let round = 0; round < 6; round++) {
   if (round > 0) bursts.push(ms)
 }
 console.log('burst of 7 keystrokes 15 ms apart: last keystroke to paint', bursts.map((b) => b.last.toFixed(1)).join(', '), 'ms; first keystroke to final paint', bursts.map((b) => b.total.toFixed(0)).join(', '), 'ms')
-const info = await p.eval(`JSON.stringify({ dpr: devicePixelRatio, rows: document.querySelectorAll('[role=option]').length, warning: window.__compass.state().footerWarning })`)
+const info = await p.eval(`JSON.stringify({ dpr: devicePixelRatio, rows: document.querySelectorAll('[role=option]').length, notices: window.__compass.state().notices })`)
 console.log(info)
 await p.eval(`window.__compass.replay([''])`)
 p.close()

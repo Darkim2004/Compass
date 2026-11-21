@@ -9,12 +9,12 @@ use crate::folders::Folders;
 use crate::history::{self, History};
 use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
 use crate::query_syntax::{self, View};
-use crate::search::{self, Options, Searcher};
+use crate::search::{self, Answer, Options, Searcher};
 use crate::settings::{self, Settings};
 use crate::shell_icon::Icons;
 use compass_core::condition::code;
 use compass_core::Severity;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -65,19 +65,30 @@ struct Appearance {
     backdrop: bool,
 }
 
-/// Whether the window shows results below the bar, and how tall it then is
-/// on the monitor it was last placed on (logical px).
+/// What the window shows below the bar: nothing, the results, or the alert
+/// for an unreachable service (issue #21). The page names it in `set_view`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WindowView {
+    Bar,
+    Results,
+    Alert,
+}
+
+/// The window's view, and how tall the results and the alert are on the
+/// monitor it was last placed on (logical px).
 struct Geometry {
-    expanded: bool,
+    view: WindowView,
     expanded_height: f64,
+    alert_height: f64,
 }
 
 impl Geometry {
     fn height(&self) -> f64 {
-        if self.expanded {
-            self.expanded_height
-        } else {
-            BAR_HEIGHT
+        match self.view {
+            WindowView::Bar => BAR_HEIGHT,
+            WindowView::Results => self.expanded_height,
+            WindowView::Alert => self.alert_height,
         }
     }
 }
@@ -149,8 +160,9 @@ pub fn run() {
             hide,
             appearance,
             search,
+            probe,
             parse,
-            set_expanded,
+            set_view,
             open,
             reveal,
             copy_path,
@@ -196,8 +208,9 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     });
 
     app.manage(Mutex::new(Geometry {
-        expanded: false,
+        view: WindowView::Bar,
         expanded_height: layout::expanded_height(layout::MAX_ROWS),
+        alert_height: layout::ALERT_HEIGHT,
     }));
     let options = Options {
         limit: settings.limit,
@@ -228,8 +241,11 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
                 .map(CatalogHandle::current)
                 .unwrap_or_default()
         },
-        move |reply| {
-            let _ = page.emit("compass://results", reply);
+        move |answer| {
+            let _ = match answer {
+                Answer::Search(reply) => page.emit("compass://results", reply),
+                Answer::Service(reply) => page.emit("compass://service", reply),
+            };
         },
     ) {
         Ok(searcher) => {
@@ -580,10 +596,10 @@ impl Hide for tauri::Window {
 
 /// Put the window on the monitor under the cursor, centred horizontally.
 ///
-/// It is positioned as if expanded, with as many rows as that monitor's
-/// work area allows, and sized for what it shows now (the bar alone, or bar,
-/// rows and footer). So the bar is at the same place in both states, and
-/// expanding never pushes the window off the screen.
+/// It is positioned from the taller of its expanded and alert heights, the
+/// expanded one with as many rows as that monitor's work area allows, and
+/// sized for what it shows now (`WindowView`). So the bar is at the same
+/// place in every view, and no view pushes the window off the screen.
 fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     let cursor = app.cursor_position()?;
     let monitor = match app.monitor_from_point(cursor.x, cursor.y)? {
@@ -596,21 +612,23 @@ fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
     let physical = |logical: f64| (logical * scale).round() as u32;
-    let rows = layout::fitted_rows(f64::from(area.size.height) / scale);
-    let expanded_height = layout::expanded_height(rows);
+    let area_height = f64::from(area.size.height) / scale;
+    let expanded_height = layout::expanded_height(layout::fitted_rows(area_height));
+    let alert_height = layout::alert_height(area_height);
     let (x, y) = layout::window_position(
         area.position.x,
         area.position.y,
         area.size.width,
         area.size.height,
         physical(WIDTH),
-        physical(expanded_height),
+        physical(layout::placement_height(area_height)),
         physical(MARGIN),
     );
     let height = {
         let geometry = app.state::<Mutex<Geometry>>();
         let mut geometry = geometry.lock().unwrap_or_else(|lock| lock.into_inner());
         geometry.expanded_height = expanded_height;
+        geometry.alert_height = alert_height;
         geometry.height()
     };
     window.set_position(PhysicalPosition::new(x, y))?;
@@ -762,6 +780,16 @@ fn search(searcher: State<'_, Searcher>, text: String, seq: u64, settled: Option
     searcher.submit(seq, text, settled.unwrap_or(false));
 }
 
+/// Ask whether the service answers (issue #21). The answer is the event
+/// `compass://service` carrying the same `seq`: `{ seq, state: "ok" }`, or
+/// `{ seq, state: "down", severity, code, message }`. A probe overtaken by
+/// a newer one before it started is never answered, and a waiting search
+/// goes first.
+#[tauri::command]
+fn probe(searcher: State<'_, Searcher>, seq: u64) {
+    searcher.probe(seq);
+}
+
 /// How long a parse waits for a parent folder's listing it does not have
 /// yet; past it the bar has no folder suggestion until the listing arrives.
 const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
@@ -866,20 +894,20 @@ async fn parse(bar: State<'_, Bar>, text: String, settled: bool) -> Result<View,
     Ok(View::new(&text, parsed, completion))
 }
 
-/// Show the results below the bar, or the bar alone. The top stays where
-/// `place` put it.
+/// Show the results or the alert below the bar, or the bar alone. The top
+/// stays where `place` put it.
 #[tauri::command]
-fn set_expanded(
+fn set_view(
     window: WebviewWindow,
     geometry: State<'_, Mutex<Geometry>>,
-    expanded: bool,
+    view: WindowView,
 ) -> Result<(), String> {
     let height = {
         let mut geometry = geometry.lock().unwrap_or_else(|lock| lock.into_inner());
-        if geometry.expanded == expanded {
+        if geometry.view == view {
             return Ok(());
         }
-        geometry.expanded = expanded;
+        geometry.view = view;
         geometry.height()
     };
     set_fixed_size(&window, height).map_err(|error| error.to_string())
