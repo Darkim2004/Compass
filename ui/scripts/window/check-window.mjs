@@ -117,8 +117,16 @@ s = await p.set('zzzzqqqq')
 m = await metrics()
 check(s.status === 'ok' && s.rows.length === 0 && m.status === 'No matches', 'no results: a muted "No matches" row', m.status)
 s = await p.set('hidden-notes')
-const dim = await p.eval(`getComputedStyle(document.querySelector('#compass-row-0 span')).opacity`)
-check(s.rows.length === 1 && Number(dim) < 1, 'a hidden file shows its name at lower opacity', dim)
+// The muted text colour, resolved the same way as the name's.
+const dim = await p.eval(`(() => {
+  const muted = document.createElement('span')
+  muted.className = 'text-muted'
+  document.body.append(muted)
+  const expected = getComputedStyle(muted).color
+  muted.remove()
+  return { name: getComputedStyle(document.querySelector('#compass-row-0 span')).color, expected }
+})()`)
+check(s.rows.length === 1 && dim.name === dim.expected, 'a hidden file shows its name in the muted colour', dim)
 
 // Wildcards go through with fuzzy off.
 s = await p.set('*.pdf')
