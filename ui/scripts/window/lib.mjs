@@ -38,7 +38,7 @@ export async function connect(port = PORT) {
       waiting.set(id, (message) => (message.error ? reject(new Error(JSON.stringify(message.error))) : resolve(message.result)))
       socket.send(JSON.stringify({ id, method, params }))
     })
-  const KEYS = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, PageDown: 34, PageUp: 33, Tab: 9, Backspace: 8, c: 67 }
+  const KEYS = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Delete: 46, PageDown: 34, PageUp: 33, Tab: 9, Backspace: 8, c: 67 }
   const api = {
     send,
     close: () => socket.close(),
