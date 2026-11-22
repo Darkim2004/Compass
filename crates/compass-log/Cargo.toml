@@ -1,6 +1,6 @@
 [package]
 name = "compass-log"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 license = "MIT"
 description = "Size-capped, rotating log file shared by the Compass service and launcher"

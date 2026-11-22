@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Compass",
-  "version": "0.1.0",
   "identifier": "dev.compass.launcher",
   "mainBinaryName": "compass-ui",
   "build": {
