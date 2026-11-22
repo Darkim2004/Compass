@@ -338,6 +338,78 @@ frame.
 **Not measured:** these numbers on the VM's index, the real hotkey and real
 typing (the page is driven directly), and other scaling than 200 %.
 
+## Launcher window: animated resize (2026-11-22)
+
+Issue #69 asked whether the window itself could grow from the bar to the
+results instead of jumping, and whether WebView2 needs the GPU for it. Three
+ways of resizing were built on an experiment branch, each run with and
+without `--disable-gpu`, and measured back to back.
+
+**Method.** `ui/scripts/window/resize.mjs` (DEVELOPMENT.md §4): FFmpeg's
+Desktop Duplication source records the window at the monitor's rate over a
+solid green window, so that the Acrylic samples a known colour, while the page
+is driven through DevTools: 6 expansions (the bar to 8 rows, 56 to 432 px) and
+6 collapses per run. From each frame it reads the window's height and how
+much of it the page has painted (a column 5 px inside the left edge, against
+the steady expanded window; an unpainted part shows the backdrop through), and
+counts the refreshes during a transition that showed nothing new. The
+launcher's own log timed each step, `bench.mjs` gave keystroke-to-paint, and
+the memory cycle of the section above gave memory. The development machine at
+the console: Windows build 26300, 1920x1080 at 75 Hz, 100 %, dark theme, the
+fixture host of `start.ps1`.
+
+The three ways:
+
+- **Instant**: the window takes its height in one `set_size`, as it did.
+- **Stepped**: a worker thread resizes the window once per DWM frame
+  (`DwmFlush`) for 150 ms; wry fits WebView2 to the window at every step, as
+  for any resize.
+- **Presized**: WebView2 is given the final height first and wry's `WM_SIZE`
+  is held back, so the page is laid out once and the window's edge only
+  uncovers it; then the same steps.
+
+| | Instant | Stepped | Presized |
+| --- | --- | --- | --- |
+| Expansion on screen | 1 to 2 frames | 142 to 149 ms | 142 to 147 ms |
+| Window with no page in it, expanding | all 377 px of the new part, for 1 to 2 frames, in 4 of 6 expansions | up to 211 to 239 px, in 9 to 10 frames of every expansion | none |
+| Refreshes with nothing new, per transition (of about 11) | – | 1.0 to 1.5 | 1.2 to 1.3 |
+| UI thread per step, at most | – | 2.4 to 3.4 ms | 1.3 to 1.7 ms |
+| Keystroke to paint, p95 (244 keystrokes) | 13.7 to 14.2 ms | 13.6 to 14.2 ms | 13.6 to 14.1 ms |
+| Page frames over 20 ms during transitions | 0 | 0 | 0 |
+
+Collapses showed no unpainted window in any mode. Each range spans the runs
+without and with the GPU; the GPU changed none of the rows. It did change
+memory (private bytes of the whole tree, two cycles each):
+
+| WebView2 | Shown, results | Hidden 30 s |
+| --- | ---: | ---: |
+| `--disable-gpu` | 127 to 186 MB | 121 to 124 MB |
+| With the GPU | 207 to 263 MB | 191 to 192 MB |
+
+So the GPU stays off. Stepped resizing leaves the page behind the window in
+every expansion. Presized resizing was clean in every frame and is what
+`resize.rs` does now. Laying the page out at the new height before the
+window grows also removes the flash of the instant resize. In the
+experiment the page dropped its rows before a presized collapse, so an empty
+panel shrank; the page now keeps them, fading, while the window closes over
+them.
+
+**The result, measured the same way** (`resize.mjs`, 6 of each), first with
+collapses still instant: expansions 138 ms on screen on average (146 at
+most), 1.2 refreshes with nothing new on average (2 at most), no unpainted
+window in any frame; collapses in one frame, clean; keystroke to paint p50
+13.2 ms, p95 14.5 ms, p99 15.2 ms. Then with collapses animated too:
+expansions 156 ms on average (160 at most), 1.5 refreshes with nothing new
+(2 at most); collapses 160 ms (173 at most), 1.3 (2 at most), the largest
+step 138 px; no unpainted window and no change in the bar's rows in any frame
+of either.
+
+**Not measured:** another scaling than 100 %, refresh rates above 75 Hz, the
+light theme, several monitors, Windows 10 (no Acrylic), the transitions of
+the fatal screen (272 px), a growth stopped half way, and a real index.
+Whether the refreshes with nothing new were on the screen or lost by the
+capture cannot be told from one capture method.
+
 ## Result after the compiled query (2026-11-11)
 
 Same machine and benchmark, before and after the query work (trigram

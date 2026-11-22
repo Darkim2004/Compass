@@ -1999,6 +1999,36 @@ TypeScript and Tailwind v4, in the system's WebView2.
   `fitted_rows` does the rows (never below the bar), and `placement_height`
   is the taller of the two views, the one `show` positions from. It is pure
   arithmetic, tested without a window.
+- `resize.rs` changes the window's height (issue #69). A shown window grows
+  or shrinks in 150 ms (`cubic-bezier(0.2, 0, 0, 1)`), with its top fixed and
+  its bottom edge moving over a page laid out once, at the taller of the two
+  heights; a size set while hidden (`place`) is taken at once. Wry fits
+  WebView2 to the window on every `WM_SIZE` (a subclass in wry 0.57), so a
+  window resized step by step would re-lay out the page at each step, and
+  the page lagged the window: measured, most frames of every expansion showed
+  window with no page in it (docs/BENCHMARKS.md). So, while the window
+  changes height, `shell.rs`'s subclass, installed after wry's and so called
+  first, swallows `WM_SIZE` (`holds_size`). Growing, WebView2's controller
+  and wry's container window are first given the final height
+  (`size_webview`, the controller kept at setup), and the window waits one
+  DWM frame for the page to paint; shrinking, WebView2 keeps its height and
+  the page keeps what it showed while the edge sweeps up over it (`App.tsx`,
+  §13.2). The window then moves a step per DWM frame (`DwmFlush`). The end
+  sets the fixed size and sends the window its own `WM_SIZE` again, so that
+  wry fits WebView2 to it. The steps run on the UI thread, which owns the
+  window and the controller: a worker thread only waits for the frames and
+  posts them, so a step, a resize the other way and a hide never interleave,
+  and a newer resize stops an older one (`GENERATION`) and starts from the
+  height the window has. Without Windows' animation effects
+  (`SPI_GETCLIENTAREAANIMATION`, also what WebView2 reports as
+  `prefers-reduced-motion`) the window takes its height at once (growing,
+  after that frame); without the subclass it resizes at once, as before. The
+  order fixes the instant resize too, which in most expansions showed the
+  grown window a frame or two before the page painted in it. This relies on
+  how wry sizes WebView2: check it again (`ui/scripts/window/resize.mjs`)
+  after a Tauri or wry upgrade. The page sees its new height (`innerHeight`)
+  only at the end of a shrink, so the window scripts read heights through
+  `settled` (`lib.mjs`).
 - `query_syntax.rs` reads the flags out of the typed text (issue #60). It is
   pure (today's date, the profile folder and the settings are passed in as a
   `Context`) and returns a `Parsed`: the `Plan`, the flags with their byte
@@ -2205,9 +2235,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
     command a lone Alt press and release sends: the window has no menu, and
     the menu mode it entered swallowed the next key, so an Alt press that
     reached the shown window (a second Alt during the Alt+Space hotkey) lost
-    the first character typed (#44). `remove_border` clears both the DWM border
-    colour and the caption colour: the accent showed on the edges and as a
-    1 px line at the top;
+    the first character typed (#44). The same subclass also holds back
+    `WM_SIZE` while the window changes height (`resize.rs`, above). `remove_border`
+    clears both the DWM border colour and the caption colour: the accent
+    showed on the edges and as a 1 px line at the top;
   - it hides on focus loss and when closing is requested (the close is
     prevented, so the window stays resident). Every hide goes through
     `hide_window`, which emits `compass://hidden` so that the page stops
@@ -2240,7 +2271,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `history` is off, and the folder lister); `probe` asks the `Searcher`
     whether the service answers (answered as `compass://service`);
     `set_view` resizes the window between the bar, the bar plus rows and
-    footer, and the bar plus the alert; `open`, `reveal`
+    footer, and the bar plus the alert (`resize.rs`, above); `open`, `reveal`
     and `copy_path` run an `actions` function on a blocking thread and hide
     the window when it worked, or reject with the reason when it did not;
     when it worked and the page named the search's text, the values that
@@ -2435,9 +2466,15 @@ a small store runs what it asks for, and the components only draw.
   “…”" above stale rows; `ResultRow` draws a stale row one text token down
   (name muted, path and type faint) with its icon at 55 % opacity, unless
   selected, so its text keeps 4.5:1. `ResultRow` is a 40 px row; selected,
-  it has the `--selection` tint and a 3 by 16 px bar at its leading edge in
-  `--selection-edge` (at least 3:1 against the row and the tint, which alone
-  is 1.2-1.3:1; `Highlight` in high contrast mode, which drops the tint): icon, name
+  it has the `--selection` tint at once, and a 3 by 16 px bar at its leading
+  edge in `--selection-edge` (at least 3:1 against the row and the tint,
+  which alone is 1.2-1.3:1; `Highlight` in high contrast mode, which drops
+  the tint). The bar is one for the list (`SelectionBar` in `ResultList`),
+  which travels to the selected row in 150 ms (`cubic-bezier(0.2, 0, 0, 1)`),
+  for the arrows, the page keys and the pointer alike, so that the eye
+  follows where the selection went; it jumps when the rows are replaced (a
+  new answer, or the same rows refreshed) and appears in place when there was
+  no selection. A row holds its icon, name
   (dimmed for hidden or system files, which also say `Hidden` or `System`
   beside the type, so they are not told by colour alone; applications and shortcuts are shown without `.exe`, `.lnk`,
   `.url` and `.appref-ms`, by `displayName` and `HIDDEN_EXTENSIONS` in
@@ -2460,7 +2497,8 @@ a small store runs what it asks for, and the components only draw.
   its service."; any other: "Compass couldn't connect to its service. Retry
   in a moment."), up to two lines and selectable, the service's own message
   as its tooltip, never shown otherwise, and a Retry button with the Enter
-  keycap. It is also shown for
+  keycap, which gives way under a press (scale 0.96, 150 ms): it stays on
+  screen after the click. It is also shown for
   an empty query, once the gate has opened.
 - Icons. `icons/` resolves a row's icon from the file name (`index.ts`): exact
   name, then extension (the longest compound first), then, for folders, the
@@ -2474,8 +2512,10 @@ a small store runs what it asks for, and the components only draw.
   .url .appref-ms .ico .msi .cpl .scr`) and drive roots, `nativeIcons.ts` and
   `visibility.ts` (an `IntersectionObserver` on the list) ask the `icon://`
   scheme for the shell icon only when the row becomes visible, once per URL,
-  and keep the theme icon if it fails. `scripts/check-icons.ts` checks the
-  lookup and the labels.
+  and keep the theme icon if it fails. A shell icon that arrives after its
+  row cross-fades over the theme icon in 150 ms (`RowIcon`, `.icon-swap`);
+  one already loaded when the row appears shows at once.
+  `scripts/check-icons.ts` checks the lookup and the labels.
 - `measure.ts` installs `window.__compass`, with `replay(texts)` (sets each
   text through the page's own change handler and times it to the paint of its
   reply) and `state()` (a snapshot: among others the `view`, `rows` as listed,
@@ -2486,6 +2526,23 @@ a small store runs what it asks for, and the components only draw.
   (Segoe UI Variable) and the sizes as Tailwind theme values. The page
   background is transparent so the backdrop shows through, with a translucent
   tint laid over it.
+- Motion (issue #69) is CSS in `theme.css`, with transitions for state that
+  can change back and keyframes only for content that appears once. What is
+  seen most often moves least: typing, the completion, chips, notices, stale
+  rows, the row tint and hovers change at once. The content below the bar
+  fades and drops in from it as the window grows (`expand-in`, 120 ms, 6 px;
+  the rarer fatal screen `alert-in`, 200 ms, 8 px). When the view goes back
+  to the bar, `App` keeps drawing the last results or fatal screen (`Below`,
+  inert) while they fade out (`collapse-out`, 150 ms) and the window's edge
+  sweeps up over them, and drops them after `LEAVE_MS`; a view that comes
+  back before that fades in again from where the fade had got to
+  (`come-back`) rather than entering anew. The chip popover fades in and
+  grows from 0.97 out of its `+N` chip (`popover-in`, 150 ms, the origin
+  inline); closed, `SearchBar` keeps it, inert and without its id, while it
+  fades out without shrinking (`popover-out`, 100 ms). The selection bar
+  travels, the Retry button presses and shell icons cross-fade, as above.
+  Under `prefers-reduced-motion` only fades remain: nothing moves or scales,
+  and the bar jumps (the press scale stays, as brief feedback).
 
 ### 13.3 Between page and Rust
 
@@ -2500,7 +2557,7 @@ pins it). Commands report a failure by rejecting with a plain string.
 | `search` (command) | page to Rust | `{ text, seq, settled }`: the full text, parsed again by the worker as the page's parse saw it (`settled` absent means false). Returns at once; the answer comes as `compass://results` with the same `seq`. A request overtaken before it started is never answered. |
 | `parse` (command) | page to Rust | `{ text, settled }`. Returns the `View` of §13.1 (`query_syntax.rs`): `status` (`search` with its `key`, `nothing`, `no_match`, `invalid` with its `message`), `flags` (UTF-16 `start` and `end`, `chip`, `finished`, `draft`, `problem`), `notes` and `completion`. |
 | `probe` (command) | page to Rust | `{ seq }`. Ask whether the service answers, with `Request::Status` and the same 2 s deadline as a search. Returns at once; the answer comes as `compass://service` with the same `seq`. A probe overtaken before it started is never answered; a waiting search runs first. |
-| `set_view` (command) | page to Rust | `{ view }`: `bar`, `results` or `alert`. Size the window as the bar alone (56 px), as bar, rows and footer, or as bar and the fatal screen (272 px); the top stays where `show` put it. |
+| `set_view` (command) | page to Rust | `{ view }`: `bar`, `results` or `alert`. Size the window as the bar alone (56 px), as bar, rows and footer, or as bar and the fatal screen (272 px); the top stays where `show` put it. The window grows or shrinks to it over 150 ms (`resize.rs`). |
 | `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path, query }`: `query` is the text of the search the row came from, or null. Resolve once the action has worked (the window is then hidden, and the values the search used are recorded in the history); reject with a sentence for the error row. |
 | `open_settings` (command) | page to Rust | No payload. Open `ui-settings.json` (the footer's gear; the tray has the same item). |
 | `compass://shown` (event) | Rust to page | No payload. The window was just shown: focus the input and select the query, search it again. |
