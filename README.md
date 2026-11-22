@@ -69,14 +69,15 @@ never reads or exposes file contents.
 ## Quick start
 
 1. [Build](#building-from-source) Compass, or obtain `compass.exe` and
-   `compass-service.exe` (keep both files in the same folder).
+   `compass-service.exe` (keep both files in the same folder, with the
+   [launcher](#launcher-preview)'s `compass-ui.exe` if you want it).
 2. Open an **administrator** terminal in that folder and run:
 
    ```powershell
    .\compass.exe service install
    ```
 
-   This copies both programs to `C:\Program Files\Compass`, registers the
+   This copies the programs to `C:\Program Files\Compass`, registers the
    `CompassIndexService` Windows service (automatic start, restarts on
    failure) and starts it. By default every fixed drive with a drive letter is
    indexed. To index only some folders, install with
@@ -518,11 +519,11 @@ administrator terminal:
 
 | Command | Effect |
 | --- | --- |
-| `compass service install` | install, configure and start the service, and add `C:\Program Files\Compass` to the system `PATH` |
+| `compass service install` | install, configure and start the service, and add `C:\Program Files\Compass` to the system `PATH`; the CLI and the [launcher](#launcher-preview) are installed too when they are beside it |
 | `compass service install --no-start` | install and configure, but do not start, so you can write `config.json` first (it still starts automatically at the next boot) |
 | `compass service start` / `stop` | start or stop the service |
 | `compass service uninstall` | remove the service; the programs in `C:\Program Files\Compass` (and their `PATH` entry) and the data in `%ProgramData%\Compass` (index, configuration, logs) are kept |
-| `compass service uninstall --purge` | remove the service, the programs, their `PATH` entry and all its data |
+| `compass service uninstall --purge` | remove the service, the programs, their `PATH` entry and all its data; close the running launchers and remove their start-at-login entry for every signed-in user; delete your own launcher settings, history and logs (other users' are kept) |
 | `compass index rebuild` | discard the current index and rescan everything |
 | `compass status` | show index status (no elevation needed) |
 
@@ -711,7 +712,12 @@ ui\node_modules\.bin\tauri build --no-bundle
 ```
 
 This writes `target\release\compass-ui.exe`. [DEVELOPMENT.md](DEVELOPMENT.md)
-has the development run and the details. There is no installer yet.
+has the development run and the details. To install it, put it beside
+`compass.exe` and `compass-service.exe` and run `compass service install`
+(see [Quick start](#quick-start)): it is copied to `C:\Program Files\Compass`
+with them. Each user starts it once (`C:\Program Files\Compass\compass-ui.exe`);
+from then on it starts at their login, hidden in the tray, unless `autostart`
+is `false`.
 
 Settings are in `%APPDATA%\Compass\ui-settings.json`, created with the
 defaults on first start. Changes apply at the next start. A missing or invalid
@@ -735,7 +741,7 @@ the file), and the `history` setting turns it off.
 | `hotkey` | `"Alt+Space"` | Shortcut that shows the bar, such as `Ctrl+Shift+K`; `Win` is accepted for the Windows key. If it cannot be registered, `Win+Alt+Space` and then `Ctrl+Alt+Space` are tried, and a notification says which is active. |
 | `theme` | `"system"` | `"system"` follows Windows; `"light"` or `"dark"` forces one. |
 | `limit` | `50` | Results asked of the service per search, 1 to 200 (a larger value becomes 200 and is reported). |
-| `autostart` | `true` | Start at login, hidden in the tray. Applies only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`), so it has no effect yet. |
+| `autostart` | `true` | Start at your login, hidden in the tray. It applies to your account only, and only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). If you switch Compass off in Task Manager's or Settings' startup apps, it stays off; `false` removes the entry. |
 | `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. `:fuzzy` and `:no-fuzzy` override it for one search. |
 | `history` | `true` | Remember the values used with `:type`, `:kind` and `:in`, to suggest them first. `false` neither records nor reads the history, and leaves its file alone. |
 

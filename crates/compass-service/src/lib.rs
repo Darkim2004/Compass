@@ -25,6 +25,10 @@ use self::unsupported as platform;
 #[cfg(windows)]
 use self::windows as platform;
 
+/// The launcher's per-user start-at-login entry, shared by the launcher
+/// (which writes it) and the installation (which removes it).
+#[cfg(windows)]
+pub use self::windows::startup;
 pub use launch::{
     parse_launch_args, parse_service_command, service_launch_arguments, Launch, ServiceCommand,
     SERVICE_LAUNCH_ARGUMENT,

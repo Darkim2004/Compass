@@ -2,8 +2,10 @@
 
 use super::config::data_dir;
 use super::path_env::{add_to_machine_path, remove_from_machine_path};
+use super::running::end_running;
 use super::scope::path_eq;
 use super::security::{is_administrator, protect_directory};
+use super::startup::{self, LAUNCHER_EXECUTABLE};
 use super::{wide, SERVICE_DISPLAY_NAME, SERVICE_NAME};
 use crate::{service_launch_arguments, ServiceCommand};
 use anyhow::{anyhow, bail, Context, Result};
@@ -62,8 +64,19 @@ pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
             }
             let current = std::env::current_exe().ok();
             let install_dir = install_dir()?;
+            messages.extend(remove_launcher(&install_dir.join(LAUNCHER_EXECUTABLE)));
             for dir in [install_dir.clone(), data_dir(false)?] {
                 messages.extend(purge_directory(&dir, current.as_deref())?);
+            }
+            // Only this account's own launcher files; other users' are
+            // never touched.
+            for dir in launcher_data_dirs() {
+                match purge_directory(&dir, None) {
+                    Ok(message) => messages.extend(message),
+                    Err(err) => {
+                        messages.push(format!("could not remove {}: {err:#}", dir.display()))
+                    }
+                }
             }
             // A plain uninstall keeps the programs, so their PATH entry
             // stays valid; a purge removes both.
@@ -113,6 +126,64 @@ fn installed<S>(opened: std::result::Result<S, windows_service::Error>) -> Resul
         }
         Err(err) => Err(err).context("open Compass service"),
     }
+}
+
+/// Before the launcher's executable is deleted: end the launchers running
+/// from it, in every session, and remove its startup entry from every
+/// signed-in user's hive. Failures are reported, not fatal: the purge goes
+/// on, and an entry left behind starts a program that no longer exists.
+fn remove_launcher(launcher: &Path) -> Vec<String> {
+    let mut messages = Vec::new();
+    match end_running(launcher) {
+        Ok(ended) => {
+            if ended.ended > 0 {
+                messages.push(format!("closed {} running launcher(s)", ended.ended));
+            }
+            messages.extend(
+                ended
+                    .failures
+                    .iter()
+                    .map(|failure| format!("could not close a running launcher ({failure})")),
+            );
+        }
+        Err(err) => messages.push(format!("could not look for running launchers: {err}")),
+    }
+    match startup::remove_for_loaded_users(launcher) {
+        Ok(removal) => {
+            if removal.removed > 0 {
+                messages.push(format!(
+                    "removed the launcher's startup entry of {} signed-in user(s)",
+                    removal.removed
+                ));
+            }
+            messages.extend(removal.failures.iter().map(|failure| {
+                format!("could not check a user's launcher startup entry ({failure})")
+            }));
+        }
+        Err(err) => messages.push(format!(
+            "could not remove the launcher's startup entries: {err:#}"
+        )),
+    }
+    messages
+}
+
+/// The current account's launcher files: settings (`%APPDATA%\Compass`),
+/// history and logs (`%LOCALAPPDATA%\Compass`) and WebView2's data
+/// (`%LOCALAPPDATA%\dev.compass.launcher`).
+fn launcher_data_dirs() -> Vec<PathBuf> {
+    let under = |variable: &str, name: &str| {
+        std::env::var_os(variable)
+            .filter(|base| !base.is_empty())
+            .map(|base| Path::new(&base).join(name))
+    };
+    [
+        under("APPDATA", "Compass"),
+        under("LOCALAPPDATA", "Compass"),
+        under("LOCALAPPDATA", startup::LAUNCHER_ID),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn install_dir() -> Result<PathBuf> {
@@ -280,13 +351,36 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
         std::fs::copy(&source_service, &service_exe)
             .with_context(|| format!("copy service to {}", service_exe.display()))?;
     }
-    // The CLI is optional: a distribution may ship only the service.
+    // The CLI and the launcher are optional: a distribution may ship only
+    // the service.
     let source_cli = distribution_executable(&current, "compass.exe").filter(|cli| cli.is_file());
     if let Some(cli) = source_cli {
         let target = install_dir.join("compass.exe");
         if cli != target {
             std::fs::copy(cli, target).context("copy Compass CLI")?;
         }
+    }
+    let mut messages = Vec::new();
+    let source_launcher = distribution_executable(&current, LAUNCHER_EXECUTABLE)
+        .filter(|launcher| launcher.is_file());
+    if let Some(launcher) = source_launcher {
+        let target = install_dir.join(LAUNCHER_EXECUTABLE);
+        if !path_eq(&launcher, &target) {
+            // Kept by a plain uninstall, an older launcher may still run.
+            if let Ok(ended) = end_running(&target) {
+                if ended.ended > 0 {
+                    messages.push(format!(
+                        "closed {} running launcher(s) to replace it",
+                        ended.ended
+                    ));
+                }
+            }
+            std::fs::copy(&launcher, &target).context("copy the Compass launcher")?;
+        }
+        messages.push(format!(
+            "Installed the launcher, {}; once a user has started it, it starts at their login.",
+            target.display()
+        ));
     }
     let info = ServiceInfo {
         name: SERVICE_NAME.into(),
@@ -334,7 +428,6 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     protect_directory(&dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
     // The service works without it, so a failure is reported, not fatal.
-    let mut messages = Vec::new();
     match add_to_machine_path(&install_dir) {
         Ok(true) => messages.push(format!(
             "Added {} to the system PATH; `compass` works in terminals opened from now on.",
