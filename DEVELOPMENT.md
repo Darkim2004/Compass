@@ -383,8 +383,9 @@ volumes, and lets every local user search every indexed name. Test it on a
 and everything is discarded when it closes). Do not install it on your
 development machine just to run tests.
 
-A typical run, from an **elevated** terminal in the folder holding both
-release binaries:
+A typical run, from an **elevated** terminal in the folder holding the release
+binaries (`compass.exe`, `compass-service.exe` and, to test the launcher too,
+`compass-ui.exe`):
 
 ```powershell
 .\compass.exe service install --no-start            # register, but index nothing yet
@@ -429,7 +430,9 @@ Notes:
   The SCM restarts it after 5 s, then after 30 s on a second failure.
 - **`uninstall` without `--purge`** deliberately keeps
   `%ProgramFiles%\Compass` and `%ProgramData%\Compass` (the index database
-  with its journal positions, configuration, logs). `--purge` removes both.
+  with its journal positions, configuration, logs). `--purge` removes both;
+  it also ends the running launchers, removes their startup entry for every
+  signed-in user and deletes the purging account's own launcher files.
   When the running CLI is the installed copy, it is moved to `%TEMP%` and
   deleted at the next restart.
 

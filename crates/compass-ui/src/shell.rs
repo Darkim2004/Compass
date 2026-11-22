@@ -34,7 +34,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use windows::core::Interface;
 
 /// Given by the autostart entry: start hidden, in the tray.
-const HIDDEN_ARGUMENT: &str = "--hidden";
+const HIDDEN_ARGUMENT: &str = compass_service::startup::HIDDEN_ARGUMENT;
 /// Windows 11's first build; DWM Acrylic lags while resizing before it.
 const WINDOWS_11_BUILD: u32 = 22000;
 /// Set (to anything) to keep the window open when it loses focus, so that a
@@ -146,10 +146,6 @@ pub fn run() {
             |app, _arguments, _cwd| show(app),
         ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec![HIDDEN_ARGUMENT]),
-        ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         // Asynchronous: on Windows a synchronous handler runs on the UI
@@ -298,7 +294,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         )),
     }
     tray(app, active.as_deref(), settings.history)?;
-    sync_autostart(app, &settings, &mut notices);
+    sync_autostart(&settings, &mut notices);
 
     // The launcher works, with something less than asked for.
     if !notices.is_empty() {
@@ -463,10 +459,12 @@ fn tray_icon() -> tauri::Result<tauri::image::Image<'static>> {
     tauri::image::Image::from_bytes(bytes)
 }
 
-/// Start at login when the settings say so, and only for an installed copy
-/// (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`): a build run from
-/// `target` would otherwise register itself at every start.
-fn sync_autostart(app: &AppHandle, settings: &Settings, notices: &mut Vec<String>) {
+/// Start at login when the settings say so, for this user only (an `HKCU`
+/// entry, even when the launcher runs elevated), and only for an installed
+/// copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`): a build run
+/// from `target` would otherwise register itself at every start. An entry
+/// the user switched off in Task Manager stays off.
+fn sync_autostart(settings: &Settings, notices: &mut Vec<String>) {
     let installed_in: Vec<std::path::PathBuf> = [
         std::env::var_os("ProgramFiles").map(std::path::PathBuf::from),
         std::env::var_os("LOCALAPPDATA").map(|local| std::path::Path::new(&local).join("Programs")),
@@ -474,21 +472,15 @@ fn sync_autostart(app: &AppHandle, settings: &Settings, notices: &mut Vec<String
     .into_iter()
     .flatten()
     .collect();
-    let installed = std::env::current_exe()
-        .is_ok_and(|executable| settings::is_installed(&executable, &installed_in));
-    if !installed {
+    let Ok(executable) = std::env::current_exe() else {
+        return;
+    };
+    if !settings::is_installed(&executable, &installed_in) {
         return;
     }
-    use tauri_plugin_autostart::ManagerExt;
-    let manager = app.autolaunch();
-    let result = match manager.is_enabled() {
-        Ok(enabled) if enabled == settings.autostart => Ok(()),
-        Ok(_) if settings.autostart => manager.enable(),
-        Ok(_) => manager.disable(),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = result {
-        notices.push(format!("cannot change autostart at login: {error}"));
+    if let Err(error) = compass_service::startup::sync_current_user(&executable, settings.autostart)
+    {
+        notices.push(format!("cannot change autostart at login: {error:#}"));
     }
 }
 
@@ -1068,5 +1060,24 @@ mod tests {
             assert_eq!(arguments, DEFAULT, "{value:?}");
             assert!(problem.is_some(), "{value:?}");
         }
+    }
+
+    /// The service removes the launcher's startup entry, executable and
+    /// WebView2 data by these names, and the installer's shortcut carries the
+    /// identifier as the AppUserModelID that notifications are attributed to.
+    #[test]
+    fn the_shared_names_are_the_launchers() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            config["identifier"].as_str(),
+            Some(compass_service::startup::LAUNCHER_ID)
+        );
+        assert_eq!(
+            config["mainBinaryName"]
+                .as_str()
+                .map(|name| format!("{name}.exe")),
+            Some(compass_service::startup::LAUNCHER_EXECUTABLE.to_owned())
+        );
     }
 }

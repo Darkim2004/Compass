@@ -704,6 +704,7 @@ src/
 └── windows/
     ├── mod.rs        module list, constants, Handle, wide()
     │   host lifecycle ─ host.rs  config.rs  install.rs  path_env.rs
+    │                    startup.rs  running.rs
     │   IPC ──────────── client.rs  server.rs  security.rs
     │   index state ──── state.rs  delta.rs  scope.rs  persistence.rs
     │   indexing ─────── scanner.rs  seed.rs  journal.rs  volume.rs
@@ -828,8 +829,11 @@ messages for the caller to print.
 - **Install** requires that the service does not exist yet. It creates
   `C:\Program Files\Compass` with an ACL (SYSTEM and Administrators full
   control; Users read and execute), and copies `compass-service.exe` and,
-  when present, `compass.exe` next to it (`distribution_executable` finds
-  them). It then registers an auto-start LocalSystem service launched with
+  when present, `compass.exe` and the launcher's `compass-ui.exe` next to it
+  (`distribution_executable` finds them). A launcher still running from an
+  earlier copy (a plain uninstall keeps the programs) is ended first
+  (`running.rs`), since its executable cannot be overwritten while it runs.
+  It then registers an auto-start LocalSystem service launched with
   `--service`, and configures recovery (restart after 5 s, then after 30 s,
   failure count reset daily, also on non-crash failures). It creates and
   protects the data directory, and adds the install directory to the
@@ -841,9 +845,17 @@ messages for the caller to print.
 - **Uninstall** stops and deletes the service if it exists, keeping the
   install and data directories. When the service is already gone it still
   succeeds, and says that it is not installed.
-- **Uninstall `--purge`** then deletes both directories (`purge_directory`)
-  and the `PATH` entry; a plain uninstall keeps the entry, since it keeps the
-  programs.
+- **Uninstall `--purge`** first removes the launcher (`remove_launcher`):
+  it ends every launcher running from the install directory, in every
+  session, and removes its startup entry from every loaded user hive where
+  the entry starts that executable (`startup.rs`). It then deletes both
+  directories (`purge_directory`), the current account's own launcher files
+  (`%APPDATA%\Compass`, `%LOCALAPPDATA%\Compass` and the WebView2 folder
+  `%LOCALAPPDATA%\dev.compass.launcher`; other users' are never touched) and
+  the `PATH` entry. A plain uninstall keeps the programs, so it keeps the
+  `PATH` entry and the users' startup entries, which stay valid. A failure to
+  end a launcher or to remove an entry is reported as a message and does not
+  stop the purge.
   Deletion never follows junctions or symlinks out of them, and retries for
   about 3 s while the stopping service still holds its files. A running
   executable cannot be deleted, so when the CLI doing the purge is the
@@ -866,6 +878,35 @@ afterwards, pick it up. Terminals already open, and services (including an
 SSH server and its sessions), keep the environment they started with, until
 they restart or the machine reboots. A failure to edit `PATH` is reported as a
 message and does not fail the install or purge.
+
+**`startup.rs`** owns the launcher's start-at-login entry, and is public
+(`compass_service::startup`) because the launcher writes it. The entry is one
+value, named after the launcher's identifier `dev.compass.launcher` (never
+another program's "Compass"), in a user's
+`Software\Microsoft\Windows\CurrentVersion\Run`, with the quoted executable
+and `--hidden`. `sync_current_user` writes it under `HKCU` only, even for an
+elevated launcher, so there is never a machine-wide autostart and each user
+keeps their own choice; it rewrites the value only when it differs (a moved
+executable), and never touches `StartupApproved\Run`, where Task Manager and
+Settings record that the user switched the entry off. Turning `autostart` off
+removes both values. `remove_for_loaded_users` walks the hives under
+`HKEY_USERS` (signed-in users, and accounts a service holds loaded), skipping
+the `_Classes` hives, and removes the entry only where its command starts the
+executable being removed (compared as path identities). Profiles that are not
+loaded are never loaded or edited (user decision, 2026-11-22): their entry is
+left pointing at a missing program. `tauri-plugin-autostart` was replaced by
+this module because its `Dynamic` mode writes `HKLM` whenever the launcher
+runs elevated, writes the path unquoted, and re-enables an entry switched off
+in Task Manager at every start.
+
+**`running.rs`** ends the processes whose image is a given executable
+(`end_running`): a process snapshot gives the candidates by file name, the
+full image path (`QueryFullProcessImageNameW`) confirms each one, and it is
+terminated and waited for (5 s). Ending another user's process needs
+administrator rights, which every management command has. The processes are
+ended rather than asked to close: the Restart Manager's polite shutdown took
+about 30 s for a console program before it gave up, and the launcher keeps
+nothing in memory that a removal or an upgrade needs.
 
 ### 5.3 IPC: `client.rs`, `server.rs`, `security.rs`
 
@@ -1843,10 +1884,10 @@ module):
 | service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, that denied paths leave the index incomplete but resumable and settle when read, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the per-path schedule of the denied-path retry, a resumed index getting its saved unreadable paths back, denied paths saved as recovery state by a delta without marking the index not resumable, denied files saved as the unlisted folder that holds them, the host's exit code and code per cause, tree derivation over the index, hard-link bookkeeping (names adopted from the file layout only for known files), entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and the resumable mark, partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file, a file whose other name is outside the roots read from the file, names directly in a root not taken for second names), the scope note, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | log | The size cap and rotation to one old copy, and the line format with and without a code. |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
-| compass-ui | `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, only the newest waiting search and the newest waiting probe run (a search first), a probe tells an unreachable service from one that answers by the error's type, and a probe's reply serializes flat. `layout`: placement and fitting at several screen sizes and scales, and the alert's height and placement. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
+| compass-ui | `shell`: the identifier and main binary name in `tauri.conf.json` are the ones `compass_service::startup` uses. `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, only the newest waiting search and the newest waiting probe run (a search first), a probe tells an unreachable service from one that answers by the error's type, and a probe's reply serializes flat. `layout`: placement and fitting at several screen sizes and scales, and the alert's height and placement. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
 | ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 48 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry and its backoff, stale rows under an error, the fatal screen and its gate, the probe, what the status region says), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
 | launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, no menu mode on Alt, rows, keys, mouse, states, the error row, stale rows and arrow selection, failed actions, Esc, reopening; `keymenu.ps1` posts the window message a lone Alt press produces), `check-service.mjs` (the fatal screen: not running, an application query, an empty query, the bar before the screen on show, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
-| install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). |
+| install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). The launcher's startup entry: its quoted command and target, written once and followed when the executable moves, a Task Manager switch-off kept, both values removed when disabled, and removal only from user hives where it starts the removed executable, however that is spelled, leaving `_Classes` hives and other programs' values alone (against scratch keys). Ending the processes running from an executable, but not a namesake elsewhere. |
 
 `scripts/smoke-test.ps1` uses already-built binaries (`-BuildDir`, by default
 `target\debug`). It starts an isolated, hidden
@@ -2213,7 +2254,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     their paths), and catalog, tray, border and icon failures. It never
     records what is typed;
   - plugins: single-instance (first, so a second launch only shows the
-    window), global-shortcut, autostart, opener and notification; and the
+    window), global-shortcut, opener and notification; and the
     asynchronous `icon` URI scheme, handed to `shell_icon::Icons`;
   - the window comes from `tauri.conf.json` (hidden, undecorated,
     transparent, shadow, always on top, no taskbar button, 680x56 logical
@@ -2286,9 +2327,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
     the hotkey finally registered);
   - the tray (Show, Open settings file, Quit; left click shows) names the
     active hotkey in its tooltip;
-  - autostart (HKCU Run, argument `--hidden`) is synced to the setting only
-    for an installed copy; a launch without `--hidden` shows the window at
-    once;
+  - autostart (`compass_service::startup`: an `HKCU` Run entry with
+    `--hidden`) is synced to the setting only for an installed copy, and an
+    entry switched off in Task Manager stays off; a launch without
+    `--hidden` shows the window at once;
   - on Windows 11 (build 22000 or later) the window gets an Acrylic effect,
     and its theme is set when the settings force light or dark.
 - `tauri.conf.json` also sets the CSP, and `capabilities/default.json` grants
@@ -2743,8 +2785,9 @@ extraction, and its tests drive it with a fake one, without the Shell):
 - The list is plain DOM, so `limit` is at most 200.
 - Settings are read once at start. The settings file is the only settings
   interface: the gear opens it.
-- Autostart is registered only for an installed copy, and there is no
-  packaging, so it has no effect today.
+- Autostart is registered only for an installed copy, under `%ProgramFiles%`
+  (`compass service install`) or `%LOCALAPPDATA%\Programs`, and only once the
+  user has started the launcher there.
 - Not checked by hand: Ctrl+Shift+C in the real window (the clipboard round
   trip is an ignored Rust test), "Open with" for a file with no program, a
   cancelled elevation prompt, revealing a folder or a drive root, a shell

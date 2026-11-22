@@ -3,6 +3,7 @@
   "productName": "Compass",
   "version": "0.1.0",
   "identifier": "dev.compass.launcher",
+  "mainBinaryName": "compass-ui",
   "build": {
     "devUrl": "http://localhost:1420",
     "frontendDist": "../../ui/dist",
