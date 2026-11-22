@@ -247,12 +247,13 @@ body {
   }
 
   /*
-   * The window grows over the page (resize.rs) and the content below the bar
-   * fades and drops in from it: the results in 120 ms, as often as the first
-   * keystroke; the rarer fatal screen in 200 ms.
+   * The window grows over the page in 150 ms (resize.rs) and the content
+   * below the bar fades and drops in from it: the results as long as the
+   * window, so that neither finishes first; the rarer fatal screen, calmer,
+   * in 200 ms.
    */
   .expand-in {
-    animation: expand-in 120ms ease-out;
+    animation: expand-in 150ms ease-out;
   }
 
   .alert-in {

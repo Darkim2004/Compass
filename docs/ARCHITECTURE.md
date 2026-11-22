@@ -2473,7 +2473,9 @@ a small store runs what it asks for, and the components only draw.
   which travels to the selected row in 150 ms (`cubic-bezier(0.2, 0, 0, 1)`),
   for the arrows, the page keys and the pointer alike, so that the eye
   follows where the selection went; it jumps when the rows are replaced (a
-  new answer, or the same rows refreshed) and appears in place when there was
+  new answer, or the same rows refreshed) and when its row is out of view (the
+  list then scrolls at once and carries the bar: sliding after that, it went
+  back by the distance scrolled first), and appears in place when there was
   no selection. A row holds its icon, name
   (dimmed for hidden or system files, which also say `Hidden` or `System`
   beside the type, so they are not told by colour alone; applications and shortcuts are shown without `.exe`, `.lnk`,
@@ -2530,7 +2532,8 @@ a small store runs what it asks for, and the components only draw.
   can change back and keyframes only for content that appears once. What is
   seen most often moves least: typing, the completion, chips, notices, stale
   rows, the row tint and hovers change at once. The content below the bar
-  fades and drops in from it as the window grows (`expand-in`, 120 ms, 6 px;
+  fades and drops in from it as the window grows (`expand-in`, 150 ms like
+  the window, 6 px;
   the rarer fatal screen `alert-in`, 200 ms, 8 px). When the view goes back
   to the bar, `App` keeps drawing the last results or fatal screen (`Below`,
   inert) while they fade out (`collapse-out`, 150 ms) and the window's edge
