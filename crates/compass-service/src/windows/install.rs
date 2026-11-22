@@ -7,7 +7,7 @@ use super::scope::path_eq;
 use super::security::{is_administrator, protect_directory};
 use super::startup::{self, LAUNCHER_EXECUTABLE};
 use super::{wide, SERVICE_DISPLAY_NAME, SERVICE_NAME};
-use crate::{service_launch_arguments, ServiceCommand};
+use crate::{service_launch_arguments, ServiceCommand, SETUP_PRODUCT_NAME};
 use anyhow::{anyhow, bail, Context, Result};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ use windows_service::service::{
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
 use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 
 pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
     require_administrator(command, is_administrator()?)?;
@@ -36,7 +37,12 @@ pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
         })
     };
     match command {
-        ServiceCommand::Install { start } => install_service(&manager, start),
+        ServiceCommand::Install { start } => {
+            refuse_if_setup_owned(command, setup_owns(&install_dir()?))?;
+            install_service(&manager, start)
+        }
+        ServiceCommand::InstallerSetup => installer_setup(&manager),
+        ServiceCommand::InstallerRemove { purge } => installer_remove(&manager, purge),
         ServiceCommand::Start => {
             open(ServiceAccess::START | ServiceAccess::QUERY_STATUS)?
                 .start(&[] as &[&OsStr])
@@ -48,51 +54,111 @@ pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
             Ok(Vec::new())
         }
         ServiceCommand::Uninstall { purge } => {
-            let mut messages = Vec::new();
-            match installed(manager.open_service(
-                SERVICE_NAME,
-                ServiceAccess::STOP | ServiceAccess::DELETE | ServiceAccess::QUERY_STATUS,
-            ))? {
-                Some(service) => {
-                    stop_service(&service)?;
-                    service.delete().context("delete Compass service")?;
-                }
-                None => messages.push("Compass service is not installed.".to_string()),
-            }
+            let install_dir = install_dir()?;
+            refuse_if_setup_owned(command, setup_owns(&install_dir))?;
+            let mut messages = remove_service(&manager)?;
             if !purge {
                 return Ok(messages);
             }
             let current = std::env::current_exe().ok();
-            let install_dir = install_dir()?;
             messages.extend(remove_launcher(&install_dir.join(LAUNCHER_EXECUTABLE)));
             for dir in [install_dir.clone(), data_dir(false)?] {
                 messages.extend(purge_directory(&dir, current.as_deref())?);
             }
-            // Only this account's own launcher files; other users' are
-            // never touched.
-            for dir in launcher_data_dirs() {
-                match purge_directory(&dir, None) {
-                    Ok(message) => messages.extend(message),
-                    Err(err) => {
-                        messages.push(format!("could not remove {}: {err:#}", dir.display()))
-                    }
-                }
-            }
+            messages.extend(purge_launcher_data());
             // A plain uninstall keeps the programs, so their PATH entry
             // stays valid; a purge removes both.
-            match remove_from_machine_path(&install_dir) {
-                Ok(true) => messages.push(format!(
-                    "removed {} from the system PATH",
-                    install_dir.display()
-                )),
-                Ok(false) => {}
-                Err(err) => messages.push(format!(
-                    "could not remove {} from the system PATH: {err:#}",
-                    install_dir.display()
-                )),
-            }
+            messages.extend(remove_path_entry(&install_dir));
             Ok(messages)
         }
+    }
+}
+
+/// The install directory's ACL: SYSTEM and Administrators full control,
+/// Users read and execute.
+const INSTALL_DIR_ACL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+
+/// Whether the setup program owns the installation in `install_dir`: its
+/// entry in Settings > Apps > Installed apps, which Tauri's NSIS template
+/// writes under the product name in the 64-bit view, names that directory,
+/// and its uninstaller is there. An entry left behind by a setup whose files
+/// are gone does not count.
+fn setup_owns(install_dir: &Path) -> bool {
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{SETUP_PRODUCT_NAME}");
+    let location = startup::read_string(HKEY_LOCAL_MACHINE, &key, "InstallLocation")
+        .ok()
+        .flatten();
+    names_install_dir(location.as_deref(), install_dir)
+        && install_dir.join("uninstall.exe").is_file()
+}
+
+/// Whether an `InstallLocation` value (quoted by the template) names
+/// `install_dir`.
+fn names_install_dir(location: Option<&str>, install_dir: &Path) -> bool {
+    location
+        .map(|location| location.trim().trim_matches('"'))
+        .is_some_and(|location| !location.is_empty() && path_eq(Path::new(location), install_dir))
+}
+
+/// Each installation has one owner: an installation made by the setup
+/// program is upgraded by a newer setup and removed from Installed apps,
+/// never by `compass service install` or `uninstall`, which would leave its
+/// entry stale. `start`, `stop` and the rest keep working.
+fn refuse_if_setup_owned(command: ServiceCommand, owned: bool) -> Result<()> {
+    if !owned {
+        return Ok(());
+    }
+    match command {
+        ServiceCommand::Install { .. } => bail!(
+            "Compass is already installed by its setup program, which owns this installation; run a newer setup to upgrade it"
+        ),
+        ServiceCommand::Uninstall { .. } => bail!(
+            "Compass was installed by its setup program, which owns this installation; uninstall it from Settings > Apps > Installed apps (Compass), whose uninstaller also offers to delete its data"
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Stop and delete the service if it exists.
+fn remove_service(manager: &ServiceManager) -> Result<Vec<String>> {
+    match installed(manager.open_service(
+        SERVICE_NAME,
+        ServiceAccess::STOP | ServiceAccess::DELETE | ServiceAccess::QUERY_STATUS,
+    ))? {
+        Some(service) => {
+            stop_service(&service)?;
+            service.delete().context("delete Compass service")?;
+            Ok(Vec::new())
+        }
+        None => Ok(vec!["Compass service is not installed.".to_string()]),
+    }
+}
+
+/// Delete the current account's own launcher files; other users' are never
+/// touched. Failures are reported, not fatal.
+fn purge_launcher_data() -> Vec<String> {
+    let mut messages = Vec::new();
+    for dir in launcher_data_dirs() {
+        match purge_directory(&dir, None) {
+            Ok(message) => messages.extend(message),
+            Err(err) => messages.push(format!("could not remove {}: {err:#}", dir.display())),
+        }
+    }
+    messages
+}
+
+/// Remove the install directory's `PATH` entry; a failure is reported.
+fn remove_path_entry(install_dir: &Path) -> Option<String> {
+    match remove_from_machine_path(install_dir) {
+        Ok(true) => Some(format!(
+            "removed {} from the system PATH",
+            install_dir.display()
+        )),
+        Ok(false) => None,
+        Err(err) => Some(format!(
+            "could not remove {} from the system PATH: {err:#}",
+            install_dir.display()
+        )),
     }
 }
 
@@ -108,6 +174,8 @@ fn require_administrator(command: ServiceCommand, administrator: bool) -> Result
         ServiceCommand::Start => "start",
         ServiceCommand::Stop => "stop",
         ServiceCommand::Uninstall { .. } => "uninstall",
+        ServiceCommand::InstallerSetup => "set up",
+        ServiceCommand::InstallerRemove { .. } => "remove",
     };
     bail!(
         "administrator rights are required to {action} the Compass service; open the terminal with \"Run as administrator\" and try again"
@@ -343,10 +411,7 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
         );
     }
     let service_exe = install_dir.join("compass-service.exe");
-    protect_directory(
-        &install_dir,
-        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)",
-    )?;
+    protect_directory(&install_dir, INSTALL_DIR_ACL)?;
     if source_service != service_exe {
         std::fs::copy(&source_service, &service_exe)
             .with_context(|| format!("copy service to {}", service_exe.display()))?;
@@ -382,6 +447,56 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
             target.display()
         ));
     }
+    register_service(manager, &install_dir, service_exe, start, messages)
+}
+
+/// The setup program's step once it has copied the files into the install
+/// directory: protect it, register the service there (or update an existing
+/// registration: an upgrade, or a manual installation being adopted) and
+/// start it. The files are the setup program's, so nothing is copied.
+fn installer_setup(manager: &ServiceManager) -> Result<Vec<String>> {
+    let install_dir = install_dir()?;
+    let current = std::env::current_exe().context("find current executable")?;
+    if !current
+        .parent()
+        .is_some_and(|parent| path_eq(parent, &install_dir))
+    {
+        bail!(
+            "the setup program's service step runs from {}, not {}",
+            install_dir.display(),
+            current.display()
+        );
+    }
+    protect_directory(&install_dir, INSTALL_DIR_ACL)?;
+    let service_exe = install_dir.join("compass-service.exe");
+    register_service(manager, &install_dir, service_exe, true, Vec::new())
+}
+
+/// The setup program's uninstaller's step before it deletes the files:
+/// everything `uninstall --purge` does except deleting the install directory,
+/// which the uninstaller owns, and with the data kept unless `purge`.
+fn installer_remove(manager: &ServiceManager, purge: bool) -> Result<Vec<String>> {
+    let mut messages = remove_service(manager)?;
+    let install_dir = install_dir()?;
+    messages.extend(remove_launcher(&install_dir.join(LAUNCHER_EXECUTABLE)));
+    messages.extend(remove_path_entry(&install_dir));
+    if purge {
+        messages.extend(purge_directory(&data_dir(false)?, None)?);
+        messages.extend(purge_launcher_data());
+    }
+    Ok(messages)
+}
+
+/// Register the service at `service_exe`, or update the registration that
+/// exists, set its recovery, prepare the data directory and the `PATH` entry,
+/// and start it unless `start` is false or it already runs.
+fn register_service(
+    manager: &ServiceManager,
+    install_dir: &Path,
+    service_exe: PathBuf,
+    start: bool,
+    mut messages: Vec<String>,
+) -> Result<Vec<String>> {
     let info = ServiceInfo {
         name: SERVICE_NAME.into(),
         display_name: SERVICE_DISPLAY_NAME.into(),
@@ -394,16 +509,22 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
         account_name: None,
         account_password: None,
     };
-    let service = manager
-        .create_service(
-            &info,
-            ServiceAccess::START
-                | ServiceAccess::STOP
-                | ServiceAccess::QUERY_STATUS
-                | ServiceAccess::DELETE
-                | ServiceAccess::CHANGE_CONFIG,
-        )
-        .context("install Compass service")?;
+    let access = ServiceAccess::START
+        | ServiceAccess::STOP
+        | ServiceAccess::QUERY_STATUS
+        | ServiceAccess::DELETE
+        | ServiceAccess::CHANGE_CONFIG;
+    let service = match installed(manager.open_service(SERVICE_NAME, access))? {
+        Some(service) => {
+            service
+                .change_config(&info)
+                .context("update the Compass service's registration")?;
+            service
+        }
+        None => manager
+            .create_service(&info, access)
+            .context("install Compass service")?,
+    };
     service
         .update_failure_actions(ServiceFailureActions {
             reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(86_400)),
@@ -428,7 +549,7 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     protect_directory(&dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
     // The service works without it, so a failure is reported, not fatal.
-    match add_to_machine_path(&install_dir) {
+    match add_to_machine_path(install_dir) {
         Ok(true) => messages.push(format!(
             "Added {} to the system PATH; `compass` works in terminals opened from now on.",
             install_dir.display()
@@ -446,9 +567,15 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
         ));
         return Ok(messages);
     }
-    service
-        .start(&[] as &[&OsStr])
-        .context("start Compass service")?;
+    let state = service
+        .query_status()
+        .context("query Compass service status")?
+        .current_state;
+    if state == windows_service::service::ServiceState::Stopped {
+        service
+            .start(&[] as &[&OsStr])
+            .context("start Compass service")?;
+    }
     Ok(messages)
 }
 
@@ -472,6 +599,8 @@ mod tests {
             (ServiceCommand::Start, "start"),
             (ServiceCommand::Stop, "stop"),
             (ServiceCommand::Uninstall { purge: true }, "uninstall"),
+            (ServiceCommand::InstallerSetup, "set up"),
+            (ServiceCommand::InstallerRemove { purge: false }, "remove"),
         ];
         for (command, action) in commands {
             let message = require_administrator(command, false)
@@ -484,6 +613,51 @@ mod tests {
                 )
             );
             require_administrator(command, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_setup_owns_only_the_install_directory_its_entry_names() {
+        let dir = Path::new(r"C:\Program Files\Compass");
+        assert!(names_install_dir(
+            Some(r#""C:\Program Files\Compass""#),
+            dir
+        ));
+        assert!(names_install_dir(Some(r"c:\program files\compass\"), dir));
+        assert!(!names_install_dir(Some(r#""D:\Apps\Compass""#), dir));
+        assert!(!names_install_dir(Some(r#""""#), dir));
+        assert!(!names_install_dir(None, dir));
+    }
+
+    #[test]
+    fn a_setup_owned_installation_refuses_only_install_and_uninstall() {
+        let install = ServiceCommand::Install { start: true };
+        let message = refuse_if_setup_owned(install, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("run a newer setup to upgrade it"),
+            "{message}"
+        );
+        for purge in [false, true] {
+            let uninstall = ServiceCommand::Uninstall { purge };
+            let message = refuse_if_setup_owned(uninstall, true)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                message.contains("Settings > Apps > Installed apps"),
+                "{message}"
+            );
+            refuse_if_setup_owned(uninstall, false).unwrap();
+        }
+        refuse_if_setup_owned(install, false).unwrap();
+        for command in [
+            ServiceCommand::Start,
+            ServiceCommand::Stop,
+            ServiceCommand::InstallerSetup,
+            ServiceCommand::InstallerRemove { purge: true },
+        ] {
+            refuse_if_setup_owned(command, true).unwrap();
         }
     }
 

@@ -68,6 +68,45 @@ never reads or exposes file contents.
 
 ## Quick start
 
+The simplest way is the setup program, `Compass_<version>_x64-setup.exe`
+(from the GitHub Releases page, or [built](#building-from-source) with
+`scripts\build-installer.ps1`). It installs the service, the `compass` CLI and
+the [launcher](#launcher-preview) in `C:\Program Files\Compass` (the folder
+cannot be changed), adds that folder to the system `PATH`, starts the service
+(every fixed drive with a drive letter is indexed until you write
+[`config.json`](#configuration-and-management)), adds a Compass shortcut to
+everyone's Start menu and, if "Run Compass" stays ticked, starts the launcher
+for you. It needs administrator rights and runs on Windows 10 and 11 (x64);
+it installs the WebView2 runtime if it is missing. The setup is not signed
+yet, so Windows SmartScreen asks for confirmation before running it.
+
+- **Upgrade** by running a newer setup: the service, the index, the
+  configuration and every user's settings are kept. Running launchers are
+  closed (the setup asks first) and the new version is started.
+- **Uninstall** from Settings > Apps > Installed apps (Compass). It removes
+  the service, the programs, the `PATH` entry, the shortcuts and the
+  launcher's start-at-login entry of every signed-in user, and keeps the
+  index, the configuration and the logs in `%ProgramData%\Compass` and the
+  users' launcher settings. Tick **Delete the application data** to also
+  delete `%ProgramData%\Compass` and your own launcher settings, history and
+  logs (other users' are never touched). A user who was signed out keeps a
+  start-at-login entry for a program that no longer exists: Windows skips it
+  silently at sign-in and lists it in Startup apps as "We couldn't find this
+  app"; reinstalling Compass makes it work again, unless that list has turned
+  it off in the meantime.
+- **Silently**, from an administrator terminal: `setup.exe /S` installs
+  (`/R` also starts the launcher, `/NS` skips the shortcuts), and
+  `"C:\Program Files\Compass\uninstall.exe" /S` uninstalls, keeping the data.
+- Running the setup over an installation made with `compass service install`
+  (below) takes it over, keeping its index and configuration.
+
+An installation made by the setup belongs to it: `compass service install`
+and `compass service uninstall` refuse to change it and say to run a newer
+setup or to uninstall from Installed apps (exit code 2), while
+`compass service start`, `stop` and `compass index rebuild` work as usual.
+
+Without the setup program:
+
 1. [Build](#building-from-source) Compass, or obtain `compass.exe` and
    `compass-service.exe` (keep both files in the same folder, with the
    [launcher](#launcher-preview)'s `compass-ui.exe` if you want it).
@@ -579,6 +618,19 @@ Both executables are produced in `target\release`. The optional
 workspace-local GNU toolchain can be selected with `. .\scripts\dev-env.ps1` in
 a PowerShell session that permits local scripts.
 
+The setup program needs the MSVC toolchain and Node.js 24 as well. From the
+repository root:
+
+```powershell
+cd ui; npm ci; cd ..
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+It builds the three programs in release mode and writes
+`target\release\bundle\nsis\Compass_<version>_x64-setup.exe` (Tauri's CLI
+downloads NSIS the first time). `-TargetDir <folder>` builds elsewhere, for
+example while a launcher runs from `target\release`.
+
 ## Launcher (preview)
 
 `compass-ui` is a graphical launcher (Windows only, built with Tauri). It is a
@@ -712,12 +764,13 @@ ui\node_modules\.bin\tauri build --no-bundle
 ```
 
 This writes `target\release\compass-ui.exe`. [DEVELOPMENT.md](DEVELOPMENT.md)
-has the development run and the details. To install it, put it beside
-`compass.exe` and `compass-service.exe` and run `compass service install`
-(see [Quick start](#quick-start)): it is copied to `C:\Program Files\Compass`
-with them. Each user starts it once (`C:\Program Files\Compass\compass-ui.exe`);
-from then on it starts at their login, hidden in the tray, unless `autostart`
-is `false`.
+has the development run and the details. The setup program installs it (see
+[Quick start](#quick-start)); without it, put it beside `compass.exe` and
+`compass-service.exe` and run `compass service install`, which copies it to
+`C:\Program Files\Compass` with them. Each user starts it once (from the
+Start menu's Compass entry, which the setup adds, or
+`C:\Program Files\Compass\compass-ui.exe`); from then on it starts at their
+login, hidden in the tray, unless `autostart` is `false`.
 
 Settings are in `%APPDATA%\Compass\ui-settings.json`, created with the
 defaults on first start. Changes apply at the next start. A missing or invalid
@@ -793,6 +846,19 @@ which date from the previous build. Overall the VM checks were:
 - recovery when the drive's change journal is deleted and recreated, while
   running or while stopped;
 - uninstall, with and without `--purge`.
+
+The setup program and the launcher's installation (version 1.0.0's code,
+built as test versions 0.1.0 and 0.1.1) were checked on the same Windows 11
+VM: a silent and a graphical install (the fixed folder, "Run Compass"
+starting the launcher unelevated, the desktop shortcut box), taking over an
+installation made with `compass service install` (index resumed), a silent
+upgrade and a graphical one through "Uninstall before installing" (service,
+index and start-at-login entry kept), uninstalling with and without "Delete
+the application data", the CLI's refusals, the Start menu entry's
+AppUserModelID and a notification shown as "Compass", the start-at-login entry
+written under `HKCU` only (also by an elevated launcher), and what a leftover
+entry does at sign-in and after a reinstall. Windows 10 has not been tested
+yet.
 
 Files with several names (hard links, which Windows uses for most files in
 `C:\Windows\System32`) are found under every name and kept up to date as

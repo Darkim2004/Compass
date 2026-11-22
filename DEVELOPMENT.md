@@ -59,17 +59,21 @@ crates/
   compass-service/      service host, indexing worker, IPC, installation; compass-service.exe
   compass-cli/          the compass.exe command
   compass-ui/           the launcher (Tauri, Windows only): window shell, search, actions, icons; compass-ui.exe
+    tauri.installer.conf.json, installer/hooks.nsh
+                        the setup program's configuration and NSIS hooks (§6)
 ui/                     the launcher's page (Vite, React, TypeScript, Tailwind)
   scripts/              page checks (check-search.ts, check-icons.ts), the icon generator, and
                         window/ (start, check and measure scripts for the real window, §4)
 scripts/
   dev-env.ps1           select the optional workspace-local toolchain
   smoke-test.ps1        end-to-end test of a foreground host through the real CLI
-.github/workflows/ci.yml
+  build-installer.ps1   build the setup program (NSIS) with the three programs
+.github/workflows/      ci.yml (checks), release.yml (the setup, on a version tag)
 ```
 
-`compass.exe` and `compass-service.exe` are always built, shipped and
-installed together; mixing versions is not supported.
+`compass.exe`, `compass-service.exe` and `compass-ui.exe` are always built,
+shipped and installed together, with the workspace's one version; mixing
+versions is not supported.
 [ARCHITECTURE.md §5](docs/ARCHITECTURE.md#5-compass-service-the-host) maps every
 module of the service crate.
 
@@ -436,6 +440,34 @@ Notes:
   When the running CLI is the installed copy, it is moved to `%TEMP%` and
   deleted at the next restart.
 
+### Testing the setup program
+
+Build it with `scripts\build-installer.ps1` (add `-TargetDir target-installer`
+while a launcher runs from `target\release`, whose executable cannot be
+replaced then), copy `Compass_<version>_x64-setup.exe` to the VM, and run it
+there; never on the development machine. For an upgrade, build a second setup
+with a higher `version` in `[workspace.package]` and do not commit that
+change.
+
+- **Silently**, from an elevated SSH session or a scheduled task:
+  `setup.exe /S` (`/R` starts the launcher afterwards, `/NS` skips the
+  shortcuts) and `"C:\Program Files\Compass\uninstall.exe" /S`. A silent
+  uninstall never deletes the data: "Delete the application data" exists only
+  on the uninstaller's page.
+- **In the console session** (`schtasks /Create ... /RU <user> /IT /RL HIGHEST`,
+  then `/Run`), since "Run Compass" and `/R` start the launcher with the
+  shell's token, and the pages need a desktop. The pages can be driven
+  without keystrokes by window messages: UI Automation sees NSIS's Win32
+  controls only as panes, so post `WM_COMMAND` (the button's
+  `GetDlgCtrlID`, `BN_CLICKED`) to the dialog for buttons, `BM_CLICK` to a
+  check box, and `WM_SETTEXT` to the folder field. A synchronous
+  `SendMessage(BM_CLICK)` on Next can block until the next page is done.
+- **Check** `sc qc CompassIndexService`, the machine `PATH`, the Installed
+  apps entry (`HKLM\...\Uninstall\Compass`), `Get-StartApps` (Compass with
+  AppID `dev.compass.launcher`), the launcher's token (not elevated), its
+  `HKCU` Run value `dev.compass.launcher`, and `service.log`
+  ("resumed from the saved index" after an upgrade).
+
 ### Driving a VM over SSH
 
 Windows' OpenSSH server works well for scripted VM tests. The remote default
@@ -502,6 +534,32 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
 2. Implement it in `windows/install.rs`.
 3. Update the CLI's `after_help` text (a literal, so it does not pick up the
    change automatically) and the README's management table.
+
+**Changing the setup program or what it calls**
+
+1. The installation logic stays in `windows/install.rs`; the NSIS hooks
+   (`crates/compass-ui/installer/hooks.nsh`) only call `compass-service.exe`
+   (`--stop`, `--installer-setup`, `--installer-remove [--purge]`). A newer
+   setup calls `--stop` on the installed, older binary, and the installed
+   uninstaller runs its own hooks during an upgrade, so keep these flags
+   working across versions.
+2. Build the setup with `scripts\build-installer.ps1` and check it on the VM
+   ([§6](#testing-the-setup-program)): at least a silent install, an upgrade
+   from the previous setup (build a second one with a higher version), and an
+   uninstall with and without "Delete the application data".
+3. A Tauri upgrade can change the NSIS template the hooks rely on (the
+   variables `$UpdateMode` and `$DeleteAppDataCheckboxState`, the reinstall
+   page, `RunAsUser`, the shortcut's AppUserModelID): read the new template
+   (`crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi` at the CLI's
+   tag) and repeat the VM check.
+
+**Releasing a version**
+
+1. Raise `version` in `[workspace.package]` (the root `Cargo.toml`); the
+   launcher's `tauri.conf.json` takes it from there.
+2. Merge, then tag `main` with `v<version>` and push the tag. The `Release`
+   workflow refuses a tag that names another version, builds the setup and
+   publishes it as a GitHub Release.
 
 **Changing the `Status` or search JSON**
 
