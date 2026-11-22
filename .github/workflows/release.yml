@@ -1,0 +1,44 @@
+name: Release
+# A version tag (`v1.0.0`) builds the setup program and publishes it as a
+# GitHub Release. The installer is unsigned for now: Windows SmartScreen warns
+# before running it. Build provenance is attested once the repository is
+# public (GitHub Artifact Attestations need a public repository on this plan).
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+        working-directory: ui
+      # The script refuses a tag that does not name the workspace's version.
+      - name: Build the installer
+        shell: pwsh
+        run: ./scripts/build-installer.ps1 -Version ('${{ github.ref_name }}'.TrimStart('v'))
+      - name: Attest build provenance
+        if: github.event.repository.visibility == 'public'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: target/release/bundle/nsis/*-setup.exe
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          gh release create '${{ github.ref_name }}' $setup.FullName --verify-tag --title "Compass $version" --notes "Setup program for Windows 10 and 11 (x64): installs the Compass service, the compass CLI and the launcher. It is not signed yet, so Windows SmartScreen asks for confirmation before running it."

@@ -7,6 +7,11 @@ use anyhow::{anyhow, bail, Result};
 /// service binary also accepts no arguments as SCM mode.
 pub const SERVICE_LAUNCH_ARGUMENT: &str = "--service";
 
+/// The setup program's internal operations on `compass-service.exe`
+/// (`ServiceCommand::InstallerSetup` and `InstallerRemove`).
+pub const INSTALLER_SETUP_ARGUMENT: &str = "--installer-setup";
+pub const INSTALLER_REMOVE_ARGUMENT: &str = "--installer-remove";
+
 /// Usage of the management commands, without the program prefix. The CLI's
 /// help text repeats it, because Clap attributes need a literal.
 const SERVICE_COMMAND_USAGE: &str = "install [--no-start] | start | stop | uninstall [--purge]";
@@ -32,6 +37,19 @@ pub enum ServiceCommand {
     /// Stop and delete the service. With `purge`, also delete the installed
     /// binaries and the data directory (index, cursors, configuration, logs).
     Uninstall {
+        purge: bool,
+    },
+    /// The setup program's step after it has copied the files: register the
+    /// service, or update an existing registration (an upgrade, or a manual
+    /// installation being adopted), and start it. Only `compass-service
+    /// --installer-setup` reaches it, never `compass service`.
+    InstallerSetup,
+    /// The setup program's uninstaller's step before it deletes the files:
+    /// stop and delete the service, end the running launchers and remove
+    /// their startup entries and the `PATH` entry; with `purge`, also delete
+    /// the data directory and the current account's launcher files. The
+    /// files themselves are the uninstaller's.
+    InstallerRemove {
         purge: bool,
     },
 }
@@ -71,6 +89,21 @@ pub fn parse_launch_args(args: &[String]) -> Result<Launch> {
         [] => Ok(Launch::Service),
         [flag] if flag == SERVICE_LAUNCH_ARGUMENT => Ok(Launch::Service),
         [flag] if flag == "--foreground" => Ok(Launch::Foreground),
+        // The setup program's contract (`crates/compass-ui/installer/hooks.nsh`), left out
+        // of the usage on purpose.
+        [flag] if flag == INSTALLER_SETUP_ARGUMENT => {
+            Ok(Launch::Manage(ServiceCommand::InstallerSetup))
+        }
+        [flag] if flag == INSTALLER_REMOVE_ARGUMENT => {
+            Ok(Launch::Manage(ServiceCommand::InstallerRemove {
+                purge: false,
+            }))
+        }
+        [flag, purge] if flag == INSTALLER_REMOVE_ARGUMENT && purge == "--purge" => {
+            Ok(Launch::Manage(ServiceCommand::InstallerRemove {
+                purge: true,
+            }))
+        }
         [action, options @ ..] => {
             let action = action
                 .strip_prefix("--")
@@ -124,6 +157,20 @@ mod tests {
             parse(&["--uninstall", "--purge"]).unwrap(),
             Launch::Manage(ServiceCommand::Uninstall { purge: true })
         );
+        assert_eq!(
+            parse(&["--installer-setup"]).unwrap(),
+            Launch::Manage(ServiceCommand::InstallerSetup)
+        );
+        assert_eq!(
+            parse(&["--installer-remove"]).unwrap(),
+            Launch::Manage(ServiceCommand::InstallerRemove { purge: false })
+        );
+        assert_eq!(
+            parse(&["--installer-remove", "--purge"]).unwrap(),
+            Launch::Manage(ServiceCommand::InstallerRemove { purge: true })
+        );
+        assert!(parse(&["--installer-setup", "--no-start"]).is_err());
+        assert!(parse(&["--installer-remove", "--no-start"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["install"]).is_err());
         assert!(parse(&["--service", "--foreground"]).is_err());
@@ -152,5 +199,8 @@ mod tests {
         assert!(parse(&["install", "--purge"]).is_err());
         assert!(parse(&["uninstall", "--no-start"]).is_err());
         assert!(parse(&["start", "--no-start"]).is_err());
+        // The setup program's operations are not `compass service` commands.
+        assert!(parse(&["installer-setup"]).is_err());
+        assert!(parse(&["installer-remove", "--purge"]).is_err());
     }
 }

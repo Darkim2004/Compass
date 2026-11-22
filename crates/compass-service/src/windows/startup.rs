@@ -136,7 +136,7 @@ fn os_error(status: u32) -> std::io::Error {
 
 /// The string value `name` of `root\key`, or `None` when the key or the
 /// value is missing.
-fn read_string(root: HKEY, key: &str, name: &str) -> Result<Option<String>> {
+pub(super) fn read_string(root: HKEY, key: &str, name: &str) -> Result<Option<String>> {
     let (key_wide, name_wide) = (wide(key), wide(name));
     let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
     let mut size = 0u32;

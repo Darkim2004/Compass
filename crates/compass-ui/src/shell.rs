@@ -1063,12 +1063,18 @@ mod tests {
     }
 
     /// The service removes the launcher's startup entry, executable and
-    /// WebView2 data by these names, and the installer's shortcut carries the
-    /// identifier as the AppUserModelID that notifications are attributed to.
+    /// WebView2 data by these names, the installer's shortcut carries the
+    /// identifier as the AppUserModelID that notifications are attributed to,
+    /// and the CLI finds the setup program's Installed apps entry by the
+    /// product name.
     #[test]
     fn the_shared_names_are_the_launchers() {
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            config["productName"].as_str(),
+            Some(compass_service::SETUP_PRODUCT_NAME)
+        );
         assert_eq!(
             config["identifier"].as_str(),
             Some(compass_service::startup::LAUNCHER_ID)

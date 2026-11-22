@@ -727,7 +727,12 @@ src/
     mean SCM mode (the installer registers `--service`, and a unit test ties
     the two together); `--foreground` runs the foreground host; `--install`,
     `--start`, `--stop` and `--uninstall` (with their options) manage the
-    service.
+    service. `--installer-setup` and `--installer-remove [--purge]`
+    (`ServiceCommand::InstallerSetup`, `InstallerRemove { purge }`) are the
+    setup program's contract (§5.2), left out of the usage text and never
+    accepted by `compass service`. `--stop` is part of that contract too: a
+    newer setup calls it on the installed, older binary, so it must keep
+    working.
   - `parse_service_command` turns `install [--no-start]`, `start`, `stop` or
     `uninstall [--purge]` into a `ServiceCommand`
     (`Install { start }`, `Start`, `Stop`, `Uninstall { purge }`). The CLI's
@@ -774,7 +779,7 @@ severity with its code; `fatal(code, message)` is for the process that cannot
 go on. The state logs a condition once, when it appears or changes, and
 `resolved: <key>` when it clears (§5.4).
 
-### 5.2 Host lifecycle: `host.rs`, `config.rs`, `install.rs`, `path_env.rs`
+### 5.2 Host lifecycle: `host.rs`, `config.rs`, `install.rs`, `path_env.rs`, the setup program
 
 **`host.rs`** owns process start to process exit.
 
@@ -856,6 +861,64 @@ messages for the caller to print.
   `PATH` entry and the users' startup entries, which stay valid. A failure to
   end a launcher or to remove an entry is reported as a message and does not
   stop the purge.
+- **One owner per installation** (user decision, 2026-11-22). The setup
+  program owns the installation when its Installed apps entry
+  (`HKLM\...\Uninstall\Compass`, named after `SETUP_PRODUCT_NAME`, which a
+  launcher test ties to `productName`) has an `InstallLocation` naming
+  `%ProgramFiles%\Compass` and its `uninstall.exe` is there (`setup_owns`).
+  Then `install` and `uninstall [--purge]` refuse before doing anything
+  (`refuse_if_setup_owned`), pointing to a newer setup or to Installed apps,
+  since either would leave that entry stale; `start`, `stop` and `rebuild`
+  work. An installation made by `compass service install` keeps every
+  command.
+- **`InstallerSetup`** runs from the install directory (it refuses anywhere
+  else) after the setup has copied the files. It protects the directory,
+  then `register_service`, shared with `install`, creates the service or
+  updates an existing registration with `change_config` (an upgrade, or a
+  CLI installation being adopted), sets recovery, prepares the data
+  directory and the `PATH` entry, and starts the service unless it runs. It
+  copies nothing: the files are the setup's.
+- **`InstallerRemove`** is what the setup's uninstaller runs before it
+  deletes the files: the service is stopped and deleted, the launchers are
+  ended and their startup entries removed (`remove_launcher`), and the `PATH`
+  entry is removed; with `purge`, the data directory and the current
+  account's launcher files are deleted too. The install directory is left to
+  the uninstaller.
+
+**The setup program** is Tauri's NSIS bundle of the launcher, configured by
+`crates/compass-ui/tauri.installer.conf.json` (merged over `tauri.conf.json`
+only by `scripts/build-installer.ps1`, so ordinary builds never need its
+files): per-machine, the CLI and the service as `externalBin`, WebView2's
+download bootstrapper, and `installer/hooks.nsh`. Tauri's template copies the
+files, writes the Installed apps entry, creates the all-users Start menu
+shortcut with the AppUserModelID `dev.compass.launcher` (so notifications are
+attributed to Compass), ends running launchers through the Restart Manager
+(asking first in the GUI) and offers "Run Compass" on its finish page, which
+starts the launcher with the shell's unelevated token (`RunAsUser`). The hooks
+add the rest, all through `compass-service.exe`:
+
+- the install directory is fixed at `%ProgramFiles%\Compass` (user decision,
+  2026-11-22): `.onVerifyInstDir` keeps Next disabled for any other folder,
+  the directory page says why, and the install section refuses another one
+  (a silent `/D`). A folder Users can write to would let them replace the
+  LocalSystem service before its ACL is set;
+- before the files are copied, `compass-service.exe --stop` from the
+  installed copy, since a running service holds its executable;
+- after, `--installer-setup`; on failure the setup stops with a message;
+- before uninstalling, `--installer-remove`, with `--purge` when "Delete the
+  application data" is ticked; on failure nothing is uninstalled. When a
+  newer setup's reinstall page runs the installed uninstaller ("Uninstall
+  before installing"), the setup has set `COMPASS_SETUP_UPGRADE` in its
+  environment (`MUI_CUSTOMFUNCTION_GUIINIT`), which the uninstaller
+  inherits, and the hook only stops the service: the registration, the data,
+  the `PATH` entry and the users' startup entries stay for the new version.
+  Tauri's own `/UPDATE` mode is treated the same way.
+
+The three programs share the workspace's version
+(`[workspace.package]`), which `tauri.conf.json` takes from Cargo. The
+`Release` workflow builds the setup on a `v*` tag, checks that the tag names
+that version, and publishes it, unsigned, as a GitHub Release; build
+provenance is attested once the repository is public.
   Deletion never follows junctions or symlinks out of them, and retries for
   about 3 s while the stopping service still holds its files. A running
   executable cannot be deleted, so when the CLI doing the purge is the
@@ -1867,7 +1930,9 @@ kept deliberately small:
   *first* pipe instance, so it cannot be silently shadowed either.
 - **Data and install directories** get protected DACLs: the data directory is
   SYSTEM and Administrators only (it holds the full filename database and the
-  log); the install directory is also readable and executable by Users.
+  log); the install directory is also readable and executable by Users. The
+  setup program installs only in `%ProgramFiles%\Compass`, which Users cannot
+  write to before that ACL is set.
 - **Hostile names.** The CLI escapes control characters in paths it prints.
 
 ---
@@ -1883,11 +1948,11 @@ module):
 | windows | USN record parsing (including malformed and unpaired-surrogate records), a root's own file reference (and none for a root that is a junction), file layout parsing (only files with several names, never a DOS alias, names past the buffer), the `FSCTL_*` codes against the Windows SDK, when a journal continues from a cursor, file-ID resolution, the batch directory listing (file references, hard links sharing an ID, listed metadata against a metadata read, metadata by file ID, directories larger than one buffer, paths beyond `MAX_PATH`), walker exclusions (case-insensitive, below a directory), symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus two ignored live NTFS tests that need elevation (enumeration and the journal; the file layout's names of a hard link). |
 | service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, that denied paths leave the index incomplete but resumable and settle when read, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the per-path schedule of the denied-path retry, a resumed index getting its saved unreadable paths back, denied paths saved as recovery state by a delta without marking the index not resumable, denied files saved as the unlisted folder that holds them, the host's exit code and code per cause, tree derivation over the index, hard-link bookkeeping (names adopted from the file layout only for known files), entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and the resumable mark, partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file, a file whose other name is outside the roots read from the file, names directly in a root not taken for second names), the scope note, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | log | The size cap and rotation to one old copy, and the line format with and without a code. |
-| launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. |
+| launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. The setup program's hidden operations, and that `compass service` does not take them. |
 | compass-ui | `shell`: the identifier and main binary name in `tauri.conf.json` are the ones `compass_service::startup` uses. `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, only the newest waiting search and the newest waiting probe run (a search first), a probe tells an unreachable service from one that answers by the error's type, and a probe's reply serializes flat. `layout`: placement and fitting at several screen sizes and scales, and the alert's height and placement. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
 | ui page | Not unit tests of Rust: `ui/scripts/check-search.ts` drives the state machine (`search.ts`) and the path helpers through 48 scenarios (stale replies, the deferred Enter and what drops it, the selection rules, the retry and its backoff, stale rows under an error, the fatal screen and its gate, the probe, what the status region says), and `ui/scripts/check-icons.ts` checks that the icon lookup returns files that exist and the type labels. Both run under plain Node (`node scripts/check-search.ts`, `npm run check-icons` from `ui/`). |
 | launcher window | `ui/scripts/window/` drives the real release window through WebView2's DevTools port, without injecting keystrokes: `check-window.mjs` (sizes, focus, no menu mode on Alt, rows, keys, mouse, states, the error row, stale rows and arrow selection, failed actions, Esc, reopening; `keymenu.ps1` posts the window message a lone Alt press produces), `check-service.mjs` (the fatal screen: not running, an application query, an empty query, the bar before the screen on show, not responding, recovery), `check-actions.mjs` (the real open, reveal and copy path), and `bench.mjs` and `memory.ps1` for [BENCHMARKS.md](BENCHMARKS.md). By hand on the development machine, not in CI ([DEVELOPMENT.md §4](../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)). |
-| install | Purging a data or install directory: full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). The launcher's startup entry: its quoted command and target, written once and followed when the executable moves, a Task Manager switch-off kept, both values removed when disabled, and removal only from user hives where it starts the removed executable, however that is spelled, leaving `_Classes` hives and other programs' values alone (against scratch keys). Ending the processes running from an executable, but not a namesake elsewhere. |
+| install | Purging a data or install directory: which commands an installation owned by the setup program refuses, and when its Installed apps entry names the install directory. full removal, idempotence, keeping only the running executable, and never following junctions out of the directory. The `PATH` entry: added once however an existing entry is spelled (case, quotes, trailing separator, `%VAR%` references), removed without touching other entries, and the raw registry value's type and unexpanded entries kept (against a scratch key of the current user). The launcher's startup entry: its quoted command and target, written once and followed when the executable moves, a Task Manager switch-off kept, both values removed when disabled, and removal only from user hives where it starts the removed executable, however that is spelled, leaving `_Classes` hives and other programs' values alone (against scratch keys). Ending the processes running from an executable, but not a namesake elsewhere. |
 
 `scripts/smoke-test.ps1` uses already-built binaries (`-BuildDir`, by default
 `target\debug`). It starts an isolated, hidden

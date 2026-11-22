@@ -25,6 +25,10 @@ use self::unsupported as platform;
 #[cfg(windows)]
 use self::windows as platform;
 
+/// The setup program's product name (`productName` in the launcher's
+/// `tauri.conf.json`): its entry in Installed apps is named after it.
+pub const SETUP_PRODUCT_NAME: &str = "Compass";
+
 /// The launcher's per-user start-at-login entry, shared by the launcher
 /// (which writes it) and the installation (which removes it).
 #[cfg(windows)]

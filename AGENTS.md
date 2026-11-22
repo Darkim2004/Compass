@@ -125,6 +125,27 @@ index lock. Long work checks the stop flag.
 - Every client request has a deadline; `request_with_timeout` is one total
   budget, and nothing is read or accepted past it.
 
+**Installation** ([§5.2](docs/ARCHITECTURE.md#52-host-lifecycle-hostrs-configrs-installrs-path_envrs-the-setup-program)).
+User decisions (2026-11-22):
+- Two routes, one owner each: the setup program (Tauri's NSIS bundle,
+  `tauri.installer.conf.json`, `installer/hooks.nsh`) and
+  `compass service install`. The installation logic stays in `install.rs`;
+  the hooks only call `compass-service.exe`. A setup-owned installation
+  refuses `compass service install`/`uninstall`. Keep `--stop` and the
+  `--installer-*` flags working across versions.
+- Per machine, always in `%ProgramFiles%\Compass`, all three programs, no
+  component or folder page; an all-users Start menu shortcut with the
+  AppUserModelID `dev.compass.launcher`; never a machine-wide autostart.
+- The launcher's autostart is its own `HKCU` Run entry
+  (`compass_service::startup`), never `HKLM`, and an entry switched off in
+  Task Manager stays off. Removal touches only loaded user hives, and only
+  entries starting the removed executable; offline profiles are never loaded.
+- Uninstall keeps the data; purge also deletes `%ProgramData%\Compass` and
+  the current account's launcher files, never other users'. Upgrades keep
+  the service, data and startup entries.
+- Unsigned for now; one workspace version; a `v<version>` tag publishes the
+  setup (attestations once the repository is public). MSVC builds only.
+
 **Launcher** ([§13](docs/ARCHITECTURE.md#13-compass-ui-and-ui-the-launcher)).
 - `ui/src/search.ts` is a pure state machine with no React, Tauri or DOM
   import; `store.ts` runs its effects. Behaviour changes go there, with a
