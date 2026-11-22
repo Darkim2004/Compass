@@ -268,9 +268,22 @@ fn install_dir() -> Result<PathBuf> {
 /// at the next restart, and `dir` is removed now. Only if that move fails are
 /// the executable and `dir` scheduled in place, which a reinstall before the
 /// restart would lose.
+///
+/// When `dir` itself is a junction or a symbolic link, only the link is
+/// removed: an elevated purge must never delete what it points to, which may
+/// be another account's files.
 fn purge_directory(dir: &Path, current_exe: Option<&Path>) -> Result<Option<String>> {
-    if !dir.exists() {
+    let Ok(metadata) = std::fs::symlink_metadata(dir) else {
         return Ok(None);
+    };
+    if metadata.file_type().is_symlink() {
+        std::fs::remove_dir(dir)
+            .or_else(|_| std::fs::remove_file(dir))
+            .with_context(|| format!("remove the link {}", dir.display()))?;
+        return Ok(Some(format!(
+            "removed the link {}, not what it points to",
+            dir.display()
+        )));
     }
     let running = current_exe.filter(|exe| exe.parent().is_some_and(|parent| path_eq(parent, dir)));
     // The service process can hold its files for a moment after the SCM
@@ -761,5 +774,45 @@ mod tests {
         purge_directory(&dir, None).unwrap();
         assert!(!dir.exists());
         assert!(outside.join("keep.txt").is_file());
+    }
+
+    /// A purged directory that is itself a junction (a user's
+    /// `%LOCALAPPDATA%\Compass` pointing elsewhere): only the junction goes.
+    #[test]
+    fn purge_of_a_junction_removes_only_the_junction() {
+        let temp = TempDir::new();
+        let outside = temp.0.join("outside");
+        tree(&outside);
+        let dir = temp.0.join("Compass");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&dir)
+            .arg(&outside)
+            .output()
+            .expect("run mklink to create a test junction");
+        assert!(
+            output.status.success(),
+            "could not create test junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let message = purge_directory(&dir, None).unwrap().unwrap();
+        assert!(message.contains("not what it points to"), "{message}");
+        assert!(fs::symlink_metadata(&dir).is_err());
+        assert!(outside.join("logs").is_dir());
+        assert!(outside.join("index.db").is_file());
+        // A dangling junction is removed as well.
+        let dangling = temp.0.join("dangling");
+        let gone = temp.0.join("gone");
+        fs::create_dir_all(&gone).unwrap();
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&dangling)
+            .arg(&gone)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        fs::remove_dir(&gone).unwrap();
+        purge_directory(&dangling, None).unwrap();
+        assert!(fs::symlink_metadata(&dangling).is_err());
     }
 }
