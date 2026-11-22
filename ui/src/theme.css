@@ -209,6 +209,19 @@ body {
     background: var(--selection-edge);
   }
 
+  /*
+   * One bar for the list, which travels to the selected row (ResultList);
+   * the row's tint changes at once. It jumps instead (`data-jump`) when the
+   * rows are replaced or a selection appears.
+   */
+  .selection-slide {
+    transition: translate 150ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .selection-slide[data-jump] {
+    transition: none;
+  }
+
   @media (forced-colors: active) {
     .selection-bar {
       forced-color-adjust: none;
@@ -233,14 +246,92 @@ body {
     );
   }
 
-  /* The window resizes in one step; the content fades and slides in. */
+  /*
+   * The window grows over the page (resize.rs) and the content below the bar
+   * fades and drops in from it: the results in 120 ms, as often as the first
+   * keystroke; the rarer fatal screen in 200 ms.
+   */
   .expand-in {
     animation: expand-in 120ms ease-out;
   }
 
+  .alert-in {
+    animation: alert-in 200ms ease-out;
+  }
+
+  /*
+   * Collapsing, the window's edge sweeps up over what it showed in 150 ms
+   * (resize.rs) while that fades out (App.tsx); typing again first brings
+   * the live view back from wherever the fade had got to.
+   */
+  .collapse-out {
+    opacity: 0;
+    transition: opacity 150ms ease-out;
+  }
+
+  .come-back {
+    transition: opacity 150ms ease-out;
+  }
+
+  /*
+   * The chip popover grows from its "+N" chip (`transform-origin` inline)
+   * and fades out, shorter, without shrinking (SearchBar keeps it, inert,
+   * until it has).
+   */
+  .popover-out {
+    opacity: 0;
+    transition: opacity 100ms ease-out;
+  }
+
+  .popover-in {
+    transition:
+      opacity 150ms ease-out,
+      scale 150ms ease-out;
+  }
+
+  @starting-style {
+    .popover-in {
+      opacity: 0;
+      scale: 0.97;
+    }
+  }
+
+  /* A button that stays on screen after a click (Retry) gives way under it. */
+  .press {
+    transition: scale 150ms ease-out;
+  }
+
+  .press:not(:disabled):active {
+    scale: 0.96;
+  }
+
+  /*
+   * A row's Windows icon fades in over its placeholder when it arrives after
+   * the row (RowIcon); the placeholder fades out under it.
+   */
+  .icon-swap {
+    transition: opacity 150ms ease-out;
+  }
+
+  @starting-style {
+    .icon-swap[data-arriving] {
+      opacity: 0;
+    }
+  }
+
+  /* Without animations, only fades: nothing moves or scales. */
   @media (prefers-reduced-motion: reduce) {
-    .expand-in {
-      animation: none;
+    .expand-in,
+    .alert-in {
+      animation-name: fade-in;
+    }
+
+    .popover-in {
+      transition-property: opacity;
+    }
+
+    .selection-slide {
+      transition: none;
     }
   }
 }
@@ -248,10 +339,19 @@ body {
 @keyframes expand-in {
   from {
     opacity: 0;
-    transform: translateY(-6px);
+    translate: 0 -6px;
   }
-  to {
-    opacity: 1;
-    transform: none;
+}
+
+@keyframes alert-in {
+  from {
+    opacity: 0;
+    translate: 0 -8px;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
   }
 }

@@ -72,7 +72,7 @@ export function AlertView({ code, message, onRetry }: AlertViewProps) {
         type="button"
         tabIndex={-1}
         onClick={onRetry}
-        className="squircle mt-4 flex h-8 items-center gap-2 bg-chip pr-1.5 pl-3 text-[13px] text-text [--r:11px] hover:bg-selection"
+        className="squircle press mt-4 flex h-8 items-center gap-2 bg-chip pr-1.5 pl-3 text-[13px] text-text [--r:11px] hover:bg-selection"
       >
         Retry
         <Keycap>↵</Keycap>

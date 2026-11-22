@@ -9,6 +9,7 @@ use crate::folders::Folders;
 use crate::history::{self, History};
 use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
 use crate::query_syntax::{self, View};
+use crate::resize;
 use crate::search::{self, Answer, Options, Searcher};
 use crate::settings::{self, Settings};
 use crate::shell_icon::Icons;
@@ -253,11 +254,14 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         }
         Err(error) => notices.push(format!("searching is unavailable: {error}")),
     }
-    if let Err(error) = forbid_resizing(&window) {
+    let subclassed = forbid_resizing(&window);
+    if let Err(error) = &subclassed {
         notices.push(format!(
             "the window's edges may still resize it, and Alt may swallow the next key: {error}"
         ));
     }
+    // Growing over a page laid out ahead needs the subclass (`holds_size`).
+    resize::install(&window, subclassed.is_ok());
     let backdrop = windows_version::OsVersion::current().build >= WINDOWS_11_BUILD;
     if backdrop {
         window.set_effects(EffectsBuilder::new().effect(Effect::Acrylic).build())?;
@@ -632,8 +636,9 @@ fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
         geometry.height()
     };
     window.set_position(PhysicalPosition::new(x, y))?;
-    // After the move, so the size follows the new monitor's scale.
-    set_fixed_size(window, height)
+    // After the move, so the size follows the new monitor's scale; at once,
+    // stopping a growth that was under way when the window was hidden.
+    resize::set_now(window, height, set_fixed_size)
 }
 
 /// Give the window this size and no other. It is `resizable` in
@@ -706,8 +711,10 @@ fn opens_menu(message: u32, wparam: usize) -> bool {
     message == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_KEYMENU as usize
 }
 
-/// Answer `HTBORDER` wherever the window would offer to be sized, and drop
-/// what would enter menu mode.
+/// Answer `HTBORDER` wherever the window would offer to be sized, drop what
+/// would enter menu mode, and hold back `WM_SIZE` from wry while the window
+/// changes height over a page laid out once (`resize`). This subclass is
+/// installed after wry's, so it sees each message first.
 unsafe extern "system" fn window_messages(
     hwnd: windows_sys::Win32::Foundation::HWND,
     message: u32,
@@ -720,8 +727,8 @@ unsafe extern "system" fn window_messages(
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         HTBORDER, HTBOTTOMRIGHT, HTLEFT, WM_NCHITTEST,
     };
-    if opens_menu(message, wparam) {
-        // Handled: a WM_SYSCOMMAND handler returns zero.
+    // Handled: WM_SYSCOMMAND and WM_SIZE handlers return zero.
+    if opens_menu(message, wparam) || resize::holds_size(message) {
         return 0;
     }
     // SAFETY: forwarding the message unchanged to the next handler.
@@ -895,7 +902,8 @@ async fn parse(bar: State<'_, Bar>, text: String, settled: bool) -> Result<View,
 }
 
 /// Show the results or the alert below the bar, or the bar alone. The top
-/// stays where `place` put it.
+/// stays where `place` put it, and the window grows or shrinks to the view
+/// (`resize`).
 #[tauri::command]
 fn set_view(
     window: WebviewWindow,
@@ -910,7 +918,7 @@ fn set_view(
         geometry.view = view;
         geometry.height()
     };
-    set_fixed_size(&window, height).map_err(|error| error.to_string())
+    resize::set_height(&window, height, set_fixed_size).map_err(|error| error.to_string())
 }
 
 /// Run an action on a result: hide the window when it worked, else give

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import * as api from './api'
 import { AlertView } from './components/AlertView'
@@ -9,12 +9,29 @@ import { forgetPointer, rowId } from './components/ResultRow'
 import { SearchBar } from './components/SearchBar'
 import { installMeasuringHook } from './measure'
 import { announcement, emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
+import type { Notice } from './search'
 import { changeText, connect, dispatch, getState, subscribe } from './store'
-import type { Appearance } from './types'
+import type { Appearance, Entry } from './types'
 
 // Layout numbers of the contract; the list's own padding above and below the rows.
 const ROW_HEIGHT = 40
 const LIST_PADDING = 8
+// How long what was below the bar stays after the window starts closing
+// over it: the window's 150 ms (`DURATION` in resize.rs) and a little more.
+const LEAVE_MS = 200
+
+/** What the area below the bar shows: enough to draw it again while the window closes over it. */
+interface Below {
+  view: 'results' | 'alert'
+  notices: Notice[]
+  stale: boolean
+  /** The text the stale rows answer, when they are stale. */
+  staleText: string | null
+  entries: readonly Entry[]
+  selected: number
+  emptyRow: string | null
+  fatal: { code: string | null; message: string | null }
+}
 
 // Module-level so the memoized rows always get the same functions.
 const hoverRow = (index: number) => dispatch({ type: 'hover', index })
@@ -166,6 +183,46 @@ export default function App() {
   const entries = listedEntries(state)
   const active = results && selected >= 0 && selected < entries.length ? rowId(selected) : undefined
 
+  // The window closes over what it showed (issue #69): when the view goes
+  // back to the bar, the last results or fatal screen stay, inert, and fade
+  // out while the window's edge sweeps up over them (resize.rs). Typing
+  // again before that brings the live view back, fading in from where the
+  // fade had got to rather than entering again.
+  const live: Below | null =
+    windowView === 'bar'
+      ? null
+      : {
+          view: windowView,
+          notices: rows,
+          stale,
+          staleText: stale && shown !== null ? shown.text : null,
+          entries,
+          selected,
+          emptyRow: emptyMessage(state),
+          fatal: { code: state.fatal?.code ?? null, message: state.fatal?.message ?? null },
+        }
+  const lastLive = useRef<Below | null>(null)
+  useLayoutEffect(() => {
+    if (live !== null) lastLive.current = live
+  })
+  const [seenView, setSeenView] = useState(windowView)
+  const [leaving, setLeaving] = useState<Below | null>(null)
+  const [returned, setReturned] = useState(false)
+  if (windowView !== seenView) {
+    // Adjusted while rendering, so that the leaving view never unmounts first.
+    setSeenView(windowView)
+    setLeaving(windowView === 'bar' ? lastLive.current : null)
+    setReturned(leaving !== null && leaving.view === windowView)
+  }
+  useEffect(() => {
+    if (leaving === null) return
+    const timer = window.setTimeout(() => setLeaving(null), LEAVE_MS)
+    return () => window.clearTimeout(timer)
+  }, [leaving])
+  const below = live ?? leaving
+  const closing = live === null
+  const motion = (enter: string) => (closing ? 'collapse-out' : returned ? 'come-back' : enter)
+
   return (
     <div className="flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)">
       <SearchBar
@@ -178,22 +235,22 @@ export default function App() {
         activeDescendant={active}
         controls={results ? LIST_ID : undefined}
       />
-      {windowView === 'alert' && (
-        <div className="expand-in flex min-h-0 flex-1 flex-col" onMouseDown={keepFocus}>
-          <AlertView code={state.fatal?.code ?? null} message={state.fatal?.message ?? null} onRetry={retryNow} />
+      {below?.view === 'alert' && (
+        <div className={`${motion('alert-in')} flex min-h-0 flex-1 flex-col`} inert={closing} onMouseDown={keepFocus}>
+          <AlertView code={below.fatal.code} message={below.fatal.message} onRetry={retryNow} />
         </div>
       )}
-      {results && (
-        <div className="expand-in flex min-h-0 flex-1 flex-col" onMouseDown={keepFocus}>
-          <Notices notices={rows} />
-          {stale && shown !== null && <StaleCaption text={shown.text} />}
+      {below?.view === 'results' && (
+        <div className={`${motion('expand-in')} flex min-h-0 flex-1 flex-col`} inert={closing} onMouseDown={keepFocus}>
+          <Notices notices={below.notices} />
+          {below.staleText !== null && <StaleCaption text={below.staleText} />}
           <ResultList
             listRef={list}
-            entries={entries}
-            selected={selected}
-            message={emptyMessage(state)}
-            stale={stale}
-            label={stale && shown !== null ? staleCaption(shown.text) : 'Results'}
+            entries={below.entries}
+            selected={below.selected}
+            message={below.emptyRow}
+            stale={below.stale}
+            label={below.staleText !== null ? staleCaption(below.staleText) : 'Results'}
             onHover={hoverRow}
             onOpen={openRow}
           />

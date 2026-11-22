@@ -24,6 +24,34 @@ export const LIST_ID = 'compass-results'
 // The list's padding above and below the rows; the thumb runs between them.
 const LIST_PADDING = 8
 const MIN_THUMB = 24
+// A row's height (`h-row`), and where its bar sits in it: 3 by 16 px,
+// centred, 2 px inside the row's highlight (which is 8 px from the list's edge).
+const ROW_HEIGHT = 40
+const BAR_TOP = 12
+
+/**
+ * The selected row's bar (issue #69): one for the list, which travels to the
+ * selected row while the row's tint changes at once, so that the eye follows
+ * where the selection went. It jumps instead when the rows are replaced (a
+ * new answer, or the same rows refreshed) and appears in place when there
+ * was no selection.
+ */
+function SelectionBar({ entries, selected }: { entries: readonly Entry[]; selected: number }) {
+  const previous = useRef(entries)
+  const jump = previous.current !== entries
+  useLayoutEffect(() => {
+    previous.current = entries
+  })
+  if (selected < 0 || selected >= entries.length) return null
+  return (
+    <div
+      aria-hidden="true"
+      data-jump={jump ? '' : undefined}
+      style={{ translate: `0 ${LIST_PADDING + selected * ROW_HEIGHT + BAR_TOP}px` }}
+      className="selection-bar selection-slide pointer-events-none absolute top-0 left-2.5 h-4 w-[3px] rounded-full"
+    />
+  )
+}
 
 /** The thumb's height and travel for the list as it is now, or null when it does not scroll. */
 function thumbGeometry(list: HTMLElement): { height: number; travel: number; range: number } | null {
@@ -156,6 +184,7 @@ export function ResultList({ entries, selected, message, stale, label, onHover, 
             />
           ))}
         </VisibilityContext>
+        <SelectionBar entries={entries} selected={selected} />
       </div>
       {thumb}
     </div>

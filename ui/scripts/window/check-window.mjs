@@ -4,7 +4,7 @@
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { connect, check, finish, sleep, FIXTURE } from './lib.mjs'
+import { connect, check, finish, settled, sleep, FIXTURE } from './lib.mjs'
 
 const SCRIPTS = dirname(fileURLToPath(import.meta.url))
 
@@ -30,7 +30,7 @@ p.show()
 await sleep(300)
 await p.set('')
 let s = await p.state()
-let m = await metrics()
+let m = await settled(metrics, (x) => x.h === 56)
 check(!s.expanded && m.h === 56 && s.rows.length === 0, 'empty query: collapsed, bar only (56 px)', { s, m })
 check(m.focus === 'compass-input', 'the input has the focus')
 
@@ -47,7 +47,7 @@ check(menu.visible && (menu.after & 0x4) === 0, 'SC_KEYMENU (a lone Alt press) d
 // Typing.
 await p.type('note')
 s = await p.until((x) => !x.pending && x.rowsRevision === x.revision, 'results for note')
-m = await metrics()
+m = await settled(metrics, (x) => x.h === 432)
 check(s.status === 'ok' && s.rows.length > 8 && s.selected === 0, 'typed query: rows, first selected', s.rows.length)
 check(m.h === 432, 'expanded window is 432 px (bar, 8 rows, footer)', m.h)
 check(m.clientHeight === 336, 'the list shows 8 rows (336 px)', m.clientHeight)
@@ -163,7 +163,7 @@ check(s.actionError === null, 'the error row goes with the next query change', s
 await p.set('note')
 await p.key('Escape')
 s = await p.state()
-m = await metrics()
+m = await settled(metrics, (x) => x.h === 56)
 check(s.text === '' && !s.expanded && m.h === 56 && s.visible, 'Esc clears the query and collapses', { s, m })
 await p.key('Escape')
 s = await p.until((x) => !x.visible, 'hidden')

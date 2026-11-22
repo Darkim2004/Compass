@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { KeyboardEvent, Ref } from 'react'
 import compassIcon from '../assets/compass.svg?raw'
 import { ChipPopover, splitChip } from './ChipPopover'
+import type { HiddenChip } from './ChipPopover'
 
 interface SearchBarProps {
   value: string
@@ -26,6 +27,15 @@ const CHIP_GAP = 6
 const FADE_PX = 24
 
 const CHIP = 'squircle flex h-chip shrink-0 items-center bg-chip text-[14px] [--r:9px]'
+// How long a closed chip list stays: its 100 ms fade (`.popover-out`) and a little more.
+const POPOVER_LEAVE_MS = 120
+
+/** The chip list as drawn: what it lists and where. */
+interface Listed {
+  items: HiddenChip[]
+  left: number
+  originX: number
+}
 
 /**
  * Fades the edge of the chip row past which chips are scrolled out of sight
@@ -164,6 +174,34 @@ export function SearchBar({
   // Editing the text closes it.
   useEffect(() => setPopover(null), [value])
 
+  // Closed, the list fades out where it was (issue #69): kept as it was last
+  // shown, inert, until the fade is over; opened again first, it comes back.
+  const open = popover !== null && older.length > 0
+  const shown: Listed | null = open
+    ? {
+        items: older.map((chip, index) => ({ chip, index })),
+        left: more.current?.offsetLeft ?? 0,
+        originX: (more.current?.offsetWidth ?? 0) / 2,
+      }
+    : null
+  const lastShown = useRef<Listed | null>(null)
+  useLayoutEffect(() => {
+    if (shown !== null) lastShown.current = shown
+  })
+  const [wasOpen, setWasOpen] = useState(open)
+  const [leaving, setLeaving] = useState<Listed | null>(null)
+  if (open !== wasOpen) {
+    // Adjusted while rendering, so that the list never unmounts first.
+    setWasOpen(open)
+    setLeaving(open ? null : lastShown.current)
+  }
+  useEffect(() => {
+    if (leaving === null) return
+    const timer = window.setTimeout(() => setLeaving(null), POPOVER_LEAVE_MS)
+    return () => window.clearTimeout(timer)
+  }, [leaving])
+  const listed = shown ?? leaving
+
   // The keyboard among the chips (issue #69): the "+N" and each chip's ×, in
   // order, are reached with ← from the start of the text.
   const stops = () => [...(fade.row.current?.querySelectorAll<HTMLButtonElement>('[data-more], [data-chip]') ?? [])]
@@ -289,12 +327,14 @@ export function SearchBar({
           )}
         </div>
       )}
-      {popover !== null && older.length > 0 && (
+      {listed !== null && (
         <ChipPopover
           id="compass-more-chips"
-          items={older.map((chip, index) => ({ chip, index }))}
-          left={more.current?.offsetLeft ?? 0}
+          items={listed.items}
+          left={listed.left}
+          originX={listed.originX}
           focusFirst={popover === 'keyboard'}
+          leaving={!open}
           onRemove={onRemoveChip}
           onClose={close}
         />

@@ -22,6 +22,8 @@ mod history;
 mod layout;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod query_syntax;
+#[cfg(windows)]
+mod resize;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod search;
 #[cfg_attr(not(windows), allow(dead_code))]

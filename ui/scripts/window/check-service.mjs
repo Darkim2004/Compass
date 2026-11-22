@@ -2,7 +2,7 @@
 // running or not responding (a server that accepts and never replies), shown
 // after the gate even with an empty query, and recovery by the retry. Stops
 // and restarts the fixture host. `node check-service.mjs`, after `start.ps1`.
-import { connect, check, finish, sleep, ROOT, TEST as T, FIXTURE } from './lib.mjs'
+import { connect, check, finish, settled, sleep, ROOT, TEST as T, FIXTURE } from './lib.mjs'
 import { readFileSync, writeFileSync, openSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
@@ -30,7 +30,7 @@ try {
 let started = Date.now()
 await p.type('s')
 s = await p.until((x) => x.view === 'alert', 'the fatal screen', 5000)
-let m = await screen()
+let m = await settled(screen, (x) => x.h === ALERT)
 check(
   s.fatalCode === 'service.not_running' && m.h === ALERT && /Search unavailable/.test(m.alert ?? '') && m.rows === 0,
   `fatal screen ${Date.now() - started} ms after typing with the host stopped (${m.h} px)`,
@@ -47,7 +47,7 @@ check(s.view === 'alert' && (await screen()).rows === 0, 'with the host stopped,
 // first, then the fatal screen once the gate opens.
 await p.set('')
 s = await p.until((x) => x.view === 'alert' && x.query === '', 'the fatal screen with an empty query', 3000)
-check((await screen()).h === ALERT, 'an empty query keeps the fatal screen')
+check((await settled(screen, (x) => x.h === ALERT)).h === ALERT, 'an empty query keeps the fatal screen')
 await p.key('Escape')
 await p.until((x) => !x.visible, 'hidden')
 p.show()
@@ -56,7 +56,7 @@ m = await screen()
 check(m.h === BAR, `shown again: the bar alone at first (${m.h} px)`, m)
 started = Date.now()
 s = await p.until((x) => x.view === 'alert', 'the fatal screen after the gate', 3000)
-m = await screen()
+m = await settled(screen, (x) => x.h === ALERT)
 check(m.h === ALERT, `then the fatal screen, ${Date.now() - started} ms later`, m.h)
 
 // A server that accepts and never replies.
