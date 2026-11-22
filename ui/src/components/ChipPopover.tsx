@@ -13,8 +13,15 @@ interface ChipPopoverProps {
   items: readonly HiddenChip[]
   /** Where it opens, from the bar's left edge (under the "+N" chip). */
   left: number
+  /** The "+N" chip's centre, from the popover's left edge: where it grows from. */
+  originX: number
   /** Opened from the keyboard: the focus moves into it. */
   focusFirst: boolean
+  /**
+   * Closed, and fading out (issue #69): inert, without its id, and deaf to
+   * clicks and keys, until SearchBar drops it.
+   */
+  leaving: boolean
   onRemove: (index: number) => void
   /**
    * Where the focus goes: back to "+N" (`origin`), to the text (`input`, for
@@ -37,7 +44,7 @@ export function splitChip(chip: string): { name: string; value: string } {
  * or typing to the text. A click outside closes it. Taller than the window
  * allows, it scrolls.
  */
-export function ChipPopover({ id, items, left, focusFirst, onRemove, onClose }: ChipPopoverProps) {
+export function ChipPopover({ id, items, left, originX, focusFirst, leaving, onRemove, onClose }: ChipPopoverProps) {
   const panel = useRef<HTMLDivElement>(null)
   // The position to focus after a removal from the keyboard.
   const refocus = useRef<number | null>(focusFirst ? 0 : null)
@@ -54,6 +61,7 @@ export function ChipPopover({ id, items, left, focusFirst, onRemove, onClose }: 
 
   // A click anywhere else closes it; so does the window losing the focus.
   useEffect(() => {
+    if (leaving) return
     const outside = (event: MouseEvent) => {
       const target = event.target as Element | null
       if (target === null || panel.current?.contains(target) || target.closest(`[aria-controls="${id}"]`)) return
@@ -66,7 +74,7 @@ export function ChipPopover({ id, items, left, focusFirst, onRemove, onClose }: 
       document.removeEventListener('mousedown', outside)
       window.removeEventListener('blur', away)
     }
-  }, [id, onClose])
+  }, [id, onClose, leaving])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const all = buttons()
@@ -105,20 +113,21 @@ export function ChipPopover({ id, items, left, focusFirst, onRemove, onClose }: 
 
   // The focus left for something outside (onClose has already moved it where it goes).
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
-    if (refocus.current === null && !event.currentTarget.contains(event.relatedTarget)) onClose(null)
+    if (!leaving && refocus.current === null && !event.currentTarget.contains(event.relatedTarget)) onClose(null)
   }
 
   return (
     <div
       ref={panel}
-      id={id}
+      id={leaving ? undefined : id}
       role="dialog"
       aria-label="More filters"
       data-chip-popover=""
+      inert={leaving}
       onKeyDown={onKeyDown}
       onBlur={onBlur}
-      style={{ left }}
-      className="squircle popover-scroll absolute top-[46px] z-10 max-h-[calc(100vh-54px)] w-max max-w-[400px] min-w-44 overflow-y-auto border border-edge bg-(--surface-solid) p-1 shadow-lg [--r:10px]"
+      style={{ left, transformOrigin: `${originX}px 0` }}
+      className={`${leaving ? 'popover-out' : 'popover-in'} squircle popover-scroll absolute top-[46px] z-10 max-h-[calc(100vh-54px)] w-max max-w-[400px] min-w-44 overflow-y-auto border border-edge bg-(--surface-solid) p-1 shadow-lg [--r:10px]`}
     >
       <ul className="flex flex-col">
         {items.map(({ chip, index }) => {

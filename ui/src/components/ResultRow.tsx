@@ -50,10 +50,14 @@ function pointerMoved(event: MouseEvent): boolean {
 
 function RowIcon({ entry, faded }: { entry: Entry; faded: boolean }) {
   const visibility = useContext(VisibilityContext)
-  const image = useRef<HTMLImageElement>(null)
+  const image = useRef<HTMLDivElement>(null)
   const [, rerender] = useReducer((n: number) => n + 1, 0)
   const native = wantsShellIcon(entry) ? shellIconUrl(entry.path, entry.modified, shellIconPixels()) : null
   const ready = native !== null && isLoaded(native)
+  // A Windows icon already loaded when the row appeared shows at once; one
+  // that arrives later fades in over the placeholder (issue #69).
+  const readyAtFirst = useRef(ready)
+  const arriving = ready && !readyAtFirst.current
 
   useEffect(() => {
     const element = image.current
@@ -71,15 +75,29 @@ function RowIcon({ entry, faded }: { entry: Entry; faded: boolean }) {
   }, [native, ready, visibility])
 
   return (
-    <img
-      ref={image}
-      src={ready ? native : themeIcon(entry.name, entry.is_dir)}
-      alt=""
-      width={20}
-      height={20}
-      draggable={false}
-      className={`size-5 shrink-0 ${faded ? 'opacity-55' : ''}`}
-    />
+    <div ref={image} className={`relative size-5 shrink-0 ${faded ? 'opacity-55' : ''}`}>
+      {(!ready || arriving) && (
+        <img
+          src={themeIcon(entry.name, entry.is_dir)}
+          alt=""
+          width={20}
+          height={20}
+          draggable={false}
+          className={`icon-swap absolute inset-0 size-5 ${ready ? 'opacity-0' : ''}`}
+        />
+      )}
+      {ready && (
+        <img
+          src={native}
+          alt=""
+          width={20}
+          height={20}
+          draggable={false}
+          data-arriving={arriving ? '' : undefined}
+          className="icon-swap absolute inset-0 size-5"
+        />
+      )}
+    </div>
   )
 }
 
@@ -105,8 +123,6 @@ export const ResultRow = memo(function ResultRow({ entry, index, selected, stale
       onClick={() => onOpen(index)}
       className={`squircle relative mx-2 flex h-row cursor-default items-center gap-3 px-3 [--r:8px] ${selected ? 'bg-selection' : ''}`}
     >
-      {/* 3 by 16 px at the leading edge, centred: the selection seen without the tint. */}
-      {selected && <div aria-hidden="true" className="selection-bar absolute top-3 left-0.5 h-4 w-[3px] rounded-full" />}
       <RowIcon entry={entry} faded={faded} />
       <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
         {/* The name keeps its width; only when it alone is too long does it truncate. */}

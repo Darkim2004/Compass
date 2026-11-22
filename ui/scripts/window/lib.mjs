@@ -87,6 +87,20 @@ export async function connect(port = PORT) {
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * `get()` once `test` holds of it, or its last value after `timeout` ms. The
+ * window takes 150 ms to change height (resize.rs), and the page sees its new
+ * height only at the end: read a height through this.
+ */
+export async function settled(get, test, timeout = 1000) {
+  const start = Date.now()
+  for (;;) {
+    const value = await get()
+    if (test(value) || Date.now() - start > timeout) return value
+    await sleep(25)
+  }
+}
+
 let failures = 0
 export function check(condition, what, detail = '') {
   if (condition) console.log('ok  ', what)
