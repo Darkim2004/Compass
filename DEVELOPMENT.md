@@ -315,6 +315,18 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   [BENCHMARKS.md](docs/BENCHMARKS.md#launcher-window-keystroke-to-paint-and-memory-2026-11-15).
   Start the launcher against a host with a real index (`start.ps1 -Pipe`) for
   numbers worth keeping.
+- `resize.mjs [label] [out] [cycles]` records the window growing and
+  collapsing as it reaches the screen and measures each transition from the
+  frames: how long it is on screen, refreshes that showed nothing new, and
+  rows of window with no page in them (`resize.rs` exists to keep that at
+  zero; ARCHITECTURE.md §13.1). It needs FFmpeg with the `ddagrab` source
+  (`winget install Gyan.FFmpeg`; on PATH or in `FFMPEG`) and the monitor's
+  refresh rate in `RESIZE_RATE` when it is not 75 Hz. A green window
+  (`backdrop.ps1`) sits behind the launcher while it runs, so leave that part
+  of the screen alone; it writes `summary.json`, frame-by-frame contact
+  sheets and a ten times slower video under `.tools\ui-test\resize\`. Run it
+  after a change to `resize.rs` or a Tauri or wry upgrade; see
+  [BENCHMARKS.md](docs/BENCHMARKS.md#launcher-window-animated-resize-2026-11-22).
 
 The window cannot be driven this way over an SSH session, so these scripts run
 on the development machine, not the VM. The real hotkey, real typing, the light

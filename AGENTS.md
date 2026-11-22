@@ -152,6 +152,13 @@ index lock. Long work checks the stop flag.
   view (#70) exists. Notes about typed flags are info rows above the results,
   not options of the list.
 - Shell icons and actions never block the rows or the UI thread.
+- The window grows and shrinks in 150 ms over a page laid out once, at the
+  taller height, and a collapse keeps the old rows fading under the edge
+  (`resize.rs`, `App.tsx`; user decisions 2026-11-22, measured in
+  BENCHMARKS.md). It holds `WM_SIZE` back from wry, so after a change there
+  or a Tauri or wry upgrade, check it with `ui/scripts/window/resize.mjs`.
+  Motion is CSS with exact values (ARCHITECTURE.md §13.2): what is seen most
+  often moves least, and reduced motion keeps only fades.
 
 ## Implementing, testing and validating
 
