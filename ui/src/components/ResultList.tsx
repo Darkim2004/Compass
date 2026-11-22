@@ -33,12 +33,21 @@ const BAR_TOP = 12
  * The selected row's bar (issue #69): one for the list, which travels to the
  * selected row while the row's tint changes at once, so that the eye follows
  * where the selection went. It jumps instead when the rows are replaced (a
- * new answer, or the same rows refreshed) and appears in place when there
- * was no selection.
+ * new answer, or the same rows refreshed), and when the selected row is out
+ * of view, because the list then scrolls to it at once (App's
+ * `scrollIntoList`) and carries the bar with it: sliding after that scroll,
+ * the bar went back by the distance scrolled first. It appears in place when
+ * there was no selection.
  */
-function SelectionBar({ entries, selected }: { entries: readonly Entry[]; selected: number }) {
+function SelectionBar({ entries, selected, list }: { entries: readonly Entry[]; selected: number; list: RefObject<HTMLDivElement | null> }) {
   const previous = useRef(entries)
-  const jump = previous.current !== entries
+  // Read before App scrolls the list to the row (a layout effect of this commit).
+  const element = list.current
+  const rowTop = LIST_PADDING + selected * ROW_HEIGHT
+  const outOfView =
+    element !== null &&
+    (rowTop - LIST_PADDING < element.scrollTop || rowTop + ROW_HEIGHT + LIST_PADDING > element.scrollTop + element.clientHeight)
+  const jump = previous.current !== entries || outOfView
   useLayoutEffect(() => {
     previous.current = entries
   })
@@ -184,7 +193,7 @@ export function ResultList({ entries, selected, message, stale, label, onHover, 
             />
           ))}
         </VisibilityContext>
-        <SelectionBar entries={entries} selected={selected} />
+        <SelectionBar entries={entries} selected={selected} list={listRef} />
       </div>
       {thumb}
     </div>
