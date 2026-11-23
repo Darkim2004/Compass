@@ -85,9 +85,11 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target/debug
   # The setup program as a release builds it: the only build of the launcher
   # with its page embedded (`tauri build`), and the check that the Tauri CLI
-  # and crate still agree. Then the smoke test on its release binaries. The
-  # release build (thin LTO, one codegen unit) is uncached, in its own target
-  # directory, so that the cache holds only what pull requests use.
+  # and crate still agree. Then the smoke test on its release binaries, and
+  # the setup installed, run over itself and uninstalled on the runner, which
+  # is disposable and elevated. The release build (thin LTO, one codegen
+  # unit) is uncached, in its own target directory, so that the cache holds
+  # only what pull requests use.
   installer:
     needs: changes
     if: needs.changes.outputs.installer == 'true'
@@ -107,6 +109,9 @@ jobs:
         run: ./scripts/build-installer.ps1 -TargetDir target-release
       - name: Smoke test (release)
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target-release/release
+      - name: Install, check and uninstall the setup program
+        shell: pwsh
+        run: ./scripts/setup-test.ps1 -Setup (Get-Item target-release/release/bundle/nsis/*-setup.exe).FullName -Disposable
   launcher-page:
     needs: changes
     if: needs.changes.outputs.page == 'true'
