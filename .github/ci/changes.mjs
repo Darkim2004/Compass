@@ -37,7 +37,14 @@ export const RULES = [
   { match: /^Cargo\.(toml|lock)$/, crates: 'all', installer: true },
   // The smoke test runs with the CLI (see `smoke` below).
   { match: /^scripts\/smoke-test\.ps1$/, crates: ['compass-cli'] },
-  { match: /^scripts\/build-installer\.ps1$/, installer: true },
+  { match: /^scripts\/(build-installer|setup-test)\.ps1$/, installer: true },
+  // What the setup's hooks run: `--stop` and `--installer-*` (launch.rs), the
+  // service registration, the PATH entry and the launcher's startup entries.
+  {
+    match: /^crates\/compass-service\/src\/(launch\.rs|windows\/(install|path_env|startup)\.rs)$/,
+    crates: 'own',
+    installer: true,
+  },
   // Icon sources are not compiled; the artwork check compares them with the
   // committed icons, which are.
   { match: /^crates\/compass-ui\/icons-(tray-)?source\.svg$/, page: true },
