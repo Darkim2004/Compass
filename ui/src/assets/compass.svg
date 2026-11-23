@@ -1,8 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="152 152 720 720">
   <!-- The app icon (crates/compass-ui/icons-source.svg) without its tile, in
        solid colours. The viewBox is cropped to the dial. -->
-  <!-- Compass rim and cardinal tick marks. -->
-  <circle cx="512" cy="512" r="319" fill="none" stroke="#6E707B" stroke-width="32" />
+  <!-- Compass rim and cardinal tick marks. Without the tile the dial shows the
+       bar, so its fill comes from the theme (`.compass-dial` in theme.css):
+       dark on the light bar, so the needle's white half and the ticks stand
+       out as they do on the dark bar (issue #76). -->
+  <circle class="compass-dial" cx="512" cy="512" r="319" fill="none" stroke="#6E707B" stroke-width="32" />
   <g fill="#A5A7B2">
     <rect x="502" y="226" width="20" height="48" rx="10" />
     <rect x="502" y="750" width="20" height="48" rx="10" />
