@@ -192,7 +192,9 @@ try {
     $process = Start-Process -FilePath $copy -ArgumentList @('/S', "_?=$installDir") -Wait -PassThru
     Assert ($process.ExitCode -eq 0) "the uninstaller exited with code $($process.ExitCode)"
     $null = Wait-Until 'the service to be deleted' 60 { $null -eq (Get-CompassService) }
-    Assert (-not (Test-Path -LiteralPath $installDir)) "$installDir is still there: $((Get-ChildItem -LiteralPath $installDir -Recurse -Name) -join ', ')"
+    if (Test-Path -LiteralPath $installDir) {
+        throw "$installDir is still there: $((Get-ChildItem -LiteralPath $installDir -Recurse -Name) -join ', ')"
+    }
     Assert (-not (Test-OnMachinePath)) "$installDir is still on the machine PATH"
     Assert (-not (Test-Path -LiteralPath $uninstallKey)) 'the Installed apps entry is still there'
     Assert ($null -eq (Get-Shortcut)) 'the Compass shortcut is still there'
