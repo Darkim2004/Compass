@@ -1375,11 +1375,16 @@ IDs that could not be placed (`unresolved`) or were skipped for their names
 - Within one buffer, a file is stat-ed once, however many records it has
   (`stat_cache`), unless its names changed: every record in the buffer was
   written before the buffer was read, so one read reflects them all.
-- A path under `\$Extend\$Deleted` is never indexed (`awaits_deletion`).
-  NTFS moves a file that is deleted while still open there until its last
-  handle closes; it cannot be opened (the attempt fails with access denied),
-  and it used to raise a "metadata unavailable" warning that kept the index
-  incomplete for as long as the file lingered.
+- Replay never indexes a path under the volume's `\$Extend` (`ntfs_internal`):
+  a record placed there removes the path and raises nothing. That directory
+  is NTFS's own and no directory listing shows it, so a scan never indexes
+  what is in it; replay can place it by file ID, and used to index the
+  transaction log NTFS writes at shutdown, the one path a resumed index had
+  and a rebuilt one lacked (#1). It also holds `\$Extend\$Deleted`, where
+  NTFS moves a file that is deleted while still open until its last handle
+  closes; such a file cannot be opened (the attempt fails with access
+  denied), and it used to raise a "metadata unavailable" warning that kept
+  the index incomplete for as long as the file lingered.
 
 A record that cannot be placed puts its ID in `unresolved`; the ID leaves
 the set when a later record for the same file places or deletes it, since
@@ -1992,11 +1997,7 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   right as journal replay made it. Outstanding conditions make it scan again,
   and a resumed index was identical to a rebuilt one over half a million
   entries on the test machine, but an error that left no condition behind
-  would stay until a rebuild. One such difference is known: NTFS's own files
-  under `\$Extend` (the transaction log written at shutdown, for one) are in
-  no directory listing, so a scan does not index them, but a journal record
-  for one is indexed by replay. After a reboot that was the single path a
-  resumed index had and a rebuilt one lacked.
+  would stay until a rebuild.
 - **Paths denied to the service stay unread until someone changes their
   permissions.** They are saved with the index and restored when it is
   resumed, so a restart does not scan again, and the scanner reads just them
@@ -2052,9 +2053,9 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   authorization must not inherit the "everyone sees every filename" decision.
 
 Planned work and its priorities are GitHub issues in the project "Compass'
-features": among them #1 (`\$Extend`), #38 (open files' sizes), #39 (volume identity), #40 (untested journal and
-volume cases), #41 (readiness detail), #43 (memory), #46 (Linux) and #47
-(content search).
+features": among them #38 (open files' sizes), #39 (volume identity), #40
+(untested journal and volume cases), #41 (readiness detail), #43 (memory),
+#46 (Linux) and #47 (content search).
 
 ---
 
