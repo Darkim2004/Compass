@@ -1,0 +1,172 @@
+// Tests of the CI job selection (changes.mjs). Run: node --test .github/ci/
+
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { changedPaths, classify, workspaceFrom } from './changes.mjs'
+
+// The workspace as it is today, so that the rules are tested apart from
+// changes to the crate graph (the last tests read the real one).
+const WORKSPACE = [
+  { name: 'compass-core', dir: 'crates/compass-core', deps: [] },
+  { name: 'compass-log', dir: 'crates/compass-log', deps: ['compass-core'] },
+  { name: 'compass-windows', dir: 'crates/compass-windows', deps: ['compass-core'] },
+  { name: 'compass-service', dir: 'crates/compass-service', deps: ['compass-core', 'compass-log', 'compass-windows'] },
+  { name: 'compass-cli', dir: 'crates/compass-cli', deps: ['compass-core', 'compass-service'] },
+  { name: 'compass-ui', dir: 'crates/compass-ui', deps: ['compass-core', 'compass-service', 'compass-log'] },
+]
+const ALL = WORKSPACE.map((c) => c.name).sort()
+const NOTHING = { full: false, crates: [], rust: false, core: false, smoke: false, page: false, installer: false, workflows: false }
+
+/** The selection for `paths`, without the derived `cargo` and `reason`. */
+function select(...paths) {
+  const { cargo, reason, ...result } = classify(paths, WORKSPACE)
+  return result
+}
+const expect = (fields) => ({ ...NOTHING, ...fields })
+
+test('a page-only change runs the page checks only (#77)', () => {
+  assert.deepEqual(select('ui/src/assets/compass.svg', 'ui/src/theme.css'), expect({ page: true }))
+})
+
+test('documentation and templates run nothing', () => {
+  const docs = ['README.md', 'DEVELOPMENT.md', 'LICENSE.md', 'docs/BENCHMARKS.md', '.github/ISSUE_TEMPLATE/01-bug.yml', '.github/PULL_REQUEST_TEMPLATE.md']
+  assert.deepEqual(select(...docs), NOTHING)
+  assert.deepEqual(select('.gitignore', 'scripts/dev-env.ps1', 'ui/scripts/window/resize.mjs'), NOTHING)
+  assert.deepEqual(select(), NOTHING)
+})
+
+test('the architecture document runs the core tests, which read its conditions table', () => {
+  assert.deepEqual(select('docs/ARCHITECTURE.md'), expect({ crates: ALL, rust: true, core: true, smoke: true }))
+})
+
+test('a core change runs every Rust check', () => {
+  const result = classify(['crates/compass-core/src/input.rs'], WORKSPACE)
+  assert.deepEqual(result.crates, ALL)
+  assert.equal(result.cargo, '--workspace')
+  assert.ok(result.rust && result.core && result.smoke)
+  assert.ok(!result.page && !result.installer && !result.full)
+})
+
+test('a CLI change checks the CLI alone, with the smoke test', () => {
+  const result = classify(['crates/compass-cli/src/main.rs'], WORKSPACE)
+  assert.equal(result.cargo, '-p compass-cli')
+  assert.deepEqual(select('crates/compass-cli/src/main.rs'), expect({ crates: ['compass-cli'], rust: true, smoke: true }))
+  assert.deepEqual(select('scripts/smoke-test.ps1'), expect({ crates: ['compass-cli'], rust: true, smoke: true }))
+})
+
+test('a service change checks both of its clients', () => {
+  const result = classify(['crates/compass-service/src/protocol.rs'], WORKSPACE)
+  assert.equal(result.cargo, '-p compass-cli -p compass-service -p compass-ui')
+  assert.ok(result.smoke && !result.core)
+  assert.deepEqual(select('crates/compass-log/src/lib.rs').crates, ['compass-cli', 'compass-log', 'compass-service', 'compass-ui'])
+})
+
+test('a launcher change compiles the launcher, without the smoke test', () => {
+  assert.deepEqual(select('crates/compass-ui/src/shell.rs'), expect({ crates: ['compass-ui'], rust: true }))
+  assert.deepEqual(select('crates/compass-ui/capabilities/default.json'), expect({ crates: ['compass-ui'], rust: true }))
+})
+
+test('artwork: sources run the artwork check, committed icons also the launcher', () => {
+  assert.deepEqual(select('crates/compass-ui/icons-source.svg', 'crates/compass-ui/icons-tray-source.svg'), expect({ page: true }))
+  assert.deepEqual(select('crates/compass-ui/icons/tray-16.png'), expect({ crates: ['compass-ui'], rust: true, page: true }))
+  assert.deepEqual(select('ui/scripts/render-icon.cjs'), expect({ page: true }))
+})
+
+test('packaging builds the setup', () => {
+  for (const path of ['crates/compass-ui/tauri.installer.conf.json', 'crates/compass-ui/installer/hooks.nsh', 'scripts/build-installer.ps1']) {
+    assert.deepEqual(select(path), expect({ installer: true }), path)
+  }
+  assert.deepEqual(select('crates/compass-ui/tauri.conf.json'), expect({ crates: ['compass-ui'], rust: true, installer: true }))
+  assert.deepEqual(select('.github/workflows/release.yml'), expect({ installer: true, workflows: true }))
+})
+
+test('manifests and lockfiles reach everything that builds from them', () => {
+  for (const path of ['Cargo.toml', 'Cargo.lock']) {
+    assert.deepEqual(select(path), expect({ crates: ALL, rust: true, core: true, smoke: true, installer: true }), path)
+  }
+  assert.deepEqual(select('ui/package-lock.json'), expect({ page: true, installer: true }))
+})
+
+test('a mixed change runs the union', () => {
+  assert.deepEqual(
+    select('crates/compass-cli/src/main.rs', 'ui/src/App.tsx', 'README.md'),
+    expect({ crates: ['compass-cli'], rust: true, smoke: true, page: true }),
+  )
+})
+
+test('CI itself, unknown paths and unknown crates run everything', () => {
+  const everything = expect({ full: true, crates: ALL, rust: true, core: true, smoke: true, page: true, installer: true, workflows: true })
+  for (const path of ['.github/workflows/ci.yml', '.github/ci/changes.mjs', 'rust-toolchain.toml', 'crates/compass-new/src/lib.rs']) {
+    assert.deepEqual(select('README.md', path), everything, path)
+  }
+  assert.match(classify(['rust-toolchain.toml'], WORKSPACE).reason, /no rule for rust-toolchain\.toml/)
+  assert.deepEqual(classify([], WORKSPACE, { full: true }).cargo, '--workspace')
+  assert.deepEqual(select('.github/workflows/other.yml'), expect({ workflows: true }))
+})
+
+test('a pull request lists both sides of a rename, and deletions', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'compass-changes-'))
+  try {
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=ci', '-c', 'user.email=ci@example.invalid', ...args], { cwd: repo, stdio: 'pipe' })
+    const write = (path, text) => {
+      mkdirSync(dirname(join(repo, path)), { recursive: true })
+      writeFileSync(join(repo, path), text)
+    }
+    git('init', '-q', '-b', 'main')
+    write('crates/compass-cli/src/moved.rs', 'fn main() {}\n')
+    write('crates/compass-core/src/gone.rs', '\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'base')
+    git('switch', '-q', '-c', 'topic')
+    mkdirSync(join(repo, 'ui', 'src'), { recursive: true })
+    git('mv', 'crates/compass-cli/src/moved.rs', 'ui/src/moved.rs')
+    git('rm', '-q', 'crates/compass-core/src/gone.rs')
+    git('commit', '-q', '-m', 'move')
+    git('switch', '-q', 'main')
+    write('README.md', 'later on main\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'main moves on')
+    // What actions/checkout gives a pull request: the merge into the base.
+    git('merge', '-q', '--no-ff', '-m', 'merge', 'topic')
+    assert.deepEqual(changedPaths(repo).sort(), ['crates/compass-cli/src/moved.rs', 'crates/compass-core/src/gone.rs', 'ui/src/moved.rs'])
+    // Not a merge commit: the classification fails rather than guess.
+    git('checkout', '-q', 'HEAD^2')
+    assert.throws(() => changedPaths(repo))
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+// The real workspace, as cargo reports it.
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+const real = workspaceFrom(JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })))
+
+test('every workspace crate is selected by its own sources', () => {
+  assert.deepEqual(real.map((c) => c.name).sort(), ALL, 'update WORKSPACE above to the real graph')
+  for (const crate of real) {
+    const result = classify([`${crate.dir}/src/lib.rs`], real)
+    assert.ok(!result.full && result.crates.includes(crate.name), crate.name)
+  }
+})
+
+test('a file a crate embeds from outside its directory selects that crate', () => {
+  const sources = (dir) => readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter((e) => e.isFile() && e.name.endsWith('.rs'))
+    .map((e) => join(e.parentPath, e.name))
+  for (const crate of real) {
+    const dir = join(root, crate.dir)
+    for (const file of sources(join(dir, 'src'))) {
+      for (const [, path] of readFileSync(file, 'utf8').matchAll(/include_(?:str|bytes)!\(\s*"([^"]+)"/g)) {
+        const target = relative(root, resolve(dirname(file), path)).replaceAll('\\', '/')
+        if (target.startsWith(`${crate.dir}/`)) continue
+        const result = classify([target], real)
+        assert.ok(result.full || result.crates.includes(crate.name), `${target}, embedded by ${crate.name}, does not select it`)
+      }
+    }
+  }
+})
