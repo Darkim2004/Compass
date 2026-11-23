@@ -109,11 +109,9 @@ function Get-ServiceLog {
     if (Test-Path -LiteralPath $log) { @(Get-Content -LiteralPath $log) } else { @() }
 }
 
+# Exit code 0: a match, and the index is complete.
 function Wait-Complete([string]$what) {
-    Wait-Until $what 300 {
-        $status = Invoke-Cli @('status')
-        $status.Code -eq 0 -and $status.Stdout -and ($status.Stdout | ConvertFrom-Json).complete
-    }
+    Wait-Until $what 300 { (Invoke-Cli @('compass-setup-probe', '--json')).Code -eq 0 }
 }
 
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('compass-setup-' + [guid]::NewGuid().ToString('N'))
@@ -149,6 +147,8 @@ try {
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     $found = (Get-Command compass.exe -ErrorAction SilentlyContinue).Source
     Assert ($found -ieq $cli) "compass.exe on the PATH is '$found', not $cli"
+    $status = Invoke-Cli @('status')
+    Assert ($status.Code -eq 0 -and $status.Stdout) "``compass status`` exited with code $($status.Code): $($status.Output)"
     $waited = Wait-Complete 'the first scan to complete'
     Write-Output "   index complete after $waited s"
     $search = Invoke-Cli @('compass-setup-probe', '--json')
