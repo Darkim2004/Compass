@@ -140,11 +140,29 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p compass-core
+  # A pinned actionlint, checked against its published SHA-256. It also runs
+  # shellcheck on the bash steps when the runner image has it.
+  actionlint:
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: 1.7.12
+      SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install actionlint
+        run: |
+          archive="actionlint_${VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "$archive" "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/${archive}"
+          echo "$SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" actionlint
+      - run: ./actionlint -color
   # The one required check. A job skipped by its `if:` counts as passed for
   # GitHub, even when `changes` failed; this job does not.
   ci-gate:
     if: always()
-    needs: [changes, rustfmt, windows, installer, launcher-page, portable-core]
+    needs: [changes, rustfmt, windows, installer, launcher-page, portable-core, actionlint]
     runs-on: ubuntu-latest
     steps:
       - name: Check the selected jobs
