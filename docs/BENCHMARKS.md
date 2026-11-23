@@ -968,3 +968,25 @@ Not repeated on this build: a real shutdown and boot (cold cache, and the
 `\$Extend` difference found there), the faults (a corrupt or newer
 `index.db`, a directory in its place), the hours without a periodic scan, and
 the standard-user checks.
+
+## `\$Extend` left out of replay, across reboots (2026-11-23)
+
+Issue #1: replay indexed NTFS's own transaction log, which no scan finds. On
+the test VM (`C:\` only, about 533,000 entries), with the service installed
+by the setup program:
+
+- **Previous build, after a reboot.** The service resumed (2.1 s loading
+  532,695 cached entries) and then held
+  `C:\$Extend\$RmMetadata\$TxfLog\$TxfLog.blf`, the one entry under
+  `\$Extend`; the full scan it had started from held none.
+- **Fixed build on that store.** With `compass.exe` and
+  `compass-service.exe` replaced and the data kept, the service refused to
+  resume ("the roots, exclusions or version changed", `RESUME_FORMAT` 2) and
+  scanned: complete 32 s after its start, 533,230 entries, nothing under
+  `\$Extend`.
+- **Fixed build, after a reboot.** The service resumed (2.1 s loading 533,235
+  cached entries, 0.33 s placing the saved names) and was complete at once,
+  still with nothing under `\$Extend`. Its listings of all 533,284 paths, of
+  the 10,834 files over 1 MiB and of the 130,920 files modified this month
+  were identical to the listings after a rebuild (19.8 s, 533,287 entries),
+  apart from the three listing files themselves.
