@@ -1966,12 +1966,14 @@ warnings denied, the tests and the smoke test on Windows, the core tests on
 Ubuntu, and the page's checks. A pull request runs only the jobs its changed
 paths need, for the crates they touch and their dependents
 (`.github/ci/changes.mjs`), and smoke-tests debug binaries. A push to `main`
-runs everything and builds the setup program, then smoke-tests its release
-binaries ([DEVELOPMENT.md §3](../DEVELOPMENT.md#what-ci-runs)).
+runs everything and builds the setup program, smoke-tests its release
+binaries, then installs the setup silently on the runner, runs it again over
+the installation and uninstalls it (`scripts/setup-test.ps1`;
+[DEVELOPMENT.md §3](../DEVELOPMENT.md#what-ci-runs)).
 
-The installed service (install, NTFS journal replay, stop and restart,
-crash recovery, rebuild, uninstall and purge) is checked by hand on a
-disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.md#6-testing-the-installed-service).
+The rest of the installed service (NTFS journal replay, crash recovery,
+rebuild, purge, the setup's pages and an upgrade between versions) is checked
+by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.md#6-testing-the-installed-service).
 
 ---
 
