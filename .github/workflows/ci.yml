@@ -1,10 +1,22 @@
-name: Rust
+name: CI
 # A branch is checked through its pull request (on the result of merging it);
 # a push is checked only on main, so a pushed branch is not run twice.
+#
+# Every run starts the workflow (no `paths` filters, which leave required
+# checks pending); `changes` then selects the jobs the change needs
+# (.github/ci/changes.mjs), and `ci-gate` is the one required check. Pushes
+# to main, the weekly run and manual runs check everything: they keep the
+# cache warm (GitHub evicts it after 7 days unused) and catch a new stable
+# toolchain's lints.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1'
+permissions:
+  contents: read
 env:
   CARGO_TERM_COLOR: always
   # Compiling, not running, is nearly all of the time (the tests take seconds):
@@ -12,32 +24,66 @@ env:
   # debug information, in compile and link time and in cache size.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      cargo: ${{ steps.select.outputs.cargo }}
+      rust: ${{ steps.select.outputs.rust }}
+      core: ${{ steps.select.outputs.core }}
+      smoke: ${{ steps.select.outputs.smoke }}
+      page: ${{ steps.select.outputs.page }}
+      installer: ${{ steps.select.outputs.installer }}
+      workflows: ${{ steps.select.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A pull request's merge commit and its parents: the diff against
+          # the base is what the change brings.
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test .github/ci/changes.test.mjs
+      - id: select
+        run: node .github/ci/changes.mjs
+  rustfmt:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
   windows:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
       # Dependencies (Tauri's tree above all) come from the cache. Only main
       # saves it, and pull requests restore main's, so branches neither evict
       # it nor fill the repository's quota.
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # The selected crates and their dependents, or --workspace.
+      - run: cargo clippy ${{ needs.changes.outputs.cargo }} --all-targets -- -D warnings
+      - run: cargo test ${{ needs.changes.outputs.cargo }}
       # A pull request smoke-tests debug binaries, built from the dependencies
       # the tests already compiled. The release build (thin LTO, one codegen
       # unit: most of the old run time) is checked after each merge, in its
       # own target directory so that the cache holds only what pull requests
       # use.
       - name: Build debug binaries
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && needs.changes.outputs.smoke == 'true'
         run: cargo build -p compass-cli -p compass-service
       - name: Smoke test (debug)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && needs.changes.outputs.smoke == 'true'
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target/debug
       - name: Build release
         if: github.event_name != 'pull_request'
@@ -46,6 +92,8 @@ jobs:
         if: github.event_name != 'pull_request'
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target-release/release
   launcher-page:
+    needs: changes
+    if: needs.changes.outputs.page == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -63,6 +111,8 @@ jobs:
       - run: node scripts/check-search.ts
       - run: npm run check-icons
   portable-core:
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -71,3 +121,16 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p compass-core
+  # The one required check. A job skipped by its `if:` counts as passed for
+  # GitHub, even when `changes` failed; this job does not.
+  ci-gate:
+    if: always()
+    needs: [changes, rustfmt, windows, launcher-page, portable-core]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the selected jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS" > /dev/null
