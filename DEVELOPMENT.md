@@ -68,6 +68,7 @@ scripts/
   dev-env.ps1           select the optional workspace-local toolchain
   smoke-test.ps1        end-to-end test of a foreground host through the real CLI
   build-installer.ps1   build the setup program (NSIS) with the three programs
+  setup-test.ps1        install, check and uninstall the setup (CI runner or VM only, §6)
 .github/workflows/      ci.yml (checks), release.yml (the setup, on a version tag)
 .github/ci/             changes.mjs: which CI jobs a change needs, with its tests
 ```
@@ -127,7 +128,7 @@ rename counting as both of its paths.
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
 | `portable-core` | Ubuntu | `compass-core` is selected | `cargo test -p compass-core` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-icons`, `check-artwork` |
-| `installer` | Windows | packaging changed (`build-installer.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile) | `scripts/build-installer.ps1 -TargetDir target-release`, then the smoke test on `target-release/release` |
+| `installer` | Windows | packaging changed (`build-installer.ps1`, `setup-test.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `startup.rs`) | `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/setup-test.ps1` on the setup |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
 | `ci-gate` | Ubuntu | always | fails when `changes` failed or a selected job failed or was cancelled |
 
@@ -486,6 +487,22 @@ replaced then), copy `Compass_<version>_x64-setup.exe` to the VM, and run it
 there; never on the development machine. For an upgrade, build a second setup
 with a higher `version` in `[workspace.package]` and do not commit that
 change.
+
+CI runs the silent route on the runner, which is disposable and elevated:
+`scripts\setup-test.ps1 -Setup <setup.exe> -Disposable` (the release workflow
+runs it too, before publishing). On a clean machine, with the service limited
+to a fixture folder by a `config.json` written first, it installs silently and
+checks the service (running, automatic, LocalSystem, in
+`%ProgramFiles%\Compass`), the machine `PATH`, the Installed apps entry, the
+shortcut's AppUserModelID, a search through the installed CLI, and that
+`compass service install` and `uninstall` refuse the setup's installation. It
+starts the installed launcher, which writes its `HKCU` Run value, runs the
+same setup again (the launcher is closed, the service resumes from its saved
+index, the Run value is kept), then uninstalls silently and checks that
+everything is gone but `%ProgramData%\Compass`. It does not cover the pages,
+"Run Compass", an upgrade from another version or a purge, which stay manual.
+On the VM, run it from an elevated SSH session; it leaves
+`%ProgramData%\Compass` behind, which a second run refuses.
 
 - **Silently**, from an elevated SSH session or a scheduled task:
   `setup.exe /S` (`/R` starts the launcher afterwards, `/NS` skips the
