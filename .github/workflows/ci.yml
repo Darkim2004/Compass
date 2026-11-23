@@ -126,6 +126,9 @@ jobs:
       - run: npm run build
       - run: node scripts/check-search.ts
       - run: npm run check-icons
+      # The committed tray icons regenerate from their source; the app icons
+      # are what Tauri's build accepts.
+      - run: npm run check-artwork
   portable-core:
     needs: changes
     if: needs.changes.outputs.core == 'true'
