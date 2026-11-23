@@ -279,7 +279,7 @@ fn refresh_links(
         if !scope.contains(&path) {
             continue;
         }
-        if awaits_deletion(&journal.volume, &path) {
+        if ntfs_internal(&journal.volume, &path) {
             delta.remove(&path);
             continue;
         }
@@ -311,13 +311,19 @@ fn refresh_links(
     }
 }
 
-/// NTFS moves a file that is deleted while still open into
-/// `$Extend$Deleted` until its last handle closes. For every other
-/// purpose the file is already gone (it cannot even be opened: the attempt
-/// fails with access denied), so such a path is never indexed and never
-/// reported as unreadable. Its delete record follows.
-fn awaits_deletion(volume: &Path, path: &Path) -> bool {
-    path_is_under(path, &volume.join("$Extend").join("$Deleted"))
+/// `$Extend` is NTFS's own directory, which no directory listing shows, so
+/// a scan never indexes anything in it. Replay, which can place what is in
+/// it by file ID, must not either, or a resumed index would hold paths a
+/// rebuilt one lacks (issue #1): the transaction log written at shutdown,
+/// for one. Such a path is removed, never indexed and never reported as
+/// unreadable.
+///
+/// It also covers `$Extend\$Deleted`, where NTFS moves a file deleted while
+/// still open until its last handle closes. For every other purpose the
+/// file is already gone (it cannot even be opened: the attempt fails with
+/// access denied), and its delete record follows.
+fn ntfs_internal(volume: &Path, path: &Path) -> bool {
+    path_is_under(path, &volume.join("$Extend"))
 }
 
 /// Directories have exactly one name, so a changed name is a move.
@@ -404,7 +410,7 @@ fn apply_directory_change(
         // came along go when that is applied.
         delta.moved(journal.tree.volume_id(), id);
     }
-    if awaits_deletion(&journal.volume, &path) {
+    if ntfs_internal(&journal.volume, &path) {
         delta.remove(&path);
         return;
     }
@@ -917,18 +923,61 @@ mod tests {
         assert!(parts.upserts.is_empty(), "{:?}", parts.upserts);
         assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
         assert!(removed(&parts).contains(&key(&temp.0.join("docs").join("report.txt"))));
-        assert!(awaits_deletion(
-            Path::new("C:\\"),
-            Path::new("c:\\$EXTEND\\$deleted\\0003")
-        ));
-        assert!(!awaits_deletion(
-            Path::new("C:\\"),
-            Path::new("C:\\Users\\$Extend\\$Deleted\\0003")
-        ));
-        assert!(!awaits_deletion(
-            Path::new("C:\\"),
-            Path::new("C:\\$Extend\\$Deleted-not")
-        ));
+    }
+
+    #[test]
+    fn ntfs_files_under_extend_are_removed_and_never_indexed() {
+        // NTFS writes its transaction log at shutdown. No scan lists it, but
+        // replay can place it, and it was the one path a resumed index had
+        // that a rebuilt one lacked (issue #1). Unlike the real file, this
+        // one can be read, so only the path keeps it out.
+        let temp = TempDir::new();
+        let txf = temp.0.join("$Extend").join("$RmMetadata").join("$TxfLog");
+        std::fs::create_dir_all(&txf).unwrap();
+        std::fs::write(txf.join("$TxfLog.blf"), "log").unwrap();
+        let mut journal = journal_at(&temp.0);
+        journal.tree.insert(3, ROOT_ID, "$Extend", true);
+        journal.tree.insert(5, 3, "$RmMetadata", true);
+        journal.tree.insert(6, 5, "$TxfLog", true);
+        let roots = vec![temp.0.clone()];
+        let parts = apply_all(
+            &mut journal,
+            &roots,
+            &[
+                file(FILE, 6, "$TxfLog.blf", usn_reason::DATA_EXTEND),
+                directory(5, 3, "$RmMetadata", usn_reason::BASIC_INFO_CHANGE),
+            ],
+        )
+        .finish();
+        assert!(parts.upserts.is_empty(), "{:?}", parts.upserts);
+        assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
+        // An entry an older version indexed there goes.
+        let removals = removed(&parts);
+        assert!(
+            removals.contains(&key(&txf.join("$TxfLog.blf"))),
+            "{removals:?}"
+        );
+        assert!(removals.contains(&key(&temp.0.join("$Extend").join("$RmMetadata"))));
+    }
+
+    #[test]
+    fn only_the_volume_roots_extend_directory_is_ntfs_internal() {
+        let volume = Path::new("C:\\");
+        for internal in [
+            "C:\\$Extend",
+            "c:\\$EXTEND\\$deleted\\0003",
+            "C:\\$Extend\\$RmMetadata\\$TxfLog\\$TxfLog.blf",
+            "C:\\$Extend\\$Deleted-not",
+        ] {
+            assert!(ntfs_internal(volume, Path::new(internal)), "{internal}");
+        }
+        for ordinary in [
+            "C:\\Users\\$Extend\\$Deleted\\0003",
+            "C:\\$Extend-not\\file",
+            "C:\\Extend\\file",
+        ] {
+            assert!(!ntfs_internal(volume, Path::new(ordinary)), "{ordinary}");
+        }
     }
 
     const ONE: u64 = 2;

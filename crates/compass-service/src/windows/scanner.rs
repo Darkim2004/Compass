@@ -165,7 +165,10 @@ impl UnreadableRetry {
 
 /// Bumped when a change to indexing means a saved index must not be
 /// resumed by the new version (it is then rebuilt by a scan).
-const RESUME_FORMAT: u32 = 1;
+///
+/// 2: replay no longer indexes NTFS's own files under `$Extend` (issue #1),
+/// and a saved index may still hold some that no record will remove.
+const RESUME_FORMAT: u32 = 2;
 
 /// A description of what is indexed and how: the roots, the exclusions and
 /// the backend. A start may only resume from a saved index whose note is
