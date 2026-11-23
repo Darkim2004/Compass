@@ -1424,8 +1424,8 @@ Clap parsing:
 | Command | Action |
 | --- | --- |
 | `compass service install [--no-start]\|start\|stop\|uninstall [--purge]` | `parse_service_command`, then `compass_service::manage_service`, printing any messages it returns (needs an administrator terminal). |
-| `compass status` | `Request::Status`, printed as pretty JSON, with `indexing` and `conditions` (§8.1). |
-| `compass index rebuild` | `Request::Rebuild` (the service checks for administrator rights). |
+| `compass status` | `Request::Status`; the `Status` itself is printed as pretty JSON (not the `Reply` that carries it), with `indexing` and `conditions` (§8.1). |
+| `compass index rebuild` | `Request::Rebuild` (the service checks for administrator rights); on `Ack`, one line saying the rebuild started. |
 | `compass search <query> …` | Search for a name that collides with a reserved word, such as `status`. |
 | anything else | A search. |
 

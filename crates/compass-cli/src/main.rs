@@ -102,20 +102,20 @@ fn run() -> Result<i32> {
             if raw.len() != 2 {
                 bail!("usage: compass status");
             }
-            match compass_service::request(Request::Status)? {
-                Reply::Error(error) => bail!("{error}"),
-                reply => println!("{}", serde_json::to_string_pretty(&reply)?),
-            }
+            println!(
+                "{}",
+                status_output(compass_service::request(Request::Status)?)?
+            );
             return Ok(0);
         }
         Some("index") => {
             if raw.len() != 3 || raw[2] != "rebuild" {
                 bail!("usage: compass index rebuild");
             }
-            match compass_service::request(Request::Rebuild)? {
-                Reply::Error(e) => bail!("{e}"),
-                response => println!("{}", serde_json::to_string_pretty(&response)?),
-            }
+            println!(
+                "{}",
+                rebuild_output(compass_service::request(Request::Rebuild)?)?
+            );
             return Ok(0);
         }
         Some("search") => {
@@ -225,6 +225,25 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
 
 /// `response` with the CLI's own note added to its conditions and, for the
 /// stderr lines, its warnings.
+/// What `compass status` prints: the status object itself (README, "Checking
+/// index status"), not the reply that carries it.
+fn status_output(reply: Reply) -> Result<String> {
+    match reply {
+        Reply::Status(status) => Ok(serde_json::to_string_pretty(&status)?),
+        Reply::Error(error) => bail!("{error}"),
+        _ => bail!("the service sent an unexpected reply to a status request"),
+    }
+}
+
+/// What `compass index rebuild` prints once the service has accepted it.
+fn rebuild_output(reply: Reply) -> Result<&'static str> {
+    match reply {
+        Reply::Ack => Ok("Rebuild started; `compass status` shows its progress."),
+        Reply::Error(error) => bail!("{error}"),
+        _ => bail!("the service sent an unexpected reply to a rebuild request"),
+    }
+}
+
 fn with_note(mut response: Response, note: Option<Condition>) -> Response {
     if let Some(note) = note {
         // Converted first, so a reply from a service that predates
@@ -344,6 +363,65 @@ mod tests {
             ("file", Some(input::Category::Image))
         );
         assert!(Args::try_parse_from(["compass", "x", "--kind", "pdf"]).is_err());
+    }
+
+    /// Issue #84: the fields were printed under a "Status" key.
+    #[test]
+    fn status_prints_the_documented_fields_at_the_top_level() {
+        let status = compass_service::Status {
+            indexed_entries: 2,
+            complete: true,
+            last_full_scan_unix: Some(1_795_000_000),
+            last_update_unix: None,
+            scan_in_progress: false,
+            warnings: Vec::new(),
+            last_rescan_reason: None,
+            indexing: false,
+            conditions: Vec::new(),
+        };
+        let printed: serde_json::Value =
+            serde_json::from_str(&status_output(Reply::Status(status)).unwrap()).unwrap();
+        let fields: Vec<&str> = printed
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        for field in [
+            "indexed_entries",
+            "complete",
+            "last_full_scan_unix",
+            "last_update_unix",
+            "scan_in_progress",
+            "indexing",
+            "warnings",
+            "conditions",
+            "last_rescan_reason",
+        ] {
+            assert!(fields.contains(&field), "{field} in {fields:?}");
+        }
+        assert_eq!(printed["complete"], true);
+        assert_eq!(printed["indexed_entries"], 2);
+    }
+
+    #[test]
+    fn status_and_rebuild_report_errors_and_unexpected_replies() {
+        let error = || Reply::Error("administrator privileges are required".into());
+        for result in [
+            status_output(error()).map(drop),
+            rebuild_output(error()).map(drop),
+        ] {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "administrator privileges are required"
+            );
+        }
+        assert!(status_output(Reply::Ack).is_err());
+        assert!(rebuild_output(Reply::Search(Response::default())).is_err());
+        assert_eq!(
+            rebuild_output(Reply::Ack).unwrap(),
+            "Rebuild started; `compass status` shows its progress."
+        );
     }
 
     const TODAY: (i32, u32, u32) = (2026, 11, 19);

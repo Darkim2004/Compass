@@ -506,7 +506,8 @@ Exit codes, useful in scripts:
 
 ## Checking index status
 
-`compass status` prints a JSON summary of the service:
+`compass status` prints a JSON summary of the service, one object with these
+fields, so a script can read `(compass status | ConvertFrom-Json).complete`:
 
 | Field | Meaning |
 | --- | --- |
@@ -563,7 +564,7 @@ administrator terminal:
 | `compass service start` / `stop` | start or stop the service |
 | `compass service uninstall` | remove the service; the programs in `C:\Program Files\Compass` (and their `PATH` entry) and the data in `%ProgramData%\Compass` (index, configuration, logs) are kept |
 | `compass service uninstall --purge` | remove the service, the programs, their `PATH` entry and all its data; close the running launchers and remove their start-at-login entry for every signed-in user; delete your own launcher settings, history and logs (other users' are kept) |
-| `compass index rebuild` | discard the current index and rescan everything |
+| `compass index rebuild` | discard the current index and rescan everything; it prints ``Rebuild started; `compass status` shows its progress.`` once the service has accepted it |
 | `compass status` | show index status (no elevation needed) |
 
 Run from a terminal without administrator rights, a `compass service` command
