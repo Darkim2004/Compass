@@ -78,11 +78,19 @@ test('artwork: sources run the artwork check, committed icons also the launcher'
 })
 
 test('packaging builds the setup', () => {
-  for (const path of ['crates/compass-ui/tauri.installer.conf.json', 'crates/compass-ui/installer/hooks.nsh', 'scripts/build-installer.ps1']) {
+  for (const path of ['crates/compass-ui/tauri.installer.conf.json', 'crates/compass-ui/installer/hooks.nsh', 'scripts/build-installer.ps1', 'scripts/setup-test.ps1']) {
     assert.deepEqual(select(path), expect({ installer: true }), path)
   }
   assert.deepEqual(select('crates/compass-ui/tauri.conf.json'), expect({ crates: ['compass-ui'], rust: true, installer: true }))
   assert.deepEqual(select('.github/workflows/release.yml'), expect({ installer: true, workflows: true }))
+})
+
+test("the service's installation code also builds and runs the setup", () => {
+  const service = { crates: ['compass-cli', 'compass-service', 'compass-ui'], rust: true, smoke: true }
+  for (const path of ['launch.rs', 'windows/install.rs', 'windows/path_env.rs', 'windows/startup.rs']) {
+    assert.deepEqual(select(`crates/compass-service/src/${path}`), expect({ ...service, installer: true }), path)
+  }
+  assert.deepEqual(select('crates/compass-service/src/windows/host.rs'), expect(service))
 })
 
 test('manifests and lockfiles reach everything that builds from them', () => {
