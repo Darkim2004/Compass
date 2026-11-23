@@ -75,21 +75,37 @@ jobs:
       - run: cargo clippy ${{ needs.changes.outputs.cargo }} --all-targets -- -D warnings
       - run: cargo test ${{ needs.changes.outputs.cargo }}
       # A pull request smoke-tests debug binaries, built from the dependencies
-      # the tests already compiled. The release build (thin LTO, one codegen
-      # unit: most of the old run time) is checked after each merge, in its
-      # own target directory so that the cache holds only what pull requests
-      # use.
+      # the tests already compiled; the release binaries are smoke-tested by
+      # the installer job.
       - name: Build debug binaries
         if: github.event_name == 'pull_request' && needs.changes.outputs.smoke == 'true'
         run: cargo build -p compass-cli -p compass-service
       - name: Smoke test (debug)
         if: github.event_name == 'pull_request' && needs.changes.outputs.smoke == 'true'
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target/debug
-      - name: Build release
-        if: github.event_name != 'pull_request'
-        run: cargo build --workspace --release --target-dir target-release
+  # The setup program as a release builds it: the only build of the launcher
+  # with its page embedded (`tauri build`), and the check that the Tauri CLI
+  # and crate still agree. Then the smoke test on its release binaries. The
+  # release build (thin LTO, one codegen unit) is uncached, in its own target
+  # directory, so that the cache holds only what pull requests use.
+  installer:
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+        working-directory: ui
+      - name: Build the setup program
+        shell: pwsh
+        run: ./scripts/build-installer.ps1 -TargetDir target-release
       - name: Smoke test (release)
-        if: github.event_name != 'pull_request'
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target-release/release
   launcher-page:
     needs: changes
@@ -125,7 +141,7 @@ jobs:
   # GitHub, even when `changes` failed; this job does not.
   ci-gate:
     if: always()
-    needs: [changes, rustfmt, windows, launcher-page, portable-core]
+    needs: [changes, rustfmt, windows, installer, launcher-page, portable-core]
     runs-on: ubuntu-latest
     steps:
       - name: Check the selected jobs
