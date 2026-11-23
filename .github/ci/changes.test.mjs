@@ -170,3 +170,5 @@ test('a file a crate embeds from outside its directory selects that crate', () =
     }
   }
 })
+
+test('probe: a failing classifier test', () => assert.fail('probe'))
