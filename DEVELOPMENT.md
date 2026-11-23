@@ -62,13 +62,14 @@ crates/
     tauri.installer.conf.json, installer/hooks.nsh
                         the setup program's configuration and NSIS hooks (§6)
 ui/                     the launcher's page (Vite, React, TypeScript, Tailwind)
-  scripts/              page checks (check-search.ts, check-icons.ts), the icon generator, and
-                        window/ (start, check and measure scripts for the real window, §4)
+  scripts/              page checks (check-search.ts, check-icons.ts, check-artwork.ts), the icon
+                        generators, and window/ (start, check and measure scripts for the real window, §4)
 scripts/
   dev-env.ps1           select the optional workspace-local toolchain
   smoke-test.ps1        end-to-end test of a foreground host through the real CLI
   build-installer.ps1   build the setup program (NSIS) with the three programs
 .github/workflows/      ci.yml (checks), release.yml (the setup, on a version tag)
+.github/ci/             changes.mjs: which CI jobs a change needs, with its tests
 ```
 
 `compass.exe`, `compass-service.exe` and `compass-ui.exe` are always built,
@@ -104,26 +105,59 @@ powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target
 
 and, after a change to `ui/`, the page's checks (from `ui/`, see
 [Checking the page](#checking-the-page)): `npm run build`,
-`node scripts/check-search.ts`, `npm run check-icons`.
+`node scripts/check-search.ts`, `npm run check-icons`, and
+`npm run check-artwork` after a change to the icons.
 
-What CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs:
+### What CI runs
 
-| Job | Runner | Pull request | Push to `main` |
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) starts on every pull
+request and push to `main`, but runs only the jobs the change needs. The
+`changes` job decides, with
+[`.github/ci/changes.mjs`](.github/ci/changes.mjs): each changed file selects
+workspace crates, other checks, or nothing, and the crates are closed over
+their reverse dependencies, read from `cargo metadata` (a `compass-core`
+change selects every crate, a `compass-cli` change the CLI alone). On a pull
+request the changed files are the merge commit's diff against the base, a
+rename counting as both of its paths.
+
+| Job | Runner | Runs when | Checks |
 | --- | --- | --- | --- |
-| `windows` | Windows | fmt, Clippy, `cargo test --workspace`, a debug build of the CLI and service, smoke test on `target/debug` | the same checks, then `cargo build --workspace --release --target-dir target-release` and the smoke test on `target-release/release` |
-| `launcher-page` | Ubuntu, Node 24 | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-icons` | the same |
-| `portable-core` | Ubuntu | `cargo test -p compass-core` | the same |
+| `changes` | Ubuntu | always | the classifier's tests, then the selection (listed in the run's summary) |
+| `rustfmt` | Ubuntu | any crate is selected | `cargo fmt --all -- --check` |
+| `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
+| `portable-core` | Ubuntu | `compass-core` is selected | `cargo test -p compass-core` |
+| `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-icons`, `check-artwork` |
+| `installer` | Windows | packaging changed (`build-installer.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile) | `scripts/build-installer.ps1 -TargetDir target-release`, then the smoke test on `target-release/release` |
+| `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
+| `ci-gate` | Ubuntu | always | fails when `changes` failed or a selected job failed or was cancelled |
 
-Pull requests skip the release build (thin LTO and one codegen unit make it
-slow). When a change could behave differently in release, run it yourself:
+Some paths select nothing: the root documents and `docs/` (but
+`docs/ARCHITECTURE.md` selects `compass-core`, whose tests read its
+conditions table), the issue and pull request templates, `.gitignore`,
+`scripts/dev-env.ps1` and the manual window scripts (`ui/scripts/window/`). A
+documentation-only change runs `changes` and the gate only.
+
+Everything runs on a push to `main`, on the weekly scheduled run, on a manual
+run (Actions, CI, "Run workflow", on any branch), and when a pull request
+changes `ci.yml` or `.github/ci/`, or a path no rule knows. The runs on `main`
+keep the dependency cache warm: `Swatinem/rust-cache` saves it only from
+`main`, pull requests restore it, and GitHub evicts a cache unused for 7
+days. `ci-gate` is the check to require: GitHub counts a job skipped by its
+`if:` as passed, even when the selection failed.
+
+Pull requests build release binaries only when packaging changes (thin LTO
+and one codegen unit make it slow). When a change could behave differently in
+release, run it yourself:
 
 ```powershell
 cargo build --workspace --release
 powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target/release
 ```
 
-Dependencies are cached by `Swatinem/rust-cache`, saved only from `main`.
-Keep `Cargo.lock` committed. A documentation-only change needs no build.
+To see what a change would run: `node .github/ci/changes.mjs <paths>`, or
+`node .github/ci/changes.mjs $(git diff --name-only --no-renames main...)`
+from Git Bash. After a change to the classifier, run its tests with
+`node --test .github/ci/changes.test.mjs`. Keep `Cargo.lock` committed.
 
 Branches, commits and pull requests follow
 [CONTRIBUTING.md](CONTRIBUTING.md#branches).
@@ -220,7 +254,10 @@ Notes:
   with `npx tauri icon` (then delete the mobile and macOS outputs); the tray
   icon from `icons-tray-source.svg` with `npm run tray-icon` in `ui/`
   (supersampled 16x and box-averaged, because a direct small render was
-  lopsided); the search bar's icon is `ui/src/assets/compass.svg`. Explorer
+  lopsided); the search bar's icon is `ui/src/assets/compass.svg`.
+  `npm run check-artwork` fails when the tray icons no longer match their
+  source, or when the app icons are not the RGBA PNGs and ICO sizes Tauri's
+  build takes (a deliberate change of the ICO's sizes updates it). Explorer
   caches icons: to check one, extract it
   (`[System.Drawing.Icon]::ExtractAssociatedIcon`), and refresh the cache
   with `ie4uinit.exe -show`.
@@ -250,6 +287,7 @@ does; the checks import nothing from Tauri):
 npx tsc --noEmit                  # types (npm run typecheck also regenerates the icons)
 node scripts/check-search.ts      # the search state machine (src/search.ts)
 npm run check-icons               # the icon lookup and the type labels; runs after gen-icons
+npm run check-artwork             # the tray icons match their source; the app icons' format and sizes
 ```
 
 `check-search.ts` drives the pure `step(state, event)` function of
@@ -606,6 +644,23 @@ change to replay.
    and the schema does not change, raise `RESUME_FORMAT` in
    `compass-service/src/windows/scanner.rs`. A start then scans instead of
    resuming.
+
+**A new crate, top-level path or file read from outside a crate**
+
+CI selects its jobs from the changed paths ([§3](#what-ci-runs)), and a path
+no rule in `.github/ci/changes.mjs` knows runs everything.
+
+1. A new crate under `crates/` needs nothing: its sources select it and its
+   dependents. Add it to `WORKSPACE` in `changes.test.mjs`, which fails until
+   the fixture matches the real graph.
+2. A new top-level file or directory needs a rule in `RULES`, or every pull
+   request touching it runs the full CI.
+3. A file a crate embeds or a test reads from outside the crate's directory
+   (as `compass-core` reads `docs/ARCHITECTURE.md`) needs a rule that selects
+   the crate. The tests catch an `include_str!` or `include_bytes!` without
+   one; a file read at run time they do not.
+4. Run `node --test .github/ci/changes.test.mjs`, with a case for the new
+   rule.
 
 **Win32 FFI**
 
