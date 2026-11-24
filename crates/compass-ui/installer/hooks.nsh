@@ -29,6 +29,21 @@ Function CompassGuiInit
   System::Call 'kernel32::SetEnvironmentVariable(t "COMPASS_SETUP_UPGRADE", t "1")'
 FunctionEnd
 
+; Set once PREINSTALL has stopped the service, for .onInstFailed.
+Var CompassServiceStopped
+
+; The installation failed after PREINSTALL stopped the service (a file that
+; could not be replaced, or the template's own check of running launchers):
+; start the service again rather than leave it stopped until the next boot.
+; The template defines no .onInstFailed; it runs after an Abort in the
+; install section, in silent and passive mode too.
+Function .onInstFailed
+  ${If} $CompassServiceStopped == "1"
+    nsExec::ExecToLog '"$INSTDIR\compass-service.exe" --start'
+    Pop $0
+  ${EndIf}
+FunctionEnd
+
 !macro NSIS_HOOK_PREINSTALL
   ; A silent install with /D skips the directory page.
   ${If} $INSTDIR != "$PROGRAMFILES64\Compass"
@@ -36,12 +51,31 @@ FunctionEnd
     Abort
   ${EndIf}
   ; The service of an earlier setup, or of `compass service install` (which
-  ; this setup adopts), holds its executable: stop it before the files are
-  ; replaced. Without a service, the stop fails, which is fine.
+  ; this setup adopts), holds its executable, and so does every running
+  ; launcher: end and stop them before the files are replaced.
   ${If} ${FileExists} "$INSTDIR\compass-service.exe"
-    DetailPrint "Stopping the Compass service"
-    nsExec::ExecToLog '"$INSTDIR\compass-service.exe" --stop'
-    Pop $0
+    DetailPrint "Closing the launchers and stopping the Compass service"
+    !insertmacro CompassPrepareUpgrade
+    StrCpy $CompassServiceStopped "1"
+  ${EndIf}
+!macroend
+
+; The installed copy's `--installer-prepare` ends the launchers running from
+; the install directory in every session (the template's own check, after
+; this hook, reaches only the setup's session, and aborts after the service
+; was stopped when another user's launcher runs), then stops the service. It
+; exits with 0 once both are done, and with 2 (EXIT_NOT_INSTALLED in
+; launch.rs) when there is no service, which is fine. Any other code leaves a
+; launcher or the service running: replacing their files would fail partway,
+; so the setup stops here, with the old version intact. `error` is the exit
+; code nsExec returns when the program cannot be run at all.
+!macro CompassPrepareUpgrade
+  nsExec::ExecToLog '"$INSTDIR\compass-service.exe" --installer-prepare'
+  Pop $0
+  ${If} $0 != 0
+  ${AndIf} $0 != 2
+    MessageBox MB_ICONSTOP "Compass could not close its launchers or stop its service (exit code $0), so nothing was changed. The details are in the list above." /SD IDOK
+    Abort
   ${EndIf}
 !macroend
 
@@ -60,8 +94,7 @@ FunctionEnd
   ${If} $UpdateMode = 1
   ${OrIf} $0 == "1"
     ; An upgrade: the new setup replaces the files and updates the service.
-    nsExec::ExecToLog '"$INSTDIR\compass-service.exe" --stop'
-    Pop $0
+    !insertmacro CompassPrepareUpgrade
   ${Else}
     ${If} $DeleteAppDataCheckboxState = 1
       nsExec::ExecToLog '"$INSTDIR\compass-service.exe" --installer-remove --purge'

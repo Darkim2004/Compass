@@ -8,9 +8,30 @@ use anyhow::{anyhow, bail, Result};
 pub const SERVICE_LAUNCH_ARGUMENT: &str = "--service";
 
 /// The setup program's internal operations on `compass-service.exe`
-/// (`ServiceCommand::InstallerSetup` and `InstallerRemove`).
+/// (`ServiceCommand::InstallerPrepare`, `InstallerSetup` and
+/// `InstallerRemove`).
+pub const INSTALLER_PREPARE_ARGUMENT: &str = "--installer-prepare";
 pub const INSTALLER_SETUP_ARGUMENT: &str = "--installer-setup";
 pub const INSTALLER_REMOVE_ARGUMENT: &str = "--installer-remove";
+
+/// The exit code of a `compass-service` management command (`--stop`,
+/// `--start`) when the service is not installed: the setup program's
+/// contract (`installer/hooks.nsh`), which tells it apart from a service that
+/// could not be stopped (exit code 1) before it replaces the files.
+pub const EXIT_NOT_INSTALLED: i32 = 2;
+
+/// The error of a management command that needs the service when it is not
+/// installed; `compass-service` exits with `EXIT_NOT_INSTALLED` on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotInstalled;
+
+impl std::fmt::Display for NotInstalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Compass service is not installed; install it with `compass service install`")
+    }
+}
+
+impl std::error::Error for NotInstalled {}
 
 /// Usage of the management commands, without the program prefix. The CLI's
 /// help text repeats it, because Clap attributes need a literal.
@@ -39,6 +60,13 @@ pub enum ServiceCommand {
     Uninstall {
         purge: bool,
     },
+    /// The setup program's step before it replaces the files, run from the
+    /// installed copy: end the launchers running from the install directory,
+    /// in every session (the setup's own check reaches only its session),
+    /// then stop the service. It fails, with the service untouched, if a
+    /// launcher cannot be ended, and with `NotInstalled` (after ending the
+    /// launchers) when there is no service.
+    InstallerPrepare,
     /// The setup program's step after it has copied the files: register the
     /// service, or update an existing registration (an upgrade, or a manual
     /// installation being adopted), and start it. Only `compass-service
@@ -91,6 +119,9 @@ pub fn parse_launch_args(args: &[String]) -> Result<Launch> {
         [flag] if flag == "--foreground" => Ok(Launch::Foreground),
         // The setup program's contract (`crates/compass-ui/installer/hooks.nsh`), left out
         // of the usage on purpose.
+        [flag] if flag == INSTALLER_PREPARE_ARGUMENT => {
+            Ok(Launch::Manage(ServiceCommand::InstallerPrepare))
+        }
         [flag] if flag == INSTALLER_SETUP_ARGUMENT => {
             Ok(Launch::Manage(ServiceCommand::InstallerSetup))
         }
@@ -157,6 +188,11 @@ mod tests {
             parse(&["--uninstall", "--purge"]).unwrap(),
             Launch::Manage(ServiceCommand::Uninstall { purge: true })
         );
+        assert_eq!(
+            parse(&["--installer-prepare"]).unwrap(),
+            Launch::Manage(ServiceCommand::InstallerPrepare)
+        );
+        assert!(parse(&["--installer-prepare", "--purge"]).is_err());
         assert_eq!(
             parse(&["--installer-setup"]).unwrap(),
             Launch::Manage(ServiceCommand::InstallerSetup)

@@ -34,8 +34,8 @@ pub const SETUP_PRODUCT_NAME: &str = "Compass";
 #[cfg(windows)]
 pub use self::windows::startup;
 pub use launch::{
-    parse_launch_args, parse_service_command, service_launch_arguments, Launch, ServiceCommand,
-    SERVICE_LAUNCH_ARGUMENT,
+    parse_launch_args, parse_service_command, service_launch_arguments, Launch, NotInstalled,
+    ServiceCommand, EXIT_NOT_INSTALLED, SERVICE_LAUNCH_ARGUMENT,
 };
 pub use protocol::{unreachable, Reply, Request, Status, Unreachable};
 
