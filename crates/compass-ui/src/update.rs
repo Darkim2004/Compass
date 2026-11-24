@@ -252,19 +252,27 @@ impl Updates {
         let feed = feed
             .parse()
             .map_err(|error| anyhow::anyhow!("the update feed {feed} is not a URL: {error}"))?;
-        // In the setup's installation, also the version it last installed
-        // completely: read at each check, as a setup may have run meanwhile.
-        let recorded = self
-            .in_app
-            .then(compass_service::setup_version)
-            .flatten()
-            .and_then(|version| semver::Version::parse(version.trim()).ok());
+        // In the setup's installation, also what its entry records: read at
+        // each check and again just before a setup is started, as another
+        // setup may have run meanwhile.
+        let parse = |version: Option<String>| {
+            version.and_then(|version| semver::Version::parse(version.trim()).ok())
+        };
+        let recorded = if self.in_app {
+            let versions = compass_service::setup_versions();
+            Recorded {
+                completed: parse(versions.completed),
+                displayed: parse(versions.displayed),
+            }
+        } else {
+            Recorded::default()
+        };
         Ok(app
             .updater_builder()
             .endpoints(vec![feed])?
             .timeout(REQUEST_TIMEOUT)
             .version_comparator(move |running, release| {
-                offered(&running, recorded.as_ref(), &release.version)
+                offered(&running, &recorded, &release.version)
             })
             .build()?)
     }
@@ -543,20 +551,38 @@ impl Updates {
     }
 }
 
-/// Whether `release` is offered to a launcher of version `running`, in an
-/// installation the setup last completed at `recorded` (its Installed apps
-/// entry). A setup that failed partway may have replaced the launcher but
-/// not the rest (seen on the VM, 2026-11-24): the release it was installing
-/// is then no newer than the launcher, but newer than the installation, and
-/// is offered again to complete it. Nothing older than the running launcher
-/// is ever offered.
-fn offered(
-    running: &semver::Version,
-    recorded: Option<&semver::Version>,
-    release: &semver::Version,
-) -> bool {
-    let installed = recorded.map_or(running, |recorded| recorded.min(running));
-    release >= running && release > installed
+/// What the setup program's Installed apps entry records
+/// (`compass_service::SetupVersions`), as versions.
+#[derive(Clone, Debug, Default)]
+struct Recorded {
+    /// The version a setup last installed completely (`CompassVersion`).
+    completed: Option<semver::Version>,
+    /// `DisplayVersion`, written before a setup has finished.
+    displayed: Option<semver::Version>,
+}
+
+/// Whether `release` is offered to a launcher of version `running`.
+///
+/// - It must be newer than the installation: the lower of the launcher's
+///   version and the one a setup last completed. A setup that failed partway
+///   may have replaced the launcher but not the rest (seen on the VM,
+///   2026-11-24): the release it was installing is then no newer than the
+///   launcher, but newer than the installation, and is offered again to
+///   complete it.
+/// - It is never older than the running launcher, nor than `DisplayVersion`:
+///   the template refuses such a setup in passive mode (a downgrade) in
+///   `.onInit`, before any hook runs, so the launcher, which exits once the
+///   setup has started, would not be started again.
+fn offered(running: &semver::Version, recorded: &Recorded, release: &semver::Version) -> bool {
+    let installed = recorded
+        .completed
+        .as_ref()
+        .map_or(running, |completed| completed.min(running));
+    let floor = recorded
+        .displayed
+        .as_ref()
+        .map_or(running, |displayed| displayed.max(running));
+    release >= floor && release > installed
 }
 
 /// The setup's arguments: passive mode (a progress window, no questions; the
@@ -636,17 +662,28 @@ mod tests {
     fn a_partly_installed_release_is_offered_again_and_nothing_older() {
         let version = |text: &str| semver::Version::parse(text).unwrap();
         let (v100, v101, v102) = (version("1.0.0"), version("1.0.1"), version("1.0.2"));
+        let recorded = |completed: Option<&semver::Version>,
+                        displayed: Option<&semver::Version>| Recorded {
+            completed: completed.cloned(),
+            displayed: displayed.cloned(),
+        };
+        let complete = |at: &semver::Version| recorded(Some(at), Some(at));
         // An ordinary update, with or without the setup's entry.
-        assert!(offered(&v100, Some(&v100), &v101));
-        assert!(offered(&v100, None, &v101));
-        assert!(!offered(&v101, Some(&v101), &v101));
-        assert!(!offered(&v101, None, &v101));
-        // A setup of 1.0.1 replaced the launcher, then failed.
-        assert!(offered(&v101, Some(&v100), &v101));
-        assert!(offered(&v101, Some(&v100), &v102));
-        // Never a downgrade of the launcher.
-        assert!(!offered(&v102, Some(&v100), &v101));
-        assert!(!offered(&v101, Some(&v101), &v100));
+        assert!(offered(&v100, &complete(&v100), &v101));
+        assert!(offered(&v100, &Recorded::default(), &v101));
+        assert!(!offered(&v101, &complete(&v101), &v101));
+        assert!(!offered(&v101, &Recorded::default(), &v101));
+        // A setup of 1.0.1 replaced the launcher, then failed while copying
+        // (both values still 1.0.0) or in its service step (DisplayVersion
+        // already 1.0.1): the same release completes it.
+        assert!(offered(&v101, &complete(&v100), &v101));
+        assert!(offered(&v101, &recorded(Some(&v100), Some(&v101)), &v101));
+        assert!(offered(&v101, &complete(&v100), &v102));
+        // Never a downgrade of the launcher, nor below DisplayVersion, which
+        // the setup would refuse before any hook runs.
+        assert!(!offered(&v102, &complete(&v100), &v101));
+        assert!(!offered(&v101, &complete(&v101), &v100));
+        assert!(!offered(&v100, &recorded(Some(&v100), Some(&v102)), &v101));
     }
 
     #[test]

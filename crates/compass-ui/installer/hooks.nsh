@@ -128,6 +128,11 @@ FunctionEnd
     MessageBox MB_ICONSTOP "Compass could not set up its service (exit code $0). The details are in the list above." /SD IDOK
     Abort
   ${EndIf}
+  ; The version this setup installed completely, which the launcher's
+  ; updater compares with (`compass_service::setup_versions`). The template
+  ; writes DisplayVersion earlier, before this hook, so a setup that failed
+  ; here or while copying files leaves this at the version before it.
+  WriteRegStr SHCTX "${UNINSTKEY}" "CompassVersion" "${VERSION}"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

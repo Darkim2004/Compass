@@ -114,14 +114,32 @@ fn setup_entry() -> String {
     format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{SETUP_PRODUCT_NAME}")
 }
 
-/// The version the setup program last installed completely: the entry's
-/// `DisplayVersion`, which the template writes only after the files are in
-/// place. A setup that failed partway leaves the earlier version there, and
-/// some programs already replaced by newer ones.
-pub fn setup_version() -> Option<String> {
-    startup::read_string(HKEY_LOCAL_MACHINE, &setup_entry(), "DisplayVersion")
-        .ok()
-        .flatten()
+/// The versions the setup program's entry records, for the launcher's
+/// updater.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupVersions {
+    /// The version a setup last installed completely: `CompassVersion`,
+    /// which the hooks write after `--installer-setup` succeeded. A setup
+    /// that failed partway leaves the earlier version there, and some
+    /// programs already replaced by newer ones.
+    pub completed: Option<String>,
+    /// `DisplayVersion`, which the template writes once the files are
+    /// copied, before the hooks finish; a passive setup of an older version
+    /// refuses to run (a downgrade).
+    pub displayed: Option<String>,
+}
+
+/// What the setup program's entry records.
+pub fn setup_versions() -> SetupVersions {
+    let read = |name| {
+        startup::read_string(HKEY_LOCAL_MACHINE, &setup_entry(), name)
+            .ok()
+            .flatten()
+    };
+    SetupVersions {
+        completed: read("CompassVersion"),
+        displayed: read("DisplayVersion"),
+    }
 }
 
 /// Whether an `InstallLocation` value (quoted by the template) names

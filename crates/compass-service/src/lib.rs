@@ -36,9 +36,9 @@ pub const SETUP_PRODUCT_NAME: &str = "Compass";
 pub use self::windows::startup;
 /// Whether an executable belongs to the installation the setup program owns,
 /// which only a newer setup may upgrade (the launcher's updater), and the
-/// version that setup last installed completely.
+/// versions its Installed apps entry records.
 #[cfg(windows)]
-pub use self::windows::{installed_by_setup, setup_version};
+pub use self::windows::{installed_by_setup, setup_versions, SetupVersions};
 pub use launch::{
     parse_launch_args, parse_service_command, service_launch_arguments, Launch, NotInstalled,
     ServiceCommand, EXIT_NOT_INSTALLED, EXIT_PREPARE_FAILED, SERVICE_LAUNCH_ARGUMENT,
