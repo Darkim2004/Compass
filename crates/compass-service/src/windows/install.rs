@@ -96,6 +96,20 @@ fn setup_owns(install_dir: &Path) -> bool {
         && install_dir.join("uninstall.exe").is_file()
 }
 
+/// Whether `executable` is a program of the installation the setup program
+/// owns: it lies directly in `%ProgramFiles%\Compass`, and the setup owns
+/// that directory (`setup_owns`). Only such a copy can be upgraded by
+/// running a newer setup, which is what the launcher's updater does.
+pub fn installed_by_setup(executable: &Path) -> bool {
+    let Ok(install_dir) = install_dir() else {
+        return false;
+    };
+    executable
+        .parent()
+        .is_some_and(|parent| path_eq(parent, &install_dir))
+        && setup_owns(&install_dir)
+}
+
 /// Whether an `InstallLocation` value (quoted by the template) names
 /// `install_dir`.
 fn names_install_dir(location: Option<&str>, install_dir: &Path) -> bool {

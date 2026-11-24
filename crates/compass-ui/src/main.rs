@@ -32,6 +32,8 @@ mod settings;
 mod shell;
 #[cfg(windows)]
 mod shell_icon;
+#[cfg(windows)]
+mod update;
 
 #[cfg(windows)]
 fn main() {

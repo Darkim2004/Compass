@@ -25,6 +25,7 @@ mod test_support;
 
 pub(crate) use client::{request, request_with_timeout};
 pub(crate) use host::{run_foreground, run_service};
+pub use install::installed_by_setup;
 pub(crate) use install::manage_service;
 
 use std::ffi::OsStr;

@@ -30,6 +30,10 @@ pub struct Settings {
     /// Remember the flag values used, to offer them first. Off, nothing is
     /// recorded or read; the history file is left alone.
     pub history: bool,
+    /// Check for a new version at startup and daily (an installed copy
+    /// only), download it and offer it from the tray. Off, only the tray's
+    /// "Check for updates" looks.
+    pub updates: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +45,7 @@ impl Default for Settings {
             autostart: true,
             fuzzy: true,
             history: true,
+            updates: true,
         }
     }
 }
@@ -113,6 +118,7 @@ fn parse(text: &str) -> Result<(Settings, Option<String>), String> {
                 "autostart" => settings.autostart = parsed.autostart,
                 "fuzzy" => settings.fuzzy = parsed.fuzzy,
                 "history" => settings.history = parsed.history,
+                "updates" => settings.updates = parsed.updates,
                 _ => unreachable!("deny_unknown_fields"),
             },
             Err(error) => problems.push(format!("{name}: {error}")),
@@ -228,6 +234,9 @@ mod tests {
         let (settings, problem) = parse(r#"{ "history": "no" }"#).unwrap();
         assert!(settings.history);
         assert!(problem.unwrap().contains("history"));
+        let (settings, problem) = parse(r#"{ "updates": false }"#).unwrap();
+        assert_eq!((settings.updates, problem), (false, None));
+        assert!(Settings::default().updates);
     }
 
     #[test]
