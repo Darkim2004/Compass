@@ -943,7 +943,11 @@ add the rest, all through `compass-service.exe`:
   Once it succeeded, the hook writes `CompassVersion` with the setup's
   version into the Installed apps entry: the version installed completely.
   The template's `DisplayVersion` is written earlier, once the files are
-  copied, so it says nothing about the service step;
+  copied, so it says nothing about the service step. An existing
+  installation without the marker (one made before it, or by `compass
+  service install`) gets it in PREINSTALL, before any file is copied: its
+  `DisplayVersion`, or `0.0.0`; a first installation gets none until it
+  succeeds;
 - before uninstalling, `--installer-remove`, with `--purge` when "Delete the
   application data" is ticked; on failure nothing is uninstalled. When a
   newer setup's reinstall page runs the installed uninstaller ("Uninstall

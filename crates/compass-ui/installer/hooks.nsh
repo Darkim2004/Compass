@@ -68,6 +68,22 @@ FunctionEnd
     MessageBox MB_ICONSTOP "Compass can only be installed in $PROGRAMFILES64\Compass." /SD IDOK
     Abort
   ${EndIf}
+  ; The completion marker that POSTINSTALL writes, seeded before any file is
+  ; copied when an existing installation has none (one made before the
+  ; marker, or by `compass service install`): with the version its entry
+  ; records, or 0.0.0, nothing completed. A setup that then fails keeps the
+  ; update offered by the launcher (`offered` in update.rs). A first
+  ; installation writes nothing here, so one that fails leaves no entry.
+  ${If} ${FileExists} "$INSTDIR\compass-service.exe"
+    ReadRegStr $1 SHCTX "${UNINSTKEY}" "CompassVersion"
+    ${If} $1 == ""
+      ReadRegStr $1 SHCTX "${UNINSTKEY}" "DisplayVersion"
+      ${If} $1 == ""
+        StrCpy $1 "0.0.0"
+      ${EndIf}
+      WriteRegStr SHCTX "${UNINSTKEY}" "CompassVersion" "$1"
+    ${EndIf}
+  ${EndIf}
   ; The service of an earlier setup, or of `compass service install` (which
   ; this setup adopts), holds its executable, and so does every running
   ; launcher: end and stop them before the files are replaced.
