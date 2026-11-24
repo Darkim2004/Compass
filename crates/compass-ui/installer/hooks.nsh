@@ -86,12 +86,15 @@ FunctionEnd
 ; launch.rs) when there is no service, which is fine. Exit code 1 is an
 ; installed copy older than the flag (built before 1.0.0), which refuses it
 ; as an unknown argument: its service is stopped with `--stop`, as setups did
-; then, whose exit code does not tell a missing service apart, and its
-; launchers are left to the template's check. Any other code (3,
-; EXIT_PREPARE_FAILED) leaves a launcher or the service running: replacing
-; their files would fail partway, so the setup stops here, with the old
-; version intact. `error` is the exit code nsExec returns when the program
-; cannot be run at all.
+; then, and its launchers are left to the template's check. That `--stop`
+; exits with 1 both when there is no service and when the stop failed, so a
+; failure is settled by the Service Control Manager: `sc.exe query` exits
+; with 1060 (ERROR_SERVICE_DOES_NOT_EXIST) when there is no service, which is
+; fine, and anything else means a service that may still run. Any other code
+; (3, EXIT_PREPARE_FAILED) leaves a launcher or the service running:
+; replacing their files would fail partway, so the setup stops here, with
+; the old version intact. `error` is the exit code nsExec returns when the
+; program cannot be run at all.
 !macro CompassPrepareUpgrade
   nsExec::ExecToLog '"$INSTDIR\compass-service.exe" --installer-prepare'
   Pop $0
@@ -99,7 +102,16 @@ FunctionEnd
     DetailPrint "An older Compass: stopping its service"
     nsExec::ExecToLog '"$INSTDIR\compass-service.exe" --stop'
     Pop $0
-    StrCpy $0 0
+    ${If} $0 != 0
+      nsExec::ExecToLog '"$SYSDIR\sc.exe" query CompassIndexService'
+      Pop $0
+      ${If} $0 == 1060
+        StrCpy $0 2
+      ${Else}
+        ; The service exists, so the stop failed.
+        StrCpy $0 3
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
   ${If} $0 != 0
   ${AndIf} $0 != 2
