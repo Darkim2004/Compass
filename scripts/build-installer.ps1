@@ -25,6 +25,18 @@ try {
             throw "the version to release is $Version, but Cargo.toml declares $declared"
         }
     }
+    # Cargo does not rebuild a crate whose version alone changed: after a
+    # setup of another version in the same target directory, it would bundle
+    # that version's CLI and service (seen 2026-11-24). Rebuild the three
+    # programs whenever the version differs from the last one built here.
+    $manifest = Get-Content -Raw (Join-Path $workspace 'Cargo.toml')
+    $workspaceVersion = [regex]::Match($manifest, '\[workspace\.package\]\s+version = "([^"]+)"').Groups[1].Value
+    $stamp = Join-Path $env:CARGO_TARGET_DIR 'release\.compass-version'
+    $built = if (Test-Path $stamp) { (Get-Content -Raw $stamp).Trim() } else { '' }
+    if ($built -ne $workspaceVersion) {
+        cargo clean --release -p compass-cli -p compass-service -p compass-ui
+        if ($LASTEXITCODE) { throw "cargo clean failed ($LASTEXITCODE)" }
+    }
     cargo build --release -p compass-cli -p compass-service
     if ($LASTEXITCODE) { throw "cargo build failed ($LASTEXITCODE)" }
     # Tauri's externalBin: each program under binaries\ with the target triple
@@ -36,6 +48,12 @@ try {
     }
     & (Join-Path $workspace 'ui\node_modules\.bin\tauri.cmd') build --config crates\compass-ui\tauri.installer.conf.json
     if ($LASTEXITCODE) { throw "tauri build failed ($LASTEXITCODE)" }
+    Set-Content -NoNewline -Encoding ascii $stamp $workspaceVersion
+    # The bundled CLI must say the version the setup is named after.
+    $cliVersion = & "$env:CARGO_TARGET_DIR\release\compass.exe" --version
+    if ($cliVersion -ne "compass $workspaceVersion") {
+        throw "the CLI built is '$cliVersion', not version $workspaceVersion"
+    }
     Get-ChildItem "$env:CARGO_TARGET_DIR\release\bundle\nsis\*-setup.exe" | ForEach-Object { $_.FullName }
 }
 finally {
