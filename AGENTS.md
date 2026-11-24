@@ -146,6 +146,30 @@ User decisions (2026-11-22):
 - Unsigned for now; one workspace version; a `v<version>` tag publishes the
   setup (attestations once the repository is public). MSVC builds only.
 
+**Updates** ([§13.1](docs/ARCHITECTURE.md#131-rust-modules), `update.rs`).
+User decisions (2026-11-24):
+- The launcher updates itself through `tauri-plugin-updater`, from Rust
+  only (the page keeps `core:default`). It checks a minute after start and
+  daily (`updates` setting, default on) and from the tray; it downloads
+  before announcing; it announces with a notification and the tray item,
+  never in the window; it installs only when the user chooses it, by running
+  the setup in passive mode (`/P /UPDATE /R`), never `quiet`. Only a copy the
+  setup program owns is updated in place; others get a link to the release.
+- The feed is the latest GitHub Release's `latest.json`
+  (`compass_service::release`), so the repository must be public.
+  `compass status` only adds `update.available`; the CLI installs nothing.
+  The service never touches the network.
+- The updater public key in `tauri.conf.json` is permanent: never change
+  it. The private key is the `Release` workflow's secret only; test builds
+  use their own key (DEVELOPMENT.md §8). `requireSignedVersion` stays on and
+  downgrades stay refused.
+- Before replacing files the setup runs the installed copy's
+  `compass-service --installer-prepare`, which ends the launchers of every
+  session and stops the service; it exits 0, 2 when no service exists, and
+  3 when it fails, which stops the setup before a file is replaced (1 is a
+  copy too old to know the flag: the hook falls back to `--stop`). Keep the
+  flag and these codes across versions.
+
 **Launcher** ([§13](docs/ARCHITECTURE.md#13-compass-ui-and-ui-the-launcher)).
 - `ui/src/search.ts` is a pure state machine with no React, Tauri or DOM
   import; `store.ts` runs its effects. Behaviour changes go there, with a

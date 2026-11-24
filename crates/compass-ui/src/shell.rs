@@ -13,6 +13,7 @@ use crate::resize;
 use crate::search::{self, Answer, Options, Searcher};
 use crate::settings::{self, Settings};
 use crate::shell_icon::Icons;
+use crate::update::Updates;
 use compass_core::condition::code;
 use compass_core::Severity;
 use serde::{Deserialize, Serialize};
@@ -104,7 +105,7 @@ struct SettingsFile {
 /// Tell the user something: a Windows notification, since a release build
 /// has no console, and the launcher's log, each line at `severity` and with
 /// `code` when it is a known condition.
-fn notify(app: &AppHandle, severity: Severity, code: Option<&str>, message: &str) {
+pub(crate) fn notify(app: &AppHandle, severity: Severity, code: Option<&str>, message: &str) {
     for line in message.lines() {
         compass_log::write(severity, code, line);
     }
@@ -148,6 +149,8 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        // Used from Rust only (`update.rs`): the page keeps `core:default`.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // Asynchronous: on Windows a synchronous handler runs on the UI
         // thread, where a slow shell extension would freeze typing.
         .register_asynchronous_uri_scheme_protocol("icon", move |_context, request, responder| {
@@ -293,8 +296,9 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
             failures.join("; ")
         )),
     }
-    tray(app, active.as_deref(), settings.history)?;
+    tray(app, active.as_deref(), &settings)?;
     sync_autostart(&settings, &mut notices);
+    Updates::start(app);
 
     // The launcher works, with something less than asked for.
     if !notices.is_empty() {
@@ -377,7 +381,9 @@ fn register_hotkey(app: &AppHandle, configured: &str) -> (Option<String>, Vec<St
     (None, failures)
 }
 
-fn tray(app: &AppHandle, hotkey: Option<&str>, history_on: bool) -> tauri::Result<()> {
+fn tray(app: &AppHandle, hotkey: Option<&str>, settings: &Settings) -> tauri::Result<()> {
+    // Its text and state follow the update (`update.rs`).
+    let update = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -387,13 +393,15 @@ fn tray(app: &AppHandle, hotkey: Option<&str>, history_on: bool) -> tauri::Resul
                 app,
                 "clear_history",
                 "Clear history",
-                history_on,
+                settings.history,
                 None::<&str>,
             )?,
+            &update,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
         ],
     )?;
+    app.manage(Updates::new(update, settings.updates));
     let tooltip = match hotkey {
         Some(hotkey) => format!("Compass ({hotkey})"),
         None => "Compass (no hotkey)".to_owned(),
@@ -406,6 +414,7 @@ fn tray(app: &AppHandle, hotkey: Option<&str>, history_on: bool) -> tauri::Resul
             "show" => show(app),
             "settings" => open_settings(app),
             "clear_history" => app.state::<Bar>().clear_history(),
+            "update" => Updates::choose(app),
             "quit" => app.exit(0),
             _ => {}
         })

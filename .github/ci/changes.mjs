@@ -37,11 +37,12 @@ export const RULES = [
   { match: /^Cargo\.(toml|lock)$/, crates: 'all', installer: true },
   // The smoke test runs with the CLI (see `smoke` below).
   { match: /^scripts\/smoke-test\.ps1$/, crates: ['compass-cli'] },
-  { match: /^scripts\/(build-installer|setup-test)\.ps1$/, installer: true },
-  // What the setup's hooks run: `--stop` and `--installer-*` (launch.rs), the
-  // service registration, the PATH entry and the launcher's startup entries.
+  { match: /^scripts\/(build-installer|setup-test|update-feed)\.ps1$/, installer: true },
+  // What the setup's hooks run: `--stop` and `--installer-*` (launch.rs, and
+  // main.rs for their exit codes), the service registration, the PATH entry
+  // and the launcher's startup entries.
   {
-    match: /^crates\/compass-service\/src\/(launch\.rs|windows\/(install|path_env|startup)\.rs)$/,
+    match: /^crates\/compass-service\/src\/(launch\.rs|main\.rs|windows\/(install|path_env|startup)\.rs)$/,
     crates: 'own',
     installer: true,
   },
@@ -50,7 +51,7 @@ export const RULES = [
   { match: /^crates\/compass-ui\/icons-(tray-)?source\.svg$/, page: true },
   { match: /^crates\/compass-ui\/icons\//, crates: 'own', page: true },
   { match: /^crates\/compass-ui\/tauri\.conf\.json$/, crates: 'own', installer: true },
-  { match: /^crates\/compass-ui\/(tauri\.installer\.conf\.json|installer\/.*)$/, installer: true },
+  { match: /^crates\/compass-ui\/(tauri\.(installer|updater)\.conf\.json|installer\/.*)$/, installer: true },
   { match: /^crates\//, crates: 'own' },
   // The page's dependencies include the Tauri CLI that builds the setup.
   { match: /^ui\/package(-lock)?\.json$/, page: true, installer: true },

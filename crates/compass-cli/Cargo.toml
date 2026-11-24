@@ -11,5 +11,9 @@ clap = { version = "4", features = ["derive"] }
 # Today's local date, for relative date filters; already built for the core.
 chrono = { version = "0.4", features = ["clock"] }
 serde_json = "1"
+# `compass status`'s note about a newer version (update_check.rs): the
+# versions Tauri's updater already builds, and the Windows certificate store.
+semver = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 compass-core = { path = "../compass-core" }
 compass-service = { path = "../compass-service" }

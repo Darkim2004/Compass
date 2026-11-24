@@ -7,7 +7,7 @@ use super::scope::path_eq;
 use super::security::{is_administrator, protect_directory};
 use super::startup::{self, LAUNCHER_EXECUTABLE};
 use super::{wide, SERVICE_DISPLAY_NAME, SERVICE_NAME};
-use crate::{service_launch_arguments, ServiceCommand, SETUP_PRODUCT_NAME};
+use crate::{service_launch_arguments, NotInstalled, ServiceCommand, SETUP_PRODUCT_NAME};
 use anyhow::{anyhow, bail, Context, Result};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -32,14 +32,18 @@ pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
     )
     .context("connect to Service Control Manager")?;
     let open = |access: ServiceAccess| {
-        installed(manager.open_service(SERVICE_NAME, access))?.ok_or_else(|| {
-            anyhow!("Compass service is not installed; install it with `compass service install`")
-        })
+        installed(manager.open_service(SERVICE_NAME, access))?
+            .ok_or_else(|| anyhow::Error::new(NotInstalled))
     };
     match command {
         ServiceCommand::Install { start } => {
             refuse_if_setup_owned(command, setup_owns(&install_dir()?))?;
             install_service(&manager, start)
+        }
+        ServiceCommand::InstallerPrepare => {
+            end_launchers(&install_dir()?.join(LAUNCHER_EXECUTABLE))?;
+            stop_service(&open(ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)?)?;
+            Ok(Vec::new())
         }
         ServiceCommand::InstallerSetup => installer_setup(&manager),
         ServiceCommand::InstallerRemove { purge } => installer_remove(&manager, purge),
@@ -84,12 +88,58 @@ const INSTALL_DIR_ACL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200
 /// and its uninstaller is there. An entry left behind by a setup whose files
 /// are gone does not count.
 fn setup_owns(install_dir: &Path) -> bool {
-    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{SETUP_PRODUCT_NAME}");
-    let location = startup::read_string(HKEY_LOCAL_MACHINE, &key, "InstallLocation")
+    let location = startup::read_string(HKEY_LOCAL_MACHINE, &setup_entry(), "InstallLocation")
         .ok()
         .flatten();
     names_install_dir(location.as_deref(), install_dir)
         && install_dir.join("uninstall.exe").is_file()
+}
+
+/// Whether `executable` is a program of the installation the setup program
+/// owns: it lies directly in `%ProgramFiles%\Compass`, and the setup owns
+/// that directory (`setup_owns`). Only such a copy can be upgraded by
+/// running a newer setup, which is what the launcher's updater does.
+pub fn installed_by_setup(executable: &Path) -> bool {
+    let Ok(install_dir) = install_dir() else {
+        return false;
+    };
+    executable
+        .parent()
+        .is_some_and(|parent| path_eq(parent, &install_dir))
+        && setup_owns(&install_dir)
+}
+
+/// The setup program's Installed apps entry, in the 64-bit view of `HKLM`.
+fn setup_entry() -> String {
+    format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{SETUP_PRODUCT_NAME}")
+}
+
+/// The versions the setup program's entry records, for the launcher's
+/// updater.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupVersions {
+    /// The version a setup last installed completely: `CompassVersion`,
+    /// which the hooks write after `--installer-setup` succeeded. A setup
+    /// that failed partway leaves the earlier version there, and some
+    /// programs already replaced by newer ones.
+    pub completed: Option<String>,
+    /// `DisplayVersion`, which the template writes once the files are
+    /// copied, before the hooks finish; a passive setup of an older version
+    /// refuses to run (a downgrade).
+    pub displayed: Option<String>,
+}
+
+/// What the setup program's entry records.
+pub fn setup_versions() -> SetupVersions {
+    let read = |name| {
+        startup::read_string(HKEY_LOCAL_MACHINE, &setup_entry(), name)
+            .ok()
+            .flatten()
+    };
+    SetupVersions {
+        completed: read("CompassVersion"),
+        displayed: read("DisplayVersion"),
+    }
 }
 
 /// Whether an `InstallLocation` value (quoted by the template) names
@@ -174,6 +224,7 @@ fn require_administrator(command: ServiceCommand, administrator: bool) -> Result
         ServiceCommand::Start => "start",
         ServiceCommand::Stop => "stop",
         ServiceCommand::Uninstall { .. } => "uninstall",
+        ServiceCommand::InstallerPrepare => "prepare an upgrade of",
         ServiceCommand::InstallerSetup => "set up",
         ServiceCommand::InstallerRemove { .. } => "remove",
     };
@@ -194,6 +245,24 @@ fn installed<S>(opened: std::result::Result<S, windows_service::Error>) -> Resul
         }
         Err(err) => Err(err).context("open Compass service"),
     }
+}
+
+/// Before the setup replaces the files: end the launchers running from
+/// `launcher` in every session, or fail, before anything else changes, if
+/// one cannot be ended (the setup's own check, which reaches only its
+/// session, would then abort after the service had been stopped).
+fn end_launchers(launcher: &Path) -> Result<()> {
+    let ended = end_running(launcher).context("look for running launchers")?;
+    if !ended.failures.is_empty() {
+        bail!(
+            "could not close a running launcher ({})",
+            ended.failures.join("; ")
+        );
+    }
+    if ended.ended > 0 {
+        println!("closed {} running launcher(s)", ended.ended);
+    }
+    Ok(())
 }
 
 /// Before the launcher's executable is deleted: end the launchers running
@@ -612,6 +681,7 @@ mod tests {
             (ServiceCommand::Start, "start"),
             (ServiceCommand::Stop, "stop"),
             (ServiceCommand::Uninstall { purge: true }, "uninstall"),
+            (ServiceCommand::InstallerPrepare, "prepare an upgrade of"),
             (ServiceCommand::InstallerSetup, "set up"),
             (ServiceCommand::InstallerRemove { purge: false }, "remove"),
         ];
@@ -667,6 +737,7 @@ mod tests {
         for command in [
             ServiceCommand::Start,
             ServiceCommand::Stop,
+            ServiceCommand::InstallerPrepare,
             ServiceCommand::InstallerSetup,
             ServiceCommand::InstallerRemove { purge: true },
         ] {

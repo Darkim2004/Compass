@@ -192,6 +192,12 @@ pub mod code {
     pub const QUERY_FLAG_REPEATED: &str = "query.flag_repeated";
     pub const ACTION_FAILED: &str = "action.failed";
 
+    // Updates (the launcher and the CLI).
+    /// A newer version of Compass is published (info).
+    pub const UPDATE_AVAILABLE: &str = "update.available";
+    /// Checking for, downloading or installing an update failed.
+    pub const UPDATE_FAILED: &str = "update.failed";
+
     /// Every code, for the documentation check.
     pub const ALL: &[&str] = &[
         SCAN_ACCESS_DENIED,
@@ -221,6 +227,8 @@ pub mod code {
         QUERY_EXTENSIONS_EXCLUDED,
         QUERY_FLAG_REPEATED,
         ACTION_FAILED,
+        UPDATE_AVAILABLE,
+        UPDATE_FAILED,
     ];
 }
 

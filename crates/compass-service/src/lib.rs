@@ -13,6 +13,7 @@ mod launch;
 #[cfg(windows)]
 use compass_log as log;
 mod protocol;
+pub mod release;
 #[cfg(test)]
 mod test_support;
 #[cfg(not(windows))]
@@ -33,9 +34,14 @@ pub const SETUP_PRODUCT_NAME: &str = "Compass";
 /// (which writes it) and the installation (which removes it).
 #[cfg(windows)]
 pub use self::windows::startup;
+/// Whether an executable belongs to the installation the setup program owns,
+/// which only a newer setup may upgrade (the launcher's updater), and the
+/// versions its Installed apps entry records.
+#[cfg(windows)]
+pub use self::windows::{installed_by_setup, setup_versions, SetupVersions};
 pub use launch::{
-    parse_launch_args, parse_service_command, service_launch_arguments, Launch, ServiceCommand,
-    SERVICE_LAUNCH_ARGUMENT,
+    parse_launch_args, parse_service_command, service_launch_arguments, Launch, NotInstalled,
+    ServiceCommand, EXIT_NOT_INSTALLED, EXIT_PREPARE_FAILED, SERVICE_LAUNCH_ARGUMENT,
 };
 pub use protocol::{unreachable, Reply, Request, Status, Unreachable};
 
