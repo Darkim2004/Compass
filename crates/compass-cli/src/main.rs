@@ -6,6 +6,8 @@ use compass_core::{Condition, Response, SearchRequest};
 use compass_service::{Reply, Request};
 use std::io::{self, Write};
 
+mod update_check;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "compass",
@@ -102,10 +104,10 @@ fn run() -> Result<i32> {
             if raw.len() != 2 {
                 bail!("usage: compass status");
             }
-            println!(
-                "{}",
-                status_output(compass_service::request(Request::Status)?)?
-            );
+            // Read the update feed while the service answers.
+            let update = update_check::start();
+            let reply = compass_service::request(Request::Status)?;
+            println!("{}", status_output(reply, update.finish())?);
             return Ok(0);
         }
         Some("index") => {
@@ -226,10 +228,22 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
 /// `response` with the CLI's own note added to its conditions and, for the
 /// stderr lines, its warnings.
 /// What `compass status` prints: the status object itself (README, "Checking
-/// index status"), not the reply that carries it.
-fn status_output(reply: Reply) -> Result<String> {
+/// index status"), not the reply that carries it, with the CLI's note about
+/// a newer version (`update.available`, info) among its conditions.
+fn status_output(reply: Reply, update: Option<Condition>) -> Result<String> {
     match reply {
-        Reply::Status(status) => Ok(serde_json::to_string_pretty(&status)?),
+        Reply::Status(mut status) => {
+            if let Some(update) = update {
+                // Converted first, so the warnings of a service that
+                // predates conditions are kept as conditions.
+                status.conditions = compass_core::condition::conditions_or_legacy(
+                    &status.conditions,
+                    &status.warnings,
+                );
+                status.conditions.push(update);
+            }
+            Ok(serde_json::to_string_pretty(&status)?)
+        }
         Reply::Error(error) => bail!("{error}"),
         _ => bail!("the service sent an unexpected reply to a status request"),
     }
@@ -380,7 +394,7 @@ mod tests {
             conditions: Vec::new(),
         };
         let printed: serde_json::Value =
-            serde_json::from_str(&status_output(Reply::Status(status)).unwrap()).unwrap();
+            serde_json::from_str(&status_output(Reply::Status(status), None).unwrap()).unwrap();
         let fields: Vec<&str> = printed
             .as_object()
             .unwrap()
@@ -405,10 +419,50 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_version_is_an_info_condition_that_keeps_the_status_complete() {
+        let status = |warnings: Vec<String>| compass_service::Status {
+            indexed_entries: 2,
+            complete: true,
+            last_full_scan_unix: None,
+            last_update_unix: None,
+            scan_in_progress: false,
+            warnings,
+            last_rescan_reason: None,
+            indexing: false,
+            conditions: Vec::new(),
+        };
+        let note = || {
+            Some(Condition::info(
+                compass_core::condition::code::UPDATE_AVAILABLE,
+                "Compass 9.0.0 is available",
+            ))
+        };
+        let printed: serde_json::Value = serde_json::from_str(
+            &status_output(Reply::Status(status(Vec::new())), note()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(printed["complete"], true);
+        assert_eq!(printed["conditions"][0]["code"], "update.available");
+        assert_eq!(printed["conditions"][0]["severity"], "info");
+        // A service that predates conditions keeps its warnings.
+        let printed: serde_json::Value = serde_json::from_str(
+            &status_output(Reply::Status(status(vec!["old".into()])), note()).unwrap(),
+        )
+        .unwrap();
+        let codes: Vec<&str> = printed["conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|condition| condition["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes, ["legacy", "update.available"]);
+    }
+
+    #[test]
     fn status_and_rebuild_report_errors_and_unexpected_replies() {
         let error = || Reply::Error("administrator privileges are required".into());
         for result in [
-            status_output(error()).map(drop),
+            status_output(error(), None).map(drop),
             rebuild_output(error()).map(drop),
         ] {
             assert_eq!(
@@ -416,7 +470,7 @@ mod tests {
                 "administrator privileges are required"
             );
         }
-        assert!(status_output(Reply::Ack).is_err());
+        assert!(status_output(Reply::Ack, None).is_err());
         assert!(rebuild_output(Reply::Search(Response::default())).is_err());
         assert_eq!(
             rebuild_output(Reply::Ack).unwrap(),

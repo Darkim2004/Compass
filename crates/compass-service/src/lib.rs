@@ -13,6 +13,7 @@ mod launch;
 #[cfg(windows)]
 use compass_log as log;
 mod protocol;
+pub mod release;
 #[cfg(test)]
 mod test_support;
 #[cfg(not(windows))]

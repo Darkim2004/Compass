@@ -1875,6 +1875,8 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `query.extensions_excluded` | info | Raised by the CLI (and the launcher, #60) before sending: extensions given with `--type` that are not in the category `--kind` names are left out (`compass_core::input`). When none is left, no request is sent and nothing matches. The result is exactly what was asked for, so it never makes a reply incomplete. |
 | `query.flag_repeated` | info | Raised by the launcher before sending: a flag typed in the bar more than once, other than `:type` and `:attributes`, which combine (`query_syntax.rs`). The last one counts. Never makes a reply incomplete. |
 | `action.failed` | error | Raised by the launcher: opening, revealing or copying a result failed. |
+| `update.available` | info | Raised by the launcher and the CLI: the update feed names a newer release (§13.1, `update.rs`; §6). The launcher's notification says it is downloaded and ready to install, or, for a copy the setup program does not own, where to get it; `compass status` adds it to the status's conditions. Never makes anything incomplete. |
+| `update.failed` | error | Raised by the launcher: a check, download or installation of an update the user asked for from the tray failed. An automatic check or download that fails is only logged, as a warning, and retried the next day. A declined UAC prompt is not a failure. |
 
 ---
 
