@@ -921,7 +921,10 @@ add the rest, all through `compass-service.exe`:
   service) goes on. Exit code 1 is an installed copy built before the flag
   existed, which refuses it as an unknown argument: the hook stops its
   service with `--stop`, as setups did before, and leaves its launchers to
-  the template's check. A failure of the flag itself is 3
+  the template's check. That `--stop` exits with 1 both without a service
+  and after a failed stop, so a non-zero code is settled with `sc.exe query
+  CompassIndexService`: 1060 (no such service) goes on, anything else stops
+  the setup. A failure of the flag itself is 3
   (`EXIT_PREPARE_FAILED`), and that or any other code stops the setup with a
   message before a file is replaced. The upgrade branch of the uninstall
   hook does the same. An update through the launcher (`/UPDATE`) never runs
@@ -934,9 +937,13 @@ add the rest, all through `compass-service.exe`:
   argument can be passed that way: the template's `RunAsUser` cannot be
   called from the hooks, which are included before its plugins are
   registered. NSIS has no rollback: the files copied before the failure stay,
-  and the Installed apps entry keeps the earlier version (the launcher then
-  offers the update again, §13.1);
-- after, `--installer-setup`; on failure the setup stops with a message;
+  and the entry's `CompassVersion` keeps the earlier version (the launcher
+  then offers the update again, §13.1);
+- after, `--installer-setup`; on failure the setup stops with a message.
+  Once it succeeded, the hook writes `CompassVersion` with the setup's
+  version into the Installed apps entry: the version installed completely.
+  The template's `DisplayVersion` is written earlier, once the files are
+  copied, so it says nothing about the service step;
 - before uninstalling, `--installer-remove`, with `--purge` when "Delete the
   application data" is ticked; on failure nothing is uninstalled. When a
   newer setup's reinstall page runs the installed uninstaller ("Uninstall
@@ -2483,15 +2490,18 @@ TypeScript and Tailwind v4, in the system's WebView2.
     in `tauri.conf.json` (`plugins.updater.pubkey`) when it is downloaded and
     again before it runs, and with `requireSignedVersion` the signature must
     name the version the feed announces, so an altered feed cannot pair a new
-    version number with an older signed setup. A release is offered when it
-    is no older than the running launcher and newer than the installation
-    (`offered`): in the setup's installation, the lower of the launcher's
-    version and the Installed apps entry's `DisplayVersion`
-    (`compass_service::setup_version`), which the template writes only after
-    a complete install. A setup that failed partway can leave the new
-    launcher with the old entry and other programs (VM, 2026-11-24); the same
-    release is then offered again and completes the upgrade. Downgrades are
-    never offered. A verified download is kept in
+    version number with an older signed setup. A release is offered
+    (`offered`) when it is newer than the installation, in the setup's
+    installation the lower of the launcher's version and the entry's
+    `CompassVersion` (`compass_service::setup_versions`), which the hooks
+    write only after a complete install; and when it is no older than the
+    running launcher nor than the entry's `DisplayVersion`, below which the
+    template refuses a passive setup in `.onInit`, before any hook could
+    start the launcher again. A setup that failed partway can leave the new
+    launcher with the old marker and other programs (VM, 2026-11-24); the
+    same release is then offered again and completes the upgrade. Both values
+    are read again just before a setup is started. A verified download is
+    kept in
     `%LOCALAPPDATA%\Compass\updates` (`release.json`, the feed's release as
     received, and `setup.exe`), so it survives a restart: at start
     `restore_update` and `verify` offer it again, and one that no longer
