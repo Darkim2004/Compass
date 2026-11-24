@@ -166,8 +166,9 @@ User decisions (2026-11-24):
 - Before replacing files the setup runs the installed copy's
   `compass-service --installer-prepare`, which ends the launchers of every
   session and stops the service; it exits 0, 2 when no service exists, and
-  anything else stops the setup before a file is replaced. Keep the flag and
-  these codes across versions.
+  3 when it fails, which stops the setup before a file is replaced (1 is a
+  copy too old to know the flag: the hook falls back to `--stop`). Keep the
+  flag and these codes across versions.
 
 **Launcher** ([§13](docs/ARCHITECTURE.md#13-compass-ui-and-ui-the-launcher)).
 - `ui/src/search.ts` is a pure state machine with no React, Tauri or DOM

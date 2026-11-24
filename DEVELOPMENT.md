@@ -619,8 +619,8 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
    [--purge]`). A newer setup calls `--installer-prepare` on the installed,
    older binary, and the installed uninstaller runs its own hooks during a
    graphical upgrade, so keep these flags working across versions, including
-   `--installer-prepare`'s exit codes (0 done, 2 no service, anything else
-   stops the setup).
+   `--installer-prepare`'s exit codes (0 done, 2 no service, 3 failed; 1 means
+   an installed copy older than the flag, and the hook falls back to `--stop`).
 2. Build the setup with `scripts\build-installer.ps1` and check it on the VM
    ([§6](#testing-the-setup-program)): at least a silent install, an upgrade
    from the previous setup (build a second one with a higher version), and an

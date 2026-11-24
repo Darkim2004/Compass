@@ -835,6 +835,10 @@ Nothing is installed without you choosing it.
 - An automatic check that fails (no network, for example) is only logged and
   tried again the next day; one you asked for says why in a notification.
   A version older than the running one is never offered.
+- If an update fails while it installs (a file in use, for example), the
+  setup starts the service and the launcher again, which then shows its
+  search bar. Files it had already replaced stay replaced, so the launcher
+  offers the same update again until it has been installed completely.
 
 The launcher's log records each check and its result. For testing an upgrade
 against a feed of test builds, `COMPASS_UPDATE_FEED` names another feed; the
