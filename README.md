@@ -83,6 +83,9 @@ yet, so Windows SmartScreen asks for confirmation before running it.
 - **Upgrade** by running a newer setup: the service, the index, the
   configuration and every user's settings are kept. Running launchers are
   closed (the setup asks first) and the new version is started.
+- **Updates** come through the launcher (see [Updates](#updates)): it
+  downloads a new version in the background and installs it when you choose
+  it from its tray menu, which runs the new setup as an upgrade.
 - **Uninstall** from Settings > Apps > Installed apps (Compass). It removes
   the service, the programs, the `PATH` entry, the shortcuts and the
   launcher's start-at-login entry of every signed-in user, and keeps the
@@ -521,6 +524,14 @@ fields, so a script can read `(compass status | ConvertFrom-Json).complete`:
 | `conditions` | open problems and notes, e.g. inaccessible folders or skipped names, each with a `severity`, a `code`, a `message`, and sometimes a `path` and a `count` (as in search results, see [ARCHITECTURE.md §8.1](docs/ARCHITECTURE.md#81-conditions)) |
 | `last_rescan_reason` | why the most recent recovery rescan happened, if any (informational) |
 
+`compass status` also reads the version of the latest release from GitHub
+while it waits for the service, for at most 2 seconds, and when it is newer
+than the CLI adds an `info` condition with the code `update.available`, whose
+message names the version and its release page. It never changes `complete`
+or the exit code, and a check that fails or takes longer says nothing. Set
+`COMPASS_NO_UPDATE_CHECK` (to anything) to skip it. The CLI does not install
+anything; the [launcher](#updates) does.
+
 The index updates itself as files change. The installed service scans a drive
 once, when it is first started; after that it follows the drive's change
 journal, and a restart picks up from where it stopped, including whatever
@@ -640,7 +651,7 @@ under the cursor, about a fifth down from the top. It searches through the
 Compass service, so the service must be running (installed, or a foreground
 host on the same pipe). The hotkey toggles the bar; Esc clears the text, then
 hides it; it also hides when it loses focus. A tray icon (Show, Open settings
-file, Clear history, Quit) is the way back in, and a second launch just shows the bar. On
+file, Clear history, Check for updates, Quit) is the way back in, and a second launch just shows the bar. On
 Windows 11 the bar has an Acrylic background; on Windows 10 it is a solid
 colour.
 
@@ -798,6 +809,36 @@ the file), and the `history` setting turns it off.
 | `autostart` | `true` | Start at your login, hidden in the tray. It applies to your account only, and only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). If you switch Compass off in Task Manager's or Settings' startup apps, it stays off; `false` removes the entry. |
 | `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. `:fuzzy` and `:no-fuzzy` override it for one search. |
 | `history` | `true` | Remember the values used with `:type`, `:kind` and `:in`, to suggest them first. `false` neither records nor reads the history, and leaves its file alone. |
+| `updates` | `true` | Check for a new version a minute after the launcher starts and then daily, and download it in the background (an installed copy only). `false` checks only when you choose "Check for updates" in the tray. See [Updates](#updates). |
+
+### Updates
+
+The launcher looks for a new version in the latest GitHub Release: a
+minute after it starts and about once a day while it runs (the `updates`
+setting), and whenever you choose **Check for updates** in its tray menu.
+Nothing is installed without you choosing it.
+
+- In a copy installed by the setup program, a new version is downloaded in
+  the background, and its signature is checked against the key built into
+  the launcher. A notification says it is ready, and the tray item becomes
+  **Install Compass x.y.z and restart**. Choosing it runs the new setup as an
+  upgrade, with a progress window and no questions: Windows asks for
+  administrator rights (a standard user is asked for an administrator's
+  password), the launcher closes, and the setup keeps the service, the
+  index, the configuration and every user's settings and startup entries,
+  as a manual upgrade does, then starts the launcher again. If you decline
+  the prompt, nothing changes and the item stays. A downloaded update waits
+  in `%LOCALAPPDATA%\Compass\updates` until it is installed or superseded.
+- A copy installed with `compass service install`, or one run from a build,
+  is not updated in place: the notification says a new version exists, and
+  the tray item **Download Compass x.y.z** opens its release page.
+- An automatic check that fails (no network, for example) is only logged and
+  tried again the next day; one you asked for says why in a notification.
+  A version older than the running one is never offered.
+
+The launcher's log records each check and its result. For testing an upgrade
+against a feed of test builds, `COMPASS_UPDATE_FEED` names another feed; the
+update it offers must still be signed with the key built into the launcher.
 
 ## Development
 

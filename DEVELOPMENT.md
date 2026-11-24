@@ -404,6 +404,7 @@ of hard-coding UTC values.
 | `cargo test -p compass-service live_resume -- --ignored --nocapture` | An **elevated** terminal; enumerates the whole volume of `%TEMP%` (NTFS) | The restart path against the real journal (`live_resume_replays_what_changed_while_nothing_was_running`): a scan is saved, files change while nothing runs, and a second run resumes from the store and replays the journal. The index must then equal the disk, and a third run must start from the end of the replay. |
 | `cargo test -p compass-service --release live_memory_breakdown -- --ignored --nocapture --test-threads=1` | An **elevated** terminal; reads a whole volume (`COMPASS_MEASURE_VOLUME`, default `C:\`) | Exact live heap after each step of the NTFS full-scan pipeline (the early index of enumerated names, the index the metadata walk builds, the names adopted from the early one, the open store), and where the index memory goes, file-ID tables included. |
 | `cargo test -p compass-service --release scan_pipeline_memory_peak -- --ignored --nocapture --test-threads=1` | No elevation; walks a tree twice (`COMPASS_MEASURE_ROOT`, default `C:\Windows`) | Peak heap of a full scan after enumeration, and the final index breakdown, on real paths. |
+| `cargo test -p compass-ui -- --ignored --exact update::tests::the_release_feed_verifies_against_the_built_in_key` | A setup built with `-UpdaterArtifacts` and its feed: `COMPASS_RELEASE_SETUP` and `COMPASS_RELEASE_FEED` | The feed's signature verifies the setup against the public key in `tauri.conf.json`, is bound to the workspace's version, and the feed names the release's download URL. The `Release` workflow runs it before publishing. |
 
 The memory tests use a counting global allocator that exists only in the
 service crate's test build. Run them alone (`--test-threads=1`), so nothing
@@ -523,6 +524,26 @@ On the VM, run it from an elevated SSH session; it leaves
   `HKCU` Run value `dev.compass.launcher`, and `service.log`
   ("resumed from the saved index" after an upgrade).
 
+### Testing an update through the launcher
+
+The updater upgrades with the setup in passive mode (`/P /UPDATE /R`), which
+the silent test above does not cover. On the VM, with two setups built with a
+test key (§8, "The updater key"):
+
+1. Install the older setup, and start its launcher in the console session
+   with `COMPASS_UPDATE_FEED` set to the test feed (a scheduled task with
+   `/IT` that runs `cmd /c set COMPASS_UPDATE_FEED=...&& start "" "C:\Program
+   Files\Compass\compass-ui.exe"`), serving the feed from a folder.
+2. Choose "Check for updates" in the tray, or wait a minute (automatic): the
+   log (`%LOCALAPPDATA%\Compass\logs\compass-ui.log`) says the update is
+   downloaded and `%LOCALAPPDATA%\Compass\updates` holds it.
+3. Choose "Install Compass x.y.z and restart" and accept the UAC prompt.
+4. Check the versions of the three programs, that the service runs and
+   `service.log` says "resumed from the saved index", the `HKCU` Run value,
+   that the restarted launcher is the new one and not elevated, and that the
+   cache folder is gone. Also try declining the UAC prompt: the old version
+   keeps working and the tray item stays.
+
 ### Driving a VM over SSH
 
 Windows' OpenSSH server works well for scripted VM tests. The remote default
@@ -594,10 +615,12 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
 
 1. The installation logic stays in `windows/install.rs`; the NSIS hooks
    (`crates/compass-ui/installer/hooks.nsh`) only call `compass-service.exe`
-   (`--stop`, `--installer-setup`, `--installer-remove [--purge]`). A newer
-   setup calls `--stop` on the installed, older binary, and the installed
-   uninstaller runs its own hooks during an upgrade, so keep these flags
-   working across versions.
+   (`--installer-prepare`, `--installer-setup`, `--installer-remove
+   [--purge]`). A newer setup calls `--installer-prepare` on the installed,
+   older binary, and the installed uninstaller runs its own hooks during a
+   graphical upgrade, so keep these flags working across versions, including
+   `--installer-prepare`'s exit codes (0 done, 2 no service, anything else
+   stops the setup).
 2. Build the setup with `scripts\build-installer.ps1` and check it on the VM
    ([§6](#testing-the-setup-program)): at least a silent install, an upgrade
    from the previous setup (build a second one with a higher version), and an
@@ -613,8 +636,37 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
 1. Raise `version` in `[workspace.package]` (the root `Cargo.toml`); the
    launcher's `tauri.conf.json` takes it from there.
 2. Merge, then tag `main` with `v<version>` and push the tag. The `Release`
-   workflow refuses a tag that names another version, builds the setup and
-   publishes it as a GitHub Release.
+   workflow refuses a tag that names another version, builds the setup,
+   signs it for the updater, writes `latest.json`, checks it against the
+   public key built into the launcher, and publishes the three as a GitHub
+   Release. A version with a suffix (`1.1.0-beta.1`) becomes a pre-release,
+   which installed copies are never offered.
+3. Installed copies find the release through
+   `releases/latest/download/latest.json`, so the repository has to be
+   public, and the release must not be deleted or turned into a draft while
+   copies may still be downloading its setup.
+
+**The updater key** (issue #88)
+
+- The public key is `plugins.updater.pubkey` in
+  `crates/compass-ui/tauri.conf.json`, built into every launcher; each
+  installed copy accepts only updates signed with the matching private key.
+  Never change it: copies already installed could no longer be updated.
+- The private key and its password exist only as the repository secrets
+  `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, used
+  only by the `Release` workflow, and in the maintainer's offline backup.
+  Never commit it, print it in a log, or use it for a test build.
+- A test of an upgrade through the updater uses its own key: generate one
+  with `ui\node_modules\.bin\tauri signer generate -w <file outside the
+  repository>`, and build both setups with it (`-UpdaterArtifacts`, the key
+  in `TAURI_SIGNING_PRIVATE_KEY`, its password in
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and `-Config <file>` with
+  `{"plugins":{"updater":{"pubkey":"<the test key's .pub>",
+  "dangerousInsecureTransportProtocol":true}}}` for a feed served over
+  HTTP). Write the feed with `scripts\update-feed.ps1 -BaseUrl
+  http://localhost:<port>`, serve it and `v<version>\<setup>` from a folder,
+  and start the older launcher with `COMPASS_UPDATE_FEED` naming it
+  ([§6](#testing-an-update-through-the-launcher)).
 
 **Changing the `Status` or search JSON**
 

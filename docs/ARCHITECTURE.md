@@ -727,12 +727,13 @@ src/
     mean SCM mode (the installer registers `--service`, and a unit test ties
     the two together); `--foreground` runs the foreground host; `--install`,
     `--start`, `--stop` and `--uninstall` (with their options) manage the
-    service. `--installer-setup` and `--installer-remove [--purge]`
-    (`ServiceCommand::InstallerSetup`, `InstallerRemove { purge }`) are the
-    setup program's contract (§5.2), left out of the usage text and never
-    accepted by `compass service`. `--stop` is part of that contract too: a
-    newer setup calls it on the installed, older binary, so it must keep
-    working.
+    service. `--installer-prepare`, `--installer-setup` and
+    `--installer-remove [--purge]` (`ServiceCommand::InstallerPrepare`,
+    `InstallerSetup`, `InstallerRemove { purge }`) are the setup program's
+    contract (§5.2), left out of the usage text and never accepted by
+    `compass service`. A newer setup calls `--installer-prepare` on the
+    installed, older binary (setups before 1.0.0 called `--stop`), so it and
+    its exit codes must keep working.
   - `parse_service_command` turns `install [--no-start]`, `start`, `stop` or
     `uninstall [--purge]` into a `ServiceCommand`
     (`Install { start }`, `Start`, `Stop`, `Uninstall { purge }`). The CLI's
@@ -846,7 +847,15 @@ messages for the caller to print.
   `--no-start` was given. In that case it returns a message naming
   `config.json`, so the roots can be set before anything is indexed. An
   existing `config.json` is left alone.
-- **Stop** sends a stop and polls for up to 30 s.
+- **Stop** sends a stop and polls for up to 30 s. Start and stop fail with
+  `NotInstalled` when there is no service, and `compass-service.exe` then
+  exits with `EXIT_NOT_INSTALLED` (2) instead of 1, which the setup program
+  relies on (below).
+- **`InstallerPrepare`** runs before the setup replaces the files: it ends
+  the launchers running from the install directory in every session
+  (`end_launchers`, `running.rs`), failing before anything else changes if
+  one cannot be ended, then stops the service, with `NotInstalled` (exit 2)
+  when there is none.
 - **Uninstall** stops and deletes the service if it exists, keeping the
   install and data directories. When the service is already gone it still
   succeeds, and says that it is not installed.
@@ -902,8 +911,18 @@ add the rest, all through `compass-service.exe`:
   the directory page says why, and the install section refuses another one
   (a silent `/D`). A folder Users can write to would let them replace the
   LocalSystem service before its ACL is set;
-- before the files are copied, `compass-service.exe --stop` from the
-  installed copy, since a running service holds its executable;
+- before the files are copied, `compass-service.exe --installer-prepare`
+  from the installed copy (`CompassPrepareUpgrade`), since the running
+  service and launchers hold their executables. The template's own check
+  that follows uses the Restart Manager, which reaches only the setup's
+  session: a launcher of another session made it abort after the service had
+  been stopped, leaving the old version with its service stopped (seen on
+  the VM, 2026-11-24, with a silent setup exiting 0). Exit code 0 or 2 (no
+  service) goes on; any other code stops the setup with a message before a
+  file is replaced. The upgrade branch of the uninstall hook does the same.
+  An update through the launcher (`/UPDATE`) never runs the old uninstaller.
+  Launchers of other users are ended and not restarted: `/R` restarts only
+  the updating user's;
 - after, `--installer-setup`; on failure the setup stops with a message;
 - before uninstalling, `--installer-remove`, with `--purge` when "Delete the
   application data" is ticked; on failure nothing is uninstalled. When a
@@ -918,7 +937,19 @@ The three programs share the workspace's version
 (`[workspace.package]`), which `tauri.conf.json` takes from Cargo. The
 `Release` workflow builds the setup on a `v*` tag, checks that the tag names
 that version, and publishes it, unsigned, as a GitHub Release; build
-provenance is attested once the repository is public.
+provenance is attested once the repository is public. The setup is also
+signed for the launcher's updater (`build-installer.ps1 -UpdaterArtifacts`,
+which merges `tauri.updater.conf.json`, with the release job's secrets
+`TAURI_SIGNING_PRIVATE_KEY` and `_PASSWORD`); `update-feed.ps1` writes
+`latest.json` (version, notes, date, and for `windows-x86_64` the
+signature and the release's download URL); an ignored test in `update.rs`
+checks that feed against the public key in `tauri.conf.json` before
+anything is published; and the release carries the setup, its `.sig` and
+`latest.json`. A version with a suffix (`1.1.0-beta.1`) is published as a
+pre-release, which `releases/latest` never names, so installed copies are
+not offered it. The updater is the normal upgrade path from 1.0.0 on, so
+the `--installer-*` flags of each released version must keep
+working with every later setup.
   Deletion never follows junctions or symlinks out of them (a purged
   directory that is itself one loses only the link), and retries for
   about 3 s while the stopping service still holds its files. A running
@@ -1429,7 +1460,7 @@ Clap parsing:
 | Command | Action |
 | --- | --- |
 | `compass service install [--no-start]\|start\|stop\|uninstall [--purge]` | `parse_service_command`, then `compass_service::manage_service`, printing any messages it returns (needs an administrator terminal). |
-| `compass status` | `Request::Status`; the `Status` itself is printed as pretty JSON (not the `Reply` that carries it), with `indexing` and `conditions` (§8.1). |
+| `compass status` | `Request::Status`; the `Status` itself is printed as pretty JSON (not the `Reply` that carries it), with `indexing` and `conditions` (§8.1). Meanwhile `update_check.rs` reads the update feed (`compass_service::release::feed_url`, with `ureq` and the Windows certificate store) on a thread, for at most 2 s in all; a newer, non-pre-release version adds an `update.available` info condition (user decision, 2026-11-24: the CLI tells, the launcher installs). A failed or late check adds nothing, and `COMPASS_NO_UPDATE_CHECK` skips it. |
 | `compass index rebuild` | `Request::Rebuild` (the service checks for administrator rights); on `Ack`, one line saying the rebuild started. |
 | `compass search <query> …` | Search for a name that collides with a reserved word, such as `status`. |
 | anything else | A search. |
@@ -1942,6 +1973,13 @@ kept deliberately small:
   setup program installs only in `%ProgramFiles%\Compass`, which Users cannot
   write to before that ACL is set.
 - **Hostile names.** The CLI escapes control characters in paths it prints.
+- **Updates.** The service never touches the network. The launcher and
+  `compass status` read the update feed over HTTPS; only the launcher runs
+  what it downloads, after checking its minisign signature (and the version
+  it is bound to) against the public key built into it, and Windows asks for
+  elevation before the setup runs (§13.1, `update.rs`). The private key is
+  a secret of the release job only (`release.yml`); losing it would leave
+  installed copies unable to update.
 
 ---
 
@@ -2084,10 +2122,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
 - `main.rs` chooses `shell::run` on Windows. In release builds it uses the
   Windows GUI subsystem (no console). `layout`, `search`, `settings` and the
   catalog's pure parts have no Tauri or Windows types and compile everywhere,
-  so their tests also run on Linux; `actions`, `shell`, `shell_icon` and
+  so their tests also run on Linux; `actions`, `shell`, `shell_icon`, `update` and
   `catalog::discover` are `cfg(windows)`.
 - `settings.rs` reads `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`,
-  `limit`, `autostart`, `fuzzy`, `history`), creates it with defaults when missing, takes
+  `limit`, `autostart`, `fuzzy`, `history`, `updates`), creates it with defaults when missing, takes
   the default for a missing or invalid field and returns a problem text for the
   notification. `limit` is 1 to 200 (`MAX_LIMIT`: the list is plain DOM, not
   virtualized); a larger value becomes 200 and is reported. `fuzzy` (default
@@ -2328,7 +2366,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     their paths), and catalog, tray, border and icon failures. It never
     records what is typed;
   - plugins: single-instance (first, so a second launch only shows the
-    window), global-shortcut, opener and notification; and the
+    window), global-shortcut, opener, notification and updater (used from
+    Rust only, `update.rs` below, so the page keeps `core:default`); and the
     asynchronous `icon` URI scheme, handed to `shell_icon::Icons`;
   - the window comes from `tauri.conf.json` (hidden, undecorated,
     transparent, shadow, always on top, no taskbar button, 680x56 logical
@@ -2399,14 +2438,70 @@ TypeScript and Tailwind v4, in the system's WebView2.
   - the hotkey toggles the window; registration tries the candidates in order
     and reports why earlier ones failed through a notification (logged, with
     the hotkey finally registered);
-  - the tray (Show, Open settings file, Quit; left click shows) names the
-    active hotkey in its tooltip;
+  - the tray (Show, Open settings file, Clear history, the update item, Quit;
+    left click shows) names the active hotkey in its tooltip;
   - autostart (`compass_service::startup`: an `HKCU` Run entry with
     `--hidden`) is synced to the setting only for an installed copy, and an
     entry switched off in Task Manager stays off; a launch without
     `--hidden` shows the window at once;
   - on Windows 11 (build 22000 or later) the window gets an Acrylic effect,
     and its theme is set when the settings force light or dark.
+- `update.rs` updates the launcher (issue #88) through `tauri-plugin-updater`,
+  from Rust, on its own threads; the page knows nothing of it. User decisions
+  (2026-11-24): automatic checks a minute after start and then about daily
+  (an hourly look at the wall clock, so sleep counts), off with the `updates`
+  setting, and always on request from the tray; the update is downloaded
+  before it is announced; the announcement is a notification and the tray
+  item, never the window; installing waits for the user's choice. The feed
+  is `compass_service::release::feed_url` (the latest GitHub Release's
+  `latest.json`, or `COMPASS_UPDATE_FEED` for tests), so the CLI reads the
+  same one.
+  - The tray item shows the `Phase`: "Check for updates", "Checking…",
+    "Downloading x.y.z…", "Install Compass x.y.z and restart", "Download
+    Compass x.y.z…" or "Installing…", enabled only where choosing it does
+    something; a check, download or installation runs one at a time.
+  - Only a copy the setup program owns (`compass_service::installed_by_setup`:
+    it runs from `%ProgramFiles%\Compass` and the setup's Installed apps entry
+    names that folder) is updated in place. Any other copy, from `compass
+    service install` or a build, is told about a newer version
+    (`update.available`) and its item opens the release page. Automatic checks
+    run only in an installed copy (`settings::is_installed`).
+  - The updater checks the setup's minisign signature against the public key
+    in `tauri.conf.json` (`plugins.updater.pubkey`) when it is downloaded and
+    again before it runs, and with `requireSignedVersion` the signature must
+    name the version the feed announces, so an altered feed cannot pair a new
+    version number with an older signed setup. Downgrades are refused (the
+    plugin's default comparison). A verified download is kept in
+    `%LOCALAPPDATA%\Compass\updates` (`release.json`, the feed's release as
+    received, and `setup.exe`), so it survives a restart: at start
+    `restore_update` and `verify` offer it again, and one that no longer
+    verifies or is no longer newer is deleted. A purge deletes it with the
+    rest of `%LOCALAPPDATA%\Compass`.
+  - Installing hides the window, verifies the cached setup again
+    (`Update::verify`), writes it to a folder of its own under `%TEMP%`
+    (`compass-update-*`, removed at the next start) and starts it with
+    `ShellExecuteW` as `/P /UPDATE /R`, plus `/ARGS --hidden` for a launcher
+    started hidden (`start_setup`): passive mode, which can ask for
+    elevation (`/S` cannot), the arguments the plugin uses. Only once the
+    setup has started does the launcher run Tauri's `cleanup_before_exit`
+    and exit. It does not call the plugin's `Update::install`, which runs
+    that cleanup (removing the tray icon) before starting the setup: a
+    declined prompt then left a launcher with no tray icon still holding the
+    hotkey (VM, 2026-11-24). The per-machine setup asks for elevation
+    through UAC; a declined prompt (`SE_ERR_ACCESSDENIED`) leaves the update
+    offered with no error. The setup then runs as any upgrade does (§5.2),
+    and `/R` starts the launcher again, as the desktop user (the template's
+    `RunAsUser`).
+  - Failures are `update.failed`: a notification when the user asked, a
+    logged warning for an automatic check or download. "Up to date" after a
+    check from the tray is an info notification.
+  - The staging folder is the user's own, as is `%TEMP%`: a program running
+    as that user could swap the setup between the check and its start, but
+    such a program can already show its own UAC prompt, so this adds no
+    privilege (UAC is not a security boundary). The service does no
+    networking and takes no part in updates: an update that runs as
+    LocalSystem, unattended, would put download, verification and execution
+    of code in the most privileged process, and was deferred (issue #88).
 - `tauri.conf.json` also sets the CSP, and `capabilities/default.json` grants
   `core:default` only.
 
