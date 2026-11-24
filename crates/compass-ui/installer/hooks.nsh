@@ -31,20 +31,38 @@ FunctionEnd
 
 ; Set once PREINSTALL has stopped the service, for .onInstFailed.
 Var CompassServiceStopped
+; Set by PREINSTALL in an update started by the launcher (/UPDATE), which
+; exited as the setup started, for .onInstFailed.
+Var CompassLauncherExited
 
-; The installation failed after PREINSTALL stopped the service (a file that
-; could not be replaced, or the template's own check of running launchers):
-; start the service again rather than leave it stopped until the next boot.
-; The template defines no .onInstFailed; it runs after an Abort in the
-; install section, in silent and passive mode too.
+; The installation failed (a launcher or the service that could not be
+; stopped, a file that could not be replaced, the service's setup step):
+; start the service again rather than leave it stopped until the next boot,
+; and, in an update started by the launcher, start the launcher again, since
+; `/R` restarts it only after a success. The template defines no
+; .onInstFailed; it runs after an Abort in the install section, in silent and
+; passive mode too.
+;
+; The launcher is started through explorer.exe, which hands it to the
+; desktop's shell, so it runs as the user and not elevated as this setup
+; does. The template's RunAsUser cannot be used here: this file is included
+; before the template registers its plugins. explorer.exe passes no
+; arguments, so the launcher shows its window.
 Function .onInstFailed
   ${If} $CompassServiceStopped == "1"
     nsExec::ExecToLog '"$INSTDIR\compass-service.exe" --start'
     Pop $0
   ${EndIf}
+  ${If} $CompassLauncherExited == "1"
+  ${AndIf} ${FileExists} "$INSTDIR\compass-ui.exe"
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\compass-ui.exe"'
+  ${EndIf}
 FunctionEnd
 
 !macro NSIS_HOOK_PREINSTALL
+  ${If} $UpdateMode = 1
+    StrCpy $CompassLauncherExited "1"
+  ${EndIf}
   ; A silent install with /D skips the directory page.
   ${If} $INSTDIR != "$PROGRAMFILES64\Compass"
     MessageBox MB_ICONSTOP "Compass can only be installed in $PROGRAMFILES64\Compass." /SD IDOK
@@ -65,13 +83,24 @@ FunctionEnd
 ; this hook, reaches only the setup's session, and aborts after the service
 ; was stopped when another user's launcher runs), then stops the service. It
 ; exits with 0 once both are done, and with 2 (EXIT_NOT_INSTALLED in
-; launch.rs) when there is no service, which is fine. Any other code leaves a
-; launcher or the service running: replacing their files would fail partway,
-; so the setup stops here, with the old version intact. `error` is the exit
-; code nsExec returns when the program cannot be run at all.
+; launch.rs) when there is no service, which is fine. Exit code 1 is an
+; installed copy older than the flag (built before 1.0.0), which refuses it
+; as an unknown argument: its service is stopped with `--stop`, as setups did
+; then, whose exit code does not tell a missing service apart, and its
+; launchers are left to the template's check. Any other code (3,
+; EXIT_PREPARE_FAILED) leaves a launcher or the service running: replacing
+; their files would fail partway, so the setup stops here, with the old
+; version intact. `error` is the exit code nsExec returns when the program
+; cannot be run at all.
 !macro CompassPrepareUpgrade
   nsExec::ExecToLog '"$INSTDIR\compass-service.exe" --installer-prepare'
   Pop $0
+  ${If} $0 == 1
+    DetailPrint "An older Compass: stopping its service"
+    nsExec::ExecToLog '"$INSTDIR\compass-service.exe" --stop'
+    Pop $0
+    StrCpy $0 0
+  ${EndIf}
   ${If} $0 != 0
   ${AndIf} $0 != 2
     MessageBox MB_ICONSTOP "Compass could not close its launchers or stop its service (exit code $0), so nothing was changed. The details are in the list above." /SD IDOK

@@ -20,6 +20,12 @@ pub const INSTALLER_REMOVE_ARGUMENT: &str = "--installer-remove";
 /// could not be stopped (exit code 1) before it replaces the files.
 pub const EXIT_NOT_INSTALLED: i32 = 2;
 
+/// The exit code of `--installer-prepare` when it fails (a launcher or the
+/// service could not be stopped), so that the setup program tells it apart
+/// from an installed copy too old to know the flag, which refuses it as an
+/// unknown argument with exit code 1 (`installer/hooks.nsh`).
+pub const EXIT_PREPARE_FAILED: i32 = 3;
+
 /// The error of a management command that needs the service when it is not
 /// installed; `compass-service` exits with `EXIT_NOT_INSTALLED` on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

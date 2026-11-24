@@ -30,17 +30,17 @@ use self::windows as platform;
 /// `tauri.conf.json`): its entry in Installed apps is named after it.
 pub const SETUP_PRODUCT_NAME: &str = "Compass";
 
-/// Whether an executable belongs to the installation the setup program owns,
-/// which only a newer setup may upgrade (the launcher's updater).
-#[cfg(windows)]
-pub use self::windows::installed_by_setup;
 /// The launcher's per-user start-at-login entry, shared by the launcher
 /// (which writes it) and the installation (which removes it).
 #[cfg(windows)]
 pub use self::windows::startup;
+/// Whether an executable belongs to the installation the setup program owns,
+/// which only a newer setup may upgrade (the launcher's updater).
+#[cfg(windows)]
+pub use self::windows::installed_by_setup;
 pub use launch::{
     parse_launch_args, parse_service_command, service_launch_arguments, Launch, NotInstalled,
-    ServiceCommand, EXIT_NOT_INSTALLED, SERVICE_LAUNCH_ARGUMENT,
+    ServiceCommand, EXIT_NOT_INSTALLED, EXIT_PREPARE_FAILED, SERVICE_LAUNCH_ARGUMENT,
 };
 pub use protocol::{unreachable, Reply, Request, Status, Unreachable};
 

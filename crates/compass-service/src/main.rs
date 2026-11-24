@@ -1,5 +1,7 @@
 use anyhow::Result;
-use compass_service::{Launch, NotInstalled, EXIT_NOT_INSTALLED};
+use compass_service::{
+    Launch, NotInstalled, ServiceCommand, EXIT_NOT_INSTALLED, EXIT_PREPARE_FAILED,
+};
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -13,10 +15,15 @@ fn main() -> Result<()> {
                 }
                 Ok(())
             }
-            // The setup program tells this apart from a failed stop.
+            // The setup program tells these apart from each other and from
+            // an unknown argument (exit code 1).
             Err(error) if error.is::<NotInstalled>() => {
                 eprintln!("Error: {error:#}");
                 std::process::exit(EXIT_NOT_INSTALLED);
+            }
+            Err(error) if command == ServiceCommand::InstallerPrepare => {
+                eprintln!("Error: {error:#}");
+                std::process::exit(EXIT_PREPARE_FAILED);
             }
             Err(error) => Err(error),
         },
