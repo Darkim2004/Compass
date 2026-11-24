@@ -699,6 +699,7 @@ dependencies = [
  "minisign-verify",
  "png",
  "quick-xml",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

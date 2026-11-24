@@ -88,8 +88,7 @@ const INSTALL_DIR_ACL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200
 /// and its uninstaller is there. An entry left behind by a setup whose files
 /// are gone does not count.
 fn setup_owns(install_dir: &Path) -> bool {
-    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{SETUP_PRODUCT_NAME}");
-    let location = startup::read_string(HKEY_LOCAL_MACHINE, &key, "InstallLocation")
+    let location = startup::read_string(HKEY_LOCAL_MACHINE, &setup_entry(), "InstallLocation")
         .ok()
         .flatten();
     names_install_dir(location.as_deref(), install_dir)
@@ -108,6 +107,21 @@ pub fn installed_by_setup(executable: &Path) -> bool {
         .parent()
         .is_some_and(|parent| path_eq(parent, &install_dir))
         && setup_owns(&install_dir)
+}
+
+/// The setup program's Installed apps entry, in the 64-bit view of `HKLM`.
+fn setup_entry() -> String {
+    format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{SETUP_PRODUCT_NAME}")
+}
+
+/// The version the setup program last installed completely: the entry's
+/// `DisplayVersion`, which the template writes only after the files are in
+/// place. A setup that failed partway leaves the earlier version there, and
+/// some programs already replaced by newer ones.
+pub fn setup_version() -> Option<String> {
+    startup::read_string(HKEY_LOCAL_MACHINE, &setup_entry(), "DisplayVersion")
+        .ok()
+        .flatten()
 }
 
 /// Whether an `InstallLocation` value (quoted by the template) names

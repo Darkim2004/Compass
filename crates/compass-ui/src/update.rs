@@ -252,10 +252,20 @@ impl Updates {
         let feed = feed
             .parse()
             .map_err(|error| anyhow::anyhow!("the update feed {feed} is not a URL: {error}"))?;
+        // In the setup's installation, also the version it last installed
+        // completely: read at each check, as a setup may have run meanwhile.
+        let recorded = self
+            .in_app
+            .then(compass_service::setup_version)
+            .flatten()
+            .and_then(|version| semver::Version::parse(version.trim()).ok());
         Ok(app
             .updater_builder()
             .endpoints(vec![feed])?
             .timeout(REQUEST_TIMEOUT)
+            .version_comparator(move |running, release| {
+                offered(&running, recorded.as_ref(), &release.version)
+            })
             .build()?)
     }
 
@@ -533,6 +543,22 @@ impl Updates {
     }
 }
 
+/// Whether `release` is offered to a launcher of version `running`, in an
+/// installation the setup last completed at `recorded` (its Installed apps
+/// entry). A setup that failed partway may have replaced the launcher but
+/// not the rest (seen on the VM, 2026-11-24): the release it was installing
+/// is then no newer than the launcher, but newer than the installation, and
+/// is offered again to complete it. Nothing older than the running launcher
+/// is ever offered.
+fn offered(
+    running: &semver::Version,
+    recorded: Option<&semver::Version>,
+    release: &semver::Version,
+) -> bool {
+    let installed = recorded.map_or(running, |recorded| recorded.min(running));
+    release >= running && release > installed
+}
+
 /// The setup's arguments: passive mode (a progress window, no questions; the
 /// setup can still ask for elevation, which `/S` cannot), an upgrade that
 /// keeps everything (`/UPDATE`), and the launcher started again when it is
@@ -605,6 +631,23 @@ fn remove_started_setups() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partly_installed_release_is_offered_again_and_nothing_older() {
+        let version = |text: &str| semver::Version::parse(text).unwrap();
+        let (v100, v101, v102) = (version("1.0.0"), version("1.0.1"), version("1.0.2"));
+        // An ordinary update, with or without the setup's entry.
+        assert!(offered(&v100, Some(&v100), &v101));
+        assert!(offered(&v100, None, &v101));
+        assert!(!offered(&v101, Some(&v101), &v101));
+        assert!(!offered(&v101, None, &v101));
+        // A setup of 1.0.1 replaced the launcher, then failed.
+        assert!(offered(&v101, Some(&v100), &v101));
+        assert!(offered(&v101, Some(&v100), &v102));
+        // Never a downgrade of the launcher.
+        assert!(!offered(&v102, Some(&v100), &v101));
+        assert!(!offered(&v101, Some(&v101), &v100));
+    }
 
     #[test]
     fn the_setup_runs_as_a_passive_upgrade_and_restarts_the_launcher() {
