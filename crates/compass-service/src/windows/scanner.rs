@@ -1,11 +1,12 @@
 //! The indexing worker: full scans, journal polling and watcher updates.
 
 use super::delta::{rescan_into, Delta};
-use super::journal::{record_journal_counts, replay_journals, VolumeJournal};
-use super::persistence::{commit_delta, Persistence};
+use super::journal::{record_journal_counts, replay_journal, VolumeJournal};
+use super::persistence::{commit_delta, Persistence, Saved, UnitNote, UnitNotes};
 use super::scope::{identity, path_eq, path_is_under, OwnedScope, Scope};
-use super::seed::scan_all;
-use super::state::{IndexCell, SharedState, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
+use super::seed::{scan_units, Rebuild};
+use super::state::{IndexCell, SharedState, State, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
+use super::units::{exclusions_of, unit_of, units_of, Unit};
 use super::watch::{watch_targets, WatchSet, WatchSignal};
 use crate::log;
 use anyhow::{Context, Result};
@@ -14,7 +15,7 @@ use compass_core::Condition;
 use compass_windows::{
     file_reference_number, query_usn_cursor, query_usn_journal, unreadable, volume_root, UsnCursor,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -62,6 +63,10 @@ pub(super) fn start_scanner(
         .cloned()
         .collect();
     watches.sync(&initial_targets, &shared);
+    let units = units_of(&roots);
+    if let Ok(mut state) = shared.write() {
+        state.set_units(units.clone());
+    }
     let thread = thread::Builder::new()
         .name("compass-scanner".into())
         .spawn(move || {
@@ -80,10 +85,10 @@ pub(super) fn start_scanner(
                 stop,
             };
             let mut scanner = Scanner {
-                scope_note: scope_note(&coverage, ntfs_enabled),
                 shared,
                 persistence,
                 coverage,
+                units,
                 data_directory,
                 ntfs_enabled,
                 watches,
@@ -91,13 +96,13 @@ pub(super) fn start_scanner(
                 watch_rx,
                 unreadable: UnreadableRetry::default(),
             };
-            // Then carry on from where the previous run stopped, if the
-            // cache allows it; otherwise scan.
-            let journals = scanner.resume();
+            // Then carry on from where the previous run stopped on each
+            // volume the cache allows it for, and scan the others.
+            let (journals, scan) = scanner.resume();
             if scanner.stopping() {
                 return;
             }
-            scanner_loop(scanner, journals);
+            scanner_loop(scanner, journals, scan);
         })
         .context("start scan worker")?;
     Ok(thread)
@@ -107,15 +112,52 @@ struct Scanner {
     shared: SharedState,
     persistence: Persistence,
     coverage: OwnedScope,
+    /// The roots of `coverage`, volume by volume.
+    units: Vec<Unit>,
     data_directory: PathBuf,
     ntfs_enabled: bool,
     watches: WatchSet,
     scan_rx: mpsc::Receiver<ScanTrigger>,
     watch_rx: mpsc::Receiver<WatchSignal>,
-    /// What is indexed and how, as saved with the index; see `scope_note`.
-    scope_note: String,
     /// When to reconcile a gap made only of denied access.
     unreadable: UnreadableRetry,
+}
+
+/// Which units a scan is to read again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Plan {
+    /// Every unit: a full scan.
+    All,
+    /// The units with these keys; the others are kept as they are. With
+    /// none, the index is still rebuilt from them, without what belongs to
+    /// no unit any more.
+    Units(BTreeSet<String>),
+}
+
+impl Plan {
+    fn covers(&self, key: &str) -> bool {
+        match self {
+            Plan::All => true,
+            Plan::Units(keys) => keys.contains(key),
+        }
+    }
+
+    /// Whether this is a full scan: it reads every one of `units`.
+    fn reads_all(&self, units: &[Unit]) -> bool {
+        units.iter().all(|unit| self.covers(&unit.key))
+    }
+
+    /// `plan` with `more` read too.
+    fn add(plan: &mut Option<Plan>, more: Plan) {
+        *plan = Some(match (plan.take(), more) {
+            (Some(Plan::Units(mut keys)), Plan::Units(more)) => {
+                keys.extend(more);
+                Plan::Units(keys)
+            }
+            (None, more) => more,
+            _ => Plan::All,
+        });
+    }
 }
 
 /// When to read again each path that could not be read because access was
@@ -168,22 +210,50 @@ impl UnreadableRetry {
 ///
 /// 2: replay no longer indexes NTFS's own files under `$Extend` (issue #1),
 /// and a saved index may still hold some that no record will remove.
-const RESUME_FORMAT: u32 = 2;
+/// 3: what a saved index says about itself is kept by volume (issue #93).
+const RESUME_FORMAT: u32 = 3;
 
-/// A description of what is indexed and how: the roots, the exclusions and
-/// the backend. A start may only resume from a saved index whose note is
-/// the same, since otherwise entries would be missing or left over.
-fn scope_note(coverage: &OwnedScope, ntfs_enabled: bool) -> String {
-    let list = |paths: &[PathBuf]| {
-        let mut keys: Vec<String> = paths.iter().map(|path| identity(path)).collect();
+/// A description of what is indexed on `unit` and how: its roots, the
+/// exclusions that matter to it and the backend. A start may only resume a
+/// unit whose saved note is the same, since otherwise entries would be
+/// missing or left over.
+fn scope_note(unit: &Unit, exclusions: &[PathBuf], ntfs_enabled: bool) -> String {
+    let list = |paths: &mut dyn Iterator<Item = &PathBuf>| {
+        let mut keys: Vec<String> = paths.map(|path| identity(path)).collect();
         keys.sort();
         keys.join("\n")
     };
     format!(
         "format {RESUME_FORMAT}\nntfs {ntfs_enabled}\nroots\n{}\nexclusions\n{}",
-        list(&coverage.roots),
-        list(&coverage.exclusions)
+        list(&mut unit.roots.iter()),
+        list(&mut exclusions_of(unit, exclusions).into_iter())
     )
+}
+
+/// The notes to save for `units` as the live state stands: a unit may be
+/// resumed when it is followed through one of `journals`, every record of
+/// which could be placed, and nothing is outstanding on it (`State::due`).
+fn unit_notes(
+    units: &[Unit],
+    exclusions: &[PathBuf],
+    ntfs_enabled: bool,
+    state: &State,
+    journals: &[VolumeJournal],
+) -> UnitNotes {
+    let due = state.due();
+    units
+        .iter()
+        .map(|unit| {
+            let journaled = journals.iter().any(|journal| {
+                VolumeJournal::volume_key(journal.volume()) == unit.key && !journal.has_unresolved()
+            });
+            let note = UnitNote {
+                scope: scope_note(unit, exclusions, ntfs_enabled),
+                resumable: ntfs_enabled && journaled && !due.covers(&unit.key),
+            };
+            (unit.key.clone(), note)
+        })
+        .collect()
 }
 
 impl Scanner {
@@ -191,63 +261,194 @@ impl Scanner {
         self.coverage.scope().cancelled()
     }
 
-    /// Whether every root is followed through one of `journals`.
-    fn every_root_journaled(&self, journals: &[VolumeJournal]) -> bool {
-        !journals.is_empty()
-            && watch_targets(&self.coverage.roots, journals, self.ntfs_enabled).is_empty()
+    /// Whether `unit` is followed through one of `journals`.
+    fn journaled(&self, unit: &Unit, journals: &[VolumeJournal]) -> bool {
+        self.ntfs_enabled
+            && journals
+                .iter()
+                .any(|journal| VolumeJournal::volume_key(journal.volume()) == unit.key)
     }
 
-    /// Carry on from the state the previous run saved, instead of scanning:
-    /// the cached index is already loaded, and each volume's saved tree and
-    /// journal position let the journal be replayed from where that run
-    /// stopped, which brings in everything that changed since, including
-    /// while no host was running. Returns the journals to replay, or
-    /// `None` when a full scan is needed (see `saved_journals`).
-    fn resume(&mut self) -> Option<Vec<VolumeJournal>> {
+    /// The units no journal follows, which are watched instead.
+    fn watched(&self, journals: &[VolumeJournal]) -> Option<Plan> {
+        let keys: BTreeSet<String> = self
+            .units
+            .iter()
+            .filter(|unit| !self.journaled(unit, journals))
+            .map(|unit| unit.key.clone())
+            .collect();
+        (!keys.is_empty()).then_some(Plan::Units(keys))
+    }
+
+    /// Whether a scan by `plan` reads `path` again.
+    fn reads(&self, plan: &Plan, path: &Path) -> bool {
+        match plan {
+            Plan::All => true,
+            Plan::Units(_) => unit_of(&self.units, path).is_some_and(|unit| plan.covers(&unit.key)),
+        }
+    }
+
+    /// Carry on from the state the previous run saved, volume by volume,
+    /// instead of scanning: the cached index is already loaded, and each
+    /// volume's saved tree and journal position let its journal be replayed
+    /// from where that run stopped, which brings in everything that changed
+    /// since, including while no host was running. Returns the journals
+    /// resumed, and what is to be scanned: every unit that cannot be resumed
+    /// (see `resume_unit`), or everything when none can.
+    fn resume(&mut self) -> (Vec<VolumeJournal>, Option<Plan>) {
         if !self.ntfs_enabled {
-            return None;
+            return (Vec::new(), Some(Plan::All));
         }
         let started = Instant::now();
         let Ok(index) = self.shared.read().map(|state| state.index_cell()) else {
-            return None;
+            return (Vec::new(), Some(Plan::All));
         };
-        let saved = saved_journals(
-            &mut self.persistence,
-            &index,
-            &self.coverage,
-            &self.scope_note,
-        );
-        let Resumed {
-            journals,
-            last_full_scan,
-            recovery,
-        } = match saved {
-            Ok(saved) => saved,
-            Err(Some(reason)) => {
-                log::info(&format!("not resuming from the saved index: {reason}"));
-                return None;
+        // Nothing saved, or not in this format.
+        let Some(saved) = self.persistence.saved() else {
+            return (Vec::new(), Some(Plan::All));
+        };
+        let mut journals = Vec::new();
+        let mut rest = BTreeSet::new();
+        for unit in &self.units {
+            let note = scope_note(unit, &self.coverage.exclusions, true);
+            match resume_unit(
+                &mut self.persistence,
+                &saved,
+                &index,
+                unit,
+                &note,
+                &self.coverage,
+            ) {
+                Ok(journal) => journals.push(journal),
+                Err(Some(reason)) => {
+                    log::info(&format!(
+                        "not resuming {} from the saved index: {reason}",
+                        unit.volume.display()
+                    ));
+                    rest.insert(unit.key.clone());
+                }
+                // Stopping.
+                Err(None) => return (Vec::new(), None),
             }
-            // Nothing saved, or stopping.
-            Err(None) => return None,
-        };
+        }
+        let departed: Vec<&String> = saved
+            .units
+            .keys()
+            .filter(|key| !self.units.iter().any(|unit| unit.key == **key))
+            .collect();
+        for key in &departed {
+            log::info(&format!(
+                "{key} is not indexed any more; its saved entries are dropped"
+            ));
+        }
+        if journals.is_empty() {
+            return (journals, Some(Plan::All));
+        }
+        let resumed: Vec<String> = journals
+            .iter()
+            .map(|journal| VolumeJournal::volume_key(journal.volume()))
+            .collect();
+        let kept: Vec<Unit> = self
+            .units
+            .iter()
+            .filter(|unit| resumed.contains(&unit.key))
+            .cloned()
+            .collect();
+        let recovery: Vec<Condition> = saved
+            .recovery
+            .into_iter()
+            .filter(|condition| {
+                condition
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| unit_of(&kept, Path::new(path)).is_some())
+            })
+            .collect();
         log::info(&format!(
-            "resumed from the saved index in {:.1?}; replaying the changes since",
+            "resumed {} of {} volumes from the saved index in {:.1?}; replaying the changes since",
+            journals.len(),
+            self.units.len(),
             started.elapsed()
         ));
-        self.watches.sync(&[], &self.shared);
+        let targets = watch_targets(&self.coverage.roots, &journals, self.ntfs_enabled);
+        self.watches.sync(&targets, &self.shared);
         if let Ok(mut state) = self.shared.write() {
-            state.resume(last_full_scan, recovery);
+            state.resume(saved.full_scan_unix, recovery, &resumed);
         }
-        Some(journals)
+        let scan = (!rest.is_empty() || !departed.is_empty()).then_some(Plan::Units(rest));
+        (journals, scan)
     }
 
-    /// `None` when the scan was cancelled by a stop request.
-    fn full_scan(&mut self, reason: Option<String>) -> Option<Vec<VolumeJournal>> {
-        let journals = scan_all(
+    /// Scan the units `plan` covers, keeping the others as they are, and
+    /// return every unit's journal (see `scan_units`), or `None` when
+    /// stopping. The journals of the units scanned are dropped first: they
+    /// follow the index being replaced.
+    fn rebuild(
+        &mut self,
+        plan: Plan,
+        journals: Vec<VolumeJournal>,
+        reason: Option<String>,
+    ) -> Option<Vec<VolumeJournal>> {
+        let (scan, keep): (Vec<Unit>, Vec<Unit>) = self
+            .units
+            .iter()
+            .cloned()
+            .partition(|unit| plan.covers(&unit.key));
+        let kept_journals: Vec<VolumeJournal> = journals
+            .into_iter()
+            .filter(|journal| {
+                let key = VolumeJournal::volume_key(journal.volume());
+                keep.iter().any(|unit| unit.key == key)
+            })
+            .collect();
+        let exclusions = &self.coverage.exclusions;
+        let (kept_notes, kept_recovery, last_full_scan_unix) = match self.shared.read() {
+            Ok(state) => (
+                unit_notes(&keep, exclusions, self.ntfs_enabled, &state, &kept_journals),
+                state
+                    .recovery()
+                    .into_iter()
+                    .filter(|condition| {
+                        condition
+                            .path
+                            .as_deref()
+                            .is_some_and(|path| unit_of(&keep, Path::new(path)).is_some())
+                    })
+                    .collect(),
+                state.status().last_full_scan_unix,
+            ),
+            Err(_) => (UnitNotes::new(), Vec::new(), None),
+        };
+        let scope_notes = scan
+            .iter()
+            .map(|unit| {
+                (
+                    unit.key.clone(),
+                    scope_note(unit, exclusions, self.ntfs_enabled),
+                )
+            })
+            .collect();
+        let rebuild = Rebuild {
+            scan: &scan,
+            keep: &keep,
+            journals: kept_journals,
+            kept_notes,
+            kept_recovery,
+            scope_notes,
+            last_full_scan_unix,
+        };
+        // Watched from before the scan: a unit that turns out to have no
+        // usable journal any more is then followed from before its walk, so
+        // nothing that changes meanwhile is missed. The sync after the scan
+        // leaves watched only what needs it, and what was noticed on the
+        // others is then dropped (`WatchSet::covers`).
+        let during = watch_targets(&self.coverage.roots, &rebuild.journals, self.ntfs_enabled);
+        self.watches.sync(&during, &self.shared);
+        let journals = scan_units(
             &self.shared,
             &mut self.persistence,
             &self.coverage.scope(),
-            &self.scope_note,
+            rebuild,
             self.ntfs_enabled,
             reason,
         )?;
@@ -256,36 +457,47 @@ impl Scanner {
         Some(journals)
     }
 
-    /// Whether the periodic full scan should run. It is the only thing
-    /// that notices changes on roots no journal covers when a notification
-    /// is lost, and the only thing that settles outstanding conditions (a
-    /// journal record that could not be placed, a path that failed to be
-    /// read, a failed watch). When every root is followed through its
-    /// journal and nothing is outstanding it would find nothing new, at the
-    /// price of reading the whole volume again and holding back live
-    /// updates meanwhile, so it is skipped. Paths denied to the service are
-    /// not a reason: `retry_unreadable` reads them again on their own.
-    fn periodic_scan_is_due(&self, journals: &[VolumeJournal]) -> bool {
-        let uncovered =
-            !watch_targets(&self.coverage.roots, journals, self.ntfs_enabled).is_empty();
-        uncovered
-            || self
-                .shared
-                .read()
-                .map_or(true, |state| state.needs_full_scan())
+    /// What the periodic check is to scan: the units no journal follows,
+    /// since only a scan notices a change on them that a notification
+    /// missed, and the units with something outstanding that a scan
+    /// settles (`State::due`). When every unit is followed through its
+    /// journal and nothing is outstanding a scan would find nothing new, at
+    /// the price of reading the volumes again and holding back live updates
+    /// meanwhile, so none is due. Paths denied to the service are not a
+    /// reason: `retry_unreadable` reads them again on their own.
+    fn due(&self, journals: &[VolumeJournal]) -> Option<Plan> {
+        let mut plan = self.watched(journals);
+        match self.shared.read() {
+            Ok(state) => {
+                let due = state.due();
+                if due.all {
+                    return Some(Plan::All);
+                }
+                if !due.units.is_empty() {
+                    Plan::add(&mut plan, Plan::Units(due.units));
+                }
+            }
+            Err(_) => return Some(Plan::All),
+        }
+        plan
     }
 
     /// Rescan the paths that could not be read because access was denied
     /// whose retry is due (`UnreadableRetry`), and only those, as an
-    /// incremental update. A path that can be read now is indexed and its
+    /// incremental update, except on units the scan `scanning` is about to
+    /// read again anyway. A path that can be read now is indexed and its
     /// condition, live and saved, goes; one that cannot is tried again a
     /// day later.
-    fn retry_unreadable(&mut self, journals: &[VolumeJournal]) {
+    fn retry_unreadable(&mut self, scanning: Option<&Plan>) {
         let now = Instant::now();
         let unreadable = match self.shared.read() {
             Ok(state) => state.unreadable_paths(),
             Err(_) => return,
         };
+        let unreadable: Vec<(String, String)> = unreadable
+            .into_iter()
+            .filter(|(_, path)| !scanning.is_some_and(|plan| self.reads(plan, Path::new(path))))
+            .collect();
         let due = self.unreadable.due(&unreadable, now);
         if due.is_empty() {
             return;
@@ -304,13 +516,12 @@ impl Scanner {
             // journal placed there meanwhile is current.
             rescan_into(Path::new(path), &scope, &mut delta);
         }
-        let every_root_journaled = self.every_root_journaled(journals);
         commit_delta(
             &self.shared,
             &mut self.persistence,
             delta,
             &mut [],
-            every_root_journaled,
+            &self.units,
         );
         let still: HashSet<String> = match self.shared.read() {
             Ok(state) => state
@@ -325,41 +536,48 @@ impl Scanner {
         }
     }
 
-    /// Drain the journals in bounded steps, committing each buffer with the
-    /// position it reached. Returns whether records remain to be read (the
-    /// bound was hit). An error means a journal could not be read and a
-    /// rescan is needed.
-    fn drain_journals(&mut self, journals: &mut [VolumeJournal]) -> Result<bool> {
-        let every_root_journaled = self.every_root_journaled(journals);
+    /// Drain the journals in bounded steps, one volume at a time, committing
+    /// each buffer with the position its volume reached. Returns whether
+    /// records remain to be read (the bound was hit). An error is the index
+    /// of the journal that could not be read, which needs its volume
+    /// scanned again; the others have kept what they read.
+    fn drain_journals(
+        &mut self,
+        journals: &mut [VolumeJournal],
+    ) -> std::result::Result<bool, (usize, anyhow::Error)> {
         let scope = self.coverage.scope();
-        let mut more = true;
+        let mut pending = vec![true; journals.len()];
         for _ in 0..MAX_JOURNAL_READS_PER_POLL {
-            if scope.cancelled() {
+            if scope.cancelled() || !pending.contains(&true) {
                 break;
             }
-            // Read each step: a step may have read a denied folder again.
-            let denied: HashSet<String> = match self.shared.read() {
-                Ok(state) => state
-                    .unreadable_paths()
-                    .into_iter()
-                    .map(|(key, _)| key)
-                    .collect(),
-                Err(_) => HashSet::new(),
-            };
-            let (delta, moved) = replay_journals(journals, &scope, &denied)?;
-            commit_delta(
-                &self.shared,
-                &mut self.persistence,
-                delta,
-                journals,
-                every_root_journaled,
-            );
-            if !moved {
-                more = false;
-                break;
+            for (at, journal) in journals.iter_mut().enumerate() {
+                if !pending[at] {
+                    continue;
+                }
+                // Read each step: a step may have read a denied folder again.
+                let denied: HashSet<String> = match self.shared.read() {
+                    Ok(state) => state
+                        .unreadable_paths()
+                        .into_iter()
+                        .map(|(key, _)| key)
+                        .collect(),
+                    Err(_) => HashSet::new(),
+                };
+                let (delta, moved) =
+                    replay_journal(journal, &scope, &denied).map_err(|error| (at, error))?;
+                commit_delta(
+                    &self.shared,
+                    &mut self.persistence,
+                    delta,
+                    std::slice::from_mut(journal),
+                    &self.units,
+                );
+                pending[at] = moved;
             }
         }
         record_journal_counts(&self.shared, journals);
+        let more = pending.contains(&true);
         if !more {
             // Caught up with everything written before this poll.
             if let Ok(mut state) = self.shared.write() {
@@ -370,119 +588,104 @@ impl Scanner {
     }
 }
 
-/// The journals to carry on from, rebuilt from what the store holds, with
-/// the time of the last full scan. Each volume's saved file names are
-/// noted in `index`, the index loaded from the same store. An error is why the saved state cannot
-/// be resumed (`None` when there is none to speak of, or when stopping).
-///
-/// What a start resumes from: the journals to carry on with, when the
-/// saved index was last fully scanned, and its recovery state.
-struct Resumed {
-    journals: Vec<VolumeJournal>,
-    last_full_scan: Option<i64>,
-    recovery: Vec<Condition>,
-}
-
-/// Resuming is only sound when the saved state says it is (see
-/// `persistence::Notes`), when it covers exactly what is to be indexed
-/// now, and when every volume's journal still holds every record since the
-/// saved position. Anything else, including any failure on the way, means a
-/// scan.
-fn saved_journals(
+/// Resume `unit` from the saved state, which is only sound when the saved
+/// note says it may be (see `persistence::UnitNote`), when it covers
+/// exactly what is to be indexed on it now (`note`), and when its volume's
+/// journal still holds every record since the saved position. Its saved
+/// file names are noted in `index`, the index loaded from the same store.
+/// An error is why it cannot be resumed (`None` when stopping).
+fn resume_unit(
     persistence: &mut Persistence,
+    saved: &Saved,
     index: &IndexCell,
+    unit: &Unit,
+    note: &str,
     coverage: &OwnedScope,
-    scope_note: &str,
-) -> std::result::Result<Resumed, Option<&'static str>> {
-    let saved = persistence.saved().ok_or(None)?;
-    if !saved.resumable {
-        return Err(Some("it was not left complete"));
+) -> std::result::Result<VolumeJournal, Option<&'static str>> {
+    let saved_note = saved
+        .units
+        .get(&unit.key)
+        .ok_or(Some("it was not indexed before"))?;
+    if saved_note.scope != note {
+        return Err(Some("its roots, its exclusions or the version changed"));
     }
-    if saved.scope != scope_note {
-        return Err(Some("the roots, exclusions or version changed"));
+    if !saved_note.resumable {
+        return Err(Some(
+            "it was not left complete, or is not followed through a change journal",
+        ));
     }
-    let mut volumes: Vec<PathBuf> = Vec::new();
-    for root in &coverage.roots {
-        let volume = volume_root(root).map_err(|_| Some("a root is not on a local volume"))?;
-        if !volumes.iter().any(|known| path_eq(known, &volume)) {
-            volumes.push(volume);
-        }
+    let volume = volume_root(&unit.volume).map_err(|_| Some("it is not a local volume"))?;
+    let checkpoint = saved
+        .checkpoints
+        .iter()
+        .find(|saved| saved.volume == unit.key)
+        .ok_or(Some("it has no saved journal position"))?;
+    let cursor = UsnCursor {
+        journal_id: checkpoint.journal_id,
+        next_usn: checkpoint.next_usn,
+    };
+    let journal =
+        query_usn_journal(&volume).map_err(|_| Some("its change journal cannot be read"))?;
+    if !journal.continues(&cursor) {
+        return Err(Some(
+            "its change journal was replaced, or no longer holds every change since the save",
+        ));
     }
-    let mut journals = Vec::new();
-    for volume in volumes {
-        let key = VolumeJournal::volume_key(&volume);
-        let checkpoint = saved
-            .checkpoints
-            .iter()
-            .find(|saved| saved.volume == key)
-            .ok_or(Some("a volume has no saved journal position"))?;
-        let cursor = UsnCursor {
-            journal_id: checkpoint.journal_id,
-            next_usn: checkpoint.next_usn,
-        };
-        let journal =
-            query_usn_journal(&volume).map_err(|_| Some("a change journal cannot be read"))?;
-        if !journal.continues(&cursor) {
-            return Err(Some(
-                "a change journal was replaced, or no longer holds every change since the save",
-            ));
-        }
-        if file_reference_number(&volume).ok() != Some(checkpoint.root_id) {
-            return Err(Some("a volume is not the one that was indexed"));
-        }
-        let tree = persistence
-            .load_tree(checkpoint, Arc::clone(index), volume.clone(), || {
-                !coverage.scope().cancelled()
-            })
-            .map_err(|_| Some("the saved file names cannot be read"))?
-            // Stopping.
-            .ok_or(None)?;
-        journals.push(VolumeJournal::resumed(volume, cursor, tree));
+    if file_reference_number(&volume).ok() != Some(checkpoint.root_id) {
+        return Err(Some("it is not the volume that was indexed"));
     }
-    if journals.is_empty() || !watch_targets(&coverage.roots, &journals, true).is_empty() {
-        return Err(Some("a root is not covered by a change journal"));
-    }
-    Ok(Resumed {
-        journals,
-        last_full_scan: saved.full_scan_unix,
-        recovery: saved.recovery,
-    })
+    let tree = persistence
+        .load_tree(checkpoint, Arc::clone(index), volume.clone(), || {
+            !coverage.scope().cancelled()
+        })
+        .map_err(|_| Some("its saved file names cannot be read"))?
+        // Stopping.
+        .ok_or(None)?;
+    Ok(VolumeJournal::resumed(volume, cursor, tree))
 }
 
-/// Run the worker. `resumed` holds the journals to carry on from when the
-/// saved index could be resumed; without them the first thing is a scan.
-fn scanner_loop(mut scanner: Scanner, resumed: Option<Vec<VolumeJournal>>) {
+/// Run the worker. `resumed` holds the journals of the units resumed from
+/// the saved index, and `scan` what is to be scanned first (everything when
+/// nothing was resumed). The units that were not resumed are scanned before
+/// the others are replayed: the replay then starts from a published index
+/// that holds every unit, and the scan cannot be held up by a busy volume.
+fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<Plan>) {
     let mut next_periodic = Instant::now() + RESCAN_INTERVAL;
     let mut next_journal_poll = Instant::now();
-    let mut startup_scan = resumed.is_none();
-    let mut journals = resumed.unwrap_or_default();
+    let mut scan = scan;
+    let mut journals = resumed;
     // While a journal has more to give than one poll reads, do not wait.
     let mut catching_up = !journals.is_empty();
+    // Whether the replay of the resumed journals may still be shown.
+    let mut replaying = !journals.is_empty();
     loop {
         if scanner.stopping() {
             return;
         }
-        let mut full_scan = std::mem::take(&mut startup_scan);
         let mut rescan_reasons = Vec::new();
         let mut changed_paths = Vec::new();
-        let wait = if full_scan || catching_up {
+        let wait = if scan.is_some() || catching_up {
             Duration::ZERO
         } else {
             Duration::from_millis(200)
         };
         match scanner.scan_rx.recv_timeout(wait) {
-            Ok(ScanTrigger::Full) => full_scan = true,
+            Ok(ScanTrigger::Full) => Plan::add(&mut scan, Plan::All),
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         while matches!(scanner.scan_rx.try_recv(), Ok(ScanTrigger::Full)) {
-            full_scan = true;
+            Plan::add(&mut scan, Plan::All);
         }
         for signal in scanner.watch_rx.try_iter() {
             match signal {
                 WatchSignal::Paths(paths) => changed_paths.extend(paths),
                 WatchSignal::Rescan(reason) => {
-                    full_scan = true;
+                    // The watcher does not say which root lost events: every
+                    // watched unit, never one a journal follows.
+                    if let Some(watched) = scanner.watched(&journals) {
+                        Plan::add(&mut scan, watched);
+                    }
                     rescan_reasons.push(reason);
                 }
             }
@@ -494,20 +697,24 @@ fn scanner_loop(mut scanner: Scanner, resumed: Option<Vec<VolumeJournal>>) {
         });
         if Instant::now() >= next_periodic {
             next_periodic = Instant::now() + RESCAN_INTERVAL;
-            full_scan |= scanner.periodic_scan_is_due(&journals);
-            // A full scan would read them anyway.
-            if !full_scan {
-                scanner.retry_unreadable(&journals);
+            if let Some(due) = scanner.due(&journals) {
+                Plan::add(&mut scan, due);
             }
+            // A scan reads its own units' denied paths anyway; the others
+            // keep their schedule.
+            scanner.retry_unreadable(scan.as_ref());
         }
-        if full_scan {
-            changed_paths.clear();
-            next_periodic = Instant::now() + RESCAN_INTERVAL;
+        if let Some(plan) = scan.take() {
+            // What the scan reads again needs no incremental pass; changes
+            // on the units it keeps still do.
+            changed_paths.retain(|path| !scanner.reads(&plan, path));
+            // Only a scan of every unit puts the next check off: a scan of
+            // some must not keep the others' check from coming (issue #93).
+            if plan.reads_all(&scanner.units) {
+                next_periodic = Instant::now() + RESCAN_INTERVAL;
+            }
             let reason = (!rescan_reasons.is_empty()).then(|| rescan_reasons.join("; "));
-            // The journals follow their volumes in the index being replaced,
-            // and would keep all of it in memory for as long as the scan runs.
-            journals.clear();
-            match scanner.full_scan(reason) {
+            match scanner.rebuild(plan, std::mem::take(&mut journals), reason) {
                 Some(fresh) => journals = fresh,
                 None => return,
             }
@@ -517,28 +724,43 @@ fn scanner_loop(mut scanner: Scanner, resumed: Option<Vec<VolumeJournal>>) {
             next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
             match scanner.drain_journals(&mut journals) {
                 Ok(more) => catching_up = more,
-                Err(err) => {
-                    // A replaced or truncated journal invalidates its cursor.
-                    catching_up = false;
-                    journals.clear();
-                    let reason = format!("USN journal replay failed; index rescanned: {err:#}");
+                Err((failed, err)) => {
+                    // A replaced or truncated journal invalidates its cursor:
+                    // that volume is scanned again, the others are kept.
+                    let journal = journals.remove(failed);
+                    let key = VolumeJournal::volume_key(journal.volume());
+                    let reason = format!(
+                        "USN journal replay failed; {} rescanned: {err:#}",
+                        journal.volume().display()
+                    );
+                    drop(journal);
                     // Shown while the scan runs; finishing it clears this.
                     if let Ok(mut state) = scanner.shared.write() {
                         state.set_issue(
-                            JOURNAL_READ_ISSUE,
+                            format!("{JOURNAL_READ_ISSUE}{key}"),
                             Some(Condition::error(code::JOURNAL_READ_FAILED, reason.clone())),
                         );
                     }
-                    match scanner.full_scan(Some(reason)) {
+                    let plan = Plan::Units(BTreeSet::from([key]));
+                    match scanner.rebuild(plan, std::mem::take(&mut journals), Some(reason)) {
                         Some(fresh) => journals = fresh,
                         None => return,
                     }
-                    next_periodic = Instant::now() + RESCAN_INTERVAL;
-                    next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
+                    // The other journals may still be catching up.
+                    catching_up = !journals.is_empty();
+                    next_journal_poll = Instant::now();
                 }
             }
-        } else if journals.is_empty() {
+        }
+        if journals.is_empty() {
             catching_up = false;
+            // A resumed volume whose journal failed, rescanned without one:
+            // nothing is left to replay.
+            if std::mem::take(&mut replaying) {
+                if let Ok(mut state) = scanner.shared.write() {
+                    state.set_issue(REPLAY_ISSUE, None);
+                }
+            }
         }
         if !changed_paths.is_empty() {
             incremental_scan(
@@ -546,15 +768,19 @@ fn scanner_loop(mut scanner: Scanner, resumed: Option<Vec<VolumeJournal>>) {
                 &mut scanner.persistence,
                 &changed_paths,
                 &scanner.coverage.scope(),
+                &scanner.units,
             );
         }
-        let every_root_journaled = scanner.every_root_journaled(&journals);
-        scanner.persistence.retry_snapshot(
-            &scanner.shared,
-            &mut journals,
-            &scanner.scope_note,
-            every_root_journaled,
+        let (units, exclusions, ntfs_enabled) = (
+            &scanner.units,
+            &scanner.coverage.exclusions,
+            scanner.ntfs_enabled,
         );
+        scanner
+            .persistence
+            .retry_snapshot(&scanner.shared, &mut journals, |state, journals| {
+                unit_notes(units, exclusions, ntfs_enabled, state, journals)
+            });
     }
 }
 
@@ -563,6 +789,7 @@ fn incremental_scan(
     persistence: &mut Persistence,
     changed_paths: &[PathBuf],
     scope: &Scope,
+    units: &[Unit],
 ) {
     let mut delta = Delta::default();
     for path in dedupe_paths(changed_paths, scope.roots, scope.exclusions) {
@@ -590,7 +817,7 @@ fn incremental_scan(
         delta.remove(&path);
         rescan_into(&path, scope, &mut delta);
     }
-    commit_delta(shared, persistence, delta, &mut [], false);
+    commit_delta(shared, persistence, delta, &mut [], units);
 }
 
 fn dedupe_paths(paths: &[PathBuf], roots: &[PathBuf], exclusions: &[PathBuf]) -> Vec<PathBuf> {
@@ -663,26 +890,74 @@ mod tests {
 
     #[test]
     fn the_scope_note_tells_apart_what_is_indexed_but_not_how_it_is_spelled() {
-        let coverage = |roots: &[&str], exclusions: &[&str]| OwnedScope {
+        let unit = |roots: &[&str]| Unit {
+            key: "c:/".into(),
+            volume: PathBuf::from("C:\\"),
             roots: roots.iter().map(PathBuf::from).collect(),
-            exclusions: exclusions.iter().map(PathBuf::from).collect(),
-            stop: Arc::new(AtomicBool::new(false)),
         };
-        let note = scope_note(&coverage(&["C:\\", "D:\\Data"], &["C:\\Temp"]), true);
-        // Order, case and separators do not matter.
+        let paths = |paths: &[&str]| -> Vec<PathBuf> { paths.iter().map(PathBuf::from).collect() };
+        let note = scope_note(
+            &unit(&["C:\\Users", "C:\\Data"]),
+            &paths(&["C:\\Users\\Temp", "D:\\Temp"]),
+            true,
+        );
+        // Order, case and separators do not matter, nor exclusions on
+        // other volumes.
         assert_eq!(
             note,
-            scope_note(&coverage(&["d:/data/", "c:\\"], &["c:\\TEMP"]), true)
+            scope_note(
+                &unit(&["c:/data/", "c:\\users"]),
+                &paths(&["c:\\USERS\\temp"]),
+                true
+            )
         );
         for other in [
-            scope_note(&coverage(&["C:\\"], &["C:\\Temp"]), true),
-            scope_note(&coverage(&["C:\\", "D:\\Data"], &[]), true),
-            scope_note(&coverage(&["C:\\", "D:\\Data"], &["C:\\Temp"]), false),
+            scope_note(&unit(&["C:\\Users"]), &paths(&["C:\\Users\\Temp"]), true),
+            scope_note(&unit(&["C:\\Users", "C:\\Data"]), &[], true),
+            scope_note(
+                &unit(&["C:\\Users", "C:\\Data"]),
+                &paths(&["C:\\Users\\Temp"]),
+                false,
+            ),
             // A root is not an exclusion.
-            scope_note(&coverage(&["C:\\", "D:\\Data", "C:\\Temp"], &[]), true),
+            scope_note(
+                &unit(&["C:\\Users", "C:\\Data", "C:\\Users\\Temp"]),
+                &[],
+                true,
+            ),
+            // An exclusion that holds a root matters too.
+            scope_note(
+                &unit(&["C:\\Users", "C:\\Data"]),
+                &paths(&["C:\\Users\\Temp", "C:\\"]),
+                true,
+            ),
         ] {
             assert_ne!(note, other);
         }
+    }
+
+    #[test]
+    fn plans_cover_their_units_and_grow_to_everything() {
+        let units = |keys: &[&str]| Plan::Units(keys.iter().map(|key| key.to_string()).collect());
+        let mut plan = None;
+        Plan::add(&mut plan, units(&["c:/"]));
+        Plan::add(&mut plan, units(&["e:/"]));
+        assert_eq!(plan, Some(units(&["c:/", "e:/"])));
+        assert!(plan.as_ref().unwrap().covers("e:/") && !plan.as_ref().unwrap().covers("f:/"));
+        // Only a plan that reads every unit is a full scan, which alone
+        // puts off the periodic check of the others.
+        let unit = |key: &str, root: &str| Unit {
+            key: key.into(),
+            volume: PathBuf::from(root),
+            roots: vec![PathBuf::from(root)],
+        };
+        let indexed = [unit("c:/", "C:\\"), unit("e:/", "E:\\")];
+        assert!(!units(&["c:/"]).reads_all(&indexed));
+        assert!(units(&["c:/", "e:/"]).reads_all(&indexed));
+        Plan::add(&mut plan, Plan::All);
+        Plan::add(&mut plan, units(&["f:/"]));
+        assert_eq!(plan, Some(Plan::All));
+        assert!(Plan::All.covers("f:/") && Plan::All.reads_all(&indexed));
     }
 
     /// The whole restart path against the real journal: a scan is saved,
@@ -692,7 +967,7 @@ mod tests {
     #[test]
     #[ignore = "requires an administrator; enumerates the temporary directory's volume"]
     fn live_resume_replays_what_changed_while_nothing_was_running() {
-        use crate::windows::persistence::Notes;
+        use crate::windows::persistence::{Notes, UnitNote};
         use crate::windows::state::{new_index_cell, read_index, write_index};
         use crate::windows::volume::{index_snapshot, VolumeTree};
         use compass_core::SearchIndex;
@@ -719,7 +994,9 @@ mod tests {
             exclusions: Vec::new(),
             stop: Arc::new(AtomicBool::new(false)),
         };
-        let note = scope_note(&coverage, true);
+        let units = units_of(&coverage.roots);
+        let unit = &units[0];
+        let note = scope_note(unit, &[], true);
         let store_path = database.0.join("index.db");
         let volume = volume_root(&root).unwrap();
 
@@ -741,9 +1018,15 @@ mod tests {
                 .unwrap();
             let tree = VolumeTree::in_index(Arc::clone(&index), volume.clone(), root_id);
             let mut journals = vec![VolumeJournal::new(volume.clone(), cursor, tree)];
+            let saved_units = UnitNotes::from([(
+                unit.key.clone(),
+                UnitNote {
+                    scope: note.clone(),
+                    resumable: true,
+                },
+            )]);
             let notes = Notes {
-                scope: &note,
-                resumable: true,
+                units: &saved_units,
                 full_scan_unix: Some(1_700_000_000),
                 recovery: &[],
             };
@@ -766,18 +1049,16 @@ mod tests {
         let mut persistence = Persistence::at(store_path.clone());
         assert!(persistence.load_into(&shared, || true));
         let index = shared.read().unwrap().index_cell();
-        let Resumed {
-            mut journals,
-            last_full_scan,
-            ..
-        } = saved_journals(&mut persistence, &index, &coverage, &note)
+        let saved = persistence.saved().unwrap();
+        assert_eq!(saved.full_scan_unix, Some(1_700_000_000));
+        let journal = resume_unit(&mut persistence, &saved, &index, unit, &note, &coverage)
             .expect("the saved state resumes");
-        assert_eq!(last_full_scan, Some(1_700_000_000));
+        let mut journals = vec![journal];
         let target = query_usn_cursor(&volume).unwrap().next_usn;
         let scope = coverage.scope();
         for _ in 0..4096 {
-            let (delta, _) = replay_journals(&mut journals, &scope, &HashSet::new()).unwrap();
-            commit_delta(&shared, &mut persistence, delta, &mut journals, true);
+            let (delta, _) = replay_journal(&mut journals[0], &scope, &HashSet::new()).unwrap();
+            commit_delta(&shared, &mut persistence, delta, &mut journals, &units);
             if journals[0].checkpoint().next_usn >= target {
                 break;
             }
@@ -819,14 +1100,22 @@ mod tests {
             indexed.len()
         );
         let index = again.read().unwrap().index_cell();
-        let journals = saved_journals(&mut persistence, &index, &coverage, &note)
-            .unwrap()
-            .journals;
-        assert!(journals[0].checkpoint().next_usn >= target);
+        let saved = persistence.saved().unwrap();
+        let journal = resume_unit(&mut persistence, &saved, &index, unit, &note, &coverage)
+            .expect("the replayed state resumes");
+        assert!(journal.checkpoint().next_usn >= target);
         // Other roots, exclusions or versions do not resume from this state.
         assert_eq!(
-            saved_journals(&mut persistence, &index, &coverage, "another scope").err(),
-            Some(Some("the roots, exclusions or version changed"))
+            resume_unit(
+                &mut persistence,
+                &saved,
+                &index,
+                unit,
+                "another scope",
+                &coverage
+            )
+            .err(),
+            Some(Some("its roots, its exclusions or the version changed"))
         );
     }
 

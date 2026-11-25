@@ -18,6 +18,7 @@
 use super::delta::Delta;
 use super::journal::VolumeJournal;
 use super::state::{IndexCell, SharedState, State, CORRUPT_ISSUE, PERSIST_ISSUE};
+use super::units::{unit_of, Unit};
 use super::volume::VolumeTree;
 use crate::log;
 use anyhow::{anyhow, Context, Result};
@@ -26,6 +27,8 @@ use compass_core::{
     store_fault, Checkpoint, Condition, NameVisitor, Recovery, SearchIndex, Store, VolumeChange,
     VolumeImage,
 };
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -39,20 +42,29 @@ const PERSIST_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 const PERSIST_ESCALATION: Duration = Duration::from_secs(10 * 60);
 
 // Keys of the notes saved with the index.
-const RESUMABLE: &str = "resumable";
-const SCOPE: &str = "scope";
+const UNITS: &str = "units";
 const FULL_SCAN: &str = "full_scan_unix";
+
+/// What a saved index says about one unit (one volume, see `units.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct UnitNote {
+    /// What was indexed on it and how (see `Scanner::scope_note`). A start
+    /// with a different scope cannot resume it.
+    pub(super) scope: String,
+    /// Whether a later start may resume it from the saved state: it is
+    /// followed through a journal and nothing is outstanding on it that only
+    /// a scan settles (`State::due`).
+    pub(super) resumable: bool,
+}
+
+/// The notes of each unit, by the unit's key.
+pub(super) type UnitNotes = BTreeMap<String, UnitNote>;
 
 /// What a saved index says about itself.
 pub(super) struct Notes<'a> {
-    /// What was indexed and how (see `Scanner::scope_note`). A start with
-    /// a different scope cannot use the saved state.
-    pub(super) scope: &'a str,
-    /// Whether a later start may resume from the saved state: every root
-    /// is followed through a journal and nothing is outstanding that only
-    /// a full scan settles (`State::needs_full_scan`).
-    pub(super) resumable: bool,
-    /// When the last full scan finished.
+    /// Every unit of the index.
+    pub(super) units: &'a UnitNotes,
+    /// When the last full scan (of every unit) finished.
     pub(super) full_scan_unix: Option<i64>,
     /// The paths the index could not cover, to restore when resuming
     /// (`State::recovery`).
@@ -61,8 +73,7 @@ pub(super) struct Notes<'a> {
 
 /// The state an earlier run left in the store.
 pub(super) struct Saved {
-    pub(super) scope: String,
-    pub(super) resumable: bool,
+    pub(super) units: UnitNotes,
     pub(super) full_scan_unix: Option<i64>,
     pub(super) checkpoints: Vec<Checkpoint>,
     /// See `Notes::recovery`.
@@ -83,9 +94,9 @@ pub(super) struct Persistence {
     /// Why an unusable database was set aside, until a whole index has been
     /// saved to the one that replaced it.
     corrupt: Option<String>,
-    /// Whether the store is currently marked as one to resume from, once
-    /// that is known (read at start, or written by a save).
-    resumable: Option<bool>,
+    /// The unit notes the store holds, once they are known (read at start,
+    /// or written by a save).
+    units: Option<UnitNotes>,
 }
 
 /// A store that keeps failing: since when, how often, why, and when to try
@@ -106,7 +117,7 @@ impl Persistence {
             store: Some(store),
             failing: None,
             corrupt: None,
-            resumable: None,
+            units: None,
         }
     }
 
@@ -117,7 +128,7 @@ impl Persistence {
             store: None,
             failing: None,
             corrupt: None,
-            resumable: None,
+            units: None,
         }
     }
 
@@ -250,8 +261,8 @@ impl Persistence {
         journals: &mut [VolumeJournal],
         notes: &Notes<'_>,
     ) -> Result<()> {
-        let resumable;
         let corrupt_before = self.corrupt.is_some();
+        let units = encode_units(notes.units);
         let result = {
             let names: Vec<_> = journals
                 .iter()
@@ -266,11 +277,7 @@ impl Persistence {
                 })
                 .collect();
             let full_scan = notes.full_scan_unix.map(|time| time.to_string());
-            resumable = notes.resumable && !volumes.is_empty();
-            let mut meta = vec![
-                (SCOPE, notes.scope),
-                (RESUMABLE, if resumable { "1" } else { "0" }),
-            ];
+            let mut meta = vec![(UNITS, units.as_str())];
             if let Some(full_scan) = &full_scan {
                 meta.push((FULL_SCAN, full_scan));
             }
@@ -295,7 +302,7 @@ impl Persistence {
                 for journal in journals {
                     journal.saved_whole();
                 }
-                self.resumable = Some(resumable);
+                self.units = Some(notes.units.clone());
                 self.failing = None;
                 // The replacement now holds the whole index: rebuilt.
                 if let Some(message) = self.corrupt.take() {
@@ -318,9 +325,11 @@ impl Persistence {
             return None;
         }
         let store = self.store().ok()?;
+        // An index saved before the notes were kept by unit has none: it is
+        // not resumed (its scope note says an older format anyway).
+        let units = serde_json::from_str(&store.meta(UNITS).ok()??).ok()?;
         let saved = Saved {
-            scope: store.meta(SCOPE).ok()??,
-            resumable: store.meta(RESUMABLE).ok()?.as_deref() == Some("1"),
+            units,
             full_scan_unix: store
                 .meta(FULL_SCAN)
                 .ok()?
@@ -328,7 +337,7 @@ impl Persistence {
             checkpoints: store.checkpoints().ok()?,
             recovery: store.recovery().ok()?,
         };
-        self.resumable = Some(saved.resumable);
+        self.units = Some(saved.units.clone());
         Some(saved)
     }
 
@@ -356,12 +365,12 @@ impl Persistence {
     /// After a failed write the store no longer mirrors memory, so later
     /// deltas cannot be applied to it incrementally. Rewrite it from the
     /// live index once the back-off since the last attempt has passed.
+    /// `units` gives each unit's notes as the live state stands.
     pub(super) fn retry_snapshot(
         &mut self,
         shared: &SharedState,
         journals: &mut [VolumeJournal],
-        scope: &str,
-        every_root_journaled: bool,
+        units: impl FnOnce(&State, &[VolumeJournal]) -> UnitNotes,
     ) {
         match &self.failing {
             Some(failing) if Instant::now() >= failing.retry_at => {}
@@ -372,11 +381,9 @@ impl Persistence {
         match shared.read() {
             Ok(state) => {
                 let recovery = state.recovery();
+                let units = units(&state, journals);
                 let notes = Notes {
-                    scope,
-                    resumable: every_root_journaled
-                        && !state.needs_full_scan()
-                        && !journals.iter().any(VolumeJournal::has_unresolved),
+                    units: &units,
                     full_scan_unix: state.status().last_full_scan_unix,
                     recovery: &recovery,
                 };
@@ -462,19 +469,20 @@ fn quarantine(path: &Path, error: &anyhow::Error) -> Result<String> {
 /// the entries, so the store always holds a state some journal position
 /// produced, and a later start can resume from it.
 ///
-/// A delta that leaves something outstanding (an unreadable path, a record
-/// that could not be placed) marks the saved state, in that same
-/// transaction, as not to be resumed from: the index may be missing a
-/// change that only a scan would find. Once nothing is outstanding any more
-/// (the path was indexed or removed after all) the mark is lifted again,
-/// provided `every_root_journaled`. Lifting it is a separate, later write:
-/// an interruption in between only costs the next start a scan.
+/// A delta that leaves something outstanding on a unit (an unreadable path,
+/// a record that could not be placed) marks that unit's saved state, in that
+/// same transaction, as not to be resumed from: the index may be missing a
+/// change that only a scan would find. Once nothing is outstanding on it any
+/// more (the path was indexed or removed after all) the mark is lifted
+/// again, by a delta from the unit's journal. Lifting it is a separate,
+/// later write: an interruption in between only costs the next start a scan
+/// of that unit. `units` tells which unit a path belongs to.
 pub(super) fn commit_delta(
     shared: &SharedState,
     persistence: &mut Persistence,
     delta: Delta,
     journals: &mut [VolumeJournal],
-    every_root_journaled: bool,
+    units: &[Unit],
 ) {
     let unchanged = delta.is_empty();
     if unchanged && !journals.iter().any(|journal| journal.unsaved()) {
@@ -489,10 +497,45 @@ pub(super) fn commit_delta(
                 condition.code == code::SCAN_ACCESS_DENIED && condition.path.is_some()
             });
         let recovery: Vec<Condition> = recovery.into_iter().cloned().collect();
-        let outstanding =
-            !others.is_empty() || journals.iter().any(|journal| journal.has_unresolved());
-        let meta: &[(&str, &str)] = if outstanding {
-            &[(RESUMABLE, "0")]
+        // The units left with something outstanding; `None` for all of them.
+        let mut outstanding: Option<BTreeSet<String>> = Some(
+            journals
+                .iter()
+                .filter(|journal| journal.has_unresolved())
+                .map(|journal| VolumeJournal::volume_key(journal.volume()))
+                .collect(),
+        );
+        for condition in others {
+            let unit = condition
+                .path
+                .as_deref()
+                .and_then(|path| unit_of(units, Path::new(path)));
+            match (unit, &mut outstanding) {
+                (Some(unit), Some(keys)) => {
+                    keys.insert(unit.key.clone());
+                }
+                _ => outstanding = None,
+            }
+        }
+        let nothing_outstanding = outstanding.as_ref().is_some_and(BTreeSet::is_empty);
+        // Notes the store holds but this run does not know are not to be
+        // trusted either: none is resumable then.
+        let marked = persistence
+            .units
+            .as_ref()
+            .map_or_else(UnitNotes::new, |notes| {
+                let mut notes = notes.clone();
+                for (key, note) in notes.iter_mut() {
+                    if outstanding.as_ref().is_none_or(|keys| keys.contains(key)) {
+                        note.resumable = false;
+                    }
+                }
+                notes
+            });
+        let changed = !nothing_outstanding && persistence.units.as_ref() != Some(&marked);
+        let encoded = encode_units(&marked);
+        let meta: &[(&str, &str)] = if changed {
+            &[(UNITS, encoded.as_str())]
         } else {
             &[]
         };
@@ -512,8 +555,8 @@ pub(super) fn commit_delta(
                 },
             )
         });
-        if applied.is_ok() && outstanding {
-            persistence.resumable = Some(false);
+        if applied.is_ok() && changed {
+            persistence.units = Some(marked);
         }
         if let Err(err) = applied {
             persistence.fail(format!("cannot persist index updates; will retry: {err:#}"));
@@ -533,18 +576,38 @@ pub(super) fn commit_delta(
         }
         persistence.report(&mut state);
     }
-    if every_root_journaled && !persistence.dirty() && persistence.resumable == Some(false) {
-        let settled = !journals.iter().any(|journal| journal.has_unresolved())
-            && shared.read().is_ok_and(|state| !state.needs_full_scan());
-        if settled
-            && persistence
-                .store()
-                .and_then(|store| store.set_meta(RESUMABLE, "1"))
-                .is_ok()
-        {
-            persistence.resumable = Some(true);
+    // A journal's unit with nothing outstanding any more may be resumed.
+    if persistence.dirty() || journals.is_empty() {
+        return;
+    }
+    let Some(notes) = persistence.units.as_ref() else {
+        return;
+    };
+    let Ok(due) = shared.read().map(|state| state.due()) else {
+        return;
+    };
+    let mut lifted = notes.clone();
+    for journal in journals.iter() {
+        let key = VolumeJournal::volume_key(journal.volume());
+        if let Some(note) = lifted.get_mut(&key) {
+            if !journal.has_unresolved() && !due.covers(&key) {
+                note.resumable = true;
+            }
         }
     }
+    if Some(&lifted) != persistence.units.as_ref()
+        && persistence
+            .store()
+            .and_then(|store| store.set_meta(UNITS, &encode_units(&lifted)))
+            .is_ok()
+    {
+        persistence.units = Some(lifted);
+    }
+}
+
+/// The unit notes as the store keeps them: one JSON object by unit key.
+fn encode_units(units: &UnitNotes) -> String {
+    serde_json::to_string(units).expect("unit notes are plain strings and flags")
 }
 
 #[cfg(test)]
@@ -556,12 +619,29 @@ mod tests {
     use compass_core::Entry;
     use std::sync::{Arc, RwLock};
 
-    const NOTES: Notes<'static> = Notes {
-        scope: "test",
-        resumable: false,
-        full_scan_unix: None,
-        recovery: &[],
-    };
+    static NO_UNITS: UnitNotes = BTreeMap::new();
+
+    fn notes() -> Notes<'static> {
+        Notes {
+            units: &NO_UNITS,
+            full_scan_unix: None,
+            recovery: &[],
+        }
+    }
+
+    /// `C:\` as the one unit, and a note saying it may be resumed.
+    fn drive() -> (Vec<Unit>, UnitNotes) {
+        let unit = Unit {
+            key: "c:/".into(),
+            volume: PathBuf::from("C:\\"),
+            roots: vec![PathBuf::from("C:\\")],
+        };
+        let note = UnitNote {
+            scope: "test".into(),
+            resumable: true,
+        };
+        (vec![unit], BTreeMap::from([("c:/".to_owned(), note)]))
+    }
 
     fn loading() -> SharedState {
         Arc::new(RwLock::new(State::loading()))
@@ -640,7 +720,7 @@ mod tests {
 
         // A save that succeeds clears it.
         persistence
-            .replace_all(&SearchIndex::default(), &mut [], &NOTES)
+            .replace_all(&SearchIndex::default(), &mut [], &notes())
             .unwrap();
         persistence.report(&mut shared.write().unwrap());
         assert_eq!(severity(&shared), None);
@@ -686,7 +766,7 @@ mod tests {
             .replace_all(
                 &SearchIndex::new(vec![entry("C:\\a\\fresh.txt")]),
                 &mut [],
-                &NOTES,
+                &notes(),
             )
             .unwrap();
         persistence.report(&mut shared.write().unwrap());
@@ -716,7 +796,7 @@ mod tests {
             .replace_all(
                 &SearchIndex::new(vec![entry("C:\\a\\rebuilt.txt")]),
                 &mut [],
-                &NOTES,
+                &notes(),
             )
             .unwrap();
     }
@@ -757,13 +837,13 @@ mod tests {
         // The index works from memory meanwhile.
         let mut delta = Delta::default();
         delta.upsert(entry("C:\\a\\live.txt"));
-        commit_delta(&shared, &mut persistence, delta, &mut [], false);
+        commit_delta(&shared, &mut persistence, delta, &mut [], &[]);
         assert_eq!(shared.read().unwrap().status().indexed_entries, 1);
 
         // Once the obstacle is gone, the retry writes the whole index.
         std::fs::remove_dir_all(&path).unwrap();
         persistence.failing.as_mut().unwrap().retry_at = Instant::now();
-        persistence.retry_snapshot(&shared, &mut [], "test", false);
+        persistence.retry_snapshot(&shared, &mut [], |_, _| UnitNotes::new());
         assert!(!persistence.dirty());
         assert!(persist_warnings(&shared).is_empty());
         drop(persistence);
@@ -784,14 +864,18 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.0.join("index.db");
         let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
+        let (units, saved_units) = drive();
+        let resumable =
+            |persistence: &mut Persistence| persistence.saved().unwrap().units["c:/"].resumable;
         let mut persistence = Persistence::at(path.clone());
         persistence
             .replace_all(
                 &SearchIndex::new(vec![entry("C:\\a\\one.txt")]),
                 &mut [],
                 &Notes {
+                    units: &saved_units,
                     recovery: &[denied("C:\\a\\private")],
-                    ..NOTES
+                    ..notes()
                 },
             )
             .unwrap();
@@ -801,12 +885,11 @@ mod tests {
         );
 
         // A delta that is denied a path saves it, and does not mark the
-        // saved index as not to be resumed from.
-        persistence.resumable = Some(true);
+        // saved unit as not to be resumed from.
         let mut delta = Delta::default();
         delta.issue(Path::new("C:\\a\\locked"), denied("C:\\a\\locked"));
-        commit_delta(&shared, &mut persistence, delta, &mut [], false);
-        assert_eq!(persistence.resumable, Some(true));
+        commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+        assert!(resumable(&mut persistence));
         assert_eq!(
             persistence.saved().unwrap().recovery,
             [denied("C:\\a\\locked"), denied("C:\\a\\private")]
@@ -817,8 +900,23 @@ mod tests {
             Path::new("C:\\a\\busy"),
             Condition::warning(code::SCAN_FAILED, "busy").with_path("C:\\a\\busy"),
         );
-        commit_delta(&shared, &mut persistence, delta, &mut [], false);
-        assert_eq!(persistence.resumable, Some(false));
+        commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+        assert!(!resumable(&mut persistence));
+        // A path on no unit marks every unit.
+        persistence
+            .units
+            .as_mut()
+            .unwrap()
+            .get_mut("c:/")
+            .unwrap()
+            .resumable = true;
+        let mut delta = Delta::default();
+        delta.issue(
+            Path::new("D:\\busy"),
+            Condition::warning(code::SCAN_FAILED, "busy").with_path("D:\\busy"),
+        );
+        commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+        assert!(!resumable(&mut persistence));
 
         // The folder's own metadata read again (a journal record about it):
         // what is in it was not, so it stays, live and saved (issue #51).
@@ -828,7 +926,7 @@ mod tests {
         };
         let mut delta = Delta::default();
         delta.upsert(folder.clone());
-        commit_delta(&shared, &mut persistence, delta, &mut [], false);
+        commit_delta(&shared, &mut persistence, delta, &mut [], &units);
         assert_eq!(
             persistence.saved().unwrap().recovery,
             [denied("C:\\a\\locked"), denied("C:\\a\\private")]
@@ -840,7 +938,7 @@ mod tests {
         let mut delta = Delta::default();
         delta.rescanned(Path::new("C:\\a\\locked"));
         delta.upsert(folder);
-        commit_delta(&shared, &mut persistence, delta, &mut [], false);
+        commit_delta(&shared, &mut persistence, delta, &mut [], &units);
         assert_eq!(
             persistence.saved().unwrap().recovery,
             [denied("C:\\a\\private")]
@@ -856,6 +954,37 @@ mod tests {
             persistence.saved().unwrap().recovery,
             [denied("C:\\a\\private")]
         );
+    }
+
+    #[test]
+    fn something_outstanding_on_one_unit_keeps_only_that_unit_from_being_resumed() {
+        let (mut units, mut saved) = drive();
+        units.push(Unit {
+            key: "e:/".into(),
+            volume: PathBuf::from("E:\\"),
+            roots: vec![PathBuf::from("E:\\")],
+        });
+        saved.insert("e:/".into(), saved["c:/"].clone());
+        let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
+        let mut persistence = Persistence::new(Store::in_memory().unwrap());
+        persistence
+            .replace_all(
+                &SearchIndex::default(),
+                &mut [],
+                &Notes {
+                    units: &saved,
+                    ..notes()
+                },
+            )
+            .unwrap();
+        let mut delta = Delta::default();
+        delta.issue(
+            Path::new("E:\\busy"),
+            Condition::warning(code::SCAN_FAILED, "busy").with_path("E:\\busy"),
+        );
+        commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+        let saved = persistence.saved().unwrap();
+        assert!(saved.units["c:/"].resumable && !saved.units["e:/"].resumable);
     }
 
     #[test]

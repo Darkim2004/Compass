@@ -17,6 +17,7 @@ mod seed;
 mod server;
 pub mod startup;
 mod state;
+mod units;
 mod volume;
 mod watch;
 

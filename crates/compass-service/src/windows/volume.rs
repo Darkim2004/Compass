@@ -210,6 +210,36 @@ impl VolumeTree {
         if !finished {
             return Ok(None);
         }
+        Ok(Some(Self::from_names(index, root, root_id, &text, &rows)))
+    }
+
+    /// This tree in `index`, a new index that already holds the records of
+    /// the volume's indexed paths: every name this tree knows is added
+    /// there, and the copy goes on recording changes as this tree did. A
+    /// scan of other volumes builds a new index and keeps this volume as it
+    /// is, without reading it again.
+    pub(super) fn copy_into(&self, index: IndexCell) -> Self {
+        let mut text = String::new();
+        let mut rows: Vec<(u64, u64, u32, u32, bool)> = Vec::new();
+        read_index(&self.index).for_each_name(self.volume, &mut |id, parent, name, unicode| {
+            rows.push((id, parent, text.len() as u32, name.len() as u32, unicode));
+            text.push_str(name);
+        });
+        let mut tree = Self::from_names(index, self.root.clone(), self.root_id, &text, &rows);
+        tree.changed = self.changed.clone();
+        tree
+    }
+
+    /// A tree in `index` that knows the names in `rows`: each a file's ID,
+    /// its directory's ID, where its name is in `text` and how long it is,
+    /// and whether it is valid Unicode.
+    fn from_names(
+        index: IndexCell,
+        root: PathBuf,
+        root_id: u64,
+        text: &str,
+        rows: &[(u64, u64, u32, u32, bool)],
+    ) -> Self {
         let tree = Self::in_index(index, root, root_id);
         {
             let mut index = write_index(&tree.index);
@@ -220,7 +250,7 @@ impl VolumeTree {
             });
             index.take_displaced();
         }
-        Ok(Some(tree))
+        tree
     }
 
     /// Every name of every file, in increasing order of file ID (as a
@@ -804,6 +834,53 @@ mod tests {
         tree.insert(10, 5, "uno", true);
         assert!(read_index(&index).contains_path("C:\\uno\\deep\\b.txt"));
         assert!(!read_index(&index).contains_path("C:\\one\\a.txt"));
+    }
+
+    #[test]
+    fn a_tree_copied_into_another_index_knows_the_same_and_tracks_the_same() {
+        let entry = |path: &str| Entry {
+            path: path.into(),
+            name: path.rsplit('\\').next().unwrap().into(),
+            size: Some(1),
+            created: None,
+            modified: None,
+            is_dir: false,
+            attributes: 0,
+        };
+        let records = || vec![entry("C:\\one\\a.txt"), entry("C:\\two\\b.txt")];
+        let mut tree = VolumeTree::in_index(
+            new_index_cell(SearchIndex::new(records())),
+            PathBuf::from("C:\\"),
+            5,
+        );
+        tree.insert(10, 5, "one", true);
+        tree.insert(11, 5, "two", true);
+        tree.add_link(30, Link::new(10, "a.txt", true));
+        // A hard link, and a name outside what is indexed.
+        tree.add_link(30, Link::new(11, "b.txt", true));
+        tree.add_link(40, Link::new(10, "\u{FFFD}.bin", false));
+        tree.track_changes();
+        tree.insert(12, 5, "new", true);
+
+        let index = new_index_cell(SearchIndex::new(records()));
+        let nodes = read_index(&index).memory_report().nodes;
+        let mut copy = tree.copy_into(Arc::clone(&index));
+        for id in [10, 11, 12, 30, 40] {
+            assert_eq!(copy.links(id), tree.links(id), "names of {id}");
+        }
+        assert_eq!(copy.known_path(30), Some(PathBuf::from("C:\\one\\a.txt")));
+        // The records' nodes are the copy's: only the names without a
+        // record (`new`, the non-Unicode one) needed nodes.
+        assert_eq!(read_index(&index).memory_report().nodes, nodes + 2);
+        // Changes not yet saved are still to be saved, and the copy goes on
+        // tracking its own.
+        copy.insert(10, 5, "uno", true);
+        let mut changes: Vec<u64> = copy.take_changes().into_iter().map(|(id, _)| id).collect();
+        changes.sort_unstable();
+        assert_eq!(changes, [10, 12]);
+        assert!(read_index(&index).contains_path("C:\\uno\\a.txt"));
+        // The original is untouched.
+        assert_eq!(tree.known_path(30), Some(PathBuf::from("C:\\one\\a.txt")));
     }
 
     #[test]

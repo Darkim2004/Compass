@@ -1,14 +1,15 @@
 //! Live index state and the conditions that decide its completeness.
 
 use super::delta::DeltaParts;
-use super::scope::{key_is_under, remove_key_subtree};
+use super::scope::{identity, key_is_under, remove_key_subtree};
+use super::units::Unit;
 use crate::log;
 use crate::Status;
 use anyhow::Result;
 use compass_core::condition::code;
 use compass_core::{path_identity_key, Condition, Response, SearchIndex, SearchRequest, Severity};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,8 +23,9 @@ const MAX_CONDITIONS_PER_CODE: usize = 8;
 // Keys for conditions in `State::issues`.
 pub(super) const WATCH_ISSUE: &str = "watch:";
 pub(super) const JOURNAL_ISSUE: &str = "journal:";
-/// A journal could not be read; the full scan that follows clears it.
-pub(super) const JOURNAL_READ_ISSUE: &str = "journal-read";
+/// A volume's journal could not be read; the scan of the volume that
+/// follows clears it. Followed by the unit's key, as `JOURNAL_ISSUE` is.
+pub(super) const JOURNAL_READ_ISSUE: &str = "journal-read:";
 pub(super) const PERSIST_ISSUE: &str = "persist";
 /// An unusable database was set aside; cleared once its replacement holds
 /// the whole index.
@@ -33,6 +35,8 @@ pub(super) const CORRUPT_ISSUE: &str = "store-corrupt";
 pub(super) const REPLAY_ISSUE: &str = "replay";
 /// The cached index is still being read; nothing is searchable yet.
 pub(super) const LOADING_ISSUE: &str = "cache";
+/// A full scan has published names whose metadata it is still reading.
+const PENDING_ISSUE: &str = "metadata-pending";
 pub(super) const NON_UNICODE_NOTICE: &str = "non-unicode:";
 
 pub(super) type SharedState = Arc<RwLock<State>>;
@@ -58,19 +62,52 @@ pub(super) fn write_index(cell: &IndexCell) -> RwLockWriteGuard<'_, SearchIndex>
     cell.write().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What a finished full scan publishes; see `State::finish_full_scan`.
+/// What a finished scan publishes; see `State::finish_full_scan`.
 pub(super) struct FullScan {
-    /// The index the scan built, which its journals already refer to.
+    /// The index the scan built, which its journals already refer to. It
+    /// holds the units that were not scanned as they were.
     pub(super) index: IndexCell,
-    /// What the scan found wrong (warnings) or skipped by policy (info).
-    pub(super) conditions: Vec<Condition>,
-    /// Whether the scan covered everything but `unreadable`.
-    pub(super) complete: bool,
+    /// What the scan found on each unit it scanned, by the unit's key; the
+    /// empty key for what belongs to no unit (no roots at all).
+    pub(super) scanned: Vec<(String, UnitScan)>,
+    /// Whether every unit was scanned: a full scan, as `last_full_scan_unix`
+    /// records, rather than a rebuild of some units.
+    pub(super) whole: bool,
     /// The paths the scan could not read because access was denied, each
     /// a warning with its path; they become path conditions.
     pub(super) unreadable: Vec<Condition>,
     /// Recorded as the last rescan reason when present.
     pub(super) rescan_reason: Option<String>,
+}
+
+/// What the last scan of one unit found.
+#[derive(Clone, Debug, Default)]
+pub(super) struct UnitScan {
+    /// Whether it covered everything but the paths it was denied.
+    pub(super) complete: bool,
+    /// What it found wrong (warnings) or skipped by policy (info).
+    pub(super) conditions: Vec<Condition>,
+}
+
+/// The units a scan can settle something on (`State::due`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Due {
+    /// Something belongs to no unit, or to all of them: scan everything.
+    pub(super) all: bool,
+    /// The keys of the units with something to settle.
+    pub(super) units: BTreeSet<String>,
+}
+
+impl Due {
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        !self.all && self.units.is_empty()
+    }
+
+    /// Whether the unit `key` is due.
+    pub(super) fn covers(&self, key: &str) -> bool {
+        self.all || self.units.contains(key)
+    }
 }
 
 /// A path that could not be read because access was denied: saved as
@@ -86,24 +123,56 @@ fn is_gap(condition: &Condition) -> bool {
     condition.severity >= Severity::Warning && !condition.code.starts_with("store.")
 }
 
+/// The key of the unit holding the path whose identity key is `key`.
+fn unit_of_key<'a>(units: &'a [Unit], key: &str) -> Option<&'a str> {
+    units
+        .iter()
+        .find(|unit| {
+            unit.roots
+                .iter()
+                .any(|root| key_is_under(key, &identity(root)))
+        })
+        .map(|unit| unit.key.as_str())
+}
+
+/// The key of the unit a condition in `State::issues` belongs to, by the
+/// key it is filed under: a journal's (`JOURNAL_ISSUE`, `JOURNAL_READ_ISSUE`,
+/// `NON_UNICODE_NOTICE`, followed by the unit's key) or a watched root's.
+/// `None` for one that belongs to no unit (the store's, the cache's) or to
+/// a unit that is not indexed any more.
+fn issue_owner<'a>(units: &'a [Unit], key: &str) -> Option<&'a str> {
+    if let Some(root) = key.strip_prefix(WATCH_ISSUE) {
+        return unit_of_key(units, root);
+    }
+    [JOURNAL_ISSUE, JOURNAL_READ_ISSUE, NON_UNICODE_NOTICE]
+        .iter()
+        .find_map(|prefix| key.strip_prefix(prefix))
+        .and_then(|unit| units.iter().find(|known| known.key == unit))
+        .map(|unit| unit.key.as_str())
+}
+
 /// Live index plus the conditions that decide whether it is complete.
 ///
-/// Completeness combines the last full scan with unresolved conditions
-/// found since. Per-path conditions clear when that path is later indexed
-/// or removed; other conditions clear when their cause succeeds, and every
-/// condition but the watch and store ones is reconciled by the next full
-/// scan. Info conditions (such as skipped non-Unicode names) are reported
-/// but never make the index incomplete: they describe policy or progress,
-/// not a coverage gap.
+/// Completeness combines the last scan of each unit (each volume, see
+/// `units.rs`) with unresolved conditions found since. Per-path conditions
+/// clear when that path is later indexed or removed; other conditions clear
+/// when their cause succeeds, and every condition but the watch and store
+/// ones is reconciled by the next scan of the unit it belongs to. Info
+/// conditions (such as skipped non-Unicode names) are reported but never
+/// make the index incomplete: they describe policy or progress, not a
+/// coverage gap.
 pub(super) struct State {
     search: IndexCell,
     last_full_scan_unix: Option<i64>,
     last_update_unix: Option<i64>,
     last_rescan_reason: Option<String>,
     scan_in_progress: bool,
-    scan_complete: bool,
-    /// From the last full scan (or the one under way), aggregated.
-    scan_conditions: Vec<Condition>,
+    /// What is indexed, unit by unit (`set_units`): which unit a condition
+    /// belongs to is told by its path, or by the key it is filed under.
+    units: Vec<Unit>,
+    /// The last scan of each unit, by key, as `FullScan::scanned` gives
+    /// them. A unit without one has not been scanned (or resumed) yet.
+    scans: BTreeMap<String, UnitScan>,
     /// Keyed by path identity; warnings.
     path_issues: BTreeMap<String, Condition>,
     /// Keyed by path identity; info. Kept apart from `path_issues` because
@@ -141,15 +210,35 @@ impl State {
         self.issues.remove(LOADING_ISSUE);
     }
 
+    /// What is indexed, unit by unit, for telling which unit a condition
+    /// belongs to.
+    pub(super) fn set_units(&mut self, units: Vec<Unit>) {
+        self.units = units;
+    }
+
     /// Carry on from an index a previous run left resumable (already
-    /// published by `publish_cached`): it counts as fully scanned, as of
-    /// that run's last full scan, but stays incomplete until the journal
-    /// has been replayed up to now. `recovery` is the saved recovery state
-    /// (`Store::recovery`): the paths that index could not cover, restored
-    /// as the path conditions they were, so it is exactly as incomplete as
-    /// it was and they are retried (issue #49).
-    pub(super) fn resume(&mut self, last_full_scan_unix: Option<i64>, recovery: Vec<Condition>) {
-        self.scan_complete = true;
+    /// published by `publish_cached`) on the units `resumed`: they count as
+    /// scanned, as of that run's last full scan, but stay incomplete until
+    /// their journals have been replayed up to now. `recovery` is the saved
+    /// recovery state of those units (`Store::recovery`): the paths they
+    /// could not cover, restored as the path conditions they were, so they
+    /// are exactly as incomplete as they were and the paths are retried
+    /// (issue #49).
+    pub(super) fn resume(
+        &mut self,
+        last_full_scan_unix: Option<i64>,
+        recovery: Vec<Condition>,
+        resumed: &[String],
+    ) {
+        for unit in resumed {
+            self.scans.insert(
+                unit.clone(),
+                UnitScan {
+                    complete: true,
+                    conditions: Vec::new(),
+                },
+            );
+        }
         self.last_full_scan_unix = last_full_scan_unix;
         self.issues.insert(
             REPLAY_ISSUE.into(),
@@ -170,27 +259,63 @@ impl State {
         }
     }
 
-    /// Whether the scanner should reconcile with a full scan: the last scan
-    /// did not finish its coverage, a path could not be read for a reason
-    /// other than denied access, journal records could not be placed, or a
-    /// root cannot be watched. Neither the store (retried on its own) nor
-    /// anything of severity info counts.
+    /// The units the scanner should reconcile with a scan: the last scan
+    /// of the unit did not finish its coverage (or there was none), a path
+    /// on it could not be read for a reason other than denied access, its
+    /// journal records could not be placed or its journal read, or one of
+    /// its roots cannot be watched. Neither the store (retried on its own)
+    /// nor anything of severity info counts. What belongs to no known unit
+    /// makes every unit due.
     ///
     /// Paths that could not be read because access was denied do not count
     /// either: a scan cannot read them until someone changes the
     /// permissions, they are saved as recovery state (`recovery`), and the
     /// scanner retries just them (`Scanner::retry_unreadable`). So this is
-    /// also what keeps a saved index from being resumed from, which is
+    /// also what keeps a saved unit from being resumed from, which is
     /// apart from whether its results are complete (`complete`): an index
     /// whose only gaps are denied paths is incomplete, and resumable
     /// (issue #49).
+    pub(super) fn due(&self) -> Due {
+        // Without units to name, nothing scanned yet means everything.
+        let mut due = Due {
+            all: self.scans.is_empty() && self.units.is_empty(),
+            ..Due::default()
+        };
+        let settled = |scan: &UnitScan| scan.complete && !scan.conditions.iter().any(is_gap);
+        for unit in &self.units {
+            if !self.scans.get(&unit.key).is_some_and(settled) {
+                due.units.insert(unit.key.clone());
+            }
+        }
+        for (key, scan) in &self.scans {
+            let known = self.units.iter().any(|unit| unit.key == *key);
+            if !known && !settled(scan) {
+                due.all = true;
+            }
+        }
+        let mut owner = |unit: Option<&str>| match unit {
+            Some(unit) => {
+                due.units.insert(unit.to_owned());
+            }
+            None => due.all = true,
+        };
+        for (key, condition) in &self.path_issues {
+            if !is_unreadable(condition) {
+                owner(unit_of_key(&self.units, key));
+            }
+        }
+        for (key, condition) in &self.issues {
+            if is_gap(condition) {
+                owner(issue_owner(&self.units, key));
+            }
+        }
+        due
+    }
+
+    /// Whether anything at all is due (`due`).
+    #[cfg(test)]
     pub(super) fn needs_full_scan(&self) -> bool {
-        !self.scan_complete
-            || self
-                .path_issues
-                .values()
-                .any(|condition| !is_unreadable(condition))
-            || self.issues.values().any(is_gap)
+        !self.due().is_empty()
     }
 
     /// The recovery state: the path conditions of paths that could not be
@@ -235,8 +360,8 @@ impl State {
             last_update_unix: None,
             last_rescan_reason: None,
             scan_in_progress: false,
-            scan_complete: false,
-            scan_conditions: Vec::new(),
+            units: Vec::new(),
+            scans: BTreeMap::new(),
             path_issues: BTreeMap::new(),
             path_notices: BTreeMap::new(),
             issues: BTreeMap::new(),
@@ -275,23 +400,32 @@ impl State {
             || self.issues.contains_key(REPLAY_ISSUE)
     }
 
-    /// Not indexing, the last scan complete, and no gap (`is_gap`) left.
+    /// Not indexing, the last scan of every unit complete, and no gap
+    /// (`is_gap`) left.
     fn complete(&self) -> bool {
         !self.indexing()
-            && self.scan_complete
-            && !self
-                .scan_conditions
+            && !self.scans.is_empty()
+            && self.scans.values().all(|scan| scan.complete)
+            && self
+                .units
                 .iter()
+                .all(|unit| self.scans.contains_key(&unit.key))
+            && !self
+                .scan_conditions()
                 .chain(self.issues.values())
                 .chain(self.path_issues.values())
                 .any(is_gap)
     }
 
+    /// What the last scans found, unit by unit.
+    fn scan_conditions(&self) -> impl Iterator<Item = &Condition> {
+        self.scans.values().flat_map(|scan| &scan.conditions)
+    }
+
     /// Every condition, most severe first, bounded for a reply.
     fn conditions(&self) -> Vec<Condition> {
         let mut all: Vec<&Condition> = self
-            .scan_conditions
-            .iter()
+            .scan_conditions()
             .chain(self.issues.values())
             .chain(self.path_issues.values())
             .chain(self.path_notices.values())
@@ -350,46 +484,76 @@ impl State {
         self.scan_in_progress = true;
     }
 
-    /// Make one volume's names searchable before its metadata is known.
+    /// Make one volume's names searchable before its metadata is known,
+    /// during a full scan.
     pub(super) fn publish_partial(&mut self, index: SearchIndex) {
         self.search = new_index_cell(index);
         self.last_update_unix = now_unix();
         self.scan_in_progress = true;
-        self.scan_conditions = vec![Condition::info(
-            code::INDEX_METADATA_PENDING,
-            "NTFS names loaded; metadata scan is in progress",
-        )];
+        self.issues.insert(
+            PENDING_ISSUE.into(),
+            Condition::info(
+                code::INDEX_METADATA_PENDING,
+                "NTFS names loaded; metadata scan is in progress",
+            ),
+        );
     }
 
+    /// Publish a finished scan of the units in `scan.scanned` (of every
+    /// unit when `scan.whole`).
     pub(super) fn finish_full_scan(&mut self, scan: FullScan) {
         self.search = scan.index;
-        self.last_full_scan_unix = now_unix();
-        self.last_update_unix = self.last_full_scan_unix;
+        let now = now_unix();
+        if scan.whole {
+            self.last_full_scan_unix = now;
+        }
+        self.last_update_unix = now;
         if scan.rescan_reason.is_some() {
             self.last_rescan_reason = scan.rescan_reason;
         }
-        self.scan_conditions = aggregated(scan.conditions.iter().collect());
         // What the scan found, as clients will be told it: aggregated, so a
         // volume of unreadable folders is a few lines and a count.
-        for condition in self
-            .scan_conditions
+        let found: Vec<&Condition> = scan
+            .scanned
+            .iter()
+            .flat_map(|(_, scanned)| &scanned.conditions)
+            .collect();
+        for condition in aggregated(found)
             .iter()
             .chain(&aggregated(scan.unreadable.iter().collect()))
         {
             log::condition(condition);
         }
         self.scan_in_progress = false;
-        self.scan_complete = scan.complete;
-        // A full scan reconciles every per-path and journal condition; what
-        // it could not read is what is left. Watch conditions are
-        // re-evaluated by the caller's watch sync, and the store's by
-        // `Persistence::report`.
-        self.path_issues.clear();
-        self.path_notices.clear();
+        // A scan reconciles every per-path and journal condition of the
+        // units it scanned; what it could not read is what is left. Watch
+        // conditions are re-evaluated by the caller's watch sync, and the
+        // store's by `Persistence::report`.
+        if scan.whole {
+            self.scans.clear();
+            self.path_issues.clear();
+            self.path_notices.clear();
+            self.issues.retain(|key, _| {
+                key.starts_with(WATCH_ISSUE) || key == PERSIST_ISSUE || key == CORRUPT_ISSUE
+            });
+        } else {
+            let scanned: BTreeSet<&str> =
+                scan.scanned.iter().map(|(key, _)| key.as_str()).collect();
+            let units = &self.units;
+            let settled =
+                |key: &String| unit_of_key(units, key).is_some_and(|unit| scanned.contains(unit));
+            self.path_issues.retain(|key, _| !settled(key));
+            self.path_notices.retain(|key, _| !settled(key));
+            self.issues.retain(|key, _| {
+                key != PENDING_ISSUE
+                    && (key.starts_with(WATCH_ISSUE)
+                        || !issue_owner(units, key).is_some_and(|unit| scanned.contains(unit)))
+            });
+        }
+        for (key, scanned) in scan.scanned {
+            self.scans.insert(key, scanned);
+        }
         self.add_path_issues(scan.unreadable);
-        self.issues.retain(|key, _| {
-            key.starts_with(WATCH_ISSUE) || key == PERSIST_ISSUE || key == CORRUPT_ISSUE
-        });
     }
 
     /// Apply an incremental update and record it as the latest one.
@@ -553,14 +717,32 @@ mod tests {
         .with_path(path)
     }
 
+    /// A full scan of a state that has no units, which found `conditions`.
     fn finished(complete: bool, conditions: Vec<Condition>) -> FullScan {
         FullScan {
             index: new_index_cell(SearchIndex::new(vec![entry("C:\\w\\a.txt")])),
-            conditions,
-            complete,
+            scanned: vec![(
+                String::new(),
+                UnitScan {
+                    complete,
+                    conditions,
+                },
+            )],
+            whole: true,
             unreadable: Vec::new(),
             rescan_reason: None,
         }
+    }
+
+    /// The state as though a complete scan had been published.
+    fn scanned(state: &mut State) {
+        state.scans.insert(
+            String::new(),
+            UnitScan {
+                complete: true,
+                conditions: Vec::new(),
+            },
+        );
     }
 
     /// A scan that covered everything but `unreadable`.
@@ -581,7 +763,7 @@ mod tests {
     #[test]
     fn path_issues_clear_when_the_path_is_indexed_or_removed() {
         let mut state = State::new(vec![entry("C:\\w\\a.txt"), entry("C:\\w\\b.txt")]);
-        state.scan_complete = true;
+        scanned(&mut state);
         assert!(state.complete());
 
         let mut delta = Delta::default();
@@ -648,6 +830,7 @@ mod tests {
                 // Not a path condition: dropped.
                 Condition::warning(code::SCAN_ACCESS_DENIED, "no path"),
             ],
+            &[String::new()],
         );
         state.set_issue(REPLAY_ISSUE, None);
         let response = state.query(&SearchRequest::default()).unwrap();
@@ -681,7 +864,7 @@ mod tests {
         let mut state = State::loading();
         assert!(indexing(&state));
         state.publish_cached(SearchIndex::new(vec![entry("C:\\w\\a.txt")]));
-        state.resume(None, Vec::new());
+        state.resume(None, Vec::new(), &[String::new()]);
         assert!(indexing(&state));
         state.set_issue(REPLAY_ISSUE, None);
         assert!(!indexing(&state));
@@ -730,7 +913,7 @@ mod tests {
                                 );
                             }
                             if replaying {
-                                state.resume(None, Vec::new());
+                                state.resume(None, Vec::new(), &[String::new()]);
                             }
                             if with_path_issue {
                                 path_issue(&mut state);
@@ -786,7 +969,7 @@ mod tests {
         let mut state = State::new(vec![entry("C:\\w\\a.txt")]);
         // No full scan has completed yet.
         assert!(state.needs_full_scan());
-        state.scan_complete = true;
+        scanned(&mut state);
         assert!(!state.needs_full_scan());
 
         // The store is retried on its own, and a replay is under way.
@@ -839,8 +1022,11 @@ mod tests {
         // are its recovery state.
         let mut state = State::new(Vec::new());
         state.finish_full_scan(FullScan {
-            conditions: vec![Condition::info(code::SCAN_NON_UNICODE, "skipped")],
-            ..denied_to(vec![denied("C:\\w\\private"), denied("C:\\w\\b\\locked")])
+            unreadable: vec![denied("C:\\w\\private"), denied("C:\\w\\b\\locked")],
+            ..finished(
+                true,
+                vec![Condition::info(code::SCAN_NON_UNICODE, "skipped")],
+            )
         });
         assert!(!state.complete() && !state.indexing());
         assert!(!state.needs_full_scan());
@@ -881,19 +1067,144 @@ mod tests {
 
         let mut state = State::new(Vec::new());
         state.finish_full_scan(FullScan {
-            conditions: vec![Condition::warning(
-                code::SCAN_FAILED,
-                "cannot scan C:\\w\\busy",
-            )],
-            ..denied_to(vec![denied("C:\\w\\private")])
+            unreadable: vec![denied("C:\\w\\private")],
+            ..finished(
+                false,
+                vec![Condition::warning(
+                    code::SCAN_FAILED,
+                    "cannot scan C:\\w\\busy",
+                )],
+            )
         });
-        state.scan_complete = false;
         assert!(state.needs_full_scan());
 
         // An interrupted scan, or none yet, names no cause: due at once.
         let mut state = State::new(Vec::new());
         state.finish_full_scan(finished(false, Vec::new()));
         assert!(state.needs_full_scan());
+    }
+
+    /// Units `c:/` (root `C:\w`) and `e:/` (root `E:\`).
+    fn two_units() -> Vec<Unit> {
+        let unit = |key: &str, volume: &str, root: &str| Unit {
+            key: key.into(),
+            volume: volume.into(),
+            roots: vec![root.into()],
+        };
+        vec![unit("c:/", "C:\\", "C:\\w"), unit("e:/", "E:\\", "E:\\")]
+    }
+
+    /// A scan of the units `keys` only, which found `conditions` on each.
+    fn scan_of(keys: &[&str], conditions: Vec<Condition>) -> FullScan {
+        FullScan {
+            scanned: keys
+                .iter()
+                .map(|key| {
+                    let scan = UnitScan {
+                        complete: true,
+                        conditions: conditions.clone(),
+                    };
+                    (key.to_string(), scan)
+                })
+                .collect(),
+            whole: false,
+            ..finished(true, Vec::new())
+        }
+    }
+
+    fn due_units(state: &State) -> Vec<String> {
+        let due = state.due();
+        assert!(!due.all, "{due:?}");
+        due.units.into_iter().collect()
+    }
+
+    #[test]
+    fn what_is_due_and_what_a_scan_settles_go_unit_by_unit() {
+        let mut state = State::new(Vec::new());
+        state.set_units(two_units());
+        // Neither unit has been scanned.
+        assert_eq!(due_units(&state), ["c:/", "e:/"]);
+        state.finish_full_scan(FullScan {
+            whole: true,
+            ..scan_of(&["c:/", "e:/"], Vec::new())
+        });
+        assert!(state.due().is_empty() && state.complete());
+        let full_scan = state.status().last_full_scan_unix;
+
+        // Each kind of gap belongs to its unit: by path, by journal key, by
+        // watched root.
+        let mut delta = Delta::default();
+        let busy = |path: &str| Condition::warning(code::SCAN_FAILED, "busy").with_path(path);
+        delta.issue(Path::new("C:\\w\\busy"), busy("C:\\w\\busy"));
+        delta.issue(Path::new("E:\\denied"), denied("E:\\denied"));
+        state.apply_delta(delta.finish());
+        assert_eq!(due_units(&state), ["c:/"]);
+        state.set_issue(
+            format!("{JOURNAL_READ_ISSUE}e:/"),
+            Some(Condition::error(code::JOURNAL_READ_FAILED, "gone")),
+        );
+        assert_eq!(due_units(&state), ["c:/", "e:/"]);
+        state.set_issue(
+            format!("{WATCH_ISSUE}e:/"),
+            Some(Condition::warning(code::WATCH_UNAVAILABLE, "cannot watch")),
+        );
+        state.set_issue(
+            format!("{JOURNAL_ISSUE}c:/"),
+            Some(Condition::warning(code::JOURNAL_UNPLACEABLE, "3 unplaced")),
+        );
+        // What belongs to no unit makes every unit due.
+        state.set_issue(
+            format!("{JOURNAL_ISSUE}f:/"),
+            Some(Condition::warning(code::JOURNAL_UNPLACEABLE, "elsewhere")),
+        );
+        assert!(state.due().all);
+        state.set_issue(format!("{JOURNAL_ISSUE}f:/"), None);
+
+        // A scan of `e:/` settles what is on it and leaves `c:/` as it was;
+        // the watch is re-evaluated by the watcher, not by the scan.
+        state.finish_full_scan(scan_of(&["e:/"], Vec::new()));
+        assert_eq!(due_units(&state), ["c:/", "e:/"]);
+        state.set_issue(format!("{WATCH_ISSUE}e:/"), None);
+        assert_eq!(due_units(&state), ["c:/"]);
+        assert_eq!(state.recovery(), []);
+        let codes: Vec<String> = state.conditions().into_iter().map(|c| c.code).collect();
+        assert_eq!(codes, [code::JOURNAL_UNPLACEABLE, code::SCAN_FAILED]);
+        // It is not a full scan.
+        assert_eq!(state.status().last_full_scan_unix, full_scan);
+
+        // What a scan of a unit finds is that unit's until it is scanned again.
+        state.finish_full_scan(scan_of(
+            &["c:/"],
+            vec![Condition::warning(
+                code::SCAN_FAILED,
+                "metadata unavailable",
+            )],
+        ));
+        assert_eq!(due_units(&state), ["c:/"]);
+        assert!(!state.complete());
+        state.finish_full_scan(scan_of(&["e:/"], Vec::new()));
+        assert_eq!(due_units(&state), ["c:/"]);
+        state.finish_full_scan(scan_of(&["c:/"], Vec::new()));
+        assert!(state.due().is_empty() && state.complete());
+    }
+
+    #[test]
+    fn a_resumed_unit_is_complete_and_one_not_yet_scanned_is_not() {
+        let mut state = State::loading();
+        state.set_units(two_units());
+        state.publish_cached(SearchIndex::new(vec![entry("C:\\w\\a.txt")]));
+        state.resume(Some(42), vec![denied("C:\\w\\private")], &["c:/".into()]);
+        state.set_issue(REPLAY_ISSUE, None);
+        // `e:/` is still to be scanned.
+        assert_eq!(due_units(&state), ["e:/"]);
+        assert!(!state.complete());
+        state.begin_full_scan();
+        state.finish_full_scan(scan_of(&["e:/"], Vec::new()));
+        assert!(state.due().is_empty());
+        // The resumed unit's denied path is still there; only it is missing.
+        assert_eq!(state.recovery(), [denied("C:\\w\\private")]);
+        assert!(!state.complete() && !state.indexing());
+        assert_eq!(state.status().last_full_scan_unix, Some(42));
     }
 
     #[test]
