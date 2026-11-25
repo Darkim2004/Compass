@@ -499,9 +499,14 @@ shortcut's AppUserModelID, a search through the installed CLI, and that
 `compass service install` and `uninstall` refuse the setup's installation. It
 starts the installed launcher, which writes its `HKCU` Run value, runs the
 same setup again (the launcher is closed, the service resumes from its saved
-index, the Run value is kept), then uninstalls silently and checks that
-everything is gone but `%ProgramData%\Compass`. It does not cover the pages,
-"Run Compass", an upgrade from another version or a purge, which stay manual.
+index, the Run value is kept), and runs it once more with `compass.exe` held
+open, which must exit with code 2, leave the Installed apps entry's
+`DisplayVersion` and `CompassVersion` as they were, and start the service
+again; a run with the file free then completes. Last it uninstalls silently
+and checks that everything is gone but `%ProgramData%\Compass`. It does not
+cover the pages, "Run Compass", an upgrade from another version, a purge or
+the Retry and Cancel question a file in use raises in passive or graphical
+mode, which stay manual.
 On the VM, run it from an elevated SSH session; it leaves
 `%ProgramData%\Compass` behind, which a second run refuses.
 

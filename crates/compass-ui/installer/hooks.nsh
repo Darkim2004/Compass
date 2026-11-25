@@ -8,6 +8,15 @@
 ; This file is included before the template's own defines, so the functions
 ; below use literals; the macros expand later, inside the template's sections.
 
+; A file that cannot be replaced (one another program holds open) stops the
+; installation instead of being skipped. NSIS's default asks Abort, Retry or
+; Ignore and, in a silent setup, ignores: the old file stayed and the template
+; then recorded the new version. With this, the question is Retry or Cancel,
+; a silent setup cancels (exit code 2), and .onInstFailed below runs, before
+; DisplayVersion or CompassVersion is written. It applies to every `File`
+; compiled after it, that is all of the template's: each file is required.
+AllowSkipFiles off
+
 ; One location: where the service runs from, the CLI route installs and the
 ; launcher's autostart check looks (a folder Users can write to would let
 ; them replace the LocalSystem service before its ACL is set).
@@ -36,7 +45,8 @@ Var CompassServiceStopped
 Var CompassLauncherExited
 
 ; The installation failed (a launcher or the service that could not be
-; stopped, a file that could not be replaced, the service's setup step):
+; stopped, a file that could not be replaced and was not retried, the
+; service's setup step):
 ; start the service again rather than leave it stopped until the next boot,
 ; and, in an update started by the launcher, start the launcher again, since
 ; `/R` restarts it only after a success. The template defines no

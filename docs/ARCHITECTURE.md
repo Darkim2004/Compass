@@ -930,6 +930,14 @@ add the rest, all through `compass-service.exe`:
   hook does the same. An update through the launcher (`/UPDATE`) never runs
   the old uninstaller. Launchers of other users are ended and not
   restarted: `/R` restarts only the updating user's;
+- a file that cannot be replaced, which another program holds open (a
+  terminal running `compass.exe`, a scan), stops the installation
+  (`AllowSkipFiles off`, for every file the template copies). NSIS's default
+  offered Ignore and chose it in a silent setup: the old file stayed, the
+  setup exited 0 and the entry recorded the new version (#91, VM
+  2026-11-24). Now the question is Retry or Cancel, a silent setup cancels
+  and exits with code 2, and neither `DisplayVersion` nor `CompassVersion`
+  is written;
 - if the installation fails after that (`.onInstFailed`), the service is
   started again, and in an update started by the launcher (`/UPDATE`), which
   has exited, so is the launcher. It is started through `explorer.exe`, so it

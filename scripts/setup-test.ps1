@@ -15,6 +15,9 @@
 #   startup entry;
 # - the same setup again (an upgrade's steps): the running launcher is closed,
 #   the service resumes from its saved index, the startup entry is kept;
+# - the same setup with compass.exe held open: it exits with code 2, records
+#   no new version in the Installed apps entry and starts the service again;
+#   run again with the file free, it completes;
 # - a silent uninstall: the service, the files, the PATH entry, the Installed
 #   apps entry, the shortcut and the startup entry are gone, and
 #   %ProgramData%\Compass is kept.
@@ -62,9 +65,22 @@ function Assert([bool]$condition, [string]$message) {
     if (-not $condition) { throw $message }
 }
 
-function Invoke-Setup([string[]]$arguments) {
+function Invoke-Setup([string[]]$arguments, [int]$expected = 0) {
     $process = Start-Process -FilePath $setupPath -ArgumentList $arguments -Wait -PassThru
-    Assert ($process.ExitCode -eq 0) "the setup exited with code $($process.ExitCode)"
+    Assert ($process.ExitCode -eq $expected) "the setup exited with code $($process.ExitCode), not $expected"
+}
+
+# A value of the Installed apps entry, or $null.
+function Get-EntryValue([string]$name) {
+    (Get-ItemProperty -LiteralPath $uninstallKey -Name $name -ErrorAction SilentlyContinue).$name
+}
+
+# Waits for the service to run in a process other than $before.
+function Wait-Restarted([string]$what, $before) {
+    Wait-Until $what 60 {
+        $now = Get-CompassService
+        $now.State -eq 'Running' -and $now.ProcessId -ne $before
+    }
 }
 
 # Runs the installed CLI; returns its exit code, its standard output and
@@ -136,8 +152,10 @@ try {
     $waited = Wait-Until 'the service to run' 60 { (Get-CompassService).State -eq 'Running' }
     Write-Output "   service running after $waited s"
     Assert (Test-OnMachinePath) "$installDir is not on the machine PATH"
-    $location = (Get-ItemProperty -LiteralPath $uninstallKey -Name InstallLocation -ErrorAction SilentlyContinue).InstallLocation
+    $location = Get-EntryValue 'InstallLocation'
     Assert ($location -and $location.Trim('"').TrimEnd('\') -ieq $installDir) "the Installed apps entry names '$location'"
+    $version = Get-EntryValue 'DisplayVersion'
+    Assert ($version -and (Get-EntryValue 'CompassVersion') -eq $version) "the entry records version '$version' and completed '$(Get-EntryValue 'CompassVersion')'"
     $shortcut = Get-Shortcut
     Assert ($null -ne $shortcut) "no Compass shortcut under $programs"
     $aumid = (New-Object -ComObject Shell.Application).Namespace($shortcut.DirectoryName).ParseName($shortcut.Name).ExtendedProperty('System.AppUserModel.ID')
@@ -172,16 +190,38 @@ try {
     $resumed = @(Get-ServiceLog | Where-Object { $_ -match 'resumed from the saved index' }).Count
     $before = (Get-CompassService).ProcessId
     Invoke-Setup @('/S')
-    $waited = Wait-Until 'the service to run again' 60 {
-        $now = Get-CompassService
-        $now.State -eq 'Running' -and $now.ProcessId -ne $before
-    }
+    $waited = Wait-Restarted 'the service to run again' $before
     Write-Output "   service running again after $waited s"
     Assert ((Get-LauncherProcess).Count -eq 0) 'the setup left the launcher running'
     Assert ((Get-StartupEntry) -ieq $expected) "the startup entry is now '$(Get-StartupEntry)'"
     $null = Wait-Complete 'the index to be complete again'
     $lines = Get-ServiceLog
     Assert (@($lines | Where-Object { $_ -match 'resumed from the saved index' }).Count -gt $resumed) "the service did not resume from its saved index: $(($lines | Where-Object { $_ -match 'not resuming' }) -join '; ')"
+
+    Step 'Setup with a file it cannot replace'
+    # Another program holds compass.exe open without sharing writes, as a
+    # terminal running it or a scan can. The entry is set to an older
+    # version, which a setup that stops while copying must leave as it is.
+    Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayVersion -Value '0.0.0'
+    Set-ItemProperty -LiteralPath $uninstallKey -Name CompassVersion -Value '0.0.0'
+    $before = (Get-CompassService).ProcessId
+    $held = [IO.File]::Open($cli, 'Open', 'Read', 'Read')
+    try {
+        Invoke-Setup @('/S') 2
+    }
+    finally {
+        $held.Dispose()
+    }
+    Assert ((Get-EntryValue 'DisplayVersion') -eq '0.0.0') "the failed setup recorded version '$(Get-EntryValue 'DisplayVersion')'"
+    Assert ((Get-EntryValue 'CompassVersion') -eq '0.0.0') "the failed setup recorded a completed '$(Get-EntryValue 'CompassVersion')'"
+    $waited = Wait-Restarted 'the failed setup to start the service again' $before
+    Write-Output "   service running again after $waited s"
+    $before = (Get-CompassService).ProcessId
+    Invoke-Setup @('/S')
+    Assert ((Get-EntryValue 'DisplayVersion') -eq $version) "the setup after the failed one recorded version '$(Get-EntryValue 'DisplayVersion')'"
+    Assert ((Get-EntryValue 'CompassVersion') -eq $version) "the setup after the failed one recorded a completed '$(Get-EntryValue 'CompassVersion')'"
+    $null = Wait-Restarted 'the service to run after the setup' $before
+    $null = Wait-Complete 'the index to be complete after the setup'
 
     Step 'Silent uninstall'
     # As the uninstaller does for itself: run a copy outside the folder, in
@@ -202,7 +242,7 @@ try {
     foreach ($file in @('config.json', 'index.db', 'logs\service.log')) {
         Assert (Test-Path -LiteralPath (Join-Path $dataDir $file)) "the uninstall did not keep $dataDir\$file"
     }
-    Write-Output 'PASS: install, CLI and service, launcher startup entry, setup over the installation, uninstall'
+    Write-Output 'PASS: install, CLI and service, launcher startup entry, setup over the installation, setup with a file it cannot replace, uninstall'
 }
 catch {
     Write-Output "FAIL: $_"
