@@ -990,3 +990,78 @@ by the setup program:
   the 10,834 files over 1 MiB and of the 130,920 files modified this month
   were identical to the listings after a rebuild (19.8 s, 533,287 entries),
   apart from the three listing files themselves.
+
+## Several volumes, journal gaps and 1.2 million entries (2026-11-25)
+
+Issue #40, on the test VM with the service installed by the setup program
+(the 1.0.1 test build of #91, whose indexing code is that of 1.0.0). Extra
+volumes were VHDX files attached inside the VM, which Windows reports as
+fixed drives, so the service found them without a `config.json`. Each
+comparison below lists every path, the files over 1 MiB and the files
+modified this month, and for E: and F: every entry with its size, dates and
+attributes, against the same listings after `compass index rebuild`.
+
+**Correct in every case.** Each resumed or replayed index was identical to the
+rebuilt one, apart from the test's own files and one folder date (below):
+
+- **Two more NTFS volumes** (E: and F:, 20,000 files each), live changes on
+  both (a moved folder, a deleted folder, new files, a hard link), changes
+  made while stopped, and plain restarts. Once journals were created on them
+  (`fsutil usn createjournal m=33554432 a=8388608`, which left a 2 MB maximum
+  on these 4 GB volumes and 4 MB on a 12 GB one; asking again for 128 MB on
+  an existing journal took effect), the next start scanned and every later
+  one resumed in about 0.25 s.
+- **File IDs reused.** 39 of 40 sampled MFT record numbers of deleted files
+  were taken by new files, while running and while stopped.
+- **A journal that discarded records while stopped.** F:'s journal was set
+  to 2 MB and churned until its first USN passed the saved position: the
+  service refused to resume ("no longer holds every change since the save")
+  and scanned. NTFS trims lazily: 8 MB of records past a 2 MB maximum still
+  left the first USN at 0, and that resume was sound.
+- **A journal that discarded records while running.** 40,000 files created and
+  deleted on F: in 7 s: replay failed with error 1181
+  (`ERROR_JOURNAL_ENTRY_DELETED`), `journal.read_failed` was shown, and a full
+  scan settled it.
+- **Drive letters.** E: and F: swapped while stopped, and F:'s volume moved to
+  H:: their journal IDs differ from the saved ones, so the service scanned
+  (13 s) instead of resuming, and live changes landed on the right volume.
+- **A fixed exFAT volume** (G:, 5,000 files) was walked and kept current by
+  the watcher (a moved folder, new files, a deleted folder).
+- **1.2 million entries.** 700,000 empty files on B: brought the index to
+  1,277,018 entries. Full scan 31 s; store 341 MiB; restart 2.3 s (1.8 s
+  loading, 0.5 s placing the saved names); 200 to 250 MiB private.
+  `compass <query> --limit 20` took 43 to 65 ms (`*.txt` 112 ms). A burst of
+  30,000 new files, a moved folder and 100,000 deletions was replayed without
+  a scan. With B:'s journal at 128 MB, a rename of 599,000 files, 150,000
+  deletions and 60,000 new files made while stopped were replayed at the
+  start: resumed in 0.5 s, caught up 7.9 s after the start.
+
+**Folder dates.** One folder's modified date (`F:\churn`, emptied while
+stopped) differed by 78 s between the scan after the resume and the rebuild a
+minute later: dates come from directory listings, which NTFS refreshes
+lazily (ARCHITECTURE.md §12).
+
+**Defects found.**
+
+- **New NTFS volumes have no journal**, and Compass does not create one:
+  `FSCTL_QUERY_USN_JOURNAL` failed with error 1179
+  (`ERROR_JOURNAL_NOT_ACTIVE`) on both freshly formatted volumes, which were
+  then walked and watched (`scan.journal_unavailable`, info). Issue #95.
+- **One root without a journal costs every volume its resume.** With E: and F:
+  unjournaled, or G: on exFAT, every start was a full scan of all volumes
+  (10 to 19 s here; "not resuming from the saved index: it was not left
+  complete"), and so was the periodic check 15 minutes later. Issue #93.
+- **A volume removed while running** (E: detached): replay failed (`open
+  volume`, error 2), a full scan of all volumes dropped E:'s entries, and
+  `scan.failed` for `E:\` then left the index incomplete (searches exit with
+  3) and a full scan due every 15 minutes while the volume is away. Issues
+  #93 and #94.
+- **A volume that arrives while running is not indexed** until a restart or
+  a periodic full scan, which a healthy index never runs. One removed while
+  stopped is simply not a root at the next start. Issue #94.
+- **An exFAT volume ejected through Explorer** while watched was not noticed:
+  its 4,500 entries stayed in the results and the index stayed complete.
+  Issue #94.
+- A burst of deletions logs `scan.access_denied` warnings for files whose
+  deletion is pending (107 for 8,000 files on C:); none outlives the
+  deletion's journal record.

@@ -2083,9 +2083,17 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   standard-user access, journal replacement and purge; a later run (510k
   entries) covered cache faults, resuming after changes made while stopped,
   a killed process, a deleted journal, a changed configuration, and resuming
-  at the automatic start after a reboot. The smoke test covers foreground
-  mode only. A journal that has discarded records
-  (rather than been replaced) and multiple volumes are untested.
+  at the automatic start after a reboot. A third (2026-11-25, up to 1.28
+  million entries) covered several volumes, reused file IDs, journals that
+  discarded records while stopped and while running, swapped drive letters,
+  an exFAT volume, and volumes detached and attached again. The smoke test
+  covers foreground mode only.
+- **Recovery is not per volume, and roots are fixed at the start.** One root
+  without a journal makes every start, and every periodic check, a full scan
+  of all volumes; a journal read failure on one volume rescans them all; a
+  volume that goes away while running leaves the index incomplete, and one
+  that arrives is not indexed until a restart. Compass does not create a
+  missing journal. Issues #93, #94 and #95.
 - **Live updates wait for a running full scan** to finish (about 10 s
   for a 500k-entry drive). Full scans are rare now: the first start, a rebuild, a
   lost journal, a changed configuration, or something outstanding.
@@ -2126,9 +2134,10 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   authorization must not inherit the "everyone sees every filename" decision.
 
 Planned work and its priorities are GitHub issues in the project "Compass'
-features": among them #38 (open files' sizes), #39 (volume identity), #40
-(untested journal and volume cases), #41 (readiness detail), #43 (memory),
-#46 (Linux) and #47 (content search).
+features": among them #38 (open files' sizes), #39 (volume identity), #93
+(per-volume recovery), #94 (volumes that come and go), #95 (creating missing
+journals), #41 (readiness detail), #43 (memory), #46 (Linux) and #47 (content
+search).
 
 ---
 
