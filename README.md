@@ -822,7 +822,7 @@ Nothing is installed without you choosing it.
   the background, and its signature is checked against the key built into
   the launcher. A notification says it is ready, and the tray item becomes
   **Install Compass x.y.z and restart**. Choosing it runs the new setup as an
-  upgrade, with a progress window and no questions: Windows asks for
+  upgrade, which normally shows only its progress: Windows asks for
   administrator rights (a standard user is asked for an administrator's
   password), the launcher closes, and the setup keeps the service, the
   index, the configuration and every user's settings and startup entries,
