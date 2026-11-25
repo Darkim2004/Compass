@@ -827,7 +827,10 @@ Nothing is installed without you choosing it.
   password), the launcher closes, and the setup keeps the service, the
   index, the configuration and every user's settings and startup entries,
   as a manual upgrade does, then starts the launcher again. If you decline
-  the prompt, nothing changes and the item stays. A downloaded update waits
+  the prompt, nothing changes and the item stays. If another program holds
+  one of Compass's files open (a terminal running `compass`), the setup asks
+  to retry or cancel; after a cancel the service and the launcher start
+  again and the update is offered again. A downloaded update waits
   in `%LOCALAPPDATA%\Compass\updates` until it is installed or superseded.
 - A copy installed with `compass service install`, or one run from a build,
   is not updated in place: the notification says a new version exists, and
