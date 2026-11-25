@@ -1065,3 +1065,34 @@ lazily (ARCHITECTURE.md §12).
 - A burst of deletions logs `scan.access_denied` warnings for files whose
   deletion is pending (107 for 8,000 files on C:); none outlives the
   deletion's journal record.
+
+## Recovery per volume (2026-11-25)
+
+Issue #93, on the same VM and volumes (B:, C:, E:, F: journaled; G: exFAT),
+1.14 million entries, with a release build of the change in place of the
+installed service and CLI:
+
+| Case | Before (one unit for everything) | After (per volume) |
+| --- | --- | --- |
+| first start of the new build (saved notes in the old format) | | full scan, 33.6 s |
+| restart, every volume journaled | resume, about 2.3 s | `resumed 4 of 4 volumes`, complete 1.8 s after the start |
+| start with G: (exFAT) added | full scan of every volume | `scan of G:\`, 4.3 s; complete 7.9 s after the start |
+| restart with G: | full scan of every volume | `scan of G:\` only, 4.2 s; files made on C: and G: while stopped found |
+| F:'s journal discards records while running (error 1181) | full scan of every volume | `scan of F:\`, 4.7 s; 2,000 files made on C: and 300 on G: meanwhile all found |
+| E: detached while running | full scan of every volume | `scan of E:\`, 4.0 s (E: stays incomplete, issue #94) |
+| E: back, G: gone, while stopped | full scan | `scan of E:\`, 4.2 s; G:'s entries dropped (`g: is not indexed any more`) |
+| the periodic check, 15 minutes after a start with G: | full scan of every volume | `scan of G:\`, 4.1 s |
+| F:'s journal deleted while running (error 1179) | full scan of every volume | `scan of F:\`, 4.0 s, walked and watched from then on; 500 files made on F: right after the deletion, 200 on C: and 50 on F: later all found; with a journal again, F: was scanned at the next start and resumed at the one after |
+| a stop while a scan of G: copies the other volumes (0 to 2 s into it) | | the service stopped about 208 ms after the request each time (`cancelled by stop request`) |
+
+A scan of some volumes copies the kept ones into the new index: 1,136,905
+entries of four volumes in 2.4 to 2.7 s (`kept N entries of M other
+volumes`), then about 1.8 s to save. No kept volume was enumerated again (no
+`MFT records enumerated` line for it). Private memory stayed at 206 to 211
+MiB, as before.
+
+After these steps the index matched a rebuilt one: every path, the files over
+1 MiB, the files modified this month, and E: and F: with size, dates and
+attributes. Two folders' modified dates differed (`F:\` and `F:\churn`):
+files were created and deleted in them after their volume's last scan, and
+journal records for files do not refresh the folder's own entry.

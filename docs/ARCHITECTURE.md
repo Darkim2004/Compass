@@ -517,7 +517,7 @@ ROWID` tables:
 | `entries` | The indexed records, keyed by the identity key from §3.2. |
 | `volumes` | Per volume, a `Checkpoint`: the root directory's file ID, the change journal's ID and the first journal record not yet applied. |
 | `names` | Per volume, every name of every file (`FileName`: parent file ID, name, whether it is valid Unicode), keyed by volume, file ID and position. These are the names the search index knows by file ID (§3.3). |
-| `meta` | Notes about the saved state, such as whether a later start may resume from it (§7.1). |
+| `meta` | Notes about the saved state: for each unit (each volume, §5.5) what was indexed on it and whether a later start may resume it (`units`, a JSON object), and when the last full scan finished (§7.1). |
 | `recovery` | The recovery state: the paths the saved index could not cover (a folder or file the service was denied), each as its condition (`path`, `severity`, `code`, `message`), keyed by the path's identity key. A start that resumes restores them (§7.1). |
 
 The core knows nothing about NTFS here: file IDs are opaque 64-bit numbers
@@ -1108,27 +1108,37 @@ None of these four call Windows APIs; they model the index and its health.
   index is complete when its call returns). The index has a lock of its own
   because replaying a journal record changes what is known of a volume, and
   that must not wait for the state (§9);
-- the last full scan's outcome: `scan_complete`, `scan_in_progress`,
-  `scan_conditions` (the scan's conditions, aggregated), `last_full_scan_unix`,
-  `last_rescan_reason`;
-- `last_update_unix`, the time of the last change of any kind (a full scan, a
+- `units`, what is indexed volume by volume (`set_units`, §5.5), and `scans`,
+  the outcome of the last scan of each unit by its key (`UnitScan`: whether
+  it was complete, and its conditions; the empty key holds what a full scan
+  found that belongs to no unit, `scan.no_roots`). A resumed unit counts as
+  scanned (`resume`). `scan_in_progress`, `last_full_scan_unix` (a scan of
+  every unit) and `last_rescan_reason`;
+- `last_update_unix`, the time of the last change of any kind (a scan, a
   partial NTFS publish, or an incremental delta);
-- three more maps of `Condition`s, which with `scan_conditions` decide
-  completeness (§8): `path_issues` and `path_notices` keyed by path identity
-  (from the incremental scans: a path that could not be read, a name skipped
-  by policy), and `issues` keyed by category and of any severity: `watch:<root>`,
-  `journal:<volume>`, `journal-read`, `persist`, `store-corrupt`, `cache`,
-  `replay` and `non-unicode:<volume>`.
+- three more maps of `Condition`s, which with the scans decide completeness
+  (§8): `path_issues` and `path_notices` keyed by path identity (from the
+  incremental scans: a path that could not be read, a name skipped by
+  policy), and `issues` keyed by category and of any severity:
+  `watch:<root>`, `journal:<unit>`, `journal-read:<unit>`, `persist`,
+  `store-corrupt`, `cache`, `replay`, `metadata-pending` and
+  `non-unicode:<unit>`. A condition belongs to the unit holding its path,
+  or the unit its key names (`unit_of_key`, `issue_owner`); the store's,
+  the cache's and the replay's belong to none.
 
 The fields are private: every change goes through a method that owns that
 transition (`loading`, `publish_cached`, `resume`, `begin_full_scan`,
 `publish_partial`, `finish_full_scan`, `apply_delta`, `set_issue`,
 `replace_watch_issues`). `finish_full_scan` takes a `FullScan`
 whose `index` is the cell the scan built, which its journals already refer
-to, and logs the scan's conditions as they are aggregated for replies, each
-at its severity and with its code. Its `unreadable` are the paths the scan
+to (it holds the units the scan kept as they were), and the outcome of each
+unit it scanned, and logs the scan's conditions as they are aggregated for
+replies, each at its severity and with its code. It settles the path and
+category conditions of the units it scanned and leaves the others' alone;
+a full one (`whole`) settles everything but the watch and store conditions
+and sets `last_full_scan_unix`. Its `unreadable` are the paths the scan
 was denied, each a warning with its path: they become path conditions
-(`path_issues`). `FullScan::complete` means the scan covered everything but
+(`path_issues`). A unit's `complete` means its scan covered everything but
 them, and `State::complete()` still counts them, so such an index answers
 `complete = false` without being due for another scan. `publish_cached` and `publish_partial`
 put a new cell in place.
@@ -1144,25 +1154,29 @@ replaced `set_issue` and `set_notice`: a notice is now an info condition.)
 
 What the state derives from the conditions (the rules are in §8):
 
-- `complete` is not indexing, the last scan complete, and no condition of
-  severity warning or above whose code does not start with `store.`. Info
-  never counts, and the store's conditions never do: a store that cannot be
-  written leaves the index right, only unsaved (user decision, issue #20).
+- `complete` is not indexing, the last scan of every unit complete, and no
+  condition of severity warning or above whose code does not start with
+  `store.`. Info never counts, and the store's conditions never do: a store
+  that cannot be written leaves the index right, only unsaved (user
+  decision, issue #20).
 - `indexing` is a scan running or the `cache` or `replay` condition present.
-- `needs_full_scan()` is both what makes the scanner run a full scan (§7.3)
-  and what keeps a saved index from being resumed, and what `Persistence`
-  checks before lifting that mark: the last scan did not complete its
-  coverage, a path condition other than an unreadable one, or a category
-  condition of severity warning or above that is not the store's. An
-  unreadable path (`scan.access_denied` with a path) is not a reason: a scan
-  cannot read it until someone changes the permissions, so it is recovery
-  state instead. Resume safety is thus apart from search completeness: an
-  index whose only gaps are denied paths is incomplete and resumable.
+- `due()` (a `Due`: some units, or all) is what makes the scanner scan a
+  unit (§7.3), what keeps a unit's saved state from being resumed, and what
+  `Persistence` checks before lifting that mark: the unit's last scan did
+  not complete its coverage (or there was none), or a path condition other
+  than an unreadable one, or a category condition of severity warning or
+  above that is not the store's, belongs to it. A gap that belongs to no
+  unit makes every unit due. An unreadable path (`scan.access_denied` with a
+  path) is not a reason: a scan cannot read it until someone changes the
+  permissions, so it is recovery state instead. Resume safety is thus apart
+  from search completeness: an index whose only gaps are denied paths is
+  incomplete and resumable.
 - `recovery()` is those unreadable path conditions, saved with the index
   (§3.5, §5.4 `Persistence`), and `unreadable_paths()` their (identity key,
   path) pairs, which the scanner retries (§7.3). `resume(last_full_scan,
-  recovery)` restores the saved ones as path conditions and logs `restored N
-  unreadable paths from the saved index` and the conditions (§7.1).
+  recovery, units)` marks the resumed units scanned, restores their saved
+  paths as path conditions and logs `restored N unreadable paths from the
+  saved index` and the conditions (§7.1).
 
 The conditions in a reply are ordered most severe first, then in the order of
 their sources. Each code at each severity is listed at most 8 times; one more
@@ -1223,9 +1237,12 @@ keep the host from starting (§7.4).
 - `replace_all(index, journals, notes)` saves a finished scan with
   `Store::save_index`: the store is brought to `index`, every journal's volume
   (its names, taken from the same index, and its position) and the `Notes`:
-  the *scope* (roots, exclusions, backend and a format number), whether the
-  state is *resumable*, when the last full scan finished, and the *recovery*
-  state (`State::recovery`, saved with `Store::save_index_with_recovery`).
+  for every unit (`UnitNote`) its *scope* (its roots, the exclusions that
+  matter to it, the backend and a format number) and whether it is
+  *resumable*, when the last full scan finished, and the *recovery* state
+  (`State::recovery`, saved with `Store::save_index_with_recovery`). A scan
+  of some units passes the kept units' notes and recovery state as the live
+  state has them, so the save keeps them.
   Only what differs from the store is written (§3.5). If the database turns out to be
   unusable it is set aside and the save is repeated against a new one.
 - `saved` and `load_tree` read that state back for a resuming start (§7.1).
@@ -1234,19 +1251,21 @@ keep the host from starting (§7.4).
 - `commit_delta` writes a delta to the store and then applies it to the live
   index. With the journals the delta was read from, the same transaction
   also saves the names those records changed and the position reached. A
-  delta that leaves something outstanding (a path that failed to be read for a
-  reason other than denied access, a record that could not be placed) marks
-  the saved state as not resumable in that same transaction. The paths the
+  delta that leaves something outstanding on a unit (a path that failed to
+  be read for a reason other than denied access, a record that could not be
+  placed) marks that unit not resumable in that same transaction; one whose
+  unit cannot be told marks them all. The paths the
   delta was denied are saved as recovery state in it
   (`apply_checkpointed_with_recovery`) and do not mark it; reading one again
-  later (a rescan) removes its row, with the live condition. When nothing is outstanding any
-  more (`needs_full_scan`) the mark is lifted by a later, separate write, so
-  an interruption in between only costs the next start a scan. If the store write fails, the live index is still updated,
+  later (a rescan) removes its row, with the live condition. When nothing is
+  outstanding on a unit any more (`State::due`) the mark is lifted by a
+  later, separate write, after a delta from the unit's journal, so an
+  interruption in between only costs the next start a scan of that unit. If the store write fails, the live index is still updated,
   the store is marked failing, and `report` raises `store.write_failed` (key `persist`). While
   failing, incremental writes are skipped (the store no longer mirrors
   memory). Instead, `retry_snapshot` brings the whole store up to date with
   the live index and the journals' names (through `replace_all`, so only what
-  differs is written, with the recovery state and the resumable mark
+  differs is written, with the recovery state and every unit's notes
   recomputed from the live state) on a back-off, until it succeeds (§7.4).
 - `report(&mut State)` publishes the store's two conditions: `store.write_failed`
   (a warning at the first failed write, an error once it has kept failing for
@@ -1254,43 +1273,70 @@ keep the host from starting (§7.4).
 
 ### 5.5 Indexing: `scanner.rs`, `seed.rs`, `journal.rs`, `volume.rs`, `watch.rs`, `metadata.rs`
 
+**`units.rs`: `Unit`** is what is scanned, resumed and settled on its own
+(issue #93): a volume and the roots on it (`units_of`, which groups the
+roots by `volume_root`; a root on no local volume is a unit of its own). Its
+key is the identity of the volume's root, which is also the name the store
+knows a journaled volume by. `unit_of` finds the unit holding a path, and
+`exclusions_of` the exclusions that matter to a unit (inside its roots, or
+holding one).
+
 **`scanner.rs`** is the single indexing worker thread (`compass-scanner`).
 `start_scanner` creates the `WatchSet`, watches the roots that will not have a
-journal *before* the first scan (so nothing is missed during it), and spawns
-the worker. The worker first loads the cached index
-(`Persistence::load_into`), then tries to carry on from the saved state
-(`Scanner::resume`, §7.1), and then runs `scanner_loop`, whose first act is a
-full scan unless the resume succeeded. Each iteration of the loop, every
+journal *before* the first scan (so nothing is missed during it), gives the
+state the units, and spawns the worker. The worker first loads the cached
+index (`Persistence::load_into`), then carries on from the saved state on
+every unit it can (`Scanner::resume`, `resume_unit`, §7.1), and then runs
+`scanner_loop`, whose first act is to scan the units that could not be
+resumed (everything when none could). Each iteration of the loop, every
 200 ms or sooner (at once while a journal has more to give than one poll
 reads):
 
 1. stops if the stop flag is set;
-2. collects triggers: `ScanTrigger::Full` (a rebuild request), watcher paths,
-   and watcher rescan requests;
-3. runs a **full scan** if one was requested, or if 15 minutes have passed
-   and one is due (`periodic_scan_is_due`, §7.3). It first drops the old
-   journals, because they refer to the index being replaced and would keep
-   all of it in memory for as long as the scan runs. When no full scan is
-   due at that 15-minute check, it reads again the paths denied to the
-   service whose retry is due (`retry_unreadable`, §7.3);
-4. **drains the USN journals** every 2 s (up to 64 buffers per poll,
-   committing each with the position it reached). A journal read error means
-   the cursor is no longer valid, so it triggers a full scan with that
-   reason, and sets a `journal.read_failed` error (key `journal-read`) while
-   the scan runs; finishing the scan clears it;
-5. applies **watcher changes** as an incremental scan: deduplicate to the
+2. collects triggers: `ScanTrigger::Full` (a rebuild request: every unit),
+   watcher paths, and watcher rescan requests (every unit the watcher
+   follows, since it does not say which root lost events; never a journaled
+   one);
+3. every 15 minutes, adds what is due (`Scanner::due`, §7.3): the units no
+   journal follows and those with something outstanding. It also reads
+   again the paths denied to the service whose retry is due
+   (`retry_unreadable`, §7.3), except on units about to be scanned;
+4. **scans** what was asked for (a `Plan`: every unit, or some) with
+   `Scanner::rebuild`. The journals of the units scanned are dropped first,
+   because they refer to the index being replaced; the others are kept, and
+   follow their volumes in the new index. Watcher changes on the units
+   scanned are dropped, the others' are still applied;
+5. **drains the USN journals** every 2 s, one volume at a time (up to 64
+   buffers per volume and poll, committing each with the position its volume
+   reached). A journal read error means that volume's cursor is no longer
+   valid: the volume alone is scanned again with that reason, the others
+   keep what they read, and a `journal.read_failed` error (key
+   `journal-read:<unit>`) is shown while the scan runs; finishing it clears
+   it;
+6. applies **watcher changes** as an incremental scan: deduplicate to the
    topmost changed paths, remove each, and re-walk it (or just remove it if it
    no longer exists);
-6. retries a dirty store.
+7. retries a dirty store.
 
-**`seed.rs`** performs full scans (§7.2). `scan_all` marks the scan in
-progress, builds a `Seed` (the new index itself, as an `IndexCell` that the
-volumes' trees are in from the start, plus the scan's conditions, journals and
-incompleteness) via `seed_ntfs` or a plain walk, persists it straight from
-the index together with the journal positions (`publish_seed`, which holds the
-index for reading while `Persistence::replace_all` runs), and swaps it in with
-`finish_full_scan`. Walk results go directly into the seed's index; there is
-no intermediate map of every record.
+**`seed.rs`** performs the scans (§7.2). `scan_units` takes a `Rebuild`: the
+units to scan, the units to keep as they are with their journals, notes and
+recovery state. It marks the scan in progress and builds a `Seed` (the new
+index itself, as an `IndexCell` that the volumes' trees are in from the
+start, plus each scanned unit's outcome, the journals and the denied
+paths). With units to keep (`keep`), the seed starts from their records,
+copied from the live index, and from their file names, which each kept
+journal copies into it (`VolumeJournal::moved_to`, `VolumeTree::copy_into`);
+nothing about them is read from the disk, and they are not replayed while
+the scan runs, so their positions still describe what was copied. The units
+to scan go through `seed_ntfs` (each volume from its MFT, or walked when it
+has no journal) or a plain walk. The seed is persisted straight from the
+index together with the journal positions (`publish_seed`, which holds the
+index for reading while `Persistence::replace_all` runs) and swapped in with
+`finish_full_scan`. With nothing to keep it is a full scan (`whole`). Walk
+results go directly into the seed's index; there is no intermediate map of
+every record. What belongs to no unit any more (a volume no longer indexed)
+is neither kept nor scanned, so it is gone from the index and from the
+store.
 
 What a scan reports, and at which severity (the codes are in §8.1):
 
@@ -1315,13 +1361,14 @@ What a scan reports, and at which severity (the codes are in §8.1):
   change journal (USN unavailable, or the NTFS seed failed and the walk was
   used) is `scan.journal_unavailable`, info: its results are right and the
   watcher keeps them fresh.
-- **Progress.** While the names are published and their metadata is not
+- **Progress.** While a full scan has published the names and their metadata is not
   read yet, `index.metadata_pending` (info).
 
 The scan's summary line ends in `coverage complete` or `coverage incomplete`,
 or `coverage complete but for paths denied to the service` when the only gaps
-are the `unreadable` ones. A scan is saved as resumable (`Notes::resumable`) when it
-left nothing out but those paths and every root is followed through a journal.
+are the `unreadable` ones. A scanned unit is saved as resumable (`UnitNote::resumable`) when
+the scan left nothing out on it but those paths and it is followed through a
+journal.
 
 **`volume.rs`: `VolumeTree`** is one NTFS volume's view of the files the
 search index knows by ID (§3.3), with the Windows side of it. It used to be a
@@ -1379,7 +1426,7 @@ the lock, so searches go on during replay.
 **`journal.rs`: `VolumeJournal`** is one volume's cursor, tree, the sets of
 IDs that could not be placed (`unresolved`) or were skipped for their names
 (`non_unicode`), and the name each in-progress rename started from
-(`renaming`). `replay_journals` reads one buffer per volume, and
+(`renaming`). `replay_journal` reads one buffer of a volume, and
 `apply_usn_change` translates each record:
 
 - the *old-name* half of a rename is remembered in `renaming`; the
@@ -1417,7 +1464,7 @@ IDs that could not be placed (`unresolved`) or were skipped for their names
     (`VolumeTree::clear_records`), since nothing is indexed where it is now;
   - otherwise stat it and upsert the entry. If it is gone it is removed; any
     other error is recorded as a path issue. A directory the service was
-    denied (`State::unreadable_paths`, handed to `replay_journals`) is also
+    denied (`State::unreadable_paths`, handed to `replay_journal`) is also
     walked again in full: a permission change is such a record, and the
     directory's own metadata says nothing about whether it can be read now
     (issue #51).
@@ -1548,9 +1595,10 @@ sequenceDiagram
     Scanner->>Store: open + load_index_while (cached index)
     Scanner->>Host: State::publish_cached
     Scanner->>Store: saved state: notes, checkpoints, names
-    alt resumable and the journals continue
-        Scanner->>Host: State::resume
-        Scanner->>Scanner: replay the journals from the saved positions
+    alt some volumes resumable, their journals continuing
+        Scanner->>Host: State::resume (those volumes)
+        Scanner->>Scanner: scan the other volumes, keeping these
+        Scanner->>Scanner: replay their journals from the saved positions
     else
         Scanner->>Scanner: full scan
     end
@@ -1570,43 +1618,55 @@ during the load ends it within a few thousand rows.
 volume, every name of every file (what the `VolumeTree` follows in the
 index) and the journal position as of the last committed batch (§3.5). The
 saved names are added to the index the cached records were just loaded into
-(`saved_journals` is given the live index cell, and `VolumeTree::restore`
+(`resume_unit` is given the live index cell, and `VolumeTree::restore`
 calls `add_names`): the names find the nodes of the records' paths, and only
 files without a record, those outside the indexed scope, need nodes of their
 own. Reading the journal from that position replays everything that
 changed since, whether the host was running or not, exactly as live replay
-does, so a start need not enumerate the MFT or list a single directory. The
-scanner resumes (`Scanner::resume`, `saved_journals`) only when all of this
-holds; anything else, including any failure on the way, means a full scan:
+does, so a start need not enumerate the MFT or list a single directory.
 
-- the saved state is marked resumable: its last full scan covered everything
-  it could, every root is followed through a journal, and nothing has been
-  left outstanding since (`State::needs_full_scan`, §5.4). Paths the service
-  was denied do not count: they are saved with the index as recovery state
-  (§3.5) and are not a gap a scan could close;
-- its scope note equals the current one: the same roots and exclusions
-  (compared by identity), the same backend, the same format number
-  (`RESUME_FORMAT`, to be raised whenever a change to indexing makes an
-  older saved index unfit to continue from);
-- each volume's journal still continues from the saved position
+Each unit (each volume, §5.5) is resumed on its own (`Scanner::resume`,
+`resume_unit`, issue #93), when all of this holds for it; anything else,
+including any failure on the way, means that unit is scanned:
+
+- its saved note says it may be resumed: its last scan covered everything
+  it could, it is followed through a journal, and nothing has been left
+  outstanding on it since (`State::due`, §5.4). Paths the service was denied
+  do not count: they are saved with the index as recovery state (§3.5) and
+  are not a gap a scan could close;
+- its scope note equals the current one: the same roots on the volume, the
+  same exclusions that matter to them (compared by identity), the same
+  backend, the same format number (`RESUME_FORMAT`, to be raised whenever a
+  change to indexing makes an older saved index unfit to continue from);
+- its journal still continues from the saved position
   (`UsnJournal::continues`): the same journal ID, and a position neither
   older than the journal's first record nor beyond its next one. A journal
-  that was deleted and recreated, or has discarded records since, fails this;
+  that was deleted and recreated, or has discarded records since, fails this,
+  and so does another volume now on the drive letter (it has a journal of
+  its own);
 - the volume's root directory still has the saved file ID;
-- the saved names of each volume can be read, and every root lies on a
-  journaled volume;
+- its saved names can be read;
 - the cached index loaded without error (a failed load leaves the store marked
-  dirty, which rules out resuming, §7.4).
+  dirty, which rules out resuming any unit, §7.4).
+
+A unit that is not resumed is logged with why (`not resuming E:\ from the
+saved index: ...`), and so is a saved unit that is not indexed any more (its
+saved entries are dropped). The units that cannot be resumed (a volume
+without a journal always) are then scanned, keeping the resumed ones as they
+are (§7.2), before the resumed journals are replayed; with none resumed, it
+is a full scan. A unit not indexed any more takes a rebuild that scans
+nothing, which leaves its entries out.
 
 The foreground host never resumes: it has no journals, so it scans at every
 start.
 
-A resumed index counts as scanned as of the previous run's last full scan,
-and stays incomplete, with a `replay` issue, until the journal has been read
-to its end. `State::resume` also restores the saved unreadable paths as the
-path conditions they were (logging `restored N unreadable paths from the
-saved index`), so an index saved with denied paths resumes exactly as
-incomplete as it was, without a scan, and the scanner retries those paths
+A resumed unit counts as scanned as of the previous run's last full scan,
+and the index stays incomplete, with a `replay` issue, until the journals
+have been read to their end and the units that were not resumed have been
+scanned. `State::resume` also restores the resumed units' saved unreadable
+paths as the path conditions they were (logging `restored N unreadable paths
+from the saved index`), so an index saved with denied paths resumes exactly
+as incomplete as it was, without a scan, and the scanner retries those paths
 (§7.3). On a volume with half a million entries a restart is complete
 again in about 1.4 s (1.1 s loading the index, 0.23 s placing the volume's
 saved names in it), against about 10 s for the scan.
@@ -1684,6 +1744,18 @@ scan reconciles them. The watch conditions are re-evaluated by the following
 `WatchSet::sync`, and the store's by `Persistence::report` (§7.4). A full scan
 is cancelled (publishing nothing) if a stop arrives.
 
+**A scan of some units** (issue #93: the units a start could not resume, one
+whose journal could not be read, those due at the periodic check) is the
+same for the units it scans, into an index that starts from the others as
+they are (`seed::keep`, §5.5): their records and file names are copied from
+the live index, and their journals go on from the positions they had. Only
+the scanned units' conditions are settled, and `last_full_scan_unix` is left
+as it was. The names are not published early: the index is served as it was
+until the scan is done, since it has to hold the other units. On the test VM
+copying 1.14 million entries of four volumes took about 2.5 s and the save
+1.7 s, so an exFAT drive of 5,000 files was scanned in 4.3 s while a full
+scan took 34 s (`docs/BENCHMARKS.md`).
+
 ### 7.3 Live updates
 
 | Source | Covers | Granularity |
@@ -1695,22 +1767,24 @@ is cancelled (publishing nothing) if a stop arrives.
 
 The periodic scan is the only thing that notices a change on a root no journal
 covers when a notification is lost, and the only thing that settles
-outstanding conditions. The scanner checks every 15 minutes, and a scan is due
-(`Scanner::periodic_scan_is_due`) when:
+outstanding conditions. The scanner checks every 15 minutes, and scans the
+units that are due (`Scanner::due`), keeping the others as they are (§7.2):
 
-- a root is not followed through a journal (always in foreground mode); or
-- `State::needs_full_scan()`: the last scan did not complete its coverage, a
-  path could not be read for a reason other than denied access, a journal
-  record could not be placed, or a root cannot be watched (a scan can settle
-  these).
+- a unit not followed through a journal (every unit in foreground mode); and
+- the units of `State::due()`: the unit's last scan did not complete its
+  coverage, a path on it could not be read for a reason other than denied
+  access, a journal record on it could not be placed, or one of its roots
+  cannot be watched (a scan can settle these). A gap that belongs to no unit
+  makes them all due.
 
 Paths denied to the service are not a reason. A scan cannot read them until
 someone changes the permissions, and each scan reads the whole volume and
 holds back live updates. They are recovery state, saved with the index (§3.5)
 and restored when it is resumed (§7.1), and the scanner reads just them again
 (`Scanner::retry_unreadable`, with `UnreadableRetry` keeping each path's
-schedule). It runs at the same 15-minute check, when no full scan is due:
-each unreadable path whose retry is due is rescanned (`rescan_into`, without
+schedule). It runs at the same 15-minute check, on every unit the scan then
+due does not read again: each unreadable path whose retry is due is
+rescanned (`rescan_into`, without
 removing what is under it first, since nothing there was read and what the
 journal placed meanwhile is current) and the result is committed as an
 incremental delta. The first retry of a path is an hour after the scanner
@@ -1722,18 +1796,19 @@ user's decision for issues #20 and #49. A permission change on a journaled
 volume is usually seen sooner: its journal record has the denied directory
 walked again at once (§5.5), so the retry is for what no record reports.
 
-Rebuild requests and watcher rescans are unaffected by the retry. When every
-root is followed through its journal and nothing but denied paths is
-outstanding, a scan would find nothing new, at the price of reading the whole
-volume again and holding back live updates meanwhile, so none runs: a healthy
-installed service scans once, when it is first started, and from then on only
-follows the journal, across restarts too (§7.1). An index whose only gaps are
-denied paths counts as healthy in this sense, though it answers `complete =
-false` (§8).
+Rebuild requests and watcher rescans are unaffected by the retry. When a
+unit is followed through its journal and nothing but denied paths is
+outstanding on it, a scan would find nothing new, at the price of reading the
+whole volume again and holding back live updates meanwhile, so none runs: a
+healthy installed service scans each volume once, when it is first indexed,
+and from then on only follows its journal, across restarts too (§7.1),
+whatever another volume needs. An index whose only gaps are denied paths
+counts as healthy in this sense, though it answers `complete = false` (§8).
 
 Both incremental sources produce a `Delta`, committed through `commit_delta`
-(store first, then index). Watcher overflow or errors, and journal read
-failures, escalate to a full scan; a journal read failure shows as the
+(store first, then index). Watcher overflow or errors escalate to a scan of the
+watched units, and a journal read failure to a scan of its volume; the latter
+shows as the
 `journal.read_failed` error until that scan finishes.
 
 **A directory that moves** is the one change a journal record makes to more
@@ -1806,9 +1881,9 @@ When a stop arrives (SCM Stop/Shutdown or Ctrl+C):
 
 `complete` is derived from the conditions (§8.1). `State::complete()` is
 
-> not indexing, **and** the last full scan finished with full coverage, **and**
-> no condition of severity warning or above is outstanding, except the
-> store's (codes that start with `store.`).
+> not indexing, **and** the last scan of every unit (every volume, §5.5)
+> finished with full coverage, **and** no condition of severity warning or
+> above is outstanding, except the store's (codes that start with `store.`).
 
 Where "outstanding" covers the last scan's conditions, the category
 conditions (`issues`) and the per-path ones (`path_issues`). In terms of the
@@ -1817,11 +1892,12 @@ sources:
 - a full scan is not running, the cached index is not loading (`cache`) and a
   resumed index is not catching up with the journal (`replay`): that is
   *indexing*;
-- the last full scan was complete (`scan_complete`);
+- the last scan of each unit was complete (`State::scans`; a resumed unit
+  counts as scanned);
 - there is no unresolved path condition (for example "metadata unavailable
   for …") and no category condition of severity warning or above: a root
   that cannot be watched (`watch:`), changed entries that could not be placed
-  (`journal:`), a journal that could not be read (`journal-read`).
+  (`journal:`), a journal that could not be read (`journal-read:`).
 
 Two kinds of condition never count. **Info** (a policy, or progress that
 `indexing` already reports): names skipped for not being Unicode, a volume
@@ -1830,12 +1906,12 @@ followed without its journal, the metadata still being read. **The store's**
 copy on disk is not (user decision, issue #20; §7.4).
 
 **Completeness is not resume safety.** `complete` says whether searches may
-miss something; `State::needs_full_scan()` says whether a scan could settle
-something, which is also what decides whether a saved index may be resumed
-from (§5.4). A path denied to the service makes `complete` false but asks for
-no scan and does not stop a resume: it is saved as recovery state, restored
-when the index is resumed, and retried on its own (§7.3). Every other gap
-asks for a scan and stops a resume.
+miss something; `State::due()` says which units a scan could settle
+something on, which is also what decides whether a unit's saved state may be
+resumed (§5.4). A path denied to the service makes `complete` false but asks
+for no scan and does not stop a resume: it is saved as recovery state,
+restored when its unit is resumed, and retried on its own (§7.3). Every other
+gap asks for a scan of its unit and stops that unit's resume.
 
 How conditions clear:
 
@@ -1849,11 +1925,12 @@ How conditions clear:
   established, every record that could not be placed has been placed or its
   file deleted, a store write succeeds (`store.corrupt`: once the replacement
   database holds the whole index), the replay catches up, the cache is loaded.
-- **A full scan** reconciles everything except the watch and store
-  conditions, which are re-evaluated by their owners (`WatchSet::sync`,
-  `Persistence::report`). It also clears `journal.read_failed`, since the
-  scan is the recovery. What it could not read is what is left: its denied
-  paths become the path conditions afresh.
+- **A scan** reconciles everything on the units it scans except the watch
+  and store conditions, which are re-evaluated by their owners
+  (`WatchSet::sync`, `Persistence::report`); a full scan, everything but
+  those. It also clears `journal.read_failed` for the volume it scans, since
+  the scan is the recovery. What it could not read is what is left: its
+  denied paths become the path conditions afresh.
 
 Replies also say whether the index is **indexing** (`State::indexing`): a
 full scan is running, or the `cache` or `replay` condition is present. That is
@@ -1919,10 +1996,10 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `scan.journal_unavailable` | info | A volume or root is scanned and followed without its change journal (USN unavailable, or the NTFS seed failed and the walk was used); the watcher and periodic scans keep it fresh. |
 | `index.loading` | info | The cached index is being read; results are not available yet. |
 | `index.replaying` | info | A resumed index is catching up with the changes made since Compass last ran. |
-| `index.metadata_pending` | info | The names are searchable; their metadata is still being read by the running full scan. |
+| `index.metadata_pending` | info | The names are searchable; their metadata is still being read by the running full scan (a scan of some volumes publishes nothing early). |
 | `watch.unavailable` | warning | A root that needs watching cannot be watched, so changes there are noticed only by the periodic scan. |
 | `journal.unplaceable` | warning | Changed entries the journal reported could not be placed, so the index may be stale there; the next periodic scan reconciles them. Counts the entries. |
-| `journal.read_failed` | error | A change journal could not be read; the cursor is no longer valid and a full scan follows, which clears the condition. |
+| `journal.read_failed` | error | A change journal could not be read; the cursor is no longer valid and a scan of that volume follows, which clears the condition. |
 | `store.write_failed` | warning, then error | The index could not be saved (or the cache could not be loaded). A warning at the first failed write, retried on a back-off; an error when it has kept failing for 10 minutes with changes unsaved. Cleared when a save succeeds. Never makes the index incomplete (§7.4). |
 | `store.corrupt` | warning | An unusable database was set aside as `index.db.bad` and is being rebuilt. Cleared once the replacement holds the whole index. Never makes the index incomplete (§7.4). |
 | `host.data_directory` | fatal | Logged as the service stops (exit code 2), never sent: the data directory cannot be created or protected. |
@@ -2025,7 +2102,7 @@ module):
 | --- | --- |
 | core | The compiled query (the bit-parallel edit distance against the table distance on random strings, each kind of edit, patterns longer than a word, stems and extensions against the standard library, the literal text wildcards require, including alternatives and unreadable patterns), that wildcard, extension and stem-signature candidates lose no match against a check of every record, one case folding for every kind of query, bounded growth after trimming, substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, exact path rebuilding (separators, `C:\` and `/` roots, UNC), component identity (case, separators, final sigma), in-place metadata refreshes, pruning and compaction, batched directory removal and re-creation, tree-based and case-sensitive `--under`, early stop at the limit, posting-list encoding, seeking and intersection, SQLite round trips, identity-keyed upserts, range deletes, schema replacement, write-ahead-log mode, store faults (a corrupt file, a newer schema) against environment failures, a cancelled load, volume state saved with the entries and moved by each batch, files known by ID (found at the nodes their records use, a renamed directory taking its names and records along, a parent named before it is known and placed later, every name of a hard-linked file kept until each is removed, a record inserted with its file ID, names that differ only in case, files surviving the removal of their records and compaction, names added in any order), and the differential save (an empty store round trip, only changed rows written, only changed files' names rewritten, notes no longer given removed, the result equal to the index after random changes, the fallback to a rewrite), the recovery state (saved with an index, following removals and upserts by path identity, none from a plain save), and the conditions (the serialized form, an unknown severity reading as a warning, a reply without `conditions` reading as legacy warnings, and every code being in the table of §8.1). Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
 | windows | USN record parsing (including malformed and unpaired-surrogate records), a root's own file reference (and none for a root that is a junction), file layout parsing (only files with several names, never a DOS alias, names past the buffer), the `FSCTL_*` codes against the Windows SDK, when a journal continues from a cursor, file-ID resolution, the batch directory listing (file references, hard links sharing an ID, listed metadata against a metadata read, metadata by file ID, directories larger than one buffer, paths beyond `MAX_PATH`), walker exclusions (case-insensitive, below a directory), symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus two ignored live NTFS tests that need elevation (enumeration and the journal; the file layout's names of a hard link). |
-| service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, that denied paths leave the index incomplete but resumable and settle when read, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the per-path schedule of the denied-path retry, a resumed index getting its saved unreadable paths back, denied paths saved as recovery state by a delta without marking the index not resumable, denied files saved as the unlisted folder that holds them, the host's exit code and code per cause, tree derivation over the index, hard-link bookkeeping (names adopted from the file layout only for known files), entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and the resumable mark, partial publishes, indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file, a file whose other name is outside the roots read from the file, names directly in a root not taken for second names), the scope note, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
+| service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, that denied paths leave the index incomplete but resumable and settle when read, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the per-path schedule of the denied-path retry, a resumed index getting its saved unreadable paths back, denied paths saved as recovery state by a delta without marking the index not resumable, denied files saved as the unlisted folder that holds them, the host's exit code and code per cause, tree derivation over the index, hard-link bookkeeping (names adopted from the file layout only for known files), entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and their unit's resumable mark, partial publishes, units (roots grouped by volume, the exclusions that matter to one, what is due and what a scan settles unit by unit, a resumed unit complete while another is still to be scanned, a scan of one unit keeping the others as they were, a tree copied into another index, something outstanding on one unit marking only it, scan plans), indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file, a file whose other name is outside the roots read from the file, names directly in a root not taken for second names), the scope note of a unit, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | log | The size cap and rotation to one old copy, and the line format with and without a code. |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. The setup program's hidden operations, and that `compass service` does not take them. |
 | compass-ui | `shell`: the identifier and main binary name in `tauri.conf.json` are the ones `compass_service::startup` uses. `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, only the newest waiting search and the newest waiting probe run (a search first), a probe tells an unreachable service from one that answers by the error's type, and a probe's reply serializes flat. `layout`: placement and fitting at several screen sizes and scales, and the alert's height and placement. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
@@ -2088,15 +2165,20 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   discarded records while stopped and while running, swapped drive letters,
   an exFAT volume, and volumes detached and attached again. The smoke test
   covers foreground mode only.
-- **Recovery is not per volume, and roots are fixed at the start.** One root
-  without a journal makes every start, and every periodic check, a full scan
-  of all volumes; a journal read failure on one volume rescans them all; a
-  volume that goes away while running leaves the index incomplete, and one
-  that arrives is not indexed until a restart. Compass does not create a
-  missing journal. Issues #93, #94 and #95.
-- **Live updates wait for a running full scan** to finish (about 10 s
-  for a 500k-entry drive). Full scans are rare now: the first start, a rebuild, a
-  lost journal, a changed configuration, or something outstanding.
+- **Roots are fixed at the start.** A volume that goes away while running
+  leaves the index incomplete, with its volume due at every periodic check,
+  and one that arrives is not indexed until a restart (issue #94). Compass
+  does not create a missing journal, so a new NTFS volume without one is
+  walked and watched (issue #95).
+- **A scan of some volumes still copies the others.** Recovery is per
+  volume (issue #93), but the kept volumes are copied into the new index, a
+  cost that grows with everything indexed (about 2.5 s for 1.14 million
+  entries), and the save then compares every stored row.
+- **Live updates wait for a running scan** to finish (about 10 s
+  for a 500k-entry drive, a few seconds for a scan of a small volume). Full
+  scans are rare now: the first start, a rebuild, a changed format, or
+  everything outstanding; a scan of one volume follows a lost journal, a
+  changed configuration of that volume, or something outstanding on it.
 - **A full scan still reads the whole store.** It writes only what differs
   from the index (`Store::save_index`, §3.5), but it reads every stored row
   and looks its path up in the index, and a first save, or one after more
@@ -2134,10 +2216,9 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   authorization must not inherit the "everyone sees every filename" decision.
 
 Planned work and its priorities are GitHub issues in the project "Compass'
-features": among them #38 (open files' sizes), #39 (volume identity), #93
-(per-volume recovery), #94 (volumes that come and go), #95 (creating missing
-journals), #41 (readiness detail), #43 (memory), #46 (Linux) and #47 (content
-search).
+features": among them #38 (open files' sizes), #39 (volume identity), #94
+(volumes that come and go), #95 (creating missing journals), #41 (readiness
+detail), #43 (memory), #46 (Linux) and #47 (content search).
 
 ---
 

@@ -3,7 +3,7 @@
 use super::delta::{rescan_into, Delta};
 use super::metadata::entry_from_path;
 use super::scope::{identity, path_is_under, Scope};
-use super::state::{SharedState, JOURNAL_ISSUE, NON_UNICODE_NOTICE};
+use super::state::{IndexCell, SharedState, JOURNAL_ISSUE, NON_UNICODE_NOTICE};
 use super::volume::{Link, Unplaced, VolumeTree};
 use anyhow::{Context, Result};
 use compass_core::condition::code;
@@ -55,6 +55,15 @@ impl VolumeJournal {
             saved: Some(cursor),
             ..Self::new(volume, cursor, tree)
         }
+    }
+
+    /// This journal, following its volume in `index` instead, a new index
+    /// that already holds the volume's records as they are now (see
+    /// `VolumeTree::copy_into`). Its position, the renames in progress and
+    /// what could not be placed are kept: nothing about the volume changed.
+    pub(super) fn moved_to(mut self, index: IndexCell) -> Self {
+        self.tree = self.tree.copy_into(index);
+        self
     }
 
     /// Root of the volume this journal belongs to.
@@ -112,31 +121,33 @@ impl VolumeJournal {
     }
 }
 
-/// Read one buffer from every journal; returns the delta and whether any
-/// cursor moved (more records may follow). `denied` holds the identity
-/// keys of the folders that could not be read because access was denied
+/// Read one buffer from `journal`; returns the delta and whether the cursor
+/// moved (more records may follow). `denied` holds the identity keys of the
+/// folders that could not be read because access was denied
 /// (`State::unreadable_paths`): a record about one of them has it read
 /// again in full, since a permission change is such a record.
-pub(super) fn replay_journals(
-    journals: &mut [VolumeJournal],
+///
+/// One volume at a time, so that each volume's delta is committed with its
+/// own position: a read that fails leaves this journal as it was (nothing
+/// of the buffer is applied) and every other volume's progress saved, and
+/// only this volume has to be scanned again.
+pub(super) fn replay_journal(
+    journal: &mut VolumeJournal,
     scope: &Scope,
     denied: &HashSet<String>,
 ) -> Result<(Delta, bool)> {
     let mut delta = Delta::default();
-    let mut cursors_moved = false;
-    for journal in journals {
-        let before = journal.cursor;
-        let changes = replay_usn_journal(&journal.volume, &mut journal.cursor)
-            .with_context(|| format!("replay USN journal for {}", journal.volume.display()))?;
-        cursors_moved |= journal.cursor != before;
-        // Every record in one buffer was written before the buffer was
-        // read, so one metadata read per unmoved file reflects them all.
-        let mut stat_cache = HashSet::new();
-        for change in changes {
-            apply_usn_change(journal, &change, scope, &mut delta, &mut stat_cache, denied);
-        }
+    let before = journal.cursor;
+    let changes = replay_usn_journal(&journal.volume, &mut journal.cursor)
+        .with_context(|| format!("replay USN journal for {}", journal.volume.display()))?;
+    let moved = journal.cursor != before;
+    // Every record in one buffer was written before the buffer was read,
+    // so one metadata read per unmoved file reflects them all.
+    let mut stat_cache = HashSet::new();
+    for change in changes {
+        apply_usn_change(journal, &change, scope, &mut delta, &mut stat_cache, denied);
     }
-    Ok((delta, cursors_moved))
+    Ok((delta, moved))
 }
 
 /// Translate one journal record into tree and index changes. Records are
@@ -1052,9 +1063,10 @@ mod tests {
         };
         assert!(journal.unsaved());
         let mut persistence = Persistence::new(Store::in_memory().unwrap());
+        let key = VolumeJournal::volume_key(journal.volume());
+        let units = unit_notes(&journal, true);
         let notes = Notes {
-            scope: "everything",
-            resumable: true,
+            units: &units,
             full_scan_unix: Some(42),
             recovery: &[],
         };
@@ -1071,9 +1083,9 @@ mod tests {
         assert!(!journal.unsaved());
 
         let saved = persistence.saved().unwrap();
-        assert!(saved.resumable);
-        assert_eq!(saved.scope, "everything");
+        assert_eq!(saved.units, units);
         assert_eq!(saved.full_scan_unix, Some(42));
+        assert_eq!(saved.checkpoints[0].volume, key);
         assert_eq!(saved.checkpoints[0].next_usn, 1_234);
         assert_eq!(saved.checkpoints[0].root_id, ROOT_ID);
         let restored = saved_tree(&mut persistence, &journal);
@@ -1086,37 +1098,44 @@ mod tests {
         );
         assert_eq!(restored.links(FILE).len(), 2);
 
-        // A scan that left something out, or indexed nothing through a
-        // journal, is not to be resumed.
-        let incomplete = Notes {
-            resumable: false,
-            ..notes
-        };
+        // A scan that left something out on the volume: not to be resumed.
+        let incomplete = unit_notes(&journal, false);
         persistence
             .replace_all(
                 &read_index(&index),
                 std::slice::from_mut(&mut journal),
-                &incomplete,
+                &Notes {
+                    units: &incomplete,
+                    ..notes
+                },
             )
             .unwrap();
-        assert!(!persistence.saved().unwrap().resumable);
-        let complete = Notes {
-            scope: "everything",
-            resumable: true,
-            full_scan_unix: Some(42),
-            recovery: &[],
-        };
+        assert!(!persistence.saved().unwrap().units[&key].resumable);
+        // Saved without its journal, the volume has no position to resume
+        // from.
         persistence
-            .replace_all(&read_index(&index), &mut [], &complete)
+            .replace_all(&read_index(&index), &mut [], &notes)
             .unwrap();
-        let saved = persistence.saved().unwrap();
-        assert!(!saved.resumable && saved.checkpoints.is_empty());
+        assert!(persistence.saved().unwrap().checkpoints.is_empty());
+    }
+
+    /// The notes of `journal`'s volume as the one unit, resumable or not.
+    fn unit_notes(
+        journal: &VolumeJournal,
+        resumable: bool,
+    ) -> crate::windows::persistence::UnitNotes {
+        let note = crate::windows::persistence::UnitNote {
+            scope: "everything".into(),
+            resumable,
+        };
+        std::collections::BTreeMap::from([(VolumeJournal::volume_key(journal.volume()), note)])
     }
 
     #[test]
     fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
         use crate::windows::persistence::{commit_delta, Notes, Persistence};
-        use crate::windows::state::State;
+        use crate::windows::state::{State, UnitScan};
+        use crate::windows::units::Unit;
         use compass_core::Store;
         use std::sync::{Arc, RwLock};
 
@@ -1124,23 +1143,36 @@ mod tests {
         let a = temp.0.join("one").join("a.txt");
         let b = temp.0.join("two").join("b.txt");
         let roots = vec![temp.0.clone()];
+        let key = VolumeJournal::volume_key(journal.volume());
+        let units = vec![Unit {
+            key: key.clone(),
+            volume: journal.volume().to_path_buf(),
+            roots: roots.clone(),
+        }];
         let shared = Arc::new(RwLock::new(State::new(Vec::new())));
-        shared
-            .write()
-            .unwrap()
-            .finish_full_scan(crate::windows::state::FullScan {
+        {
+            let mut state = shared.write().unwrap();
+            state.set_units(units.clone());
+            state.finish_full_scan(crate::windows::state::FullScan {
                 // As after a scan: the state serves the index the journal
                 // follows its volume in.
                 index: journal.tree.index_cell(),
-                conditions: Vec::new(),
-                complete: true,
+                scanned: vec![(
+                    key.clone(),
+                    UnitScan {
+                        complete: true,
+                        conditions: Vec::new(),
+                    },
+                )],
+                whole: true,
                 unreadable: Vec::new(),
                 rescan_reason: None,
             });
+        }
         let mut persistence = Persistence::new(Store::in_memory().unwrap());
+        let saved_units = unit_notes(&journal, true);
         let notes = Notes {
-            scope: "everything",
-            resumable: true,
+            units: &saved_units,
             full_scan_unix: Some(42),
             recovery: &[],
         };
@@ -1152,6 +1184,8 @@ mod tests {
                 &notes,
             )
             .unwrap();
+        let resumable =
+            |persistence: &mut Persistence| persistence.saved().unwrap().units[&key].resumable;
 
         // A batch that adds a hard link: the entries, the file's names and
         // the position are saved together.
@@ -1165,13 +1199,12 @@ mod tests {
             &mut persistence,
             delta,
             std::slice::from_mut(&mut journal),
-            true,
+            &units,
         );
         assert!(!journal.unsaved());
         assert_eq!(shared.read().unwrap().status().indexed_entries, 2);
-        let saved = persistence.saved().unwrap();
-        assert!(saved.resumable);
-        assert_eq!(saved.checkpoints[0].next_usn, 2_000);
+        assert!(resumable(&mut persistence));
+        assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 2_000);
         assert_eq!(saved_tree(&mut persistence, &journal).links(FILE).len(), 2);
 
         // Nothing read, nothing changed: nothing to save.
@@ -1180,7 +1213,7 @@ mod tests {
             &mut persistence,
             Delta::default(),
             std::slice::from_mut(&mut journal),
-            true,
+            &units,
         );
         assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 2_000);
 
@@ -1200,16 +1233,17 @@ mod tests {
             &mut persistence,
             delta,
             std::slice::from_mut(&mut journal),
-            true,
+            &units,
         );
         assert_eq!(shared.read().unwrap().status().indexed_entries, 0);
         assert!(saved_tree(&mut persistence, &journal)
             .links(FILE)
             .is_empty());
-        assert!(persistence.saved().unwrap().resumable);
+        assert!(resumable(&mut persistence));
 
         // A record that cannot be placed leaves the index possibly missing
-        // a change: the saved state is no longer one to resume from.
+        // a change: the volume's saved state is no longer one to resume
+        // from.
         let lost = file(60, BOGUS_ID, "lost.txt", usn_reason::FILE_CREATE);
         let delta = apply_all(&mut journal, &roots, &[lost]);
         assert!(delta.is_empty() && journal.has_unresolved());
@@ -1219,16 +1253,22 @@ mod tests {
             &mut persistence,
             delta,
             std::slice::from_mut(&mut journal),
-            true,
+            &units,
         );
-        let saved = persistence.saved().unwrap();
-        assert!(!saved.resumable);
-        assert_eq!(saved.checkpoints[0].next_usn, 4_000);
+        assert!(!resumable(&mut persistence));
+        assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 4_000);
         assert_eq!(saved_tree(&mut persistence, &journal).links(60).len(), 1);
 
-        // That file is deleted: nothing is outstanding any more, and the
-        // saved state may be resumed from again. Not, though, when some
-        // root is not followed through a journal.
+        // Changes from no journal leave the mark alone.
+        let mut watched = Delta::default();
+        watched.upsert(crate::test_support::entry(
+            &temp.0.join("w.txt").to_string_lossy(),
+        ));
+        commit_delta(&shared, &mut persistence, watched, &mut [], &units);
+        assert!(!resumable(&mut persistence));
+
+        // That file is deleted: nothing is outstanding on the volume any
+        // more, and it may be resumed again.
         let deleted = file(60, BOGUS_ID, "lost.txt", usn_reason::FILE_DELETE);
         let delta = apply_all(&mut journal, &roots, &[deleted]);
         journal.cursor.next_usn = 5_000;
@@ -1237,20 +1277,10 @@ mod tests {
             &mut persistence,
             delta,
             std::slice::from_mut(&mut journal),
-            false,
+            &units,
         );
-        assert!(!persistence.saved().unwrap().resumable);
-        journal.cursor.next_usn = 6_000;
-        commit_delta(
-            &shared,
-            &mut persistence,
-            Delta::default(),
-            std::slice::from_mut(&mut journal),
-            true,
-        );
-        let saved = persistence.saved().unwrap();
-        assert!(saved.resumable);
-        assert_eq!(saved.checkpoints[0].next_usn, 6_000);
+        assert!(resumable(&mut persistence));
+        assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 5_000);
     }
 
     #[test]
@@ -1408,11 +1438,11 @@ mod tests {
         let volume = volume_root(&temp.0).unwrap();
         let root_id = file_reference_number(&volume).unwrap();
         let cursor = query_usn_cursor(&volume).unwrap();
-        let mut journals = vec![VolumeJournal::new(
+        let mut journal = VolumeJournal::new(
             volume.clone(),
             cursor,
             VolumeTree::new(volume.clone(), root_id),
-        )];
+        );
         let roots = vec![temp.0.clone()];
         let scope = Scope {
             roots: &roots,
@@ -1427,10 +1457,10 @@ mod tests {
         let mut check = |step: &str, index: &mut SearchIndex| {
             let target = query_usn_cursor(&volume).unwrap().next_usn;
             for _ in 0..4096 {
-                let (delta, _) = replay_journals(&mut journals, &scope, &HashSet::new()).unwrap();
+                let (delta, _) = replay_journal(&mut journal, &scope, &HashSet::new()).unwrap();
                 let parts = delta.finish();
                 index.apply_changes(parts.upserts, &parts.removals);
-                if journals[0].cursor.next_usn >= target {
+                if journal.cursor.next_usn >= target {
                     break;
                 }
             }
@@ -1562,8 +1592,14 @@ mod tests {
         let shared = Arc::new(RwLock::new(State::new(Vec::new())));
         shared.write().unwrap().finish_full_scan(FullScan {
             index: Arc::clone(&index),
-            conditions: Vec::new(),
-            complete: true,
+            scanned: vec![(
+                String::new(),
+                crate::windows::state::UnitScan {
+                    complete: true,
+                    conditions: Vec::new(),
+                },
+            )],
+            whole: true,
             unreadable: Vec::new(),
             rescan_reason: None,
         });

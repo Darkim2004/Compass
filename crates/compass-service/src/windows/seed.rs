@@ -2,11 +2,13 @@
 
 use super::journal::VolumeJournal;
 use super::metadata::entry_from_path;
-use super::persistence::{Notes, Persistence};
-use super::scope::{path_eq, path_is_under, Scope};
-use super::state::{read_index, write_index, FullScan, IndexCell, SharedState};
+use super::persistence::{Notes, Persistence, UnitNote, UnitNotes};
+use super::scope::{path_is_under, Scope};
+use super::state::{
+    new_index_cell, read_index, write_index, FullScan, IndexCell, SharedState, UnitScan,
+};
+use super::units::Unit;
 use super::volume::{index_snapshot, VolumeTree};
-use super::watch::watch_targets;
 use crate::log;
 use compass_core::condition::code;
 use compass_core::{attribute, Condition, Entry, SearchIndex, Severity, VolumeId};
@@ -14,96 +16,223 @@ use compass_windows::{
     enumerate_linked_names, enumerate_volume, query_usn_cursor, volume_root, FileIdReader,
     NtfsRecord,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// A full scan in progress. Results go straight into the index that will
-/// be published, so no intermediate copy of every record is kept. The
+/// A scan in progress. Results go straight into the index that will be
+/// published, so no intermediate copy of every record is kept. The
 /// volumes' trees note their files in the same index, which is why it is
-/// shared from the start.
+/// shared from the start. A scan of some units starts from the others,
+/// copied as they are (`keep`).
 #[derive(Default)]
 struct Seed {
     index: IndexCell,
-    /// Warnings make the scan incomplete (`incomplete` says so); info
-    /// conditions do not.
+    /// What the unit being scanned found so far. Warnings make it
+    /// incomplete (`incomplete` says so); info conditions do not.
     conditions: Vec<Condition>,
     /// The paths the scan could not read because access was denied, each
     /// with its path: recovery state, not a reason to rescan (issue #49).
     unreadable: Vec<Condition>,
     journals: Vec<VolumeJournal>,
     incomplete: bool,
+    /// What each unit scanned so far found, by the unit's key.
+    scanned: Vec<(String, UnitScan)>,
 }
 
-/// Rebuild the whole index. Returns `None`, publishing nothing, when a
-/// stop request cancelled the scan.
-pub(super) fn scan_all(
+impl Seed {
+    /// The unit `key` is done: what was found since the last one is its.
+    fn finish_unit(&mut self, key: &str) {
+        let scan = UnitScan {
+            complete: !std::mem::take(&mut self.incomplete),
+            conditions: std::mem::take(&mut self.conditions),
+        };
+        self.scanned.push((key.to_owned(), scan));
+    }
+}
+
+/// What a scan is to do: scan the units in `scan`, and keep those in `keep`
+/// as they are. With nothing to keep it is a full scan.
+pub(super) struct Rebuild<'a> {
+    pub(super) scan: &'a [Unit],
+    pub(super) keep: &'a [Unit],
+    /// The journals of the units kept that are followed through one.
+    pub(super) journals: Vec<VolumeJournal>,
+    /// The kept units' notes and recovery state, as the live state has
+    /// them: they are saved again with the scan.
+    pub(super) kept_notes: UnitNotes,
+    pub(super) kept_recovery: Vec<Condition>,
+    /// What is indexed on each unit to scan and how, by the unit's key
+    /// (`UnitNote::scope`).
+    pub(super) scope_notes: BTreeMap<String, String>,
+    /// When the last full scan finished, which a scan of some units leaves
+    /// as it was.
+    pub(super) last_full_scan_unix: Option<i64>,
+}
+
+/// Scan the units `rebuild.scan` into a new index that holds the others as
+/// they were, and publish it. Returns every unit's journal (the kept ones
+/// follow their volumes in the new index), or `None`, publishing nothing,
+/// when a stop request cancelled the scan.
+pub(super) fn scan_units(
     shared: &SharedState,
     persistence: &mut Persistence,
     scope: &Scope,
-    scope_note: &str,
+    rebuild: Rebuild<'_>,
     ntfs_enabled: bool,
     rescan_reason: Option<String>,
 ) -> Option<Vec<VolumeJournal>> {
     let started = Instant::now();
+    let whole = rebuild.keep.is_empty();
+    let what = if whole {
+        "full scan".to_owned()
+    } else {
+        let volumes: Vec<String> = rebuild
+            .scan
+            .iter()
+            .map(|unit| unit.volume.display().to_string())
+            .collect();
+        match volumes.is_empty() {
+            true => "rebuild of the kept volumes".to_owned(),
+            false => format!("scan of {}", volumes.join(", ")),
+        }
+    };
     match &rescan_reason {
-        Some(reason) => log::info(&format!("full scan started: {reason}")),
-        None => log::info("full scan started"),
+        Some(reason) => log::info(&format!("{what} started: {reason}")),
+        None => log::info(&format!("{what} started")),
     }
     if let Ok(mut state) = shared.write() {
         state.begin_full_scan();
     }
-    let mut seed = if ntfs_enabled {
-        seed_ntfs(shared, scope)
-    } else {
-        // Walk order is kept, so results list in a stable order.
-        let mut seed = Seed::default();
-        seed_portable(scope.roots, scope, &mut seed);
-        seed
-    };
-    if scope.cancelled() {
-        log::info("full scan cancelled by stop request");
+    let mut seed = Seed::default();
+    if !whole && !keep(shared, &mut seed, rebuild.keep, rebuild.journals, scope) {
+        log::info(&format!("{what} cancelled by stop request"));
         return None;
     }
-    if scope.roots.is_empty() {
+    if ntfs_enabled {
+        seed_ntfs(shared, scope, rebuild.scan, whole, &mut seed);
+    } else {
+        // Walk order is kept, so results list in a stable order.
+        for unit in rebuild.scan {
+            seed_portable(&unit.roots, scope, &mut seed);
+            seed.finish_unit(&unit.key);
+        }
+    }
+    if scope.cancelled() {
+        log::info(&format!("{what} cancelled by stop request"));
+        return None;
+    }
+    if whole && scope.roots.is_empty() {
         seed.conditions.push(Condition::warning(
             code::SCAN_NO_ROOTS,
             "no scan roots are configured or available",
         ));
         seed.incomplete = true;
+        seed.finish_unit("");
     }
-    // A later start may resume from this scan if it left nothing out but
-    // the paths it was denied (saved with it) and every root is followed
+    // A later start may resume a scanned unit if the scan left nothing out
+    // on it but the paths it was denied (saved with it) and it is followed
     // through a journal from here on.
-    let resumable = !seed.incomplete
-        && !seed.journals.is_empty()
-        && watch_targets(scope.roots, &seed.journals, ntfs_enabled).is_empty();
-    let unreadable = seed.unreadable.clone();
+    let mut units = rebuild.kept_notes;
+    for (key, scanned) in seed.scanned.iter().filter(|(key, _)| !key.is_empty()) {
+        let journaled = seed.journals.iter().any(|journal| {
+            VolumeJournal::volume_key(journal.volume()) == *key && !journal.has_unresolved()
+        });
+        units.insert(
+            key.clone(),
+            UnitNote {
+                scope: rebuild.scope_notes.get(key).cloned().unwrap_or_default(),
+                resumable: scanned.complete && journaled,
+            },
+        );
+    }
+    let mut recovery = rebuild.kept_recovery;
+    recovery.extend(seed.unreadable.iter().cloned());
     let notes = Notes {
-        scope: scope_note,
-        resumable,
-        full_scan_unix: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .map(|elapsed| elapsed.as_secs() as i64),
-        recovery: &unreadable,
+        units: &units,
+        full_scan_unix: if whole {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|elapsed| elapsed.as_secs() as i64)
+        } else {
+            rebuild.last_full_scan_unix
+        },
+        recovery: &recovery,
     };
     Some(publish_seed(
         shared,
         persistence,
         seed,
         &notes,
+        whole,
+        &what,
         rescan_reason,
         started,
     ))
 }
 
+/// Start the seed from the units kept as they are: their records, copied
+/// from the live index, and for each unit followed through a journal the
+/// names the journal follows it by, which the journal then follows in the
+/// seed's index. Nothing is read from the disk. The kept journals are not
+/// replayed during the scan (the scanner thread is busy with it), so their
+/// positions still describe what was copied. Returns false when a stop
+/// request ended it.
+fn keep(
+    shared: &SharedState,
+    seed: &mut Seed,
+    units: &[Unit],
+    journals: Vec<VolumeJournal>,
+    scope: &Scope,
+) -> bool {
+    let started = Instant::now();
+    let Ok(live) = shared.read().map(|state| state.index_cell()) else {
+        return true;
+    };
+    let mut copied = 0usize;
+    let index: SearchIndex = read_index(&live)
+        .active_entries()
+        .take_while(|_| {
+            copied += 1;
+            !copied.is_multiple_of(4096) || !scope.cancelled()
+        })
+        .filter(|entry| {
+            units
+                .iter()
+                .any(|unit| unit.contains(Path::new(&entry.path)))
+        })
+        .collect();
+    if scope.cancelled() {
+        return false;
+    }
+    let kept = index.len();
+    seed.index = new_index_cell(index);
+    for journal in journals {
+        if scope.cancelled() {
+            return false;
+        }
+        seed.journals
+            .push(journal.moved_to(Arc::clone(&seed.index)));
+    }
+    log::info(&format!(
+        "kept {kept} entries of {} other volumes in {:.1?}",
+        units.len(),
+        started.elapsed()
+    ));
+    true
+}
+
 /// Persist and publish a finished scan, returning its journals.
+#[allow(clippy::too_many_arguments)] // The scan and how to describe it.
 fn publish_seed(
     shared: &SharedState,
     persistence: &mut Persistence,
     seed: Seed,
     notes: &Notes<'_>,
+    whole: bool,
+    what: &str,
     rescan_reason: Option<String>,
     started: Instant,
 ) -> Vec<VolumeJournal> {
@@ -122,16 +251,18 @@ fn publish_seed(
         persisting.elapsed()
     ));
     let warning_count = seed
-        .conditions
+        .scanned
         .iter()
+        .flat_map(|(_, scanned)| &scanned.conditions)
         .filter(|condition| condition.severity >= Severity::Warning)
         .count()
         + seed.unreadable.len();
+    let incomplete = seed.scanned.iter().any(|(_, scanned)| !scanned.complete);
     let unreadable = !seed.unreadable.is_empty();
     let scan = FullScan {
         index: seed.index,
-        conditions: seed.conditions,
-        complete: !seed.incomplete,
+        scanned: seed.scanned,
+        whole,
         unreadable: seed.unreadable,
         rescan_reason,
     };
@@ -140,10 +271,9 @@ fn publish_seed(
         persistence.report(&mut state);
     }
     log::info(&format!(
-        "full scan finished in {:.1?}: {indexed} entries, {warning_count} warnings, \
-         coverage {}",
+        "{what} finished in {:.1?}: {indexed} entries, {warning_count} warnings, coverage {}",
         started.elapsed(),
-        if seed.incomplete {
+        if incomplete {
             "incomplete"
         } else if unreadable {
             "complete but for paths denied to the service"
@@ -154,37 +284,48 @@ fn publish_seed(
     seed.journals
 }
 
-fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
-    let mut seed = Seed::default();
-
+/// Scan `units` into the seed, each from its MFT and its journal, or walked
+/// when it has none. In a full scan (`whole`) each volume's names are made
+/// searchable as soon as they are enumerated; a scan of some units serves
+/// the index as it was until it is done, since it has to hold the others.
+fn seed_ntfs(shared: &SharedState, scope: &Scope, units: &[Unit], whole: bool, seed: &mut Seed) {
     // One enumeration and one journal per volume, however many roots it has.
-    let mut volumes: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
-    for root in scope.roots {
-        match volume_root(root) {
-            Ok(volume) => match volumes
-                .iter_mut()
-                .find(|(known, _)| path_eq(known, &volume))
-            {
-                Some((_, volume_roots)) => volume_roots.push(root.clone()),
-                None => volumes.push((volume, vec![root.clone()])),
-            },
-            Err(err) => {
-                seed.conditions.push(journal_unavailable(
-                    root,
-                    format!(
-                        "USN unavailable for {}; using watcher and periodic scans: {err:#}",
-                        root.display()
-                    ),
-                ));
-                seed_portable(std::slice::from_ref(root), scope, &mut seed);
-            }
-        }
-    }
-
-    for (volume, volume_roots) in volumes {
+    for unit in units {
         if scope.cancelled() {
-            break;
+            return;
         }
+        if !seed_ntfs_unit(shared, scope, unit, whole, seed) {
+            return;
+        }
+        seed.finish_unit(&unit.key);
+    }
+}
+
+/// `seed_ntfs` for one unit. Returns false when cancelled.
+fn seed_ntfs_unit(
+    shared: &SharedState,
+    scope: &Scope,
+    unit: &Unit,
+    whole: bool,
+    seed: &mut Seed,
+) -> bool {
+    let volume = unit.volume.clone();
+    let volume_roots = &unit.roots;
+    if let Err(err) = volume_root(&volume) {
+        // Not on a local volume.
+        for root in volume_roots {
+            seed.conditions.push(journal_unavailable(
+                root,
+                format!(
+                    "USN unavailable for {}; using watcher and periodic scans: {err:#}",
+                    root.display()
+                ),
+            ));
+        }
+        seed_portable(volume_roots, scope, seed);
+        return true;
+    }
+    {
         let cursor = match query_usn_cursor(&volume) {
             Ok(cursor) => cursor,
             Err(err) => {
@@ -195,14 +336,14 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
                         volume.display()
                     ),
                 ));
-                seed_portable(&volume_roots, scope, &mut seed);
-                continue;
+                seed_portable(volume_roots, scope, seed);
+                return true;
             }
         };
         let enumeration = Instant::now();
         let snapshot = match enumerate_volume(&volume, scope.cancel) {
             Ok(snapshot) => snapshot,
-            Err(_) if scope.cancelled() => break,
+            Err(_) if scope.cancelled() => return false,
             Err(err) => {
                 seed.conditions.push(journal_unavailable(
                     &volume,
@@ -211,24 +352,34 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
                         volume.display()
                     ),
                 ));
-                seed_portable(&volume_roots, scope, &mut seed);
-                continue;
+                seed_portable(volume_roots, scope, seed);
+                return true;
             }
         };
         let records = snapshot.records.len();
         let root_id = snapshot.root_file_reference_number;
         let enumerated = enumeration.elapsed();
-        // Publish names and attributes before the separate metadata walk so
-        // large NTFS volumes become searchable while metadata is collected.
-        // The MFT names go straight into that index, as the names of files
-        // known by ID and as records for the ones in scope.
-        let (enumerated_volume, skipped) = publish_partial_volume(shared, &volume_roots, |index| {
-            index_snapshot(index, snapshot, |path| scope.contains(path), true)
-        });
+        // The MFT names, as the names of files known by ID and as records
+        // for the ones in scope. In a full scan they are published before
+        // the separate metadata walk, so large NTFS volumes become
+        // searchable while metadata is collected.
+        let (early, (enumerated_volume, skipped)) = if whole {
+            let noted = publish_partial_volume(shared, volume_roots, |index| {
+                index_snapshot(index, snapshot, |path| scope.contains(path), true)
+            });
+            let Ok(early) = shared.read().map(|state| state.index_cell()) else {
+                return true;
+            };
+            (early, noted)
+        } else {
+            let mut index = SearchIndex::default();
+            let noted = index_snapshot(&mut index, snapshot, |path| scope.contains(path), true);
+            (new_index_cell(index), noted)
+        };
         log::info(&format!(
-            "{}: {records} MFT records enumerated in {enumerated:.1?}, names searchable after \
-             {:.1?}",
+            "{}: {records} MFT records enumerated in {enumerated:.1?}, names {} after {:.1?}",
             volume.display(),
+            if whole { "searchable" } else { "noted" },
             enumeration.elapsed()
         ));
         if skipped > 0 {
@@ -256,25 +407,25 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
             // and names would be searchable later.
             let linked = threads.spawn(|| read_linked_names(&volume, scope));
             seed_volume(
-                shared,
+                &early,
                 scope,
                 &volume,
-                &volume_roots,
+                volume_roots,
                 &mut tree,
                 Some(enumerated_volume),
                 || linked.join().unwrap_or_default(),
-                &mut seed,
+                seed,
             )
         });
         if !finished {
-            break;
+            return false;
         }
         seed.journals.push(VolumeJournal::new(volume, cursor, tree));
     }
-    seed
+    true
 }
 
-/// Index one volume, whose MFT names are already published, from the
+/// Index one volume, whose MFT names are already noted in `early`, from the
 /// metadata walk. Returns false when cancelled.
 ///
 /// The walk is authoritative for what it reaches, including the second
@@ -289,8 +440,9 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
 /// records for the file refresh them all. Those files are then read
 /// individually (see `refresh_linked_files`).
 ///
-/// `enumerated` is the volume in the index published before the walk,
-/// which knows every name the enumeration reported: the ones the walk did
+/// `enumerated` is the volume in `early`, the index made from the MFT before
+/// the walk (published, in a full scan), which knows every name the
+/// enumeration reported: the ones the walk did
 /// not reach (outside the roots, excluded, not listable) are taken over
 /// from it, so that journal records about them can still be placed.
 /// `linked_names` gives every name of the volume's files with several,
@@ -299,7 +451,7 @@ fn seed_ntfs(shared: &SharedState, scope: &Scope) -> Seed {
 /// listing shows (issue #37).
 #[allow(clippy::too_many_arguments)] // Each is a distinct input of one volume's scan.
 fn seed_volume(
-    shared: &SharedState,
+    early: &IndexCell,
     scope: &Scope,
     volume: &Path,
     volume_roots: &[PathBuf],
@@ -338,10 +490,10 @@ fn seed_volume(
         return false;
     }
     let walked = walk.elapsed();
-    if let (Some(enumerated), Ok(state)) = (enumerated, shared.read()) {
+    if let Some(enumerated) = enumerated {
         // A file the walk found under one name and the enumeration under
         // another has several.
-        linked.extend(tree.adopt_names(&state.index(), enumerated));
+        linked.extend(tree.adopt_names(&read_index(early), enumerated));
     }
     linked.extend(tree.adopt_links(&linked_names()));
     let reading = Instant::now();
@@ -354,22 +506,18 @@ fn seed_volume(
     // cannot be read are the gap. Kept until then, to tell which.
     let unlisted = metadata.warnings;
 
-    // The partial publish holds exactly this volume's MFT names.
-    let unwalked: Vec<Entry> = match shared.read() {
-        Ok(state) => {
-            let built = read_index(&seed.index);
-            state
-                .index()
-                .active_entries()
-                .filter(|entry| {
-                    !built.contains_path(&entry.path)
-                        && volume_roots
-                            .iter()
-                            .any(|root| path_is_under(Path::new(&entry.path), root))
-                })
-                .collect()
-        }
-        Err(_) => Vec::new(),
+    // Under this volume's roots, the early index holds exactly its MFT names.
+    let unwalked: Vec<Entry> = {
+        let built = read_index(&seed.index);
+        read_index(early)
+            .active_entries()
+            .filter(|entry| {
+                !built.contains_path(&entry.path)
+                    && volume_roots
+                        .iter()
+                        .any(|root| path_is_under(Path::new(&entry.path), root))
+            })
+            .collect()
     };
     log::info(&format!(
         "{}: {} entries listed in {walked:.1?}, {linked} files with several names read in \
@@ -688,6 +836,117 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
+        use crate::windows::test_support::TempDir;
+        use compass_core::Store;
+        use std::sync::atomic::AtomicBool;
+
+        let temp = TempDir::new();
+        let (a, b) = (temp.0.join("a"), temp.0.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("new.txt"), "n").unwrap();
+        // On the disk but not indexed: the kept unit is not read.
+        std::fs::write(b.join("unread.txt"), "u").unwrap();
+        let path = |dir: &Path, name: &str| dir.join(name).to_string_lossy().into_owned();
+        let unit = |key: &str, root: &Path| Unit {
+            key: key.into(),
+            volume: root.to_path_buf(),
+            roots: vec![root.to_path_buf()],
+        };
+        let units = vec![unit("a", &a), unit("b", &b)];
+        let denied =
+            Condition::warning(code::SCAN_ACCESS_DENIED, "denied").with_path(path(&b, "locked"));
+        let shared = Arc::new(RwLock::new(State::new(vec![
+            entry(&path(&a, "stale.txt")),
+            entry(&path(&b, "cached.txt")),
+            // On a unit that is not indexed any more.
+            entry("Z:\\gone.txt"),
+        ])));
+        {
+            let mut state = shared.write().unwrap();
+            state.set_units(units.clone());
+            let index = state.index_cell();
+            state.finish_full_scan(FullScan {
+                index,
+                scanned: ["a", "b"]
+                    .iter()
+                    .map(|key| {
+                        (
+                            key.to_string(),
+                            UnitScan {
+                                complete: true,
+                                conditions: Vec::new(),
+                            },
+                        )
+                    })
+                    .collect(),
+                whole: true,
+                unreadable: vec![denied.clone()],
+                rescan_reason: None,
+            });
+        }
+        let full_scan = shared.read().unwrap().status().last_full_scan_unix;
+        let cancel = AtomicBool::new(false);
+        let roots = vec![a.clone(), b.clone()];
+        let scope = Scope {
+            roots: &roots,
+            exclusions: &[],
+            cancel: &cancel,
+        };
+        let kept_note = UnitNote {
+            scope: "b".into(),
+            resumable: false,
+        };
+        let mut persistence = Persistence::new(Store::in_memory().unwrap());
+        let journals = scan_units(
+            &shared,
+            &mut persistence,
+            &scope,
+            Rebuild {
+                scan: &units[..1],
+                keep: &units[1..],
+                journals: Vec::new(),
+                kept_notes: UnitNotes::from([("b".to_owned(), kept_note.clone())]),
+                kept_recovery: vec![denied.clone()],
+                scope_notes: BTreeMap::from([("a".to_owned(), "a".to_owned())]),
+                last_full_scan_unix: Some(7),
+            },
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(journals.is_empty());
+
+        let state = shared.read().unwrap();
+        let mut indexed: Vec<String> = state
+            .index()
+            .active_entries()
+            .map(|entry| entry.path)
+            .collect();
+        indexed.sort();
+        assert_eq!(
+            indexed,
+            [
+                a.to_string_lossy().into_owned(),
+                path(&a, "new.txt"),
+                path(&b, "cached.txt")
+            ]
+        );
+        // The kept unit keeps its denied path; the scan is not a full one.
+        assert_eq!(state.recovery(), std::slice::from_ref(&denied));
+        assert_eq!(state.status().last_full_scan_unix, full_scan);
+        drop(state);
+        let saved = persistence.saved().unwrap();
+        assert_eq!(saved.units["b"], kept_note);
+        assert_eq!(saved.units["a"].scope, "a");
+        // Walked, not followed through a journal.
+        assert!(!saved.units["a"].resumable);
+        assert_eq!(saved.recovery, [denied]);
+        assert_eq!(saved.full_scan_unix, Some(7));
+    }
+
+    #[test]
     fn partial_publish_keeps_other_volumes_cached_results() {
         let shared = Arc::new(RwLock::new(State::new(vec![
             entry("C:\\old\\stale.txt"),
@@ -741,7 +1000,7 @@ mod tests {
         let mut seed = Seed::default();
         let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), root.clone(), 0);
         assert!(seed_volume(
-            &shared,
+            &shared.read().unwrap().index_cell(),
             &scope,
             &root,
             &roots,
@@ -802,7 +1061,7 @@ mod tests {
             cancel: &cancel,
         };
         assert!(seed_volume(
-            &shared,
+            &shared.read().unwrap().index_cell(),
             &scope,
             &root,
             &roots,
@@ -886,7 +1145,7 @@ mod tests {
             cancel: &cancel,
         };
         assert!(seed_volume(
-            &shared,
+            &shared.read().unwrap().index_cell(),
             &scope,
             &temp.0,
             &roots,
@@ -991,7 +1250,7 @@ mod tests {
         let mut seed = Seed::default();
         let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), volume.to_path_buf(), 0);
         assert!(seed_volume(
-            shared,
+            &shared.read().unwrap().index_cell(),
             scope,
             volume,
             scope.roots,
@@ -1000,13 +1259,22 @@ mod tests {
             Vec::new,
             &mut seed
         ));
+        seed.finish_unit("");
         let notes = Notes {
-            scope: "test",
-            resumable: false,
+            units: &UnitNotes::new(),
             full_scan_unix: None,
             recovery: &[],
         };
-        publish_seed(shared, persistence, seed, &notes, None, Instant::now());
+        publish_seed(
+            shared,
+            persistence,
+            seed,
+            &notes,
+            true,
+            "full scan",
+            None,
+            Instant::now(),
+        );
     }
 
     /// Peak heap of the full-scan pipeline after MFT enumeration (partial

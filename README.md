@@ -516,9 +516,9 @@ fields, so a script can read `(compass status | ConvertFrom-Json).complete`:
 | --- | --- |
 | `indexed_entries` | number of files and folders in the index |
 | `complete` | whether the index currently covers everything (same meaning as in search results) |
-| `last_full_scan_unix` | when the last full scan finished (Unix seconds) |
-| `last_update_unix` | when the index last changed, including live updates (Unix seconds) |
-| `scan_in_progress` | `true` while a full scan is running |
+| `last_full_scan_unix` | when the last full scan (of every drive) finished (Unix seconds) |
+| `last_update_unix` | when the index last changed, including live updates and scans of one drive (Unix seconds) |
+| `scan_in_progress` | `true` while a scan is running, of every drive or of some |
 | `indexing` | `true` while the index is still changing on its own (as in search results) |
 | `warnings` | the messages of `conditions` |
 | `conditions` | open problems and notes, e.g. inaccessible folders or skipped names, each with a `severity`, a `code`, a `message`, and sometimes a `path` and a `count` (as in search results, see [ARCHITECTURE.md §8.1](docs/ARCHITECTURE.md#81-conditions)) |
@@ -535,15 +535,18 @@ anything; the [launcher](#updates) does.
 The index updates itself as files change. The installed service scans a drive
 once, when it is first started; after that it follows the drive's change
 journal, and a restart picks up from where it stopped, including whatever
-changed in between, without scanning again. It scans again by itself when it
-has to: the roots or exclusions changed, the journal was replaced or no
-longer reaches back far enough, or something could not be read or placed (a
-check every 15 minutes, while that is so). Folders it is denied access to are
+changed in between, without scanning again. It scans a drive again by itself
+when it has to: the roots or exclusions on that drive changed, its journal
+was replaced or no longer reaches back far enough, or something on it could
+not be read or placed (a check every 15 minutes, while that is so). Each
+drive is scanned on its own: the others keep their index and go on following
+their journals. Folders it is denied access to are
 not a reason, since a scan cannot read them until the permissions change:
 the service remembers them across restarts, reads just those folders again
 an hour after it first sees them, then daily, and until they can be read,
-results are reported as incomplete. Folders it can only watch, as in
-foreground mode, are still rescanned every 15 minutes. If results ever look
+results are reported as incomplete. Drives and folders it can only watch (a
+drive without a change journal, such as an exFAT one, or everything in
+foreground mode) are rescanned at every start and every 15 minutes. If results ever look
 wrong, an administrator can force a fresh scan with `compass index rebuild`.
 
 ## Configuration and management
