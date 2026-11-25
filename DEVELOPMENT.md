@@ -507,8 +507,12 @@ and checks that everything is gone but `%ProgramData%\Compass`. It does not
 cover the pages, "Run Compass", an upgrade from another version, a purge or
 the Retry and Cancel question a file in use raises in passive or graphical
 mode, which stay manual.
-On the VM, run it from an elevated SSH session; it leaves
-`%ProgramData%\Compass` behind, which a second run refuses.
+On the VM, run it in the console session, from an elevated scheduled task
+(`/IT /RL HIGHEST`, below), with its output redirected to a file: from an SSH
+session the launcher has no desktop and never writes its Run value
+(2026-11-25). It runs in Windows PowerShell 5.1 as well as in `pwsh`, which
+CI uses. It leaves `%ProgramData%\Compass` behind, which a second run
+refuses.
 
 - **Silently**, from an elevated SSH session or a scheduled task:
   `setup.exe /S` (`/R` starts the launcher afterwards, `/NS` skips the

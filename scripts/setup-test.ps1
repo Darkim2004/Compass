@@ -116,6 +116,8 @@ function Get-StartupEntry {
     (Get-ItemProperty -LiteralPath $runKey -Name $startupValue -ErrorAction SilentlyContinue).$startupValue
 }
 
+# Callers wrap it in @(): a single process comes back as itself, and Windows
+# PowerShell 5.1 gives a CIM instance no Count.
 function Get-LauncherProcess {
     @(Get-CimInstance Win32_Process -Filter "Name='compass-ui.exe'" | Where-Object { $_.ExecutablePath -ieq $launcher })
 }
@@ -184,7 +186,7 @@ try {
     $expected = "`"$launcher`" --hidden"
     $waited = Wait-Until 'the launcher to write its startup entry' 60 { (Get-StartupEntry) -ieq $expected }
     Write-Output "   startup entry after $waited s"
-    Assert ((Get-LauncherProcess).Count -eq 1) 'the launcher is not running'
+    Assert (@(Get-LauncherProcess).Count -eq 1) 'the launcher is not running'
 
     Step 'Setup over the installation'
     $resumed = @(Get-ServiceLog | Where-Object { $_ -match 'resumed from the saved index' }).Count
@@ -192,7 +194,7 @@ try {
     Invoke-Setup @('/S')
     $waited = Wait-Restarted 'the service to run again' $before
     Write-Output "   service running again after $waited s"
-    Assert ((Get-LauncherProcess).Count -eq 0) 'the setup left the launcher running'
+    Assert (@(Get-LauncherProcess).Count -eq 0) 'the setup left the launcher running'
     Assert ((Get-StartupEntry) -ieq $expected) "the startup entry is now '$(Get-StartupEntry)'"
     $null = Wait-Complete 'the index to be complete again'
     $lines = Get-ServiceLog
