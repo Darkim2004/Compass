@@ -936,8 +936,9 @@ add the rest, all through `compass-service.exe`:
   offered Ignore and chose it in a silent setup: the old file stayed, the
   setup exited 0 and the entry recorded the new version (#91, VM
   2026-11-24). Now the question is Retry or Cancel, a silent setup cancels
-  and exits with code 2, and neither `DisplayVersion` nor `CompassVersion`
-  is written;
+  and exits with code 2, and the new version is recorded in neither
+  `DisplayVersion` nor `CompassVersion` (which keeps the earlier version, or
+  what PREINSTALL seeded);
 - if the installation fails after that (`.onInstFailed`), the service is
   started again, and in an update started by the launcher (`/UPDATE`), which
   has exited, so is the launcher. It is started through `explorer.exe`, so it

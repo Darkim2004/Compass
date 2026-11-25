@@ -12,9 +12,11 @@
 ; installation instead of being skipped. NSIS's default asks Abort, Retry or
 ; Ignore and, in a silent setup, ignores: the old file stayed and the template
 ; then recorded the new version. With this, the question is Retry or Cancel,
-; a silent setup cancels (exit code 2), and .onInstFailed below runs, before
-; DisplayVersion or CompassVersion is written. It applies to every `File`
-; compiled after it, that is all of the template's: each file is required.
+; a silent setup cancels (exit code 2), and .onInstFailed below runs before
+; the new version is recorded: DisplayVersion keeps the earlier version, and
+; CompassVersion the earlier one or what PREINSTALL seeded. It applies to
+; every `File` compiled after it, that is all of the template's: each file
+; is required.
 AllowSkipFiles off
 
 ; One location: where the service runs from, the CLI route installs and the
