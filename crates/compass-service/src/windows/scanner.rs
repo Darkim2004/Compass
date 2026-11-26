@@ -658,9 +658,11 @@ impl Scanner {
             .position(|journal| VolumeJournal::volume_key(journal.volume()) == key)
             .map(|at| journals.remove(at));
         let missing = self.attached.leave(&unit);
+        let started = Instant::now();
         // The store first, as for any change: if it fails, it is rewritten
         // from the live index later, which does not hold the unit either.
         self.persistence.forget_unit(&unit.key, &unit.roots);
+        let stored = started.elapsed();
         let removed = match self.shared.write() {
             Ok(mut state) => {
                 let removed = state.depart(&unit, journal.map(|j| j.volume_id()), missing);
@@ -672,8 +674,10 @@ impl Scanner {
         let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
         self.watches.sync(&targets, &[], &self.shared);
         log::info(&format!(
-            "{} was disconnected; its {removed} entries left the index",
-            volume.display()
+            "{} was disconnected; its {removed} entries left the index in {:.1?} \
+             (the store in {stored:.1?})",
+            volume.display(),
+            started.elapsed()
         ));
     }
 
