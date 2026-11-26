@@ -1311,9 +1311,11 @@ holding one).
 
 **`drives.rs`** follows which volumes are mounted (issue #94). `probe`
 lists the eligible letters (`Eligible`: every fixed drive, or the drives of
-the roots listed in `config.json`, of any kind) and the `VolumeIdentity`
-of each one whose root opens; a letter whose root does not open (no medium,
-a locked volume) is not mounted as far as indexing goes. `DriveMonitor`
+the roots listed in `config.json`, of any kind) and what is on each
+(`compass_windows::mount`): its `VolumeIdentity`, or nothing usable (the
+root is not found, not ready, or holds no recognized file system), or
+`unclear` (any other failure to open it, access denied or a volume locked
+for a check), which is no evidence and changes nothing. `DriveMonitor`
 compares each probe with the last and says what changed, letter by letter
 (`Change`):
 
@@ -1323,8 +1325,9 @@ compares each probe with the last and says what changed, letter by letter
   `GetLogicalDrives`, says nothing and changes nothing);
 - `Replaced`: another volume on the letter, by its volume GUID and root file
   ID (NTFS gives every root the same ID, so the GUID tells NTFS volumes
-  apart). Two volumes that swap letters between two probes keep the set of
-  letters as it was, and each letter is replaced;
+  apart; a GUID that cannot be read this time keeps the one known). Two
+  volumes that swap letters between two probes keep the set of letters as
+  it was, and each letter is replaced;
 - `Remounted`: the same volume, but missing from the last probe, or with a
   journal known to differ (created, deleted, recreated; a query that failed
   is no evidence).
@@ -1332,7 +1335,10 @@ compares each probe with the last and says what changed, letter by letter
 `Attached` holds the monitor, what is eligible, and the units of listed
 roots that wait for their drive (`missing`); `start` decides the first units
 from a probe (when the drives cannot be listed at all, every listed root is
-tried, as before), `join` and `leave` move a unit in and out.
+tried, as before, and the monitor takes their drives to be there,
+`DriveMonitor::assumed`, until the probes learn who they are or that they
+are gone), `join` and `leave` move a unit in and out, and `replaced` says
+whether another volume is on a letter now than the probes saw there.
 
 **`scanner.rs`** is the single indexing worker thread (`compass-scanner`).
 `start_scanner` probes the drives (`Attached::start`) for the units to
@@ -1365,7 +1371,11 @@ reads):
    when the journal still holds every record since its position
    (`VolumeJournal::continued_by`); otherwise, and always for a watched
    one, whose watch is armed anew first (`WatchSet::rearm`), it is scanned.
-   Watcher paths and scans asked only for units that left are dropped;
+   A root that could not be watched and is watched now that a departure
+   leaves less to watch is walked again, as after a scan. Watcher paths
+   and scans asked only for units that left are dropped. With every listed
+   root on a missing drive, a scan has no root to read and that is no gap
+   of its own (`Rebuild::missing_roots`: no `scan.no_roots`);
 4. every 15 minutes, adds what is due (`Scanner::due`, §7.3): the units no
    journal follows and those with something outstanding. It also reads
    again the paths denied to the service whose retry is due
@@ -1377,11 +1387,19 @@ reads):
    scanned are dropped, the others' are still applied;
 6. **drains the USN journals** every 2 s, one volume at a time (up to 64
    buffers per volume and poll, committing each with the position its volume
-   reached). A journal read error on a volume whose root cannot be opened
-   any more is a drive going away, not a broken journal
-   (`Scanner::journal_unreachable`): that journal is held (`suspended`, not
-   read) and the drives are probed at once, which confirms the departure
-   or, the drive being back, reads the journal again. Any other read error
+   reached). A batch's records are the volume's own, but the paths they name
+   are read through its letter, so after a batch that read anything the
+   letter is checked to still hold the volume (`Attached::replaced`): if
+   another volume came on it, the batch is not committed, and since the
+   journal went past it, the journal is dropped, its unit is to be scanned
+   and the drives are probed at once (`batch_on_another_volume`). A journal
+   read error on a volume whose root cannot be opened any more, or whose
+   letter holds another volume now, is a drive going away or two swapping
+   letters, not a broken journal (`Scanner::journal_unreachable`): that
+   journal is held (`suspended`, not read; the replay is not over while one
+   is) and the drives are probed at once, which confirms the departure or
+   replacement or, the drive being back, reads the journal again. Any
+   other read error
    means that volume's cursor is no longer valid: the volume alone is
    scanned again with that reason, the others keep what they read, and a
    `journal.read_failed` error (key `journal-read:<unit>`) is shown while

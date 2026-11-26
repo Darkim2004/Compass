@@ -69,6 +69,10 @@ pub(super) struct Rebuild<'a> {
     /// When the last full scan finished, which a scan of some units leaves
     /// as it was.
     pub(super) last_full_scan_unix: Option<i64>,
+    /// Whether roots are listed whose drives are not connected: having no
+    /// root to scan is then no gap of its own (`scan.drive_missing` says
+    /// what is missing).
+    pub(super) missing_roots: bool,
 }
 
 /// Scan the units `rebuild.scan` into a new index that holds the others as
@@ -123,7 +127,7 @@ pub(super) fn scan_units(
         log::info(&format!("{what} cancelled by stop request"));
         return None;
     }
-    if whole && scope.roots.is_empty() {
+    if whole && scope.roots.is_empty() && !rebuild.missing_roots {
         seed.conditions.push(Condition::warning(
             code::SCAN_NO_ROOTS,
             "no scan roots are configured or available",
@@ -917,6 +921,7 @@ mod tests {
                 kept_recovery: vec![denied.clone()],
                 scope_notes: BTreeMap::from([("a".to_owned(), "a".to_owned())]),
                 last_full_scan_unix: Some(7),
+                missing_roots: false,
             },
             false,
             None,

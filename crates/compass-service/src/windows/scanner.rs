@@ -177,6 +177,19 @@ impl Plan {
     }
 }
 
+/// A journal batch read while another volume came on the journal's letter
+/// (`Scanner::drain_journals`).
+#[derive(Debug)]
+struct AnotherVolume;
+
+impl std::fmt::Display for AnotherVolume {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another volume is on the journal's letter")
+    }
+}
+
+impl std::error::Error for AnotherVolume {}
+
 /// When to read again each path that could not be read because access was
 /// denied (issue #49). A full scan cannot read them either until someone
 /// changes the permissions, and it reads the whole volume, so instead the
@@ -499,6 +512,7 @@ impl Scanner {
             kept_recovery,
             scope_notes,
             last_full_scan_unix,
+            missing_roots: !self.attached.missing.is_empty(),
         };
         // Watched from before the scan: a unit that turns out to have no
         // usable journal any more is then followed from before its walk, so
@@ -621,14 +635,30 @@ impl Scanner {
                 Change::Replaced(volume) => {
                     log::info(&format!("another volume is on {}", volume.display()));
                     self.depart(&volume, journals);
-                    self.arrive(&volume)
+                    self.arrive(&volume, journals)
                 }
-                Change::Arrived(volume) => self.arrive(&volume),
+                Change::Arrived(volume) => self.arrive(&volume, journals),
                 Change::Remounted(volume) => self.remounted(&volume, journals),
             };
             if let Some(more) = more {
                 Plan::add(&mut plan, more);
             }
+        }
+        // Watching less may have let a root be watched that could not be
+        // before: what changed on it meanwhile only a walk finds.
+        let unsettled = self.watches.unsettled_but_watched();
+        let again: BTreeSet<String> = self
+            .units
+            .iter()
+            .filter(|unit| {
+                unit.roots
+                    .iter()
+                    .any(|root| unsettled.iter().any(|path| path_eq(path, root)))
+            })
+            .map(|unit| unit.key.clone())
+            .collect();
+        if !again.is_empty() {
+            Plan::add(&mut plan, Plan::Units(again));
         }
         // A journal that failed while its drive seemed gone, back on a drive
         // that was never missed by a poll: it is read again.
@@ -684,11 +714,12 @@ impl Scanner {
     /// A volume is mounted at `volume` (a drive root) that is not indexed:
     /// its unit is indexed from now on, by a scan of it alone. `None` when
     /// nothing is to be indexed on it.
-    fn arrive(&mut self, volume: &Path) -> Option<Plan> {
+    fn arrive(&mut self, volume: &Path, journals: &[VolumeJournal]) -> Option<Plan> {
         let key = identity(volume);
         if self.units.iter().any(|unit| unit.key == key) {
-            // Indexed already: the drives could not be listed at start.
-            return None;
+            // Indexed already, taken to be there when the drives could not
+            // be listed: checked like a volume that may have been away.
+            return self.remounted(volume, journals);
         }
         let unit = self.attached.join(volume)?;
         log::info(&format!(
@@ -741,23 +772,46 @@ impl Scanner {
         scan
     }
 
-    /// The journal at `failed` could not be read and its volume's root
-    /// cannot be opened either: the drive is probably going away. Its
-    /// replay is held until the drive polls say (`poll_drives`), and the
-    /// next poll is at once, instead of scanning a volume that is not there.
-    /// Returns false, changing nothing, when the volume is there.
+    /// The journal at `failed` could not be read, and its volume's root
+    /// cannot be opened either (the drive is probably going away), or
+    /// another volume is on its letter now (two volumes swapped letters).
+    /// Either way the journal is not broken: its replay is held until the
+    /// drive polls say what happened (`poll_drives`), and the next poll is
+    /// at once, instead of scanning what is no longer there. Returns false,
+    /// changing nothing, when the volume is there.
     fn journal_unreachable(&mut self, journals: &[VolumeJournal], failed: usize) -> bool {
         let volume = journals[failed].volume();
-        if volume_identity(volume, false).is_ok() {
+        let why = if volume_identity(volume, false).is_err() {
+            "the drive seems to be gone"
+        } else if self.attached.replaced(volume) {
+            "another volume is on its letter"
+        } else {
             return false;
-        }
+        };
         log::info(&format!(
-            "the change journal of {} cannot be read, and the drive seems to be gone",
+            "the change journal of {} cannot be read: {why}",
             volume.display()
         ));
         self.suspended.insert(VolumeJournal::volume_key(volume));
         self.next_drive_poll = Instant::now();
         true
+    }
+
+    /// A batch of the journal at `at` was read, but another volume is on its
+    /// letter now, so what the batch's paths were read as may be the other
+    /// volume's (issue #94). The batch was not committed, but the journal
+    /// moved past it, so it is dropped, its unit is to be scanned, and the
+    /// drives are polled at once, which says whether the volume moved.
+    fn batch_on_another_volume(&mut self, journals: &mut Vec<VolumeJournal>, at: usize) -> Plan {
+        let journal = journals.remove(at);
+        let key = VolumeJournal::volume_key(journal.volume());
+        log::info(&format!(
+            "another volume came on {} while its journal was read; the volume is scanned",
+            journal.volume().display()
+        ));
+        self.suspended.remove(&key);
+        self.next_drive_poll = Instant::now();
+        Plan::Units(BTreeSet::from([key]))
     }
 
     /// The journal at `failed` could not be read (`drain_journals`): a
@@ -824,6 +878,11 @@ impl Scanner {
                 };
                 let (delta, moved) =
                     replay_journal(journal, &scope, &denied).map_err(|error| (at, error))?;
+                // The records are this volume's, but the paths they named
+                // were read through its letter: still its own?
+                if (moved || !delta.is_empty()) && self.attached.replaced(journal.volume()) {
+                    return Err((at, anyhow::Error::new(AnotherVolume)));
+                }
                 commit_delta(
                     &self.shared,
                     &mut self.persistence,
@@ -836,7 +895,8 @@ impl Scanner {
         }
         record_journal_counts(&self.shared, journals);
         let more = pending.contains(&true);
-        if !more {
+        // A journal held while its drive may be gone has not caught up.
+        if !more && self.suspended.is_empty() {
             // Caught up with everything written before this poll.
             if let Ok(mut state) = self.shared.write() {
                 state.set_issue(REPLAY_ISSUE, None);
@@ -1000,7 +1060,12 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
             next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
             match scanner.drain_journals(&mut journals) {
                 Ok(more) => catching_up = more,
-                // A drive going away is not a broken journal (issue #94).
+                // Drives that come and go are not broken journals (#94).
+                Err((failed, err)) if err.is::<AnotherVolume>() => {
+                    let plan = scanner.batch_on_another_volume(&mut journals, failed);
+                    Plan::add(&mut scan, plan);
+                    catching_up = false;
+                }
                 Err((failed, _)) if scanner.journal_unreachable(&journals, failed) => {
                     catching_up = false;
                 }
@@ -1577,6 +1642,10 @@ mod tests {
         let (attached, units) = Attached::start(Roots::Listed(roots.clone()), false);
         let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
         shared.write().unwrap().set_units(units.clone());
+        shared
+            .write()
+            .unwrap()
+            .set_missing(attached.missing_conditions());
         let (mut watches, watch_rx) = WatchSet::new(data.clone());
         watches.refuse_with(refuse);
         let (_scan_tx, scan_rx) = mpsc::channel();
@@ -1584,7 +1653,7 @@ mod tests {
             shared: Arc::clone(&shared),
             persistence: Persistence::new(Store::in_memory().unwrap()),
             coverage: OwnedScope {
-                roots,
+                roots: units.iter().flat_map(|unit| unit.roots.clone()).collect(),
                 exclusions: Vec::new(),
                 stop: Arc::new(AtomicBool::new(false)),
             },
@@ -1696,11 +1765,39 @@ mod tests {
         }
         assert_eq!(scanner.due(&journals), None);
 
-        let plan = scanner.arrive(&volume).expect("the listed root is back");
+        let plan = scanner
+            .arrive(&volume, &journals)
+            .expect("the listed root is back");
         assert_eq!(scanner.units.len(), 1);
         scanner.rebuild(plan, journals, None).unwrap();
         assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
         assert!(stored(&mut scanner) > 0);
+    }
+
+    /// With every listed root on a drive that is not connected, there is
+    /// nothing to scan: the scan that drops the cached entries finds no gap
+    /// of its own, and nothing is due until a drive comes (issue #94).
+    #[test]
+    fn listed_roots_all_missing_ask_for_no_scan() {
+        let temp = TempDir::new();
+        let assigned = compass_windows::logical_drives().unwrap();
+        let free = ('D'..='Z')
+            .rev()
+            .map(|letter| PathBuf::from(format!("{letter}:\\")))
+            .find(|root| !assigned.iter().any(|drive| path_eq(&drive.root, root)))
+            .expect("a free drive letter");
+        let (mut scanner, shared) =
+            watched_scanner(vec![free.join("data")], temp.0.join("data"), |_| false);
+        assert!(scanner.units.is_empty());
+        scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+        let state = shared.read().unwrap();
+        let status = state.status();
+        let codes: Vec<&str> = status.conditions.iter().map(|c| c.code.as_str()).collect();
+        assert_eq!(codes, [code::SCAN_DRIVE_MISSING]);
+        assert!(!status.complete);
+        assert!(state.due().is_empty());
+        drop(state);
+        assert_eq!(scanner.due(&[]), None);
     }
 
     /// A root first watched only after the second walk, while another root
