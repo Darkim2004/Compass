@@ -469,8 +469,12 @@ pub enum DriveKind {
     /// A drive whose medium or whole device can be taken away:
     /// `DRIVE_REMOVABLE`, which includes USB disks.
     Removable,
-    /// Anything else: network, optical, RAM disk, or a letter with no root.
+    /// Anything else: network, optical, RAM disk.
     Other,
+    /// Its type could not be told (`DRIVE_UNKNOWN`): no evidence of what
+    /// it is. (A letter with no root directory, `DRIVE_NO_ROOT_DIR`, is
+    /// `Other`: nothing is mounted there.)
+    Unknown,
 }
 
 /// A drive letter that is assigned.
@@ -763,6 +767,7 @@ mod windows {
     const OPEN_EXISTING: u32 = 3;
     const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const DRIVE_UNKNOWN: u32 = 0;
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
     // Win32 error codes that say a volume has no change journal (with
@@ -918,6 +923,7 @@ mod windows {
                 let kind = match unsafe { GetDriveTypeW(wide.as_ptr()) } {
                     DRIVE_FIXED => DriveKind::Fixed,
                     DRIVE_REMOVABLE => DriveKind::Removable,
+                    DRIVE_UNKNOWN => DriveKind::Unknown,
                     _ => DriveKind::Other,
                 };
                 Drive {

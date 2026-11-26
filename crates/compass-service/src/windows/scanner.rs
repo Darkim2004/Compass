@@ -177,18 +177,18 @@ impl Plan {
     }
 }
 
-/// A journal batch read while another volume came on the journal's letter
-/// (`Scanner::drain_journals`).
+/// A journal batch read while its volume could not be confirmed on the
+/// journal's letter: gone, unreadable or replaced (`Scanner::drain_journals`).
 #[derive(Debug)]
-struct AnotherVolume;
+struct Unconfirmed;
 
-impl std::fmt::Display for AnotherVolume {
+impl std::fmt::Display for Unconfirmed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("another volume is on the journal's letter")
+        f.write_str("the journal's volume could not be confirmed on its letter")
     }
 }
 
-impl std::error::Error for AnotherVolume {}
+impl std::error::Error for Unconfirmed {}
 
 /// When to read again each path that could not be read because access was
 /// denied (issue #49). A full scan cannot read them either until someone
@@ -504,6 +504,7 @@ impl Scanner {
                 )
             })
             .collect();
+        let attached = &self.attached;
         let rebuild = Rebuild {
             scan: &scan,
             keep: &keep,
@@ -513,6 +514,7 @@ impl Scanner {
             scope_notes,
             last_full_scan_unix,
             missing_roots: !self.attached.missing.is_empty(),
+            confirmed: &|unit: &Unit| attached.holds(&unit.volume),
         };
         // Watched from before the scan: a unit that turns out to have no
         // usable journal any more is then followed from before its walk, so
@@ -797,16 +799,17 @@ impl Scanner {
         true
     }
 
-    /// A batch of the journal at `at` was read, but another volume is on its
-    /// letter now, so what the batch's paths were read as may be the other
-    /// volume's (issue #94). The batch was not committed, but the journal
+    /// A batch of the journal at `at` was read, but its letter does not
+    /// positively hold its volume any more (gone, unreadable, or another
+    /// volume), so what the batch's paths were read as may be wrong: a file
+    /// taken for removed, say (issue #94). The batch was not committed, but the journal
     /// moved past it, so it is dropped, its unit is to be scanned, and the
     /// drives are polled at once, which says whether the volume moved.
-    fn batch_on_another_volume(&mut self, journals: &mut Vec<VolumeJournal>, at: usize) -> Plan {
+    fn batch_unconfirmed(&mut self, journals: &mut Vec<VolumeJournal>, at: usize) -> Plan {
         let journal = journals.remove(at);
         let key = VolumeJournal::volume_key(journal.volume());
         log::info(&format!(
-            "another volume came on {} while its journal was read; the volume is scanned",
+            "{} changed while its journal was read; the volume is scanned if it is still there",
             journal.volume().display()
         ));
         self.suspended.remove(&key);
@@ -879,9 +882,10 @@ impl Scanner {
                 let (delta, moved) =
                     replay_journal(journal, &scope, &denied).map_err(|error| (at, error))?;
                 // The records are this volume's, but the paths they named
-                // were read through its letter: still its own?
-                if (moved || !delta.is_empty()) && self.attached.replaced(journal.volume()) {
-                    return Err((at, anyhow::Error::new(AnotherVolume)));
+                // were read through its letter: committed only when the
+                // letter positively still holds it.
+                if (moved || !delta.is_empty()) && !self.attached.holds(journal.volume()) {
+                    return Err((at, anyhow::Error::new(Unconfirmed)));
                 }
                 commit_delta(
                     &self.shared,
@@ -1061,8 +1065,8 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
             match scanner.drain_journals(&mut journals) {
                 Ok(more) => catching_up = more,
                 // Drives that come and go are not broken journals (#94).
-                Err((failed, err)) if err.is::<AnotherVolume>() => {
-                    let plan = scanner.batch_on_another_volume(&mut journals, failed);
+                Err((failed, err)) if err.is::<Unconfirmed>() => {
+                    let plan = scanner.batch_unconfirmed(&mut journals, failed);
                     Plan::add(&mut scan, plan);
                     catching_up = false;
                 }

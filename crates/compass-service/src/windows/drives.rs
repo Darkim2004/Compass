@@ -67,6 +67,11 @@ pub(super) struct Probed {
 pub(super) fn probe(eligible: &Eligible, with_journal: bool) -> Result<Probed> {
     let mut probed = Probed::default();
     for drive in logical_drives()? {
+        // A drive whose type could not be told may be a fixed one.
+        if drive.kind == DriveKind::Unknown && *eligible == Eligible::FixedDrives {
+            probed.unclear.push(drive.root);
+            continue;
+        }
         if !eligible.admits(&drive.root, drive.kind) {
             continue;
         }
@@ -178,7 +183,9 @@ impl DriveMonitor {
                         Some(known) if seen.missed || journal_changed(known, &found) => {
                             Some(Change::Remounted(root.clone()))
                         }
-                        None if seen.missed => Some(Change::Remounted(root.clone())),
+                        // Taken to be there without knowing who it was: what
+                        // was indexed may have been another volume.
+                        None => Some(Change::Remounted(root.clone())),
                         _ => None,
                     };
                     if let Some(change) = change {
@@ -233,16 +240,35 @@ impl DriveMonitor {
             return false;
         };
         match mount(&volume, false) {
-            Mount::Mounted(now) => {
-                // Not compared when it cannot be read now.
-                let now = VolumeIdentity {
-                    guid: now.guid.or_else(|| known.guid.clone()),
-                    ..now
-                };
-                !same_volume(known, &now)
-            }
+            Mount::Mounted(now) => !same_volume(known, &with_known_guid(now, known)),
             Mount::Absent | Mount::Unknown(_) => false,
         }
+    }
+
+    /// Whether the letter of `root` positively still holds the volume the
+    /// polls saw there: one is mounted now, and it is the same (when the
+    /// polls know who it was). Gone, unreadable or another volume is not.
+    pub(super) fn holds(&self, root: &Path) -> bool {
+        let Ok(volume) = volume_root(root) else {
+            return false;
+        };
+        let Some(seen) = self.seen.get(&identity(&volume)) else {
+            return false;
+        };
+        match (mount(&volume, false), &seen.identity) {
+            (Mount::Mounted(now), Some(known)) => same_volume(known, &with_known_guid(now, known)),
+            (Mount::Mounted(_), None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// `now`, with the GUID of `known` when its own could not be read: not
+/// being able to read it does not make it another volume.
+fn with_known_guid(now: VolumeIdentity, known: &VolumeIdentity) -> VolumeIdentity {
+    VolumeIdentity {
+        guid: now.guid.or_else(|| known.guid.clone()),
+        ..now
     }
 }
 
@@ -276,7 +302,15 @@ impl Attached {
             Roots::FixedDrives => (None, Eligible::FixedDrives),
         };
         let drives = match probe(&eligible, with_journal) {
-            Ok(probed) => DriveMonitor::new(probed.mounted),
+            Ok(probed) => {
+                // A letter that could not be read is tried, as before
+                // drives were followed: no evidence says it is not there.
+                let mut drives = DriveMonitor::new(probed.mounted);
+                for root in probed.unclear {
+                    drives.see(root, None);
+                }
+                drives
+            }
             Err(error) => {
                 log::warn(&format!("cannot list the drives: {error:#}"));
                 // Every listed root is tried, as before drives were
@@ -324,6 +358,12 @@ impl Attached {
     /// (see `DriveMonitor::replaced`).
     pub(super) fn replaced(&self, root: &Path) -> bool {
         self.drives.replaced(root)
+    }
+
+    /// Whether `root`'s letter positively still holds the volume the polls
+    /// saw there (see `DriveMonitor::holds`).
+    pub(super) fn holds(&self, root: &Path) -> bool {
+        self.drives.holds(root)
     }
 
     /// The conditions of the listed roots that wait for their drive.
@@ -442,13 +482,49 @@ mod tests {
         assert!(monitor.observe(mounted(&[("E:\\", &e)])).is_empty());
     }
 
+    /// Only a letter that positively holds the volume the polls saw there
+    /// holds it: another volume does not, and neither does a letter with
+    /// nothing on it.
+    #[test]
+    fn a_letter_holds_its_volume_only_when_it_is_positively_there() {
+        let system = PathBuf::from(format!(
+            "{}\\",
+            std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())
+        ));
+        let real = compass_windows::volume_identity(&system, false).unwrap();
+        let monitor = DriveMonitor::new(vec![(system.clone(), real)]);
+        assert!(monitor.holds(&system.join("Windows")));
+        assert!(!monitor.replaced(&system));
+
+        let other = DriveMonitor::new(vec![(
+            system.clone(),
+            volume("other", JournalState::Absent),
+        )]);
+        assert!(!other.holds(&system));
+        assert!(other.replaced(&system));
+
+        // Taken to be there without an identity: being there is enough.
+        assert!(DriveMonitor::assumed(std::slice::from_ref(&system)).holds(&system));
+        let free = ('D'..='Z')
+            .rev()
+            .map(|letter| PathBuf::from(format!("{letter}:\\")))
+            .find(|root| !root.exists())
+            .expect("a free drive letter");
+        let gone = DriveMonitor::assumed(std::slice::from_ref(&free));
+        assert!(!gone.holds(&free) && !gone.replaced(&free));
+    }
+
     #[test]
     fn volumes_assumed_at_start_are_found_out_by_the_first_probes() {
         let e = volume("e", JournalState::Active(2));
         let mut monitor = DriveMonitor::assumed(&[PathBuf::from("E:\\"), PathBuf::from("F:\\")]);
-        // E: is there: who it is is learnt, nothing changed. F: is not: it
+        // E: is there: who it is is learnt, and what was indexed there is
+        // checked, since it may have been another volume. F: is not: it
         // departs like any volume, after two probes.
-        assert!(monitor.observe(mounted(&[("E:\\", &e)])).is_empty());
+        assert_eq!(
+            monitor.observe(mounted(&[("E:\\", &e)])),
+            [Change::Remounted(PathBuf::from("E:\\"))]
+        );
         assert_eq!(
             monitor.observe(mounted(&[("E:\\", &e)])),
             [Change::Departed(PathBuf::from("F:\\"))]

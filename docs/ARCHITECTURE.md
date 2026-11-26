@@ -1315,7 +1315,8 @@ the roots listed in `config.json`, of any kind) and what is on each
 (`compass_windows::mount`): its `VolumeIdentity`, or nothing usable (the
 root is not found, not ready, or holds no recognized file system), or
 `unclear` (any other failure to open it, access denied or a volume locked
-for a check), which is no evidence and changes nothing. `DriveMonitor`
+for a check; a fixed-drive letter whose type cannot be told,
+`DRIVE_UNKNOWN`), which is no evidence and changes nothing. `DriveMonitor`
 compares each probe with the last and says what changed, letter by letter
 (`Change`):
 
@@ -1337,7 +1338,10 @@ roots that wait for their drive (`missing`); `start` decides the first units
 from a probe (when the drives cannot be listed at all, every listed root is
 tried, as before, and the monitor takes their drives to be there,
 `DriveMonitor::assumed`, until the probes learn who they are or that they
-are gone), `join` and `leave` move a unit in and out, and `replaced` says
+are gone; a letter unclear at start is taken to be there the same way, and
+the first probe that identifies such a volume reports it `Remounted`, since
+what was indexed there may have been another one), `join` and `leave` move
+a unit in and out, and `replaced` says
 whether another volume is on a letter now than the probes saw there.
 
 **`scanner.rs`** is the single indexing worker thread (`compass-scanner`).
@@ -1389,10 +1393,14 @@ reads):
    buffers per volume and poll, committing each with the position its volume
    reached). A batch's records are the volume's own, but the paths they name
    are read through its letter, so after a batch that read anything the
-   letter is checked to still hold the volume (`Attached::replaced`): if
-   another volume came on it, the batch is not committed, and since the
-   journal went past it, the journal is dropped, its unit is to be scanned
-   and the drives are probed at once (`batch_on_another_volume`). A journal
+   letter is checked to still hold the volume, positively (`Attached::holds`:
+   mounted now, and the same volume): if it is gone, unreadable or another
+   volume, the batch is not committed (a file it took for removed may only
+   have been out of reach), and since the journal went past it, the journal
+   is dropped, its unit is to be scanned and the drives are probed at once
+   (`batch_unconfirmed`). For the same reason a scanned unit whose drive
+   does not hold the same volume when the scan is saved is saved as not
+   resumable (`Rebuild::confirmed`). A journal
    read error on a volume whose root cannot be opened any more, or whose
    letter holds another volume now, is a drive going away or two swapping
    letters, not a broken journal (`Scanner::journal_unreachable`): that
@@ -2282,7 +2290,9 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   up to about 10 s later (two probes). A journal-less volume removed and
   connected again entirely between two probes goes unseen, and its old
   watch may report nothing since; and the scanner probes between its other
-  steps, so a long scan delays the probes. A departed drive's saved state
+  steps, so a long scan delays the probes. Until a removal is confirmed,
+  the drive's entries are still served and the index can still say it is
+  complete, as between any removal and the next probe. A departed drive's saved state
   is dropped, so it is scanned again when it is back, even with its journal
   intact; keeping it for a resume, and releasing the handles of a drive
   that is to be safely removed, are still to do (issue #94). Compass does
