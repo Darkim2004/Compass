@@ -388,38 +388,44 @@ impl Scanner {
     /// was last walked, and is watched now, is then scanned again: what
     /// changed on it unwatched, during the walk or since, only a walk finds,
     /// and its condition stays until one is made with the watch armed
-    /// (`WatchSet`). Once only: a root whose watch fails again keeps its
-    /// condition, and the periodic check walks it (`due`).
+    /// (`WatchSet`). Again until no such root is left: a root watched at
+    /// the start of a scan stays watched through it and is settled by it,
+    /// so each scan settles at least one, and there are at most as many
+    /// scans as roots. A root whose watch fails again keeps its condition,
+    /// and the periodic check walks it (`due`).
     fn rebuild(
         &mut self,
         plan: Plan,
         journals: Vec<VolumeJournal>,
         reason: Option<String>,
     ) -> Option<Vec<VolumeJournal>> {
-        let journals = self.scan_plan(plan, journals, reason)?;
-        let unsettled = self.watches.unsettled_but_watched();
-        let again: BTreeSet<String> = self
-            .units
-            .iter()
-            .filter(|unit| {
-                unit.roots
-                    .iter()
-                    .any(|root| unsettled.iter().any(|path| path_eq(path, root)))
-            })
-            .map(|unit| unit.key.clone())
-            .collect();
-        if again.is_empty() {
-            return Some(journals);
+        let mut journals = self.scan_plan(plan, journals, reason)?;
+        for _ in 0..self.coverage.roots.len() {
+            let unsettled = self.watches.unsettled_but_watched();
+            let again: BTreeSet<String> = self
+                .units
+                .iter()
+                .filter(|unit| {
+                    unit.roots
+                        .iter()
+                        .any(|root| unsettled.iter().any(|path| path_eq(path, root)))
+                })
+                .map(|unit| unit.key.clone())
+                .collect();
+            if again.is_empty() {
+                break;
+            }
+            let roots: Vec<String> = unsettled
+                .iter()
+                .map(|root| root.display().to_string())
+                .collect();
+            let reason = format!(
+                "watched again after a time it could not be: {}",
+                roots.join(", ")
+            );
+            journals = self.scan_plan(Plan::Units(again), journals, Some(reason))?;
         }
-        let roots: Vec<String> = unsettled
-            .iter()
-            .map(|root| root.display().to_string())
-            .collect();
-        let reason = format!(
-            "watched again after a time it could not be: {}",
-            roots.join(", ")
-        );
-        self.scan_plan(Plan::Units(again), journals, Some(reason))
+        Some(journals)
     }
 
     /// `rebuild` without the second scan.
@@ -1345,11 +1351,66 @@ mod tests {
             &coverage(),
         )
         .expect("the replayed state resumes");
-        let mut names = Vec::new();
-        resumed.names_in(&read_index(&index), &mut |_, _, name, _| {
-            names.push(name.to_owned())
+        // The test's own file, by its ID and its folder's: the volume may
+        // hold other files of that name.
+        let file = file_reference_number(&root.join("after.txt")).unwrap();
+        let folder = file_reference_number(&root).unwrap();
+        let mut named = false;
+        resumed.names_in(&read_index(&index), &mut |id, parent, name, _| {
+            named |= id == file && parent == folder && name == "after.txt";
         });
-        assert!(names.iter().any(|name| name == "after.txt"));
+        assert!(named, "the new file's name was not saved");
+    }
+
+    /// A scanner of `roots` without the NTFS backend, whose watches
+    /// `refuse` decides, on a state that knows nothing yet.
+    fn watched_scanner(
+        roots: Vec<PathBuf>,
+        data: PathBuf,
+        refuse: impl FnMut(&Path) -> bool + Send + 'static,
+    ) -> (Scanner, SharedState) {
+        let units = units_of(&roots);
+        let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
+        shared.write().unwrap().set_units(units.clone());
+        let (mut watches, watch_rx) = WatchSet::new(data.clone()).unwrap();
+        watches.refuse_with(refuse);
+        let (_scan_tx, scan_rx) = mpsc::channel();
+        let scanner = Scanner {
+            shared: Arc::clone(&shared),
+            persistence: Persistence::new(Store::in_memory().unwrap()),
+            coverage: OwnedScope {
+                roots,
+                exclusions: Vec::new(),
+                stop: Arc::new(AtomicBool::new(false)),
+            },
+            units,
+            data_directory: data,
+            ntfs_enabled: false,
+            watches,
+            scan_rx,
+            watch_rx,
+            unreadable: UnreadableRetry::default(),
+        };
+        (scanner, shared)
+    }
+
+    /// After a rebuild: how many entries are named like each of `names`,
+    /// and that the index is complete with nothing outstanding.
+    fn found_complete(shared: &SharedState, names: &[&str]) -> Vec<usize> {
+        let state = shared.read().unwrap();
+        let status = state.status();
+        assert!(status.complete, "{:?}", status.conditions);
+        assert!(status.conditions.is_empty(), "{:?}", status.conditions);
+        names
+            .iter()
+            .map(|name| {
+                let request = SearchRequest {
+                    query: Some((*name).into()),
+                    ..SearchRequest::default()
+                };
+                state.query(&request).unwrap().entries.len()
+            })
+            .collect()
     }
 
     /// A walk made while its root could not be watched misses what changes
@@ -1361,56 +1422,65 @@ mod tests {
         let root = temp.0.join("root");
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join("sub").join("before.txt"), "x").unwrap();
-        let roots = vec![root.clone()];
-        let units = units_of(&roots);
-        let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
-        shared.write().unwrap().set_units(units.clone());
-        let (mut watches, watch_rx) = WatchSet::new(temp.0.join("data")).unwrap();
         // The watch fails before the walk. The next attempt, after the walk
         // listed `sub`, succeeds, but a file is added to `sub` first.
         let late = root.join("sub").join("during.txt");
         let mut asked = 0;
-        watches.refuse_with(move |_| {
-            asked += 1;
-            if asked == 2 {
-                std::fs::write(&late, "x").unwrap();
-            }
-            asked == 1
-        });
-        let (_scan_tx, scan_rx) = mpsc::channel();
-        let mut scanner = Scanner {
-            shared: Arc::clone(&shared),
-            persistence: Persistence::new(Store::in_memory().unwrap()),
-            coverage: OwnedScope {
-                roots,
-                exclusions: Vec::new(),
-                stop: Arc::new(AtomicBool::new(false)),
-            },
-            units,
-            data_directory: temp.0.join("data"),
-            ntfs_enabled: false,
-            watches,
-            scan_rx,
-            watch_rx,
-            unreadable: UnreadableRetry::default(),
-        };
+        let (mut scanner, shared) =
+            watched_scanner(vec![root.clone()], temp.0.join("data"), move |_| {
+                asked += 1;
+                if asked == 2 {
+                    std::fs::write(&late, "x").unwrap();
+                }
+                asked == 1
+            });
 
         assert!(scanner
             .rebuild(Plan::All, Vec::new(), None)
             .unwrap()
             .is_empty());
-        let state = shared.read().unwrap();
-        let found = |name: &str| {
-            let request = SearchRequest {
-                query: Some(name.into()),
-                ..SearchRequest::default()
-            };
-            state.query(&request).unwrap().entries.len()
-        };
-        assert_eq!((found("before.txt"), found("during.txt")), (1, 1));
-        let status = state.status();
-        assert!(status.complete, "{:?}", status.conditions);
-        assert!(status.conditions.is_empty(), "{:?}", status.conditions);
+        assert_eq!(
+            found_complete(&shared, &["before.txt", "during.txt"]),
+            [1, 1]
+        );
+    }
+
+    /// A root first watched only after the second walk, while another root
+    /// of its unit was what had that walk made, is walked a third time.
+    #[test]
+    fn a_root_watched_only_after_the_second_walk_is_walked_again() {
+        let temp = TempDir::new();
+        let (first, second) = (temp.0.join("a"), temp.0.join("b"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        // Both fail before the first walk. `a` is watched after it, which
+        // has the unit walked again; `b` fails before that walk too, and is
+        // watched after it, once a file has been added to it.
+        let late = second.join("late.txt");
+        let watched_second = second.clone();
+        let (mut asked_first, mut asked_second) = (0, 0);
+        let (mut scanner, shared) = watched_scanner(
+            vec![first.clone(), second.clone()],
+            temp.0.join("data"),
+            move |path| {
+                if path_eq(path, &watched_second) {
+                    asked_second += 1;
+                    if asked_second == 4 {
+                        std::fs::write(&late, "x").unwrap();
+                    }
+                    asked_second < 4
+                } else {
+                    asked_first += 1;
+                    asked_first == 1
+                }
+            },
+        );
+
+        assert!(scanner
+            .rebuild(Plan::All, Vec::new(), None)
+            .unwrap()
+            .is_empty());
+        assert_eq!(found_complete(&shared, &["late.txt"]), [1]);
     }
 
     #[test]

@@ -1094,7 +1094,9 @@ MiB, as before.
 
 After the review of the change (2026-11-26, same VM, 1.14 million entries),
 with the stop flag also checked while the kept volumes' file names are
-collected:
+collected (every 4,096 names, and before each volume; placing a volume's
+names in the new index is one step, not interrupted, and is part of the
+time below):
 
 - The copy took 2.3 to 2.4 s, of which 328 to 372 ms went to the kept
   volumes' file names (`their file names` in the `kept` line), over five
