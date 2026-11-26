@@ -1412,6 +1412,36 @@ impl SearchIndex {
         }
     }
 
+    /// Forget every file `volume` knows by ID, as for a volume that is gone:
+    /// the nodes that only named a file go, with the ancestors nothing else
+    /// needs. Records are not touched; a node that holds one stays, without
+    /// its ID, until the record is removed (`delete_subtree` of the root).
+    /// The volume stays registered, knowing nothing, so that registering
+    /// its root again finds it.
+    pub fn forget_volume(&mut self, volume: VolumeId) {
+        let Some(known) = self.volumes.get_mut(volume.0 as usize) else {
+            return;
+        };
+        let firsts: Vec<u32> = std::mem::take(&mut known.ids).into_iter().collect();
+        let mut nodes = Vec::new();
+        for first in firsts {
+            nodes.extend(self.ring(first));
+        }
+        // Taken out of the table above, so each node is let go directly.
+        for &node in &nodes {
+            let record = &mut self.nodes[node as usize];
+            record.file = NO_FILE;
+            record.next_name = NONE;
+        }
+        for node in nodes {
+            // A node pruned already, as an ancestor of another, is dead.
+            self.prune(node);
+        }
+        self.displaced.retain(|&(owner, _)| owner != volume);
+        self.parent_cache = None;
+        self.maybe_compact();
+    }
+
     /// The path of `file` (by its first known name).
     pub fn file_path(&self, volume: VolumeId, file: u64) -> Result<String, NoPath> {
         let Some(known) = self.volumes.get(volume.0 as usize) else {
@@ -2776,6 +2806,35 @@ mod tests {
         assert!(index.add_name(volume, 11, 10, "A.txt", true));
         assert_eq!(paths(&index), vec!["C:\\docs", "C:\\docs\\A.txt"]);
         assert_eq!(index.memory_report().nodes, 3);
+    }
+
+    #[test]
+    fn a_forgotten_volume_keeps_its_records_until_they_are_removed() {
+        let (mut index, volume) = small_volume();
+        // A file outside what is indexed, and a parent known only by ID.
+        index.add_name(volume, 12, 10, "unindexed.txt", true);
+        index.add_name(volume, 31, 30, "orphan.txt", true);
+        let other = index.add_volume("D:\\", 5);
+        index.add_name(other, 10, 5, "keep", true);
+        index.insert(record("D:\\keep"));
+
+        index.forget_volume(volume);
+        assert_eq!(index.file_count(volume), 0);
+        assert_eq!(index.file_path(volume, 11), Err(NoPath::Unknown(11)));
+        assert!(saved_names(&index, volume).is_empty());
+        assert_eq!(
+            paths(&index),
+            vec!["C:\\docs", "C:\\docs\\a.txt", "D:\\keep"]
+        );
+
+        index.delete_subtree("C:\\");
+        assert_eq!(paths(&index), vec!["D:\\keep"]);
+        assert_eq!(index.file_path(other, 10).as_deref(), Ok("D:\\keep"));
+        assert_eq!(index.file_count(other), 2);
+        // The volume can be followed again from scratch.
+        assert_eq!(index.add_volume("C:\\", 5), volume);
+        index.add_name(volume, 10, 5, "docs", true);
+        assert_eq!(index.file_path(volume, 10).as_deref(), Ok("C:\\docs"));
     }
 
     #[test]
