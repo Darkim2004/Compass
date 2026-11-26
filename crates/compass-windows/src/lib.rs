@@ -461,6 +461,85 @@ pub fn file_reference_number(path: &Path) -> Result<u64> {
     }
 }
 
+/// What Windows reports a drive letter to be (`GetDriveTypeW`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveKind {
+    /// A local disk that stays: `DRIVE_FIXED`.
+    Fixed,
+    /// A drive whose medium or whole device can be taken away:
+    /// `DRIVE_REMOVABLE`, which includes USB disks.
+    Removable,
+    /// Anything else: network, optical, RAM disk, or a letter with no root.
+    Other,
+}
+
+/// A drive letter that is assigned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drive {
+    /// The drive's root, such as `E:\`.
+    pub root: PathBuf,
+    pub kind: DriveKind,
+}
+
+/// The drive letters assigned now, in letter order. An error, not an empty
+/// list, when `GetLogicalDrives` fails (it returns 0 then): a failed probe
+/// must never read as "every drive is gone".
+pub fn logical_drives() -> Result<Vec<Drive>> {
+    #[cfg(windows)]
+    {
+        windows::logical_drives()
+    }
+    #[cfg(not(windows))]
+    {
+        anyhow::bail!("drive letters are available only on Windows")
+    }
+}
+
+/// Whether a volume has an active change journal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JournalState {
+    /// The journal's ID.
+    Active(u64),
+    /// Known to have none: the journal is not active or is being deleted, or
+    /// the file system has no journals (exFAT, FAT).
+    Absent,
+    /// The query failed for another reason (access denied when not elevated,
+    /// the volume could not be opened, ...): no evidence either way.
+    Unknown(String),
+}
+
+/// Who a mounted volume is, to tell a volume that stays from one that took
+/// its letter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VolumeIdentity {
+    /// The volume's `\\?\Volume{...}\` name. `None` when it has none (a
+    /// SUBST drive, say) or the call fails.
+    pub guid: Option<String>,
+    /// The file ID of the root directory, as `file_reference_number` gives
+    /// it.
+    pub root_id: u64,
+    /// Only queried when asked for; otherwise
+    /// `JournalState::Unknown("not queried")`.
+    pub journal: JournalState,
+}
+
+/// The identity of the volume mounted at `root` (a drive root like `E:\`).
+/// An error when its root cannot be opened (the drive is gone or not ready).
+/// With `with_journal` the change journal is queried too, which opens the
+/// volume itself and so needs administrator rights; without them the state is
+/// `Unknown`, not `Absent`.
+pub fn volume_identity(root: &Path, with_journal: bool) -> Result<VolumeIdentity> {
+    #[cfg(windows)]
+    {
+        windows::volume_identity(root, with_journal)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (root, with_journal);
+        anyhow::bail!("volume identities are available only on Windows")
+    }
+}
+
 /// USN reason bits carried by UsnChange::reason.
 pub mod usn_reason {
     pub const DATA_OVERWRITE: u32 = 0x0000_0001;
@@ -641,7 +720,10 @@ impl ChangeWatcher {
 
 #[cfg(windows)]
 mod windows {
-    use super::{FileRef, NtfsEntry, ScanResult, UsnChange, UsnCursor};
+    use super::{
+        Drive, DriveKind, FileRef, JournalState, NtfsEntry, ScanResult, UsnChange, UsnCursor,
+        VolumeIdentity,
+    };
     use anyhow::{anyhow, bail, ensure, Context, Result};
     use compass_core::Entry;
     use std::collections::HashMap;
@@ -660,7 +742,14 @@ mod windows {
     const OPEN_EXISTING: u32 = 3;
     const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
+    // Win32 error codes that say a volume has no change journal (with
+    // `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`, defined below).
+    const ERROR_JOURNAL_DELETE_IN_PROGRESS: i32 = 1178;
+    const ERROR_JOURNAL_NOT_ACTIVE: i32 = 1179;
+    /// Characters of a volume name (`\\?\Volume{GUID}\`) and its terminator.
+    const VOLUME_NAME_CHARS: usize = 50;
     const FILE_DEVICE_FILE_SYSTEM: u32 = 9;
     const METHOD_BUFFERED: u32 = 0;
     const METHOD_NEITHER: u32 = 3;
@@ -687,6 +776,11 @@ mod windows {
     extern "system" {
         fn GetLogicalDrives() -> u32;
         fn GetDriveTypeW(path: *const u16) -> u32;
+        fn GetVolumeNameForVolumeMountPointW(
+            mount_point: *const u16,
+            volume_name: *mut u16,
+            length: u32,
+        ) -> i32;
         fn CreateFileW(
             path: *const u16,
             access: u32,
@@ -780,18 +874,100 @@ mod windows {
     }
 
     pub fn discover_roots() -> Vec<PathBuf> {
-        let drives = unsafe { GetLogicalDrives() };
-        (0..26)
-            .filter_map(|index| {
-                if drives & (1 << index) == 0 {
-                    return None;
-                }
+        logical_drives()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|drive| drive.kind == DriveKind::Fixed)
+            .map(|drive| drive.root)
+            .collect()
+    }
+
+    pub fn logical_drives() -> Result<Vec<Drive>> {
+        // SAFETY: the call takes no arguments.
+        let mask = unsafe { GetLogicalDrives() };
+        if mask == 0 {
+            return Err(last_error("GetLogicalDrives"));
+        }
+        Ok((0..26)
+            .filter(|index| mask & (1 << index) != 0)
+            .map(|index| {
                 let root = format!("{}:\\", (b'A' + index as u8) as char);
                 let wide = wide_null(&root);
-                (unsafe { GetDriveTypeW(wide.as_ptr()) } == DRIVE_FIXED)
-                    .then(|| PathBuf::from(root))
+                // SAFETY: `wide` is a null-terminated string that outlives the call.
+                let kind = match unsafe { GetDriveTypeW(wide.as_ptr()) } {
+                    DRIVE_FIXED => DriveKind::Fixed,
+                    DRIVE_REMOVABLE => DriveKind::Removable,
+                    _ => DriveKind::Other,
+                };
+                Drive {
+                    root: PathBuf::from(root),
+                    kind,
+                }
             })
-            .collect()
+            .collect())
+    }
+
+    pub fn volume_identity(root: &Path, with_journal: bool) -> Result<VolumeIdentity> {
+        let root = volume_root(root)?;
+        let root_id = file_reference(open_path(&root)?.0)?;
+        let journal = if with_journal {
+            journal_state(&root)
+        } else {
+            JournalState::Unknown("not queried".to_string())
+        };
+        Ok(VolumeIdentity {
+            guid: volume_guid(&root),
+            root_id,
+            journal,
+        })
+    }
+
+    /// The `\\?\Volume{...}\` name of the volume mounted at the drive root
+    /// `root`, if it has one.
+    fn volume_guid(root: &Path) -> Option<String> {
+        let wide = wide_null(root.to_str()?);
+        let mut name = [0u16; VOLUME_NAME_CHARS];
+        // SAFETY: `wide` is null-terminated and `name` holds the length passed.
+        let ok = unsafe {
+            GetVolumeNameForVolumeMountPointW(wide.as_ptr(), name.as_mut_ptr(), name.len() as u32)
+        };
+        if ok == 0 {
+            return None;
+        }
+        let len = name.iter().position(|&unit| unit == 0)?;
+        String::from_utf16(&name[..len]).ok()
+    }
+
+    /// Whether the volume at `root` has a change journal. Opening the volume
+    /// needs administrator rights, and a failure to do so says nothing about
+    /// journals.
+    fn journal_state(root: &Path) -> JournalState {
+        let volume = match open_volume(root) {
+            Ok(volume) => volume,
+            Err(error) => return JournalState::Unknown(format!("{error:#}")),
+        };
+        match query_journal_data(volume.0) {
+            Ok(data) => match parse_journal(&data) {
+                Ok(journal) => JournalState::Active(journal.journal_id),
+                Err(error) => JournalState::Unknown(format!("{error:#}")),
+            },
+            Err(code) => journal_error_state(code),
+        }
+    }
+
+    /// What a failed `FSCTL_QUERY_USN_JOURNAL` says: the codes of a journal
+    /// that is not there are `Absent`; any other, such as access denied, is
+    /// no evidence either way.
+    fn journal_error_state(code: u32) -> JournalState {
+        match code as i32 {
+            ERROR_JOURNAL_NOT_ACTIVE
+            | ERROR_JOURNAL_DELETE_IN_PROGRESS
+            | ERROR_INVALID_FUNCTION
+            | ERROR_NOT_SUPPORTED => JournalState::Absent,
+            _ => JournalState::Unknown(format!(
+                "FSCTL_QUERY_USN_JOURNAL failed with Win32 error {code}"
+            )),
+        }
     }
 
     pub fn enumerate_volume(path: &Path, cancel: &AtomicBool) -> Result<super::VolumeSnapshot> {
@@ -1088,11 +1264,22 @@ mod windows {
 
     pub fn query_usn_journal(root: &Path) -> Result<super::UsnJournal> {
         let volume = open_volume(&volume_root(root)?)?;
+        let data = query_journal_data(volume.0)
+            .map_err(|code| anyhow!("FSCTL_QUERY_USN_JOURNAL failed with Win32 error {code}"))?;
+        parse_journal(&data)
+    }
+
+    /// The USN_JOURNAL_DATA of the volume behind `volume`, trimmed to what the
+    /// call returned. The error is the raw Win32 code, read right after the
+    /// failing call, so callers can tell "no journal" from other failures.
+    fn query_journal_data(volume: Handle) -> std::result::Result<Vec<u8>, u32> {
         let mut output = [0u8; 80];
         let mut returned = 0u32;
+        // SAFETY: `volume` is open, `output` outlives the synchronous call and
+        // its length is the one passed; the control code takes no input.
         let ok = unsafe {
             DeviceIoControl(
-                volume.0,
+                volume,
                 FSCTL_QUERY_USN_JOURNAL,
                 null_mut(),
                 0,
@@ -1103,14 +1290,19 @@ mod windows {
             )
         };
         if ok == 0 {
-            return Err(last_error("FSCTL_QUERY_USN_JOURNAL"));
+            // SAFETY: no call has run since the failing one.
+            return Err(unsafe { GetLastError() });
         }
-        ensure!(returned >= 24, "USN query returned a truncated buffer");
+        Ok(output[..(returned as usize).min(output.len())].to_vec())
+    }
+
+    fn parse_journal(data: &[u8]) -> Result<super::UsnJournal> {
+        ensure!(data.len() >= 24, "USN query returned a truncated buffer");
         // USN_JOURNAL_DATA: UsnJournalID, FirstUsn, NextUsn, ...
         Ok(super::UsnJournal {
-            journal_id: get_u64(&output, 0)?,
-            first_usn: get_i64(&output, 8)?,
-            next_usn: get_i64(&output, 16)?,
+            journal_id: get_u64(data, 0)?,
+            first_usn: get_i64(data, 8)?,
+            next_usn: get_i64(data, 16)?,
         })
     }
 
@@ -2110,6 +2302,96 @@ mod windows {
             assert!(
                 super::path_from_file_reference(&std::env::temp_dir(), 0x0000_ffff_ffff_fff0)
                     .is_err()
+            );
+        }
+
+        fn system_drive_root() -> std::path::PathBuf {
+            let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+            std::path::PathBuf::from(format!("{}\\", drive.trim_end_matches('\\')))
+        }
+
+        #[test]
+        fn logical_drives_lists_the_system_drive_as_fixed() {
+            let root = system_drive_root();
+            let drives = crate::logical_drives().unwrap();
+            let system = drives
+                .iter()
+                .find(|drive| {
+                    drive
+                        .root
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&root.to_string_lossy())
+                })
+                .unwrap_or_else(|| panic!("{} is not in {drives:?}", root.display()));
+            assert_eq!(system.kind, crate::DriveKind::Fixed);
+            let roots: Vec<_> = drives.iter().map(|drive| drive.root.clone()).collect();
+            let mut sorted = roots.clone();
+            sorted.sort();
+            assert_eq!(roots, sorted, "drives are in letter order");
+        }
+
+        #[test]
+        fn discovered_roots_are_the_fixed_drives() {
+            let expected: Vec<_> = crate::logical_drives()
+                .unwrap()
+                .into_iter()
+                .filter(|drive| drive.kind == crate::DriveKind::Fixed)
+                .map(|drive| drive.root)
+                .collect();
+            assert_eq!(crate::discover_roots(), expected);
+        }
+
+        #[test]
+        fn a_volume_identity_has_a_guid_and_the_root_id() {
+            let root = system_drive_root();
+            let identity = crate::volume_identity(&root, false).unwrap();
+            let guid = identity.guid.expect("the system volume has a GUID name");
+            assert!(guid.starts_with(r"\\?\Volume{"), "{guid}");
+            assert_eq!(
+                identity.root_id,
+                crate::file_reference_number(&root).unwrap()
+            );
+            assert_eq!(
+                identity.journal,
+                crate::JournalState::Unknown("not queried".to_string())
+            );
+        }
+
+        #[test]
+        fn the_identity_of_an_unassigned_letter_is_an_error() {
+            let assigned = crate::logical_drives().unwrap();
+            let letter = ('D'..='Z')
+                .rev()
+                .find(|letter| {
+                    let root = format!("{letter}:\\");
+                    !assigned
+                        .iter()
+                        .any(|drive| drive.root.as_os_str() == root.as_str())
+                })
+                .expect("a free drive letter");
+            let root = std::path::PathBuf::from(format!("{letter}:\\"));
+            assert!(crate::volume_identity(&root, false).is_err());
+        }
+
+        #[test]
+        fn journal_failures_are_absent_only_when_they_say_there_is_no_journal() {
+            use crate::JournalState::{Absent, Unknown};
+            for code in [1, 50, 1178, 1179] {
+                assert_eq!(super::journal_error_state(code), Absent, "{code}");
+            }
+            // ERROR_ACCESS_DENIED: not elevated.
+            assert!(matches!(super::journal_error_state(5), Unknown(_)));
+        }
+
+        #[test]
+        #[ignore = "requires an administrator and a local NTFS system drive"]
+        fn a_volume_identity_reports_the_active_journal() {
+            let root = system_drive_root();
+            let journal = crate::query_usn_journal(&root).unwrap();
+            let identity = crate::volume_identity(&root, true).unwrap();
+            assert_eq!(
+                identity.journal,
+                crate::JournalState::Active(journal.journal_id)
             );
         }
 
