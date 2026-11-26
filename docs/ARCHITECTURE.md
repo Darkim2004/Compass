@@ -1367,8 +1367,10 @@ failing store) is only dropped. A file is found again by its unit key and
 the journal ID the volume has now (`find`; one gone for 30 days or more is
 not found, and deleted). It goes back only when it can be resumed
 (`parked_refusal`: the same scope note, left resumable, the journal still
-holding every record since, the same root ID), at start as when the drive
-comes back while running, and never while the store is failing; the import
+holding every record since, the same root ID; a root that cannot be read now
+keeps the file for a later try), at start as when the drive comes back while
+running, and never while the store is failing; a file with a row of the wrong
+type is refused before anything moves; the import
 replaces in one transaction whatever the store holds under the unit's paths,
 so nothing of a volume that had the letter meanwhile stays beside it. A
 failed import keeps the file and is not taken for a fault of `index.db`,
@@ -2357,6 +2359,8 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   complete, as between any removal and the next probe. A departed drive is
   resumed when it comes back only on the letter it left from (paths are
   saved with their letters; #39), and a watched one is always scanned.
+  A rename split by a stop before a drive left (#96) is parked as any
+  restart would resume it.
   Releasing the handles of a drive that is to be safely removed is still
   to do (issue #94). Compass does
   not create a missing journal, so a new NTFS volume without one is walked

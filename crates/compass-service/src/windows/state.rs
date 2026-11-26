@@ -309,6 +309,11 @@ impl State {
         self.last_update_unix = now_unix();
     }
 
+    /// Whether a resumed index is still said to be replaying its journals.
+    pub(super) fn is_replaying(&self) -> bool {
+        self.issues.contains_key(REPLAY_ISSUE)
+    }
+
     /// Roots listed in `config.json` whose drives are not connected at
     /// start: each condition says so (see `depart`).
     pub(super) fn set_missing(&mut self, missing: Vec<Condition>) {
