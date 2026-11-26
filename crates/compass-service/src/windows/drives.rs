@@ -18,7 +18,7 @@ use anyhow::Result;
 use compass_core::condition::code;
 use compass_core::Condition;
 use compass_windows::{
-    logical_drives, volume_identity, volume_root, DriveKind, JournalState, VolumeIdentity,
+    logical_drives, mount, volume_root, DriveKind, JournalState, Mount, VolumeIdentity,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -46,24 +46,37 @@ impl Eligible {
     }
 }
 
-/// What one probe found: each eligible letter whose root could be opened,
-/// with the identity of the volume on it.
+/// The volumes one probe found, by drive root, with their identities.
 pub(super) type Mounted = Vec<(PathBuf, VolumeIdentity)>;
 
-/// Probe the eligible letters. A letter whose root cannot be opened (no
-/// medium, a locked volume) is not mounted as far as indexing goes. An
-/// error when the letters themselves cannot be listed. `with_journal` also
-/// asks each volume for its change journal, which needs administrator
-/// rights.
-pub(super) fn probe(eligible: &Eligible, with_journal: bool) -> Result<Mounted> {
-    Ok(logical_drives()?
-        .into_iter()
-        .filter(|drive| eligible.admits(&drive.root, drive.kind))
-        .filter_map(|drive| {
-            let found = volume_identity(&drive.root, with_journal).ok()?;
-            Some((drive.root, found))
-        })
-        .collect())
+/// What one probe found on the eligible letters.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Probed {
+    pub(super) mounted: Mounted,
+    /// Letters whose root could not be read for a reason that says nothing
+    /// about whether a volume is there (access denied, a volume locked for
+    /// a check): they change nothing.
+    pub(super) unclear: Vec<PathBuf>,
+}
+
+/// Probe the eligible letters. A letter missing from the drives, or whose
+/// root is known to hold no usable volume (no medium, no file system), is
+/// not mounted as far as indexing goes. An error when the letters
+/// themselves cannot be listed. `with_journal` also asks each volume for
+/// its change journal, which needs administrator rights.
+pub(super) fn probe(eligible: &Eligible, with_journal: bool) -> Result<Probed> {
+    let mut probed = Probed::default();
+    for drive in logical_drives()? {
+        if !eligible.admits(&drive.root, drive.kind) {
+            continue;
+        }
+        match mount(&drive.root, with_journal) {
+            Mount::Mounted(found) => probed.mounted.push((drive.root, found)),
+            Mount::Absent => {}
+            Mount::Unknown(_) => probed.unclear.push(drive.root),
+        }
+    }
+    Ok(probed)
 }
 
 /// What changed on a drive letter since the last poll.
@@ -85,7 +98,10 @@ pub(super) enum Change {
 #[derive(Clone, Debug)]
 struct Seen {
     root: PathBuf,
-    identity: VolumeIdentity,
+    /// `None` for a volume taken to be there without a probe (the drives
+    /// could not be listed at start): the first probe that finds it says
+    /// who it is.
+    identity: Option<VolumeIdentity>,
     /// Missing from the last poll, not yet counted as gone.
     missed: bool,
 }
@@ -101,25 +117,42 @@ impl DriveMonitor {
     pub(super) fn new(mounted: Mounted) -> Self {
         let mut monitor = Self::default();
         for (root, found) in mounted {
-            monitor.seen.insert(
-                identity(&root),
-                Seen {
-                    root,
-                    identity: found,
-                    missed: false,
-                },
-            );
+            monitor.see(root, Some(found));
         }
         monitor
     }
 
+    /// Start from volumes taken to be mounted at `roots` (drive roots)
+    /// without a probe, when the drives could not be listed: the polls then
+    /// find out whether they are, and which volumes they are.
+    pub(super) fn assumed(roots: &[PathBuf]) -> Self {
+        let mut monitor = Self::default();
+        for root in roots {
+            monitor.see(root.clone(), None);
+        }
+        monitor
+    }
+
+    fn see(&mut self, root: PathBuf, identity: Option<VolumeIdentity>) {
+        self.seen.insert(
+            super::scope::identity(&root),
+            Seen {
+                root,
+                identity,
+                missed: false,
+            },
+        );
+    }
+
     /// Take in one probe and say what changed, in letter order. A failed
-    /// probe changes nothing.
-    pub(super) fn observe(&mut self, probe: Result<Mounted>) -> Vec<Change> {
-        let Ok(mounted) = probe else {
+    /// probe changes nothing, and neither does a letter it found unclear.
+    pub(super) fn observe(&mut self, probe: Result<Probed>) -> Vec<Change> {
+        let Ok(probed) = probe else {
             return Vec::new();
         };
-        let mut now: BTreeMap<String, (PathBuf, VolumeIdentity)> = mounted
+        let unclear: Vec<String> = probed.unclear.iter().map(|root| identity(root)).collect();
+        let mut now: BTreeMap<String, (PathBuf, VolumeIdentity)> = probed
+            .mounted
             .into_iter()
             .map(|(root, found)| (identity(&root), (root, found)))
             .collect();
@@ -127,25 +160,33 @@ impl DriveMonitor {
         let mut gone = Vec::new();
         for (key, seen) in self.seen.iter_mut() {
             match now.remove(key) {
+                None if unclear.contains(key) => {}
                 None if seen.missed => {
                     changes.push((key.clone(), Change::Departed(seen.root.clone())));
                     gone.push(key.clone());
                 }
                 None => seen.missed = true,
-                Some((root, found)) => {
-                    let change = if !same_volume(&seen.identity, &found) {
-                        Some(Change::Replaced(root.clone()))
-                    } else if seen.missed || journal_changed(&seen.identity, &found) {
-                        Some(Change::Remounted(root.clone()))
-                    } else {
-                        None
+                Some((root, mut found)) => {
+                    // A GUID that could not be read this time is not another.
+                    if found.guid.is_none() {
+                        found.guid = seen.identity.as_ref().and_then(|known| known.guid.clone());
+                    }
+                    let change = match &seen.identity {
+                        Some(known) if !same_volume(known, &found) => {
+                            Some(Change::Replaced(root.clone()))
+                        }
+                        Some(known) if seen.missed || journal_changed(known, &found) => {
+                            Some(Change::Remounted(root.clone()))
+                        }
+                        None if seen.missed => Some(Change::Remounted(root.clone())),
+                        _ => None,
                     };
                     if let Some(change) = change {
                         changes.push((key.clone(), change));
                     }
                     *seen = Seen {
                         root,
-                        identity: found,
+                        identity: Some(found),
                         missed: false,
                     };
                 }
@@ -160,7 +201,7 @@ impl DriveMonitor {
                 key,
                 Seen {
                     root,
-                    identity: found,
+                    identity: Some(found),
                     missed: false,
                 },
             );
@@ -175,6 +216,33 @@ impl DriveMonitor {
             .ok()
             .and_then(|volume| self.seen.get(&identity(&volume)))
             .is_some_and(|seen| !seen.missed)
+    }
+
+    /// Whether the volume on the letter of `root` is now another one than
+    /// the polls saw there: two volumes swapped letters since. Unknown when
+    /// the root cannot be read now, or the polls know no identity for it.
+    pub(super) fn replaced(&self, root: &Path) -> bool {
+        let Ok(volume) = volume_root(root) else {
+            return false;
+        };
+        let Some(known) = self
+            .seen
+            .get(&identity(&volume))
+            .and_then(|seen| seen.identity.as_ref())
+        else {
+            return false;
+        };
+        match mount(&volume, false) {
+            Mount::Mounted(now) => {
+                // Not compared when it cannot be read now.
+                let now = VolumeIdentity {
+                    guid: now.guid.or_else(|| known.guid.clone()),
+                    ..now
+                };
+                !same_volume(known, &now)
+            }
+            Mount::Absent | Mount::Unknown(_) => false,
+        }
     }
 }
 
@@ -207,17 +275,23 @@ impl Attached {
             }
             Roots::FixedDrives => (None, Eligible::FixedDrives),
         };
-        let probed = probe(&eligible, with_journal);
-        let failed = probed.is_err();
-        if let Err(error) = &probed {
-            log::warn(&format!("cannot list the drives: {error:#}"));
-        }
-        let drives = DriveMonitor::new(probed.unwrap_or_default());
+        let drives = match probe(&eligible, with_journal) {
+            Ok(probed) => DriveMonitor::new(probed.mounted),
+            Err(error) => {
+                log::warn(&format!("cannot list the drives: {error:#}"));
+                // Every listed root is tried, as before drives were
+                // followed, and the polls find out which drives are there.
+                let volumes: Vec<PathBuf> = listed
+                    .iter()
+                    .flatten()
+                    .filter_map(|root| volume_root(root).ok())
+                    .collect();
+                DriveMonitor::assumed(&volumes)
+            }
+        };
         let (units, missing) = match &listed {
-            // The drives could not be listed: every listed root is tried, as
-            // before drives were followed.
             Some(roots) => units_of(roots).into_iter().partition(|unit| {
-                failed || volume_root(&unit.volume).is_err() || drives.mounted(&unit.volume)
+                volume_root(&unit.volume).is_err() || drives.mounted(&unit.volume)
             }),
             None => {
                 let roots: Vec<PathBuf> =
@@ -244,6 +318,12 @@ impl Attached {
     /// Whether the last probe found the volume of `root` connected.
     pub(super) fn mounted(&self, root: &Path) -> bool {
         self.drives.mounted(root)
+    }
+
+    /// Whether another volume than the polls saw is on `root`'s letter now
+    /// (see `DriveMonitor::replaced`).
+    pub(super) fn replaced(&self, root: &Path) -> bool {
+        self.drives.replaced(root)
     }
 
     /// The conditions of the listed roots that wait for their drive.
@@ -326,18 +406,66 @@ mod tests {
         }
     }
 
-    fn mounted(volumes: &[(&str, &VolumeIdentity)]) -> Result<Mounted> {
-        Ok(volumes
-            .iter()
-            .map(|(root, found)| (PathBuf::from(root), (*found).clone()))
-            .collect())
+    fn mounted(volumes: &[(&str, &VolumeIdentity)]) -> Result<Probed> {
+        Ok(Probed {
+            mounted: volumes
+                .iter()
+                .map(|(root, found)| (PathBuf::from(root), (*found).clone()))
+                .collect(),
+            unclear: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn an_unclear_letter_and_a_guid_that_cannot_be_read_change_nothing() {
+        let e = volume("e", JournalState::Active(2));
+        let mut monitor = DriveMonitor::new(mounted(&[("E:\\", &e)]).unwrap().mounted);
+        let unclear = || {
+            Ok(Probed {
+                mounted: Vec::new(),
+                unclear: vec![PathBuf::from("E:\\")],
+            })
+        };
+        // Access denied, say, three times: no evidence that it is gone.
+        for _ in 0..3 {
+            assert!(monitor.observe(unclear()).is_empty());
+            assert!(monitor.mounted(Path::new("E:\\")));
+        }
+        let without_guid = VolumeIdentity {
+            guid: None,
+            ..e.clone()
+        };
+        assert!(monitor
+            .observe(mounted(&[("E:\\", &without_guid)]))
+            .is_empty());
+        // The GUID known before is kept for the next comparison.
+        assert!(monitor.observe(mounted(&[("E:\\", &e)])).is_empty());
+    }
+
+    #[test]
+    fn volumes_assumed_at_start_are_found_out_by_the_first_probes() {
+        let e = volume("e", JournalState::Active(2));
+        let mut monitor = DriveMonitor::assumed(&[PathBuf::from("E:\\"), PathBuf::from("F:\\")]);
+        // E: is there: who it is is learnt, nothing changed. F: is not: it
+        // departs like any volume, after two probes.
+        assert!(monitor.observe(mounted(&[("E:\\", &e)])).is_empty());
+        assert_eq!(
+            monitor.observe(mounted(&[("E:\\", &e)])),
+            [Change::Departed(PathBuf::from("F:\\"))]
+        );
+        let other = volume("other", JournalState::Active(3));
+        assert_eq!(
+            monitor.observe(mounted(&[("E:\\", &other)])),
+            [Change::Replaced(PathBuf::from("E:\\"))]
+        );
     }
 
     #[test]
     fn a_volume_counts_as_gone_only_when_missing_twice_and_a_failed_probe_says_nothing() {
         let c = volume("c", JournalState::Active(1));
         let e = volume("e", JournalState::Active(2));
-        let mut monitor = DriveMonitor::new(mounted(&[("C:\\", &c), ("E:\\", &e)]).unwrap());
+        let mut monitor =
+            DriveMonitor::new(mounted(&[("C:\\", &c), ("E:\\", &e)]).unwrap().mounted);
         assert!(monitor.mounted(Path::new("e:\\data")));
 
         // Missing once: not gone yet, but not mounted either.
@@ -365,7 +493,7 @@ mod tests {
     fn a_volume_back_after_one_poll_is_remounted_and_another_one_replaces_it() {
         let e = volume("e", JournalState::Absent);
         let other = volume("other", JournalState::Absent);
-        let mut monitor = DriveMonitor::new(mounted(&[("E:\\", &e)]).unwrap());
+        let mut monitor = DriveMonitor::new(mounted(&[("E:\\", &e)]).unwrap().mounted);
         assert!(monitor.observe(mounted(&[])).is_empty());
         assert_eq!(
             monitor.observe(mounted(&[("E:\\", &e)])),
@@ -391,7 +519,8 @@ mod tests {
             volume("d", JournalState::Active(1)),
             volume("e", JournalState::Active(2)),
         );
-        let mut monitor = DriveMonitor::new(mounted(&[("D:\\", &d), ("E:\\", &e)]).unwrap());
+        let mut monitor =
+            DriveMonitor::new(mounted(&[("D:\\", &d), ("E:\\", &e)]).unwrap().mounted);
         // The same letters, so the same `GetLogicalDrives` mask.
         assert_eq!(
             monitor.observe(mounted(&[("D:\\", &e), ("E:\\", &d)])),
@@ -404,8 +533,11 @@ mod tests {
 
     #[test]
     fn a_journal_that_changes_is_a_remount_and_one_that_cannot_be_read_is_not() {
-        let mut monitor =
-            DriveMonitor::new(mounted(&[("E:\\", &volume("e", JournalState::Absent))]).unwrap());
+        let mut monitor = DriveMonitor::new(
+            mounted(&[("E:\\", &volume("e", JournalState::Absent))])
+                .unwrap()
+                .mounted,
+        );
         // Created (issue #95), then recreated.
         for journal in [JournalState::Active(1), JournalState::Active(2)] {
             assert_eq!(

@@ -529,14 +529,35 @@ pub struct VolumeIdentity {
 /// volume itself and so needs administrator rights; without them the state is
 /// `Unknown`, not `Absent`.
 pub fn volume_identity(root: &Path, with_journal: bool) -> Result<VolumeIdentity> {
+    match mount(root, with_journal) {
+        Mount::Mounted(identity) => Ok(identity),
+        Mount::Absent => anyhow::bail!("no volume is mounted at {}", root.display()),
+        Mount::Unknown(why) => anyhow::bail!(why),
+    }
+}
+
+/// What is mounted at a drive root, as far as a probe can tell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mount {
+    Mounted(VolumeIdentity),
+    /// Known to hold no usable volume: the root is not there, or not ready
+    /// (no medium), or holds no file system Windows recognizes.
+    Absent,
+    /// The root could not be read for another reason (access denied, a
+    /// volume locked for a check, ...): no evidence either way.
+    Unknown(String),
+}
+
+/// What is mounted at the drive root `root` (`E:\`); see `volume_identity`.
+pub fn mount(root: &Path, with_journal: bool) -> Mount {
     #[cfg(windows)]
     {
-        windows::volume_identity(root, with_journal)
+        windows::mount(root, with_journal)
     }
     #[cfg(not(windows))]
     {
         let _ = (root, with_journal);
-        anyhow::bail!("volume identities are available only on Windows")
+        Mount::Unknown("volume identities are available only on Windows".into())
     }
 }
 
@@ -721,8 +742,8 @@ impl ChangeWatcher {
 #[cfg(windows)]
 mod windows {
     use super::{
-        Drive, DriveKind, FileRef, JournalState, NtfsEntry, ScanResult, UsnChange, UsnCursor,
-        VolumeIdentity,
+        Drive, DriveKind, FileRef, JournalState, Mount, NtfsEntry, ScanResult, UsnChange,
+        UsnCursor, VolumeIdentity,
     };
     use anyhow::{anyhow, bail, ensure, Context, Result};
     use compass_core::Entry;
@@ -907,19 +928,67 @@ mod windows {
             .collect())
     }
 
-    pub fn volume_identity(root: &Path, with_journal: bool) -> Result<VolumeIdentity> {
-        let root = volume_root(root)?;
-        let root_id = file_reference(open_path(&root)?.0)?;
+    pub fn mount(root: &Path, with_journal: bool) -> Mount {
+        let root = match volume_root(root) {
+            Ok(root) => root,
+            Err(error) => return Mount::Unknown(format!("{error:#}")),
+        };
+        let wide = wide_null(&root.to_string_lossy());
+        // SAFETY: `wide` is null-terminated and outlives the call; no
+        // security attributes or template are passed.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                0,
+                SHARE_READ_WRITE,
+                null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            // SAFETY: no arguments; read right after the failing call.
+            let code = unsafe { GetLastError() };
+            return mount_error_state(&root, code);
+        }
+        let handle = OwnedHandle(handle);
+        let root_id = match file_reference(handle.0) {
+            Ok(id) => id,
+            Err(error) => return Mount::Unknown(format!("{error:#}")),
+        };
         let journal = if with_journal {
             journal_state(&root)
         } else {
             JournalState::Unknown("not queried".to_string())
         };
-        Ok(VolumeIdentity {
+        Mount::Mounted(VolumeIdentity {
             guid: volume_guid(&root),
             root_id,
             journal,
         })
+    }
+
+    /// What a failure to open a drive root says: the codes of a root that is
+    /// not there, not ready or without a recognized file system are
+    /// `Absent`; any other is no evidence either way.
+    fn mount_error_state(root: &Path, code: u32) -> Mount {
+        const ERROR_FILE_NOT_FOUND: u32 = 2;
+        const ERROR_PATH_NOT_FOUND: u32 = 3;
+        const ERROR_INVALID_DRIVE: u32 = 15;
+        const ERROR_NOT_READY: u32 = 21;
+        const ERROR_UNRECOGNIZED_VOLUME: u32 = 1005;
+        match code {
+            ERROR_FILE_NOT_FOUND
+            | ERROR_PATH_NOT_FOUND
+            | ERROR_INVALID_DRIVE
+            | ERROR_NOT_READY
+            | ERROR_UNRECOGNIZED_VOLUME => Mount::Absent,
+            _ => Mount::Unknown(format!(
+                "open {} failed with Win32 error {code}",
+                root.display()
+            )),
+        }
     }
 
     /// The `\\?\Volume{...}\` name of the volume mounted at the drive root
@@ -2371,6 +2440,13 @@ mod windows {
                 .expect("a free drive letter");
             let root = std::path::PathBuf::from(format!("{letter}:\\"));
             assert!(crate::volume_identity(&root, false).is_err());
+            // Nothing is there, which is evidence, not a failed probe.
+            assert_eq!(crate::mount(&root, false), crate::Mount::Absent);
+            assert_eq!(super::mount_error_state(&root, 21), crate::Mount::Absent);
+            assert!(matches!(
+                super::mount_error_state(&root, 5),
+                crate::Mount::Unknown(_)
+            ));
         }
 
         #[test]
