@@ -4,10 +4,11 @@ use super::config::Roots;
 use super::delta::{rescan_into, Delta};
 use super::drives::{Attached, Change, DRIVE_POLL_INTERVAL};
 use super::journal::{record_journal_counts, replay_journal, VolumeJournal};
+use super::parked;
 use super::persistence::{commit_delta, Persistence, Saved, UnitNote, UnitNotes};
 use super::scope::{identity, path_eq, path_is_under, OwnedScope, Scope};
 use super::seed::{scan_units, Rebuild};
-use super::state::{IndexCell, SharedState, State, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
+use super::state::{write_index, IndexCell, SharedState, State, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
 use super::units::{exclusions_of, unit_of, Unit};
 use super::watch::{watch_targets, WatchSet, WatchSignal};
 use crate::log;
@@ -82,6 +83,9 @@ pub(super) fn start_scanner(
             let _ = std::fs::remove_file(data_directory.join("usn-cursors.json"));
             // First of all, serve what the previous run left in the cache.
             let mut persistence = persistence;
+            // Drives gone or back since the last run, before their entries
+            // would be served (issue #94).
+            settle_parked(&mut persistence, &units, ntfs_enabled);
             let stop_requested = Arc::clone(&stop);
             if !persistence.load_into(&shared, || !stop_requested.load(Ordering::SeqCst)) {
                 return;
@@ -233,6 +237,14 @@ impl UnreadableRetry {
             *at = now + UNREADABLE_LATER_RETRIES;
         }
     }
+}
+
+/// The time now, in seconds since the Unix epoch (0 for a clock before it),
+/// for the parked volumes' departures and expiry.
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
 /// Bumped when a change to indexing means a saved index must not be
@@ -690,10 +702,35 @@ impl Scanner {
             .position(|journal| VolumeJournal::volume_key(journal.volume()) == key)
             .map(|at| journals.remove(at));
         let missing = self.attached.leave(&unit);
+        // Kept to resume from when it comes back, if a start could resume
+        // it: followed through its journal, nothing outstanding on it.
+        let note = match (&journal, self.shared.read()) {
+            (Some(journal), Ok(state)) => unit_notes(
+                std::slice::from_ref(&unit),
+                &self.coverage.exclusions,
+                self.ntfs_enabled,
+                &state,
+                std::slice::from_ref(journal),
+            )
+            .remove(&unit.key)
+            .filter(|note| note.resumable),
+            _ => None,
+        };
         let started = Instant::now();
         // The store first, as for any change: if it fails, it is rewritten
         // from the live index later, which does not hold the unit either.
-        self.persistence.forget_unit(&unit.key, &unit.roots);
+        let parked = match &note {
+            Some(note) => self
+                .persistence
+                .park_unit(&unit.key, &unit.roots, note, now_unix()),
+            None => {
+                self.persistence.forget_unit(&unit.key, &unit.roots);
+                false
+            }
+        };
+        if parked {
+            self.persistence.prune_parked(now_unix());
+        }
         let stored = started.elapsed();
         let removed = match self.shared.write() {
             Ok(mut state) => {
@@ -707,16 +744,21 @@ impl Scanner {
         self.watches.sync(&targets, &[], &self.shared);
         log::info(&format!(
             "{} was disconnected; its {removed} entries left the index in {:.1?} \
-             (the store in {stored:.1?})",
+             (the store in {stored:.1?}){}",
             volume.display(),
-            started.elapsed()
+            started.elapsed(),
+            if parked {
+                "; kept to resume from if it comes back"
+            } else {
+                ""
+            }
         ));
     }
 
     /// A volume is mounted at `volume` (a drive root) that is not indexed:
     /// its unit is indexed from now on, by a scan of it alone. `None` when
     /// nothing is to be indexed on it.
-    fn arrive(&mut self, volume: &Path, journals: &[VolumeJournal]) -> Option<Plan> {
+    fn arrive(&mut self, volume: &Path, journals: &mut Vec<VolumeJournal>) -> Option<Plan> {
         let key = identity(volume);
         if self.units.iter().any(|unit| unit.key == key) {
             // Indexed already, taken to be there when the drives could not
@@ -724,16 +766,139 @@ impl Scanner {
             return self.remounted(volume, journals);
         }
         let unit = self.attached.join(volume)?;
-        log::info(&format!(
-            "{} was connected; it is scanned",
-            volume.display()
-        ));
         self.coverage.roots.extend(unit.roots.iter().cloned());
         self.units.push(unit.clone());
-        if let Ok(mut state) = self.shared.write() {
-            state.arrive(unit);
+        match self.resume_parked(&unit) {
+            Ok(journal) => {
+                log::info(&format!(
+                    "{} was connected; resumed from where it was parked",
+                    volume.display()
+                ));
+                journals.push(journal);
+                let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
+                self.watches.sync(&targets, &[], &self.shared);
+                None
+            }
+            Err(why) => {
+                log::info(&format!(
+                    "{} was connected; it is scanned{}",
+                    volume.display(),
+                    why.map(|why| format!(" ({why})")).unwrap_or_default()
+                ));
+                if let Ok(mut state) = self.shared.write() {
+                    state.arrive(unit);
+                }
+                Some(Plan::Units(BTreeSet::from([key])))
+            }
         }
-        Some(Plan::Units(BTreeSet::from([key])))
+    }
+
+    /// Resume `unit`, which just came back, from where it was parked when
+    /// it went away: its saved state moves back into the store and the live
+    /// index, and its journal is replayed from the parked position. Only
+    /// sound when it is the same volume with the same journal, which still
+    /// holds every change since, and what is indexed on it is the same. An
+    /// error says why it is not resumed (`None`: nothing was parked), and
+    /// leaves the live state as it was; the unit is then scanned.
+    fn resume_parked(&mut self, unit: &Unit) -> std::result::Result<VolumeJournal, Option<String>> {
+        if !self.ntfs_enabled {
+            return Err(None);
+        }
+        let journal = query_usn_journal(&unit.volume).map_err(|_| None)?;
+        let parked = self
+            .persistence
+            .find_parked(&unit.key, journal.journal_id)
+            .ok_or(None)?;
+        let cursor = UsnCursor {
+            journal_id: parked.checkpoint.journal_id,
+            next_usn: parked.checkpoint.next_usn,
+        };
+        let refused = if parked.note.scope
+            != scope_note(unit, &self.coverage.exclusions, self.ntfs_enabled)
+        {
+            Some("its roots, its exclusions or the version changed")
+        } else if !parked.note.resumable {
+            Some("it was not left complete")
+        } else if !journal.continues(&cursor) {
+            Some("its change journal no longer holds every change since it was parked")
+        } else if file_reference_number(&unit.volume).ok() != Some(parked.checkpoint.root_id) {
+            Some("it is not the volume that was parked")
+        } else {
+            None
+        };
+        if let Some(refused) = refused {
+            parked::remove(&parked.path);
+            return Err(Some(refused.to_owned()));
+        }
+        let started = Instant::now();
+        self.persistence
+            .unpark(&parked)
+            .map_err(|error| Some(format!("its parked state cannot be read back: {error:#}")))?;
+        let index = self.shared.read().map_err(|_| None)?.index_cell();
+        // Into the live index in steps, so searches go on meanwhile.
+        let mut batch = Vec::with_capacity(4096);
+        let mut loaded = 0usize;
+        let flush = |batch: &mut Vec<compass_core::Entry>| {
+            let mut index = write_index(&index);
+            for entry in batch.drain(..) {
+                index.insert(entry);
+            }
+        };
+        let finished = self.persistence.entries_under(&unit.roots, |entry| {
+            batch.push(entry);
+            loaded += 1;
+            if batch.len() == batch.capacity() {
+                flush(&mut batch);
+            }
+            !self.coverage.scope().cancelled()
+        });
+        flush(&mut batch);
+        let fail = |this: &mut Self, why: String| {
+            // What was loaded is taken out again; the scan brings it back.
+            if let Ok(mut state) = this.shared.write() {
+                state.depart(unit, None, Vec::new());
+            }
+            this.persistence.forget_unit(&unit.key, &unit.roots);
+            Err(Some(why))
+        };
+        match finished {
+            Ok(true) => {}
+            Ok(false) => return fail(self, "stopping".into()),
+            Err(error) => return fail(self, format!("its entries cannot be read: {error:#}")),
+        }
+        let volume = volume_root(&unit.volume).map_err(|_| None)?;
+        let coverage = &self.coverage;
+        let tree = match self.persistence.load_tree(
+            &parked.checkpoint,
+            Arc::clone(&index),
+            volume.clone(),
+            || !coverage.scope().cancelled(),
+        ) {
+            Ok(Some(tree)) => tree,
+            Ok(None) => return fail(self, "stopping".into()),
+            Err(error) => return fail(self, format!("its file names cannot be read: {error:#}")),
+        };
+        let recovery: Vec<Condition> = self
+            .persistence
+            .recovery()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|condition| {
+                condition
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| unit.contains(Path::new(path)))
+            })
+            .collect();
+        if let Ok(mut state) = self.shared.write() {
+            state.resume_unit(unit.clone(), recovery);
+        }
+        log::info(&format!(
+            "{loaded} entries of {} back from where it was parked in {:.1?}",
+            unit.volume.display(),
+            started.elapsed()
+        ));
+        Ok(VolumeJournal::resumed(volume, cursor, tree))
     }
 
     /// The volume at `volume` is the one indexed, but it was missing from a
@@ -910,6 +1075,76 @@ impl Scanner {
     }
 }
 
+/// Before the cached index is loaded (issue #94): what the store holds of
+/// a volume that is not on its letter any more (gone, or another volume
+/// there) is parked, so its entries are neither served nor lost, if a start
+/// could resume it; and what was parked of a volume that is here again goes
+/// back into the store, so the start resumes it like any other (`resume`).
+/// Then the parked volumes past their age or the budget are deleted. The
+/// foreground host never resumes, so it parks nothing.
+fn settle_parked(persistence: &mut Persistence, units: &[Unit], ntfs_enabled: bool) {
+    if !ntfs_enabled {
+        return;
+    }
+    let now = now_unix();
+    let saved = persistence.saved();
+    let on_its_letter = |volume: &Path, journal_id: u64, root_id: u64| {
+        query_usn_journal(volume).is_ok_and(|journal| journal.journal_id == journal_id)
+            && file_reference_number(volume).ok() == Some(root_id)
+    };
+    let mut kept = BTreeSet::new();
+    if let Some(saved) = &saved {
+        for (key, note) in &saved.units {
+            let Some(checkpoint) = saved.checkpoints.iter().find(|saved| saved.volume == *key)
+            else {
+                continue;
+            };
+            if !parked::is_drive_key(key) {
+                continue;
+            }
+            let volume = parked::volume_of(key);
+            if on_its_letter(&volume, checkpoint.journal_id, checkpoint.root_id) {
+                kept.insert(key.clone());
+                continue;
+            }
+            if note.resumable
+                && persistence.park_unit(key, std::slice::from_ref(&volume), note, now)
+            {
+                log::info(&format!(
+                    "{} is not here; what was saved of it is kept to resume from",
+                    volume.display()
+                ));
+            }
+        }
+    }
+    for unit in units {
+        if kept.contains(&unit.key) {
+            continue;
+        }
+        let Ok(journal) = query_usn_journal(&unit.volume) else {
+            continue;
+        };
+        let Some(parked) = persistence.find_parked(&unit.key, journal.journal_id) else {
+            continue;
+        };
+        // Nothing of another volume may stay under its paths.
+        if let Ok(volume) = volume_root(&unit.volume) {
+            persistence.forget_unit(&unit.key, std::slice::from_ref(&volume));
+        }
+        match persistence.unpark(&parked) {
+            Ok(()) => log::info(&format!(
+                "{} is back; what was parked of it is resumed from",
+                unit.volume.display()
+            )),
+            Err(error) => log::info(&format!(
+                "{} is back, but what was parked of it cannot be read back: {error:#}",
+                unit.volume.display()
+            )),
+        }
+    }
+    persistence.prune_parked(now);
+}
+
 /// Resume `unit` from the saved state, which is only sound when the saved
 /// note says it may be (see `persistence::UnitNote`), when it covers
 /// exactly what is to be indexed on it now (`note`), and when its volume's
@@ -1043,6 +1278,7 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
             // A scan reads its own units' denied paths anyway; the others
             // keep their schedule.
             scanner.retry_unreadable(scan.as_ref());
+            scanner.persistence.prune_parked(now_unix());
         }
         if let Some(plan) = scan.take() {
             // What the scan reads again needs no incremental pass; changes
@@ -1770,7 +2006,7 @@ mod tests {
         assert_eq!(scanner.due(&journals), None);
 
         let plan = scanner
-            .arrive(&volume, &journals)
+            .arrive(&volume, &mut journals)
             .expect("the listed root is back");
         assert_eq!(scanner.units.len(), 1);
         scanner.rebuild(plan, journals, None).unwrap();

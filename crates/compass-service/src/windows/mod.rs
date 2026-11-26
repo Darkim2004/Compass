@@ -8,6 +8,7 @@ mod host;
 mod install;
 mod journal;
 mod metadata;
+mod parked;
 mod path_env;
 mod persistence;
 mod running;

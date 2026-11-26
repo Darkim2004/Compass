@@ -278,6 +278,37 @@ impl State {
         self.units.push(unit);
     }
 
+    /// `unit` came back and is resumed from where it was parked (issue
+    /// #94), not scanned: it counts as scanned, gets back the paths it
+    /// could not read (`recovery`, its saved recovery state), and the index
+    /// is replaying until its journal has caught up.
+    pub(super) fn resume_unit(&mut self, unit: Unit, recovery: Vec<Condition>) {
+        let key = unit.key.clone();
+        self.arrive(unit);
+        self.scans.insert(
+            key,
+            UnitScan {
+                complete: true,
+                conditions: Vec::new(),
+            },
+        );
+        self.issues.insert(
+            REPLAY_ISSUE.into(),
+            Condition::info(
+                code::INDEX_REPLAYING,
+                "replaying the changes made since Compass last ran",
+            ),
+        );
+        let restored = self.add_path_issues(recovery);
+        if !restored.is_empty() {
+            log::info(&format!(
+                "restored {} unreadable paths of the volume",
+                restored.len()
+            ));
+        }
+        self.last_update_unix = now_unix();
+    }
+
     /// Roots listed in `config.json` whose drives are not connected at
     /// start: each condition says so (see `depart`).
     pub(super) fn set_missing(&mut self, missing: Vec<Condition>) {

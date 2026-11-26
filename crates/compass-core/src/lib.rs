@@ -3,10 +3,10 @@
 use std::borrow::Borrow;
 use std::path::Path as FsPath;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::{DateTime, Local, LocalResult, NaiveDate, TimeZone};
 use globset::{GlobBuilder, GlobMatcher};
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OpenFlags, Rows, Transaction};
 use serde::{Deserialize, Serialize};
 
 /// Windows-compatible attribute flags used by [`Entry::attributes`].
@@ -555,6 +555,14 @@ pub struct Recovery<'a> {
     pub rescanned: &'a [String],
 }
 
+/// What a volume exported by [`Store::export_volume`] holds besides its rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportedVolume {
+    pub checkpoint: Checkpoint,
+    /// The notes it was exported with, in key order.
+    pub meta: Vec<(String, String)>,
+}
+
 /// What a batch of journal records changed on a volume, besides entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VolumeChange {
@@ -778,22 +786,179 @@ impl Store {
         let mut statement = self.connection.prepare(
             "SELECT path, name, size, created, modified, is_dir, attributes FROM entries ORDER BY key",
         )?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let wanted = visit(Entry {
-                path: row.get(0)?,
-                name: row.get(1)?,
-                size: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
-                created: row.get(3)?,
-                modified: row.get(4)?,
-                is_dir: row.get::<_, i64>(5)? != 0,
-                attributes: row.get::<_, i64>(6)? as u32,
-            });
-            if !wanted {
+        let rows = statement.query([])?;
+        visit_entries(rows, &mut visit)
+    }
+
+    /// Hand every stored entry at or under each of `roots` to `visit` until
+    /// it returns false. Returns whether every entry was visited.
+    pub fn for_each_entry_under(
+        &self,
+        roots: &[String],
+        mut visit: impl FnMut(Entry) -> bool,
+    ) -> Result<bool> {
+        let mut statement = self.connection.prepare(
+            "SELECT path, name, size, created, modified, is_dir, attributes FROM entries
+             WHERE key = ?1 OR (key >= ?2 AND key < ?3) ORDER BY key",
+        )?;
+        for root in roots {
+            let key = path_identity_key(root);
+            let (lower, upper) = descendant_key_range(&key);
+            let rows = statement.query(params![key, lower, upper])?;
+            if !visit_entries(rows, &mut visit)? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// Copy what is saved of the volume `volume` into a new database at
+    /// `path`, which must not exist, for a volume that goes away but may come
+    /// back: its entries and recovery paths at and under each of `roots`, its
+    /// checkpoint and names, and the notes `meta`. The copy is a store of its
+    /// own (the same schema), written in one transaction. This store is not
+    /// changed. Fails when nothing is saved of the volume.
+    pub fn export_volume(
+        &mut self,
+        volume: &str,
+        roots: &[String],
+        meta: &[(&str, &str)],
+        path: &FsPath,
+    ) -> Result<()> {
+        ensure!(!path.exists(), "{} exists already", path.to_string_lossy());
+        {
+            // Created with the schema, then made to stand alone: no
+            // write-ahead log beside it once it is closed.
+            let created = Store::open(path)?;
+            created
+                .connection
+                .pragma_update(None, "journal_mode", "DELETE")?;
+        }
+        self.attach(path)?;
+        let copied = (|| -> Result<()> {
+            let transaction = self.connection.transaction()?;
+            let saved: i64 = transaction.query_row(
+                "SELECT COUNT(*) FROM main.volumes WHERE volume = ?1",
+                [volume],
+                |row| row.get(0),
+            )?;
+            ensure!(saved == 1, "nothing is saved of the volume {volume}");
+            for root in roots {
+                let key = path_identity_key(root);
+                let (lower, upper) = descendant_key_range(&key);
+                for table in ["entries", "recovery"] {
+                    transaction.execute(
+                        &format!(
+                            "INSERT INTO exported.{table} SELECT * FROM main.{table}
+                             WHERE key = ?1 OR (key >= ?2 AND key < ?3)"
+                        ),
+                        params![key, lower, upper],
+                    )?;
+                }
+            }
+            for table in ["volumes", "names"] {
+                transaction.execute(
+                    &format!(
+                        "INSERT INTO exported.{table} SELECT * FROM main.{table} WHERE volume = ?1"
+                    ),
+                    [volume],
+                )?;
+            }
+            for (key, value) in meta {
+                transaction.execute(
+                    "INSERT INTO exported.meta (key, value) VALUES (?1, ?2)",
+                    params![key, value],
+                )?;
+            }
+            transaction.commit()?;
+            Ok(())
+        })();
+        let detached = self.detach();
+        copied.and(detached)
+    }
+
+    /// Bring back a volume exported to `path` (`export_volume`), in one
+    /// transaction: its entries, recovery paths, checkpoint and names
+    /// replace any this store holds for the same keys, and the notes in
+    /// `meta` are set (others are kept). Its own notes are not taken over;
+    /// read them with `exported_volume`.
+    pub fn import_volume(&mut self, path: &FsPath, meta: &[(&str, &str)]) -> Result<()> {
+        let exported = Self::exported_volume(path)?;
+        self.attach(path)?;
+        let copied = (|| -> Result<()> {
+            let transaction = self.connection.transaction()?;
+            transaction.execute(
+                "DELETE FROM main.names WHERE volume = ?1",
+                [&exported.checkpoint.volume],
+            )?;
+            for table in ["entries", "recovery", "volumes", "names"] {
+                transaction.execute(
+                    &format!("INSERT OR REPLACE INTO main.{table} SELECT * FROM exported.{table}"),
+                    [],
+                )?;
+            }
+            write_meta(&transaction, meta)?;
+            transaction.commit()?;
+            Ok(())
+        })();
+        let detached = self.detach();
+        copied.and(detached)
+    }
+
+    /// What a volume exported to `path` holds: its checkpoint and notes,
+    /// read without changing the file. Fails for a file that is not such an
+    /// export of this schema.
+    pub fn exported_volume(path: &FsPath) -> Result<ExportedVolume> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("open {}", path.to_string_lossy()))?;
+        let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        ensure!(
+            version == SCHEMA_VERSION,
+            "{} has schema version {version}, not {SCHEMA_VERSION}",
+            path.to_string_lossy()
+        );
+        let checkpoint = connection.query_row(
+            "SELECT volume, root_id, journal_id, next_usn FROM volumes",
+            [],
+            |row| {
+                Ok(Checkpoint {
+                    volume: row.get(0)?,
+                    root_id: row.get::<_, i64>(1)? as u64,
+                    journal_id: row.get::<_, i64>(2)? as u64,
+                    next_usn: row.get(3)?,
+                })
+            },
+        )?;
+        let mut statement = connection.prepare("SELECT key, value FROM meta ORDER BY key")?;
+        let meta = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ExportedVolume { checkpoint, meta })
+    }
+
+    /// Set the note `key` of a volume exported to `path` to `value`.
+    pub fn note_exported(path: &FsPath, key: &str, value: &str) -> Result<()> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .with_context(|| format!("open {}", path.to_string_lossy()))?;
+        connection.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    fn attach(&self, path: &FsPath) -> Result<()> {
+        self.connection.execute(
+            "ATTACH DATABASE ?1 AS exported",
+            [path.to_string_lossy().as_ref()],
+        )?;
+        Ok(())
+    }
+
+    fn detach(&self) -> Result<()> {
+        self.connection.execute("DETACH DATABASE exported", [])?;
+        Ok(())
     }
 
     /// Atomically replace all indexed entries. Accepts any sequence of
@@ -1525,6 +1690,26 @@ const NAME_BYTES: &str = "store.name_bytes";
 
 /// Insert or replace `entries`; returns how many there were and the total
 /// length of their names.
+/// Hand the entries of `rows` (path, name, size, created, modified, is_dir,
+/// attributes) to `visit` until it returns false; returns whether all were.
+fn visit_entries(mut rows: Rows<'_>, visit: &mut impl FnMut(Entry) -> bool) -> Result<bool> {
+    while let Some(row) = rows.next()? {
+        let wanted = visit(Entry {
+            path: row.get(0)?,
+            name: row.get(1)?,
+            size: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
+            created: row.get(3)?,
+            modified: row.get(4)?,
+            is_dir: row.get::<_, i64>(5)? != 0,
+            attributes: row.get::<_, i64>(6)? as u32,
+        });
+        if !wanted {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn insert_entries<E: Borrow<Entry>>(
     transaction: &Transaction<'_>,
     entries: impl IntoIterator<Item = E>,
@@ -2569,6 +2754,99 @@ mod tests {
                 let _ = std::fs::remove_file(name);
             }
         }
+    }
+
+    /// A volume exported to a file of its own and imported again comes back
+    /// whole, and only it: the other volumes are neither exported nor
+    /// touched by the import.
+    #[test]
+    fn an_exported_volume_stands_alone_and_comes_back_whole() {
+        let main = TempFile::new("export-main");
+        let parked = TempFile::new("export-parked");
+        let index = SearchIndex::new(vec![
+            entry("C:/a.txt", "a.txt", Some(1), false, 0),
+            entry("D:/w", "w", None, true, 0),
+            entry("D:/w/b.txt", "b.txt", Some(2), false, 0),
+        ]);
+        let names = names_of(&[(10, 5, "w"), (11, 10, "b.txt")]);
+        let denied = Condition::warning(condition::code::SCAN_ACCESS_DENIED, "denied")
+            .with_path("D:/w/locked");
+        let mut store = Store::open(&main.0).unwrap();
+        store
+            .save_index_with_recovery(
+                &index,
+                &[
+                    VolumeImage {
+                        checkpoint: checkpoint("c:", 1),
+                        names: &names,
+                    },
+                    VolumeImage {
+                        checkpoint: checkpoint("d:", 7),
+                        names: &names,
+                    },
+                ],
+                &[],
+                std::slice::from_ref(&denied),
+            )
+            .unwrap();
+
+        store
+            .export_volume("d:", &["D:\\".to_owned()], &[("left", "42")], &parked.0)
+            .unwrap();
+        // It stands alone: no write-ahead log, its own notes, one volume.
+        for suffix in ["-wal", "-shm"] {
+            let mut log = parked.0.clone().into_os_string();
+            log.push(suffix);
+            assert!(!std::path::Path::new(&log).exists());
+        }
+        let exported = Store::exported_volume(&parked.0).unwrap();
+        assert_eq!(exported.checkpoint, checkpoint("d:", 7));
+        assert_eq!(exported.meta, [("left".to_owned(), "42".to_owned())]);
+        {
+            let alone = Store::open(&parked.0).unwrap();
+            let paths: Vec<String> = alone
+                .load_entries()
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect();
+            assert_eq!(paths, ["D:/w", "D:/w/b.txt"]);
+            assert_eq!(alone.recovery().unwrap(), std::slice::from_ref(&denied));
+            assert_eq!(saved_names(&alone, "d:").len(), 2);
+        }
+        // Exporting again over it is refused.
+        assert!(store
+            .export_volume("d:", &["D:\\".to_owned()], &[], &parked.0)
+            .is_err());
+
+        store
+            .forget_volume("d:", &["D:\\".to_owned()], &[])
+            .unwrap();
+        assert!(store.recovery().unwrap().is_empty());
+        store
+            .import_volume(&parked.0, &[("units", "back")])
+            .unwrap();
+        assert_eq!(store.meta("units").unwrap().as_deref(), Some("back"));
+        let mut under = Vec::new();
+        assert!(store
+            .for_each_entry_under(&["D:\\".to_owned()], |entry| {
+                under.push(entry.path);
+                true
+            })
+            .unwrap());
+        assert_eq!(under, ["D:/w", "D:/w/b.txt"]);
+        assert_eq!(store.load_entries().unwrap().len(), 3);
+        assert_eq!(
+            store.checkpoints().unwrap(),
+            [checkpoint("c:", 1), checkpoint("d:", 7)]
+        );
+        assert_eq!(saved_names(&store, "d:").len(), 2);
+        assert_eq!(store.recovery().unwrap(), [denied]);
+        // A volume of which nothing is saved cannot be exported.
+        let other = TempFile::new("export-none");
+        assert!(store
+            .export_volume("e:", &["E:\\".to_owned()], &[], &other.0)
+            .is_err());
     }
 
     #[test]
