@@ -1149,3 +1149,32 @@ scanned on its own, keeping the other volumes (`kept N entries`, 1.4 to
 After these steps the index matched a rebuilt one: every path, the files over
 1 MiB, the files modified this month, and E:, F: and G: with size, dates and
 attributes (no difference at all this time).
+
+### Parked drives (2026-11-26)
+
+The same VM, with departed journaled drives parked (`s10-parked.ps1`),
+before and after a review; the figures are the later run's:
+
+| Case | Before (dropped) | After (parked) |
+| --- | --- | --- |
+| E: (21,129 entries) detached | entries dropped | parked in 67 ms, a 3.6 MB file `e-<journal id>.db` |
+| E: attached again | `scan of E:\`, 4.0 s | `resumed from where it was parked`, entries back in 0.1 s, no scan; a file made after the resume found |
+| files made and deleted on E: while the service was stopped, then E: detached and the service started | | at the start `E:\ is not here; what was saved of it is kept`; E:'s entries not served; attached again, resumed: the new file found, the deleted one gone |
+| E: parked while running, attached while stopped | | at the start `E:\ is back`, resumed with the other volumes (`resumed 4 of 5 volumes`), no scan |
+| B: (560,568 entries) detached, then attached | departure 1.6 s, `scan of B:\` 8.7 s | parked in 1.8 s (1.3 s the store), a 95 MB file; resumed in 2.0 s, no scan |
+| G: (exFAT) detached | | not parked (no journal); scanned when back, 4.2 s |
+| E: parked, the clock moved 29 days on, the service restarted | | kept |
+| the same at 31 days | | `deleting the parked state of e:` at the start |
+| E: parked, the clock moved 40 days back, then 31 days on from there | | kept at first (the departure in the future counts as now), deleted 31 days later |
+| an exclusion under E: added while E: was parked | | at the start `not resumed from where it was parked: its roots, its exclusions or the version changed`; the excluded file never served; E: scanned |
+
+The hot-plug scenario above, run again with parking, resumed every journaled
+drive that came back instead of scanning it, the swapped E: and F: included
+(each found its own parked file by its journal ID). The index then matched a
+rebuilt one: every path, and E:, F: and G: with their metadata apart from the
+modified dates of the folders the test's files were made in (as above). On
+C:, up to eight of Windows Update's own log files (`C:\Windows\Logs\waasmedic`,
+the oldest ones, which it deletes as it writes new ones; it did so often after
+the clock changes) were listed before the rebuild and deleted before it read
+them. Afterwards the live index and the disk listed the same 137 files in
+that folder, four times over a minute.
