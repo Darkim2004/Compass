@@ -893,6 +893,36 @@ impl Store {
         self.attach(path)?;
         let copied = (|| -> Result<()> {
             let transaction = self.connection.transaction()?;
+            // SQLite stores what it is given: a row whose values are not of
+            // the types this store writes would make it look corrupt when it
+            // is read later, so such a file is refused before anything moves.
+            let malformed: i64 = transaction.query_row(
+                "SELECT
+                   (SELECT COUNT(*) FROM exported.entries
+                     WHERE typeof(key) != 'text' OR typeof(path) != 'text'
+                        OR typeof(name) != 'text'
+                        OR typeof(size) NOT IN ('integer', 'null')
+                        OR typeof(created) NOT IN ('integer', 'null')
+                        OR typeof(modified) NOT IN ('integer', 'null')
+                        OR typeof(is_dir) != 'integer' OR typeof(attributes) != 'integer')
+                 + (SELECT COUNT(*) FROM exported.names
+                     WHERE typeof(id) != 'integer' OR typeof(position) != 'integer'
+                        OR typeof(parent) != 'integer' OR typeof(name) != 'text'
+                        OR typeof(is_unicode) != 'integer')
+                 + (SELECT COUNT(*) FROM exported.volumes
+                     WHERE typeof(root_id) != 'integer' OR typeof(journal_id) != 'integer'
+                        OR typeof(next_usn) != 'integer')
+                 + (SELECT COUNT(*) FROM exported.recovery
+                     WHERE typeof(path) != 'text' OR typeof(severity) != 'text'
+                        OR typeof(code) != 'text' OR typeof(message) != 'text')",
+                [],
+                |row| row.get(0),
+            )?;
+            ensure!(
+                malformed == 0,
+                "{} holds {malformed} rows of the wrong types",
+                path.to_string_lossy()
+            );
             for root in roots {
                 delete_subtree_in(&transaction, root)?;
             }
@@ -2872,6 +2902,23 @@ mod tests {
         assert!(store
             .export_volume("e:", &["E:\\".to_owned()], &[], &other.0)
             .is_err());
+
+        // A row of the wrong type is refused before anything moves.
+        {
+            let tampered = Connection::open(&overlapping.0).unwrap();
+            tampered
+                .execute(
+                    "UPDATE entries SET size = 'big' WHERE path = 'D:/w/b.txt'",
+                    [],
+                )
+                .unwrap();
+        }
+        let before = store.load_entries().unwrap();
+        let error = store
+            .import_volume(&overlapping.0, &["D:\\".to_owned()], &[])
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("wrong types"), "{error:#}");
+        assert_eq!(store.load_entries().unwrap(), before);
     }
 
     #[test]

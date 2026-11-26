@@ -109,6 +109,7 @@ pub(super) fn start_scanner(
                 attached,
                 suspended: BTreeSet::new(),
                 next_drive_poll: Instant::now() + DRIVE_POLL_INTERVAL,
+                resumed: false,
             };
             // Then carry on from where the previous run stopped on each
             // volume the cache allows it for, and scan the others.
@@ -142,6 +143,9 @@ struct Scanner {
     /// is (issue #94).
     suspended: BTreeSet<String>,
     next_drive_poll: Instant,
+    /// A volume was resumed from where it was parked since the loop last
+    /// looked: its journal is to be read at once.
+    resumed: bool,
 }
 
 /// Which units a scan is to read again.
@@ -777,6 +781,7 @@ impl Scanner {
                     volume.display()
                 ));
                 journals.push(journal);
+                self.resumed = true;
                 let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
                 self.watches.sync(&targets, &[], &self.shared);
                 None
@@ -816,8 +821,10 @@ impl Scanner {
             next_usn: parked.checkpoint.next_usn,
         };
         if let Some(refused) = parked_refusal(unit, &parked, &journal, &self.coverage.exclusions) {
-            parked::remove(&parked.path);
-            return Err(Some(refused.to_owned()));
+            if let Refusal::Never(_) = refused {
+                parked::remove(&parked.path);
+            }
+            return Err(Some(refused.why().to_owned()));
         }
         let started = Instant::now();
         self.persistence
@@ -1141,10 +1148,13 @@ fn settle_parked(
         };
         if let Some(refused) = parked_refusal(unit, &parked, &journal, exclusions) {
             log::info(&format!(
-                "{} is back, but not resumed from where it was parked: {refused}",
-                unit.volume.display()
+                "{} is back, but not resumed from where it was parked: {}",
+                unit.volume.display(),
+                refused.why()
             ));
-            parked::remove(&parked.path);
+            if let Refusal::Never(_) = refused {
+                parked::remove(&parked.path);
+            }
             continue;
         }
         // In place of everything saved under the volume's paths, so nothing
@@ -1163,30 +1173,54 @@ fn settle_parked(
     persistence.prune_parked(now);
 }
 
+/// Why a parked volume is not resumed from (`parked_refusal`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    /// It never can be: its file is deleted.
+    Never(&'static str),
+    /// Not now (the volume's root could not be read): its file is kept.
+    NotNow(&'static str),
+}
+
+impl Refusal {
+    fn why(self) -> &'static str {
+        match self {
+            Refusal::Never(why) | Refusal::NotNow(why) => why,
+        }
+    }
+}
+
 /// Why `parked` cannot be resumed from for `unit`, whose volume's journal is
 /// `journal` now, if it cannot: what is indexed on it changed, it was not
 /// left complete, its journal no longer holds every change since it was
-/// parked, or it is not the volume that was parked.
+/// parked, or it is not the volume that was parked. A root that cannot be
+/// read now proves nothing, and is no reason to drop the parked state.
 fn parked_refusal(
     unit: &Unit,
     parked: &parked::Parked,
     journal: &compass_windows::UsnJournal,
     exclusions: &[PathBuf],
-) -> Option<&'static str> {
+) -> Option<Refusal> {
     let cursor = UsnCursor {
         journal_id: parked.checkpoint.journal_id,
         next_usn: parked.checkpoint.next_usn,
     };
     if parked.note.scope != scope_note(unit, exclusions, true) {
-        Some("its roots, its exclusions or the version changed")
+        Some(Refusal::Never(
+            "its roots, its exclusions or the version changed",
+        ))
     } else if !parked.note.resumable {
-        Some("it was not left complete")
+        Some(Refusal::Never("it was not left complete"))
     } else if !journal.continues(&cursor) {
-        Some("its change journal no longer holds every change since it was parked")
-    } else if file_reference_number(&unit.volume).ok() != Some(parked.checkpoint.root_id) {
-        Some("it is not the volume that was parked")
+        Some(Refusal::Never(
+            "its change journal no longer holds every change since it was parked",
+        ))
     } else {
-        None
+        match file_reference_number(&unit.volume) {
+            Ok(root) if root == parked.checkpoint.root_id => None,
+            Ok(_) => Some(Refusal::Never("it is not the volume that was parked")),
+            Err(_) => Some(Refusal::NotNow("its root cannot be read now")),
+        }
     }
 }
 
@@ -1258,8 +1292,6 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
     let mut journals = resumed;
     // While a journal has more to give than one poll reads, do not wait.
     let mut catching_up = !journals.is_empty();
-    // Whether the replay of the resumed journals may still be shown.
-    let mut replaying = !journals.is_empty();
     loop {
         if scanner.stopping() {
             return;
@@ -1298,14 +1330,12 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
         }
         if Instant::now() >= scanner.next_drive_poll {
             scanner.next_drive_poll = Instant::now() + DRIVE_POLL_INTERVAL;
-            let before = journals.len();
             if let Some(more) = scanner.poll_drives(&mut journals) {
                 Plan::add(&mut scan, more);
             }
             // A volume resumed from where it was parked replays at once.
-            if journals.len() > before {
+            if std::mem::take(&mut scanner.resumed) {
                 catching_up = true;
-                replaying = true;
             }
         }
         // Nothing is to be done about a unit that left since.
@@ -1374,9 +1404,13 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
         }
         if journals.is_empty() {
             catching_up = false;
-            // A resumed volume whose journal failed, rescanned without one:
-            // nothing is left to replay.
-            if std::mem::take(&mut replaying) {
+            // No journal is left to replay (a resumed volume gone again, or
+            // rescanned without one): nothing is replaying.
+            let replaying = scanner
+                .shared
+                .read()
+                .is_ok_and(|state| state.is_replaying());
+            if replaying {
                 if let Ok(mut state) = scanner.shared.write() {
                     state.set_issue(REPLAY_ISSUE, None);
                 }
@@ -1867,6 +1901,7 @@ mod tests {
             attached: Attached::start(Roots::Listed(roots.clone()), false).0,
             suspended: BTreeSet::new(),
             next_drive_poll: Instant::now(),
+            resumed: false,
         };
         let mut journals = vec![journal, lost];
         let (failed, err) = scanner
@@ -1958,6 +1993,7 @@ mod tests {
             attached,
             suspended: BTreeSet::new(),
             next_drive_poll: Instant::now(),
+            resumed: false,
         };
         (scanner, shared)
     }
