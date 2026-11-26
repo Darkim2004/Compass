@@ -7,8 +7,12 @@ use super::state::{IndexCell, SharedState, JOURNAL_ISSUE, NON_UNICODE_NOTICE};
 use super::volume::{Link, Unplaced, VolumeTree};
 use anyhow::{Context, Result};
 use compass_core::condition::code;
-use compass_core::{attribute, Checkpoint, Condition, NameVisitor, SearchIndex, VolumeChange};
-use compass_windows::{replay_usn_journal, unreadable, usn_reason, UsnChange, UsnCursor};
+use compass_core::{
+    attribute, Checkpoint, Condition, NameVisitor, SearchIndex, VolumeChange, VolumeId,
+};
+use compass_windows::{
+    replay_usn_journal, unreadable, usn_reason, UsnChange, UsnCursor, UsnJournal,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -74,6 +78,17 @@ impl VolumeJournal {
     /// Root of the volume this journal belongs to.
     pub(super) fn volume(&self) -> &Path {
         &self.volume
+    }
+
+    /// The volume as the index knows it, by which its files are found.
+    pub(super) fn volume_id(&self) -> VolumeId {
+        self.tree.volume_id()
+    }
+
+    /// Whether `journal` still holds every record from this one's position
+    /// on: the same journal, and nothing after the position discarded.
+    pub(super) fn continued_by(&self, journal: &UsnJournal) -> bool {
+        journal.continues(&self.cursor)
     }
 
     /// The name the store knows this volume by.

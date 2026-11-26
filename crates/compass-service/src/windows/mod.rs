@@ -3,6 +3,7 @@
 mod client;
 mod config;
 mod delta;
+mod drives;
 mod host;
 mod install;
 mod journal;

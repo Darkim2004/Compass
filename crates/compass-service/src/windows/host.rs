@@ -1,7 +1,7 @@
 //! Host lifecycle: SCM or foreground startup, worker threads and shutdown.
 
 use super::client::connect_wakeup_pipe;
-use super::config::{configured_scopes, data_dir, store_path};
+use super::config::{configured_scopes, data_dir, store_path, Roots};
 use super::persistence::Persistence;
 use super::scanner::{start_scanner, ScanTrigger};
 use super::scope::path_eq;
@@ -136,9 +136,12 @@ fn host(
     if !exclusions.iter().any(|excluded| path_eq(excluded, &dir)) {
         exclusions.push(dir.clone());
     }
+    let listed = match &roots {
+        Roots::Listed(roots) => display_paths(roots),
+        Roots::FixedDrives => "every fixed drive, as drives come and go".into(),
+    };
     log::info(&format!(
-        "roots: {}; exclusions: {}",
-        display_paths(&roots),
+        "roots: {listed}; exclusions: {}",
         display_paths(&exclusions)
     ));
     let stop = Arc::new(AtomicBool::new(false));

@@ -222,7 +222,7 @@ impl Persistence {
     }
 
     /// The open store, opening it first if needed.
-    fn store(&mut self) -> Result<&mut Store> {
+    pub(super) fn store(&mut self) -> Result<&mut Store> {
         if self.store.is_none() {
             let path = self
                 .path
@@ -316,6 +316,43 @@ impl Persistence {
             Err(error) => self.fail(format!("failed to persist index; will retry: {error:#}")),
         }
         result
+    }
+
+    /// Forget the unit `key`, whose volume went away (issue #94): its
+    /// entries and denied paths under `roots`, its volume's names and
+    /// journal position, and its note, in one write. A store that is
+    /// failing is left alone: it is rewritten from the live index, which no
+    /// longer holds the unit, once it works again.
+    pub(super) fn forget_unit(&mut self, key: &str, roots: &[PathBuf]) {
+        if self.dirty() {
+            return;
+        }
+        let notes = self.units.clone().map(|mut notes| {
+            notes.remove(key);
+            notes
+        });
+        let encoded = notes.as_ref().map(encode_units);
+        let meta: Vec<(&str, &str)> = encoded
+            .iter()
+            .map(|encoded| (UNITS, encoded.as_str()))
+            .collect();
+        let roots: Vec<String> = roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        match self
+            .store()
+            .and_then(|store| store.forget_volume(key, &roots, &meta))
+        {
+            Ok(()) => {
+                if notes.is_some() {
+                    self.units = notes;
+                }
+            }
+            Err(error) => self.fail(format!(
+                "cannot remove {key} from the store; will retry: {error:#}"
+            )),
+        }
     }
 
     /// What an earlier run left in the store, if it can be read and the

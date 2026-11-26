@@ -565,8 +565,13 @@ which drives or folders are indexed, or to skip some subtrees, create
 ```
 
 - `roots`: folders or drives to index. Without this file, every fixed drive
-  with a drive letter is indexed (network shares and volumes mounted without a
-  letter are not).
+  with a drive letter is indexed (network shares, removable drives and volumes
+  mounted without a letter are not). The service notices within a few seconds
+  when such a drive is connected or removed while it runs: a drive that is
+  connected is scanned, and one that is removed leaves the results, without a
+  warning. A listed root whose drive is not connected is left out with the
+  warning `scan.drive_missing`, so `compass` exits with 3 until the drive is
+  back; it is scanned as soon as it is.
 - `exclusions`: subtrees that are never indexed.
 
 Restart the service after editing the file. Management commands need an
@@ -938,7 +943,8 @@ file-ID graph (every name of every file) and change-journal position beside
 them, saved together with the entries they describe; that is what a restart
 resumes from. After a full scan only the rows that changed are written. Nothing rescans a healthy drive, so the index is as right as
 following the journal made it.
-Fixed drives with drive letters are discovered automatically. Native filenames
+Fixed drives with drive letters are discovered automatically, also while the
+service runs. Native filenames
 that cannot be represented as Unicode are skipped with coverage warnings. These
 are v0.1 limitations to address before treating the index as a complete
 catalogue of every possible Windows filename. See

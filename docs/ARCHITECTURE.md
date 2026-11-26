@@ -309,7 +309,12 @@ of `SearchIndex`:
   volume is restored; `for_each_name` hands every name over in file-ID order
   (as a signed integer) for saving;
 - `clear_records_under` removes the records at and below some files while
-  keeping the files themselves known, for directories that moved.
+  keeping the files themselves known, for directories that moved;
+- `forget_volume` forgets every file a volume knows by ID, for a volume
+  that went away: the nodes that only named files go, nodes holding records
+  stay (without their IDs) until the records are removed, and the volume
+  stays registered, knowing nothing, so registering its root again finds
+  it.
 
 **The pruning rule.** A node that names a file stays for as long as the file
 is known, whether or not a record is indexed at its path (`is_spare`,
@@ -574,6 +579,9 @@ the caller chooses.
   metadata, not what is in it, so it deletes nothing; issue #51), and then
   `add` is added (replacing any for the same path). `apply_checkpointed` is
   it with nothing to add or settle.
+- `forget_volume(volume, roots, meta)` drops a volume that is no longer
+  indexed, in one transaction: the entries and recovery paths at and under
+  its roots, its checkpoint and names, and sets the given notes.
 - `checkpoints`, `for_each_name`, `meta` and `recovery` read the saved state
   back. `recovery()` returns the saved conditions in key order, each with
   its path; `Severity::name` and `from_name` are the text a severity is
@@ -655,7 +663,14 @@ code is `scan.access_denied` when the error is `PermissionDenied` and
 `scan.failed` otherwise: access denied lasts until someone changes the
 permissions, so it is saved as recovery state and retried path by path, not by
 full scans (§7.3).
-`discover_roots()` returns the fixed drives that have drive letters.
+`discover_roots()` returns the fixed drives that have drive letters, from
+`logical_drives()` (every assigned letter with its `DriveKind`; an error, not
+an empty list, when `GetLogicalDrives` fails). `volume_identity(root,
+with_journal)` says which volume is mounted at a drive root: its volume GUID,
+its root directory's file ID and, when asked (it needs administrator rights),
+its `JournalState` (`Active(id)`, `Absent` when the file system says there is
+none, `Unknown` when the query failed). It fails when the root cannot be
+opened. The service polls both to follow drives that come and go (§5.5).
 
 ### 4.2 The NTFS backend
 
@@ -813,9 +828,11 @@ go on. The state logs a condition once, when it appears or changes, and
 - `configured_scopes` reads `config.json` (`roots`, `exclusions`). In the
   foreground it also applies `COMPASS_ROOTS` (replaces the roots) and
   `COMPASS_EXCLUSIONS` (adds to them); both are `;`-separated. Every path is
-  made absolute once, so later comparisons are simple. With no configured
-  roots, the foreground uses the current directory and the service uses
-  `discover_roots()`.
+  made absolute once, so later comparisons are simple. It returns `Roots`:
+  `Listed` (the configured roots; with none, the foreground's current
+  directory) or, for the service with no configured roots, `FixedDrives`,
+  which the scanner resolves to the fixed drives mounted now and follows as
+  drives come and go (§5.5).
 - The host always adds its own data directory to the exclusions, so it never
   indexes its own database and log.
 
@@ -1129,7 +1146,16 @@ None of these four call Windows APIs; they model the index and its health.
 The fields are private: every change goes through a method that owns that
 transition (`loading`, `publish_cached`, `resume`, `begin_full_scan`,
 `publish_partial`, `finish_full_scan`, `apply_delta`, `set_issue`,
-`replace_watch_issues`). `finish_full_scan` takes a `FullScan`
+`replace_watch_issues`, `depart`, `arrive`, `set_missing`). `depart(unit,
+volume, missing)` is a unit whose drive went away (issue #94), in one step
+so no search sees part of it: its records leave the index, and so does what
+the index knows by ID of its volume's files (`SearchIndex::forget_volume`,
+given the journal's `VolumeId`), its last scan and every condition that
+belongs to it. `missing` is empty for a drive found automatically, which
+thus leaves silently; for roots listed in `config.json` it is one
+`scan.drive_missing` warning per root, filed under `missing:<root>`
+(`set_missing` files them at start). `arrive` takes a unit in again and
+clears those warnings. `finish_full_scan` takes a `FullScan`
 whose `index` is the cell the scan built, which its journals already refer
 to (it holds the units the scan kept as they were), and the outcome of each
 unit it scanned, and logs the scan's conditions as they are aggregated for
@@ -1166,7 +1192,9 @@ What the state derives from the conditions (the rules are in §8):
   not complete its coverage (or there was none), or a path condition other
   than an unreadable one, or a category condition of severity warning or
   above that is not the store's, belongs to it. A gap that belongs to no
-  unit makes every unit due. An unreadable path (`scan.access_denied` with a
+  unit makes every unit due. A missing drive (`scan.drive_missing`) is not
+  a reason: no scan can read it, and with every listed root missing nothing
+  is due at all. An unreadable path (`scan.access_denied` with a
   path) is not a reason: a scan cannot read it until someone changes the
   permissions, so it is recovery state instead. Resume safety is thus apart
   from search completeness: an index whose only gaps are denied paths is
@@ -1281,10 +1309,38 @@ knows a journaled volume by. `unit_of` finds the unit holding a path, and
 `exclusions_of` the exclusions that matter to a unit (inside its roots, or
 holding one).
 
+**`drives.rs`** follows which volumes are mounted (issue #94). `probe`
+lists the eligible letters (`Eligible`: every fixed drive, or the drives of
+the roots listed in `config.json`, of any kind) and the `VolumeIdentity`
+of each one whose root opens; a letter whose root does not open (no medium,
+a locked volume) is not mounted as far as indexing goes. `DriveMonitor`
+compares each probe with the last and says what changed, letter by letter
+(`Change`):
+
+- `Arrived`: a volume on a letter that had none;
+- `Departed`: the letter's volume was missing from two probes in a row (one
+  miss is not enough: a probe that fails as a whole, a zero
+  `GetLogicalDrives`, says nothing and changes nothing);
+- `Replaced`: another volume on the letter, by its volume GUID and root file
+  ID (NTFS gives every root the same ID, so the GUID tells NTFS volumes
+  apart). Two volumes that swap letters between two probes keep the set of
+  letters as it was, and each letter is replaced;
+- `Remounted`: the same volume, but missing from the last probe, or with a
+  journal known to differ (created, deleted, recreated; a query that failed
+  is no evidence).
+
+`Attached` holds the monitor, what is eligible, and the units of listed
+roots that wait for their drive (`missing`); `start` decides the first units
+from a probe (when the drives cannot be listed at all, every listed root is
+tried, as before), `join` and `leave` move a unit in and out.
+
 **`scanner.rs`** is the single indexing worker thread (`compass-scanner`).
-`start_scanner` creates the `WatchSet`, watches the roots that will not have a
+`start_scanner` probes the drives (`Attached::start`) for the units to
+index, creates the `WatchSet`, watches the roots that will not have a
 journal *before* the first scan (so nothing is missed during it), gives the
-state the units, and spawns the worker. The worker first loads the cached
+state the units and the missing roots' conditions, and spawns the worker.
+The units and roots change from then on as drives come and go; this thread
+alone changes them. The worker first loads the cached
 index (`Persistence::load_into`), then carries on from the saved state on
 every unit it can (`Scanner::resume`, `resume_unit`, §7.1), and then runs
 `scanner_loop`, whose first act is to scan the units that could not be
@@ -1294,29 +1350,46 @@ reads):
 
 1. stops if the stop flag is set;
 2. collects triggers: `ScanTrigger::Full` (a rebuild request: every unit),
-   watcher paths, and watcher rescan requests (every unit the watcher
-   follows, since it does not say which root lost events; never a journaled
-   one);
-3. every 15 minutes, adds what is due (`Scanner::due`, §7.3): the units no
+   watcher paths, and watcher rescan requests (the unit of the root whose
+   watch reported it). A signal of a watch since dropped is ignored
+   (`WatchSet::current`);
+3. every 5 s, probes the drives (`Scanner::poll_drives`, `drives.rs`). A
+   departed unit leaves at once (`Scanner::depart`): its journal and watch
+   are dropped, the store forgets it in one write
+   (`Persistence::forget_unit`, `Store::forget_volume`: its entries and
+   denied paths under its roots, its volume's names and position, its
+   note), then `State::depart` takes it out of the live index. Nothing
+   about it is outstanding afterwards, so it costs no scan. An arrived
+   unit (`arrive`) is added to the units and roots and scanned on its own;
+   a replaced one departs and arrives. A remounted one keeps its journal
+   when the journal still holds every record since its position
+   (`VolumeJournal::continued_by`); otherwise, and always for a watched
+   one, whose watch is armed anew first (`WatchSet::rearm`), it is scanned.
+   Watcher paths and scans asked only for units that left are dropped;
+4. every 15 minutes, adds what is due (`Scanner::due`, §7.3): the units no
    journal follows and those with something outstanding. It also reads
    again the paths denied to the service whose retry is due
    (`retry_unreadable`, §7.3), except on units about to be scanned;
-4. **scans** what was asked for (a `Plan`: every unit, or some) with
+5. **scans** what was asked for (a `Plan`: every unit, or some) with
    `Scanner::rebuild`. The journals of the units scanned are dropped first,
    because they refer to the index being replaced; the others are kept, and
    follow their volumes in the new index. Watcher changes on the units
    scanned are dropped, the others' are still applied;
-5. **drains the USN journals** every 2 s, one volume at a time (up to 64
+6. **drains the USN journals** every 2 s, one volume at a time (up to 64
    buffers per volume and poll, committing each with the position its volume
-   reached). A journal read error means that volume's cursor is no longer
-   valid: the volume alone is scanned again with that reason, the others
-   keep what they read, and a `journal.read_failed` error (key
-   `journal-read:<unit>`) is shown while the scan runs; finishing it clears
-   it;
-6. applies **watcher changes** as an incremental scan: deduplicate to the
+   reached). A journal read error on a volume whose root cannot be opened
+   any more is a drive going away, not a broken journal
+   (`Scanner::journal_unreachable`): that journal is held (`suspended`, not
+   read) and the drives are probed at once, which confirms the departure
+   or, the drive being back, reads the journal again. Any other read error
+   means that volume's cursor is no longer valid: the volume alone is
+   scanned again with that reason, the others keep what they read, and a
+   `journal.read_failed` error (key `journal-read:<unit>`) is shown while
+   the scan runs; finishing it clears it;
+7. applies **watcher changes** as an incremental scan: deduplicate to the
    topmost changed paths, remove each, and re-walk it (or just remove it if it
    no longer exists);
-7. retries a dirty store.
+8. retries a dirty store.
 
 **`seed.rs`** performs the scans (§7.2). `scan_units` takes a `Rebuild`: the
 units to scan, the units to keep as they are with their journals, notes and
@@ -1516,11 +1589,18 @@ it has now. The tree records which files those are (`track_changes`,
 saved names (`VolumeTree::restore`). An earlier `usn-cursors.json` file is
 no longer written; a leftover one is deleted at start.
 
-**`watch.rs`: `WatchSet`** owns the `notify` watcher.
+**`watch.rs`: `WatchSet`** owns one `notify` watcher per watched root.
 
-- Its callback forwards changed paths (except under the data directory,
-  compared by path identity like everything else) as `WatchSignal::Paths`, and turns watcher errors or possible event loss into
-  `WatchSignal::Rescan`.
+- Each watcher's callback forwards changed paths (except under the data
+  directory, compared by path identity like everything else) as
+  `WatchSignal::Paths`, and turns watcher errors or possible event loss into
+  `WatchSignal::Rescan`. Both carry the watch's `Tag`: its root and a
+  generation that is new each time the root is watched, so a signal from a
+  watch since dropped (its drive removed, maybe another volume on the
+  letter now; issue #94) is not taken for the current watch's
+  (`current`), and a rescan is asked for the root's unit alone. `rearm`
+  drops a root's watch so the next `sync` arms a new one, for a volume that
+  may have been away.
 - `sync(targets, walked)` watches and unwatches roots to match `targets`, and
   records a `watch:` condition (`watch.unavailable`, a warning) for any root
   it cannot watch. A root that could not be watched may have changed unseen,
@@ -1533,7 +1613,8 @@ no longer written; a leftover one is deleted at start.
   root (one watched when it starts stays watched through it), so there are
   at most as many as roots. One whose watch fails again keeps its
   condition, and the periodic check walks it. This covers the failures
-  `watch` reports; a watch the system drops silently is not noticed (#94).
+  `watch` reports; a watch the system drops silently is not noticed (#99),
+  except when its drive goes away, which the drive probes notice.
 - `watch_targets` decides which roots need watching: all of them without the
   NTFS backend, otherwise only those on volumes without an active journal.
 
@@ -1774,6 +1855,7 @@ scan took 34 s (`docs/BENCHMARKS.md`).
 | `notify` watcher | Every other root (all roots in foreground mode) | Changed paths, re-walked as subtrees |
 | Periodic full scan | Every 15 min, **only when one is due** | Full reconciliation |
 | Retry of denied paths | Paths the service may not read, checked every 15 min when no full scan is due | Each path, an hour after it is first seen, then daily |
+| Drive probes | The eligible drive letters, every 5 s (§5.5) | A drive that leaves is dropped, one that arrives is scanned |
 
 The periodic scan is the only thing that notices a change on a root no journal
 covers when a notification is lost, and the only thing that settles
@@ -2004,6 +2086,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `scan.failed` | warning | The same for any other read failure; also a scan that failed as a whole, and a rescan that failed. Info when the NTFS metadata walk as a whole or one of its folders cannot be read. |
 | `scan.non_unicode` | info | Entries skipped because their names are not valid Unicode, from a scan or from journal replay (policy). Never makes the index incomplete. |
 | `scan.no_roots` | warning | No root is configured or available to scan. |
+| `scan.drive_missing` | warning | A root listed in `config.json` whose drive is not connected (at start, or since it was removed): it is not indexed until the drive is back, one condition per root, with its path. Keeps the index incomplete but asks for no scan, so a missing drive costs no periodic rescans (issue #94). A drive found automatically (no roots listed) leaves silently instead. |
 | `scan.journal_unavailable` | info | A volume or root is scanned and followed without its change journal (USN unavailable, or the NTFS seed failed and the walk was used); the watcher and periodic scans keep it fresh. |
 | `index.loading` | info | The cached index is being read; results are not available yet. |
 | `index.replaying` | info | A resumed index is catching up with the changes made since Compass last ran. |
@@ -2176,11 +2259,17 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   discarded records while stopped and while running, swapped drive letters,
   an exFAT volume, and volumes detached and attached again. The smoke test
   covers foreground mode only.
-- **Roots are fixed at the start.** A volume that goes away while running
-  leaves the index incomplete, with its volume due at every periodic check,
-  and one that arrives is not indexed until a restart (issue #94). Compass
-  does not create a missing journal, so a new NTFS volume without one is
-  walked and watched (issue #95).
+- **Drives that come and go are followed by polling** (issue #94), every
+  5 s, so a drive is noticed a few seconds after it changes, and a removal
+  up to about 10 s later (two probes). A journal-less volume removed and
+  connected again entirely between two probes goes unseen, and its old
+  watch may report nothing since; and the scanner probes between its other
+  steps, so a long scan delays the probes. A departed drive's saved state
+  is dropped, so it is scanned again when it is back, even with its journal
+  intact; keeping it for a resume, and releasing the handles of a drive
+  that is to be safely removed, are still to do (issue #94). Compass does
+  not create a missing journal, so a new NTFS volume without one is walked
+  and watched (issue #95).
 - **A scan of some volumes still copies the others.** Recovery is per
   volume (issue #93), but the kept volumes are copied into the new index, a
   cost that grows with everything indexed (about 2.5 s for 1.14 million
@@ -2228,7 +2317,8 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
 
 Planned work and its priorities are GitHub issues in the project "Compass'
 features": among them #38 (open files' sizes), #39 (volume identity), #94
-(volumes that come and go), #95 (creating missing journals), #41 (readiness
+(resuming volumes that come back, and safe removal), #95 (creating missing
+journals), #41 (readiness
 detail), #43 (memory), #46 (Linux) and #47 (content search).
 
 ---

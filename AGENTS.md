@@ -86,6 +86,14 @@ replay.
   are, journals included.
 - Hard links: every name is kept; an unknown name without a rename record is
   an added name, not a move.
+- Drives that come and go (issue #94, user decisions 2026-11-25): the
+  scanner polls the drive letters and tells volumes apart by identity, not
+  letter; a probe that fails says nothing, and a volume is gone only when
+  missing twice in a row. A drive found automatically that goes away leaves
+  silently, with no condition and no scan due; a listed root whose drive is
+  missing keeps `scan.drive_missing`, which asks for no scan. A drive that
+  arrives is scanned on its own. Watcher signals carry their watch's tag,
+  and a dropped watch's are ignored.
 
 **Conditions** ([§8.1](docs/ARCHITECTURE.md#81-conditions)).
 - Everything the service, CLI or launcher reports as wrong or worth knowing

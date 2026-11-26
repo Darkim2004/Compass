@@ -7,7 +7,9 @@ use crate::log;
 use crate::Status;
 use anyhow::Result;
 use compass_core::condition::code;
-use compass_core::{path_identity_key, Condition, Response, SearchIndex, SearchRequest, Severity};
+use compass_core::{
+    path_identity_key, Condition, Response, SearchIndex, SearchRequest, Severity, VolumeId,
+};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -38,6 +40,10 @@ pub(super) const LOADING_ISSUE: &str = "cache";
 /// A full scan has published names whose metadata it is still reading.
 const PENDING_ISSUE: &str = "metadata-pending";
 pub(super) const NON_UNICODE_NOTICE: &str = "non-unicode:";
+/// A configured root whose drive is not connected (`scan.drive_missing`),
+/// followed by the root's identity. Not a reason to scan: nothing could be
+/// read there until the drive is back (issue #94).
+const MISSING_ISSUE: &str = "missing:";
 
 pub(super) type SharedState = Arc<RwLock<State>>;
 
@@ -216,6 +222,75 @@ impl State {
         self.units = units;
     }
 
+    /// `unit` is no longer indexed: its volume went away (issue #94).
+    /// Everything about it goes at once, so no search sees a part of it:
+    /// its records, what the index knows by ID of its volume's files
+    /// (`volume`, when a journal followed it), its last scan and its
+    /// conditions. It leaves silently unless its roots were listed in
+    /// `config.json`: `missing` then says so, one condition per root, which
+    /// keeps the index incomplete but asks for no scan. Returns how many
+    /// records left.
+    pub(super) fn depart(
+        &mut self,
+        unit: &Unit,
+        volume: Option<VolumeId>,
+        missing: Vec<Condition>,
+    ) -> usize {
+        self.units.retain(|known| known.key != unit.key);
+        self.scans.remove(&unit.key);
+        let alone = std::slice::from_ref(unit);
+        let on_it = |key: &String| unit_of_key(alone, key).is_some();
+        self.path_issues.retain(|key, _| !on_it(key));
+        self.path_notices.retain(|key, _| !on_it(key));
+        self.issues
+            .retain(|key, _| issue_owner(alone, key).is_none());
+        let removed = {
+            let mut index = write_index(&self.search);
+            let before = index.len();
+            if let Some(volume) = volume {
+                index.forget_volume(volume);
+            }
+            for root in &unit.roots {
+                index.delete_subtree(&root.to_string_lossy());
+            }
+            before - index.len()
+        };
+        self.last_update_unix = now_unix();
+        for condition in missing {
+            let Some(path) = condition.path.clone() else {
+                continue;
+            };
+            self.set_issue(
+                format!("{MISSING_ISSUE}{}", path_identity_key(&path)),
+                Some(condition),
+            );
+        }
+        removed
+    }
+
+    /// `unit` is indexed from now on (a drive arrived), and is to be scanned
+    /// or resumed: its roots are not missing any more.
+    pub(super) fn arrive(&mut self, unit: Unit) {
+        for root in &unit.roots {
+            self.set_issue(format!("{MISSING_ISSUE}{}", identity(root)), None);
+        }
+        self.units.retain(|known| known.key != unit.key);
+        self.units.push(unit);
+    }
+
+    /// Roots listed in `config.json` whose drives are not connected at
+    /// start: each condition says so (see `depart`).
+    pub(super) fn set_missing(&mut self, missing: Vec<Condition>) {
+        for condition in missing {
+            if let Some(path) = condition.path.clone() {
+                self.set_issue(
+                    format!("{MISSING_ISSUE}{}", path_identity_key(&path)),
+                    Some(condition),
+                );
+            }
+        }
+    }
+
     /// Carry on from an index a previous run left resumable (already
     /// published by `publish_cached`) on the units `resumed`: they count as
     /// scanned, as of that run's last full scan, but stay incomplete until
@@ -276,9 +351,12 @@ impl State {
     /// whose only gaps are denied paths is incomplete, and resumable
     /// (issue #49).
     pub(super) fn due(&self) -> Due {
-        // Without units to name, nothing scanned yet means everything.
+        // Without units to name, nothing scanned yet means everything,
+        // unless the roots are all on drives that are not connected: then
+        // there is nothing to scan.
+        let missing = self.issues.keys().any(|key| key.starts_with(MISSING_ISSUE));
         let mut due = Due {
-            all: self.scans.is_empty() && self.units.is_empty(),
+            all: self.scans.is_empty() && self.units.is_empty() && !missing,
             ..Due::default()
         };
         let settled = |scan: &UnitScan| scan.complete && !scan.conditions.iter().any(is_gap);
@@ -305,7 +383,8 @@ impl State {
             }
         }
         for (key, condition) in &self.issues {
-            if is_gap(condition) {
+            // A missing drive is a gap no scan closes.
+            if is_gap(condition) && !key.starts_with(MISSING_ISSUE) {
                 owner(issue_owner(&self.units, key));
             }
         }
@@ -540,8 +619,12 @@ impl State {
             self.scans.clear();
             self.path_issues.clear();
             self.path_notices.clear();
+            // A missing drive is not something a scan can settle.
             self.issues.retain(|key, _| {
-                key.starts_with(WATCH_ISSUE) || key == PERSIST_ISSUE || key == CORRUPT_ISSUE
+                key.starts_with(WATCH_ISSUE)
+                    || key.starts_with(MISSING_ISSUE)
+                    || key == PERSIST_ISSUE
+                    || key == CORRUPT_ISSUE
             });
         } else {
             let scanned: BTreeSet<&str> =
@@ -1123,6 +1206,65 @@ mod tests {
         let due = state.due();
         assert!(!due.all, "{due:?}");
         due.units.into_iter().collect()
+    }
+
+    #[test]
+    fn a_departed_unit_leaves_silently_and_a_missing_root_asks_for_no_scan() {
+        let units = two_units();
+        let mut state = State::new(Vec::new());
+        state.set_units(units.clone());
+        state.finish_full_scan(FullScan {
+            whole: true,
+            index: new_index_cell(SearchIndex::new(vec![
+                entry("C:\\w\\a.txt"),
+                entry("E:\\b.txt"),
+                entry("E:\\sub\\c.txt"),
+            ])),
+            ..scan_of(&["c:/", "e:/"], Vec::new())
+        });
+        let mut delta = Delta::default();
+        let busy = Condition::warning(code::SCAN_FAILED, "busy").with_path("E:\\sub");
+        delta.issue(Path::new("E:\\sub"), busy);
+        state.apply_delta(delta.finish());
+        state.set_issue(
+            format!("{JOURNAL_READ_ISSUE}e:/"),
+            Some(Condition::error(code::JOURNAL_READ_FAILED, "gone")),
+        );
+        assert_eq!(due_units(&state), ["e:/"]);
+
+        // An automatic drive: gone without a trace, and nothing is due.
+        assert_eq!(state.depart(&units[1], None, Vec::new()), 2);
+        let paths: Vec<String> = state.index().active_entries().map(|e| e.path).collect();
+        assert_eq!(paths, ["C:\\w\\a.txt"]);
+        assert!(state.due().is_empty());
+        assert!(state.complete(), "{:?}", state.conditions());
+
+        // A configured root: a warning that keeps the index incomplete and
+        // is not due, not even by a full scan's settling.
+        state.arrive(units[1].clone());
+        state.finish_full_scan(FullScan {
+            whole: true,
+            ..scan_of(&["c:/", "e:/"], Vec::new())
+        });
+        let missing =
+            Condition::warning(code::SCAN_DRIVE_MISSING, "E:\\ is not connected").with_path("E:\\");
+        state.depart(&units[1], None, vec![missing]);
+        assert!(state.due().is_empty());
+        assert!(!state.complete());
+        state.finish_full_scan(FullScan {
+            whole: true,
+            ..scan_of(&["c:/"], Vec::new())
+        });
+        let codes: Vec<String> = state.conditions().into_iter().map(|c| c.code).collect();
+        assert_eq!(codes, [code::SCAN_DRIVE_MISSING]);
+        // With no unit left there is still nothing to scan.
+        state.depart(&units[0], None, Vec::new());
+        assert!(state.due().is_empty());
+
+        // Back: not missing any more, and to be scanned.
+        state.arrive(units[1].clone());
+        assert!(state.conditions().is_empty());
+        assert_eq!(due_units(&state), ["e:/"]);
     }
 
     #[test]

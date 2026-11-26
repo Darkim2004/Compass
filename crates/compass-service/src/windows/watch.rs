@@ -3,7 +3,6 @@
 use super::journal::VolumeJournal;
 use super::scope::{identity, path_eq, path_is_under};
 use super::state::{SharedState, WATCH_ISSUE};
-use anyhow::{Context, Result};
 use compass_core::condition::code;
 use compass_core::Condition;
 use compass_windows::volume_root;
@@ -11,10 +10,30 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+/// Which watch a signal comes from: the root it watches, and which watch of
+/// that root, since each time a root is watched anew it gets another
+/// `generation`. A signal of a watch since dropped (its drive removed, or
+/// another volume on its letter, issue #94) is then told apart from the
+/// current watch's (`WatchSet::current`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Tag {
+    pub(super) root: PathBuf,
+    pub(super) generation: u64,
+}
+
 #[derive(Debug)]
 pub(super) enum WatchSignal {
-    Paths(Vec<PathBuf>),
-    Rescan(String),
+    /// Paths that changed under the watched root.
+    Paths(Tag, Vec<PathBuf>),
+    /// The watch of the root failed or may have lost events.
+    Rescan(Tag, String),
+}
+
+/// One watched root, with a watcher of its own so that what it reports says
+/// which root it is about.
+struct Watch {
+    tag: Tag,
+    _watcher: RecommendedWatcher,
 }
 
 /// Filesystem notifications for roots the USN journal does not cover.
@@ -24,8 +43,12 @@ pub(super) enum WatchSignal {
 /// again, only by a walk of it made with the watch armed throughout
 /// (`sync`'s `walked`). Until then it is unsettled.
 pub(super) struct WatchSet {
-    watcher: RecommendedWatcher,
-    watched: Vec<PathBuf>,
+    sender: mpsc::Sender<WatchSignal>,
+    /// Events under it (the host's own database and logs) are dropped at
+    /// the source.
+    data_directory: PathBuf,
+    watched: Vec<Watch>,
+    next_generation: u64,
     /// Targets that could not be watched at some point since they were
     /// last walked while watched.
     unsettled: Vec<PathBuf>,
@@ -39,42 +62,20 @@ pub(super) struct WatchSet {
 type Refusal = dyn FnMut(&Path) -> bool + Send;
 
 impl WatchSet {
-    /// A watcher with nothing watched yet. Events under `data_directory`
-    /// (the host's own database and logs) are dropped at the source.
-    pub(super) fn new(data_directory: PathBuf) -> Result<(Self, mpsc::Receiver<WatchSignal>)> {
-        let (watch_tx, watch_rx) = mpsc::channel::<WatchSignal>();
-        let watcher: RecommendedWatcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
-                Err(err) => {
-                    let _ = watch_tx.send(WatchSignal::Rescan(format!(
-                        "filesystem watcher error: {err}"
-                    )));
-                }
-                Ok(event) => {
-                    if matches!(event.kind, notify::EventKind::Other) {
-                        let _ = watch_tx.send(WatchSignal::Rescan(
-                            "filesystem watcher reported possible event loss".into(),
-                        ));
-                    }
-                    let paths: Vec<_> = event
-                        .paths
-                        .into_iter()
-                        .filter(|path| !path_is_under(path, &data_directory))
-                        .collect();
-                    if !paths.is_empty() {
-                        let _ = watch_tx.send(WatchSignal::Paths(paths));
-                    }
-                }
-            })
-            .context("create filesystem watcher")?;
+    /// Nothing watched yet; the signals of every watch arrive on the
+    /// receiver.
+    pub(super) fn new(data_directory: PathBuf) -> (Self, mpsc::Receiver<WatchSignal>) {
+        let (sender, receiver) = mpsc::channel::<WatchSignal>();
         let watches = Self {
-            watcher,
+            sender,
+            data_directory,
             watched: Vec::new(),
+            next_generation: 0,
             unsettled: Vec::new(),
             #[cfg(test)]
             refuse: None,
         };
-        Ok((watches, watch_rx))
+        (watches, receiver)
     }
 
     /// Watch `targets` and nothing else. `walked` are the targets just
@@ -89,28 +90,21 @@ impl WatchSet {
         shared: &SharedState,
     ) -> Vec<PathBuf> {
         let listed = |list: &[PathBuf], path: &Path| list.iter().any(|item| path_eq(item, path));
-        for root in std::mem::take(&mut self.watched) {
-            if listed(targets, &root) {
-                self.watched.push(root);
-            } else {
-                let _ = self.watcher.unwatch(&root);
-            }
-        }
+        // Dropping a watcher stops it.
+        self.watched
+            .retain(|watch| listed(targets, &watch.tag.root));
         self.unsettled.retain(|root| listed(targets, root));
         let mut updates = Vec::new();
         let mut kept = Vec::new();
         let mut failed = Vec::new();
         for target in targets {
             let key = watch_issue_key(target);
-            let armed = match listed(&self.watched, target) {
+            let armed = match self.is_watched(target) {
                 true => Ok(()),
-                false => self.watch(target),
+                false => self.watch(target).map(|watch| self.watched.push(watch)),
             };
             match armed {
                 Ok(()) => {
-                    if !listed(&self.watched, target) {
-                        self.watched.push(target.clone());
-                    }
                     if listed(walked, target) {
                         self.unsettled.retain(|root| !path_eq(root, target));
                     }
@@ -148,29 +142,84 @@ impl WatchSet {
     pub(super) fn unsettled_but_watched(&self) -> Vec<PathBuf> {
         self.unsettled
             .iter()
-            .filter(|root| self.watched.iter().any(|watched| path_eq(watched, root)))
+            .filter(|root| self.is_watched(root))
             .cloned()
             .collect()
     }
 
-    fn watch(&mut self, target: &Path) -> notify::Result<()> {
+    /// Drop the watch of `root`, so that the next `sync` arms a new one: the
+    /// volume under it may have been away (a drive removed and connected
+    /// again between two polls), and an old watch then reports nothing.
+    pub(super) fn rearm(&mut self, root: &Path) {
+        self.watched.retain(|watch| !path_eq(&watch.tag.root, root));
+    }
+
+    /// Whether `tag` is of a watch still in place: what an older watch of
+    /// the root reported is not about what is watched now.
+    pub(super) fn current(&self, tag: &Tag) -> bool {
+        self.watched.iter().any(|watch| watch.tag == *tag)
+    }
+
+    fn is_watched(&self, root: &Path) -> bool {
+        self.watched
+            .iter()
+            .any(|watch| path_eq(&watch.tag.root, root))
+    }
+
+    /// A watcher of `target` whose signals carry a new tag.
+    fn watch(&mut self, target: &Path) -> notify::Result<Watch> {
         #[cfg(test)]
         if let Some(refuse) = self.refuse.as_mut() {
             if refuse(target) {
                 return Err(notify::Error::generic("refused by the test"));
             }
         }
-        self.watcher.watch(target, RecursiveMode::Recursive)
+        self.next_generation += 1;
+        let tag = Tag {
+            root: target.to_path_buf(),
+            generation: self.next_generation,
+        };
+        let (sender, data_directory, from) = (
+            self.sender.clone(),
+            self.data_directory.clone(),
+            tag.clone(),
+        );
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
+                Err(err) => {
+                    let _ = sender.send(WatchSignal::Rescan(
+                        from.clone(),
+                        format!("filesystem watcher error: {err}"),
+                    ));
+                }
+                Ok(event) => {
+                    if matches!(event.kind, notify::EventKind::Other) {
+                        let _ = sender.send(WatchSignal::Rescan(
+                            from.clone(),
+                            "filesystem watcher reported possible event loss".into(),
+                        ));
+                    }
+                    let paths: Vec<_> = event
+                        .paths
+                        .into_iter()
+                        .filter(|path| !path_is_under(path, &data_directory))
+                        .collect();
+                    if !paths.is_empty() {
+                        let _ = sender.send(WatchSignal::Paths(from.clone(), paths));
+                    }
+                }
+            })?;
+        watcher.watch(target, RecursiveMode::Recursive)?;
+        Ok(Watch {
+            tag,
+            _watcher: watcher,
+        })
     }
 
     /// Have `refuse` decide whether each watch asked of the system fails.
     #[cfg(test)]
     pub(super) fn refuse_with(&mut self, refuse: impl FnMut(&Path) -> bool + Send + 'static) {
         self.refuse = Some(Box::new(refuse));
-    }
-
-    pub(super) fn covers(&self, path: &Path) -> bool {
-        self.watched.iter().any(|root| path_is_under(path, root))
     }
 }
 
@@ -205,6 +254,7 @@ mod tests {
     use crate::windows::volume::VolumeTree;
     use compass_windows::UsnCursor;
     use std::sync::{Arc, RwLock};
+    use std::time::Duration;
 
     #[test]
     fn a_root_watched_again_keeps_its_condition_until_walked_while_watched() {
@@ -216,7 +266,7 @@ mod tests {
             let status = shared.read().unwrap().status();
             status.conditions.into_iter().map(|c| c.code).collect()
         };
-        let (mut watches, _events) = WatchSet::new(temp.0.join("data")).unwrap();
+        let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
 
         // A folder that does not exist cannot be watched.
         assert_eq!(watches.sync(&targets, &[], &shared), targets);
@@ -228,7 +278,7 @@ mod tests {
         assert!(watches.sync(&targets, &[], &shared).is_empty());
         assert_eq!(codes(), [code::WATCH_UNAVAILABLE]);
         assert_eq!(watches.unsettled_but_watched(), targets);
-        assert!(watches.covers(&root.join("a.txt")));
+        assert!(watches.is_watched(&root));
 
         // A walk with the watch armed settles it.
         assert!(watches.sync(&targets, &targets, &shared).is_empty());
@@ -239,13 +289,47 @@ mod tests {
         // forgotten, condition and all.
         let other = vec![temp.0.join("other")];
         assert_eq!(watches.sync(&other, &[], &shared), other);
-        assert!(!watches.covers(&root.join("a.txt")));
+        assert!(!watches.is_watched(&root));
         watches.sync(&[], &[], &shared);
         assert!(codes().is_empty());
         std::fs::create_dir(&other[0]).unwrap();
         assert!(watches.sync(&other, &[], &shared).is_empty());
         assert!(watches.unsettled_but_watched().is_empty());
         assert!(codes().is_empty());
+    }
+
+    /// What a watch reports names it, and once the root is watched anew
+    /// (its drive came back) what the old watch reported is not current.
+    #[test]
+    fn signals_name_their_watch_and_a_new_watch_of_the_root_outdates_them() {
+        let temp = TempDir::new();
+        let (first, second) = (temp.0.join("a"), temp.0.join("b"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
+        let (mut watches, events) = WatchSet::new(temp.0.join("data"));
+        let both = vec![first.clone(), second.clone()];
+        assert!(watches.sync(&both, &both, &shared).is_empty());
+
+        std::fs::write(second.join("new.txt"), "x").unwrap();
+        let tag = loop {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                WatchSignal::Paths(tag, paths)
+                    if paths.iter().any(|path| path.ends_with("new.txt")) =>
+                {
+                    break tag
+                }
+                _ => {}
+            }
+        };
+        assert!(path_eq(&tag.root, &second));
+        assert!(watches.current(&tag));
+
+        watches.rearm(&second);
+        assert!(!watches.current(&tag));
+        assert!(watches.sync(&both, &[], &shared).is_empty());
+        assert!(!watches.current(&tag), "the new watch has another tag");
+        assert!(watches.is_watched(&second));
     }
 
     #[test]
