@@ -94,6 +94,12 @@ replay.
   missing keeps `scan.drive_missing`, which asks for no scan. A drive that
   arrives is scanned on its own. Watcher signals carry their watch's tag,
   and a dropped watch's are ignored.
+- Parked volumes (user decisions 2026-11-26): a departed drive that a start
+  could resume is kept in a file of its own under `parked\`, never in
+  memory or in `index.db`, and resumed when it is back on its letter with
+  its journal continuing. Kept for less than 30 days and 500 MiB in all,
+  oldest departures evicted first; the expiry takes the time as an argument
+  (test the boundaries with it).
 
 **Conditions** ([§8.1](docs/ARCHITECTURE.md#81-conditions)).
 - Everything the service, CLI or launcher reports as wrong or worth knowing

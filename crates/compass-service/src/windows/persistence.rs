@@ -17,15 +17,16 @@
 
 use super::delta::Delta;
 use super::journal::VolumeJournal;
+use super::parked::{self, Parked};
 use super::state::{IndexCell, SharedState, State, CORRUPT_ISSUE, PERSIST_ISSUE};
 use super::units::{unit_of, Unit};
 use super::volume::VolumeTree;
 use crate::log;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use compass_core::condition::code;
 use compass_core::{
-    store_fault, Checkpoint, Condition, NameVisitor, Recovery, SearchIndex, Store, VolumeChange,
-    VolumeImage,
+    store_fault, Checkpoint, Condition, Entry, NameVisitor, Recovery, SearchIndex, Store,
+    VolumeChange, VolumeImage,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -355,6 +356,134 @@ impl Persistence {
         }
     }
 
+    /// The folder of the parked volumes (`parked.rs`), for a store in a
+    /// file.
+    pub(super) fn parked_folder(&self) -> Option<PathBuf> {
+        self.path.as_deref().and_then(parked::folder)
+    }
+
+    /// Park the unit `key`, a volume that went away, whose `note` says it
+    /// may be resumed: what the store holds of it (entries and denied paths
+    /// under `roots`, names, journal position) goes to a file of its own,
+    /// with the note and `departed_unix`, and then leaves the store
+    /// (`forget_unit`). Nothing is parked while the store is failing (it
+    /// does not hold what the live index does), or when the volume has no
+    /// saved journal position. Returns whether it was parked; either way
+    /// the unit has left the store.
+    pub(super) fn park_unit(
+        &mut self,
+        key: &str,
+        roots: &[PathBuf],
+        note: &UnitNote,
+        departed_unix: i64,
+    ) -> bool {
+        let parked = self.export_unit(key, roots, note, departed_unix);
+        if let Err(error) = &parked {
+            log::info(&format!("{key} is not kept to resume from: {error:#}"));
+        }
+        self.forget_unit(key, roots);
+        parked.is_ok()
+    }
+
+    fn export_unit(
+        &mut self,
+        key: &str,
+        roots: &[PathBuf],
+        note: &UnitNote,
+        departed_unix: i64,
+    ) -> Result<()> {
+        if self.dirty() {
+            bail!("the store is behind the live index");
+        }
+        let folder = self
+            .parked_folder()
+            .ok_or_else(|| anyhow!("the store is not in a file"))?;
+        let store = self.store()?;
+        let checkpoint = store
+            .checkpoints()?
+            .into_iter()
+            .find(|checkpoint| checkpoint.volume == key)
+            .ok_or_else(|| anyhow!("no journal position is saved"))?;
+        std::fs::create_dir_all(&folder).with_context(|| format!("create {}", folder.display()))?;
+        let path = folder.join(parked::file_name(key, checkpoint.journal_id));
+        // Written under another name and renamed when whole, so a parked
+        // file is either complete or not there.
+        let partial = with_suffix(&path, ".partial");
+        parked::remove(&partial);
+        let notes = parked::notes(note, departed_unix);
+        let meta: Vec<(&str, &str)> = notes
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let roots: Vec<String> = roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        let exported = store
+            .export_volume(key, &roots, &meta, &partial)
+            .and_then(|()| {
+                parked::remove(&path);
+                std::fs::rename(&partial, &path).context("rename the parked volume")
+            });
+        if exported.is_err() {
+            parked::remove(&partial);
+        }
+        exported
+    }
+
+    /// The parked volume of the unit `key` whose journal is `journal_id`.
+    pub(super) fn find_parked(&self, key: &str, journal_id: u64) -> Option<Parked> {
+        parked::find(&self.parked_folder()?, key, journal_id)
+    }
+
+    /// Move `parked` back into the store, with its note, in one write, and
+    /// delete its file. On a failure the file is deleted too: the unit is
+    /// then scanned.
+    pub(super) fn unpark(&mut self, parked: &Parked) -> Result<()> {
+        let mut notes = self.units.clone().unwrap_or_default();
+        notes.insert(parked.checkpoint.volume.clone(), parked.note.clone());
+        let encoded = encode_units(&notes);
+        let imported = self
+            .store()
+            .and_then(|store| store.import_volume(&parked.path, &[(UNITS, encoded.as_str())]));
+        parked::remove(&parked.path);
+        if let Err(error) = &imported {
+            if store_fault(error).is_some() {
+                let _ = self.replace_faulty_store(error);
+            }
+            return imported;
+        }
+        self.units = Some(notes);
+        Ok(())
+    }
+
+    /// Hand the store's entries at or under `roots` to `visit` until it
+    /// returns false.
+    pub(super) fn entries_under(
+        &mut self,
+        roots: &[PathBuf],
+        visit: impl FnMut(Entry) -> bool,
+    ) -> Result<bool> {
+        let roots: Vec<String> = roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        self.store()?.for_each_entry_under(&roots, visit)
+    }
+
+    /// The store's recovery state (its denied paths), for a resumed unit.
+    pub(super) fn recovery(&mut self) -> Result<Vec<Condition>> {
+        self.store()?.recovery()
+    }
+
+    /// Delete the parked volumes that are too old or past the budget at
+    /// `now_unix` (`parked::prune`).
+    pub(super) fn prune_parked(&self, now_unix: i64) {
+        if let Some(folder) = self.parked_folder() {
+            parked::prune(&folder, now_unix);
+        }
+    }
+
     /// What an earlier run left in the store, if it can be read and the
     /// store is in step with the index just loaded from it.
     pub(super) fn saved(&mut self) -> Option<Saved> {
@@ -664,6 +793,83 @@ mod tests {
             full_scan_unix: None,
             recovery: &[],
         }
+    }
+
+    /// A volume parked when it goes away leaves the store for a file of its
+    /// own, is found again by its unit and journal, and comes back whole,
+    /// with its note, when it is unparked; the file is then gone.
+    #[test]
+    fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
+        let temp = TempDir::new();
+        let mut persistence = Persistence::at(temp.0.join("index.db"));
+        let index = SearchIndex::new(vec![entry("C:\\a.txt"), entry("D:\\w\\b.txt")]);
+        let names = |visit: &mut NameVisitor<'_>| visit(10, 5, "w", true);
+        let image = |volume: &str, journal_id| VolumeImage {
+            checkpoint: Checkpoint {
+                volume: volume.into(),
+                root_id: 5,
+                journal_id,
+                next_usn: 64,
+            },
+            names: &names,
+        };
+        let note = UnitNote {
+            scope: "d".into(),
+            resumable: true,
+        };
+        let units = UnitNotes::from([
+            ("c:".to_owned(), note.clone()),
+            ("d:".to_owned(), note.clone()),
+        ]);
+        persistence
+            .store()
+            .unwrap()
+            .save_index(
+                &index,
+                &[image("c:", 1), image("d:", 2)],
+                &[(UNITS, &encode_units(&units))],
+            )
+            .unwrap();
+        assert!(persistence.saved().is_some());
+
+        let roots = [PathBuf::from("D:\\")];
+        assert!(persistence.park_unit("d:", &roots, &note, 1_800_000_000));
+        let stored = |persistence: &mut Persistence| -> Vec<String> {
+            let store = persistence.store().unwrap();
+            store
+                .load_entries()
+                .unwrap()
+                .into_iter()
+                .map(|e| e.path)
+                .collect()
+        };
+        assert_eq!(stored(&mut persistence), ["C:\\a.txt"]);
+        assert_eq!(persistence.saved().unwrap().units.len(), 1);
+        assert!(persistence.find_parked("d:", 3).is_none());
+        let parked = persistence.find_parked("d:", 2).expect("parked");
+        assert_eq!(parked.note, note);
+        assert_eq!(parked.departed_unix, 1_800_000_000);
+        assert_eq!(parked.checkpoint.next_usn, 64);
+
+        persistence.unpark(&parked).unwrap();
+        assert!(!parked.path.exists());
+        assert_eq!(stored(&mut persistence), ["C:\\a.txt", "D:\\w\\b.txt"]);
+        let saved = persistence.saved().unwrap();
+        assert_eq!(saved.units.get("d:"), Some(&note));
+        assert!(saved.checkpoints.iter().any(|saved| saved.volume == "d:"));
+        let mut back = Vec::new();
+        persistence
+            .entries_under(&roots, |entry| {
+                back.push(entry.path);
+                true
+            })
+            .unwrap();
+        assert_eq!(back, ["D:\\w\\b.txt"]);
+
+        // A failing store parks nothing, but still forgets the unit.
+        persistence.fail("test".into());
+        assert!(!persistence.park_unit("d:", &roots, &note, 1_800_000_000));
+        assert!(persistence.find_parked("d:", 2).is_none());
     }
 
     /// `C:\` as the one unit, and a note saying it may be resumed.

@@ -582,6 +582,16 @@ the caller chooses.
 - `forget_volume(volume, roots, meta)` drops a volume that is no longer
   indexed, in one transaction: the entries and recovery paths at and under
   its roots, its checkpoint and names, and sets the given notes.
+- `export_volume(volume, roots, meta, path)` copies what is saved of one
+  volume (the same rows `forget_volume` drops) and some notes into a new
+  database at `path`, a store of its own with the same schema and no
+  write-ahead log, in one transaction through `ATTACH`; the store itself is
+  not changed. `import_volume(path, meta)` copies such a file back in one
+  transaction (its rows replace any for the same keys) and sets notes;
+  `exported_volume(path)` reads its checkpoint and notes without changing
+  it, and `note_exported` sets one of its notes. These keep a volume that
+  went away (§5.5, `parked.rs`). `for_each_entry_under(roots, visit)`
+  streams the entries under some roots, by key range.
 - `checkpoints`, `for_each_name`, `meta` and `recovery` read the saved state
   back. `recovery()` returns the saved conditions in key order, each with
   its path; `Severity::name` and `from_name` are the text a severity is
@@ -1344,6 +1354,29 @@ what was indexed there may have been another one), `join` and `leave` move
 a unit in and out, and `replaced` says
 whether another volume is on a letter now than the probes saw there.
 
+**`parked.rs`** keeps the volumes that went away, for when they come back
+(issue #94; user decisions 2026-11-26). A unit followed through its journal
+that a start could resume (its note, `unit_notes`) is *parked* when its
+drive leaves (`Persistence::park_unit`): what the store holds of it goes to
+`%ProgramData%\Compass\parked\<letter>-<journal ID>.db` (`export_volume`,
+written under a `.partial` name and renamed when whole), with its note and
+the time it left, and then leaves `index.db`. Nothing of it stays in
+memory. Anything else (a watched volume, one with something outstanding, a
+failing store) is only dropped. A file is found again by its unit key and
+the journal ID the volume has now (`find`). One file per volume makes the
+budget the files' real sizes, and deleting one gives its space back at
+once, where rows deleted inside `index.db` would leave pages for SQLite to
+reuse.
+
+`expiry(volumes, now, max_age, budget)` decides, with the time given, which
+to delete: those gone for 30 days or more (`MAX_AGE_SECS`; 29 days is kept,
+30 is not), then the oldest departures until the rest fit in 500 MiB
+(`BUDGET_BYTES`). A departure in the future (the clock was set back) counts
+as now and is written so, so no clock change keeps a file for ever. `prune`
+applies it to the folder, and deletes anything there that is not a parked
+volume (a `.partial` left by an interruption, an older schema); it runs at
+start, after each park and at the 15-minute check.
+
 **`scanner.rs`** is the single indexing worker thread (`compass-scanner`).
 `start_scanner` probes the drives (`Attached::start`) for the units to
 index, creates the `WatchSet`, watches the roots that will not have a
@@ -1365,12 +1398,20 @@ reads):
    (`WatchSet::current`);
 3. every 5 s, probes the drives (`Scanner::poll_drives`, `drives.rs`). A
    departed unit leaves at once (`Scanner::depart`): its journal and watch
-   are dropped, the store forgets it in one write
+   are dropped, the store parks it when a start could resume it
+   (`parked.rs`) and forgets it in one write either way
    (`Persistence::forget_unit`, `Store::forget_volume`: its entries and
    denied paths under its roots, its volume's names and position, its
    note), then `State::depart` takes it out of the live index. Nothing
    about it is outstanding afterwards, so it costs no scan. An arrived
-   unit (`arrive`) is added to the units and roots and scanned on its own;
+   unit (`arrive`) is added to the units and roots, and resumed from where
+   it was parked when it can be (`resume_parked`: the same unit key and
+   journal, the journal still holding every record since the parked
+   position, the same root ID and scope note): the parked rows go back into
+   the store, the entries into the live index 4,096 at a time, the names
+   into its tree (`load_tree`), the unit counts as scanned with its denied
+   paths (`State::resume_unit`) and its journal is replayed. Otherwise the
+   parked file is deleted and the unit is scanned on its own;
    a replaced one departs and arrives. A remounted one keeps its journal
    when the journal still holds every record since its position
    (`VolumeJournal::continued_by`); otherwise, and always for a watched
@@ -1741,6 +1782,16 @@ files without a record, those outside the indexed scope, need nodes of their
 own. Reading the journal from that position replays everything that
 changed since, whether the host was running or not, exactly as live replay
 does, so a start need not enumerate the MFT or list a single directory.
+
+Before the cached index is loaded, `settle_parked` (issue #94) parks what
+the store holds of a saved volume that is not on its letter any more (no
+volume there, or one with another journal or root ID), when it could be
+resumed, so its entries are neither served by this start nor lost
+(`parked.rs`), and moves back into the store what was parked of a volume
+that is here again (by its unit key and current journal ID), after
+dropping anything else saved under its paths. That volume then resumes
+like any other below. Then the parked volumes past their age or the budget
+are deleted.
 
 Each unit (each volume, §5.5) is resumed on its own (`Scanner::resume`,
 `resume_unit`, issue #93), when all of this holds for it; anything else,
@@ -2292,10 +2343,11 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   watch may report nothing since; and the scanner probes between its other
   steps, so a long scan delays the probes. Until a removal is confirmed,
   the drive's entries are still served and the index can still say it is
-  complete, as between any removal and the next probe. A departed drive's saved state
-  is dropped, so it is scanned again when it is back, even with its journal
-  intact; keeping it for a resume, and releasing the handles of a drive
-  that is to be safely removed, are still to do (issue #94). Compass does
+  complete, as between any removal and the next probe. A departed drive is
+  resumed when it comes back only on the letter it left from (paths are
+  saved with their letters; #39), and a watched one is always scanned.
+  Releasing the handles of a drive that is to be safely removed is still
+  to do (issue #94). Compass does
   not create a missing journal, so a new NTFS volume without one is walked
   and watched (issue #95).
 - **A scan of some volumes still copies the others.** Recovery is per
@@ -2345,7 +2397,7 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
 
 Planned work and its priorities are GitHub issues in the project "Compass'
 features": among them #38 (open files' sizes), #39 (volume identity), #94
-(resuming volumes that come back, and safe removal), #95 (creating missing
+(safe removal), #95 (creating missing
 journals), #41 (readiness
 detail), #43 (memory), #46 (Linux) and #47 (content search).
 

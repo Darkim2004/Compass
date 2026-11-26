@@ -569,7 +569,10 @@ which drives or folders are indexed, or to skip some subtrees, create
   mounted without a letter are not). The service notices within a few seconds
   when such a drive is connected or removed while it runs: a drive that is
   connected is scanned, and one that is removed leaves the results, without a
-  warning. A listed root whose drive is not connected is left out with the
+  warning. An NTFS drive with a change journal is kept on disk when it is
+  removed (in `%ProgramData%\Compass\parked`, for 30 days and 500 MiB at
+  most, oldest first), so when it comes back on the same letter it is
+  brought up to date from its journal instead of scanned again. A listed root whose drive is not connected is left out with the
   warning `scan.drive_missing`, so `compass` exits with 3 until the drive is
   back; it is scanned as soon as it is.
 - `exclusions`: subtrees that are never indexed.
