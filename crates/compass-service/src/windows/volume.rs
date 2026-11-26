@@ -217,8 +217,9 @@ impl VolumeTree {
     /// the volume's indexed paths: every name this tree knows is added
     /// there, and the copy goes on recording changes as this tree did. A
     /// scan of other volumes builds a new index and keeps this volume as it
-    /// is, without reading it again. `None` when `keep_going`, asked while
-    /// the names are collected, said to stop (nothing is added then).
+    /// is, without reading it again. `None` when `keep_going`, asked every
+    /// 4,096 names while they are collected, said to stop (nothing is added
+    /// then). Placing the names collected is one step, not interrupted.
     pub(super) fn copy_into(
         &self,
         index: IndexCell,

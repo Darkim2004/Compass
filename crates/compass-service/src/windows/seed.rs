@@ -211,6 +211,11 @@ fn keep(
     seed.index = new_index_cell(index);
     let naming = Instant::now();
     for journal in journals {
+        // Checked here too: a volume of fewer than 4,096 names is never
+        // asked while collecting them, and placing them is one step.
+        if scope.cancelled() {
+            return false;
+        }
         match journal.moved_to(Arc::clone(&seed.index), || !scope.cancelled()) {
             Some(journal) => seed.journals.push(journal),
             None => return false,

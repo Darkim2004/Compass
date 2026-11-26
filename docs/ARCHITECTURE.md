@@ -1526,11 +1526,14 @@ no longer written; a leftover one is deleted at start.
   it cannot watch. A root that could not be watched may have changed unseen,
   so arming its watch later does not clear its condition: only a walk made
   with the watch armed throughout does (`walked`, from the sync after a
-  scan). `Scanner::rebuild` scans again, once, the units with such a root
-  that is watched now (`unsettled_but_watched`), so a walk made unwatched
-  (a journal that failed and fell back to one, say) cannot end complete with
-  a change missed. One whose watch fails again keeps its condition, and the
-  periodic check walks it.
+  scan). `Scanner::rebuild` scans again the units with such a root that is
+  watched now (`unsettled_but_watched`), until none is left, so a walk made
+  unwatched (a journal that failed and fell back to one, say) cannot end
+  complete with a change missed. Each of these scans settles at least one
+  root (one watched when it starts stays watched through it), so there are
+  at most as many as roots. One whose watch fails again keeps its
+  condition, and the periodic check walks it. This covers the failures
+  `watch` reports; a watch the system drops silently is not noticed (#94).
 - `watch_targets` decides which roots need watching: all of them without the
   NTFS backend, otherwise only those on volumes without an active journal.
 
