@@ -1003,6 +1003,27 @@ impl Store {
         Ok(())
     }
 
+    /// Forget a volume that is no longer indexed, in one transaction: the
+    /// entries and recovery paths at and under each of `roots`, the
+    /// volume's checkpoint and names (if it has any), and set the notes in
+    /// `meta` (others are kept).
+    pub fn forget_volume(
+        &mut self,
+        volume: &str,
+        roots: &[String],
+        meta: &[(&str, &str)],
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for root in roots {
+            delete_subtree_in(&transaction, root)?;
+        }
+        transaction.execute("DELETE FROM volumes WHERE volume = ?1", [volume])?;
+        transaction.execute("DELETE FROM names WHERE volume = ?1", [volume])?;
+        write_meta(&transaction, meta)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// The saved checkpoint of every volume.
     pub fn checkpoints(&self) -> Result<Vec<Checkpoint>> {
         let mut statement = self
@@ -3131,6 +3152,53 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(saved_names(&store, "c:").len(), 2);
+    }
+
+    #[test]
+    fn a_forgotten_volume_leaves_nothing_but_the_other_volumes() {
+        let index = SearchIndex::new(vec![
+            entry("C:/a.txt", "a.txt", Some(1), false, 0),
+            entry("D:/w", "w", None, true, 0),
+            entry("D:/w/b.txt", "b.txt", Some(1), false, 0),
+        ]);
+        let names = names_of(&[(10, 5, "a")]);
+        let mut store = Store::in_memory().unwrap();
+        store
+            .save_index_with_recovery(
+                &index,
+                &[
+                    VolumeImage {
+                        checkpoint: checkpoint("c:", 1),
+                        names: &names,
+                    },
+                    VolumeImage {
+                        checkpoint: checkpoint("d:", 1),
+                        names: &names,
+                    },
+                ],
+                &[("units", "both")],
+                &[
+                    Condition::warning(condition::code::SCAN_ACCESS_DENIED, "denied")
+                        .with_path("D:/w/locked"),
+                ],
+            )
+            .unwrap();
+
+        store
+            .forget_volume("d:", &["D:\\".to_owned()], &[("units", "c only")])
+            .unwrap();
+        let paths: Vec<String> = store
+            .load_entries()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        assert_eq!(paths, ["C:/a.txt"]);
+        assert!(store.recovery().unwrap().is_empty());
+        assert_eq!(store.checkpoints().unwrap(), vec![checkpoint("c:", 1)]);
+        assert!(saved_names(&store, "d:").is_empty());
+        assert_eq!(saved_names(&store, "c:").len(), 1);
+        assert_eq!(store.meta("units").unwrap().as_deref(), Some("c only"));
     }
 
     #[test]
