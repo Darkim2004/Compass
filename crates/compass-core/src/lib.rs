@@ -849,7 +849,7 @@ impl Store {
                 for table in ["entries", "recovery"] {
                     transaction.execute(
                         &format!(
-                            "INSERT INTO exported.{table} SELECT * FROM main.{table}
+                            "INSERT OR IGNORE INTO exported.{table} SELECT * FROM main.{table}
                              WHERE key = ?1 OR (key >= ?2 AND key < ?3)"
                         ),
                         params![key, lower, upper],
@@ -878,15 +878,24 @@ impl Store {
     }
 
     /// Bring back a volume exported to `path` (`export_volume`), in one
-    /// transaction: its entries, recovery paths, checkpoint and names
-    /// replace any this store holds for the same keys, and the notes in
-    /// `meta` are set (others are kept). Its own notes are not taken over;
-    /// read them with `exported_volume`.
-    pub fn import_volume(&mut self, path: &FsPath, meta: &[(&str, &str)]) -> Result<()> {
+    /// transaction: whatever this store holds at and under `roots` and of
+    /// the volume's names first goes, so nothing of another volume stays
+    /// beside it, then its entries, recovery paths, checkpoint and names
+    /// are copied in, and the notes in `meta` are set (others are kept).
+    /// Its own notes are not taken over; read them with `exported_volume`.
+    pub fn import_volume(
+        &mut self,
+        path: &FsPath,
+        roots: &[String],
+        meta: &[(&str, &str)],
+    ) -> Result<()> {
         let exported = Self::exported_volume(path)?;
         self.attach(path)?;
         let copied = (|| -> Result<()> {
             let transaction = self.connection.transaction()?;
+            for root in roots {
+                delete_subtree_in(&transaction, root)?;
+            }
             transaction.execute(
                 "DELETE FROM main.names WHERE volume = ?1",
                 [&exported.checkpoint.volume],
@@ -2819,12 +2828,28 @@ mod tests {
             .export_volume("d:", &["D:\\".to_owned()], &[], &parked.0)
             .is_err());
 
+        // Overlapping roots copy each row once.
+        let overlapping = TempFile::new("export-overlap");
+        store
+            .export_volume(
+                "d:",
+                &["D:\\".to_owned(), "D:\\w".to_owned()],
+                &[],
+                &overlapping.0,
+            )
+            .unwrap();
+
+        // Another volume took the letter meanwhile: what it left under the
+        // paths goes with the import, so the two never mix.
         store
             .forget_volume("d:", &["D:\\".to_owned()], &[])
             .unwrap();
+        store
+            .upsert_entries(&[entry("D:/other.txt", "other.txt", Some(3), false, 0)])
+            .unwrap();
         assert!(store.recovery().unwrap().is_empty());
         store
-            .import_volume(&parked.0, &[("units", "back")])
+            .import_volume(&parked.0, &["D:\\".to_owned()], &[("units", "back")])
             .unwrap();
         assert_eq!(store.meta("units").unwrap().as_deref(), Some("back"));
         let mut under = Vec::new();
