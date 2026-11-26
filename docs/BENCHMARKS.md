@@ -1115,3 +1115,37 @@ After these steps the index matched a rebuilt one: every path, the files over
 attributes. Two folders' modified dates differed (`F:\` and `F:\churn`):
 files were created and deleted in them after their volume's last scan, and
 journal records for files do not refresh the folder's own entry.
+
+## Drives connected and removed while running (2026-11-26)
+
+Issue #94, on the same VM and volumes (B:, C:, E:, F: journaled; G: exFAT),
+1.14 million entries, with a release build of the change in place of the
+installed service and CLI; the VHDX volumes were detached and attached
+again with `diskpart` (`s9-hotplug.ps1`). Three runs, the later two each
+after a review; the figures are the second's, and the third, on the final
+build, gave the same outcomes in every case, with times within a second of
+these (B:'s departure 1.2 s, of which 0.58 s the store).
+
+| Case | Before | After |
+| --- | --- | --- |
+| E: (21,129 entries) detached while 3,000 files were made and deleted on it | `journal.read_failed`, then `scan.failed` for E:, a scan of E: every 15 minutes, every search exits with 3 | the journal read fails with the drive gone and is held; 6.4 s after the detach `E:\ was disconnected; its 21129 entries left the index in 17.6ms`; complete, searches exit with 0, no scan |
+| E: attached again | not indexed until a restart | `E:\ was connected`, 3.0 s after the attach; `scan of E:\`, 4.5 s |
+| G: (exFAT, watched, 5,328 entries) detached | its entries stayed, the index complete | departure after 7.5 s, in 5.9 ms; complete |
+| G: attached again | not indexed until a restart | arrival after 5.0 s, scan 4.0 s; a file made after the replug found (watched anew) |
+| E: and F: swap letters in one `diskpart` run, and back | | `another volume is on E:\` and on F:\; each leaves and is scanned (both in one scan, 4.4 s); each marker file under the right letter; the swap back reads `cannot be read: another volume is on its letter`, no `journal.read_failed` |
+| `config.json` lists C:, E:, F:, G:; E: detached | | `scan.drive_missing` for `E:\`, complete false, a search exits with 3; across a restart still so, with no scan of E: |
+| that E: attached again | | arrival after 1.6 s, `resolved: missing:e:`, scan 2.9 s, complete, exit 0 |
+| B: (560,566 entries) detached | | departure after 7.7 s, in 1.6 s, of which 0.8 s the store; private memory 204.7 MiB before, 119.6 MiB after |
+| B: attached again | | `scan of B:\`, 8.7 s; private memory 201.1 MiB |
+
+A departure is noticed by the drive probes every 5 s and confirmed by a
+second miss, so 5 to 10 s after the detach. Removing B:'s 560,566 entries
+took 1.6 s: the store's delete (0.8 s, before the state is locked) and then,
+under the state and index locks, the records and file names leaving the
+live index (about 0.8 s, during which searches wait). An arrival is
+scanned on its own, keeping the other volumes (`kept N entries`, 1.4 to
+2.5 s of each scan).
+
+After these steps the index matched a rebuilt one: every path, the files over
+1 MiB, the files modified this month, and E:, F: and G: with size, dates and
+attributes (no difference at all this time).
