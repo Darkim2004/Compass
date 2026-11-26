@@ -539,8 +539,9 @@ changed in between, without scanning again. It scans a drive again by itself
 when it has to: the roots or exclusions on that drive changed, its journal
 was replaced or no longer reaches back far enough, or something on it could
 not be read or placed (a check every 15 minutes, while that is so). Each
-drive is scanned on its own: the others keep their index and go on following
-their journals. Folders it is denied access to are
+drive is scanned on its own: the others keep their results, and what changed
+on them during the scan is read from their journals once it ends. Folders it
+is denied access to are
 not a reason, since a scan cannot read them until the permissions change:
 the service remembers them across restarts, reads just those folders again
 an hour after it first sees them, then daily, and until they can be read,

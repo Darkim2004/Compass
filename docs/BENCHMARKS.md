@@ -1056,9 +1056,10 @@ lazily (ARCHITECTURE.md §12).
   `scan.failed` for `E:\` then left the index incomplete (searches exit with
   3) and a full scan due every 15 minutes while the volume is away. Issues
   #93 and #94.
-- **A volume that arrives while running is not indexed** until a restart or
-  a periodic full scan, which a healthy index never runs. One removed while
-  stopped is simply not a root at the next start. Issue #94.
+- **A volume that arrives while running is not indexed** until a restart:
+  the roots are read once, at start, so no scan, periodic or forced, reaches
+  it. One removed while stopped is simply not a root at the next start.
+  Issue #94.
 - **An exFAT volume ejected through Explorer** while watched was not noticed:
   its 4,500 entries stayed in the results and the index stayed complete.
   Issue #94.
@@ -1083,13 +1084,29 @@ installed service and CLI:
 | E: back, G: gone, while stopped | full scan | `scan of E:\`, 4.2 s; G:'s entries dropped (`g: is not indexed any more`) |
 | the periodic check, 15 minutes after a start with G: | full scan of every volume | `scan of G:\`, 4.1 s |
 | F:'s journal deleted while running (error 1179) | full scan of every volume | `scan of F:\`, 4.0 s, walked and watched from then on; 500 files made on F: right after the deletion, 200 on C: and 50 on F: later all found; with a journal again, F: was scanned at the next start and resumed at the one after |
-| a stop while a scan of G: copies the other volumes (0 to 2 s into it) | | the service stopped about 208 ms after the request each time (`cancelled by stop request`) |
+| a stop while a scan of G: copies the other volumes (0 to 2 s into it) | | the service stopped about 208 ms after the request each time (`cancelled by stop request`); see below for stops later in the scan |
 
 A scan of some volumes copies the kept ones into the new index: 1,136,905
 entries of four volumes in 2.4 to 2.7 s (`kept N entries of M other
 volumes`), then about 1.8 s to save. No kept volume was enumerated again (no
 `MFT records enumerated` line for it). Private memory stayed at 206 to 211
 MiB, as before.
+
+After the review of the change (2026-11-26, same VM, 1.14 million entries),
+with the stop flag also checked while the kept volumes' file names are
+collected:
+
+- The copy took 2.3 to 2.4 s, of which 328 to 372 ms went to the kept
+  volumes' file names (`their file names` in the `kept` line), over five
+  restarts.
+- Stops 0 to 2.1 s into the scan of G:, every 300 ms, all landed before
+  the copy ended and stopped the service in 208 to 210 ms. Stops 2.4 to
+  3.0 s in came after the copy, while the new index was written to the
+  store (1.7 s, not interrupted), and took 1.0 to 1.6 s.
+- Files made while stopped (300 on C:, 300 on E:, 100 on G:) and during a
+  scan of G: (500 on C:, 200 on F:, 100 on G:) were all found, and the
+  index then matched a rebuilt one apart from the modified dates of `E:\`
+  and `F:\`, the folders the test's own files were made in (as below).
 
 After these steps the index matched a rebuilt one: every path, the files over
 1 MiB, the files modified this month, and E: and F: with size, dates and
