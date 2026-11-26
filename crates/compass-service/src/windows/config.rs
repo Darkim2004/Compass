@@ -1,7 +1,6 @@
 //! Data directory, `config.json`, and the foreground environment overrides.
 
 use anyhow::{anyhow, Context, Result};
-use compass_windows::discover_roots;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -35,14 +34,20 @@ struct ServiceConfig {
     exclusions: Vec<PathBuf>,
 }
 
+/// What is to be indexed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Roots {
+    /// These roots, whether their drives are connected or not.
+    Listed(Vec<PathBuf>),
+    /// Every fixed drive, as drives are connected and removed (issue #94).
+    FixedDrives,
+}
+
 /// Absolute roots and exclusions from `config.json` in `dir` (plus the
 /// environment overrides in foreground mode). Without configured roots,
 /// foreground mode indexes the current directory and the service every
 /// fixed drive.
-pub(super) fn configured_scopes(
-    dir: &Path,
-    foreground: bool,
-) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+pub(super) fn configured_scopes(dir: &Path, foreground: bool) -> Result<(Roots, Vec<PathBuf>)> {
     resolve_scopes(load_config(dir, foreground)?, foreground)
 }
 
@@ -77,13 +82,15 @@ fn split_paths(value: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-fn resolve_scopes(config: ServiceConfig, foreground: bool) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+fn resolve_scopes(config: ServiceConfig, foreground: bool) -> Result<(Roots, Vec<PathBuf>)> {
     let roots = if !config.roots.is_empty() {
-        config.roots
+        Roots::Listed(config.roots)
     } else if foreground {
-        vec![std::env::current_dir().context("get current directory for foreground scan")?]
+        Roots::Listed(vec![
+            std::env::current_dir().context("get current directory for foreground scan")?
+        ])
     } else {
-        discover_roots()
+        Roots::FixedDrives
     };
     Ok((roots, config.exclusions))
 }
