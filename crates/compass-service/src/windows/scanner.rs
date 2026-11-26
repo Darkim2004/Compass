@@ -428,7 +428,7 @@ impl Scanner {
         Some(journals)
     }
 
-    /// `rebuild` without the second scan.
+    /// One scan of `rebuild`, without the scans that may follow it.
     fn scan_plan(
         &mut self,
         plan: Plan,

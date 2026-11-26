@@ -1816,8 +1816,9 @@ whatever another volume needs. An index whose only gaps are denied paths
 counts as healthy in this sense, though it answers `complete = false` (§8).
 
 Both incremental sources produce a `Delta`, committed through `commit_delta`
-(store first, then index). Watcher overflow or errors escalate to a scan of the
-watched units, and a journal read failure to a scan of its volume; the latter
+(store first, then index). Watcher errors or possible event loss, as the
+backend reports them, escalate to a scan of the watched units (on Windows,
+`notify` reports neither an overflow nor a watch it drops: #99), and a journal read failure to a scan of its volume; the latter
 shows as the
 `journal.read_failed` error until that scan finishes.
 
