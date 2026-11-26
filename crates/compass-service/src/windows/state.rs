@@ -469,11 +469,18 @@ impl State {
         }
     }
 
-    /// Replace the watch conditions with `updates`, one per watched root.
-    /// Conditions of roots that are no longer watched are dropped.
-    pub(super) fn replace_watch_issues(&mut self, updates: Vec<(String, Option<Condition>)>) {
+    /// Replace the watch conditions with `updates`, one per watched root,
+    /// except those filed under `kept`, which stay as they are. Conditions
+    /// of roots that are no longer watched are dropped.
+    pub(super) fn replace_watch_issues(
+        &mut self,
+        updates: Vec<(String, Option<Condition>)>,
+        kept: &[String],
+    ) {
         self.issues.retain(|key, _| {
-            !key.starts_with(WATCH_ISSUE) || updates.iter().any(|(watched, _)| watched == key)
+            !key.starts_with(WATCH_ISSUE)
+                || kept.contains(key)
+                || updates.iter().any(|(watched, _)| watched == key)
         });
         for (key, condition) in updates {
             self.set_issue(key, condition);

@@ -18,10 +18,25 @@ pub(super) enum WatchSignal {
 }
 
 /// Filesystem notifications for roots the USN journal does not cover.
+///
+/// A root that could not be watched for a while may have changed unseen
+/// meanwhile, so its condition is not cleared when its watch is armed
+/// again, only by a walk of it made with the watch armed throughout
+/// (`sync`'s `walked`). Until then it is unsettled.
 pub(super) struct WatchSet {
     watcher: RecommendedWatcher,
     watched: Vec<PathBuf>,
+    /// Targets that could not be watched at some point since they were
+    /// last walked while watched.
+    unsettled: Vec<PathBuf>,
+    /// Decides whether to refuse a watch, in place of the system.
+    #[cfg(test)]
+    refuse: Option<Box<Refusal>>,
 }
+
+/// Whether to refuse to watch a path, in tests.
+#[cfg(test)]
+type Refusal = dyn FnMut(&Path) -> bool + Send;
 
 impl WatchSet {
     /// A watcher with nothing watched yet. Events under `data_directory`
@@ -55,45 +70,103 @@ impl WatchSet {
         let watches = Self {
             watcher,
             watched: Vec::new(),
+            unsettled: Vec::new(),
+            #[cfg(test)]
+            refuse: None,
         };
         Ok((watches, watch_rx))
     }
 
-    pub(super) fn sync(&mut self, targets: &[PathBuf], shared: &SharedState) {
+    /// Watch `targets` and nothing else. `walked` are the targets just
+    /// walked with their watch armed throughout: they are settled. Any
+    /// other target that is unsettled keeps its condition even once it is
+    /// watched, and one that cannot be watched gets one. Returns the
+    /// targets that could not be watched.
+    pub(super) fn sync(
+        &mut self,
+        targets: &[PathBuf],
+        walked: &[PathBuf],
+        shared: &SharedState,
+    ) -> Vec<PathBuf> {
+        let listed = |list: &[PathBuf], path: &Path| list.iter().any(|item| path_eq(item, path));
         for root in std::mem::take(&mut self.watched) {
-            if targets.iter().any(|target| path_eq(target, &root)) {
+            if listed(targets, &root) {
                 self.watched.push(root);
             } else {
                 let _ = self.watcher.unwatch(&root);
             }
         }
+        self.unsettled.retain(|root| listed(targets, root));
         let mut updates = Vec::new();
+        let mut kept = Vec::new();
+        let mut failed = Vec::new();
         for target in targets {
             let key = watch_issue_key(target);
-            if self.watched.iter().any(|root| path_eq(root, target)) {
-                updates.push((key, None));
-                continue;
-            }
-            match self.watcher.watch(target, RecursiveMode::Recursive) {
+            let armed = match listed(&self.watched, target) {
+                true => Ok(()),
+                false => self.watch(target),
+            };
+            match armed {
                 Ok(()) => {
-                    self.watched.push(target.clone());
-                    updates.push((key, None));
+                    if !listed(&self.watched, target) {
+                        self.watched.push(target.clone());
+                    }
+                    if listed(walked, target) {
+                        self.unsettled.retain(|root| !path_eq(root, target));
+                    }
+                    match listed(&self.unsettled, target) {
+                        true => kept.push(key),
+                        false => updates.push((key, None)),
+                    }
                 }
-                Err(err) => updates.push((
-                    key,
-                    Some(
-                        Condition::warning(
-                            code::WATCH_UNAVAILABLE,
-                            format!("cannot watch {}: {err}", target.display()),
-                        )
-                        .with_path(target.display().to_string()),
-                    ),
-                )),
+                Err(err) => {
+                    if !listed(&self.unsettled, target) {
+                        self.unsettled.push(target.clone());
+                    }
+                    failed.push(target.clone());
+                    updates.push((
+                        key,
+                        Some(
+                            Condition::warning(
+                                code::WATCH_UNAVAILABLE,
+                                format!("cannot watch {}: {err}", target.display()),
+                            )
+                            .with_path(target.display().to_string()),
+                        ),
+                    ));
+                }
             }
         }
         if let Ok(mut state) = shared.write() {
-            state.replace_watch_issues(updates);
+            state.replace_watch_issues(updates, &kept);
         }
+        failed
+    }
+
+    /// The targets watched now that could not be at some point since they
+    /// were last walked: what changed on them meanwhile only a walk finds.
+    pub(super) fn unsettled_but_watched(&self) -> Vec<PathBuf> {
+        self.unsettled
+            .iter()
+            .filter(|root| self.watched.iter().any(|watched| path_eq(watched, root)))
+            .cloned()
+            .collect()
+    }
+
+    fn watch(&mut self, target: &Path) -> notify::Result<()> {
+        #[cfg(test)]
+        if let Some(refuse) = self.refuse.as_mut() {
+            if refuse(target) {
+                return Err(notify::Error::generic("refused by the test"));
+            }
+        }
+        self.watcher.watch(target, RecursiveMode::Recursive)
+    }
+
+    /// Have `refuse` decide whether each watch asked of the system fails.
+    #[cfg(test)]
+    pub(super) fn refuse_with(&mut self, refuse: impl FnMut(&Path) -> bool + Send + 'static) {
+        self.refuse = Some(Box::new(refuse));
     }
 
     pub(super) fn covers(&self, path: &Path) -> bool {
@@ -127,8 +200,53 @@ pub(super) fn watch_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows::state::State;
+    use crate::windows::test_support::TempDir;
     use crate::windows::volume::VolumeTree;
     use compass_windows::UsnCursor;
+    use std::sync::{Arc, RwLock};
+
+    #[test]
+    fn a_root_watched_again_keeps_its_condition_until_walked_while_watched() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        let targets = vec![root.clone()];
+        let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
+        let codes = || -> Vec<String> {
+            let status = shared.read().unwrap().status();
+            status.conditions.into_iter().map(|c| c.code).collect()
+        };
+        let (mut watches, _events) = WatchSet::new(temp.0.join("data")).unwrap();
+
+        // A folder that does not exist cannot be watched.
+        assert_eq!(watches.sync(&targets, &[], &shared), targets);
+        assert_eq!(codes(), [code::WATCH_UNAVAILABLE]);
+        assert!(watches.unsettled_but_watched().is_empty());
+
+        // Watched now, but what changed meanwhile is still unseen.
+        std::fs::create_dir(&root).unwrap();
+        assert!(watches.sync(&targets, &[], &shared).is_empty());
+        assert_eq!(codes(), [code::WATCH_UNAVAILABLE]);
+        assert_eq!(watches.unsettled_but_watched(), targets);
+        assert!(watches.covers(&root.join("a.txt")));
+
+        // A walk with the watch armed settles it.
+        assert!(watches.sync(&targets, &targets, &shared).is_empty());
+        assert!(codes().is_empty());
+        assert!(watches.unsettled_but_watched().is_empty());
+
+        // A root no longer to be watched (a journal follows it now) is
+        // forgotten, condition and all.
+        let other = vec![temp.0.join("other")];
+        assert_eq!(watches.sync(&other, &[], &shared), other);
+        assert!(!watches.covers(&root.join("a.txt")));
+        watches.sync(&[], &[], &shared);
+        assert!(codes().is_empty());
+        std::fs::create_dir(&other[0]).unwrap();
+        assert!(watches.sync(&other, &[], &shared).is_empty());
+        assert!(watches.unsettled_but_watched().is_empty());
+        assert!(codes().is_empty());
+    }
 
     #[test]
     fn watch_targets_skip_roots_on_journaled_volumes() {
