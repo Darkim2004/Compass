@@ -91,6 +91,13 @@ impl VolumeJournal {
         journal.continues(&self.cursor)
     }
 
+    /// Whether a rename is under way: its old-name record was read, its
+    /// new-name record not yet. What that origin was is kept only here, so
+    /// a position saved now cannot be carried on from as soundly (#96).
+    pub(super) fn has_pending_rename(&self) -> bool {
+        !self.renaming.is_empty()
+    }
+
     /// The name the store knows this volume by.
     pub(super) fn volume_key(volume: &Path) -> String {
         identity(volume)

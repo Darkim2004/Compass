@@ -432,27 +432,39 @@ impl Persistence {
     }
 
     /// The parked volume of the unit `key` whose journal is `journal_id`.
-    pub(super) fn find_parked(&self, key: &str, journal_id: u64) -> Option<Parked> {
-        parked::find(&self.parked_folder()?, key, journal_id)
+    /// One gone for 30 days or more at `now_unix` is not found, and its file
+    /// is deleted.
+    pub(super) fn find_parked(&self, key: &str, journal_id: u64, now_unix: i64) -> Option<Parked> {
+        let parked = parked::find(&self.parked_folder()?, key, journal_id)?;
+        if now_unix - parked.departed_unix.min(now_unix) >= parked::MAX_AGE_SECS {
+            parked::remove(&parked.path);
+            return None;
+        }
+        Some(parked)
     }
 
-    /// Move `parked` back into the store, with its note, in one write, and
-    /// delete its file. On a failure the file is deleted too: the unit is
-    /// then scanned.
-    pub(super) fn unpark(&mut self, parked: &Parked) -> Result<()> {
+    /// Move `parked` back into the store, in place of whatever it holds
+    /// under `roots`, with its note, in one write, and delete its file.
+    /// Nothing is moved while the store is failing: it does not hold what
+    /// the live index does, and resuming from it could bring back what is
+    /// not there. A failure leaves the file (a busy database may let it be
+    /// read back later; past its age it is deleted) and the store as they
+    /// were, and is not taken for a fault of `index.db`, since it may be the
+    /// parked file's: the unit is then scanned.
+    pub(super) fn unpark(&mut self, parked: &Parked, roots: &[PathBuf]) -> Result<()> {
+        if self.dirty() {
+            bail!("the store is behind the live index");
+        }
         let mut notes = self.units.clone().unwrap_or_default();
         notes.insert(parked.checkpoint.volume.clone(), parked.note.clone());
         let encoded = encode_units(&notes);
-        let imported = self
-            .store()
-            .and_then(|store| store.import_volume(&parked.path, &[(UNITS, encoded.as_str())]));
+        let roots: Vec<String> = roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        self.store()?
+            .import_volume(&parked.path, &roots, &[(UNITS, encoded.as_str())])?;
         parked::remove(&parked.path);
-        if let Err(error) = &imported {
-            if store_fault(error).is_some() {
-                let _ = self.replace_faulty_store(error);
-            }
-            return imported;
-        }
         self.units = Some(notes);
         Ok(())
     }
@@ -845,13 +857,15 @@ mod tests {
         };
         assert_eq!(stored(&mut persistence), ["C:\\a.txt"]);
         assert_eq!(persistence.saved().unwrap().units.len(), 1);
-        assert!(persistence.find_parked("d:", 3).is_none());
-        let parked = persistence.find_parked("d:", 2).expect("parked");
+        assert!(persistence.find_parked("d:", 3, 1_800_000_000).is_none());
+        let parked = persistence
+            .find_parked("d:", 2, 1_800_000_000)
+            .expect("parked");
         assert_eq!(parked.note, note);
         assert_eq!(parked.departed_unix, 1_800_000_000);
         assert_eq!(parked.checkpoint.next_usn, 64);
 
-        persistence.unpark(&parked).unwrap();
+        persistence.unpark(&parked, &roots).unwrap();
         assert!(!parked.path.exists());
         assert_eq!(stored(&mut persistence), ["C:\\a.txt", "D:\\w\\b.txt"]);
         let saved = persistence.saved().unwrap();
@@ -869,7 +883,7 @@ mod tests {
         // A failing store parks nothing, but still forgets the unit.
         persistence.fail("test".into());
         assert!(!persistence.park_unit("d:", &roots, &note, 1_800_000_000));
-        assert!(persistence.find_parked("d:", 2).is_none());
+        assert!(persistence.find_parked("d:", 2, 1_800_000_000).is_none());
     }
 
     /// `C:\` as the one unit, and a note saying it may be resumed.

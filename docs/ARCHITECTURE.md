@@ -1362,8 +1362,19 @@ drive leaves (`Persistence::park_unit`): what the store holds of it goes to
 written under a `.partial` name and renamed when whole), with its note and
 the time it left, and then leaves `index.db`. Nothing of it stays in
 memory. Anything else (a watched volume, one with something outstanding, a
+journal with a rename half read, whose origin only memory holds (#96), a
 failing store) is only dropped. A file is found again by its unit key and
-the journal ID the volume has now (`find`). One file per volume makes the
+the journal ID the volume has now (`find`; one gone for 30 days or more is
+not found, and deleted). It goes back only when it can be resumed
+(`parked_refusal`: the same scope note, left resumable, the journal still
+holding every record since, the same root ID), at start as when the drive
+comes back while running, and never while the store is failing; the import
+replaces in one transaction whatever the store holds under the unit's paths,
+so nothing of a volume that had the letter meanwhile stays beside it. A
+failed import keeps the file and is not taken for a fault of `index.db`,
+since it may be the file's; the unit is then scanned. A live resume marks the
+unit replaying before its first entry is searchable, and a stop while its
+entries load keeps the store's copy for the next start. One file per volume makes the
 budget the files' real sizes, and deleting one gives its space back at
 once, where rows deleted inside `index.db` would leave pages for SQLite to
 reuse.

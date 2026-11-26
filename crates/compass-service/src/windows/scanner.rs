@@ -85,7 +85,7 @@ pub(super) fn start_scanner(
             let mut persistence = persistence;
             // Drives gone or back since the last run, before their entries
             // would be served (issue #94).
-            settle_parked(&mut persistence, &units, ntfs_enabled);
+            settle_parked(&mut persistence, &units, &exclusions, ntfs_enabled, &stop);
             let stop_requested = Arc::clone(&stop);
             if !persistence.load_into(&shared, || !stop_requested.load(Ordering::SeqCst)) {
                 return;
@@ -703,9 +703,11 @@ impl Scanner {
             .map(|at| journals.remove(at));
         let missing = self.attached.leave(&unit);
         // Kept to resume from when it comes back, if a start could resume
-        // it: followed through its journal, nothing outstanding on it.
+        // it: followed through its journal, nothing outstanding on it, and
+        // no rename half read, whose origin only the journal in memory
+        // knows (#96).
         let note = match (&journal, self.shared.read()) {
-            (Some(journal), Ok(state)) => unit_notes(
+            (Some(journal), Ok(state)) if !journal.has_pending_rename() => unit_notes(
                 std::slice::from_ref(&unit),
                 &self.coverage.exclusions,
                 self.ntfs_enabled,
@@ -807,33 +809,37 @@ impl Scanner {
         let journal = query_usn_journal(&unit.volume).map_err(|_| None)?;
         let parked = self
             .persistence
-            .find_parked(&unit.key, journal.journal_id)
+            .find_parked(&unit.key, journal.journal_id, now_unix())
             .ok_or(None)?;
         let cursor = UsnCursor {
             journal_id: parked.checkpoint.journal_id,
             next_usn: parked.checkpoint.next_usn,
         };
-        let refused = if parked.note.scope
-            != scope_note(unit, &self.coverage.exclusions, self.ntfs_enabled)
-        {
-            Some("its roots, its exclusions or the version changed")
-        } else if !parked.note.resumable {
-            Some("it was not left complete")
-        } else if !journal.continues(&cursor) {
-            Some("its change journal no longer holds every change since it was parked")
-        } else if file_reference_number(&unit.volume).ok() != Some(parked.checkpoint.root_id) {
-            Some("it is not the volume that was parked")
-        } else {
-            None
-        };
-        if let Some(refused) = refused {
+        if let Some(refused) = parked_refusal(unit, &parked, &journal, &self.coverage.exclusions) {
             parked::remove(&parked.path);
             return Err(Some(refused.to_owned()));
         }
         let started = Instant::now();
         self.persistence
-            .unpark(&parked)
+            .unpark(&parked, &unit.roots)
             .map_err(|error| Some(format!("its parked state cannot be read back: {error:#}")))?;
+        let recovery: Vec<Condition> = self
+            .persistence
+            .recovery()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|condition| {
+                condition
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| unit.contains(Path::new(path)))
+            })
+            .collect();
+        // Indexing from here on, before any entry is searchable: the index
+        // is replaying until the unit's journal has caught up.
+        if let Ok(mut state) = self.shared.write() {
+            state.resume_unit(unit.clone(), recovery);
+        }
         let index = self.shared.read().map_err(|_| None)?.index_cell();
         // Into the live index in steps, so searches go on meanwhile.
         let mut batch = Vec::with_capacity(4096);
@@ -861,9 +867,12 @@ impl Scanner {
             this.persistence.forget_unit(&unit.key, &unit.roots);
             Err(Some(why))
         };
+        // Stopping: the store holds the unit whole, which the next start
+        // resumes from.
+        let stopping = || Err(Some("stopping".to_owned()));
         match finished {
             Ok(true) => {}
-            Ok(false) => return fail(self, "stopping".into()),
+            Ok(false) => return stopping(),
             Err(error) => return fail(self, format!("its entries cannot be read: {error:#}")),
         }
         let volume = volume_root(&unit.volume).map_err(|_| None)?;
@@ -875,24 +884,9 @@ impl Scanner {
             || !coverage.scope().cancelled(),
         ) {
             Ok(Some(tree)) => tree,
-            Ok(None) => return fail(self, "stopping".into()),
+            Ok(None) => return stopping(),
             Err(error) => return fail(self, format!("its file names cannot be read: {error:#}")),
         };
-        let recovery: Vec<Condition> = self
-            .persistence
-            .recovery()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|condition| {
-                condition
-                    .path
-                    .as_deref()
-                    .is_some_and(|path| unit.contains(Path::new(path)))
-            })
-            .collect();
-        if let Ok(mut state) = self.shared.write() {
-            state.resume_unit(unit.clone(), recovery);
-        }
         log::info(&format!(
             "{loaded} entries of {} back from where it was parked in {:.1?}",
             unit.volume.display(),
@@ -1080,13 +1074,23 @@ impl Scanner {
 /// there) is parked, so its entries are neither served nor lost, if a start
 /// could resume it; and what was parked of a volume that is here again goes
 /// back into the store, so the start resumes it like any other (`resume`).
-/// Then the parked volumes past their age or the budget are deleted. The
-/// foreground host never resumes, so it parks nothing.
-fn settle_parked(persistence: &mut Persistence, units: &[Unit], ntfs_enabled: bool) {
+/// The parked volumes past their age or the budget are deleted first, and
+/// once more after parking. A parked volume goes back only when it could be
+/// resumed (`parked_refusal`), or its entries would be served by this start
+/// before the resume refused them. The foreground host never resumes, so it
+/// parks nothing.
+fn settle_parked(
+    persistence: &mut Persistence,
+    units: &[Unit],
+    exclusions: &[PathBuf],
+    ntfs_enabled: bool,
+    stop: &AtomicBool,
+) {
     if !ntfs_enabled {
         return;
     }
     let now = now_unix();
+    persistence.prune_parked(now);
     let saved = persistence.saved();
     let on_its_letter = |volume: &Path, journal_id: u64, root_id: u64| {
         query_usn_journal(volume).is_ok_and(|journal| journal.journal_id == journal_id)
@@ -1095,6 +1099,9 @@ fn settle_parked(persistence: &mut Persistence, units: &[Unit], ntfs_enabled: bo
     let mut kept = BTreeSet::new();
     if let Some(saved) = &saved {
         for (key, note) in &saved.units {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
             let Some(checkpoint) = saved.checkpoints.iter().find(|saved| saved.volume == *key)
             else {
                 continue;
@@ -1118,20 +1125,31 @@ fn settle_parked(persistence: &mut Persistence, units: &[Unit], ntfs_enabled: bo
         }
     }
     for unit in units {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
         if kept.contains(&unit.key) {
             continue;
         }
-        let Ok(journal) = query_usn_journal(&unit.volume) else {
+        let (Ok(journal), Ok(volume)) =
+            (query_usn_journal(&unit.volume), volume_root(&unit.volume))
+        else {
             continue;
         };
-        let Some(parked) = persistence.find_parked(&unit.key, journal.journal_id) else {
+        let Some(parked) = persistence.find_parked(&unit.key, journal.journal_id, now) else {
             continue;
         };
-        // Nothing of another volume may stay under its paths.
-        if let Ok(volume) = volume_root(&unit.volume) {
-            persistence.forget_unit(&unit.key, std::slice::from_ref(&volume));
+        if let Some(refused) = parked_refusal(unit, &parked, &journal, exclusions) {
+            log::info(&format!(
+                "{} is back, but not resumed from where it was parked: {refused}",
+                unit.volume.display()
+            ));
+            parked::remove(&parked.path);
+            continue;
         }
-        match persistence.unpark(&parked) {
+        // In place of everything saved under the volume's paths, so nothing
+        // of another volume stays beside it.
+        match persistence.unpark(&parked, std::slice::from_ref(&volume)) {
             Ok(()) => log::info(&format!(
                 "{} is back; what was parked of it is resumed from",
                 unit.volume.display()
@@ -1143,6 +1161,33 @@ fn settle_parked(persistence: &mut Persistence, units: &[Unit], ntfs_enabled: bo
         }
     }
     persistence.prune_parked(now);
+}
+
+/// Why `parked` cannot be resumed from for `unit`, whose volume's journal is
+/// `journal` now, if it cannot: what is indexed on it changed, it was not
+/// left complete, its journal no longer holds every change since it was
+/// parked, or it is not the volume that was parked.
+fn parked_refusal(
+    unit: &Unit,
+    parked: &parked::Parked,
+    journal: &compass_windows::UsnJournal,
+    exclusions: &[PathBuf],
+) -> Option<&'static str> {
+    let cursor = UsnCursor {
+        journal_id: parked.checkpoint.journal_id,
+        next_usn: parked.checkpoint.next_usn,
+    };
+    if parked.note.scope != scope_note(unit, exclusions, true) {
+        Some("its roots, its exclusions or the version changed")
+    } else if !parked.note.resumable {
+        Some("it was not left complete")
+    } else if !journal.continues(&cursor) {
+        Some("its change journal no longer holds every change since it was parked")
+    } else if file_reference_number(&unit.volume).ok() != Some(parked.checkpoint.root_id) {
+        Some("it is not the volume that was parked")
+    } else {
+        None
+    }
 }
 
 /// Resume `unit` from the saved state, which is only sound when the saved
@@ -1253,8 +1298,14 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
         }
         if Instant::now() >= scanner.next_drive_poll {
             scanner.next_drive_poll = Instant::now() + DRIVE_POLL_INTERVAL;
+            let before = journals.len();
             if let Some(more) = scanner.poll_drives(&mut journals) {
                 Plan::add(&mut scan, more);
+            }
+            // A volume resumed from where it was parked replays at once.
+            if journals.len() > before {
+                catching_up = true;
+                replaying = true;
             }
         }
         // Nothing is to be done about a unit that left since.
