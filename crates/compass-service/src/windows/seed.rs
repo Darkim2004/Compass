@@ -209,17 +209,18 @@ fn keep(
     }
     let kept = index.len();
     seed.index = new_index_cell(index);
+    let naming = Instant::now();
     for journal in journals {
-        if scope.cancelled() {
-            return false;
+        match journal.moved_to(Arc::clone(&seed.index), || !scope.cancelled()) {
+            Some(journal) => seed.journals.push(journal),
+            None => return false,
         }
-        seed.journals
-            .push(journal.moved_to(Arc::clone(&seed.index)));
     }
     log::info(&format!(
-        "kept {kept} entries of {} other volumes in {:.1?}",
+        "kept {kept} entries of {} other volumes in {:.1?} (their file names {:.1?})",
         units.len(),
-        started.elapsed()
+        started.elapsed(),
+        naming.elapsed()
     ));
     true
 }

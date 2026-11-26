@@ -61,9 +61,14 @@ impl VolumeJournal {
     /// that already holds the volume's records as they are now (see
     /// `VolumeTree::copy_into`). Its position, the renames in progress and
     /// what could not be placed are kept: nothing about the volume changed.
-    pub(super) fn moved_to(mut self, index: IndexCell) -> Self {
-        self.tree = self.tree.copy_into(index);
-        self
+    /// `None` when `keep_going` said to stop.
+    pub(super) fn moved_to(
+        mut self,
+        index: IndexCell,
+        keep_going: impl FnMut() -> bool,
+    ) -> Option<Self> {
+        self.tree = self.tree.copy_into(index, keep_going)?;
+        Some(self)
     }
 
     /// Root of the volume this journal belongs to.

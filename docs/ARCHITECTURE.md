@@ -1521,9 +1521,16 @@ no longer written; a leftover one is deleted at start.
 - Its callback forwards changed paths (except under the data directory,
   compared by path identity like everything else) as `WatchSignal::Paths`, and turns watcher errors or possible event loss into
   `WatchSignal::Rescan`.
-- `sync(targets)` watches and unwatches roots to match `targets`, and records a
-  `watch:` condition (`watch.unavailable`, a warning) for any root it cannot
-  watch.
+- `sync(targets, walked)` watches and unwatches roots to match `targets`, and
+  records a `watch:` condition (`watch.unavailable`, a warning) for any root
+  it cannot watch. A root that could not be watched may have changed unseen,
+  so arming its watch later does not clear its condition: only a walk made
+  with the watch armed throughout does (`walked`, from the sync after a
+  scan). `Scanner::rebuild` scans again, once, the units with such a root
+  that is watched now (`unsettled_but_watched`), so a walk made unwatched
+  (a journal that failed and fell back to one, say) cannot end complete with
+  a change missed. One whose watch fails again keeps its condition, and the
+  periodic check walks it.
 - `watch_targets` decides which roots need watching: all of them without the
   NTFS backend, otherwise only those on volumes without an active journal.
 
@@ -1741,7 +1748,7 @@ the new index replaces the old one, the scan's conditions and completeness are
 recorded, and every per-path and category condition (journal ones, including
 `journal.read_failed`, and the non-Unicode ones) is cleared, since the fresh
 scan reconciles them. The watch conditions are re-evaluated by the following
-`WatchSet::sync`, and the store's by `Persistence::report` (§7.4). A full scan
+`WatchSet::sync` (§5.5: only a walk made while watched clears one), and the store's by `Persistence::report` (§7.4). A full scan
 is cancelled (publishing nothing) if a stop arrives.
 
 **A scan of some units** (issue #93: the units a start could not resume, one

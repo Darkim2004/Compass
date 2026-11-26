@@ -217,17 +217,30 @@ impl VolumeTree {
     /// the volume's indexed paths: every name this tree knows is added
     /// there, and the copy goes on recording changes as this tree did. A
     /// scan of other volumes builds a new index and keeps this volume as it
-    /// is, without reading it again.
-    pub(super) fn copy_into(&self, index: IndexCell) -> Self {
+    /// is, without reading it again. `None` when `keep_going`, asked while
+    /// the names are collected, said to stop (nothing is added then).
+    pub(super) fn copy_into(
+        &self,
+        index: IndexCell,
+        mut keep_going: impl FnMut() -> bool,
+    ) -> Option<Self> {
         let mut text = String::new();
         let mut rows: Vec<(u64, u64, u32, u32, bool)> = Vec::new();
+        let mut going = true;
         read_index(&self.index).for_each_name(self.volume, &mut |id, parent, name, unicode| {
+            if !going {
+                return;
+            }
             rows.push((id, parent, text.len() as u32, name.len() as u32, unicode));
             text.push_str(name);
+            going = !rows.len().is_multiple_of(4096) || keep_going();
         });
+        if !going {
+            return None;
+        }
         let mut tree = Self::from_names(index, self.root.clone(), self.root_id, &text, &rows);
         tree.changed = self.changed.clone();
-        tree
+        Some(tree)
     }
 
     /// A tree in `index` that knows the names in `rows`: each a file's ID,
@@ -864,7 +877,7 @@ mod tests {
 
         let index = new_index_cell(SearchIndex::new(records()));
         let nodes = read_index(&index).memory_report().nodes;
-        let mut copy = tree.copy_into(Arc::clone(&index));
+        let mut copy = tree.copy_into(Arc::clone(&index), || true).unwrap();
         for id in [10, 11, 12, 30, 40] {
             assert_eq!(copy.links(id), tree.links(id), "names of {id}");
         }
@@ -881,6 +894,21 @@ mod tests {
         assert!(read_index(&index).contains_path("C:\\uno\\a.txt"));
         // The original is untouched.
         assert_eq!(tree.known_path(30), Some(PathBuf::from("C:\\one\\a.txt")));
+
+        // A stop while the names are collected adds none of them.
+        for id in 100..5_100 {
+            tree.insert(id, 5, &format!("{id}"), true);
+        }
+        let index = new_index_cell(SearchIndex::new(records()));
+        let nodes = read_index(&index).memory_report().nodes;
+        let mut asked = 0;
+        let stopped = tree.copy_into(Arc::clone(&index), || {
+            asked += 1;
+            false
+        });
+        assert!(stopped.is_none());
+        assert_eq!(asked, 1);
+        assert_eq!(read_index(&index).memory_report().nodes, nodes);
     }
 
     #[test]
