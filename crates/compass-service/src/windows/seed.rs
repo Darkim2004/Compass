@@ -73,6 +73,11 @@ pub(super) struct Rebuild<'a> {
     /// root to scan is then no gap of its own (`scan.drive_missing` says
     /// what is missing).
     pub(super) missing_roots: bool,
+    /// Whether a scanned unit's drive still holds the volume it held when
+    /// it was last probed: a unit whose drive changed during its scan may
+    /// hold one volume's journal position with another's entries, so it is
+    /// not saved as resumable (issue #94).
+    pub(super) confirmed: &'a dyn Fn(&Unit) -> bool,
 }
 
 /// Scan the units `rebuild.scan` into a new index that holds the others as
@@ -143,11 +148,15 @@ pub(super) fn scan_units(
         let journaled = seed.journals.iter().any(|journal| {
             VolumeJournal::volume_key(journal.volume()) == *key && !journal.has_unresolved()
         });
+        let confirmed = rebuild
+            .scan
+            .iter()
+            .any(|unit| unit.key == *key && (rebuild.confirmed)(unit));
         units.insert(
             key.clone(),
             UnitNote {
                 scope: rebuild.scope_notes.get(key).cloned().unwrap_or_default(),
-                resumable: scanned.complete && journaled,
+                resumable: scanned.complete && journaled && confirmed,
             },
         );
     }
@@ -922,6 +931,7 @@ mod tests {
                 scope_notes: BTreeMap::from([("a".to_owned(), "a".to_owned())]),
                 last_full_scan_unix: Some(7),
                 missing_roots: false,
+                confirmed: &|_| true,
             },
             false,
             None,
