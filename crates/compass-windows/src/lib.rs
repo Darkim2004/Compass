@@ -519,6 +519,10 @@ pub struct VolumeIdentity {
     /// The volume's `\\?\Volume{...}\` name. `None` when it has none (a
     /// SUBST drive, say) or the call fails.
     pub guid: Option<String>,
+    /// The volume's serial number, which a format writes anew (the 32 bits
+    /// `GetFileInformationByHandle` reports). Read with `root_id`, so never
+    /// one without the other.
+    pub serial: u32,
     /// The file ID of the root directory, as `file_reference_number` gives
     /// it.
     pub root_id: u64,
@@ -959,8 +963,8 @@ mod windows {
             return mount_error_state(&root, code);
         }
         let handle = OwnedHandle(handle);
-        let root_id = match file_reference(handle.0) {
-            Ok(id) => id,
+        let (root_id, serial) = match file_reference_and_serial(handle.0) {
+            Ok(read) => read,
             Err(error) => return Mount::Unknown(format!("{error:#}")),
         };
         let journal = if with_journal {
@@ -970,6 +974,7 @@ mod windows {
         };
         Mount::Mounted(VolumeIdentity {
             guid: volume_guid(&root),
+            serial,
             root_id,
             journal,
         })
@@ -1576,11 +1581,21 @@ mod windows {
     }
 
     fn file_reference(handle: Handle) -> Result<u64> {
+        file_reference_and_serial(handle).map(|(id, _)| id)
+    }
+
+    /// The file ID of the file behind `handle` and the serial number of the
+    /// volume holding it, from one call.
+    fn file_reference_and_serial(handle: Handle) -> Result<(u64, u32)> {
         let mut info = FileInformation::default();
+        // SAFETY: `info` is a writable `BY_HANDLE_FILE_INFORMATION`.
         if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
             return Err(last_error("GetFileInformationByHandle"));
         }
-        Ok(((info.index_high as u64) << 32) | info.index_low as u64)
+        Ok((
+            ((info.index_high as u64) << 32) | info.index_low as u64,
+            info.volume,
+        ))
     }
     /// The file ID of the file behind `handle` and of the directory that
     /// holds the name it was opened by, from the file's USN record

@@ -333,6 +333,7 @@ mod tests {
             let note = UnitNote {
                 scope: "scope".into(),
                 resumable: true,
+                volume: None,
             };
             let meta = notes(&note, departed);
             let meta: Vec<(&str, &str)> = meta.iter().map(|(k, v)| (*k, v.as_str())).collect();

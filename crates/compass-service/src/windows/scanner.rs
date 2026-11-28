@@ -324,6 +324,7 @@ fn unit_notes(
             let note = UnitNote {
                 scope: scope_note(unit, exclusions, ntfs_enabled),
                 resumable: ntfs_enabled && journaled && !due.covers(&unit.key),
+                volume: state.fingerprint(&unit.key).cloned(),
             };
             (unit.key.clone(), note)
         })
@@ -568,6 +569,7 @@ impl Scanner {
                 }
                 holds
             },
+            fingerprint: &|unit: &Unit| attached.fingerprint(&unit.volume),
         };
         // Watched from before the scan: a unit that turns out to have no
         // usable journal any more is then followed from before its walk, so
@@ -1959,6 +1961,7 @@ mod tests {
                 UnitNote {
                     scope: note.clone(),
                     resumable: true,
+                    volume: None,
                 },
             )]);
             let notes = Notes {
@@ -2116,6 +2119,7 @@ mod tests {
             let resumable = |unit: &Unit| UnitNote {
                 scope: scope_note(unit, &[], true),
                 resumable: true,
+                volume: None,
             };
             let saved_units = UnitNotes::from([
                 (healthy.key.clone(), resumable(&healthy)),
@@ -2397,6 +2401,7 @@ mod tests {
                 volume.to_path_buf(),
                 compass_windows::VolumeIdentity {
                     guid: Some("\\\\?\\Volume{00000000-0000-0000-0000-0000000000ff}\\".into()),
+                    serial: 0xff,
                     root_id: 1,
                     journal: compass_windows::JournalState::Absent,
                 },

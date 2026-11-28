@@ -4,8 +4,8 @@
 //!
 //! The scanner polls the eligible drive letters every few seconds and hands
 //! what it found to a `DriveMonitor`, which says what changed. A volume is
-//! told apart by its identity (`VolumeIdentity`: its volume GUID and root
-//! file ID), not only by its letter, since two volumes can swap letters
+//! told apart by its identity (`VolumeIdentity`: its volume GUID, serial and
+//! root file ID; `same_volume`), not only by its letter, since two volumes can swap letters
 //! between two polls without the set of letters changing. A probe that fails
 //! as a whole says nothing, and a letter has to be missing from two polls in
 //! a row before its volume counts as gone.
@@ -20,6 +20,7 @@ use compass_core::Condition;
 use compass_windows::{
     logical_drives, mount, volume_root, DriveKind, JournalState, Mount, VolumeIdentity,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -305,6 +306,12 @@ impl DriveMonitor {
             _ => false,
         }
     }
+
+    /// See `Attached::fingerprint`.
+    fn fingerprint(&self, root: &Path) -> Option<Fingerprint> {
+        let volume = volume_root(root).ok()?;
+        Fingerprint::of(self.seen.get(&identity(&volume))?.identity.as_ref()?)
+    }
 }
 
 /// `now`, with the GUID of `known` when its own could not be read: not
@@ -428,6 +435,13 @@ impl Attached {
         self.drives.holds(root)
     }
 
+    /// The fingerprint of the volume the polls saw on `root`'s letter, if
+    /// they know one with a GUID. Only what `holds` has just confirmed may
+    /// be saved as the identity of what was read there.
+    pub(super) fn fingerprint(&self, root: &Path) -> Option<Fingerprint> {
+        self.drives.fingerprint(root)
+    }
+
     /// The conditions of the listed roots that wait for their drive.
     pub(super) fn missing_conditions(&self) -> Vec<Condition> {
         self.missing.iter().flat_map(missing_conditions).collect()
@@ -476,16 +490,66 @@ fn missing_conditions(unit: &Unit) -> Vec<Condition> {
         .collect()
 }
 
-/// Whether two identities are of one volume: the same volume GUID, when
-/// both have one, and the same root directory. (NTFS gives every root the
-/// same file ID, so the GUID is what tells two NTFS volumes apart.)
+/// Who a volume is, as saved with what was indexed on it (issue #39): its
+/// volume GUID, which the Mount Manager keeps for the same partition, and
+/// its serial, which every format writes anew. Neither alone is enough: a
+/// reformat may keep the GUID, and two volumes may share a serial. The
+/// journal ID is not part of it: a journal can be deleted and created again
+/// on the same volume, and it only says whether a replay can carry on.
+/// Volumes without a GUID (a SUBST drive) have none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Fingerprint {
+    pub(super) guid: String,
+    pub(super) serial: u32,
+}
+
+/// What comparing a saved `Fingerprint` with a volume read now says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Verdict {
+    /// The same volume.
+    Same,
+    /// Positively another volume: its serial differs, or its GUID, read
+    /// now, differs.
+    Other,
+    /// Nothing either way: the GUID could not be read now.
+    Unknown,
+}
+
+impl Fingerprint {
+    /// The identity of `found`, or `None` when it has no GUID read.
+    pub(super) fn of(found: &VolumeIdentity) -> Option<Self> {
+        Some(Self {
+            guid: found.guid.clone()?,
+            serial: found.serial,
+        })
+    }
+
+    /// Whether `now` is this volume. The serial is read with the root
+    /// itself, so a different one is evidence even when the GUID could
+    /// not be read.
+    pub(super) fn verdict(&self, now: &VolumeIdentity) -> Verdict {
+        if now.serial != self.serial {
+            return Verdict::Other;
+        }
+        match &now.guid {
+            Some(guid) if guid.eq_ignore_ascii_case(&self.guid) => Verdict::Same,
+            Some(_) => Verdict::Other,
+            None => Verdict::Unknown,
+        }
+    }
+}
+
+/// Whether two identities are of one volume: the same `Fingerprint` (or, for
+/// volumes without a GUID, none on either and the same serial) and the
+/// same root directory. A GUID that cannot be read now is no match here;
+/// the monitor fills it in from what it knew before comparing
+/// (`with_known_guid`), as no evidence of another volume.
 fn same_volume(before: &VolumeIdentity, now: &VolumeIdentity) -> bool {
-    let guid = match (&before.guid, &now.guid) {
-        (Some(before), Some(now)) => before.eq_ignore_ascii_case(now),
-        (None, None) => true,
-        _ => false,
+    let volume = match Fingerprint::of(before) {
+        Some(known) => known.verdict(now) == Verdict::Same,
+        None => now.guid.is_none() && now.serial == before.serial,
     };
-    guid && before.root_id == now.root_id
+    volume && before.root_id == now.root_id
 }
 
 /// Whether the volume's change journal is known to be another one, or to
@@ -503,9 +567,80 @@ mod tests {
     fn volume(guid: &str, journal: JournalState) -> VolumeIdentity {
         VolumeIdentity {
             guid: Some(format!("\\\\?\\Volume{{{guid}}}\\")),
+            serial: 0x5e71_a100,
             root_id: 0x0005_0000_0000_0005,
             journal,
         }
+    }
+
+    /// The GUID and the serial each tell two volumes apart (issue #39): a
+    /// reformat may keep the GUID, and only an unreadable GUID with the
+    /// same serial says nothing.
+    #[test]
+    fn a_volume_is_its_guid_and_its_serial() {
+        let e = volume("e", JournalState::Active(2));
+        let saved = Fingerprint::of(&e).unwrap();
+        assert_eq!(saved.verdict(&e), Verdict::Same);
+        let upper = VolumeIdentity {
+            guid: e.guid.as_ref().map(|guid| guid.to_uppercase()),
+            ..e.clone()
+        };
+        assert_eq!(saved.verdict(&upper), Verdict::Same);
+        let reformatted = VolumeIdentity {
+            serial: 0x0bad_cafe,
+            ..e.clone()
+        };
+        assert_eq!(saved.verdict(&reformatted), Verdict::Other);
+        assert!(!same_volume(&e, &reformatted));
+        let other = volume("other", JournalState::Active(2));
+        assert_eq!(saved.verdict(&other), Verdict::Other);
+        let unread = VolumeIdentity {
+            guid: None,
+            ..e.clone()
+        };
+        assert_eq!(saved.verdict(&unread), Verdict::Unknown);
+        // A serial read now is evidence without the GUID.
+        let unread_reformatted = VolumeIdentity {
+            guid: None,
+            ..reformatted.clone()
+        };
+        assert_eq!(saved.verdict(&unread_reformatted), Verdict::Other);
+        // The journal is not the identity: one created again on the same
+        // volume leaves it the same.
+        let recreated = volume("e", JournalState::Active(3));
+        assert_eq!(saved.verdict(&recreated), Verdict::Same);
+        // Without a GUID (a SUBST drive) nothing is saved, and the polls
+        // compare serials.
+        assert_eq!(Fingerprint::of(&unread), None);
+        assert!(same_volume(&unread, &unread));
+        assert!(!same_volume(&unread, &unread_reformatted));
+    }
+
+    /// A reformat while running is another volume on the letter, not the
+    /// same one with a new journal.
+    #[test]
+    fn a_volume_formatted_again_replaces_the_one_on_its_letter() {
+        let e = volume("e", JournalState::Active(2));
+        let mut monitor = DriveMonitor::new(mounted(&[("E:\\", &e)]).unwrap().mounted);
+        let reformatted = VolumeIdentity {
+            serial: 0x0bad_cafe,
+            journal: JournalState::Absent,
+            ..e.clone()
+        };
+        assert_eq!(
+            monitor.observe(mounted(&[("E:\\", &reformatted)])),
+            [Change::Replaced(PathBuf::from("E:\\"))]
+        );
+        // Even when the GUID cannot be read: the serial is.
+        let mut monitor = DriveMonitor::new(mounted(&[("E:\\", &e)]).unwrap().mounted);
+        let unread = VolumeIdentity {
+            guid: None,
+            ..reformatted
+        };
+        assert_eq!(
+            monitor.observe(mounted(&[("E:\\", &unread)])),
+            [Change::Replaced(PathBuf::from("E:\\"))]
+        );
     }
 
     fn mounted(volumes: &[(&str, &VolumeIdentity)]) -> Result<Probed> {

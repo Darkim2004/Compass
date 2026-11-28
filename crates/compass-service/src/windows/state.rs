@@ -1,6 +1,7 @@
 //! Live index state and the conditions that decide its completeness.
 
 use super::delta::DeltaParts;
+use super::drives::Fingerprint;
 use super::scope::{identity, key_is_under, remove_key_subtree};
 use super::units::Unit;
 use crate::log;
@@ -195,6 +196,11 @@ pub(super) struct State {
     /// drive probe to say whether they left or are to be scanned again
     /// (`await_probe`): the index is still indexing them (issue #94).
     awaiting: BTreeSet<String>,
+    /// Who the volume of each unit was when what the index holds of it was
+    /// verified to be its (issue #39): by a resume that found the saved
+    /// identity on its letter, or a scan its drive positively held. Saved
+    /// with the unit's note, never taken from whatever is on the letter now.
+    fingerprints: BTreeMap<String, Fingerprint>,
 }
 
 impl State {
@@ -246,6 +252,7 @@ impl State {
     ) -> usize {
         self.units.retain(|known| known.key != unit.key);
         self.scans.remove(&unit.key);
+        self.fingerprints.remove(&unit.key);
         let alone = std::slice::from_ref(unit);
         let on_it = |key: &String| unit_of_key(alone, key).is_some();
         self.path_issues.retain(|key, _| !on_it(key));
@@ -320,6 +327,21 @@ impl State {
             ));
         }
         self.last_update_unix = now_unix();
+    }
+
+    /// Who the volume of the unit `key` was when what the index holds of it
+    /// was last verified (see `State::fingerprints`).
+    pub(super) fn fingerprint(&self, key: &str) -> Option<&Fingerprint> {
+        self.fingerprints.get(key)
+    }
+
+    /// Record who the volume of the unit `key` is, now that what the index
+    /// holds of it was verified to be its; `None` forgets it.
+    pub(super) fn set_fingerprint(&mut self, key: &str, fingerprint: Option<Fingerprint>) {
+        match fingerprint {
+            Some(fingerprint) => self.fingerprints.insert(key.to_owned(), fingerprint),
+            None => self.fingerprints.remove(key),
+        };
     }
 
     /// The drive of the unit `key` changed while it was read (issue #94):
@@ -502,6 +524,7 @@ impl State {
             path_notices: BTreeMap::new(),
             issues: BTreeMap::new(),
             awaiting: BTreeSet::new(),
+            fingerprints: BTreeMap::new(),
         }
     }
 
