@@ -238,11 +238,17 @@ impl Persistence {
     /// Any failure publishes an empty index instead: an unusable file is
     /// set aside, and anything else is recorded as a persistence issue
     /// and retried.
+    ///
+    /// `still` is asked of each unit resumed once its entries are loaded,
+    /// right before they are published: one whose letter does not hold its
+    /// volume any more leaves `resuming`, with any unit resumed under it,
+    /// and nothing of them is published.
     pub(super) fn load_into(
         &mut self,
         shared: &SharedState,
         indexed: &[Unit],
-        resuming: &BTreeSet<String>,
+        resuming: &mut BTreeSet<String>,
+        still: impl Fn(&Unit) -> bool,
         mut keep_going: impl FnMut() -> bool,
     ) -> bool {
         let started = Instant::now();
@@ -256,7 +262,7 @@ impl Persistence {
             owner_of(indexed, Path::new(&entry.path))
                 .is_some_and(|unit| resuming.contains(&unit.key))
         };
-        let index = if roots.is_empty() {
+        let mut index = if roots.is_empty() {
             SearchIndex::default()
         } else {
             match self.load(&roots, resumed, &mut keep_going) {
@@ -268,6 +274,29 @@ impl Persistence {
                 }
             }
         };
+        // Read while the entries loaded: a drive that changed since is not
+        // served (issue #39), nor is a unit resumed under it, whose entries
+        // go with its subtree.
+        let changed: Vec<&Unit> = indexed
+            .iter()
+            .filter(|unit| resuming.contains(&unit.key) && !still(unit))
+            .collect();
+        for unit in changed {
+            log::info(&format!(
+                "{} changed while the cache was read; nothing saved of it is served",
+                unit.volume.display()
+            ));
+            for root in &unit.roots {
+                index.delete_subtree(&root.to_string_lossy());
+            }
+            resuming.retain(|key| {
+                !unit
+                    .roots
+                    .iter()
+                    .any(|root| crate::windows::scope::path_is_under(Path::new(key), root))
+            });
+            resuming.remove(&unit.key);
+        }
         log::info(&format!(
             "loaded {} cached entries of {} volumes resumed in {:.1?}",
             index.len(),
@@ -598,9 +627,9 @@ impl Persistence {
         Some(parked)
     }
 
-    /// Move `parked` back into the store as the unit `key`, in place of
-    /// whatever it holds under `roots`, with `note`, in one write, and
-    /// delete its file. A volume parked from another drive letter (issue
+    /// Copy `parked` back into the store as the unit `key`, in place of
+    /// whatever it holds under `roots`, with `note`, in one write. Its file
+    /// is kept: the caller deletes it once the resume is accepted. A volume parked from another drive letter (issue
     /// #39) has every path moved to the letter of `key` as it is read back,
     /// and `note` is its note with the scope moved there too.
     /// Nothing is moved while the store is failing: it does not hold what
@@ -635,7 +664,8 @@ impl Persistence {
                 .ok_or_else(|| anyhow!("{key} is not a drive letter's unit"))?;
             store.import_volume_as(&parked.path, &roots, &meta, letter)?;
         }
-        parked::remove(&parked.path);
+        // The file stays until the resume is accepted (`parked::remove`):
+        // until then it is what a later try resumes from (issue #39).
         self.units = Some(notes);
         Ok(())
     }
@@ -1114,7 +1144,9 @@ mod tests {
         assert_eq!(parked.checkpoint.next_usn, 64);
 
         persistence.unpark(&parked, &roots, "d:", &note).unwrap();
-        assert!(!parked.path.exists());
+        // Kept until the resume is accepted, which deletes it.
+        assert!(parked.path.exists());
+        parked::remove(&parked.path);
         assert_eq!(stored(&mut persistence), ["C:\\a.txt", "D:\\w\\b.txt"]);
         let saved = persistence.saved().unwrap();
         assert_eq!(saved.units.get("d:"), Some(&note));
@@ -1171,6 +1203,7 @@ mod tests {
         assert!(persistence
             .unpark(&left[0], &[PathBuf::from("F:\\")], "f:", &on_f)
             .is_ok());
+        parked::remove(&left[0].path);
         persistence.fail("test".into());
         assert!(!persistence.park_unit("f:", &roots, &note, now));
         assert!(persistence.find_parked("f:", 7, fingerprint, now).is_none());
@@ -1228,7 +1261,7 @@ mod tests {
         let shared = loading();
         let mut persistence = Persistence::at(path.clone());
         let resuming = BTreeSet::from(["c:".to_owned()]);
-        assert!(persistence.load_into(&shared, &indexed, &resuming, || true));
+        assert!(persistence.load_into(&shared, &indexed, &mut resuming.clone(), |_| true, || true));
         let published = |shared: &SharedState| -> Vec<String> {
             let state = shared.read().unwrap();
             let mut paths: Vec<String> = read_index(&state.index_cell())
@@ -1253,12 +1286,38 @@ mod tests {
         // The next start loads it without them from the store.
         drop(persistence);
         let again = loading();
-        assert!(Persistence::at(path.clone()).load_into(&again, &indexed, &resuming, || true));
+        assert!(Persistence::at(path.clone()).load_into(
+            &again,
+            &indexed,
+            &mut resuming.clone(),
+            |_| true,
+            || true
+        ));
         assert_eq!(published(&again), ["C:\\a.txt", "C:\\mnt\\vol\\c.txt"]);
+
+        // Its drive changed while the cache was read: nothing of it, and it
+        // is not resumed (issue #39).
+        let changed = loading();
+        let mut asked = resuming.clone();
+        assert!(Persistence::at(path.clone()).load_into(
+            &changed,
+            &indexed,
+            &mut asked,
+            |_| false,
+            || true
+        ));
+        assert_eq!(published(&changed), Vec::<String>::new());
+        assert!(asked.is_empty());
 
         // Indexed but not resumed: nothing of it either (issue #39).
         let scanned = loading();
-        assert!(Persistence::at(path).load_into(&scanned, &indexed, &BTreeSet::new(), || true));
+        assert!(Persistence::at(path).load_into(
+            &scanned,
+            &indexed,
+            &mut BTreeSet::new(),
+            |_| true,
+            || true
+        ));
         assert_eq!(published(&scanned), Vec::<String>::new());
     }
 
@@ -1272,7 +1331,13 @@ mod tests {
         save(&path, &[entry("C:\\a.txt"), entry("Z:\\w\\b.txt")]);
         let shared = loading();
         let mut persistence = Persistence::at(path);
-        assert!(persistence.load_into(&shared, &drive().0, &BTreeSet::new(), || true));
+        assert!(persistence.load_into(
+            &shared,
+            &drive().0,
+            &mut BTreeSet::new(),
+            |_| true,
+            || true
+        ));
         let state = shared.read().unwrap();
         assert_eq!(read_index(&state.index_cell()).len(), 0);
         // Not loading any more, though.
@@ -1396,7 +1461,7 @@ mod tests {
         let shared = loading();
         assert_eq!(persist_warnings(&shared).len(), 1, "loading is reported");
         let mut persistence = Persistence::at(path.clone());
-        assert!(persistence.load_into(&shared, &drive().0, &resumed(), || true));
+        assert!(persistence.load_into(&shared, &drive().0, &mut resumed(), |_| true, || true));
         let status = shared.read().unwrap().status();
         assert_eq!(status.indexed_entries, 2);
         assert!(status.warnings.is_empty(), "{:?}", status.warnings);
@@ -1415,7 +1480,7 @@ mod tests {
 
         let shared = loading();
         let mut persistence = Persistence::at(path.clone());
-        assert!(persistence.load_into(&shared, &drive().0, &resumed(), || true));
+        assert!(persistence.load_into(&shared, &drive().0, &mut resumed(), |_| true, || true));
         let status = shared.read().unwrap().status();
         assert_eq!(status.indexed_entries, 0);
         assert_eq!(store_codes(&shared), [code::STORE_CORRUPT]);
@@ -1434,7 +1499,13 @@ mod tests {
         assert!(store_codes(&shared).is_empty());
         drop(persistence);
         let reloaded = loading();
-        assert!(Persistence::at(path).load_into(&reloaded, &drive().0, &resumed(), || true));
+        assert!(Persistence::at(path).load_into(
+            &reloaded,
+            &drive().0,
+            &mut resumed(),
+            |_| true,
+            || true
+        ));
         assert_eq!(reloaded.read().unwrap().status().indexed_entries, 1);
     }
 
@@ -1448,7 +1519,7 @@ mod tests {
 
         let shared = loading();
         let mut persistence = Persistence::at(path.clone());
-        assert!(persistence.load_into(&shared, &drive().0, &resumed(), || true));
+        assert!(persistence.load_into(&shared, &drive().0, &mut resumed(), |_| true, || true));
         let status = shared.read().unwrap().status();
         assert_eq!(status.indexed_entries, 0);
         assert_eq!(store_codes(&shared), [code::STORE_CORRUPT]);
@@ -1487,7 +1558,7 @@ mod tests {
 
         let shared = loading();
         let mut persistence = Persistence::at(path.clone());
-        assert!(persistence.load_into(&shared, &drive().0, &resumed(), || true));
+        assert!(persistence.load_into(&shared, &drive().0, &mut resumed(), |_| true, || true));
         let warnings = persist_warnings(&shared);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("cannot load the cached index"));
@@ -1509,7 +1580,13 @@ mod tests {
         assert!(persist_warnings(&shared).is_empty());
         drop(persistence);
         let reloaded = loading();
-        assert!(Persistence::at(path).load_into(&reloaded, &drive().0, &resumed(), || true));
+        assert!(Persistence::at(path).load_into(
+            &reloaded,
+            &drive().0,
+            &mut resumed(),
+            |_| true,
+            || true
+        ));
         assert_eq!(reloaded.read().unwrap().status().indexed_entries, 1);
     }
 
@@ -1610,8 +1687,8 @@ mod tests {
         // What a later start restores.
         let reloaded = loading();
         let mut persistence = Persistence::at(path);
-        let resuming = units.iter().map(|unit| unit.key.clone()).collect();
-        assert!(persistence.load_into(&reloaded, &units, &resuming, || true));
+        let mut resuming = units.iter().map(|unit| unit.key.clone()).collect();
+        assert!(persistence.load_into(&reloaded, &units, &mut resuming, |_| true, || true));
         assert_eq!(
             persistence.saved().unwrap().recovery,
             [denied("C:\\a\\private")]
@@ -1659,12 +1736,16 @@ mod tests {
         save(&path, &entries);
         let shared = loading();
         let mut checks = 0;
-        assert!(
-            !Persistence::at(path).load_into(&shared, &drive().0, &resumed(), || {
+        assert!(!Persistence::at(path).load_into(
+            &shared,
+            &drive().0,
+            &mut resumed(),
+            |_| true,
+            || {
                 checks += 1;
                 false
-            })
-        );
+            }
+        ));
         // Stopped by the load itself, not only before publishing.
         assert_eq!(checks, 1);
         let status = shared.read().unwrap().status();

@@ -86,7 +86,7 @@ pub(super) fn start_scanner(
             let mut persistence = persistence;
             // Drives gone, back or replaced since the last run, and which
             // units carry on, before any entry is served (issues #39, #94).
-            let Some(plan) = plan_start(
+            let Some(mut plan) = plan_start(
                 &mut persistence,
                 &units,
                 &exclusions,
@@ -98,7 +98,11 @@ pub(super) fn start_scanner(
             };
             let stop_requested = Arc::clone(&stop);
             // Only what is resumed (issues #39, #97).
-            if !persistence.load_into(&shared, &units, &plan.resuming, || {
+            // Each read again before its entries are published: a drive that
+            // changed since the probe is scanned instead.
+            let fingerprints = &plan.fingerprints;
+            let still = |unit: &Unit| still_its_volume(unit, fingerprints.get(&unit.key));
+            if !persistence.load_into(&shared, &units, &mut plan.resuming, still, || {
                 !stop_requested.load(Ordering::SeqCst)
             }) {
                 return;
@@ -534,6 +538,12 @@ impl Scanner {
             state.resume(saved.full_scan_unix, recovery, &resumed);
             for key in &resumed {
                 state.set_fingerprint(key, plan.fingerprints.get(key).cloned());
+            }
+        }
+        // Resumed: what was read back of them stays in the store alone.
+        for key in &resumed {
+            if let Some(path) = plan.unparked.get(key) {
+                parked::remove(path);
             }
         }
         let scan = (!rest.is_empty() || !departed.is_empty()).then_some(Plan::Units(rest));
@@ -1101,13 +1111,17 @@ impl Scanner {
     /// Returns what is to be scanned.
     fn settle_unverified(&mut self, journals: &mut Vec<VolumeJournal>) -> Option<Plan> {
         let now = Instant::now();
+        // Found means read in full, its GUID included: a volume whose GUID
+        // cannot be read is not taken for one that has none.
         let ready: Vec<Unit> = self
             .units
             .iter()
             .filter(|unit| {
-                self.unverified
-                    .get(&unit.key)
-                    .is_some_and(|until| now >= *until || self.attached.confirms(&unit.volume))
+                self.unverified.get(&unit.key).is_some_and(|until| {
+                    now >= *until
+                        || (self.attached.confirms(&unit.volume)
+                            && self.attached.fingerprint(&unit.volume).is_some())
+                })
             })
             .cloned()
             .collect();
@@ -1349,23 +1363,41 @@ impl Scanner {
                 index.insert(entry);
             }
         };
+        // Each batch is served only while the letter still holds the volume
+        // (issue #39): one that changes stops the load at the next batch.
+        let attached = &self.attached;
+        let coverage = &self.coverage;
+        let mut moved = false;
         let finished = self.persistence.entries_under(&unit.roots, |entry| {
             batch.push(entry);
             loaded += 1;
             if batch.len() == batch.capacity() {
+                if !attached.holds(&unit.volume) {
+                    moved = true;
+                    return false;
+                }
                 flush(&mut batch);
             }
-            !self.coverage.scope().cancelled()
+            !coverage.scope().cancelled()
         });
-        flush(&mut batch);
+        if !moved && !batch.is_empty() {
+            moved = !attached.holds(&unit.volume);
+            if !moved {
+                flush(&mut batch);
+            }
+        }
+        // What was loaded is taken out again, and what the store holds of
+        // it forgotten; the parked file stays, to resume from later.
         let fail = |this: &mut Self, why: String| {
-            // What was loaded is taken out again; the scan brings it back.
             if let Ok(mut state) = this.shared.write() {
                 state.depart(unit, None, Vec::new());
             }
             this.persistence.forget_unit(&unit.key, &unit.roots);
             Err(Some(why))
         };
+        if moved {
+            return fail(self, "its drive changed while it was read back".to_owned());
+        }
         // Stopping: the store holds the unit whole, which the next start
         // resumes from.
         let stopping = || Err(Some("stopping".to_owned()));
@@ -1393,8 +1425,8 @@ impl Scanner {
             Err(error) => return fail(self, format!("its file names cannot be read: {error:#}")),
         };
         // Still its volume on its letter before anything is replayed: if not
-        // (it changed while it was read back), it leaves the index again
-        // and goes back to where it was parked.
+        // (it changed while it was read back), it leaves the index again,
+        // and its parked file is what a later try resumes from.
         let still = self.attached.holds(&unit.volume)
             && volume_identity(&unit.volume, false).is_ok_and(|again| {
                 saved_volume_is(
@@ -1404,17 +1436,10 @@ impl Scanner {
                 ) == Verdict::Same
             });
         if !still {
-            if let Ok(mut state) = self.shared.write() {
-                state.depart(unit, None, Vec::new());
-            }
-            let kept = self
-                .persistence
-                .park_unit(&unit.key, &unit.roots, &note, now_unix());
-            return Err(Some(format!(
-                "its drive changed while it was read back{}",
-                if kept { "; it is parked again" } else { "" }
-            )));
+            return fail(self, "its drive changed while it was read back".to_owned());
         }
+        // Accepted: the store holds it now.
+        parked::remove(&parked.path);
         log::info(&format!(
             "{loaded} entries of {} back from where it was parked in {:.1?}",
             unit.volume.display(),
@@ -1655,6 +1680,9 @@ struct StartPlan {
     /// once a probe positively finds their volume, or scanned after a while
     /// (`Scanner::unverified`).
     unverified: BTreeSet<String>,
+    /// The parked files read back into the store, by unit: deleted once the
+    /// unit is resumed, and kept otherwise, to resume from later.
+    unparked: BTreeMap<String, PathBuf>,
 }
 
 /// How a start reads the drives, given apart so tests can say what is on a
@@ -1847,6 +1875,7 @@ fn plan_start(
                     moved_from(&parked, unit)
                 ));
                 here.insert(unit.key.clone());
+                plan.unparked.insert(unit.key.clone(), parked.path.clone());
             }
             Err(error) => log::info(&format!(
                 "{} is back, but what was parked of it cannot be read back: {error:#}",
@@ -1934,6 +1963,16 @@ fn start_resumable(
         );
     }
     Ok(())
+}
+
+/// Whether the letter of `unit` still holds the volume `fingerprint`, read
+/// now (one without a fingerprint, a SUBST drive, is left to
+/// `resume_unit`'s check of its root).
+fn still_its_volume(unit: &Unit, fingerprint: Option<&Fingerprint>) -> bool {
+    fingerprint.is_none_or(|fingerprint| {
+        volume_identity(&unit.volume, false)
+            .is_ok_and(|now| fingerprint.verdict(&now) == Verdict::Same)
+    })
 }
 
 /// For a log line: where `parked` was parked from, when that is another
@@ -2418,7 +2457,13 @@ mod tests {
 
         // Only what is resumed is served.
         let shared = Arc::new(RwLock::new(State::loading()));
-        assert!(persistence.load_into(&shared, &indexed, &plan.resuming, || true));
+        assert!(persistence.load_into(
+            &shared,
+            &indexed,
+            &mut plan.resuming.clone(),
+            |_| true,
+            || true
+        ));
         let state = shared.read().unwrap();
         let mut served: Vec<String> = crate::windows::state::read_index(&state.index_cell())
             .active_entries()
@@ -2523,12 +2568,24 @@ mod tests {
             scope_note(&unit("e"), &exclusions, true)
         );
         // Volume 3 stays parked, for a start that finds it where it can
-        // resume.
+        // resume. The files read back stay until their resumes are
+        // accepted (`Scanner::resume` deletes them).
         assert!(!saved.units.contains_key("m:"));
+        let read_back: Vec<&String> = plan.unparked.keys().collect();
+        assert_eq!(read_back, [&unit("e").key, &unit("f").key]);
+        for path in plan.unparked.values() {
+            parked::remove(path);
+        }
         assert_eq!(parked::list(&temp.0.join("parked")).len(), 1);
 
         let shared = Arc::new(RwLock::new(State::loading()));
-        assert!(persistence.load_into(&shared, &indexed, &plan.resuming, || true));
+        assert!(persistence.load_into(
+            &shared,
+            &indexed,
+            &mut plan.resuming.clone(),
+            |_| true,
+            || true
+        ));
         let state = shared.read().unwrap();
         let mut served: Vec<String> = crate::windows::state::read_index(&state.index_cell())
             .active_entries()
@@ -2780,7 +2837,7 @@ mod tests {
         // Second run: load, resume, replay.
         let shared = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path.clone());
-        assert!(persistence.load_into(&shared, &units, &keys(&units), || true));
+        assert!(persistence.load_into(&shared, &units, &mut keys(&units), |_| true, || true));
         let index = shared.read().unwrap().index_cell();
         let saved = persistence.saved().unwrap();
         assert_eq!(saved.full_scan_unix, Some(1_700_000_000));
@@ -2827,7 +2884,7 @@ mod tests {
         drop(persistence);
         let again = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path);
-        assert!(persistence.load_into(&again, &units, &keys(&units), || true));
+        assert!(persistence.load_into(&again, &units, &mut keys(&units), |_| true, || true));
         assert_eq!(
             again.read().unwrap().status().indexed_entries,
             indexed.len()
@@ -2935,7 +2992,7 @@ mod tests {
         // journal that cannot be read.
         let shared = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path.clone());
-        assert!(persistence.load_into(&shared, &units, &keys(&units), || true));
+        assert!(persistence.load_into(&shared, &units, &mut keys(&units), |_| true, || true));
         let index = shared.read().unwrap().index_cell();
         let saved = persistence.saved().unwrap();
         let journal = resume_unit(
@@ -3006,7 +3063,7 @@ mod tests {
         // Reopened, the store holds what the healthy volume's journal gave.
         let again = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path);
-        assert!(persistence.load_into(&again, &units, &keys(&units), || true));
+        assert!(persistence.load_into(&again, &units, &mut keys(&units), |_| true, || true));
         let request = SearchRequest {
             query: Some("after.txt".into()),
             ..SearchRequest::default()
