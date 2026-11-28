@@ -84,6 +84,10 @@ pub(super) struct FullScan {
     pub(super) unreadable: Vec<Condition>,
     /// Recorded as the last rescan reason when present.
     pub(super) rescan_reason: Option<String>,
+    /// The scanned units whose drive did not hold their volume when the
+    /// scan ended: what was read of them is not published, and they wait
+    /// for a drive probe (`State::await_probe`).
+    pub(super) awaiting: Vec<String>,
 }
 
 /// What the last scan of one unit found.
@@ -187,6 +191,10 @@ pub(super) struct State {
     /// Keyed by category (see the `*_ISSUE` and `*_NOTICE` keys), of any
     /// severity.
     issues: BTreeMap<String, Condition>,
+    /// The units whose drive changed while they were read, waiting for a
+    /// drive probe to say whether they left or are to be scanned again
+    /// (`await_probe`): the index is still indexing them (issue #94).
+    awaiting: BTreeSet<String>,
 }
 
 impl State {
@@ -244,9 +252,14 @@ impl State {
         self.path_notices.retain(|key, _| !on_it(key));
         self.issues
             .retain(|key, _| issue_owner(alone, key).is_none());
+        self.awaiting.remove(&unit.key);
         let removed = {
             let mut index = write_index(&self.search);
             let before = index.len();
+            // Known by its root when no journal followed it any more (one
+            // dropped before it left), so that a volume parked in its place
+            // does not get its names (issue #94).
+            let volume = volume.or_else(|| index.volume_at(&unit.volume.to_string_lossy()));
             if let Some(volume) = volume {
                 index.forget_volume(volume);
             }
@@ -307,6 +320,14 @@ impl State {
             ));
         }
         self.last_update_unix = now_unix();
+    }
+
+    /// The drive of the unit `key` changed while it was read (issue #94):
+    /// until a drive probe says whether it left (`depart`) or a scan of it
+    /// is published (`finish_full_scan`), it is being indexed, so the index
+    /// is not complete.
+    pub(super) fn await_probe(&mut self, key: &str) {
+        self.awaiting.insert(key.to_owned());
     }
 
     /// Whether a resumed index is still said to be replaying its journals.
@@ -480,6 +501,7 @@ impl State {
             path_issues: BTreeMap::new(),
             path_notices: BTreeMap::new(),
             issues: BTreeMap::new(),
+            awaiting: BTreeSet::new(),
         }
     }
 
@@ -511,6 +533,7 @@ impl State {
     /// need not keep asking about (issue #5).
     fn indexing(&self) -> bool {
         self.scan_in_progress
+            || !self.awaiting.is_empty()
             || self.issues.contains_key(LOADING_ISSUE)
             || self.issues.contains_key(REPLAY_ISSUE)
     }
@@ -677,7 +700,12 @@ impl State {
             });
         }
         for (key, scanned) in scan.scanned {
+            self.awaiting.remove(&key);
             self.scans.insert(key, scanned);
+        }
+        // A unit whose scan ended unconfirmed waits for a probe again.
+        for key in scan.awaiting {
+            self.awaiting.insert(key);
         }
         self.add_path_issues(scan.unreadable);
     }
@@ -857,6 +885,7 @@ mod tests {
             whole: true,
             unreadable: Vec::new(),
             rescan_reason: None,
+            awaiting: Vec::new(),
         }
     }
 
@@ -1267,11 +1296,20 @@ mod tests {
             Some(Condition::error(code::JOURNAL_READ_FAILED, "gone")),
         );
         assert_eq!(due_units(&state), ["e:/"]);
+        // Its files known by ID, with no journal to say which volume that
+        // is (one dropped before it left).
+        let volume = {
+            let mut index = write_index(&state.search);
+            let volume = index.add_volume("E:\\", 5);
+            index.add_name(volume, 10, 5, "sub", true);
+            volume
+        };
 
         // An automatic drive: gone without a trace, and nothing is due.
         assert_eq!(state.depart(&units[1], None, Vec::new()), 2);
         let paths: Vec<String> = state.index().active_entries().map(|e| e.path).collect();
         assert_eq!(paths, ["C:\\w\\a.txt"]);
+        assert_eq!(state.index().file_count(volume), 0);
         assert!(state.due().is_empty());
         assert!(state.complete(), "{:?}", state.conditions());
 
@@ -1301,6 +1339,33 @@ mod tests {
         state.arrive(units[1].clone());
         assert!(state.conditions().is_empty());
         assert_eq!(due_units(&state), ["e:/"]);
+    }
+
+    /// A unit whose drive changed while it was read is being indexed until
+    /// it leaves or a scan of it is published (issue #94).
+    #[test]
+    fn a_unit_waiting_for_a_drive_probe_is_being_indexed() {
+        let units = two_units();
+        let mut state = State::new(Vec::new());
+        state.set_units(units.clone());
+        state.finish_full_scan(FullScan {
+            whole: true,
+            ..scan_of(&["c:/", "e:/"], Vec::new())
+        });
+        assert!(state.complete() && !state.indexing());
+        state.await_probe("e:/");
+        assert!(!state.complete() && state.indexing());
+        // A scan that ended unconfirmed again leaves it waiting.
+        state.finish_full_scan(FullScan {
+            awaiting: vec!["e:/".into()],
+            ..scan_of(&["e:/"], Vec::new())
+        });
+        assert!(state.indexing());
+        state.finish_full_scan(scan_of(&["e:/"], Vec::new()));
+        assert!(state.complete() && !state.indexing());
+        state.await_probe("e:/");
+        state.depart(&units[1], None, Vec::new());
+        assert!(state.complete() && !state.indexing());
     }
 
     #[test]

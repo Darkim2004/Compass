@@ -314,7 +314,8 @@ of `SearchIndex`:
   that went away: the nodes that only named files go, nodes holding records
   stay (without their IDs) until the records are removed, and the volume
   stays registered, knowing nothing, so registering its root again finds
-  it.
+  it. `volume_at` finds a registered volume by its root without
+  registering one, for a volume that left after its journal was dropped.
 
 **The pruning rule.** A node that names a file stays for as long as the file
 is known, whether or not a record is indexed at its path (`is_spare`,
@@ -1160,8 +1161,13 @@ transition (`loading`, `publish_cached`, `resume`, `begin_full_scan`,
 volume, missing)` is a unit whose drive went away (issue #94), in one step
 so no search sees part of it: its records leave the index, and so does what
 the index knows by ID of its volume's files (`SearchIndex::forget_volume`,
-given the journal's `VolumeId`), its last scan and every condition that
-belongs to it. `missing` is empty for a drive found automatically, which
+given the journal's `VolumeId`, or found by the volume's root,
+`volume_at`, when no journal follows it any more), its last scan and every
+condition that belongs to it. Otherwise a volume parked in its place would
+get its names. `await_probe` marks a unit whose drive changed while it was
+read: until it departs or a scan of it is published, the index is still
+indexing (`awaiting`; a `FullScan`'s `awaiting` are the units whose scan
+ended so). `missing` is empty for a drive found automatically, which
 thus leaves silently; for roots listed in `config.json` it is one
 `scan.drive_missing` warning per root, filed under `missing:<root>`
 (`set_missing` files them at start). `arrive` takes a unit in again and
@@ -1195,7 +1201,8 @@ What the state derives from the conditions (the rules are in §8):
   `store.`. Info never counts, and the store's conditions never do: a store
   that cannot be written leaves the index right, only unsaved (user
   decision, issue #20).
-- `indexing` is a scan running or the `cache` or `replay` condition present.
+- `indexing` is a scan running, a unit waiting for a drive probe
+  (`awaiting`), or the `cache` or `replay` condition present.
 - `due()` (a `Due`: some units, or all) is what makes the scanner scan a
   unit (§7.3), what keeps a unit's saved state from being resumed, and what
   `Persistence` checks before lifting that mark: the unit's last scan did
@@ -1405,11 +1412,8 @@ resumed (everything when none could). Each iteration of the loop, every
 reads):
 
 1. stops if the stop flag is set;
-2. collects triggers: `ScanTrigger::Full` (a rebuild request: every unit),
-   watcher paths, and watcher rescan requests (the unit of the root whose
-   watch reported it). A signal of a watch since dropped is ignored
-   (`WatchSet::current`);
-3. every 5 s, probes the drives (`Scanner::poll_drives`, `drives.rs`). A
+2. collects `ScanTrigger::Full` (a rebuild request: every unit);
+3. every 5 s, probes the drives (`Scanner::follow_drives`, `drives.rs`). A
    departed unit leaves at once (`Scanner::depart`): its journal and watch
    are dropped, the store parks it when a start could resume it
    (`parked.rs`) and forgets it in one write either way
@@ -1430,8 +1434,22 @@ reads):
    (`VolumeJournal::continued_by`); otherwise, and always for a watched
    one, whose watch is armed anew first (`WatchSet::rearm`), it is scanned.
    A root that could not be watched and is watched now that a departure
-   leaves less to watch is walked again, as after a scan. Watcher paths
-   and scans asked only for units that left are dropped. With every listed
+   leaves less to watch is walked again, as after a scan. The units that
+   wait in `held` (below) are to be scanned once a probe positively finds
+   their volume on its letter (`Attached::confirms`: there, not missed,
+   its identity read in full, by this probe); a letter that cannot be
+   read, a GUID that cannot, or drives that cannot be listed at all, is no
+   evidence, and they wait on, so a drive that cannot be told about is not
+   scanned again and again. A departed or replaced one is taken out of
+   them first, and out of the scans waiting in `deferred`, except a
+   rebuild of everything: the volume that comes on its letter may be
+   resumed.
+   Then it collects watcher paths and watcher rescan requests (the unit of
+   the root whose watch reported it), after the probe so that a signal of
+   a watch the probe dropped is ignored (`WatchSet::current`): a rescan
+   that a removed volume's watch asked for must not rebuild the volume
+   just resumed on its letter (`Scanner::take_in`). Watcher paths and
+   scans asked only for units that left are dropped. With every listed
    root on a missing drive, a scan has no root to read and that is no gap
    of its own (`Rebuild::missing_roots`: no `scan.no_roots`);
 4. every 15 minutes, adds what is due (`Scanner::due`, §7.3): the units no
@@ -1439,7 +1457,16 @@ reads):
    again the paths denied to the service whose retry is due
    (`retry_unreadable`, §7.3), except on units about to be scanned;
 5. **scans** what was asked for (a `Plan`: every unit, or some) with
-   `Scanner::rebuild`. The journals of the units scanned are dropped first,
+   `Scanner::rebuild`, except (`hold_back`) the units whose drive the last
+   probe missed, or that wait in `held` already: they wait in `held` for
+   the probes, which either confirm the drive gone, and the unit leaves
+   unscanned, or find it, and it is scanned then. Scanning it before would
+   fail on a drive that may only be going away, with `scan.failed` and its
+   saved state lost. While a unit may still be parked from the store
+   (`parkable`, below), every scan waits (`deferred`), for at most 30 s
+   (`PARKABLE_PATIENCE`): a scan saves the store anew without that unit's
+   journal position and names. The
+   journals of the units scanned are dropped first,
    because they refer to the index being replaced; the others are kept, and
    follow their volumes in the new index. Watcher changes on the units
    scanned are dropped, the others' are still applied;
@@ -1448,13 +1475,24 @@ reads):
    reached). A batch's records are the volume's own, but the paths they name
    are read through its letter, so after a batch that read anything the
    letter is checked to still hold the volume, positively (`Attached::holds`:
-   mounted now, and the same volume): if it is gone, unreadable or another
+   mounted now, and the same volume by its own identity; a GUID that
+   cannot be read now is no match, since every NTFS root has the same file
+   ID; a root on no drive letter, a network share, is not followed by the
+   probes and holds): if it is gone, unreadable or another
    volume, the batch is not committed (a file it took for removed may only
    have been out of reach), and since the journal went past it, the journal
-   is dropped, its unit is to be scanned and the drives are probed at once
-   (`batch_unconfirmed`). For the same reason a scanned unit whose drive
-   does not hold the same volume when the scan is saved is saved as not
-   resumable (`Rebuild::confirmed`). A journal
+   is dropped, the drives are probed at once and the unit waits in `held`,
+   being indexed meanwhile (`State::await_probe`; `batch_unconfirmed`). The
+   store still holds the unit as of its last committed batch, so if the
+   probes confirm the drive gone, that is parked when the store's note
+   still says a start could carry on from it and no rename was under way
+   at that batch (`VolumeJournal::saved_mid_rename`, #96; `parkable`). For
+   the same reason a scanned unit whose drive does not hold the same volume
+   when the scan ends is not published (`Rebuild::confirmed`,
+   `seed::withhold`): its records, names and journal are taken out of the
+   new index before it is saved, it is saved as not resumable, and it is
+   indexing, in `held`, until a probe positively finds its volume, and it
+   is scanned again, or confirms it gone. A journal
    read error on a volume whose root cannot be opened any more, or whose
    letter holds another volume now, is a drive going away or two swapping
    letters, not a broken journal (`Scanner::journal_unreachable`): that
@@ -1465,10 +1503,19 @@ reads):
    means that volume's cursor is no longer valid: the volume alone is
    scanned again with that reason, the others keep what they read, and a
    `journal.read_failed` error (key `journal-read:<unit>`) is shown while
-   the scan runs; finishing it clears it;
-7. applies **watcher changes** as an incremental scan: deduplicate to the
-   topmost changed paths, remove each, and re-walk it (or just remove it if it
-   no longer exists);
+   the scan runs; finishing it clears it. That scan is held back as any
+   other (`rescan_failed`, `hold_back`), keeping its reason for when it
+   runs;
+7. applies **watcher changes** as an incremental scan, unit by unit
+   (`apply_watched`): deduplicate to the topmost changed paths, remove
+   each, and re-walk it (or just remove it if it no longer exists). Only
+   while the unit is readable (`Scanner::readable`: not in `held`, not
+   missed by the last probe, and its letter positively holding its
+   volume) before and after the read; otherwise its changes are dropped
+   and it waits in `held`, being indexed meanwhile (`State::await_probe`),
+   to be scanned once a probe finds it. A watched
+   drive going away would have its paths read as removed, and one holding
+   another volume now would have that volume's read in;
 8. retries a dirty store.
 
 **`seed.rs`** performs the scans (§7.2). `scan_units` takes a `Rebuild`: the
@@ -1969,7 +2016,12 @@ due does not read again: each unreadable path whose retry is due is
 rescanned (`rescan_into`, without
 removing what is under it first, since nothing there was read and what the
 journal placed meanwhile is current) and the result is committed as an
-incremental delta. The first retry of a path is an hour after the scanner
+incremental delta, unit by unit, and only when the unit's letter positively
+holds its volume before and after the read and the unit waits for no drive
+probe (issue #94): the delta carries no journal position, so a path read as
+removed while its drive went away would be a deletion no journal recorded,
+which resuming the parked volume would never undo. Otherwise it stays due.
+The first retry of a path is an hour after the scanner
 first sees it, later ones daily while it stays denied; a path no longer
 unreadable is forgotten. A path that can be read now is indexed, and its
 condition leaves the live index and the store; one that cannot stays as it
@@ -2116,7 +2168,8 @@ How conditions clear:
   denied paths become the path conditions afresh.
 
 Replies also say whether the index is **indexing** (`State::indexing`): a
-full scan is running, or the `cache` or `replay` condition is present. That is
+full scan is running, a unit whose drive changed while it was read waits
+for a drive probe (§7.3), or the `cache` or `replay` condition is present. That is
 the part of incompleteness that settles on its own; what remains incomplete
 once nothing is indexing is a lasting gap, which a client need not keep
 asking about (the launcher backs off, §13.4).
@@ -2360,7 +2413,9 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   resumed when it comes back only on the letter it left from (paths are
   saved with their letters; #39), and a watched one is always scanned.
   A rename split by a stop before a drive left (#96) is parked as any
-  restart would resume it.
+  restart would resume it. A unit whose drive changed while it was read
+  stays indexing until a probe can tell its volume is there or gone, so a
+  letter that stays unreadable keeps it so.
   Releasing the handles of a drive that is to be safely removed is still
   to do (issue #94). Compass does
   not create a missing journal, so a new NTFS volume without one is walked

@@ -93,7 +93,12 @@ replay.
   silently, with no condition and no scan due; a listed root whose drive is
   missing keeps `scan.drive_missing`, which asks for no scan. A drive that
   arrives is scanned on its own. Watcher signals carry their watch's tag,
-  and a dropped watch's are ignored.
+  and a dropped watch's are ignored; they are read after the drive probe.
+  Anything read through a letter is committed or published only when the
+  letter positively holds the same volume (its own GUID, never one filled
+  in); a unit whose drive the last probe missed, or changed while it was
+  read, is scanned only once a probe positively finds its volume, and is
+  indexing meanwhile.
 - Parked volumes (user decisions 2026-11-26): a departed drive that a start
   could resume is kept in a file of its own under `parked\`, never in
   memory or in `index.db`, and resumed when it is back on its letter with

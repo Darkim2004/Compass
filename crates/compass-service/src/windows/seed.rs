@@ -144,14 +144,27 @@ pub(super) fn scan_units(
     // on it but the paths it was denied (saved with it) and it is followed
     // through a journal from here on.
     let mut units = rebuild.kept_notes;
-    for (key, scanned) in seed.scanned.iter().filter(|(key, _)| !key.is_empty()) {
+    let mut awaiting = Vec::new();
+    for (key, scanned) in seed.scanned.iter_mut().filter(|(key, _)| !key.is_empty()) {
         let journaled = seed.journals.iter().any(|journal| {
             VolumeJournal::volume_key(journal.volume()) == *key && !journal.has_unresolved()
         });
-        let confirmed = rebuild
-            .scan
-            .iter()
-            .any(|unit| unit.key == *key && (rebuild.confirmed)(unit));
+        let unit = rebuild.scan.iter().find(|unit| unit.key == *key);
+        let confirmed = unit.is_some_and(|unit| (rebuild.confirmed)(unit));
+        if let (Some(unit), false) = (unit, confirmed) {
+            // What was read may be another volume's: none of it is
+            // published or saved, and the unit waits for a drive probe.
+            withhold(&seed.index, &mut seed.journals, unit);
+            seed.unreadable.retain(|condition| {
+                !condition
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| unit.contains(Path::new(path)))
+            });
+            scanned.complete = false;
+            scanned.conditions.clear();
+            awaiting.push(key.clone());
+        }
         units.insert(
             key.clone(),
             UnitNote {
@@ -182,8 +195,29 @@ pub(super) fn scan_units(
         whole,
         &what,
         rescan_reason,
+        awaiting,
         started,
     ))
+}
+
+/// Take out of `index` what a scan read of `unit`, whose drive did not
+/// hold its volume when the scan ended (issue #94): its records, and its
+/// journal with what the index knows by ID of its volume's files.
+fn withhold(index: &IndexCell, journals: &mut Vec<VolumeJournal>, unit: &Unit) {
+    let mut index = write_index(index);
+    if let Some(at) = journals
+        .iter()
+        .position(|journal| VolumeJournal::volume_key(journal.volume()) == unit.key)
+    {
+        index.forget_volume(journals.remove(at).volume_id());
+    }
+    for root in &unit.roots {
+        index.delete_subtree(&root.to_string_lossy());
+    }
+    log::info(&format!(
+        "the drive of {} changed while it was scanned; what was read of it is not kept",
+        unit.volume.display()
+    ));
 }
 
 /// Start the seed from the units kept as they are: their records, copied
@@ -253,6 +287,7 @@ fn publish_seed(
     whole: bool,
     what: &str,
     rescan_reason: Option<String>,
+    awaiting: Vec<String>,
     started: Instant,
 ) -> Vec<VolumeJournal> {
     let mut seed = seed;
@@ -284,6 +319,7 @@ fn publish_seed(
         whole,
         unreadable: seed.unreadable,
         rescan_reason,
+        awaiting,
     };
     if let Ok(mut state) = shared.write() {
         state.finish_full_scan(scan);
@@ -903,6 +939,7 @@ mod tests {
                 whole: true,
                 unreadable: vec![denied.clone()],
                 rescan_reason: None,
+                awaiting: Vec::new(),
             });
         }
         let full_scan = shared.read().unwrap().status().last_full_scan_unix;
@@ -1294,6 +1331,7 @@ mod tests {
             true,
             "full scan",
             None,
+            Vec::new(),
             Instant::now(),
         );
     }

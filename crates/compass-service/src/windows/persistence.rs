@@ -133,6 +133,11 @@ impl Persistence {
         }
     }
 
+    /// The note the store holds for the unit `key`, when it is known.
+    pub(super) fn saved_note(&self, key: &str) -> Option<&UnitNote> {
+        self.units.as_ref()?.get(key)
+    }
+
     /// Whether the store has fallen behind the live index.
     pub(super) fn dirty(&self) -> bool {
         self.failing.is_some()
