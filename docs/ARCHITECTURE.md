@@ -1865,8 +1865,13 @@ forgets it in the store, so the start needs no rebuild to drop it. A
 saved unit that shares paths with a unit indexed now (a volume mounted in
 a folder of one, a share under another; `leaves_whole`) is left to that
 rebuild instead, since deleting its subtree could take records of the
-other. A different volume now on a unit's letter is not told apart here:
-that needs the volume's identity saved with the index (issue #39).
+other. When the store's notes cannot say which units it holds (a cache
+saved before they were kept by unit, or a store that is failing), only the
+entries a unit indexed now contains are published, by a pass over all of
+them; such a start is a full scan anyway. The clean-up checks the stop flag
+before publishing and between the units it forgets. A different volume now
+on a unit's letter is not told apart here: that needs the volume's identity
+saved with the index (issue #39).
 
 Each unit (each volume, §5.5) is resumed on its own (`Scanner::resume`,
 `resume_unit`, issue #93), when all of this holds for it; anything else,
