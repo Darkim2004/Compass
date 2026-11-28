@@ -252,6 +252,9 @@ impl Persistence {
             }
         }
         for key in &departed {
+            if !keep_going() {
+                return false;
+            }
             // The key is the path of the unit's volume, which holds all of
             // it. No volume is registered in the index before a resume, so
             // nothing of it is known by ID.
