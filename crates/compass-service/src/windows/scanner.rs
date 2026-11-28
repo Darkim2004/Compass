@@ -128,6 +128,7 @@ pub(super) fn start_scanner(
                 deferred: None,
                 deferred_reasons: Vec::new(),
                 unverified: BTreeMap::new(),
+                waiting_arrivals: Vec::new(),
             };
             // Then carry on from where the previous run stopped on each
             // volume the plan resumes, and scan the others.
@@ -189,6 +190,10 @@ struct Scanner {
     /// scanned anyway, so a letter that cannot be read for good is not left
     /// unindexed.
     unverified: BTreeMap<String, Instant>,
+    /// Drive roots where a volume arrived that is still known on a letter
+    /// the last poll missed (`left_unsettled`): taken in once that letter is
+    /// settled, at the next poll.
+    waiting_arrivals: Vec<PathBuf>,
 }
 
 /// How long a unit whose volume could not be told at start waits for a
@@ -962,27 +967,49 @@ impl Scanner {
     /// another volume on a drive's letter) is to be scanned, and so is one
     /// that may have changed unseen, and the units that waited for this
     /// poll (`held`) and are still indexed. Returns those scans.
+    ///
+    /// Every departure comes before any arrival (issue #39): a volume that
+    /// left one letter for another, or two that swapped letters, is parked
+    /// before its arrival looks for what was parked of it. An arrival of a
+    /// volume still known on a letter that one poll missed waits until that
+    /// letter is settled (`waiting_arrivals`), for the same reason.
     fn follow_drives(
         &mut self,
         changes: Vec<Change>,
         journals: &mut Vec<VolumeJournal>,
     ) -> Option<Plan> {
         let mut plan = None;
+        let mut arrivals = Vec::new();
         for change in changes {
-            let more = match change {
-                Change::Departed(volume) => {
-                    self.depart(&volume, journals);
-                    None
-                }
+            match change {
+                Change::Departed(volume) => self.depart(&volume, journals),
                 Change::Replaced(volume) => {
                     log::info(&format!("another volume is on {}", volume.display()));
                     self.depart(&volume, journals);
-                    self.arrive(&volume, journals)
+                    arrivals.push(volume);
                 }
-                Change::Arrived(volume) => self.arrive(&volume, journals),
-                Change::Remounted(volume) => self.remounted(&volume, journals),
-            };
-            if let Some(more) = more {
+                Change::Arrived(volume) => arrivals.push(volume),
+                Change::Remounted(volume) => {
+                    if let Some(more) = self.remounted(&volume, journals) {
+                        Plan::add(&mut plan, more);
+                    }
+                }
+            }
+        }
+        // Those that waited first, in the order they came.
+        let mut arrivals: Vec<PathBuf> = std::mem::take(&mut self.waiting_arrivals)
+            .into_iter()
+            .chain(arrivals)
+            .collect();
+        arrivals.dedup_by(|later, earlier| path_eq(later, earlier));
+        for volume in arrivals {
+            if !self.attached.mounted(&volume) {
+                // Gone again while it waited.
+                continue;
+            }
+            if self.left_unsettled(&volume) {
+                self.waiting_arrivals.push(volume);
+            } else if let Some(more) = self.arrive(&volume, journals) {
                 Plan::add(&mut plan, more);
             }
         }
@@ -1032,6 +1059,27 @@ impl Scanner {
             Plan::add(&mut plan, more);
         }
         plan
+    }
+
+    /// Whether the volume that arrived at `volume` (a drive root) is the
+    /// volume of a unit on another letter that the last poll missed, not yet
+    /// gone (issue #39): it moved there, and its arrival waits for its old
+    /// letter's next poll, which parks what is known of it (`depart`) so the
+    /// arrival can resume from it, or finds it there after all. A letter
+    /// that is not there any more waits for nothing.
+    fn left_unsettled(&self, volume: &Path) -> bool {
+        let Some(arrived) = self.attached.fingerprint(volume) else {
+            return false;
+        };
+        let Ok(state) = self.shared.read() else {
+            return false;
+        };
+        let key = identity(volume);
+        self.units.iter().any(|unit| {
+            unit.key != key
+                && self.attached.missed(&unit.volume)
+                && state.fingerprint(&unit.key) == Some(&arrived)
+        })
     }
 
     /// The units parked at start because who was on their letter could not
@@ -2907,6 +2955,7 @@ mod tests {
             deferred: None,
             deferred_reasons: Vec::new(),
             unverified: BTreeMap::new(),
+            waiting_arrivals: Vec::new(),
         };
         let mut journals = vec![journal, lost];
         let (failed, err) = scanner
@@ -3004,6 +3053,7 @@ mod tests {
             deferred: None,
             deferred_reasons: Vec::new(),
             unverified: BTreeMap::new(),
+            waiting_arrivals: Vec::new(),
         };
         (scanner, shared)
     }
@@ -3140,6 +3190,102 @@ mod tests {
         assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
         let volume = scanner.units[0].volume.clone();
         (scanner, shared, volume)
+    }
+
+    /// A volume that moves to a free letter shows there while its old
+    /// letter has been missed only once (issue #39): its arrival waits for
+    /// the poll that settles the old letter, so that what is known of it is
+    /// parked first and the arrival can resume from it. Then it is taken in.
+    #[test]
+    fn a_volume_on_a_free_letter_arrives_once_its_old_letter_is_settled() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let free = ('D'..='Z')
+            .rev()
+            .map(|letter| PathBuf::from(format!("{letter}:\\")))
+            .find(|root| !root.exists())
+            .expect("a free drive letter");
+        let (mut scanner, shared) =
+            watched_scanner(vec![root, free.clone()], temp.0.join("data"), |_| false);
+        assert_eq!(scanner.units.len(), 1);
+        let volume = scanner.units[0].volume.clone();
+        scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+        let real = compass_windows::volume_identity(&volume, false).unwrap();
+        assert_eq!(
+            shared.read().unwrap().fingerprint(&scanner.units[0].key),
+            Fingerprint::of(&real).as_ref(),
+            "a confirmed scan records who its volume is"
+        );
+        let moved = || Probed {
+            mounted: vec![(free.clone(), real.clone())],
+            unclear: Vec::new(),
+        };
+        let mut journals = Vec::new();
+        let mut scan = None;
+
+        // Its old letter missed once: the arrival waits.
+        let changes = scanner.attached.observe(moved());
+        assert_eq!(changes, [Change::Arrived(free.clone())]);
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert_eq!(scanner.waiting_arrivals, std::slice::from_ref(&free));
+        assert_eq!(scanner.units.len(), 1);
+
+        // Gone from there: it departs, then the arrival is taken in.
+        let changes = scanner.attached.observe(moved());
+        assert_eq!(changes, [Change::Departed(volume)]);
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert!(scanner.waiting_arrivals.is_empty());
+        let keys: Vec<&str> = scanner.units.iter().map(|unit| unit.key.as_str()).collect();
+        assert_eq!(keys, [identity(&free)]);
+        assert!(scan.is_some_and(|plan| plan.covers(&identity(&free))));
+    }
+
+    /// A unit parked at start because who was on its letter could not be
+    /// told is neither scanned nor resumed until a poll positively finds a
+    /// volume there, without its letter changing (issue #39); past its wait
+    /// it is scanned anyway.
+    #[test]
+    fn a_unit_unverified_at_start_waits_for_a_poll_that_tells_its_volume() {
+        let temp = TempDir::new();
+        let (mut scanner, _shared, volume) = scanned_root(&temp);
+        let key = scanner.units[0].key.clone();
+        scanner
+            .unverified
+            .insert(key.clone(), Instant::now() + UNVERIFIED_PATIENCE);
+        let mut journals = Vec::new();
+
+        // Held out of scans meanwhile.
+        let mut scan = Some(Plan::All);
+        scanner.hold_back(&mut scan);
+        assert_eq!(scan, None);
+        let unclear = Probed {
+            mounted: Vec::new(),
+            unclear: vec![volume.clone()],
+        };
+        let changes = scanner.attached.observe(unclear);
+        let mut scan = None;
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert!(scanner.unverified.contains_key(&key));
+        assert_eq!(scan, None);
+
+        // Positively there, with no change of letter: settled. Nothing is
+        // parked of this watched unit, so it is scanned.
+        let changes = scanner.attached.observe(as_it_is(&volume));
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert!(scanner.unverified.is_empty());
+        assert!(scan.is_some_and(|plan| plan.covers(&key)));
+
+        // A wait that ends is a scan too, whatever the polls say.
+        scanner.unverified.insert(key.clone(), Instant::now());
+        let mut scan = None;
+        let changes = scanner.attached.observe(Probed {
+            mounted: Vec::new(),
+            unclear: vec![volume],
+        });
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert!(scanner.unverified.is_empty());
+        assert!(scan.is_some_and(|plan| plan.covers(&key)));
     }
 
     /// A scan asked of a unit whose drive the last poll missed waits for
