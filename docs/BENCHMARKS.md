@@ -1202,3 +1202,25 @@ had parked.
 None of these scenarios reached the paths that only a race does (a scan or a
 journal batch that ends unconfirmed, held work released by a later probe,
 scans deferred while a unit may still be parked); unit tests cover those.
+
+## Units not indexed any more, left out at the start (2026-11-28)
+
+The test VM of the sections above (1.07 million entries on B:, C:, E:, F:
+and the exFAT G:), the installed service, the build before issue #97 and
+the one after it run back to back (`s11.ps1`). A marker file on the volume
+that leaves was searched every 100 ms from the start; times are from the
+start of the service.
+
+| Case | Before | After |
+| --- | --- | --- |
+| G: (exFAT, 5,328 entries, cannot be parked) detached while stopped | marker served from 1.5 s to between 2.0 and 5.6 s; a rebuild of the kept volumes (`kept 1064677 entries` 2.0 s, store 1.6 s, 3.6 s in all); complete at 5.6 s | never served; `its 5328 saved entries are left out`, removed from the store in 7 ms, no rebuild; complete at 2.0 s |
+| F:\ (21,244 entries) taken out of `config.json`, E:\ kept | marker served at 0.11 s, a 72 ms rebuild | never served; removed from the store in 18 ms, no rebuild; complete at the first poll, 0.11 s |
+| roots narrowed from every drive to E:\ and F:\ (B:, C: and G: leave, 1.03 million entries) | a 1.5 s rebuild | left out of the published index at once; removed from the store in 2.1 s (searches answered meanwhile, as incomplete), no rebuild |
+
+When most of the index leaves, the store's deletes take longer than a
+rebuild of what is left would (2.1 s against 1.5 s), but nothing that left
+is served meanwhile. After each run with the new build, the index matched a
+rebuilt one: every path, the files over 1 MiB, the files modified this
+month, and E: and F: with their metadata, apart from E:'s root folder
+modified time (as in the sections above). G: attached again was scanned on
+its own (3.7 s) and the marker found.
