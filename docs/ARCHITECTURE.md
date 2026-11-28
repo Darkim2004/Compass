@@ -1278,7 +1278,9 @@ aside, why (`corrupt`). The store is opened lazily, by the scanner thread, so no
 keep the host from starting (§7.4).
 
 - `load_into` opens the database and publishes the index it holds
-  (`State::publish_cached`), checking the stop flag as it reads.
+  (`State::publish_cached`), checking the stop flag as it reads, without
+  the saved units that are not indexed any more (§7.1), which it then
+  forgets in the store (`forget_unit`).
 - `replace_all(index, journals, notes)` saves a finished scan with
   `Store::save_index`: the store is brought to `index`, every journal's volume
   (its names, taken from the same index, and its position) and the `Notes`:
@@ -1853,6 +1855,19 @@ dropping anything else saved under its paths. That volume then resumes
 like any other below. Then the parked volumes past their age or the budget
 are deleted.
 
+A saved unit that is still in the store but is not among the units
+indexed now (its drive is gone and it could not be parked, it has no
+journal, or its roots are no longer listed) is never served either (issue
+#97): `load_into` deletes its key's subtree (the path of its volume, which
+holds all of it) from the loaded index before publishing it, logging
+`g: is not indexed any more; its N saved entries are left out`, and then
+forgets it in the store, so the start needs no rebuild to drop it. A
+saved unit that shares paths with a unit indexed now (a volume mounted in
+a folder of one, a share under another; `leaves_whole`) is left to that
+rebuild instead, since deleting its subtree could take records of the
+other. A different volume now on a unit's letter is not told apart here:
+that needs the volume's identity saved with the index (issue #39).
+
 Each unit (each volume, §5.5) is resumed on its own (`Scanner::resume`,
 `resume_unit`, issue #93), when all of this holds for it; anything else,
 including any failure on the way, means that unit is scanned:
@@ -1878,12 +1893,13 @@ including any failure on the way, means that unit is scanned:
   dirty, which rules out resuming any unit, §7.4).
 
 A unit that is not resumed is logged with why (`not resuming E:\ from the
-saved index: ...`), and so is a saved unit that is not indexed any more (its
-saved entries are dropped). The units that cannot be resumed (a volume
-without a journal always) are then scanned, keeping the resumed ones as they
-are (§7.2), before the resumed journals are replayed; with none resumed, it
-is a full scan. A unit not indexed any more takes a rebuild that scans
-nothing, which leaves its entries out.
+saved index: ...`), and so is a saved unit that is not indexed any more
+and is still in the store (one `load_into` left in place, above: `... is
+not indexed any more; its saved entries are dropped`). The units that
+cannot be resumed (a volume without a journal always) are then scanned,
+keeping the resumed ones as they are (§7.2), before the resumed journals
+are replayed; with none resumed, it is a full scan. Such a unit not indexed
+any more takes a rebuild that scans nothing, which leaves its entries out.
 
 The foreground host never resumes: it has no journals, so it scans at every
 start.

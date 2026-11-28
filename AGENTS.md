@@ -86,6 +86,10 @@ replay.
   are, journals included.
 - Hard links: every name is kept; an unknown name without a rename record is
   an added name, not a move.
+- A start never publishes what the cache holds of a saved unit that is not
+  indexed now (issue #97): it is left out of the loaded index and forgotten
+  in the store, with no rebuild, unless it shares paths with a unit indexed
+  now (`leaves_whole`).
 - Drives that come and go (issue #94, user decisions 2026-11-25): the
   scanner polls the drive letters and tells volumes apart by identity, not
   letter; a probe that fails says nothing, and a volume is gone only when

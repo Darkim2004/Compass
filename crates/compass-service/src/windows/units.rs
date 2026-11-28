@@ -59,6 +59,18 @@ pub(super) fn unit_of<'a>(units: &'a [Unit], path: &Path) -> Option<&'a Unit> {
     units.iter().find(|unit| unit.contains(path))
 }
 
+/// Whether the saved unit `key` can leave the index whole, now that `units`
+/// are what is indexed (issue #97): it is none of them, and no volume of
+/// theirs lies under it or holds it (a volume mounted in a folder of
+/// another, a share under another), so nothing of theirs is under its key.
+pub(super) fn leaves_whole(key: &str, units: &[Unit]) -> bool {
+    let key = Path::new(key);
+    units.iter().all(|unit| {
+        let volume = Path::new(&unit.key);
+        !path_is_under(key, volume) && !path_is_under(volume, key)
+    })
+}
+
 /// The exclusions that matter to `unit`: those under one of its roots, and
 /// those holding one (which leave it out altogether).
 pub(super) fn exclusions_of<'a>(unit: &Unit, exclusions: &'a [PathBuf]) -> Vec<&'a PathBuf> {
@@ -119,6 +131,21 @@ mod tests {
         );
         // On the volume, but under none of its roots.
         assert_eq!(unit_of(&units, Path::new("C:\\Windows")), None);
+    }
+
+    #[test]
+    fn a_saved_unit_leaves_whole_only_when_no_unit_indexed_now_shares_its_paths() {
+        let units = group(&paths(&["C:\\Users", "\\\\server\\share\\a"]), drive);
+        assert!(leaves_whole("d:", &units));
+        assert!(leaves_whole("//server/share/b", &units));
+        // Indexed now, under another spelling.
+        assert!(!leaves_whole("C:", &units));
+        // Under a volume indexed now, though not under its roots: a volume
+        // mounted in a folder.
+        assert!(!leaves_whole("c:/mnt/vol", &units));
+        // Holding one indexed now.
+        assert!(!leaves_whole("//server/share", &units));
+        assert!(leaves_whole("c:", &[]));
     }
 
     #[test]
