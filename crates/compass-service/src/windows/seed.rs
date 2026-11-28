@@ -247,10 +247,17 @@ fn keep(
     };
     let mut copied = 0usize;
     let live = read_index(&live);
-    // What is staged there stays hidden here (issue #39).
+    // What is staged of a unit kept stays hidden here (issue #39); a unit
+    // scanned is served as the scan reads it.
     let mut index = SearchIndex::default();
     for hidden in live.hidden() {
-        index.hide(hidden);
+        if units.iter().any(|unit| {
+            unit.roots
+                .iter()
+                .any(|root| path_is_under(Path::new(hidden), root))
+        }) {
+            index.hide(hidden);
+        }
     }
     index.extend(
         live.active_entries()
@@ -963,6 +970,14 @@ mod tests {
             });
         }
         let full_scan = shared.read().unwrap().status().last_full_scan_unix;
+        // Both staged (issue #39): the one scanned is served as it is read,
+        // the one kept stays hidden.
+        {
+            let index = shared.read().unwrap().index_cell();
+            let mut index = write_index(&index);
+            index.hide(&a.to_string_lossy());
+            index.hide(&b.to_string_lossy());
+        }
         let cancel = AtomicBool::new(false);
         let roots = vec![a.clone(), b.clone()];
         let scope = Scope {
@@ -999,6 +1014,11 @@ mod tests {
         assert!(journals.is_empty());
 
         let state = shared.read().unwrap();
+        let hidden: Vec<String> = state.index().hidden().to_vec();
+        assert_eq!(
+            hidden,
+            [compass_core::path_identity_key(&b.to_string_lossy())]
+        );
         let mut indexed: Vec<String> = state
             .index()
             .active_entries()
