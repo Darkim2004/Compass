@@ -1178,3 +1178,27 @@ the oldest ones, which it deletes as it writes new ones; it did so often after
 the clock changes) were listed before the rebuild and deleted before it read
 them. Afterwards the live index and the disk listed the same 137 files in
 that folder, four times over a minute.
+
+### Reading through a letter only on positive evidence (2026-11-28)
+
+`s9-hotplug.ps1` and `s10-parked.ps1` again, on three builds of the review
+fixes (scans, journal batches, retries and watcher changes committed only
+while the letter positively holds the volume; scans held for the drive
+probes). Every check passed on each, with no `scan.failed`,
+`journal.read_failed` or error in the service log, and the times were those
+above: departures noticed in 5 to 7 s, E: resumed in 0.1 to 0.16 s, B:
+parked in 1.6 s and resumed in 2.4 to 2.5 s, G: (exFAT) scanned in 3.6 s
+with a file made after it came back found, a full rebuild in 33 to 39 s.
+Compared with a rebuild, the index differed only in the folder modified
+times of E: and F: (as above) and in system files on C: that changed during
+the runs.
+
+One correction to the run above: E: and F: swapping letters resume only
+from a file parked under the letter each comes to. With the `parked` folder
+empty at the start, the first swap scanned both (3.8 s for the two) and the
+swap back resumed both; the earlier run had found files that previous runs
+had parked.
+
+None of these scenarios reached the paths that only a race does (a scan or a
+journal batch that ends unconfirmed, held work released by a later probe,
+scans deferred while a unit may still be parked); unit tests cover those.
