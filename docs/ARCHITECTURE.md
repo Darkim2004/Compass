@@ -1415,7 +1415,8 @@ before anything moves. The import replaces in one transaction whatever the
 store holds under the unit's paths and of its key's names, so nothing of a
 volume that had the letter meanwhile stays beside it; from another letter,
 every key, path and volume name is moved to the new letter as it is copied
-(`Store::import_volume_as`), and the note is written under the new key. A
+(`Store::import_volume_as`), and the note is written under the new key. The
+file is deleted only once the resume is accepted. A
 failed import keeps the file and is not taken for a fault of `index.db`,
 since it may be the file's; the unit is then scanned. A live resume marks the
 unit replaying before its first entry is searchable, and a stop while its
@@ -1470,11 +1471,12 @@ reads):
    into its tree (`load_tree`, under the unit's own key), the unit counts as
    scanned with its denied paths (`State::resume_unit`) and, once its
    letter is checked again to hold the same volume, its journal is
-   replayed; a volume that changed meanwhile leaves the index again and is
-   parked anew from the store. (Its entries are searchable while they load,
-   so a drive swapped during those seconds is served under the wrong letter
-   until that check.) Otherwise the unit is scanned on its own, and the
-   parked file is kept; a replaced one departs and arrives. A remounted one keeps its journal
+   replayed, and only then is the parked file deleted. Each batch goes in
+   only after its letter is checked to hold the volume, so a drive swapped
+   while it loads is served for at most one batch; a volume that changed
+   leaves the index again, and its parked file stays to resume from.
+   Otherwise the unit is scanned on its own, and the parked file is kept;
+   a replaced one departs and arrives. A remounted one keeps its journal
    when the journal still holds every record since its position
    (`VolumeJournal::continued_by`); otherwise, and always for a watched
    one, whose watch is armed anew first (`WatchSet::rearm`), it is scanned.
@@ -1929,10 +1931,14 @@ Then what was parked of a volume that is here now goes back into the store
 when it can be resumed (`parked_refusal`, §5.5 `parked.rs`), found by its
 fingerprint on whatever letter it was parked from, so a volume that moved
 to another letter, or two that swapped letters, resume on their new ones.
-The parked volumes past their age or the budget are deleted before and
-after. `load_into` then loads only the rows under the resumed units' roots
+A file read back stays until its unit is resumed (`StartPlan::unparked`),
+so a resume that fails leaves it to try again. The parked volumes past
+their age or the budget are deleted before and after. `load_into` then
+loads only the rows under the resumed units' roots
 (`Store::load_index_under_while`; an entry of a volume mounted in a folder
-of another is that volume's, `owner_of`) and publishes them. A saved unit
+of another is that volume's, `owner_of`), reads each resumed unit's
+identity again (`still_its_volume`), drops one whose letter does not hold
+it any more, and publishes the rest. A saved unit
 that is not indexed now is forgotten in the store after the publish (issue
 #97), so no rebuild is needed to drop it, unless it shares paths with a
 unit indexed now (a volume mounted in a folder of one, a share under
