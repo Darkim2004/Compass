@@ -185,17 +185,20 @@ impl DriveMonitor {
                     seen.missed = true;
                     seen.confirmed = false;
                 }
-                Some((root, mut found)) => {
-                    // Read in full, or with no GUID to read (a SUBST drive).
-                    let read = found.guid.is_some()
-                        || seen
+                // A GUID that could not be read this time says nothing (issue
+                // #39): who was seen there stays, unconfirmed, and so does a
+                // miss before it, for a read in full to tell.
+                Some((_, found))
+                    if found.guid.is_none()
+                        && seen
                             .identity
                             .as_ref()
-                            .is_some_and(|known| known.guid.is_none());
-                    // A GUID that could not be read this time is not another.
-                    if found.guid.is_none() {
-                        found.guid = seen.identity.as_ref().and_then(|known| known.guid.clone());
-                    }
+                            .is_some_and(|known| known.guid.is_some()) =>
+                {
+                    seen.confirmed = false;
+                }
+                // Read in full, or with no GUID to read (a SUBST drive).
+                Some((root, found)) => {
                     let change = match &seen.identity {
                         Some(known) if !same_volume(known, &found) => {
                             Some(Change::Replaced(root.clone()))
@@ -215,7 +218,7 @@ impl DriveMonitor {
                         root,
                         identity: Some(found),
                         missed: false,
-                        confirmed: read,
+                        confirmed: true,
                     };
                 }
             }
@@ -281,7 +284,10 @@ impl DriveMonitor {
             return false;
         };
         match mount(&volume, false) {
-            Mount::Mounted(now) => !same_volume(known, &with_known_guid(now, known)),
+            // A GUID that cannot be read now is no evidence of another one.
+            Mount::Mounted(now) => {
+                (now.guid.is_some() || known.guid.is_none()) && !same_volume(known, &now)
+            }
             Mount::Absent | Mount::Unknown(_) => false,
         }
     }
@@ -311,15 +317,6 @@ impl DriveMonitor {
     fn fingerprint(&self, root: &Path) -> Option<Fingerprint> {
         let volume = volume_root(root).ok()?;
         Fingerprint::of(self.seen.get(&identity(&volume))?.identity.as_ref()?)
-    }
-}
-
-/// `now`, with the GUID of `known` when its own could not be read: not
-/// being able to read it does not make it another volume.
-fn with_known_guid(now: VolumeIdentity, known: &VolumeIdentity) -> VolumeIdentity {
-    VolumeIdentity {
-        guid: now.guid.or_else(|| known.guid.clone()),
-        ..now
     }
 }
 
@@ -559,23 +556,22 @@ pub(super) enum Verdict {
 }
 
 impl Fingerprint {
-    /// The identity of `found`, or `None` when it has no GUID read.
+    /// The identity of `found`, or `None` when it has no GUID read. The
+    /// GUID is kept in lower case, so fingerprints compare as they are.
     pub(super) fn of(found: &VolumeIdentity) -> Option<Self> {
         Some(Self {
-            guid: found.guid.clone()?,
+            guid: found.guid.as_ref()?.to_ascii_lowercase(),
             serial: found.serial,
         })
     }
 
-    /// Whether `now` is this volume. The serial is read with the root
-    /// itself, so a different one is evidence even when the GUID could
-    /// not be read.
+    /// Whether `now` is this volume: only both values read now say so, or
+    /// say it is another (user decision, 2026-11-28).
     pub(super) fn verdict(&self, now: &VolumeIdentity) -> Verdict {
-        if now.serial != self.serial {
-            return Verdict::Other;
-        }
         match &now.guid {
-            Some(guid) if guid.eq_ignore_ascii_case(&self.guid) => Verdict::Same,
+            Some(guid) if guid.eq_ignore_ascii_case(&self.guid) && now.serial == self.serial => {
+                Verdict::Same
+            }
             Some(_) => Verdict::Other,
             None => Verdict::Unknown,
         }
@@ -584,9 +580,9 @@ impl Fingerprint {
 
 /// Whether two identities are of one volume: the same `Fingerprint` (or, for
 /// volumes without a GUID, none on either and the same serial) and the
-/// same root directory. A GUID that cannot be read now is no match here;
-/// the monitor fills it in from what it knew before comparing
-/// (`with_known_guid`), as no evidence of another volume.
+/// same root directory. A GUID that cannot be read now is no match here,
+/// and no evidence of another volume either: the monitor keeps the identity
+/// it knew (`observe`), and `replaced` says nothing.
 fn same_volume(before: &VolumeIdentity, now: &VolumeIdentity) -> bool {
     let volume = match Fingerprint::of(before) {
         Some(known) => known.verdict(now) == Verdict::Same,
@@ -642,12 +638,14 @@ mod tests {
             ..e.clone()
         };
         assert_eq!(saved.verdict(&unread), Verdict::Unknown);
-        // A serial read now is evidence without the GUID.
+        // Only both values read say anything (user decision, 2026-11-28).
         let unread_reformatted = VolumeIdentity {
             guid: None,
             ..reformatted.clone()
         };
-        assert_eq!(saved.verdict(&unread_reformatted), Verdict::Other);
+        assert_eq!(saved.verdict(&unread_reformatted), Verdict::Unknown);
+        let shouted = Fingerprint::of(&upper).unwrap();
+        assert_eq!(shouted, saved, "kept in lower case");
         // The journal is not the identity: one created again on the same
         // volume leaves it the same.
         let recreated = volume("e", JournalState::Active(3));
@@ -674,14 +672,17 @@ mod tests {
             monitor.observe(mounted(&[("E:\\", &reformatted)])),
             [Change::Replaced(PathBuf::from("E:\\"))]
         );
-        // Even when the GUID cannot be read: the serial is.
+        // Not while its GUID cannot be read: that says nothing, and who was
+        // seen there stays until a read in full tells.
         let mut monitor = DriveMonitor::new(mounted(&[("E:\\", &e)]).unwrap().mounted);
         let unread = VolumeIdentity {
             guid: None,
-            ..reformatted
+            ..reformatted.clone()
         };
+        assert!(monitor.observe(mounted(&[("E:\\", &unread)])).is_empty());
+        assert!(!monitor.confirms(Path::new("E:\\")));
         assert_eq!(
-            monitor.observe(mounted(&[("E:\\", &unread)])),
+            monitor.observe(mounted(&[("E:\\", &reformatted)])),
             [Change::Replaced(PathBuf::from("E:\\"))]
         );
     }
@@ -785,7 +786,6 @@ mod tests {
         };
         assert!(same_volume(&e, &e));
         assert!(!same_volume(&e, &unread));
-        assert!(same_volume(&e, &with_known_guid(unread, &e)));
     }
 
     #[test]

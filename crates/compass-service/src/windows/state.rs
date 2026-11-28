@@ -305,6 +305,8 @@ impl State {
     pub(super) fn resume_unit(&mut self, unit: Unit, recovery: Vec<Condition>) {
         let key = unit.key.clone();
         self.arrive(unit);
+        // Waited for a probe to find its volume, which it did.
+        self.awaiting.remove(&key);
         self.scans.insert(
             key,
             UnitScan {

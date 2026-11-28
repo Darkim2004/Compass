@@ -497,6 +497,31 @@ impl Persistence {
         parked.is_ok()
     }
 
+    /// `park_unit` for a unit whose volume could not be told at start
+    /// (issue #39): nothing says it is gone or another, so when it cannot be
+    /// parked it stays in the store as it is, not served, instead of being
+    /// forgotten. Returns whether it was parked.
+    pub(super) fn park_unit_keeping(
+        &mut self,
+        key: &str,
+        roots: &[PathBuf],
+        note: &UnitNote,
+        departed_unix: i64,
+    ) -> bool {
+        match self.export_unit(key, roots, note, departed_unix) {
+            Ok(()) => {
+                self.forget_unit(key, roots);
+                true
+            }
+            Err(error) => {
+                log::info(&format!(
+                    "{key} cannot be parked, and stays in the store unserved: {error:#}"
+                ));
+                false
+            }
+        }
+    }
+
     fn export_unit(
         &mut self,
         key: &str,
@@ -951,6 +976,37 @@ mod tests {
             full_scan_unix: None,
             recovery: &[],
         }
+    }
+
+    /// A unit whose volume could not be told, and that cannot be parked,
+    /// stays in the store (issue #39): nothing says it is gone. One that
+    /// departed is forgotten either way, as before.
+    #[test]
+    fn a_unit_that_cannot_be_parked_is_kept_unless_it_departed() {
+        let note = UnitNote {
+            scope: "e".into(),
+            resumable: true,
+            volume: None,
+        };
+        let checkpoint = Checkpoint {
+            volume: "e:".into(),
+            root_id: 5,
+            journal_id: 2,
+            next_usn: 64,
+        };
+        // In memory: there is no folder to park in.
+        let mut persistence = Persistence::new(Store::in_memory().unwrap());
+        let units = UnitNotes::from([("e:".to_owned(), note.clone())]);
+        persistence.save_for_test(vec![entry("E:\\a.txt")], &[checkpoint], &units);
+        let roots = [PathBuf::from("E:\\")];
+        assert!(!persistence.park_unit_keeping("e:", &roots, &note, 1_800_000_000));
+        assert!(persistence.saved().unwrap().units.contains_key("e:"));
+        assert_eq!(
+            persistence.store().unwrap().load_entries().unwrap().len(),
+            1
+        );
+        assert!(!persistence.park_unit("e:", &roots, &note, 1_800_000_000));
+        assert!(persistence.saved().unwrap().units.is_empty());
     }
 
     /// Notes saved before the volume's identity was kept (issue #39) read as
