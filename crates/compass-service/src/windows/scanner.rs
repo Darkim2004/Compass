@@ -2,7 +2,7 @@
 
 use super::config::Roots;
 use super::delta::{rescan_into, Delta};
-use super::drives::{Attached, Change, DRIVE_POLL_INTERVAL};
+use super::drives::{Attached, Change, Fingerprint, Found, Verdict, DRIVE_POLL_INTERVAL};
 use super::journal::{record_journal_counts, replay_journal, VolumeJournal};
 use super::parked;
 use super::persistence::{commit_delta, Persistence, Saved, UnitNote, UnitNotes};
@@ -14,10 +14,10 @@ use super::watch::{watch_targets, WatchSet, WatchSignal};
 use crate::log;
 use anyhow::{Context, Result};
 use compass_core::condition::code;
-use compass_core::Condition;
+use compass_core::{Checkpoint, Condition};
 use compass_windows::{
-    file_reference_number, query_usn_cursor, query_usn_journal, unreadable, volume_identity,
-    volume_root, UsnCursor,
+    query_usn_cursor, query_usn_journal, unreadable, volume_identity, volume_root, JournalState,
+    UsnCursor, UsnJournal, VolumeIdentity,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -84,12 +84,23 @@ pub(super) fn start_scanner(
             let _ = std::fs::remove_file(data_directory.join("usn-cursors.json"));
             // First of all, serve what the previous run left in the cache.
             let mut persistence = persistence;
-            // Drives gone or back since the last run, before their entries
-            // would be served (issue #94).
-            settle_parked(&mut persistence, &units, &exclusions, ntfs_enabled, &stop);
+            // Drives gone, back or replaced since the last run, and which
+            // units carry on, before any entry is served (issues #39, #94).
+            let Some(plan) = plan_start(
+                &mut persistence,
+                &units,
+                &exclusions,
+                ntfs_enabled,
+                &StartProbe::of(&attached),
+                &stop,
+            ) else {
+                return;
+            };
             let stop_requested = Arc::clone(&stop);
-            // Without the units not indexed any more (issue #97).
-            if !persistence.load_into(&shared, &units, || !stop_requested.load(Ordering::SeqCst)) {
+            // Only what is resumed (issues #39, #97).
+            if !persistence.load_into(&shared, &units, &plan.resuming, || {
+                !stop_requested.load(Ordering::SeqCst)
+            }) {
                 return;
             }
             let coverage = OwnedScope {
@@ -116,10 +127,11 @@ pub(super) fn start_scanner(
                 parkable: BTreeMap::new(),
                 deferred: None,
                 deferred_reasons: Vec::new(),
+                unverified: BTreeMap::new(),
             };
             // Then carry on from where the previous run stopped on each
-            // volume the cache allows it for, and scan the others.
-            let (journals, scan) = scanner.resume();
+            // volume the plan resumes, and scan the others.
+            let (journals, scan) = scanner.resume(plan);
             if scanner.stopping() {
                 return;
             }
@@ -169,7 +181,19 @@ struct Scanner {
     /// Why the scans held back were asked for (a journal that could not be
     /// read), given with the scan that runs them.
     deferred_reasons: Vec<String>,
+    /// The units parked at start because who was on their letter could
+    /// not be told (`StartPlan::unverified`), with until when they wait:
+    /// neither scanned nor served until a poll positively finds their
+    /// volume, which resumes them from where they were parked, or another
+    /// one, which has them scanned. Past `UNVERIFIED_PATIENCE` they are
+    /// scanned anyway, so a letter that cannot be read for good is not left
+    /// unindexed.
+    unverified: BTreeMap<String, Instant>,
 }
+
+/// How long a unit whose volume could not be told at start waits for a
+/// poll to tell it (`Scanner::unverified`) before it is scanned.
+const UNVERIFIED_PATIENCE: Duration = Duration::from_secs(60);
 
 /// How long scans wait for the drive polls to settle a unit that may be
 /// parked (`Scanner::parkable`): long enough for a departure to be
@@ -369,8 +393,20 @@ impl Scanner {
     /// from where that run stopped, which brings in everything that changed
     /// since, including while no host was running. Returns the journals
     /// resumed, and what is to be scanned: every unit that cannot be resumed
-    /// (see `resume_unit`), or everything when none can.
-    fn resume(&mut self) -> (Vec<VolumeJournal>, Option<Plan>) {
+    /// (see `resume_unit`), or everything when none can. Only the units
+    /// `plan` resumes are tried: the cached entries of no other were
+    /// published (`Persistence::load_into`). Those it found unverified wait
+    /// for the drive polls (`unverified`).
+    fn resume(&mut self, plan: StartPlan) -> (Vec<VolumeJournal>, Option<Plan>) {
+        let until = Instant::now() + UNVERIFIED_PATIENCE;
+        self.unverified = plan
+            .unverified
+            .iter()
+            .map(|key| (key.clone(), until))
+            .collect();
+        if !self.unverified.is_empty() {
+            self.next_drive_poll = Instant::now();
+        }
         if !self.ntfs_enabled {
             return (Vec::new(), Some(Plan::All));
         }
@@ -384,7 +420,14 @@ impl Scanner {
         };
         let mut journals = Vec::new();
         let mut rest = BTreeSet::new();
+        let mut failed = Vec::new();
         for unit in &self.units {
+            if !plan.resuming.contains(&unit.key) {
+                if !self.unverified.contains_key(&unit.key) {
+                    rest.insert(unit.key.clone());
+                }
+                continue;
+            }
             let note = scope_note(unit, &self.coverage.exclusions, true);
             match resume_unit(
                 &mut self.persistence,
@@ -401,9 +444,38 @@ impl Scanner {
                         unit.volume.display()
                     ));
                     rest.insert(unit.key.clone());
+                    failed.push(unit.clone());
                 }
                 // Stopping.
                 Err(None) => return (Vec::new(), None),
+            }
+        }
+        if !failed.is_empty() {
+            // Published, but not resumed after all: not served while it is
+            // scanned (issue #39), and neither is a unit resumed under it (a
+            // volume mounted in one of its folders), whose entries go with
+            // its subtree.
+            let mut index = write_index(&index);
+            let under_failed = |key: &str| {
+                failed.iter().any(|unit| {
+                    unit.roots
+                        .iter()
+                        .any(|root| path_is_under(Path::new(key), root))
+                })
+            };
+            journals.retain(|journal| {
+                let key = VolumeJournal::volume_key(journal.volume());
+                if !under_failed(&key) {
+                    return true;
+                }
+                index.forget_volume(journal.volume_id());
+                rest.insert(key);
+                false
+            });
+            for unit in &failed {
+                for root in &unit.roots {
+                    index.delete_subtree(&root.to_string_lossy());
+                }
             }
         }
         let departed: Vec<&String> = saved
@@ -449,6 +521,9 @@ impl Scanner {
         self.watches.sync(&targets, &[], &self.shared);
         if let Ok(mut state) = self.shared.write() {
             state.resume(saved.full_scan_unix, recovery, &resumed);
+            for key in &resumed {
+                state.set_fingerprint(key, plan.fingerprints.get(key).cloned());
+            }
         }
         let scan = (!rest.is_empty() || !departed.is_empty()).then_some(Plan::Units(rest));
         (journals, scan)
@@ -621,6 +696,18 @@ impl Scanner {
     fn hold_back(&mut self, scan: &mut Option<Plan>) {
         if let Some(deferred) = self.deferred.take() {
             Plan::add(scan, deferred);
+        }
+        // Not scanned until the polls tell who is on their letter, or their
+        // wait ends (`unverified`, issue #39).
+        if let (false, Some(plan)) = (self.unverified.is_empty(), scan.as_ref()) {
+            let asked_nothing = *plan == Plan::Units(BTreeSet::new());
+            let keys: BTreeSet<String> = self
+                .units
+                .iter()
+                .filter(|unit| plan.covers(&unit.key) && !self.unverified.contains_key(&unit.key))
+                .map(|unit| unit.key.clone())
+                .collect();
+            *scan = (asked_nothing || !keys.is_empty()).then_some(Plan::Units(keys));
         }
         let Some(plan) = scan.as_ref() else {
             return;
@@ -941,7 +1028,55 @@ impl Scanner {
         if !found.is_empty() {
             Plan::add(&mut plan, Plan::Units(found));
         }
+        if let Some(more) = self.settle_unverified(journals) {
+            Plan::add(&mut plan, more);
+        }
         plan
+    }
+
+    /// The units parked at start because who was on their letter could not
+    /// be told (`unverified`), once a poll positively finds a volume there,
+    /// whatever changed, or their wait ends: resumed from where they were
+    /// parked when it is their volume (`resume_parked`), scanned otherwise.
+    /// Returns what is to be scanned.
+    fn settle_unverified(&mut self, journals: &mut Vec<VolumeJournal>) -> Option<Plan> {
+        let now = Instant::now();
+        let ready: Vec<Unit> = self
+            .units
+            .iter()
+            .filter(|unit| {
+                self.unverified
+                    .get(&unit.key)
+                    .is_some_and(|until| now >= *until || self.attached.confirms(&unit.volume))
+            })
+            .cloned()
+            .collect();
+        let mut scan = BTreeSet::new();
+        for unit in ready {
+            self.unverified.remove(&unit.key);
+            match self.resume_parked(&unit) {
+                Ok(journal) => {
+                    log::info(&format!(
+                        "{} is its volume; resumed from where it was parked at start",
+                        unit.volume.display()
+                    ));
+                    journals.push(journal);
+                    self.resumed = true;
+                    let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
+                    self.watches.sync(&targets, &[], &self.shared);
+                }
+                Err(why) => {
+                    log::info(&format!(
+                        "{} is scanned{}",
+                        unit.volume.display(),
+                        why.map(|why| format!(": not resumed from where it was parked ({why})"))
+                            .unwrap_or_default()
+                    ));
+                    scan.insert(unit.key);
+                }
+            }
+        }
+        (!scan.is_empty()).then_some(Plan::Units(scan))
     }
 
     /// The volume at `volume` (a drive root) went away: its unit leaves
@@ -955,6 +1090,8 @@ impl Scanner {
         let unit = self.units.remove(at);
         self.coverage.roots.retain(|root| !unit.contains(root));
         self.suspended.remove(&key);
+        // Still parked from the start: it stays parked.
+        self.unverified.remove(&key);
         // Not scanned: it is not there. What comes on its letter is decided
         // on its own (`arrive`).
         self.held.remove(&key);
@@ -1096,7 +1233,11 @@ impl Scanner {
             journal_id: parked.checkpoint.journal_id,
             next_usn: parked.checkpoint.next_usn,
         };
-        if let Some(refused) = parked_refusal(unit, &parked, &journal, &self.coverage.exclusions) {
+        let now = volume_identity(&unit.volume, false)
+            .map_err(|_| Some("its root cannot be read now".to_owned()))?;
+        if let Some(refused) =
+            parked_refusal(unit, &parked, &journal, &now, &self.coverage.exclusions)
+        {
             if let Refusal::Never(_) = refused {
                 parked::remove(&parked.path);
             }
@@ -1175,6 +1316,12 @@ impl Scanner {
             unit.volume.display(),
             started.elapsed()
         ));
+        // Verified just now (`parked_refusal`); a file parked before
+        // fingerprints were kept gets the one read.
+        let fingerprint = parked.note.volume.clone().or_else(|| Fingerprint::of(&now));
+        if let Ok(mut state) = self.shared.write() {
+            state.set_fingerprint(&unit.key, fingerprint);
+        }
         Ok(VolumeJournal::resumed(volume, cursor, tree))
     }
 
@@ -1185,6 +1332,11 @@ impl Scanner {
     /// may have ended with the volume, and scanned.
     fn remounted(&mut self, volume: &Path, journals: &[VolumeJournal]) -> Option<Plan> {
         let key = identity(volume);
+        // Its volume could not be told at start: `follow_drives` resumes or
+        // scans it once a poll tells it.
+        if self.unverified.contains_key(&key) {
+            return None;
+        }
         let unit = self.units.iter().find(|unit| unit.key == key)?.clone();
         let scan = Some(Plan::Units(BTreeSet::from([key.clone()])));
         let journal = journals
@@ -1385,77 +1537,183 @@ impl Scanner {
     }
 }
 
-/// Before the cached index is loaded (issue #94): what the store holds of
-/// a volume that is not on its letter any more (gone, or another volume
-/// there) is parked, so its entries are neither served nor lost, if a start
-/// could resume it; and what was parked of a volume that is here again goes
-/// back into the store, so the start resumes it like any other (`resume`).
-/// The parked volumes past their age or the budget are deleted first, and
-/// once more after parking. A parked volume goes back only when it could be
-/// resumed (`parked_refusal`), or its entries would be served by this start
-/// before the resume refused them. The foreground host never resumes, so it
-/// parks nothing.
-fn settle_parked(
+/// What a start does with what the store holds, decided before any of it
+/// is published (`plan_start`).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StartPlan {
+    /// The units to resume from the store, whose cached entries are
+    /// published (`Persistence::load_into`).
+    resuming: BTreeSet<String>,
+    /// Who the volume of each of them is, verified on its letter.
+    fingerprints: BTreeMap<String, Fingerprint>,
+    /// The units indexed now that were parked because who is on their letter
+    /// could not be told (issue #39): resumed from where they were parked
+    /// once a probe positively finds their volume, or scanned after a while
+    /// (`Scanner::unverified`).
+    unverified: BTreeSet<String>,
+}
+
+/// How a start reads the drives, given apart so tests can say what is on a
+/// letter.
+struct StartProbe<'a> {
+    /// What is on the letter of a drive root (`Attached::found`).
+    found: Box<dyn Fn(&Path) -> Found + 'a>,
+    /// The change journal of the volume at a drive root.
+    journal: JournalProbe<'a>,
+}
+
+/// How `StartProbe` reads the change journal of the volume at a drive root.
+type JournalProbe<'a> = Box<dyn Fn(&Path) -> Option<UsnJournal> + 'a>;
+
+impl StartProbe<'_> {
+    /// The probe of a real start, through `attached`.
+    fn of(attached: &Attached) -> StartProbe<'_> {
+        StartProbe {
+            found: Box::new(|root| attached.found(root)),
+            journal: Box::new(|root| query_usn_journal(root).ok()),
+        }
+    }
+}
+
+/// Where a saved unit on a drive letter stands at a start, from what is on
+/// its letter now (issue #39).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// Its volume is on its letter.
+    Here,
+    /// Another volume is: its serial or GUID differs, or, for a note saved
+    /// before identities were kept, its journal or root ID.
+    Replaced,
+    /// Nothing usable is on its letter.
+    Gone,
+    /// Nothing says either way: the letter or the GUID could not be read.
+    Unknown,
+}
+
+/// Where the saved unit `note` stands with `found` on its letter. A note
+/// saved before identities were kept has the checks of that time: the
+/// journal and the root ID saved with its `checkpoint`.
+fn standing(note: &UnitNote, checkpoint: Option<&Checkpoint>, found: &Found) -> Standing {
+    let now = match found {
+        Found::Mounted(now) => now,
+        Found::Absent => return Standing::Gone,
+        Found::Unclear => return Standing::Unknown,
+    };
+    match &note.volume {
+        Some(saved) => match saved.verdict(now) {
+            Verdict::Same => Standing::Here,
+            Verdict::Other => Standing::Replaced,
+            Verdict::Unknown => Standing::Unknown,
+        },
+        None => match (checkpoint, &now.journal) {
+            (_, JournalState::Unknown(_)) => Standing::Unknown,
+            (Some(saved), JournalState::Active(journal))
+                if *journal == saved.journal_id && now.root_id == saved.root_id =>
+            {
+                Standing::Here
+            }
+            _ => Standing::Replaced,
+        },
+    }
+}
+
+/// Before the cached index is loaded: decide which units the start
+/// resumes, the only ones whose cached entries it publishes (user decision,
+/// 2026-11-28, issue #39), and settle what the store holds of the others.
+/// `None` when stopping.
+///
+/// For each saved unit on a drive letter, by what is on the letter now
+/// (`standing`):
+///
+/// - its volume (`Here`): kept, and resumed if its note allows it, its scope
+///   is the same and its journal carries on; otherwise scanned, with
+///   nothing of it published;
+/// - another volume (`Replaced`): parked if a start could resume it,
+///   otherwise forgotten, so nothing of another volume stays;
+/// - none (`Gone`): parked if a start could resume it (issue #94);
+///   otherwise left to `load_into`, which forgets what is not indexed now;
+/// - unknown: parked if a start could resume it, and, if it is indexed now,
+///   `unverified`; never forgotten for it, since a probe that fails says
+///   nothing. One that could not be resumed anyway is scanned.
+///
+/// Then what was parked of a unit indexed now that is here again goes back
+/// into the store, so the start resumes it like any other (`resume`), when
+/// it could be resumed (`parked_refusal`). The parked volumes past their age
+/// or the budget are deleted first, and once more after. The foreground
+/// host never resumes, so it parks nothing.
+fn plan_start(
     persistence: &mut Persistence,
     units: &[Unit],
     exclusions: &[PathBuf],
     ntfs_enabled: bool,
+    probe: &StartProbe<'_>,
     stop: &AtomicBool,
-) {
-    if !ntfs_enabled {
-        return;
-    }
+) -> Option<StartPlan> {
+    let stopping = || stop.load(Ordering::SeqCst);
     let now = now_unix();
-    persistence.prune_parked(now);
-    let saved = persistence.saved();
-    let on_its_letter = |volume: &Path, journal_id: u64, root_id: u64| {
-        query_usn_journal(volume).is_ok_and(|journal| journal.journal_id == journal_id)
-            && file_reference_number(volume).ok() == Some(root_id)
-    };
-    let mut kept = BTreeSet::new();
-    if let Some(saved) = &saved {
+    let mut plan = StartPlan::default();
+    if ntfs_enabled {
+        persistence.prune_parked(now);
+    }
+    let mut here = BTreeSet::new();
+    if let Some(saved) = persistence.saved() {
         for (key, note) in &saved.units {
-            if stop.load(Ordering::SeqCst) {
-                return;
+            if stopping() {
+                return None;
             }
-            let Some(checkpoint) = saved.checkpoints.iter().find(|saved| saved.volume == *key)
-            else {
-                continue;
-            };
             if !parked::is_drive_key(key) {
+                here.insert(key.clone());
                 continue;
             }
             let volume = parked::volume_of(key);
-            if on_its_letter(&volume, checkpoint.journal_id, checkpoint.root_id) {
-                kept.insert(key.clone());
+            let checkpoint = saved.checkpoints.iter().find(|saved| saved.volume == *key);
+            let standing = standing(note, checkpoint, &(probe.found)(&volume));
+            if standing == Standing::Here {
+                here.insert(key.clone());
                 continue;
             }
-            if note.resumable
-                && persistence.park_unit(key, std::slice::from_ref(&volume), note, now)
-            {
+            let parks = ntfs_enabled && note.resumable && checkpoint.is_some();
+            if parks && persistence.park_unit(key, std::slice::from_ref(&volume), note, now) {
                 log::info(&format!(
-                    "{} is not here; what was saved of it is kept to resume from",
+                    "{}: {}; what was saved of it is kept to resume from",
+                    volume.display(),
+                    match standing {
+                        Standing::Replaced => "another volume is on its letter",
+                        Standing::Gone => "it is not here",
+                        _ => "who is on its letter cannot be told now",
+                    }
+                ));
+                if standing == Standing::Unknown && units.iter().any(|unit| unit.key == *key) {
+                    plan.unverified.insert(key.clone());
+                }
+            } else if standing == Standing::Replaced {
+                persistence.forget_unit(key, std::slice::from_ref(&volume));
+                log::info(&format!(
+                    "another volume is on {}; what was saved of the one before is dropped",
                     volume.display()
                 ));
             }
         }
     }
     for unit in units {
-        if stop.load(Ordering::SeqCst) {
-            return;
+        if stopping() {
+            return None;
         }
-        if kept.contains(&unit.key) {
+        if !ntfs_enabled || here.contains(&unit.key) || plan.unverified.contains(&unit.key) {
             continue;
         }
-        let (Ok(journal), Ok(volume)) =
-            (query_usn_journal(&unit.volume), volume_root(&unit.volume))
+        let Found::Mounted(found) = (probe.found)(&unit.volume) else {
+            continue;
+        };
+        let (Some(journal), Ok(volume)) =
+            ((probe.journal)(&unit.volume), volume_root(&unit.volume))
         else {
             continue;
         };
         let Some(parked) = persistence.find_parked(&unit.key, journal.journal_id, now) else {
             continue;
         };
-        if let Some(refused) = parked_refusal(unit, &parked, &journal, exclusions) {
+        if let Some(refused) = parked_refusal(unit, &parked, &journal, &found, exclusions) {
             log::info(&format!(
                 "{} is back, but not resumed from where it was parked: {}",
                 unit.volume.display(),
@@ -1469,17 +1727,114 @@ fn settle_parked(
         // In place of everything saved under the volume's paths, so nothing
         // of another volume stays beside it.
         match persistence.unpark(&parked, std::slice::from_ref(&volume)) {
-            Ok(()) => log::info(&format!(
-                "{} is back; what was parked of it is resumed from",
-                unit.volume.display()
-            )),
+            Ok(()) => {
+                log::info(&format!(
+                    "{} is back; what was parked of it is resumed from",
+                    unit.volume.display()
+                ));
+                here.insert(unit.key.clone());
+            }
             Err(error) => log::info(&format!(
                 "{} is back, but what was parked of it cannot be read back: {error:#}",
                 unit.volume.display()
             )),
         }
     }
-    persistence.prune_parked(now);
+    if ntfs_enabled {
+        persistence.prune_parked(now);
+    }
+    // What is resumed, now that the store holds what this start keeps.
+    let saved = persistence.saved();
+    for unit in units {
+        if stopping() {
+            return None;
+        }
+        let found = (probe.found)(&unit.volume);
+        let resumable = match &saved {
+            _ if !ntfs_enabled => Err("the foreground host does not resume"),
+            None => Err("nothing was saved that a start can carry on from"),
+            _ if !here.contains(&unit.key) => {
+                Err("its volume could not be told to be the one saved")
+            }
+            Some(saved) => start_resumable(saved, unit, exclusions, probe),
+        };
+        match resumable {
+            Ok(()) => {
+                plan.resuming.insert(unit.key.clone());
+                // A note saved before identities were kept gets the one its
+                // letter's checks just verified.
+                let fingerprint = saved
+                    .as_ref()
+                    .and_then(|saved| saved.units.get(&unit.key)?.volume.clone())
+                    .or_else(|| match &found {
+                        Found::Mounted(now) => Fingerprint::of(now),
+                        _ => None,
+                    });
+                if let Some(fingerprint) = fingerprint {
+                    plan.fingerprints.insert(unit.key.clone(), fingerprint);
+                }
+            }
+            Err(why) if !plan.unverified.contains(&unit.key) => log::info(&format!(
+                "not resuming {} from the saved index: {why}; it is scanned, and nothing saved of it is served meanwhile",
+                unit.volume.display()
+            )),
+            Err(_) => {}
+        }
+    }
+    Some(plan)
+}
+
+/// Why a start cannot resume `unit`, whose volume is on its letter, from
+/// `saved`, if it cannot: its note does not allow it, what is indexed on it
+/// changed, or its journal does not carry on from the saved position.
+/// `resume_unit` checks again, and reads the saved names.
+fn start_resumable(
+    saved: &Saved,
+    unit: &Unit,
+    exclusions: &[PathBuf],
+    probe: &StartProbe<'_>,
+) -> std::result::Result<(), &'static str> {
+    let note = saved
+        .units
+        .get(&unit.key)
+        .ok_or("it was not indexed before")?;
+    if note.scope != scope_note(unit, exclusions, true) {
+        return Err("its roots, its exclusions or the version changed");
+    }
+    if !note.resumable {
+        return Err("it was not left complete, or is not followed through a change journal");
+    }
+    let checkpoint = saved
+        .checkpoints
+        .iter()
+        .find(|saved| saved.volume == unit.key)
+        .ok_or("it has no saved journal position")?;
+    let journal = (probe.journal)(&unit.volume).ok_or("its change journal cannot be read")?;
+    let cursor = UsnCursor {
+        journal_id: checkpoint.journal_id,
+        next_usn: checkpoint.next_usn,
+    };
+    if !journal.continues(&cursor) {
+        return Err(
+            "its change journal was replaced, or no longer holds every change since the save",
+        );
+    }
+    Ok(())
+}
+
+/// Whether `now`, read on a unit's letter, is the volume whose state was
+/// saved with `fingerprint` and `root_id`: the same fingerprint (issue #39),
+/// or, for state saved before fingerprints were kept, the same root ID.
+fn saved_volume_is(
+    fingerprint: Option<&Fingerprint>,
+    root_id: u64,
+    now: &VolumeIdentity,
+) -> Verdict {
+    match fingerprint {
+        Some(saved) => saved.verdict(now),
+        None if now.root_id == root_id => Verdict::Same,
+        None => Verdict::Other,
+    }
 }
 
 /// Why a parked volume is not resumed from (`parked_refusal`).
@@ -1499,15 +1854,17 @@ impl Refusal {
     }
 }
 
-/// Why `parked` cannot be resumed from for `unit`, whose volume's journal is
-/// `journal` now, if it cannot: what is indexed on it changed, it was not
-/// left complete, its journal no longer holds every change since it was
-/// parked, or it is not the volume that was parked. A root that cannot be
-/// read now proves nothing, and is no reason to drop the parked state.
+/// Why `parked` cannot be resumed from for `unit`, whose volume is `now`
+/// with the journal `journal`, if it cannot: what is indexed on it changed,
+/// it was not left complete, its journal no longer holds every change since
+/// it was parked, or it is not the volume that was parked. A GUID that
+/// cannot be read now proves nothing, and is no reason to drop the parked
+/// state.
 fn parked_refusal(
     unit: &Unit,
     parked: &parked::Parked,
-    journal: &compass_windows::UsnJournal,
+    journal: &UsnJournal,
+    now: &VolumeIdentity,
     exclusions: &[PathBuf],
 ) -> Option<Refusal> {
     let cursor = UsnCursor {
@@ -1525,10 +1882,11 @@ fn parked_refusal(
             "its change journal no longer holds every change since it was parked",
         ))
     } else {
-        match file_reference_number(&unit.volume) {
-            Ok(root) if root == parked.checkpoint.root_id => None,
-            Ok(_) => Some(Refusal::Never("it is not the volume that was parked")),
-            Err(_) => Some(Refusal::NotNow("its root cannot be read now")),
+        match saved_volume_is(parked.note.volume.as_ref(), parked.checkpoint.root_id, now) {
+            Verdict::Same => None,
+            // Kept: the volume parked may still come back, on any letter.
+            Verdict::Other => Some(Refusal::NotNow("it is not the volume that was parked")),
+            Verdict::Unknown => Some(Refusal::NotNow("its volume GUID cannot be read now")),
         }
     }
 }
@@ -1576,7 +1934,8 @@ fn resume_unit(
             "its change journal was replaced, or no longer holds every change since the save",
         ));
     }
-    if file_reference_number(&volume).ok() != Some(checkpoint.root_id) {
+    let now = volume_identity(&volume, false).map_err(|_| Some("its root cannot be read"))?;
+    if saved_volume_is(saved_note.volume.as_ref(), checkpoint.root_id, &now) != Verdict::Same {
         return Err(Some("it is not the volume that was indexed"));
     }
     let tree = persistence
@@ -1785,7 +2144,204 @@ mod tests {
     use crate::windows::test_support::{rename_with_retry, TempDir};
     use crate::windows::units::units_of;
     use compass_core::{SearchRequest, Store};
+    use compass_windows::file_reference_number;
     use std::sync::RwLock;
+
+    /// The keys of `units`, as resumed.
+    fn keys(units: &[Unit]) -> BTreeSet<String> {
+        units.iter().map(|unit| unit.key.clone()).collect()
+    }
+
+    fn fingerprint(n: u32) -> Fingerprint {
+        Fingerprint {
+            guid: format!("\\\\?\\Volume{{{n:08x}-0000-0000-0000-000000000000}}\\"),
+            serial: n,
+        }
+    }
+
+    /// The volume `fingerprint(n)`, with the journal `journal`.
+    fn volume_numbered(n: u32, journal: u64) -> VolumeIdentity {
+        VolumeIdentity {
+            guid: Some(fingerprint(n).guid),
+            serial: n,
+            root_id: 5,
+            journal: JournalState::Active(journal),
+        }
+    }
+
+    /// What a start makes of each saved unit from what is on its letter
+    /// (issue #39, user decisions 2026-11-28): only a unit verified to be
+    /// its volume, whose journal carries on, is resumed, and only its
+    /// entries are served. Another volume on a letter has what was saved
+    /// parked, or dropped when it could not be resumed anyway; a letter that
+    /// cannot be told has it parked and waits, and drops nothing.
+    #[test]
+    fn a_start_resumes_and_serves_only_units_verified_on_their_letter() {
+        let temp = TempDir::new();
+        let mut persistence = Persistence::at(temp.0.join("index.db"));
+        let letters = ["e", "f", "g", "h", "i", "j", "k", "l", "m"];
+        let unit = |letter: &str| units_of(&[PathBuf::from(format!("{letter}:\\"))]).remove(0);
+        let number = |letter: &str| letters.iter().position(|l| *l == letter).unwrap() as u32 + 1;
+        let journal_of = |letter: &str| 10 + u64::from(number(letter));
+        let note = |letter: &str, resumable: bool| UnitNote {
+            // `m`'s roots or exclusions changed since (issue #101).
+            scope: match letter {
+                "m" => "roots and exclusions of before".into(),
+                _ => scope_note(&unit(letter), &[], true),
+            },
+            resumable,
+            // `l` was saved before identities were kept.
+            volume: (letter != "l").then(|| fingerprint(number(letter))),
+        };
+        let resumable: BTreeMap<&str, bool> = [
+            ("e", true),  // here, journal carries on: resumed
+            ("f", true),  // here, journal replaced: scanned
+            ("g", true),  // another volume: parked
+            ("h", false), // another volume: forgotten
+            ("i", true),  // cannot be told: parked, waits
+            ("j", false), // cannot be told: kept, scanned
+            ("k", true),  // gone, not indexed now: parked
+            ("l", true),  // saved before identities, checks hold: resumed
+            ("m", true),  // here, but its scope changed: scanned
+        ]
+        .into();
+        let units_saved: UnitNotes = letters
+            .iter()
+            .map(|letter| (unit(letter).key, note(letter, resumable[letter])))
+            .collect();
+        let checkpoints: Vec<Checkpoint> = letters
+            .iter()
+            .map(|letter| Checkpoint {
+                volume: unit(letter).key,
+                root_id: 5,
+                journal_id: journal_of(letter),
+                next_usn: 64,
+            })
+            .collect();
+        let entries = letters
+            .iter()
+            .map(|letter| crate::test_support::entry(&format!("{}:\\a.txt", letter.to_uppercase())))
+            .collect();
+        persistence.save_for_test(entries, &checkpoints, &units_saved);
+
+        let found = move |root: &Path| -> Found {
+            let letter = root.to_string_lossy()[..1].to_lowercase();
+            let n = number(&letter);
+            match letter.as_str() {
+                "e" | "f" | "l" | "m" => Found::Mounted(volume_numbered(n, 10 + u64::from(n))),
+                "g" | "h" => Found::Mounted(volume_numbered(n + 100, 99)),
+                "i" | "j" => Found::Unclear,
+                _ => Found::Absent,
+            }
+        };
+        let journal = move |root: &Path| -> Option<UsnJournal> {
+            let letter = root.to_string_lossy()[..1].to_lowercase();
+            let id = match letter.as_str() {
+                "f" => 77,
+                "g" | "h" => 99,
+                "i" | "j" | "k" => return None,
+                _ => 10 + u64::from(number(&letter)),
+            };
+            Some(UsnJournal {
+                journal_id: id,
+                first_usn: 0,
+                next_usn: 100,
+            })
+        };
+        let probe = StartProbe {
+            found: Box::new(found),
+            journal: Box::new(journal),
+        };
+        let indexed: Vec<Unit> = letters
+            .iter()
+            .filter(|letter| **letter != "k")
+            .map(|letter| unit(letter))
+            .collect();
+        let plan = plan_start(
+            &mut persistence,
+            &indexed,
+            &[],
+            true,
+            &probe,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.resuming,
+            BTreeSet::from([unit("e").key, unit("l").key])
+        );
+        assert_eq!(plan.unverified, BTreeSet::from([unit("i").key]));
+        // `l`'s, from its letter's checks, which just held.
+        assert_eq!(
+            plan.fingerprints,
+            BTreeMap::from([
+                (unit("e").key, fingerprint(number("e"))),
+                (unit("l").key, fingerprint(number("l"))),
+            ])
+        );
+        let saved = persistence.saved().unwrap();
+        let left: Vec<&str> = saved.units.keys().map(String::as_str).collect();
+        assert_eq!(left, ["e:", "f:", "j:", "l:", "m:"]);
+        let mut parked: Vec<String> = std::fs::read_dir(temp.0.join("parked"))
+            .unwrap()
+            .map(|file| file.unwrap().file_name().to_string_lossy()[..1].to_owned())
+            .collect();
+        parked.sort();
+        assert_eq!(parked, ["g", "i", "k"]);
+
+        // Only what is resumed is served.
+        let shared = Arc::new(RwLock::new(State::loading()));
+        assert!(persistence.load_into(&shared, &indexed, &plan.resuming, || true));
+        let state = shared.read().unwrap();
+        let mut served: Vec<String> = crate::windows::state::read_index(&state.index_cell())
+            .active_entries()
+            .map(|entry| entry.path)
+            .collect();
+        served.sort();
+        assert_eq!(served, ["E:\\a.txt", "L:\\a.txt"]);
+    }
+
+    #[test]
+    fn a_saved_unit_stands_by_its_fingerprint_or_by_the_checks_of_its_time() {
+        let saved = UnitNote {
+            scope: String::new(),
+            resumable: true,
+            volume: Some(fingerprint(1)),
+        };
+        let legacy = UnitNote {
+            volume: None,
+            ..saved.clone()
+        };
+        let checkpoint = Checkpoint {
+            volume: "e:".into(),
+            root_id: 5,
+            journal_id: 11,
+            next_usn: 64,
+        };
+        let here = Found::Mounted(volume_numbered(1, 11));
+        let recreated = Found::Mounted(volume_numbered(1, 12));
+        let other = Found::Mounted(volume_numbered(2, 11));
+        let unread = Found::Mounted(VolumeIdentity {
+            guid: None,
+            ..volume_numbered(1, 11)
+        });
+        let stand = |note: &UnitNote, found: &Found| standing(note, Some(&checkpoint), found);
+        assert_eq!(stand(&saved, &here), Standing::Here);
+        // A journal created again on the same volume leaves it the same.
+        assert_eq!(stand(&saved, &recreated), Standing::Here);
+        assert_eq!(stand(&saved, &other), Standing::Replaced);
+        assert_eq!(stand(&saved, &unread), Standing::Unknown);
+        assert_eq!(stand(&saved, &Found::Unclear), Standing::Unknown);
+        assert_eq!(stand(&saved, &Found::Absent), Standing::Gone);
+        // Before identities were kept: its journal and root ID.
+        assert_eq!(stand(&legacy, &here), Standing::Here);
+        assert_eq!(stand(&legacy, &recreated), Standing::Replaced);
+        let unknown_journal = Found::Mounted(VolumeIdentity {
+            journal: JournalState::Unknown("access denied".into()),
+            ..volume_numbered(1, 11)
+        });
+        assert_eq!(stand(&legacy, &unknown_journal), Standing::Unknown);
+    }
 
     #[test]
     fn each_denied_path_is_retried_an_hour_after_it_is_seen_then_daily() {
@@ -1986,7 +2542,7 @@ mod tests {
         // Second run: load, resume, replay.
         let shared = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path.clone());
-        assert!(persistence.load_into(&shared, &units, || true));
+        assert!(persistence.load_into(&shared, &units, &keys(&units), || true));
         let index = shared.read().unwrap().index_cell();
         let saved = persistence.saved().unwrap();
         assert_eq!(saved.full_scan_unix, Some(1_700_000_000));
@@ -2033,7 +2589,7 @@ mod tests {
         drop(persistence);
         let again = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path);
-        assert!(persistence.load_into(&again, &units, || true));
+        assert!(persistence.load_into(&again, &units, &keys(&units), || true));
         assert_eq!(
             again.read().unwrap().status().indexed_entries,
             indexed.len()
@@ -2141,7 +2697,7 @@ mod tests {
         // journal that cannot be read.
         let shared = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path.clone());
-        assert!(persistence.load_into(&shared, &units, || true));
+        assert!(persistence.load_into(&shared, &units, &keys(&units), || true));
         let index = shared.read().unwrap().index_cell();
         let saved = persistence.saved().unwrap();
         let journal = resume_unit(
@@ -2191,6 +2747,7 @@ mod tests {
             parkable: BTreeMap::new(),
             deferred: None,
             deferred_reasons: Vec::new(),
+            unverified: BTreeMap::new(),
         };
         let mut journals = vec![journal, lost];
         let (failed, err) = scanner
@@ -2210,7 +2767,7 @@ mod tests {
         // Reopened, the store holds what the healthy volume's journal gave.
         let again = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path);
-        assert!(persistence.load_into(&again, &units, || true));
+        assert!(persistence.load_into(&again, &units, &keys(&units), || true));
         let request = SearchRequest {
             query: Some("after.txt".into()),
             ..SearchRequest::default()
@@ -2287,6 +2844,7 @@ mod tests {
             parkable: BTreeMap::new(),
             deferred: None,
             deferred_reasons: Vec::new(),
+            unverified: BTreeMap::new(),
         };
         (scanner, shared)
     }

@@ -333,6 +333,22 @@ pub(super) struct Attached {
     drives: DriveMonitor,
     /// Listed units whose drive is not connected.
     pub(super) missing: Vec<Unit>,
+    /// Whether the drive letters could be listed at start: when they could
+    /// not, no letter says what is on it (`found`).
+    listed_at_start: bool,
+}
+
+/// What the last probe found on a drive letter, as far as telling a saved
+/// volume from another goes (issue #39).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Found {
+    /// A volume, read as `VolumeIdentity` says.
+    Mounted(VolumeIdentity),
+    /// Nothing usable is on the letter.
+    Absent,
+    /// No evidence either way: the letter could not be read, or the drives
+    /// could not be listed.
+    Unclear,
 }
 
 impl Attached {
@@ -352,7 +368,9 @@ impl Attached {
             }
             Roots::FixedDrives => (None, Eligible::FixedDrives),
         };
-        let drives = match probe(&eligible, with_journal) {
+        let probed = probe(&eligible, with_journal);
+        let listed_at_start = probed.is_ok();
+        let drives = match probed {
             Ok(probed) => {
                 // A letter that could not be read is tried, as before
                 // drives were followed: no evidence says it is not there.
@@ -390,8 +408,33 @@ impl Attached {
             with_journal,
             drives,
             missing,
+            listed_at_start,
         };
         (attached, units)
+    }
+
+    /// What is on the letter of `root` (a drive root): what the last probe
+    /// found, for a letter the polls follow, or what reading it now finds,
+    /// for one they do not (no root of `config.json` is on it any more).
+    /// Nothing is known of any letter when the start could not list the
+    /// drives, until a poll has.
+    pub(super) fn found(&self, root: &Path) -> Found {
+        let Ok(volume) = volume_root(root) else {
+            return Found::Unclear;
+        };
+        match self.drives.seen.get(&identity(&volume)) {
+            Some(seen) if seen.missed => Found::Absent,
+            Some(seen) => match &seen.identity {
+                Some(found) => Found::Mounted(found.clone()),
+                None => Found::Unclear,
+            },
+            None if !self.listed_at_start => Found::Unclear,
+            None => match mount(&volume, self.with_journal) {
+                Mount::Mounted(found) => Found::Mounted(found),
+                Mount::Absent => Found::Absent,
+                Mount::Unknown(_) => Found::Unclear,
+            },
+        }
     }
 
     /// Probe the drives and say what changed since the last probe.

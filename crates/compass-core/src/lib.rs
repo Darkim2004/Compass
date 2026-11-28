@@ -780,6 +780,30 @@ impl Store {
         Ok(Some(index))
     }
 
+    /// [`Store::load_index_while`] for the entries at or under `roots`
+    /// alone, those `admit` accepts. Nothing else is read into memory.
+    pub fn load_index_under_while(
+        &self,
+        roots: &[String],
+        mut admit: impl FnMut(&Entry) -> bool,
+        mut keep_going: impl FnMut() -> bool,
+    ) -> Result<Option<SearchIndex>> {
+        let mut index = SearchIndex::default();
+        let mut read = 0usize;
+        let finished = self.for_each_entry_under(roots, |entry| {
+            if admit(&entry) {
+                index.insert(entry);
+            }
+            read += 1;
+            !read.is_multiple_of(LOAD_CHECK_INTERVAL) || keep_going()
+        })?;
+        if !finished {
+            return Ok(None);
+        }
+        index.shrink_to_fit();
+        Ok(Some(index))
+    }
+
     /// Hand every stored entry to `visit` until it returns false. Returns
     /// whether every entry was visited.
     fn for_each_entry(&self, mut visit: impl FnMut(Entry) -> bool) -> Result<bool> {
@@ -3042,6 +3066,40 @@ mod tests {
         assert_eq!(checks, 2);
         let loaded = store.load_index_while(|| true).unwrap().unwrap();
         assert_eq!(loaded.len(), entries.len());
+    }
+
+    /// Only what is under the roots, and admitted, is loaded (issue #39),
+    /// and the load stops when asked to.
+    #[test]
+    fn a_load_under_roots_reads_only_those_admitted_there() {
+        let mut store = Store::in_memory().unwrap();
+        let mut entries = vec![
+            entry("C:/a", "a", Some(1), false, 0),
+            entry("C:/mnt/vol/b", "b", Some(1), false, 0),
+            entry("D:/c", "c", Some(1), false, 0),
+            entry("E:/d", "d", Some(1), false, 0),
+        ];
+        entries.extend(
+            (0..LOAD_CHECK_INTERVAL * 2).map(|i| entry(&format!("E:/x/{i}"), "f", None, false, 0)),
+        );
+        store.save_entries(&entries).unwrap();
+        let roots = ["c:".to_owned(), "E:".to_owned()];
+        let loaded = store
+            .load_index_under_while(&roots, |entry| !entry.path.contains("/mnt/"), || true)
+            .unwrap()
+            .unwrap();
+        let mut paths: Vec<String> = loaded
+            .active_entries()
+            .map(|entry| entry.path.clone())
+            .filter(|path| !path.starts_with("E:/x/"))
+            .collect();
+        paths.sort();
+        assert_eq!(paths, ["C:/a", "E:/d"]);
+        assert_eq!(loaded.len(), 2 + LOAD_CHECK_INTERVAL * 2);
+        assert!(store
+            .load_index_under_while(&roots, |_| true, || false)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

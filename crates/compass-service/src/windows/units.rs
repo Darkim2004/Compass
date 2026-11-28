@@ -59,6 +59,16 @@ pub(super) fn unit_of<'a>(units: &'a [Unit], path: &Path) -> Option<&'a Unit> {
     units.iter().find(|unit| unit.contains(path))
 }
 
+/// The unit whose entry `path` is: the innermost unit holding it, since
+/// the scan of a volume does not read a volume mounted in one of its
+/// folders, which is a unit of its own.
+pub(super) fn owner_of<'a>(units: &'a [Unit], path: &Path) -> Option<&'a Unit> {
+    units
+        .iter()
+        .filter(|unit| unit.contains(path))
+        .max_by_key(|unit| unit.key.len())
+}
+
 /// Whether the saved unit `key` can leave the index whole, now that `units`
 /// are what is indexed (issue #97): it is none of them, and no volume of
 /// theirs lies under it or holds it (a volume mounted in a folder of
@@ -131,6 +141,23 @@ mod tests {
         );
         // On the volume, but under none of its roots.
         assert_eq!(unit_of(&units, Path::new("C:\\Windows")), None);
+    }
+
+    #[test]
+    fn an_entry_is_the_innermost_units_that_holds_it() {
+        let volume = |root: &Path| {
+            let text = root.to_string_lossy().to_lowercase();
+            Some(if text.starts_with("c:\\mnt\\vol") {
+                PathBuf::from("C:\\mnt\\vol")
+            } else {
+                drive(root)?
+            })
+        };
+        let units = group(&paths(&["C:\\", "C:\\mnt\\vol"]), volume);
+        let owner = |path: &str| owner_of(&units, Path::new(path)).map(|unit| unit.key.as_str());
+        assert_eq!(owner("c:\\mnt\\vol\\a.txt"), Some(units[1].key.as_str()));
+        assert_eq!(owner("C:\\mnt\\other.txt"), Some(units[0].key.as_str()));
+        assert_eq!(owner("D:\\x"), None);
     }
 
     #[test]
