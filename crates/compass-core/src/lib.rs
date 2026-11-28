@@ -913,7 +913,63 @@ impl Store {
         roots: &[String],
         meta: &[(&str, &str)],
     ) -> Result<()> {
+        self.import_volume_on(path, roots, meta, None)
+    }
+
+    /// [`Store::import_volume`] for a volume exported from one drive letter
+    /// that is now on the drive letter `letter`: every path, path key and
+    /// volume name it holds (entries, recovery paths, checkpoint and names,
+    /// all of which start with its drive letter) is rewritten to start with
+    /// `letter` as it is copied in, and what this store holds of the volume
+    /// on `letter` goes first. Its file IDs and names are its own, wherever
+    /// it is mounted.
+    pub fn import_volume_as(
+        &mut self,
+        path: &FsPath,
+        roots: &[String],
+        meta: &[(&str, &str)],
+        letter: char,
+    ) -> Result<()> {
+        ensure!(
+            letter.is_ascii_alphabetic(),
+            "{letter} is not a drive letter"
+        );
+        self.import_volume_on(path, roots, meta, Some(letter))
+    }
+
+    fn import_volume_on(
+        &mut self,
+        path: &FsPath,
+        roots: &[String],
+        meta: &[(&str, &str)],
+        letter: Option<char>,
+    ) -> Result<()> {
         let exported = Self::exported_volume(path)?;
+        if letter.is_some() {
+            ensure!(
+                is_drive_letter_key(&exported.checkpoint.volume),
+                "{} is not a drive letter's volume",
+                exported.checkpoint.volume
+            );
+        }
+        // The volume's name in this store, and the drive letter, lower case
+        // for keys and names of volumes, upper case for paths, that each
+        // row is rewritten to start with (`?1`, `?2`).
+        let (volume, lower, upper) = match letter {
+            Some(letter) => {
+                let lower = letter.to_ascii_lowercase().to_string();
+                (
+                    format!("{lower}{}", &exported.checkpoint.volume[1..]),
+                    lower,
+                    letter.to_ascii_uppercase().to_string(),
+                )
+            }
+            None => (
+                exported.checkpoint.volume.clone(),
+                String::new(),
+                String::new(),
+            ),
+        };
         self.attach(path)?;
         let copied = (|| -> Result<()> {
             let transaction = self.connection.transaction()?;
@@ -950,15 +1006,42 @@ impl Store {
             for root in roots {
                 delete_subtree_in(&transaction, root)?;
             }
-            transaction.execute(
-                "DELETE FROM main.names WHERE volume = ?1",
-                [&exported.checkpoint.volume],
-            )?;
-            for table in ["entries", "recovery", "volumes", "names"] {
-                transaction.execute(
-                    &format!("INSERT OR REPLACE INTO main.{table} SELECT * FROM exported.{table}"),
-                    [],
-                )?;
+            transaction.execute("DELETE FROM main.names WHERE volume = ?1", [&volume])?;
+            if letter.is_none() {
+                for table in ["entries", "recovery", "volumes", "names"] {
+                    transaction.execute(
+                        &format!(
+                            "INSERT OR REPLACE INTO main.{table} SELECT * FROM exported.{table}"
+                        ),
+                        [],
+                    )?;
+                }
+            } else {
+                // Only a drive root's own name holds a colon, which no file
+                // name may.
+                for copy in [
+                    "INSERT OR REPLACE INTO main.entries
+                     SELECT ?1 || substr(key, 2), ?2 || substr(path, 2),
+                            CASE WHEN substr(name, 2, 1) = ':' THEN ?2 || substr(name, 2)
+                                 ELSE name END,
+                            size, created, modified, is_dir, attributes
+                     FROM exported.entries",
+                    "INSERT OR REPLACE INTO main.recovery
+                     SELECT ?1 || substr(key, 2), ?2 || substr(path, 2), severity, code, message
+                     FROM exported.recovery",
+                ] {
+                    transaction.execute(copy, params![lower, upper])?;
+                }
+                for copy in [
+                    "INSERT OR REPLACE INTO main.volumes
+                     SELECT ?1 || substr(volume, 2), root_id, journal_id, next_usn
+                     FROM exported.volumes",
+                    "INSERT OR REPLACE INTO main.names
+                     SELECT ?1 || substr(volume, 2), id, position, parent, name, is_unicode
+                     FROM exported.names",
+                ] {
+                    transaction.execute(copy, [&lower])?;
+                }
             }
             write_meta(&transaction, meta)?;
             transaction.commit()?;
@@ -1806,6 +1889,13 @@ fn insert_entries<E: Borrow<Entry>>(
         name_bytes += entry.name.len();
     }
     Ok((count, name_bytes))
+}
+
+/// Whether `volume` names a volume by its drive letter (`e:`), which every
+/// path saved of it starts with.
+fn is_drive_letter_key(volume: &str) -> bool {
+    let bytes = volume.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 fn delete_subtree_in(transaction: &Transaction<'_>, path: &str) -> Result<()> {
@@ -2943,6 +3033,95 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("wrong types"), "{error:#}");
         assert_eq!(store.load_entries().unwrap(), before);
+    }
+
+    /// A volume exported from one drive letter and imported on another
+    /// (issue #39) comes back under the new letter, whole: its paths, keys
+    /// and root's name, its denied paths, checkpoint and names, in place of
+    /// whatever the new letter held, names included. Another volume stays
+    /// as it was.
+    #[test]
+    fn an_exported_volume_comes_back_on_another_letter() {
+        let main = TempFile::new("reletter-main");
+        let parked = TempFile::new("reletter-parked");
+        let index = SearchIndex::new(vec![
+            entry("C:/a.txt", "a.txt", Some(1), false, 0),
+            entry("D:/", "D:", None, true, 0),
+            entry("D:/w", "w", None, true, 0),
+            entry("D:/w/b.txt", "b.txt", Some(2), false, 0),
+        ]);
+        let names = names_of(&[(10, 5, "w"), (11, 10, "b.txt")]);
+        let denied = Condition::warning(condition::code::SCAN_ACCESS_DENIED, "denied")
+            .with_path("D:/w/locked");
+        let mut store = Store::open(&main.0).unwrap();
+        let image = |volume: &str, journal| VolumeImage {
+            checkpoint: checkpoint(volume, journal),
+            names: &names,
+        };
+        store
+            .save_index_with_recovery(
+                &index,
+                &[image("c:", 1), image("d:", 7)],
+                &[],
+                std::slice::from_ref(&denied),
+            )
+            .unwrap();
+        store
+            .export_volume("d:", &["D:\\".to_owned()], &[], &parked.0)
+            .unwrap();
+        // Meanwhile F: held another volume, with names of its own.
+        let others = names_of(&[(20, 5, "old")]);
+        store
+            .save_index(
+                &SearchIndex::new(vec![
+                    entry("C:/a.txt", "a.txt", Some(1), false, 0),
+                    entry("F:/old.txt", "old.txt", Some(3), false, 0),
+                ]),
+                &[
+                    image("c:", 1),
+                    VolumeImage {
+                        checkpoint: checkpoint("f:", 9),
+                        names: &others,
+                    },
+                ],
+                &[],
+            )
+            .unwrap();
+
+        store
+            .import_volume_as(&parked.0, &["F:\\".to_owned()], &[("units", "moved")], 'F')
+            .unwrap();
+        let entries = store.load_entries().unwrap();
+        let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, ["C:/a.txt", "F:/", "F:/w", "F:/w/b.txt"]);
+        assert_eq!(entries[1].name, "F:");
+        assert_eq!(entries[3].name, "b.txt");
+        let mut under = 0;
+        assert!(store
+            .for_each_entry_under(&["f:".to_owned()], |_| {
+                under += 1;
+                true
+            })
+            .unwrap());
+        assert_eq!(under, 3);
+        assert_eq!(
+            store.checkpoints().unwrap(),
+            [checkpoint("c:", 1), checkpoint("f:", 7)]
+        );
+        assert_eq!(saved_names(&store, "f:"), saved_names(&store, "c:"));
+        assert_eq!(saved_names(&store, "f:").len(), 2);
+        assert!(saved_names(&store, "d:").is_empty());
+        assert_eq!(
+            store.recovery().unwrap(),
+            [
+                Condition::warning(condition::code::SCAN_ACCESS_DENIED, "denied")
+                    .with_path("F:/w/locked")
+            ]
+        );
+        assert_eq!(store.meta("units").unwrap().as_deref(), Some("moved"));
+        assert!(store
+            .import_volume_as(&parked.0, &["F:\\".to_owned()], &[], '1')
+            .is_err());
     }
 
     #[test]

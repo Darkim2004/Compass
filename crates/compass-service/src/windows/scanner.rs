@@ -1225,16 +1225,20 @@ impl Scanner {
             return Err(None);
         }
         let journal = query_usn_journal(&unit.volume).map_err(|_| None)?;
+        let now = volume_identity(&unit.volume, false).map_err(|_| None)?;
         let parked = self
             .persistence
-            .find_parked(&unit.key, journal.journal_id, now_unix())
+            .find_parked(
+                &unit.key,
+                journal.journal_id,
+                Fingerprint::of(&now).as_ref(),
+                now_unix(),
+            )
             .ok_or(None)?;
         let cursor = UsnCursor {
             journal_id: parked.checkpoint.journal_id,
             next_usn: parked.checkpoint.next_usn,
         };
-        let now = volume_identity(&unit.volume, false)
-            .map_err(|_| Some("its root cannot be read now".to_owned()))?;
         if let Some(refused) =
             parked_refusal(unit, &parked, &journal, &now, &self.coverage.exclusions)
         {
@@ -1243,10 +1247,22 @@ impl Scanner {
             }
             return Err(Some(refused.why().to_owned()));
         }
+        // Read back only onto a letter that positively still holds it.
+        if !self.attached.holds(&unit.volume) {
+            return Err(Some("its drive changed since it was found".to_owned()));
+        }
         let started = Instant::now();
+        let note = parked_note_on(&parked, unit);
         self.persistence
-            .unpark(&parked, &unit.roots)
+            .unpark(&parked, &unit.roots, &unit.key, &note)
             .map_err(|error| Some(format!("its parked state cannot be read back: {error:#}")))?;
+        if parked.checkpoint.volume != unit.key {
+            log::info(&format!(
+                "{} is the volume parked from {}",
+                unit.volume.display(),
+                parked::volume_of(&parked.checkpoint.volume).display()
+            ));
+        }
         let recovery: Vec<Condition> = self
             .persistence
             .recovery()
@@ -1710,7 +1726,10 @@ fn plan_start(
         else {
             continue;
         };
-        let Some(parked) = persistence.find_parked(&unit.key, journal.journal_id, now) else {
+        let fingerprint = Fingerprint::of(&found);
+        let Some(parked) =
+            persistence.find_parked(&unit.key, journal.journal_id, fingerprint.as_ref(), now)
+        else {
             continue;
         };
         if let Some(refused) = parked_refusal(unit, &parked, &journal, &found, exclusions) {
@@ -1726,11 +1745,13 @@ fn plan_start(
         }
         // In place of everything saved under the volume's paths, so nothing
         // of another volume stays beside it.
-        match persistence.unpark(&parked, std::slice::from_ref(&volume)) {
+        let note = parked_note_on(&parked, unit);
+        match persistence.unpark(&parked, std::slice::from_ref(&volume), &unit.key, &note) {
             Ok(()) => {
                 log::info(&format!(
-                    "{} is back; what was parked of it is resumed from",
-                    unit.volume.display()
+                    "{} is back{}; what was parked of it is resumed from",
+                    unit.volume.display(),
+                    moved_from(&parked, unit)
                 ));
                 here.insert(unit.key.clone());
             }
@@ -1822,6 +1843,30 @@ fn start_resumable(
     Ok(())
 }
 
+/// For a log line: where `parked` was parked from, when that is another
+/// letter than `unit`'s.
+fn moved_from(parked: &parked::Parked, unit: &Unit) -> String {
+    if parked.checkpoint.volume == unit.key {
+        String::new()
+    } else {
+        format!(
+            ", moved from {}",
+            parked::volume_of(&parked.checkpoint.volume).display()
+        )
+    }
+}
+
+/// The note of `parked` as `unit`'s: its scope moved to `unit`'s letter
+/// when it was parked from another (issue #39). The configured roots and
+/// exclusions are not moved: the note matches only when what is configured
+/// on the new letter is what was on the old one.
+fn parked_note_on(parked: &parked::Parked, unit: &Unit) -> UnitNote {
+    UnitNote {
+        scope: parked::scope_on(&parked.note.scope, &parked.checkpoint.volume, &unit.key),
+        ..parked.note.clone()
+    }
+}
+
 /// Whether `now`, read on a unit's letter, is the volume whose state was
 /// saved with `fingerprint` and `root_id`: the same fingerprint (issue #39),
 /// or, for state saved before fingerprints were kept, the same root ID.
@@ -1871,10 +1916,13 @@ fn parked_refusal(
         journal_id: parked.checkpoint.journal_id,
         next_usn: parked.checkpoint.next_usn,
     };
-    if parked.note.scope != scope_note(unit, exclusions, true) {
-        Some(Refusal::Never(
-            "its roots, its exclusions or the version changed",
-        ))
+    if parked_note_on(parked, unit).scope != scope_note(unit, exclusions, true) {
+        Some(if parked.checkpoint.volume == unit.key {
+            Refusal::Never("its roots, its exclusions or the version changed")
+        } else {
+            // Kept: back on its own letter, what is configured may match.
+            Refusal::NotNow("what is configured on its new letter is not what was on its old one")
+        })
     } else if !parked.note.resumable {
         Some(Refusal::Never("it was not left complete"))
     } else if !journal.continues(&cursor) {
@@ -2299,6 +2347,117 @@ mod tests {
             .collect();
         served.sort();
         assert_eq!(served, ["E:\\a.txt", "L:\\a.txt"]);
+    }
+
+    /// Volumes that swapped letters while no host ran resume on their new
+    /// letters (issue #39): each saved one is parked, found again by its
+    /// fingerprint and read back under its new letter. One moved to a free
+    /// letter with an exclusion configured under its old one is not: the
+    /// configuration does not follow the drive, so it is scanned.
+    #[test]
+    fn volumes_on_other_letters_resume_there_when_nothing_else_changed() {
+        let temp = TempDir::new();
+        let mut persistence = Persistence::at(temp.0.join("index.db"));
+        let unit = |letter: &str| units_of(&[PathBuf::from(format!("{letter}:\\"))]).remove(0);
+        let exclusions = [PathBuf::from("K:\\tmp")];
+        // E: held volume 1, F: volume 2, K: volume 3.
+        let saved: Vec<(&str, u32)> = vec![("e", 1), ("f", 2), ("k", 3)];
+        let units_saved: UnitNotes = saved
+            .iter()
+            .map(|(letter, n)| {
+                let note = UnitNote {
+                    scope: scope_note(&unit(letter), &exclusions, true),
+                    resumable: true,
+                    volume: Some(fingerprint(*n)),
+                };
+                (unit(letter).key, note)
+            })
+            .collect();
+        let checkpoints: Vec<Checkpoint> = saved
+            .iter()
+            .map(|(letter, n)| Checkpoint {
+                volume: unit(letter).key,
+                root_id: 5,
+                journal_id: 10 + u64::from(*n),
+                next_usn: 64,
+            })
+            .collect();
+        let entries = saved
+            .iter()
+            .map(|(letter, _)| {
+                crate::test_support::entry(&format!("{}:\\v.txt", letter.to_uppercase()))
+            })
+            .collect();
+        persistence.save_for_test(entries, &checkpoints, &units_saved);
+
+        // Now E: holds volume 2, F: volume 1, M: volume 3.
+        let on = |letter: &str| -> Option<u32> {
+            match letter {
+                "e" => Some(2),
+                "f" => Some(1),
+                "m" => Some(3),
+                _ => None,
+            }
+        };
+        let letter = |root: &Path| root.to_string_lossy()[..1].to_lowercase();
+        let probe = StartProbe {
+            found: Box::new(move |root| match on(&letter(root)) {
+                Some(n) => Found::Mounted(volume_numbered(n, 10 + u64::from(n))),
+                None => Found::Absent,
+            }),
+            journal: Box::new(move |root| {
+                on(&letter(root)).map(|n| UsnJournal {
+                    journal_id: 10 + u64::from(n),
+                    first_usn: 0,
+                    next_usn: 100,
+                })
+            }),
+        };
+        let indexed = [unit("e"), unit("f"), unit("m")];
+        let plan = plan_start(
+            &mut persistence,
+            &indexed,
+            &exclusions,
+            true,
+            &probe,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.resuming,
+            BTreeSet::from([unit("e").key, unit("f").key])
+        );
+        assert_eq!(plan.fingerprints[&unit("e").key], fingerprint(2));
+        assert_eq!(plan.fingerprints[&unit("f").key], fingerprint(1));
+        let saved = persistence.saved().unwrap();
+        let journal_of = |key: &str| {
+            saved
+                .checkpoints
+                .iter()
+                .find(|checkpoint| checkpoint.volume == key)
+                .map(|checkpoint| checkpoint.journal_id)
+        };
+        assert_eq!(journal_of("e:"), Some(12));
+        assert_eq!(journal_of("f:"), Some(11));
+        assert_eq!(
+            saved.units[&unit("e").key].scope,
+            scope_note(&unit("e"), &exclusions, true)
+        );
+        // Volume 3 stays parked, for a start that finds it where it can
+        // resume.
+        assert!(!saved.units.contains_key("m:"));
+        assert_eq!(parked::list(&temp.0.join("parked")).len(), 1);
+
+        let shared = Arc::new(RwLock::new(State::loading()));
+        assert!(persistence.load_into(&shared, &indexed, &plan.resuming, || true));
+        let state = shared.read().unwrap();
+        let mut served: Vec<String> = crate::windows::state::read_index(&state.index_cell())
+            .active_entries()
+            .map(|entry| entry.path)
+            .collect();
+        served.sort();
+        // Each under its new letter: E:'s file was F:'s, and F:'s E:'s.
+        assert_eq!(served, ["E:\\v.txt", "F:\\v.txt"]);
     }
 
     #[test]

@@ -6,10 +6,13 @@
 //! it is moved out of `index.db` into a file of its own in the `parked`
 //! folder of the data directory: its entries, file names, journal position,
 //! note and denied paths (`Store::export_volume`). Nothing of it is in
-//! memory. When the same volume comes back on the same letter with its
-//! journal still holding every change since, the file is moved back
-//! (`Store::import_volume`) and the journal replayed, instead of scanning
-//! the volume again.
+//! memory. When the same volume comes back with its journal still holding
+//! every change since, the file is moved back (`Store::import_volume`) and
+//! the journal replayed, instead of scanning the volume again. It is found
+//! by its fingerprint (issue #39), on whatever letter it comes back on, and
+//! its paths are moved to that letter as it is read back; a file parked
+//! before fingerprints were kept is found only on its own letter, by its
+//! journal.
 //!
 //! A parked volume is kept for 30 days after it went away, and all of them
 //! together in at most 500 MiB of files: past that, the oldest departures
@@ -18,6 +21,7 @@
 //! at once, which rows deleted inside one database would not (SQLite keeps
 //! their pages for reuse).
 
+use super::drives::Fingerprint;
 use super::persistence::UnitNote;
 use super::scope::identity;
 use crate::log;
@@ -127,6 +131,35 @@ pub(super) fn find(folder: &Path, key: &str, journal_id: u64) -> Option<Parked> 
     }
 }
 
+/// The parked volume whose note says it is `fingerprint`, on whatever
+/// letter it was parked from (issue #39). Two such files say nothing: none
+/// is found.
+pub(super) fn find_volume(folder: &Path, fingerprint: &Fingerprint) -> Option<Parked> {
+    let mut found: Vec<Parked> = list(folder)
+        .into_iter()
+        .filter(|parked| parked.note.volume.as_ref() == Some(fingerprint))
+        .collect();
+    if found.len() > 1 {
+        log::info(&format!(
+            "{} parked volumes are {}; none is resumed from",
+            found.len(),
+            fingerprint.guid
+        ));
+        return None;
+    }
+    found.pop()
+}
+
+/// Delete the parked volumes that are `fingerprint`, but `keep`: a volume
+/// parked anew replaces what was parked of it before.
+pub(super) fn remove_others(folder: &Path, fingerprint: &Fingerprint, keep: &Path) {
+    for parked in list(folder) {
+        if parked.note.volume.as_ref() == Some(fingerprint) && parked.path != keep {
+            remove(&parked.path);
+        }
+    }
+}
+
 /// Delete a parked volume's file.
 pub(super) fn remove(path: &Path) {
     if let Err(error) = std::fs::remove_file(path) {
@@ -231,6 +264,27 @@ pub(super) fn is_drive_key(key: &str) -> bool {
     identity(&volume_of(key)) == key && key.len() == 2
 }
 
+/// The drive letter of the unit `key` of a drive root (`e:` gives `e`).
+pub(super) fn letter_of(key: &str) -> Option<char> {
+    is_drive_key(key).then(|| key.chars().next()).flatten()
+}
+
+/// `scope`, a unit's scope note (`Scanner::scope_note`), with every path
+/// on the volume of the unit `from` moved to the volume of the unit `to`
+/// (issue #39): what was indexed on a volume parked from one letter, as it
+/// would read on another. Paths of other volumes, and the rest of the note,
+/// are left as they are.
+pub(super) fn scope_on(scope: &str, from: &str, to: &str) -> String {
+    scope
+        .split('\n')
+        .map(|line| match line.strip_prefix(from) {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{to}{rest}"),
+            _ => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +292,26 @@ mod tests {
 
     const DAY: i64 = 24 * 60 * 60;
     const MIB: u64 = 1024 * 1024;
+
+    /// A scope moved to another letter names that letter's paths and
+    /// nothing else changes: an exclusion configured under the old letter
+    /// then reads as one under the new letter, which the configuration does
+    /// not have, so the notes differ and the volume is scanned.
+    #[test]
+    fn a_scope_moves_to_another_letter_path_by_path() {
+        let scope = "format 3\nntfs true\nroots\ne:\nexclusions\ne:/tmp\nee:/x";
+        assert_eq!(
+            scope_on(scope, "e:", "f:"),
+            "format 3\nntfs true\nroots\nf:\nexclusions\nf:/tmp\nee:/x"
+        );
+        // An empty last list keeps its line.
+        assert_eq!(
+            scope_on("roots\ne:\nexclusions\n", "e:", "f:"),
+            "roots\nf:\nexclusions\n"
+        );
+        assert_eq!(letter_of("e:"), Some('e'));
+        assert_eq!(letter_of("c:/mnt/vol"), None);
+    }
 
     #[test]
     fn a_parked_volume_is_kept_for_less_than_thirty_days() {
