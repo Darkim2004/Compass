@@ -88,7 +88,8 @@ pub(super) fn start_scanner(
             // would be served (issue #94).
             settle_parked(&mut persistence, &units, &exclusions, ntfs_enabled, &stop);
             let stop_requested = Arc::clone(&stop);
-            if !persistence.load_into(&shared, || !stop_requested.load(Ordering::SeqCst)) {
+            // Without the units not indexed any more (issue #97).
+            if !persistence.load_into(&shared, &units, || !stop_requested.load(Ordering::SeqCst)) {
                 return;
             }
             let coverage = OwnedScope {
@@ -1982,7 +1983,7 @@ mod tests {
         // Second run: load, resume, replay.
         let shared = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path.clone());
-        assert!(persistence.load_into(&shared, || true));
+        assert!(persistence.load_into(&shared, &units, || true));
         let index = shared.read().unwrap().index_cell();
         let saved = persistence.saved().unwrap();
         assert_eq!(saved.full_scan_unix, Some(1_700_000_000));
@@ -2029,7 +2030,7 @@ mod tests {
         drop(persistence);
         let again = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path);
-        assert!(persistence.load_into(&again, || true));
+        assert!(persistence.load_into(&again, &units, || true));
         assert_eq!(
             again.read().unwrap().status().indexed_entries,
             indexed.len()
@@ -2136,7 +2137,7 @@ mod tests {
         // journal that cannot be read.
         let shared = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path.clone());
-        assert!(persistence.load_into(&shared, || true));
+        assert!(persistence.load_into(&shared, &units, || true));
         let index = shared.read().unwrap().index_cell();
         let saved = persistence.saved().unwrap();
         let journal = resume_unit(
@@ -2205,7 +2206,7 @@ mod tests {
         // Reopened, the store holds what the healthy volume's journal gave.
         let again = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path);
-        assert!(persistence.load_into(&again, || true));
+        assert!(persistence.load_into(&again, &units, || true));
         let request = SearchRequest {
             query: Some("after.txt".into()),
             ..SearchRequest::default()
