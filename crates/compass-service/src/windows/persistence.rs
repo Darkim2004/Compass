@@ -540,14 +540,32 @@ impl Persistence {
         if exported.is_err() {
             parked::remove(&partial);
         }
+        // Parked anew: what was parked of it before (from another letter,
+        // or with another journal) goes, now that this is in place.
+        if let (Ok(()), Some(fingerprint)) = (&exported, &note.volume) {
+            parked::remove_others(&folder, fingerprint, &path);
+        }
         exported
     }
 
-    /// The parked volume of the unit `key` whose journal is `journal_id`.
-    /// One gone for 30 days or more at `now_unix` is not found, and its file
-    /// is deleted.
-    pub(super) fn find_parked(&self, key: &str, journal_id: u64, now_unix: i64) -> Option<Parked> {
-        let parked = parked::find(&self.parked_folder()?, key, journal_id)?;
+    /// What was parked of the volume now mounted for the unit `key` with
+    /// the journal `journal_id`: the parked volume that is `fingerprint`,
+    /// from whatever letter (issue #39), or else one parked from this
+    /// letter with this journal before fingerprints were kept. One gone for
+    /// 30 days or more at `now_unix` is not found, and its file is deleted.
+    pub(super) fn find_parked(
+        &self,
+        key: &str,
+        journal_id: u64,
+        fingerprint: Option<&Fingerprint>,
+        now_unix: i64,
+    ) -> Option<Parked> {
+        let folder = self.parked_folder()?;
+        let parked = fingerprint
+            .and_then(|fingerprint| parked::find_volume(&folder, fingerprint))
+            .or_else(|| {
+                parked::find(&folder, key, journal_id).filter(|parked| parked.note.volume.is_none())
+            })?;
         if now_unix - parked.departed_unix.min(now_unix) >= parked::MAX_AGE_SECS {
             parked::remove(&parked.path);
             return None;
@@ -555,27 +573,43 @@ impl Persistence {
         Some(parked)
     }
 
-    /// Move `parked` back into the store, in place of whatever it holds
-    /// under `roots`, with its note, in one write, and delete its file.
+    /// Move `parked` back into the store as the unit `key`, in place of
+    /// whatever it holds under `roots`, with `note`, in one write, and
+    /// delete its file. A volume parked from another drive letter (issue
+    /// #39) has every path moved to the letter of `key` as it is read back,
+    /// and `note` is its note with the scope moved there too.
     /// Nothing is moved while the store is failing: it does not hold what
     /// the live index does, and resuming from it could bring back what is
     /// not there. A failure leaves the file (a busy database may let it be
     /// read back later; past its age it is deleted) and the store as they
     /// were, and is not taken for a fault of `index.db`, since it may be the
     /// parked file's: the unit is then scanned.
-    pub(super) fn unpark(&mut self, parked: &Parked, roots: &[PathBuf]) -> Result<()> {
+    pub(super) fn unpark(
+        &mut self,
+        parked: &Parked,
+        roots: &[PathBuf],
+        key: &str,
+        note: &UnitNote,
+    ) -> Result<()> {
         if self.dirty() {
             bail!("the store is behind the live index");
         }
         let mut notes = self.units.clone().unwrap_or_default();
-        notes.insert(parked.checkpoint.volume.clone(), parked.note.clone());
+        notes.insert(key.to_owned(), note.clone());
         let encoded = encode_units(&notes);
         let roots: Vec<String> = roots
             .iter()
             .map(|root| root.to_string_lossy().into_owned())
             .collect();
-        self.store()?
-            .import_volume(&parked.path, &roots, &[(UNITS, encoded.as_str())])?;
+        let meta = [(UNITS, encoded.as_str())];
+        let store = self.store()?;
+        if parked.checkpoint.volume == key {
+            store.import_volume(&parked.path, &roots, &meta)?;
+        } else {
+            let letter = parked::letter_of(key)
+                .ok_or_else(|| anyhow!("{key} is not a drive letter's unit"))?;
+            store.import_volume_as(&parked.path, &roots, &meta, letter)?;
+        }
         parked::remove(&parked.path);
         self.units = Some(notes);
         Ok(())
@@ -1002,15 +1036,28 @@ mod tests {
         };
         assert_eq!(stored(&mut persistence), ["C:\\a.txt"]);
         assert_eq!(persistence.saved().unwrap().units.len(), 1);
-        assert!(persistence.find_parked("d:", 3, 1_800_000_000).is_none());
+        let fingerprint = note.volume.as_ref();
+        let now = 1_800_000_000;
+        let other = Fingerprint {
+            guid: "\\\\?\\Volume{0000000e-0000-0000-0000-000000000000}\\".into(),
+            serial: 0xe,
+        };
+        // Found by its fingerprint from any letter (issue #39); not by its
+        // letter and journal alone, which only a file parked before
+        // fingerprints were kept is found by.
+        assert!(persistence.find_parked("d:", 2, None, now).is_none());
+        assert!(persistence
+            .find_parked("d:", 2, Some(&other), now)
+            .is_none());
+        assert!(persistence.find_parked("f:", 9, fingerprint, now).is_some());
         let parked = persistence
-            .find_parked("d:", 2, 1_800_000_000)
+            .find_parked("d:", 2, fingerprint, now)
             .expect("parked");
         assert_eq!(parked.note, note);
         assert_eq!(parked.departed_unix, 1_800_000_000);
         assert_eq!(parked.checkpoint.next_usn, 64);
 
-        persistence.unpark(&parked, &roots).unwrap();
+        persistence.unpark(&parked, &roots, "d:", &note).unwrap();
         assert!(!parked.path.exists());
         assert_eq!(stored(&mut persistence), ["C:\\a.txt", "D:\\w\\b.txt"]);
         let saved = persistence.saved().unwrap();
@@ -1025,10 +1072,52 @@ mod tests {
             .unwrap();
         assert_eq!(back, ["D:\\w\\b.txt"]);
 
+        // Parked again, then back on F: (issue #39): under F:'s paths and
+        // key, with the note given, in place of what F: held.
+        assert!(persistence.park_unit("d:", &roots, &note, now));
+        let parked = persistence.find_parked("f:", 9, fingerprint, now).unwrap();
+        let on_f = UnitNote {
+            scope: "f".into(),
+            ..note.clone()
+        };
+        persistence
+            .unpark(&parked, &[PathBuf::from("F:\\")], "f:", &on_f)
+            .unwrap();
+        assert_eq!(stored(&mut persistence), ["C:\\a.txt", "F:\\w\\b.txt"]);
+        let saved = persistence.saved().unwrap();
+        assert_eq!(saved.units.get("f:"), Some(&on_f));
+        assert!(!saved.units.contains_key("d:"));
+        let volumes: Vec<&str> = saved
+            .checkpoints
+            .iter()
+            .map(|c| c.volume.as_str())
+            .collect();
+        assert_eq!(volumes, ["c:", "f:"]);
+
+        // Two files of one volume (one left from when it was parked from
+        // D:, say) say nothing: neither is found.
+        assert!(persistence.park_unit("f:", &[PathBuf::from("F:\\")], &on_f, now));
+        let folder = persistence.parked_folder().unwrap();
+        let first = persistence.find_parked("f:", 7, fingerprint, now).unwrap();
+        let older = folder.join(parked::file_name("d:", 2));
+        std::fs::copy(&first.path, &older).unwrap();
+        assert!(persistence.find_parked("f:", 7, fingerprint, now).is_none());
+        // Parked anew, it replaces what was parked of it before.
+        persistence
+            .unpark(&first, &[PathBuf::from("F:\\")], "f:", &on_f)
+            .unwrap();
+        assert!(persistence.park_unit("f:", &[PathBuf::from("F:\\")], &on_f, now));
+        let left = parked::list(&folder);
+        assert_eq!(left.len(), 1);
+        assert_ne!(left[0].path, older);
+
         // A failing store parks nothing, but still forgets the unit.
+        assert!(persistence
+            .unpark(&left[0], &[PathBuf::from("F:\\")], "f:", &on_f)
+            .is_ok());
         persistence.fail("test".into());
-        assert!(!persistence.park_unit("d:", &roots, &note, 1_800_000_000));
-        assert!(persistence.find_parked("d:", 2, 1_800_000_000).is_none());
+        assert!(!persistence.park_unit("f:", &roots, &note, now));
+        assert!(persistence.find_parked("f:", 7, fingerprint, now).is_none());
     }
 
     /// A saved unit that is not indexed any more is not in the index the
