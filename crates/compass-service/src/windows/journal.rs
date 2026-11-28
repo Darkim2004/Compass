@@ -1189,6 +1189,7 @@ mod tests {
         let note = crate::windows::persistence::UnitNote {
             scope: "everything".into(),
             resumable,
+            volume: None,
         };
         std::collections::BTreeMap::from([(VolumeJournal::volume_key(journal.volume()), note)])
     }

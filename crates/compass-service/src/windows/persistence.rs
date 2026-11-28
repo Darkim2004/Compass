@@ -16,6 +16,7 @@
 //! notes saying whether that state can be trusted (`Notes`).
 
 use super::delta::Delta;
+use super::drives::Fingerprint;
 use super::journal::VolumeJournal;
 use super::parked::{self, Parked};
 use super::state::{IndexCell, SharedState, State, CORRUPT_ISSUE, PERSIST_ISSUE};
@@ -56,6 +57,12 @@ pub(super) struct UnitNote {
     /// followed through a journal and nothing is outstanding on it that only
     /// a scan settles (`State::due`).
     pub(super) resumable: bool,
+    /// Who the volume whose entries are saved was (issue #39), as last
+    /// verified (`State::fingerprint`). `None` in a note saved before it was
+    /// kept, which keeps the checks of that time (its letter, journal ID and
+    /// root ID), and for a volume without a GUID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) volume: Option<Fingerprint>,
 }
 
 /// The notes of each unit, by the unit's key.
@@ -889,6 +896,34 @@ mod tests {
         }
     }
 
+    /// Notes saved before the volume's identity was kept (issue #39) read as
+    /// "not known", so an upgrade needs no rebuild; one with it keeps it,
+    /// and none is written for a volume that has none.
+    #[test]
+    fn a_unit_note_without_a_volume_identity_reads_as_unknown() {
+        let old: UnitNotes =
+            serde_json::from_str(r#"{"e:":{"scope":"format 3","resumable":true}}"#).unwrap();
+        assert_eq!(
+            old["e:"],
+            UnitNote {
+                scope: "format 3".into(),
+                resumable: true,
+                volume: None,
+            }
+        );
+        assert_eq!(
+            encode_units(&old),
+            r#"{"e:":{"scope":"format 3","resumable":true}}"#
+        );
+        let mut known = old.clone();
+        known.get_mut("e:").unwrap().volume = Some(Fingerprint {
+            guid: "\\\\?\\Volume{e}\\".into(),
+            serial: 7,
+        });
+        let back: UnitNotes = serde_json::from_str(&encode_units(&known)).unwrap();
+        assert_eq!(back, known);
+    }
+
     /// A volume parked when it goes away leaves the store for a file of its
     /// own, is found again by its unit and journal, and comes back whole,
     /// with its note, when it is unparked; the file is then gone.
@@ -907,9 +942,14 @@ mod tests {
             },
             names: &names,
         };
+        // Who the volume was goes with it (issue #39).
         let note = UnitNote {
             scope: "d".into(),
             resumable: true,
+            volume: Some(Fingerprint {
+                guid: "\\\\?\\Volume{0000000d-0000-0000-0000-000000000000}\\".into(),
+                serial: 0xd,
+            }),
         };
         let units = UnitNotes::from([
             ("c:".to_owned(), note.clone()),
@@ -995,6 +1035,7 @@ mod tests {
         let note = |resumable| UnitNote {
             scope: "test".into(),
             resumable,
+            volume: None,
         };
         let units = UnitNotes::from([
             ("c:".to_owned(), note(true)),
@@ -1077,6 +1118,7 @@ mod tests {
         let note = UnitNote {
             scope: "test".into(),
             resumable: true,
+            volume: None,
         };
         (vec![unit], BTreeMap::from([("c:/".to_owned(), note)]))
     }

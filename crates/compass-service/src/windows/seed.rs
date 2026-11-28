@@ -1,5 +1,6 @@
 //! Full scans: seeding the index from NTFS enumeration or a filesystem walk.
 
+use super::drives::Fingerprint;
 use super::journal::VolumeJournal;
 use super::metadata::entry_from_path;
 use super::persistence::{Notes, Persistence, UnitNote, UnitNotes};
@@ -78,6 +79,9 @@ pub(super) struct Rebuild<'a> {
     /// hold one volume's journal position with another's entries, so it is
     /// not saved as resumable (issue #94).
     pub(super) confirmed: &'a dyn Fn(&Unit) -> bool,
+    /// Who the volume a confirmed unit's scan read is (issue #39), saved
+    /// with its note (`Attached::fingerprint`).
+    pub(super) fingerprint: &'a dyn Fn(&Unit) -> Option<Fingerprint>,
 }
 
 /// Scan the units `rebuild.scan` into a new index that holds the others as
@@ -170,6 +174,9 @@ pub(super) fn scan_units(
             UnitNote {
                 scope: rebuild.scope_notes.get(key).cloned().unwrap_or_default(),
                 resumable: scanned.complete && journaled && confirmed,
+                volume: unit
+                    .filter(|_| confirmed)
+                    .and_then(|unit| (rebuild.fingerprint)(unit)),
             },
         );
     }
@@ -323,6 +330,11 @@ fn publish_seed(
     };
     if let Ok(mut state) = shared.write() {
         state.finish_full_scan(scan);
+        // Verified now, for the units scanned (issue #39); the kept ones'
+        // are what the state had.
+        for (key, note) in notes.units {
+            state.set_fingerprint(key, note.volume.clone());
+        }
         persistence.report(&mut state);
     }
     log::info(&format!(
@@ -953,6 +965,7 @@ mod tests {
         let kept_note = UnitNote {
             scope: "b".into(),
             resumable: false,
+            volume: None,
         };
         let mut persistence = Persistence::new(Store::in_memory().unwrap());
         let journals = scan_units(
@@ -969,6 +982,7 @@ mod tests {
                 last_full_scan_unix: Some(7),
                 missing_roots: false,
                 confirmed: &|_| true,
+                fingerprint: &|_| None,
             },
             false,
             None,
