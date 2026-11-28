@@ -109,6 +109,9 @@ struct Seen {
     identity: Option<VolumeIdentity>,
     /// Missing from the last poll, not yet counted as gone.
     missed: bool,
+    /// The last poll positively found this volume here: its own identity
+    /// read in full, not completed from what was known (`confirms`).
+    confirmed: bool,
 }
 
 /// The mounted volumes as the polls have seen them, by letter.
@@ -142,6 +145,7 @@ impl DriveMonitor {
         self.seen.insert(
             super::scope::identity(&root),
             Seen {
+                confirmed: identity.is_some(),
                 root,
                 identity,
                 missed: false,
@@ -153,6 +157,12 @@ impl DriveMonitor {
     /// probe changes nothing, and neither does a letter it found unclear.
     pub(super) fn observe(&mut self, probe: Result<Probed>) -> Vec<Change> {
         let Ok(probed) = probe else {
+            // Nothing is known of this poll: what an earlier one found
+            // confirms nothing now (`confirms`), though it still counts
+            // for telling a departure.
+            for seen in self.seen.values_mut() {
+                seen.confirmed = false;
+            }
             return Vec::new();
         };
         let unclear: Vec<String> = probed.unclear.iter().map(|root| identity(root)).collect();
@@ -165,13 +175,22 @@ impl DriveMonitor {
         let mut gone = Vec::new();
         for (key, seen) in self.seen.iter_mut() {
             match now.remove(key) {
-                None if unclear.contains(key) => {}
+                None if unclear.contains(key) => seen.confirmed = false,
                 None if seen.missed => {
                     changes.push((key.clone(), Change::Departed(seen.root.clone())));
                     gone.push(key.clone());
                 }
-                None => seen.missed = true,
+                None => {
+                    seen.missed = true;
+                    seen.confirmed = false;
+                }
                 Some((root, mut found)) => {
+                    // Read in full, or with no GUID to read (a SUBST drive).
+                    let read = found.guid.is_some()
+                        || seen
+                            .identity
+                            .as_ref()
+                            .is_some_and(|known| known.guid.is_none());
                     // A GUID that could not be read this time is not another.
                     if found.guid.is_none() {
                         found.guid = seen.identity.as_ref().and_then(|known| known.guid.clone());
@@ -195,6 +214,7 @@ impl DriveMonitor {
                         root,
                         identity: Some(found),
                         missed: false,
+                        confirmed: read,
                     };
                 }
             }
@@ -210,6 +230,7 @@ impl DriveMonitor {
                     root,
                     identity: Some(found),
                     missed: false,
+                    confirmed: true,
                 },
             );
         }
@@ -223,6 +244,25 @@ impl DriveMonitor {
             .ok()
             .and_then(|volume| self.seen.get(&identity(&volume)))
             .is_some_and(|seen| !seen.missed)
+    }
+
+    /// Whether the last poll missed the volume on the letter of `root`,
+    /// which the next one says is gone or there.
+    pub(super) fn missed(&self, root: &Path) -> bool {
+        compass_windows::volume_root(root)
+            .ok()
+            .and_then(|volume| self.seen.get(&identity(&volume)))
+            .is_some_and(|seen| seen.missed)
+    }
+
+    /// Whether the last poll positively found the volume it knows on the
+    /// letter of `root`: there, and its identity read in full, not missed,
+    /// unclear or with a GUID that could not be read.
+    pub(super) fn confirms(&self, root: &Path) -> bool {
+        compass_windows::volume_root(root)
+            .ok()
+            .and_then(|volume| self.seen.get(&identity(&volume)))
+            .is_some_and(|seen| seen.confirmed && !seen.missed)
     }
 
     /// Whether the volume on the letter of `root` is now another one than
@@ -247,16 +287,20 @@ impl DriveMonitor {
 
     /// Whether the letter of `root` positively still holds the volume the
     /// polls saw there: one is mounted now, and it is the same (when the
-    /// polls know who it was). Gone, unreadable or another volume is not.
+    /// polls know who it was). Gone, unreadable or another volume is not,
+    /// and neither is one whose GUID cannot be read now: NTFS gives every
+    /// root the same file ID, so only the GUID tells two volumes apart. A
+    /// root on no drive letter (a network share) is not followed by the
+    /// polls, and nothing says its volume changed: it holds.
     pub(super) fn holds(&self, root: &Path) -> bool {
         let Ok(volume) = volume_root(root) else {
-            return false;
+            return true;
         };
         let Some(seen) = self.seen.get(&identity(&volume)) else {
             return false;
         };
         match (mount(&volume, false), &seen.identity) {
-            (Mount::Mounted(now), Some(known)) => same_volume(known, &with_known_guid(now, known)),
+            (Mount::Mounted(now), Some(known)) => same_volume(known, &now),
             (Mount::Mounted(_), None) => true,
             _ => false,
         }
@@ -349,9 +393,27 @@ impl Attached {
         self.drives.observe(probed)
     }
 
+    /// Take in `probed` in place of a probe of the drives, in tests.
+    #[cfg(test)]
+    pub(super) fn observe(&mut self, probed: Probed) -> Vec<Change> {
+        self.drives.observe(Ok(probed))
+    }
+
     /// Whether the last probe found the volume of `root` connected.
     pub(super) fn mounted(&self, root: &Path) -> bool {
         self.drives.mounted(root)
+    }
+
+    /// Whether the last probe missed the volume of `root`, not yet gone
+    /// (see `DriveMonitor::missed`).
+    pub(super) fn missed(&self, root: &Path) -> bool {
+        self.drives.missed(root)
+    }
+
+    /// Whether the last probe positively found the volume of `root` (see
+    /// `DriveMonitor::confirms`).
+    pub(super) fn confirms(&self, root: &Path) -> bool {
+        self.drives.confirms(root)
     }
 
     /// Whether another volume than the polls saw is on `root`'s letter now
@@ -466,10 +528,13 @@ mod tests {
                 unclear: vec![PathBuf::from("E:\\")],
             })
         };
-        // Access denied, say, three times: no evidence that it is gone.
+        assert!(monitor.confirms(Path::new("E:\\")));
+        // Access denied, say, three times: no evidence that it is gone, nor
+        // that it is still the same volume.
         for _ in 0..3 {
             assert!(monitor.observe(unclear()).is_empty());
             assert!(monitor.mounted(Path::new("E:\\")));
+            assert!(!monitor.confirms(Path::new("E:\\")));
         }
         let without_guid = VolumeIdentity {
             guid: None,
@@ -478,8 +543,20 @@ mod tests {
         assert!(monitor
             .observe(mounted(&[("E:\\", &without_guid)]))
             .is_empty());
+        assert!(!monitor.confirms(Path::new("E:\\")));
         // The GUID known before is kept for the next comparison.
         assert!(monitor.observe(mounted(&[("E:\\", &e)])).is_empty());
+        assert!(monitor.confirms(Path::new("E:\\")));
+        // A poll that could not list the drives confirms nothing either.
+        assert!(monitor
+            .observe(Err(anyhow!("GetLogicalDrives failed")))
+            .is_empty());
+        assert!(!monitor.confirms(Path::new("E:\\")));
+        assert!(monitor.observe(mounted(&[("E:\\", &e)])).is_empty());
+        assert!(monitor.confirms(Path::new("E:\\")));
+        // Missed: not confirmed either.
+        assert!(monitor.observe(mounted(&[])).is_empty());
+        assert!(!monitor.confirms(Path::new("E:\\")));
     }
 
     /// Only a letter that positively holds the volume the polls saw there
@@ -512,6 +589,25 @@ mod tests {
             .expect("a free drive letter");
         let gone = DriveMonitor::assumed(std::slice::from_ref(&free));
         assert!(!gone.holds(&free) && !gone.replaced(&free));
+        // A network share is not followed by the polls: nothing says it
+        // changed.
+        assert!(gone.holds(Path::new(r"\\server\share\data")));
+    }
+
+    /// What `holds` compares, for a journal batch to be committed: a GUID
+    /// that cannot be read now is no match, since every NTFS root has the
+    /// same file ID (issue #94). The monitor alone fills it in, as no
+    /// evidence of another volume.
+    #[test]
+    fn a_guid_that_cannot_be_read_is_no_positive_match() {
+        let e = volume("e", JournalState::Active(2));
+        let unread = VolumeIdentity {
+            guid: None,
+            ..e.clone()
+        };
+        assert!(same_volume(&e, &e));
+        assert!(!same_volume(&e, &unread));
+        assert!(same_volume(&e, &with_known_guid(unread, &e)));
     }
 
     #[test]

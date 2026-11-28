@@ -35,6 +35,9 @@ pub(super) struct VolumeJournal {
     renaming: HashMap<u64, Link>,
     /// The cursor the store holds for this volume, once it holds one.
     saved: Option<UsnCursor>,
+    /// Whether a rename was under way when the store was last given this
+    /// volume's position (`has_pending_rename` as of that save).
+    saved_mid_rename: bool,
 }
 
 impl VolumeJournal {
@@ -48,6 +51,7 @@ impl VolumeJournal {
             non_unicode: HashSet::new(),
             renaming: HashMap::new(),
             saved: None,
+            saved_mid_rename: false,
         }
     }
 
@@ -98,6 +102,13 @@ impl VolumeJournal {
         !self.renaming.is_empty()
     }
 
+    /// Whether a rename was under way when the store was last given this
+    /// volume's position: the store then holds a position that cannot be
+    /// carried on from as soundly, whatever this journal read since (#96).
+    pub(super) fn saved_mid_rename(&self) -> bool {
+        self.saved_mid_rename
+    }
+
     /// The name the store knows this volume by.
     pub(super) fn volume_key(volume: &Path) -> String {
         identity(volume)
@@ -124,6 +135,7 @@ impl VolumeJournal {
     /// failing that saves the whole volume later.
     pub(super) fn take_change(&mut self) -> VolumeChange {
         self.saved = Some(self.cursor);
+        self.saved_mid_rename = self.has_pending_rename();
         VolumeChange {
             checkpoint: self.checkpoint(),
             files: self.tree.take_changes(),
@@ -133,6 +145,7 @@ impl VolumeJournal {
     /// The whole volume was just saved as it is now.
     pub(super) fn saved_whole(&mut self) {
         self.saved = Some(self.cursor);
+        self.saved_mid_rename = self.has_pending_rename();
         self.tree.track_changes();
     }
 
@@ -821,6 +834,28 @@ mod tests {
         );
     }
 
+    /// Whether a rename was under way is remembered as of the last save,
+    /// whatever was read since: a journal dropped after reading past it
+    /// still says whether the store's position splits a rename (issue #94).
+    #[test]
+    fn a_rename_under_way_is_remembered_as_of_the_last_save() {
+        let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
+        let roots = vec![root.clone()];
+        let mut journal = journal_at(&root);
+        journal.tree.insert(moved_id, parent_id, "old", true);
+        let old = directory(moved_id, parent_id, "old", usn_reason::RENAME_OLD_NAME);
+        let new = directory(moved_id, parent_id, "new", usn_reason::RENAME_NEW_NAME);
+        apply_all(&mut journal, &roots, &[old]);
+        assert!(journal.has_pending_rename() && !journal.saved_mid_rename());
+        journal.take_change();
+        assert!(journal.saved_mid_rename());
+        // Read to the end of the rename, but not saved yet.
+        apply_all(&mut journal, &roots, &[new]);
+        assert!(!journal.has_pending_rename() && journal.saved_mid_rename());
+        journal.take_change();
+        assert!(!journal.saved_mid_rename());
+    }
+
     #[test]
     fn a_renamed_directory_the_tree_never_knew_is_moved_by_its_rename_records() {
         // Created and renamed before the enumeration reached it, say.
@@ -1194,6 +1229,7 @@ mod tests {
                 whole: true,
                 unreadable: Vec::new(),
                 rescan_reason: None,
+                awaiting: Vec::new(),
             });
         }
         let mut persistence = Persistence::new(Store::in_memory().unwrap());
@@ -1629,6 +1665,7 @@ mod tests {
             whole: true,
             unreadable: Vec::new(),
             rescan_reason: None,
+            awaiting: Vec::new(),
         });
         let indexed = || {
             let mut keys: Vec<String> = read_index(&index)
