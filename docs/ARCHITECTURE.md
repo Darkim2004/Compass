@@ -1277,10 +1277,10 @@ store is "dirty" while it is set) and, after an unusable database was set
 aside, why (`corrupt`). The store is opened lazily, by the scanner thread, so no failure of the cache can
 keep the host from starting (§7.4).
 
-- `load_into` opens the database and publishes the index it holds
-  (`State::publish_cached`), checking the stop flag as it reads, without
-  the saved units that are not indexed any more (§7.1), which it then
-  forgets in the store (`forget_unit`).
+- `load_into` opens the database and publishes what it holds of the units
+  the start resumes, and nothing else (`State::publish_cached`, §7.1),
+  checking the stop flag as it reads; then it forgets in the store the
+  saved units that are not indexed any more (`forget_unit`).
 - `replace_all(index, journals, notes)` saves a finished scan with
   `Store::save_index`: the store is brought to `index`, every journal's volume
   (its names, taken from the same index, and its position) and the `Notes`:
@@ -1331,7 +1331,9 @@ holding one).
 **`drives.rs`** follows which volumes are mounted (issue #94). `probe`
 lists the eligible letters (`Eligible`: every fixed drive, or the drives of
 the roots listed in `config.json`, of any kind) and what is on each
-(`compass_windows::mount`): its `VolumeIdentity`, or nothing usable (the
+(`compass_windows::mount`): its `VolumeIdentity` (its volume GUID, its
+serial, read with the root's file ID by one `GetFileInformationByHandle`,
+the root ID, and the journal state), or nothing usable (the
 root is not found, not ready, or holds no recognized file system), or
 `unclear` (any other failure to open it, access denied or a volume locked
 for a check; a fixed-drive letter whose type cannot be told,
@@ -1343,11 +1345,13 @@ compares each probe with the last and says what changed, letter by letter
 - `Departed`: the letter's volume was missing from two probes in a row (one
   miss is not enough: a probe that fails as a whole, a zero
   `GetLogicalDrives`, says nothing and changes nothing);
-- `Replaced`: another volume on the letter, by its volume GUID and root file
-  ID (NTFS gives every root the same ID, so the GUID tells NTFS volumes
-  apart; a GUID that cannot be read this time keeps the one known). Two
-  volumes that swap letters between two probes keep the set of letters as
-  it was, and each letter is replaced;
+- `Replaced`: another volume on the letter, by its fingerprint and root
+  file ID (`same_volume`; NTFS gives every root the same ID, so the GUID and
+  serial tell NTFS volumes apart; a GUID that cannot be read this time keeps
+  the one known, and a serial that differs is another volume all the same,
+  so a reformat while running is a replacement). Two volumes that swap
+  letters between two probes keep the set of letters as it was, and each
+  letter is replaced;
 - `Remounted`: the same volume, but missing from the last probe, or with a
   journal known to differ (created, deleted, recreated; a query that failed
   is no evidence).
@@ -1363,6 +1367,23 @@ what was indexed there may have been another one), `join` and `leave` move
 a unit in and out, and `replaced` says
 whether another volume is on a letter now than the probes saw there.
 
+A volume is known everywhere by its **fingerprint** (`Fingerprint`, issue
+#39): its volume GUID, which the Mount Manager keeps for the same partition
+across reboots and reconnections, and its serial, which every format writes
+anew. Neither alone is enough: a reformat may keep the GUID, and two volumes
+may share a serial. The journal ID is not part of it, since a journal can be
+deleted and created again on the same volume; it only says whether a replay
+can carry on. A volume without a GUID (a SUBST drive) has none. One
+comparison, `Fingerprint::verdict`, serves the polls (`same_volume`), the
+start (`standing`), resumes and parked volumes: `Same`; `Other` when the
+serial differs, or the GUID read now does; `Unknown` when the GUID cannot be
+read, which says nothing either way. A unit's note saves the fingerprint of
+the volume its entries were verified on (`State::fingerprint`: by a scan its
+drive positively held, `Attached::fingerprint`, or by a resume that found it
+on its letter), never whatever is on the letter now. An exact sector clone
+put in a volume's place copies GUID, serial and journal, and cannot be told
+apart from it.
+
 **`parked.rs`** keeps the volumes that went away, for when they come back
 (issue #94; user decisions 2026-11-26). A unit followed through its journal
 that a start could resume (its note, `unit_notes`) is *parked* when its
@@ -1372,16 +1393,27 @@ written under a `.partial` name and renamed when whole), with its note and
 the time it left, and then leaves `index.db`. Nothing of it stays in
 memory. Anything else (a watched volume, one with something outstanding, a
 journal with a rename half read, whose origin only memory holds (#96), a
-failing store) is only dropped. A file is found again by its unit key and
-the journal ID the volume has now (`find`; one gone for 30 days or more is
-not found, and deleted). It goes back only when it can be resumed
-(`parked_refusal`: the same scope note, left resumable, the journal still
-holding every record since, the same root ID; a root that cannot be read now
-keeps the file for a later try), at start as when the drive comes back while
-running, and never while the store is failing; a file with a row of the wrong
-type is refused before anything moves; the import
-replaces in one transaction whatever the store holds under the unit's paths,
-so nothing of a volume that had the letter meanwhile stays beside it. A
+failing store) is only dropped. A file is found again by the fingerprint
+in its note, on whatever letter the volume comes back (`find_volume`,
+issue #39; two files of one fingerprint match nothing, and parking a volume
+anew deletes what was parked of it before, once the new file is in place);
+a file parked before fingerprints were kept only by its unit key and the
+journal ID the volume has now (`find`). One gone for 30 days or more is not
+found, and deleted. It goes back only when it can be resumed
+(`parked_refusal`: its scope note, moved to the new letter when it comes
+back on another (`scope_on`), is the one configured now; left resumable; the
+journal still holding every record since; the same fingerprint, or the same
+root ID for an older file). A scope that differs on another letter, another
+volume, or a GUID that cannot be read now keeps the file for a later try;
+the configured roots and exclusions are never moved, so a volume resumes on
+a new letter only when what is configured there is what was on its old one.
+This holds at start as when the drive comes back while running, and never
+while the store is failing; a file with a row of the wrong type is refused
+before anything moves. The import replaces in one transaction whatever the
+store holds under the unit's paths and of its key's names, so nothing of a
+volume that had the letter meanwhile stays beside it; from another letter,
+every key, path and volume name is moved to the new letter as it is copied
+(`Store::import_volume_as`), and the note is written under the new key. A
 failed import keeps the file and is not taken for a fault of `index.db`,
 since it may be the file's; the unit is then scanned. A live resume marks the
 unit replaying before its first entry is searchable, and a stop while its
@@ -1405,9 +1437,10 @@ index, creates the `WatchSet`, watches the roots that will not have a
 journal *before* the first scan (so nothing is missed during it), gives the
 state the units and the missing roots' conditions, and spawns the worker.
 The units and roots change from then on as drives come and go; this thread
-alone changes them. The worker first loads the cached
-index (`Persistence::load_into`), then carries on from the saved state on
-every unit it can (`Scanner::resume`, `resume_unit`, §7.1), and then runs
+alone changes them. The worker first decides which units the start
+resumes (`plan_start`, §7.1), loads what the cache holds of those alone
+(`Persistence::load_into`), then carries on from the saved state on them
+(`Scanner::resume`, `resume_unit`), and then runs
 `scanner_loop`, whose first act is to scan the units that could not be
 resumed (everything when none could). Each iteration of the loop, every
 200 ms or sooner (at once while a journal has more to give than one poll
@@ -1422,16 +1455,20 @@ reads):
    (`Persistence::forget_unit`, `Store::forget_volume`: its entries and
    denied paths under its roots, its volume's names and position, its
    note), then `State::depart` takes it out of the live index. Nothing
-   about it is outstanding afterwards, so it costs no scan. An arrived
-   unit (`arrive`) is added to the units and roots, and resumed from where
-   it was parked when it can be (`resume_parked`: the same unit key and
-   journal, the journal still holding every record since the parked
-   position, the same root ID and scope note): the parked rows go back into
+   about it is outstanding afterwards, so it costs no scan. Every departure
+   is taken in before any arrival (issue #39), so a volume that moved to
+   another letter, or two that swapped letters, are parked before their
+   arrivals look for them; an arrival of a volume still known on a letter
+   the last probe missed waits for the next probe (`waiting_arrivals`). An
+   arrived unit (`arrive`) is added to the units and roots, and resumed from
+   where it was parked when it can be (`resume_parked`: the parked file of
+   its fingerprint, from any letter, that `parked_refusal` accepts, read
+   back only while its letter still holds it): the parked rows go back into
    the store, the entries into the live index 4,096 at a time, the names
    into its tree (`load_tree`), the unit counts as scanned with its denied
    paths (`State::resume_unit`) and its journal is replayed. Otherwise the
-   parked file is deleted and the unit is scanned on its own;
-   a replaced one departs and arrives. A remounted one keeps its journal
+   unit is scanned on its own, and the parked file is deleted only when it
+   can never be resumed; a replaced one departs and arrives. A remounted one keeps its journal
    when the journal still holds every record since its position
    (`VolumeJournal::continued_by`); otherwise, and always for a watched
    one, whose watch is armed anew first (`WatchSet::rearm`), it is scanned.
@@ -1827,7 +1864,8 @@ sequenceDiagram
 The pipe answers from the first moment. While the cached index is being read
 (a second or two for half a million entries, several on a cold disk) a search
 returns nothing, with `complete = false`, `indexing` and the info condition
-`index.loading` ("loading the cached index"), instead of failing to connect; and since the SCM is told `Running`
+`index.loading` ("loading the cached index"), instead of failing to connect
+(only what the start resumes is loaded, below); and since the SCM is told `Running`
 without waiting for the load (which runs on the scanner thread), a large index
 on a slow disk cannot run into its 30-second start timeout. After the load,
 searches run against the cached index and keep reporting `complete = false` until it has been brought up to date, so the CLI
@@ -1845,37 +1883,60 @@ own. Reading the journal from that position replays everything that
 changed since, whether the host was running or not, exactly as live replay
 does, so a start need not enumerate the MFT or list a single directory.
 
-Before the cached index is loaded, `settle_parked` (issue #94) parks what
-the store holds of a saved volume that is not on its letter any more (no
-volume there, or one with another journal or root ID), when it could be
-resumed, so its entries are neither served by this start nor lost
-(`parked.rs`), and moves back into the store what was parked of a volume
-that is here again (by its unit key and current journal ID), after
-dropping anything else saved under its paths. That volume then resumes
-like any other below. Then the parked volumes past their age or the budget
-are deleted.
+**Only what is resumed is served** (user decision, 2026-11-28, issue #39).
+What the cache holds of a unit that is scanned at this start may be stale
+whatever its volume, since no journal says what changed while no host ran,
+so it is neither published nor read: searches miss that unit until its scan
+is published (a full scan publishes each volume's names as soon as they
+are enumerated, §7.2; a scan of some units, after the resumed ones are
+kept). Before anything is loaded, `plan_start` decides which units the
+start resumes. For each saved unit on a drive letter it compares what is
+on the letter now (`Attached::found`, from the start's probe; a letter the
+polls do not follow is read then, and none is known when the drives could
+not be listed) with the saved fingerprint (`standing`, §5.5 `drives.rs`; a
+note saved before fingerprints were kept is compared by its journal and
+root ID):
 
-A saved unit that is still in the store but is not among the units
-indexed now (its drive is gone and it could not be parked, it has no
-journal, or its roots are no longer listed) is never served either (issue
-#97): `load_into` deletes its key's subtree (the path of its volume, which
-holds all of it) from the loaded index before publishing it, logging
-`g: is not indexed any more; its N saved entries are left out`, and then
-forgets it in the store, so the start needs no rebuild to drop it. A
-saved unit that shares paths with a unit indexed now (a volume mounted in
-a folder of one, a share under another; `leaves_whole`) is left to that
-rebuild instead, since deleting its subtree could take records of the
-other. When the store's notes cannot say which units it holds (a cache
-saved before they were kept by unit, or a store that is failing), only the
-entries a unit indexed now contains are published, by a pass over all of
-them; such a start is a full scan anyway. The clean-up checks the stop flag
-before publishing and between the units it forgets. A different volume now
-on a unit's letter is not told apart here: that needs the volume's identity
-saved with the index (issue #39).
+- its volume (`Here`): kept, and resumed when everything below holds;
+  otherwise it is scanned and its rows stay in the store until the scan
+  replaces them;
+- another volume (`Replaced`, a reformat on the same letter included):
+  parked when a start could resume it, otherwise forgotten. Either way
+  nothing of it is published, even when parking or forgetting fails;
+- nothing (`Gone`): parked when a start could resume it (issue #94); what is
+  left is forgotten by `load_into` when the unit is not indexed now;
+- unknown (the letter is unclear, its GUID cannot be read, or the drives
+  could not be listed): a probe that fails says nothing, so nothing is
+  forgotten or moved on it. A unit a start could resume is parked, off the
+  index and out of reach of a rewrite of `index.db`; if it is indexed now
+  it is *unverified* (`Scanner::unverified`): neither scanned nor served
+  until a poll positively finds a volume on its letter, whether or not the
+  letter changed, which resumes it from where it was parked when it is its
+  volume (`settle_unverified`) and scans it otherwise, or until
+  `UNVERIFIED_PATIENCE` (60 s) has passed, after which it is scanned. A unit
+  that could not be resumed anyway is scanned.
+
+Then what was parked of a volume that is here now goes back into the store
+when it can be resumed (`parked_refusal`, §5.5 `parked.rs`), found by its
+fingerprint on whatever letter it was parked from, so a volume that moved
+to another letter, or two that swapped letters, resume on their new ones.
+The parked volumes past their age or the budget are deleted before and
+after. `load_into` then loads only the rows under the resumed units' roots
+(`Store::load_index_under_while`; an entry of a volume mounted in a folder
+of another is that volume's, `owner_of`) and publishes them. A saved unit
+that is not indexed now is forgotten in the store after the publish (issue
+#97), so no rebuild is needed to drop it, unless it shares paths with a
+unit indexed now (a volume mounted in a folder of one, a share under
+another; `leaves_whole`), which the rebuild drops. When the store has no
+unit notes nothing is resumed, so nothing is published. The planning and
+the clean-up check the stop flag between units.
 
 Each unit (each volume, §5.5) is resumed on its own (`Scanner::resume`,
-`resume_unit`, issue #93), when all of this holds for it; anything else,
-including any failure on the way, means that unit is scanned:
+`resume_unit`, issue #93), when all of this holds for it; anything else
+means that unit is scanned. `plan_start` checks all but the names before
+the publish (`start_resumable`); a unit whose resume then fails has its
+published subtree taken out of the index again before it is scanned, with
+any unit resumed under it:
 
 - its saved note says it may be resumed: its last scan covered everything
   it could, it is followed through a journal, and nothing has been left
@@ -1892,15 +1953,18 @@ including any failure on the way, means that unit is scanned:
   that was deleted and recreated, or has discarded records since, fails this,
   and so does another volume now on the drive letter (it has a journal of
   its own);
-- the volume's root directory still has the saved file ID;
+- the volume on its letter is the one saved: the same fingerprint (its
+  volume GUID and serial, issue #39), or, for a note saved before
+  fingerprints were kept, the same root file ID, which a resume then
+  completes with the fingerprint read;
 - its saved names can be read;
 - the cached index loaded without error (a failed load leaves the store marked
   dirty, which rules out resuming any unit, §7.4).
 
 A unit that is not resumed is logged with why (`not resuming E:\ from the
-saved index: ...`), and so is a saved unit that is not indexed any more
-and is still in the store (one `load_into` left in place, above: `... is
-not indexed any more; its saved entries are dropped`). The units that
+saved index: ...; it is scanned, and nothing saved of it is served
+meanwhile`), and so is a saved unit that is not indexed any more (`... is
+not indexed any more; its saved entries are left out`). The units that
 cannot be resumed (a volume without a journal always) are then scanned,
 keeping the resumed ones as they are (§7.2), before the resumed journals
 are replayed; with none resumed, it is a full scan. Such a unit not indexed
@@ -2431,8 +2495,11 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   steps, so a long scan delays the probes. Until a removal is confirmed,
   the drive's entries are still served and the index can still say it is
   complete, as between any removal and the next probe. A departed drive is
-  resumed when it comes back only on the letter it left from (paths are
-  saved with their letters; #39), and a watched one is always scanned.
+  resumed when it comes back on any letter where what is configured is what
+  was on its old one (#39), and a watched one is always scanned. An exact
+  sector clone in a volume's place is taken for it, and a serial that a
+  format writes again by chance would make a reformat that kept the GUID go
+  unseen (Microsoft documents no collision rate).
   A rename split by a stop before a drive left (#96) is parked as any
   restart would resume it. A unit whose drive changed while it was read
   stays indexing until a probe can tell its volume is there or gone, so a
@@ -2487,8 +2554,8 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   authorization must not inherit the "everyone sees every filename" decision.
 
 Planned work and its priorities are GitHub issues in the project "Compass'
-features": among them #38 (open files' sizes), #39 (volume identity), #94
-(safe removal), #95 (creating missing
+features": among them #38 (open files' sizes), #104 (safe removal), #95
+(creating missing
 journals), #41 (readiness
 detail), #43 (memory), #46 (Linux) and #47 (content search).
 

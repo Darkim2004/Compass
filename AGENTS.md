@@ -86,10 +86,19 @@ replay.
   are, journals included.
 - Hard links: every name is kept; an unknown name without a rename record is
   an added name, not a move.
-- A start never publishes what the cache holds of a saved unit that is not
-  indexed now (issue #97): it is left out of the loaded index and forgotten
-  in the store, with no rebuild, unless it shares paths with a unit indexed
-  now (`leaves_whole`).
+- A start publishes only what it resumes (user decision 2026-11-28, issue
+  #39): what the cache holds of any unit scanned instead (a watched one, a
+  changed scope, another volume, an identity that cannot be read) is not
+  read or served until its scan replaces it. A saved unit not indexed now is
+  forgotten in the store, with no rebuild, unless it shares paths with a
+  unit indexed now (`leaves_whole`, issue #97).
+- A volume is its fingerprint, its volume GUID plus its serial (issue #39,
+  user decision 2026-11-28), saved with its unit's note as verified (a
+  confirmed scan or a resume), never taken from whatever is on the letter
+  now. The journal ID is only the replay check. Only a positive mismatch
+  acts; an identity that cannot be read says nothing: nothing is forgotten
+  or moved on it, and a unit a start could resume is parked and waits for a
+  probe (`unverified`).
 - Drives that come and go (issue #94, user decisions 2026-11-25): the
   scanner polls the drive letters and tells volumes apart by identity, not
   letter; a probe that fails says nothing, and a volume is gone only when
@@ -103,10 +112,13 @@ replay.
   in); a unit whose drive the last probe missed, or changed while it was
   read, is scanned only once a probe positively finds its volume, and is
   indexing meanwhile.
-- Parked volumes (user decisions 2026-11-26): a departed drive that a start
-  could resume is kept in a file of its own under `parked\`, never in
-  memory or in `index.db`, and resumed when it is back on its letter with
-  its journal continuing. Kept for less than 30 days and 500 MiB in all,
+- Parked volumes (user decisions 2026-11-26, 2026-11-28): a departed drive
+  that a start could resume is kept in a file of its own under `parked\`,
+  never in memory or in `index.db`, and resumed when it is back, on any
+  letter, found by its fingerprint, with its journal continuing and its
+  scope, moved to the new letter, the one configured there (configured
+  roots and exclusions never move). Every departure is taken in before any
+  arrival. Kept for less than 30 days and 500 MiB in all,
   oldest departures evicted first; the expiry takes the time as an argument
   (test the boundaries with it).
 
