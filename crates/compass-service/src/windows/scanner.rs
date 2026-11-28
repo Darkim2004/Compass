@@ -134,6 +134,7 @@ pub(super) fn start_scanner(
                 unverified: BTreeMap::new(),
                 waiting_arrivals: Vec::new(),
                 staged: BTreeMap::new(),
+                caught_up: BTreeSet::new(),
             };
             // Then carry on from where the previous run stopped on each
             // volume the plan resumes, and scan the others.
@@ -204,6 +205,9 @@ struct Scanner {
     /// until their journals have caught up and their letters are checked
     /// again (`reveal_staged`).
     staged: BTreeMap<String, Staged>,
+    /// The units whose journals the last poll read to their end
+    /// (`drain_journals`): a staged one among them may be served.
+    caught_up: BTreeSet<String>,
 }
 
 /// What a staged unit is checked against before it is served.
@@ -1135,21 +1139,32 @@ impl Scanner {
         })
     }
 
-    /// The staged units, now that every journal has caught up (issue #39):
-    /// each whose letter still holds the volume it was saved or parked as is
-    /// served at once (`SearchIndex::reveal`), and the parked file it was
-    /// read back from deleted; any other has its staged entries discarded,
-    /// never served, keeps its parked file, and is scanned, which this
-    /// returns. Its journal goes with its entries.
-    fn reveal_staged(&mut self, journals: &mut Vec<VolumeJournal>) -> Option<Plan> {
+    /// The staged units whose own journals the last poll read to their end
+    /// (`caught_up`, issue #39): each whose letter still holds the volume it
+    /// was saved or parked as is served at once (`SearchIndex::reveal`),
+    /// and the parked file it was read back from deleted. Any other has its
+    /// staged entries discarded, never served, keeps its parked file, and
+    /// waits, indexing, for a probe that positively finds its volume, which
+    /// has it scanned (`held`). Its journal goes with its entries. A staged
+    /// unit whose journal was held back or dropped waits as it is.
+    fn reveal_staged(&mut self, journals: &mut Vec<VolumeJournal>) {
         if self.staged.is_empty() {
-            return None;
+            return;
         }
         let Ok(index) = self.shared.read().map(|state| state.index_cell()) else {
-            return None;
+            return;
         };
-        let mut scan = BTreeSet::new();
-        for (key, staged) in std::mem::take(&mut self.staged) {
+        // `caught_up` comes of the journals present in the poll just made.
+        let ready: Vec<String> = self
+            .staged
+            .keys()
+            .filter(|key| self.caught_up.contains(*key))
+            .cloned()
+            .collect();
+        for key in ready {
+            let Some(staged) = self.staged.remove(&key) else {
+                continue;
+            };
             let Some(unit) = self.units.iter().find(|unit| unit.key == key).cloned() else {
                 continue;
             };
@@ -1185,12 +1200,15 @@ impl Scanner {
             }
             drop(live);
             log::info(&format!(
-                "{} changed before its entries were served; they are dropped and it is scanned",
+                "{} changed before its entries were served; they are dropped, and it is scanned once a probe finds its volume",
                 unit.volume.display()
             ));
-            scan.insert(key);
+            if let Ok(mut state) = self.shared.write() {
+                state.await_probe(&key);
+            }
+            self.held.insert(key);
+            self.next_drive_poll = Instant::now();
         }
-        (!scan.is_empty()).then_some(Plan::Units(scan))
     }
 
     /// The units parked at start because who was on their letter could not
@@ -1762,8 +1780,23 @@ impl Scanner {
         }
         record_journal_counts(&self.shared, journals);
         let more = pending.contains(&true);
-        // A journal held while its drive may be gone has not caught up.
-        if !more && self.suspended.is_empty() {
+        // Each journal read to its end in this poll has caught up, on its
+        // own (`reveal_staged`); one held while its drive may be gone has
+        // not.
+        self.caught_up = journals
+            .iter()
+            .zip(&pending)
+            .filter(|(journal, more)| {
+                !**more
+                    && !self
+                        .suspended
+                        .contains(&VolumeJournal::volume_key(journal.volume()))
+            })
+            .map(|(journal, _)| VolumeJournal::volume_key(journal.volume()))
+            .collect();
+        // Still replaying while anything is staged: it is served only once
+        // checked (`reveal_staged`, which clears this).
+        if !more && self.suspended.is_empty() && self.staged.is_empty() {
             // Caught up with everything written before this poll.
             if let Ok(mut state) = self.shared.write() {
                 state.set_issue(REPLAY_ISSUE, None);
@@ -2307,11 +2340,12 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
             match scanner.drain_journals(&mut journals) {
                 Ok(more) => {
                     catching_up = more;
-                    // Caught up: what was staged is served once checked
-                    // again (issue #39), or scanned.
-                    if !more {
-                        if let Some(plan) = scanner.reveal_staged(&mut journals) {
-                            Plan::add(&mut scan, plan);
+                    // A unit whose journal has caught up is served once
+                    // checked again (issue #39), or held for a probe.
+                    scanner.reveal_staged(&mut journals);
+                    if !more && scanner.suspended.is_empty() && scanner.staged.is_empty() {
+                        if let Ok(mut state) = scanner.shared.write() {
+                            state.set_issue(REPLAY_ISSUE, None);
                         }
                     }
                 }
@@ -2629,23 +2663,36 @@ mod tests {
         };
         stage(&mut scanner, Fingerprint::of(&real));
         assert_eq!(found_complete(&shared, &["here.txt"]), [0]);
-        assert_eq!(scanner.reveal_staged(&mut Vec::new()), None);
+        // Its journal has not caught up (another one did): still hidden.
+        scanner.caught_up = BTreeSet::from(["z:".to_owned()]);
+        scanner.reveal_staged(&mut Vec::new());
+        assert_eq!(found_complete(&shared, &["here.txt"]), [0]);
+        assert!(scanner.staged.contains_key(&unit.key));
+        // Its own has: served, and the parked file deleted.
+        scanner.caught_up = BTreeSet::from([unit.key.clone()]);
+        scanner.reveal_staged(&mut Vec::new());
         assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
         assert!(!parked_file.exists());
 
+        // Another volume by then: dropped unserved, the parked file kept,
+        // and the unit indexing until a probe has it scanned.
         let other = Fingerprint {
             serial: real.serial.wrapping_add(1),
             ..Fingerprint::of(&real).unwrap()
         };
         stage(&mut scanner, Some(other));
-        let scan = scanner.reveal_staged(&mut Vec::new());
-        assert_eq!(scan, Some(Plan::Units(BTreeSet::from([unit.key.clone()]))));
-        assert_eq!(found_complete(&shared, &["here.txt"]), [0]);
-        let index = shared.read().unwrap().index_cell();
-        let index = crate::windows::state::read_index(&index);
+        scanner.reveal_staged(&mut Vec::new());
+        assert!(scanner.staged.is_empty());
+        assert!(scanner.held.contains(&unit.key));
+        let state = shared.read().unwrap();
+        assert!(state.status().indexing);
+        let cell = state.index_cell();
+        let index = crate::windows::state::read_index(&cell);
         assert!(index.hidden().is_empty());
         let here = temp.0.join("root").join("here.txt");
         assert!(!index.contains_path(&here.to_string_lossy()));
+        drop(index);
+        drop(state);
         assert!(parked_file.exists());
     }
 
@@ -3221,6 +3268,7 @@ mod tests {
             unverified: BTreeMap::new(),
             waiting_arrivals: Vec::new(),
             staged: BTreeMap::new(),
+            caught_up: BTreeSet::new(),
         };
         let mut journals = vec![journal, lost];
         let (failed, err) = scanner
@@ -3319,6 +3367,7 @@ mod tests {
             unverified: BTreeMap::new(),
             waiting_arrivals: Vec::new(),
             staged: BTreeMap::new(),
+            caught_up: BTreeSet::new(),
         };
         (scanner, shared)
     }
