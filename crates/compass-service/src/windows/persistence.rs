@@ -297,6 +297,14 @@ impl Persistence {
             });
             resuming.remove(&unit.key);
         }
+        // Published staged: hidden from search until their journals have
+        // caught up and their letters are checked again (user decision,
+        // 2026-11-28; `Scanner::reveal_staged`).
+        for unit in indexed.iter().filter(|unit| resuming.contains(&unit.key)) {
+            for root in &unit.roots {
+                index.hide(&root.to_string_lossy());
+            }
+        }
         log::info(&format!(
             "loaded {} cached entries of {} volumes resumed in {:.1?}",
             index.len(),

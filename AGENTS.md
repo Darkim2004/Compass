@@ -89,7 +89,11 @@ replay.
 - A start publishes only what it resumes (user decision 2026-11-28, issue
   #39): what the cache holds of any unit scanned instead (a watched one, a
   changed scope, another volume, an identity that cannot be read) is not
-  read or served until its scan replaces it. A saved unit not indexed now is
+  read or served until its scan replaces it. Saved or parked entries that
+  are resumed, at start or while running, are staged: in the index but
+  hidden from search (`SearchIndex::hide`) until the journals have caught
+  up and the letter is checked again to hold the same volume; otherwise
+  they are discarded unserved (user decision 2026-11-29). A saved unit not indexed now is
   forgotten in the store, with no rebuild, unless it shares paths with a
   unit indexed now (`leaves_whole`, issue #97).
 - A volume is its fingerprint, its volume GUID plus its serial (issue #39,

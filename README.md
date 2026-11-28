@@ -575,9 +575,9 @@ which drives or folders are indexed, or to skip some subtrees, create
   where the configured roots and exclusions are the same, it is brought up
   to date from its journal instead of scanned again. A drive is told apart
   by its volume GUID and serial, not its letter: another drive on a
-  letter, or the same drive formatted again, is scanned. After a restart,
-  only drives brought up to date from their journals have results at once;
-  the others have none until their scan finishes. A listed root whose drive is not connected is left out with the
+  letter, or the same drive formatted again, is scanned. After a restart, a
+  drive has results once it is brought up to date from its journal, or once
+  its scan finishes; nothing older is shown meanwhile. A listed root whose drive is not connected is left out with the
   warning `scan.drive_missing`, so `compass` exits with 3 until the drive is
   back; it is scanned as soon as it is.
 - `exclusions`: subtrees that are never indexed.

@@ -537,11 +537,20 @@ fn missing_conditions(unit: &Unit) -> Vec<Condition> {
 /// journal ID is not part of it: a journal can be deleted and created again
 /// on the same volume, and it only says whether a replay can carry on.
 /// Volumes without a GUID (a SUBST drive) have none.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Fingerprint {
     pub(super) guid: String,
     pub(super) serial: u32,
 }
+
+/// GUIDs compare without case, however one was saved.
+impl PartialEq for Fingerprint {
+    fn eq(&self, other: &Self) -> bool {
+        self.serial == other.serial && self.guid.eq_ignore_ascii_case(&other.guid)
+    }
+}
+
+impl Eq for Fingerprint {}
 
 /// What comparing a saved `Fingerprint` with a volume read now says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -645,7 +654,14 @@ mod tests {
         };
         assert_eq!(saved.verdict(&unread_reformatted), Verdict::Unknown);
         let shouted = Fingerprint::of(&upper).unwrap();
-        assert_eq!(shouted, saved, "kept in lower case");
+        assert_eq!(shouted.guid, saved.guid, "kept in lower case");
+        // One saved in another case is the same all the same.
+        let saved_upper = Fingerprint {
+            guid: saved.guid.to_uppercase(),
+            ..saved.clone()
+        };
+        assert_eq!(saved_upper, saved);
+        assert_eq!(saved_upper.verdict(&e), Verdict::Same);
         // The journal is not the identity: one created again on the same
         // volume leaves it the same.
         let recreated = volume("e", JournalState::Active(3));

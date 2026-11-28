@@ -246,18 +246,26 @@ fn keep(
         return true;
     };
     let mut copied = 0usize;
-    let index: SearchIndex = read_index(&live)
-        .active_entries()
-        .take_while(|_| {
-            copied += 1;
-            !copied.is_multiple_of(4096) || !scope.cancelled()
-        })
-        .filter(|entry| {
-            units
-                .iter()
-                .any(|unit| unit.contains(Path::new(&entry.path)))
-        })
-        .collect();
+    let live = read_index(&live);
+    // What is staged there stays hidden here (issue #39).
+    let mut index = SearchIndex::default();
+    for hidden in live.hidden() {
+        index.hide(hidden);
+    }
+    index.extend(
+        live.active_entries()
+            .take_while(|_| {
+                copied += 1;
+                !copied.is_multiple_of(4096) || !scope.cancelled()
+            })
+            .filter(|entry| {
+                units
+                    .iter()
+                    .any(|unit| unit.contains(Path::new(&entry.path)))
+            }),
+    );
+    index.shrink_to_fit();
+    drop(live);
     if scope.cancelled() {
         return false;
     }

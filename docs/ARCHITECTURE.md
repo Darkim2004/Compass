@@ -1471,10 +1471,11 @@ reads):
    into its tree (`load_tree`, under the unit's own key), the unit counts as
    scanned with its denied paths (`State::resume_unit`) and, once its
    letter is checked again to hold the same volume, its journal is
-   replayed, and only then is the parked file deleted. Each batch goes in
-   only after its letter is checked to hold the volume, so a drive swapped
-   while it loads is served for at most one batch; a volume that changed
-   leaves the index again, and its parked file stays to resume from.
+   replayed. Its entries are staged from the first one (hidden from
+   search) and served, with the parked file deleted, only when the
+   journals have caught up and the letter is checked once more
+   (`reveal_staged`); a volume that changed at any of these checks leaves
+   the index unserved, and its parked file stays to resume from.
    Otherwise the unit is scanned on its own, and the parked file is kept;
    a replaced one departs and arrives. A remounted one keeps its journal
    when the journal still holds every record since its position
@@ -1938,7 +1939,15 @@ loads only the rows under the resumed units' roots
 (`Store::load_index_under_while`; an entry of a volume mounted in a folder
 of another is that volume's, `owner_of`), reads each resumed unit's
 identity again (`still_its_volume`), drops one whose letter does not hold
-it any more, and publishes the rest. A saved unit
+it any more, and publishes the rest **staged** (user decision, 2026-11-29):
+their roots are hidden (`SearchIndex::hide`, which `search` skips while
+every other operation sees the records, so the ranking stays exact), and
+they are served only once every journal has caught up and each letter is
+checked again to hold the volume saved (`Scanner::reveal_staged`, which
+reveals them and deletes the parked file a unit was read back from); a unit
+that fails the check has its staged entries dropped unserved, keeps its
+parked file, and is scanned. A scan that keeps a staged unit keeps it
+hidden (`seed::keep`). A saved unit
 that is not indexed now is forgotten in the store after the publish (issue
 #97), so no rebuild is needed to drop it, unless it shares paths with a
 unit indexed now (a volume mounted in a folder of one, a share under

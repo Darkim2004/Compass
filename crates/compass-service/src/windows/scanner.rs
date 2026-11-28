@@ -133,6 +133,7 @@ pub(super) fn start_scanner(
                 deferred_reasons: Vec::new(),
                 unverified: BTreeMap::new(),
                 waiting_arrivals: Vec::new(),
+                staged: BTreeMap::new(),
             };
             // Then carry on from where the previous run stopped on each
             // volume the plan resumes, and scan the others.
@@ -198,6 +199,22 @@ struct Scanner {
     /// the last poll missed (`left_unsettled`): taken in once that letter is
     /// settled, at the next poll.
     waiting_arrivals: Vec<PathBuf>,
+    /// The units resumed from saved or parked state whose entries are
+    /// staged, hidden from search (user decision 2026-11-28, issue #39),
+    /// until their journals have caught up and their letters are checked
+    /// again (`reveal_staged`).
+    staged: BTreeMap<String, Staged>,
+}
+
+/// What a staged unit is checked against before it is served.
+#[derive(Clone, Debug)]
+struct Staged {
+    /// Who its volume was when it was saved or parked, if known.
+    fingerprint: Option<Fingerprint>,
+    /// Its saved root ID, for state saved before fingerprints were kept.
+    root_id: u64,
+    /// The parked file it was read back from, deleted once it is served.
+    parked: Option<PathBuf>,
 }
 
 /// How long a unit whose volume could not be told at start waits for a
@@ -490,6 +507,7 @@ impl Scanner {
             for unit in &failed {
                 for root in &unit.roots {
                     index.delete_subtree(&root.to_string_lossy());
+                    index.reveal(&root.to_string_lossy());
                 }
             }
         }
@@ -540,11 +558,21 @@ impl Scanner {
                 state.set_fingerprint(key, plan.fingerprints.get(key).cloned());
             }
         }
-        // Resumed: what was read back of them stays in the store alone.
+        // Staged, hidden since `load_into`, until their journals catch up.
         for key in &resumed {
-            if let Some(path) = plan.unparked.get(key) {
-                parked::remove(path);
-            }
+            let root_id = saved
+                .checkpoints
+                .iter()
+                .find(|checkpoint| checkpoint.volume == *key)
+                .map_or(0, |checkpoint| checkpoint.root_id);
+            self.staged.insert(
+                key.clone(),
+                Staged {
+                    fingerprint: plan.fingerprints.get(key).cloned(),
+                    root_id,
+                    parked: plan.unparked.get(key).cloned(),
+                },
+            );
         }
         let scan = (!rest.is_empty() || !departed.is_empty()).then_some(Plan::Units(rest));
         (journals, scan)
@@ -615,6 +643,9 @@ impl Scanner {
             .iter()
             .cloned()
             .partition(|unit| plan.covers(&unit.key));
+        // What a scan reads is served as it is read: nothing of it stays
+        // staged (the kept ones stay hidden in the new index, `seed::keep`).
+        self.staged.retain(|key, _| !plan.covers(key));
         let kept_journals: Vec<VolumeJournal> = journals
             .into_iter()
             .filter(|journal| {
@@ -1104,6 +1135,64 @@ impl Scanner {
         })
     }
 
+    /// The staged units, now that every journal has caught up (issue #39):
+    /// each whose letter still holds the volume it was saved or parked as is
+    /// served at once (`SearchIndex::reveal`), and the parked file it was
+    /// read back from deleted; any other has its staged entries discarded,
+    /// never served, keeps its parked file, and is scanned, which this
+    /// returns. Its journal goes with its entries.
+    fn reveal_staged(&mut self, journals: &mut Vec<VolumeJournal>) -> Option<Plan> {
+        if self.staged.is_empty() {
+            return None;
+        }
+        let Ok(index) = self.shared.read().map(|state| state.index_cell()) else {
+            return None;
+        };
+        let mut scan = BTreeSet::new();
+        for (key, staged) in std::mem::take(&mut self.staged) {
+            let Some(unit) = self.units.iter().find(|unit| unit.key == key).cloned() else {
+                continue;
+            };
+            let holds = self.attached.holds(&unit.volume)
+                && volume_identity(&unit.volume, false).is_ok_and(|now| {
+                    saved_volume_is(staged.fingerprint.as_ref(), staged.root_id, &now)
+                        == Verdict::Same
+                });
+            let mut live = write_index(&index);
+            if holds {
+                for root in &unit.roots {
+                    live.reveal(&root.to_string_lossy());
+                }
+                drop(live);
+                if let Some(path) = &staged.parked {
+                    parked::remove(path);
+                }
+                log::info(&format!(
+                    "{} has caught up; its entries are served",
+                    unit.volume.display()
+                ));
+                continue;
+            }
+            if let Some(at) = journals
+                .iter()
+                .position(|journal| VolumeJournal::volume_key(journal.volume()) == key)
+            {
+                live.forget_volume(journals.remove(at).volume_id());
+            }
+            for root in &unit.roots {
+                live.delete_subtree(&root.to_string_lossy());
+                live.reveal(&root.to_string_lossy());
+            }
+            drop(live);
+            log::info(&format!(
+                "{} changed before its entries were served; they are dropped and it is scanned",
+                unit.volume.display()
+            ));
+            scan.insert(key);
+        }
+        (!scan.is_empty()).then_some(Plan::Units(scan))
+    }
+
     /// The units parked at start because who was on their letter could not
     /// be told (`unverified`), once a poll positively finds a volume there,
     /// whatever changed, or their wait ends: resumed from where they were
@@ -1166,6 +1255,8 @@ impl Scanner {
         self.suspended.remove(&key);
         // Still parked from the start: it stays parked.
         self.unverified.remove(&key);
+        // Staged, never served: its parked file stays.
+        self.staged.remove(&key);
         // Not scanned: it is not there. What comes on its letter is decided
         // on its own (`arrive`).
         self.held.remove(&key);
@@ -1354,6 +1445,14 @@ impl Scanner {
             state.resume_unit(unit.clone(), recovery);
         }
         let index = self.shared.read().map_err(|_| None)?.index_cell();
+        // Staged: none of it is served until its journal has caught up and
+        // its letter is checked again (issue #39, `reveal_staged`).
+        {
+            let mut live = write_index(&index);
+            for root in &unit.roots {
+                live.hide(&root.to_string_lossy());
+            }
+        }
         // Into the live index in steps, so searches go on meanwhile.
         let mut batch = Vec::with_capacity(4096);
         let mut loaded = 0usize;
@@ -1438,8 +1537,16 @@ impl Scanner {
         if !still {
             return fail(self, "its drive changed while it was read back".to_owned());
         }
-        // Accepted: the store holds it now.
-        parked::remove(&parked.path);
+        // Served, and its parked file deleted, once its journal has caught
+        // up and its letter holds it still.
+        self.staged.insert(
+            unit.key.clone(),
+            Staged {
+                fingerprint: parked.note.volume.clone().or_else(|| Fingerprint::of(&now)),
+                root_id: parked.checkpoint.root_id,
+                parked: Some(parked.path.clone()),
+            },
+        );
         log::info(&format!(
             "{loaded} entries of {} back from where it was parked in {:.1?}",
             unit.volume.display(),
@@ -2198,7 +2305,16 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
         if !journals.is_empty() && (catching_up || Instant::now() >= next_journal_poll) {
             next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
             match scanner.drain_journals(&mut journals) {
-                Ok(more) => catching_up = more,
+                Ok(more) => {
+                    catching_up = more;
+                    // Caught up: what was staged is served once checked
+                    // again (issue #39), or scanned.
+                    if !more {
+                        if let Some(plan) = scanner.reveal_staged(&mut journals) {
+                            Plan::add(&mut scan, plan);
+                        }
+                    }
+                }
                 // Drives that come and go are not broken journals (#94).
                 Err((failed, err)) if err.is::<Unconfirmed>() => {
                     scanner.batch_unconfirmed(&mut journals, failed);
@@ -2471,6 +2587,66 @@ mod tests {
             .collect();
         served.sort();
         assert_eq!(served, ["E:\\a.txt", "L:\\a.txt"]);
+        // Loaded, but staged: nothing is served before their journals have
+        // caught up and their letters are checked again.
+        let cell = state.index_cell();
+        let index = crate::windows::state::read_index(&cell);
+        assert_eq!(index.hidden(), ["e:", "l:"]);
+        let hits = index
+            .search(&SearchRequest {
+                query: Some("a.txt".into()),
+                ..SearchRequest::default()
+            })
+            .unwrap();
+        assert!(hits.is_empty(), "{hits:?}");
+    }
+
+    /// Staged entries are served once their journals have caught up only
+    /// when the letter still holds the volume they were saved as (issue
+    /// #39): then the parked file is deleted. Otherwise they are dropped
+    /// unserved, the parked file stays, and the unit is scanned.
+    #[test]
+    fn staged_entries_are_served_only_once_their_volume_is_checked_again() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, volume) = scanned_root(&temp);
+        let unit = scanner.units[0].clone();
+        let real = compass_windows::volume_identity(&volume, false).unwrap();
+        let parked_file = temp.0.join("parked.db");
+        let stage = |scanner: &mut Scanner, fingerprint: Option<Fingerprint>| {
+            std::fs::write(&parked_file, "parked").unwrap();
+            let index = shared.read().unwrap().index_cell();
+            for root in &unit.roots {
+                write_index(&index).hide(&root.to_string_lossy());
+            }
+            scanner.staged.insert(
+                unit.key.clone(),
+                Staged {
+                    fingerprint,
+                    root_id: real.root_id,
+                    parked: Some(parked_file.clone()),
+                },
+            );
+        };
+        stage(&mut scanner, Fingerprint::of(&real));
+        assert_eq!(found_complete(&shared, &["here.txt"]), [0]);
+        assert_eq!(scanner.reveal_staged(&mut Vec::new()), None);
+        assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
+        assert!(!parked_file.exists());
+
+        let other = Fingerprint {
+            serial: real.serial.wrapping_add(1),
+            ..Fingerprint::of(&real).unwrap()
+        };
+        stage(&mut scanner, Some(other));
+        let scan = scanner.reveal_staged(&mut Vec::new());
+        assert_eq!(scan, Some(Plan::Units(BTreeSet::from([unit.key.clone()]))));
+        assert_eq!(found_complete(&shared, &["here.txt"]), [0]);
+        let index = shared.read().unwrap().index_cell();
+        let index = crate::windows::state::read_index(&index);
+        assert!(index.hidden().is_empty());
+        let here = temp.0.join("root").join("here.txt");
+        assert!(!index.contains_path(&here.to_string_lossy()));
+        assert!(parked_file.exists());
     }
 
     /// Volumes that swapped letters while no host ran resume on their new
@@ -3044,6 +3220,7 @@ mod tests {
             deferred_reasons: Vec::new(),
             unverified: BTreeMap::new(),
             waiting_arrivals: Vec::new(),
+            staged: BTreeMap::new(),
         };
         let mut journals = vec![journal, lost];
         let (failed, err) = scanner
@@ -3064,14 +3241,13 @@ mod tests {
         let again = Arc::new(RwLock::new(State::loading()));
         let mut persistence = Persistence::at(store_path);
         assert!(persistence.load_into(&again, &units, &mut keys(&units), |_| true, || true));
-        let request = SearchRequest {
-            query: Some("after.txt".into()),
-            ..SearchRequest::default()
-        };
-        assert_eq!(
-            again.read().unwrap().query(&request).unwrap().entries.len(),
-            1
-        );
+        // Loaded (staged, so not searched: it is not served before a replay).
+        let cell = again.read().unwrap().index_cell();
+        let loaded = crate::windows::state::read_index(&cell)
+            .active_entries()
+            .filter(|entry| entry.name == "after.txt" && healthy.contains(Path::new(&entry.path)))
+            .count();
+        assert_eq!(loaded, 1);
         let saved = persistence.saved().unwrap();
         let checkpoint = saved
             .checkpoints
@@ -3142,6 +3318,7 @@ mod tests {
             deferred_reasons: Vec::new(),
             unverified: BTreeMap::new(),
             waiting_arrivals: Vec::new(),
+            staged: BTreeMap::new(),
         };
         (scanner, shared)
     }

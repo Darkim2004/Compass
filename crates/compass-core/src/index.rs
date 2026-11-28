@@ -217,6 +217,10 @@ pub struct SearchIndex {
     volumes: Vec<Volume>,
     /// Files that lost a name to another file since `take_displaced`.
     displaced: Vec<(VolumeId, u64)>,
+    /// Paths whose subtrees `search` does not return (`hide`): records
+    /// staged there are kept and changed as any others, but not served
+    /// until they are revealed.
+    hidden: Vec<String>,
 }
 
 impl FromIterator<Entry> for SearchIndex {
@@ -423,6 +427,28 @@ impl SearchIndex {
         report
     }
 
+    /// Keep the subtree at `path` (and whatever is added under it later)
+    /// out of `search` until `reveal`: what is staged there, say a volume
+    /// read back before it is verified, is indexed and kept up to date but
+    /// not served. Every other operation sees it as usual.
+    pub fn hide(&mut self, path: &str) {
+        let key = crate::path_identity_key(path);
+        if !self.hidden.contains(&key) {
+            self.hidden.push(key);
+        }
+    }
+
+    /// Serve the subtree at `path` again, at once (see `hide`).
+    pub fn reveal(&mut self, path: &str) {
+        let key = crate::path_identity_key(path);
+        self.hidden.retain(|hidden| *hidden != key);
+    }
+
+    /// The paths kept out of `search` (`hide`), as path identity keys.
+    pub fn hidden(&self) -> &[String] {
+        &self.hidden
+    }
+
     pub fn search(&self, request: &SearchRequest) -> Result<Vec<Entry>> {
         validate_query(request)?;
         let kind = parse_kind(&request.kind)?;
@@ -464,6 +490,13 @@ impl SearchIndex {
             })
             .transpose()?;
         let under = request.under.as_deref();
+        // Staged subtrees (`hide`), by node: a candidate under one is never
+        // a result, so the ranking of the rest stays exact.
+        let hidden: Vec<u32> = self
+            .hidden
+            .iter()
+            .filter_map(|path| self.find_node(path))
+            .collect();
         // A case-insensitive `under` is the subtree of one node; a
         // case-sensitive one compares rebuilt path text.
         let under_node = match under {
@@ -543,6 +576,9 @@ impl SearchIndex {
             }
             let slot = self.slots[id as usize];
             if slot.node == NONE {
+                continue;
+            }
+            if hidden.iter().any(|&root| self.is_within(slot.node, root)) {
                 continue;
             }
             // Cheapest first: the metadata in the slot, then the tree,
@@ -2158,6 +2194,65 @@ mod tests {
 
     fn paths(index: &SearchIndex) -> Vec<String> {
         index.active_entries().map(|entry| entry.path).collect()
+    }
+
+    /// A hidden subtree (issue #39) is indexed and changed as any other but
+    /// never returned, by any kind of query, so the ranking of what is
+    /// returned is exact; revealed, it is returned at once.
+    #[test]
+    fn a_hidden_subtree_is_kept_but_never_returned_until_revealed() {
+        let mut index = SearchIndex::new(vec![
+            record("C:\\a\\report.txt"),
+            record("E:\\report.txt"),
+            record("E:\\docs\\report2.txt"),
+        ]);
+        index.hide("e:\\");
+        // Added after it was hidden: hidden too.
+        index.insert(record("E:\\docs\\new report.txt"));
+        let found = |index: &SearchIndex, request: SearchRequest| -> Vec<String> {
+            let mut paths: Vec<String> = index
+                .search(&request)
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect();
+            paths.sort();
+            paths
+        };
+        let plain = SearchRequest {
+            query: Some("report".into()),
+            ..Default::default()
+        };
+        let ranked = SearchRequest {
+            rank: true,
+            limit: Some(1),
+            ..plain.clone()
+        };
+        let fuzzy = SearchRequest {
+            query: Some("reprot".into()),
+            fuzzy: true,
+            ..Default::default()
+        };
+        let under = SearchRequest {
+            under: Some("E:\\".into()),
+            ..plain.clone()
+        };
+        let everything = SearchRequest::default();
+        assert_eq!(found(&index, plain.clone()), ["C:\\a\\report.txt"]);
+        assert_eq!(found(&index, ranked.clone()), ["C:\\a\\report.txt"]);
+        assert_eq!(found(&index, fuzzy.clone()), ["C:\\a\\report.txt"]);
+        assert!(found(&index, under.clone()).is_empty());
+        assert_eq!(found(&index, everything.clone()), ["C:\\a\\report.txt"]);
+        // Every other operation sees it.
+        assert_eq!(index.len(), 4);
+        assert!(index.contains_path("E:\\docs\\new report.txt"));
+        assert_eq!(index.hidden(), ["e:"]);
+
+        index.reveal("E:");
+        assert!(index.hidden().is_empty());
+        assert_eq!(found(&index, plain).len(), 4);
+        assert_eq!(found(&index, under).len(), 3);
+        assert_eq!(found(&index, everything).len(), 4);
     }
 
     #[test]
