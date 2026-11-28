@@ -272,6 +272,8 @@ impl State {
             }
             for root in &unit.roots {
                 index.delete_subtree(&root.to_string_lossy());
+                // Nothing of it is left to stage (issue #39).
+                index.reveal(&root.to_string_lossy());
             }
             before - index.len()
         };
