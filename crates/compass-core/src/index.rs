@@ -1246,6 +1246,16 @@ impl SearchIndex {
         volume
     }
 
+    /// The volume registered at `root` (`add_volume`), if any, without
+    /// registering it. Roots are told apart as paths are.
+    pub fn volume_at(&self, root: &str) -> Option<VolumeId> {
+        let key = crate::path_identity_key(root);
+        self.volumes
+            .iter()
+            .position(|volume| crate::path_identity_key(&volume.root_text) == key)
+            .map(|at| VolumeId(at as u32))
+    }
+
     /// How many files of `volume` are known by ID.
     pub fn file_count(&self, volume: VolumeId) -> usize {
         self.volumes
@@ -2817,6 +2827,11 @@ mod tests {
         let other = index.add_volume("D:\\", 5);
         index.add_name(other, 10, 5, "keep", true);
         index.insert(record("D:\\keep"));
+        // Found by its root, however that is spelled, without registering.
+        assert_eq!(index.volume_at("c:/"), Some(volume));
+        assert_eq!(index.volume_at("D:"), Some(other));
+        assert_eq!(index.volume_at("E:\\"), None);
+        assert_eq!(index.volume_at("E:\\"), None);
 
         index.forget_volume(volume);
         assert_eq!(index.file_count(volume), 0);
