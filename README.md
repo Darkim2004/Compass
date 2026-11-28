@@ -571,8 +571,13 @@ which drives or folders are indexed, or to skip some subtrees, create
   connected is scanned, and one that is removed leaves the results, without a
   warning. An NTFS drive with a change journal is kept on disk when it is
   removed (in `%ProgramData%\Compass\parked`, for 30 days and 500 MiB at
-  most, oldest first), so when it comes back on the same letter it is
-  brought up to date from its journal instead of scanned again. A listed root whose drive is not connected is left out with the
+  most, oldest first), so when it comes back, on its letter or another
+  where the configured roots and exclusions are the same, it is brought up
+  to date from its journal instead of scanned again. A drive is told apart
+  by its volume GUID and serial, not its letter: another drive on a
+  letter, or the same drive formatted again, is scanned. After a restart,
+  only drives brought up to date from their journals have results at once;
+  the others have none until their scan finishes. A listed root whose drive is not connected is left out with the
   warning `scan.drive_missing`, so `compass` exits with 3 until the drive is
   back; it is scanned as soon as it is.
 - `exclusions`: subtrees that are never indexed.
