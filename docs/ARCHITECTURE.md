@@ -1347,9 +1347,9 @@ compares each probe with the last and says what changed, letter by letter
   `GetLogicalDrives`, says nothing and changes nothing);
 - `Replaced`: another volume on the letter, by its fingerprint and root
   file ID (`same_volume`; NTFS gives every root the same ID, so the GUID and
-  serial tell NTFS volumes apart; a GUID that cannot be read this time keeps
-  the one known, and a serial that differs is another volume all the same,
-  so a reformat while running is a replacement). Two volumes that swap
+  serial tell NTFS volumes apart, so a reformat while running is a
+  replacement; a GUID that cannot be read this time says nothing, and the
+  identity known stays, unconfirmed, until a probe reads both). Two volumes that swap
   letters between two probes keep the set of letters as it was, and each
   letter is replaced;
 - `Remounted`: the same volume, but missing from the last probe, or with a
@@ -1375,9 +1375,10 @@ may share a serial. The journal ID is not part of it, since a journal can be
 deleted and created again on the same volume; it only says whether a replay
 can carry on. A volume without a GUID (a SUBST drive) has none. One
 comparison, `Fingerprint::verdict`, serves the polls (`same_volume`), the
-start (`standing`), resumes and parked volumes: `Same`; `Other` when the
-serial differs, or the GUID read now does; `Unknown` when the GUID cannot be
-read, which says nothing either way. A unit's note saves the fingerprint of
+start (`standing`), resumes and parked volumes: `Same`, or `Other` when the
+GUID is read now and it or the serial differs; `Unknown` when the GUID
+cannot be read, which says nothing either way (user decision, 2026-11-28).
+GUIDs are kept in lower case. A unit's note saves the fingerprint of
 the volume its entries were verified on (`State::fingerprint`: by a scan its
 drive positively held, `Attached::fingerprint`, or by a resume that found it
 on its letter), never whatever is on the letter now. An exact sector clone
@@ -1403,9 +1404,10 @@ found, and deleted. It goes back only when it can be resumed
 (`parked_refusal`: its scope note, moved to the new letter when it comes
 back on another (`scope_on`), is the one configured now; left resumable; the
 journal still holding every record since; the same fingerprint, or the same
-root ID for an older file). A scope that differs on another letter, another
-volume, or a GUID that cannot be read now keeps the file for a later try;
-the configured roots and exclusions are never moved, so a volume resumes on
+root ID for an older file). A refusal keeps the file: the journal and the
+identity are read apart, so a refusal may come of a drive that changed in
+between, and its age, the budget and the volume's next parking delete it
+anyway. The configured roots and exclusions are never moved, so a volume resumes on
 a new letter only when what is configured there is what was on its old one.
 This holds at start as when the drive comes back while running, and never
 while the store is failing; a file with a row of the wrong type is refused
@@ -1465,10 +1467,14 @@ reads):
    its fingerprint, from any letter, that `parked_refusal` accepts, read
    back only while its letter still holds it): the parked rows go back into
    the store, the entries into the live index 4,096 at a time, the names
-   into its tree (`load_tree`), the unit counts as scanned with its denied
-   paths (`State::resume_unit`) and its journal is replayed. Otherwise the
-   unit is scanned on its own, and the parked file is deleted only when it
-   can never be resumed; a replaced one departs and arrives. A remounted one keeps its journal
+   into its tree (`load_tree`, under the unit's own key), the unit counts as
+   scanned with its denied paths (`State::resume_unit`) and, once its
+   letter is checked again to hold the same volume, its journal is
+   replayed; a volume that changed meanwhile leaves the index again and is
+   parked anew from the store. (Its entries are searchable while they load,
+   so a drive swapped during those seconds is served under the wrong letter
+   until that check.) Otherwise the unit is scanned on its own, and the
+   parked file is kept; a replaced one departs and arrives. A remounted one keeps its journal
    when the journal still holds every record since its position
    (`VolumeJournal::continued_by`); otherwise, and always for a watched
    one, whose watch is armed anew first (`WatchSet::rearm`), it is scanned.
@@ -1908,8 +1914,11 @@ root ID):
 - unknown (the letter is unclear, its GUID cannot be read, or the drives
   could not be listed): a probe that fails says nothing, so nothing is
   forgotten or moved on it. A unit a start could resume is parked, off the
-  index and out of reach of a rewrite of `index.db`; if it is indexed now
-  it is *unverified* (`Scanner::unverified`): neither scanned nor served
+  index and out of reach of a rewrite of `index.db` (when it cannot be
+  parked it stays in `index.db`, unserved, until the next rewrite of the
+  whole store); if it is indexed now it is *unverified*
+  (`Scanner::unverified`), indexing, its watcher paths and follow-up scans
+  dropped: neither scanned nor served
   until a poll positively finds a volume on its letter, whether or not the
   letter changed, which resumes it from where it was parked when it is its
   volume (`settle_unverified`) and scans it otherwise, or until
