@@ -1735,13 +1735,17 @@ impl Scanner {
 
     /// Drain the journals in bounded steps, one volume at a time, committing
     /// each buffer with the position its volume reached. Returns whether
-    /// records remain to be read (the bound was hit). An error is the index
-    /// of the journal that could not be read, which needs its volume
-    /// scanned again; the others have kept what they read.
+    /// records remain to be read (the bound was hit). A journal that fails
+    /// is read no further in this poll, and the others go on (issue #39): a
+    /// journal that keeps failing must not keep a healthy one from catching
+    /// up. The error lists, in order, the index of each journal that failed
+    /// and why: one that could not be read needs its volume scanned again,
+    /// one whose letter no longer holds its volume waits for the drive
+    /// polls; the others have kept what they read.
     fn drain_journals(
         &mut self,
         journals: &mut [VolumeJournal],
-    ) -> std::result::Result<bool, (usize, anyhow::Error)> {
+    ) -> std::result::Result<bool, Vec<(usize, anyhow::Error)>> {
         let scope = self.coverage.scope();
         // A journal whose drive seems gone waits for the drive polls.
         let mut pending: Vec<bool> = journals
@@ -1752,8 +1756,8 @@ impl Scanner {
                     .contains(&VolumeJournal::volume_key(journal.volume()))
             })
             .collect();
-        let mut failure = None;
-        'reads: for _ in 0..MAX_JOURNAL_READS_PER_POLL {
+        let mut failures = Vec::new();
+        for _ in 0..MAX_JOURNAL_READS_PER_POLL {
             if scope.cancelled() || !pending.contains(&true) {
                 break;
             }
@@ -1773,16 +1777,19 @@ impl Scanner {
                 let (delta, moved) = match replay_journal(journal, &scope, &denied) {
                     Ok(read) => read,
                     Err(error) => {
-                        failure = Some((at, error));
-                        break 'reads;
+                        failures.push((at, error));
+                        pending[at] = false;
+                        continue;
                     }
                 };
                 // The records are this volume's, but the paths they named
                 // were read through its letter: committed only when the
-                // letter positively still holds it.
+                // letter positively still holds it. The journal moved past
+                // them, so it is read no further (`batch_unconfirmed`).
                 if (moved || !delta.is_empty()) && !self.attached.holds(journal.volume()) {
-                    failure = Some((at, anyhow::Error::new(Unconfirmed)));
-                    break 'reads;
+                    failures.push((at, anyhow::Error::new(Unconfirmed)));
+                    pending[at] = false;
+                    continue;
                 }
                 commit_delta(
                     &self.shared,
@@ -1799,11 +1806,12 @@ impl Scanner {
                 .iter()
                 .map(|journal| VolumeJournal::volume_key(journal.volume())),
             &pending,
-            failure.as_ref().map(|(at, _)| *at),
+            &failures.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
             &self.suspended,
         );
-        if let Some(failure) = failure {
-            return Err(failure);
+        if !failures.is_empty() {
+            failures.sort_by_key(|(at, _)| *at);
+            return Err(failures);
         }
         record_journal_counts(&self.shared, journals);
         let more = pending.contains(&true);
@@ -2265,19 +2273,19 @@ fn resume_unit(
 
 /// The volume keys of the journals (`keys`, in order) that a poll read to
 /// their end (`pending` false): each has caught up on its own
-/// (`Scanner::reveal_staged`), even when another one failed (`failed`, its
-/// position), so that a journal that keeps failing does not keep the
+/// (`Scanner::reveal_staged`), even when others failed (`failed`, their
+/// positions), so that a journal that keeps failing does not keep the
 /// others' units hidden. One held while its drive may be gone
-/// (`suspended`), or the one that failed, has not.
+/// (`suspended`), or one that failed, has not.
 fn caught_up(
     keys: impl Iterator<Item = String>,
     pending: &[bool],
-    failed: Option<usize>,
+    failed: &[usize],
     suspended: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     keys.zip(pending)
         .enumerate()
-        .filter(|(at, (key, more))| !**more && failed != Some(*at) && !suspended.contains(key))
+        .filter(|(at, (key, more))| !**more && !failed.contains(at) && !suspended.contains(key))
         .map(|(_, (key, _))| key)
         .collect()
 }
@@ -2381,28 +2389,36 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
                         }
                     }
                 }
-                // Drives that come and go are not broken journals (#94).
-                // Whatever failed, the units whose own journals have caught
-                // up are served.
-                Err((failed, err)) if err.is::<Unconfirmed>() => {
-                    scanner.batch_unconfirmed(&mut journals, failed);
+                Err(failures) => {
+                    // The last first, so that removing one leaves the
+                    // positions of the others as they were.
+                    let mut rescan = None;
+                    let mut reasons = Vec::new();
+                    for (failed, err) in failures.into_iter().rev() {
+                        // Drives that come and go are not broken journals
+                        // (#94).
+                        if err.is::<Unconfirmed>() {
+                            scanner.batch_unconfirmed(&mut journals, failed);
+                        } else if !scanner.journal_unreachable(&journals, failed) {
+                            let (plan, reason) =
+                                scanner.journal_failed(&mut journals, failed, &err);
+                            Plan::add(&mut rescan, plan);
+                            reasons.push(reason);
+                        }
+                    }
+                    // Whatever failed, the units whose own journals have
+                    // caught up are served.
                     scanner.reveal_staged(&mut journals);
-                    catching_up = false;
-                }
-                Err((failed, _)) if scanner.journal_unreachable(&journals, failed) => {
-                    scanner.reveal_staged(&mut journals);
-                    catching_up = false;
-                }
-                Err((failed, err)) => {
-                    let (plan, reason) = scanner.journal_failed(&mut journals, failed, &err);
-                    scanner.reveal_staged(&mut journals);
-                    match scanner.rescan_failed(plan, reason, std::mem::take(&mut journals)) {
-                        Some(fresh) => journals = fresh,
-                        None => return,
+                    if let Some(plan) = rescan {
+                        let reason = reasons.join("; ");
+                        match scanner.rescan_failed(plan, reason, std::mem::take(&mut journals)) {
+                            Some(fresh) => journals = fresh,
+                            None => return,
+                        }
+                        next_journal_poll = Instant::now();
                     }
                     // The other journals may still be catching up.
                     catching_up = !journals.is_empty();
-                    next_journal_poll = Instant::now();
                 }
             }
         }
@@ -3321,13 +3337,18 @@ mod tests {
             staged: BTreeMap::new(),
             caught_up: BTreeSet::new(),
         };
-        let mut journals = vec![journal, lost];
-        let (failed, err) = scanner
+        // The broken one first: it does not keep the healthy one from being
+        // read to its end in the same poll (issue #39).
+        let mut journals = vec![lost, journal];
+        let mut failures = scanner
             .drain_journals(&mut journals)
-            .expect_err("the second journal cannot be read");
-        assert_eq!(failed, 1);
-        let reached = journals[0].checkpoint().next_usn;
+            .expect_err("the first journal cannot be read");
+        assert_eq!(failures.len(), 1);
+        let (failed, err) = failures.remove(0);
+        assert_eq!(failed, 0);
+        let reached = journals[1].checkpoint().next_usn;
         assert!(reached >= target, "one buffer did not reach the new file");
+        assert_eq!(scanner.caught_up, BTreeSet::from([healthy.key.clone()]));
         let (plan, _) = scanner.journal_failed(&mut journals, failed, &err);
         let only_broken = BTreeSet::from([broken.key.clone()]);
         assert_eq!(plan, Plan::Units(only_broken.clone()));
@@ -3685,11 +3706,11 @@ mod tests {
         let suspended = BTreeSet::from(["g:".to_owned()]);
         let pending = [false, true, false, false];
         assert_eq!(
-            caught_up(keys(), &pending, Some(2), &suspended),
+            caught_up(keys(), &pending, &[2], &suspended),
             BTreeSet::from(["b:".to_owned()])
         );
         assert_eq!(
-            caught_up(keys(), &pending, None, &suspended),
+            caught_up(keys(), &pending, &[], &suspended),
             BTreeSet::from(["b:".to_owned(), "f:".to_owned()])
         );
     }
