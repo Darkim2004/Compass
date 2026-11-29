@@ -1472,8 +1472,8 @@ reads):
    scanned with its denied paths (`State::resume_unit`) and, once its
    letter is checked again to hold the same volume, its journal is
    replayed. Its entries are staged from the first one (hidden from
-   search) and served, with the parked file deleted, only when the
-   journals have caught up and the letter is checked once more
+   search) and served, with the parked file deleted, only when its own
+   journal has caught up and the letter is checked once more
    (`reveal_staged`); a volume that changed at any of these checks leaves
    the index unserved, and its parked file stays to resume from.
    Otherwise the unit is scanned on its own, and the parked file is kept;
@@ -1546,7 +1546,8 @@ reads):
    letters, not a broken journal (`Scanner::journal_unreachable`): that
    journal is held (`suspended`, not read; the replay is not over while one
    is) and the drives are probed at once, which confirms the departure or
-   replacement or, the drive being back, reads the journal again. Any
+   replacement or, once a probe positively finds the volume on its letter
+   (a letter that cannot be read says nothing), reads the journal again. Any
    other read error
    means that volume's cursor is no longer valid: the volume alone is
    scanned again with that reason, the others keep what they read, and a
@@ -1942,11 +1943,15 @@ identity again (`still_its_volume`), drops one whose letter does not hold
 it any more, and publishes the rest **staged** (user decision, 2026-11-29):
 their roots are hidden (`SearchIndex::hide`, which `search` skips while
 every other operation sees the records, so the ranking stays exact), and
-they are served only once every journal has caught up and each letter is
-checked again to hold the volume saved (`Scanner::reveal_staged`, which
-reveals them and deletes the parked file a unit was read back from); a unit
-that fails the check has its staged entries dropped unserved, keeps its
-parked file, and is scanned. A scan that keeps a staged unit keeps it
+each is served only once its own journal has caught up, whatever another
+journal did, and its letter is checked again to hold the volume saved
+(`Scanner::reveal_staged`, which reveals it and deletes the parked file it
+was read back from); the replay is reported until nothing is staged. A
+unit that fails the check has its staged entries and journal dropped
+unserved, keeps its parked file (and what the store holds of it stays
+parkable, as for a batch that could not be confirmed), and waits, indexing,
+for a probe that positively finds its volume, which has it scanned, or
+confirms it gone. A scan that keeps a staged unit keeps it
 hidden (`seed::keep`). A saved unit
 that is not indexed now is forgotten in the store after the publish (issue
 #97), so no rebuild is needed to drop it, unless it shares paths with a
