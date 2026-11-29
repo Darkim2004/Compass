@@ -31,6 +31,9 @@ $serviceName = 'CompassIndexService'
 $installDir = Join-Path $env:ProgramFiles 'Compass'
 $dataDir = Join-Path $env:ProgramData 'Compass'
 $log = Join-Path $dataDir 'logs\service.log'
+# The service's line for a start that resumed every volume it has
+# (`resumed 1 of 1 volumes from the saved index ...`).
+$resumedAll = 'resumed (\d+) of \1 volumes from the saved index'
 $cli = Join-Path $installDir 'compass.exe'
 $launcher = Join-Path $installDir 'compass-ui.exe'
 $uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Compass'
@@ -189,7 +192,7 @@ try {
     Assert (@(Get-LauncherProcess).Count -eq 1) 'the launcher is not running'
 
     Step 'Setup over the installation'
-    $resumed = @(Get-ServiceLog | Where-Object { $_ -match 'resumed from the saved index' }).Count
+    $resumed = @(Get-ServiceLog | Where-Object { $_ -match $resumedAll }).Count
     $before = (Get-CompassService).ProcessId
     Invoke-Setup @('/S')
     $waited = Wait-Restarted 'the service to run again' $before
@@ -198,7 +201,7 @@ try {
     Assert ((Get-StartupEntry) -ieq $expected) "the startup entry is now '$(Get-StartupEntry)'"
     $null = Wait-Complete 'the index to be complete again'
     $lines = Get-ServiceLog
-    Assert (@($lines | Where-Object { $_ -match 'resumed from the saved index' }).Count -gt $resumed) "the service did not resume from its saved index: $(($lines | Where-Object { $_ -match 'not resuming' }) -join '; ')"
+    Assert (@($lines | Where-Object { $_ -match $resumedAll }).Count -gt $resumed) "the service did not resume from its saved index: $(($lines | Where-Object { $_ -match 'not resuming' }) -join '; ')"
 
     Step 'Setup with a file it cannot replace'
     # Another program holds compass.exe open without sharing writes, as a
