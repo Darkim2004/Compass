@@ -18,7 +18,7 @@ serde_json = "1"
 compass-core = { path = "../compass-core" }
 compass-log = { path = "../compass-log" }
 compass-windows = { path = "../compass-windows" }
-notify = "8"
+notify = "8.2.2"
 ctrlc = "3"
 
 [target.'cfg(windows)'.dependencies]
