@@ -117,9 +117,12 @@ replay.
   read, is scanned only once a probe positively finds its volume, and is
   indexing meanwhile. One exception (user decision 2026-11-29): a unit
   `unverified` at start is scanned after 60 s (`UNVERIFIED_PATIENCE`) even
-  if no probe read its GUID, and that scan is published. A saved unit that
-  could be neither told nor parked at start stays in `index.db`, and no
-  scan rewrites the store until a probe tells what is on its letter.
+  if no probe read its GUID, and that scan is published. What the store
+  holds of a unit whose fate a probe has yet to tell (not parked at start,
+  changed while it was loaded or resumed, a batch not confirmed) is kept
+  (`Persistence::keep`): every save leaves it as stored, however long the
+  probes take, until it is parked, forgotten, or replaced by a confirmed
+  scan of it; no scan waits for it.
 - Parked volumes (user decisions 2026-11-26, 2026-11-28): a departed drive
   that a start could resume is kept in a file of its own under `parked\`,
   never in memory or in `index.db`, and resumed when it is back, on any
