@@ -353,6 +353,10 @@ mod tests {
         };
         let run_for = seconds("COMPASS_WATCH_CHURN_SECS", 20);
         let stuck_after = seconds("COMPASS_WATCH_CHURN_STUCK_SECS", 30);
+        assert!(
+            !run_for.is_zero(),
+            "COMPASS_WATCH_CHURN_SECS must be above 0"
+        );
         const WORKERS: usize = 12;
         let temp = TempDir::new();
         let rounds: Arc<Vec<AtomicUsize>> =
@@ -363,7 +367,9 @@ mod tests {
                 let (rounds, base) = (Arc::clone(&rounds), temp.0.clone());
                 std::thread::spawn(move || {
                     let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
-                    let (mut watches, _events) = WatchSet::new(base.join("data"));
+                    // Signals are not read: none is kept.
+                    let (mut watches, events) = WatchSet::new(base.join("data"));
+                    drop(events);
                     let mut round = 0;
                     while Instant::now() < until {
                         let folder = base.join(format!("w{worker}-{round}"));
@@ -391,7 +397,13 @@ mod tests {
                 if now != *seen {
                     (*seen, *since) = (now, Instant::now());
                 } else if !workers[worker].is_finished() && since.elapsed() >= stuck_after {
-                    panic!("worker {worker} is stuck after {now} rounds");
+                    // Removing the folders now could get stuck the same way.
+                    let left = temp.0.clone();
+                    std::mem::forget(temp);
+                    panic!(
+                        "worker {worker} is stuck after {now} rounds; {} is left",
+                        left.display()
+                    );
                 }
             }
         }
@@ -403,6 +415,7 @@ mod tests {
             .map(|round| round.load(Ordering::Relaxed))
             .sum();
         println!("{total} rounds over {WORKERS} workers");
+        assert!(total > 0, "no round ran");
     }
 
     #[test]
