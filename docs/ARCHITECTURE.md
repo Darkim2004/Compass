@@ -1300,9 +1300,11 @@ keep the host from starting (§7.4).
   The units `keep` holds (whose fate no probe has told yet, §7.2) are left
   as the store holds them, with their saved notes in place of whatever
   `notes` says (`Store::save_index_keeping`), until `release` (a confirmed
-  scan of the unit is about to be saved), `park_unit` or `forget_unit`; a
-  new database after a faulty one holds nothing to keep. `commit_delta`
-  never marks a kept unit's note.
+  scan of the unit is about to be saved, or its parked state was resumed),
+  `park_unit` or `forget_unit`; a unit one of the given journals follows is
+  released by any save and by `commit_delta`, since the live state is its
+  own then, and a new database after a faulty one holds nothing to keep
+  (`replace_faulty_store`). `commit_delta` never marks a kept unit's note.
 - `saved` and `load_tree` read that state back for a resuming start (§7.1).
   `load_tree` is given the live index cell, which already holds the cached
   records, and `VolumeTree::restore` adds the volume's saved names to it.
@@ -1527,8 +1529,9 @@ reads):
    the live index holds under its roots (`Store::save_index_keeping`; a
    folder of it where another unit's volume is mounted is saved as usual).
    It stays kept, however long the probes take, until it is parked or
-   forgotten when it departs, or a scan of it that ends with its drive
-   confirmed is published (`seed`, `Persistence::release`). The
+   forgotten when it departs, a scan of it that ends with its drive
+   confirmed is published (`seed`, `Persistence::release`), or a journal
+   follows it again (resumed from where it was parked). The
    journals of the units scanned are dropped first,
    because they refer to the index being replaced; the others are kept, and
    follow their volumes in the new index. Watcher changes on the units
@@ -1801,7 +1804,8 @@ no longer written; a leftover one is deleted at start.
   so arming its watch later does not clear its condition: only a walk made
   with the watch armed throughout does (`walked`, from the sync after a
   scan). `Scanner::rebuild` scans again the units with such a root that is
-  watched now (`unsettled_but_watched`), until none is left, so a walk made
+  watched now (`unsettled_but_watched`), held back like any scan
+  (`hold_back`: not a unit that waits for a probe), until none is left, so a walk made
   unwatched (a journal that failed and fell back to one, say) cannot end
   complete with a change missed. Each of these scans settles at least one
   root (one watched when it starts stays watched through it), so there are

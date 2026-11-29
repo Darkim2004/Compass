@@ -689,6 +689,14 @@ impl Scanner {
                 })
                 .map(|unit| unit.key.clone())
                 .collect();
+            // Held back like any scan (issue #39): not one waiting for a
+            // probe that positively finds its volume, nor one the last
+            // probe missed; it is walked once that probe comes.
+            let mut follow_up = (!again.is_empty()).then_some(Plan::Units(again));
+            self.hold_back(&mut follow_up);
+            let Some(Plan::Units(again)) = follow_up else {
+                break;
+            };
             if again.is_empty() {
                 break;
             }
@@ -1683,6 +1691,11 @@ impl Scanner {
         if let Ok(mut state) = self.shared.write() {
             state.set_fingerprint(&unit.key, fingerprint);
         }
+        // Followed by its journal from here on: what the store holds of it
+        // is the live state's, no longer kept as saved (issue #39). A batch
+        // that cannot be confirmed keeps it again (`batch_unconfirmed`).
+        self.persistence.release(&unit.key);
+        self.unloaded.remove(&unit.key);
         Ok(VolumeJournal::resumed(volume, cursor, tree))
     }
 
@@ -3621,6 +3634,54 @@ mod tests {
             found_complete(&shared, &["before.txt", "during.txt"]),
             [1, 1]
         );
+    }
+
+    /// A unit waiting for a probe that positively finds its volume (`held`)
+    /// is not walked by the follow-up of another scan because its watch can
+    /// be armed now (issue #39): it is walked once that probe comes.
+    #[test]
+    fn a_held_unit_is_not_walked_when_its_watch_is_armed_by_another_scan() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("here.txt"), "x").unwrap();
+        // Refused before the scan, armed after it.
+        let mut asked = 0;
+        let (mut scanner, shared) =
+            watched_scanner(vec![root.clone()], temp.0.join("data"), move |_| {
+                asked += 1;
+                asked == 1
+            });
+        let key = scanner.units[0].key.clone();
+        let volume = scanner.units[0].volume.clone();
+        scanner.held.insert(key.clone());
+        let found = |shared: &SharedState| {
+            let request = SearchRequest {
+                query: Some("here.txt".into()),
+                ..SearchRequest::default()
+            };
+            shared
+                .read()
+                .unwrap()
+                .query(&request)
+                .unwrap()
+                .entries
+                .len()
+        };
+        // A scan of no unit, then the follow-up of the root watched again.
+        scanner
+            .rebuild(Plan::Units(BTreeSet::new()), Vec::new(), None)
+            .unwrap();
+        assert_eq!(found(&shared), 0, "walked while held");
+        assert!(scanner.held.contains(&key));
+
+        let changes = scanner.attached.observe(as_it_is(&volume));
+        let mut scan = None;
+        scanner.take_in(Some(changes), &mut Vec::new(), &mut scan);
+        scanner.hold_back(&mut scan);
+        assert_eq!(scan, Some(Plan::Units(BTreeSet::from([key]))));
+        scanner.rebuild(scan.unwrap(), Vec::new(), None).unwrap();
+        assert_eq!(found(&shared), 1);
     }
 
     /// A unit whose drive goes away leaves the index and the store at once;
