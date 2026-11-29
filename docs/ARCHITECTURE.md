@@ -2857,8 +2857,14 @@ TypeScript and Tailwind v4, in the system's WebView2.
   the machine has installed (#56). Unset, as in normal use, the catalog is
   the machine's; the ignored `live_` tests are the real-catalog checks. That thread builds
   at startup, and again when apps come, go or change, or when the window is
-  shown with a catalog older than 10 minutes. It is in a COM apartment only
-  while it builds; nothing waits for it.
+  shown with a catalog older than 10 minutes. The first build starts once
+  the watcher's notifications are open, so that a change made while it
+  reads the folders is followed (issue #115); it waits at most 2 s for them
+  (`FIRST_BUILD_WAIT`, user decision 2026-11-29), and a watcher open later
+  asks for one more build. Opening them took 0.3 ms, and the first catalog
+  was published as soon as before (measured 2026-11-29). Without a watcher
+  it builds at once. It is in a COM apartment only while it builds; nothing
+  waits for it.
 
   `watch.rs` waits on change notifications for the Start Menus, Quick
   Launch, the desktops, the execution aliases, and `%LOCALAPPDATA%\Packages`,

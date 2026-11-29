@@ -68,17 +68,9 @@ pub const TIMING: Timing = Timing {
 /// Watch `folders` on a thread of its own, forever. Once a burst of
 /// changes is over, call `changed`, and again `timing.again` later unless
 /// another change comes first (which starts over). The folders are watched
-/// all the while, so no change is missed between rebuilds.
+/// all the while, so no change is missed between rebuilds. Call `opened`
+/// once the notifications are first open: changes are followed from then.
 pub fn spawn(
-    folders: Vec<Watched>,
-    timing: Timing,
-    changed: impl Fn() + Send + 'static,
-) -> std::io::Result<()> {
-    spawn_then(folders, timing, changed, || {})
-}
-
-/// `spawn`, calling `opened` once the notifications are first open.
-fn spawn_then(
     folders: Vec<Watched>,
     timing: Timing,
     changed: impl Fn() + Send + 'static,
@@ -141,8 +133,9 @@ impl Notifications {
             got: false,
         };
         watching.look_again(folders);
-        // Watching starts here, and what came before is not its to catch
-        // up: the first notifications are no change.
+        // Watching starts here: the first notifications are no change.
+        // What came before is the first build's (`CatalogHandle::start`
+        // waits for this open).
         watching.got = false;
         watching
     }
@@ -289,7 +282,7 @@ mod tests {
     fn watcher(folders: Vec<Watched>, timing: Timing) -> mpsc::Receiver<Instant> {
         let (sender, changes) = mpsc::channel();
         let (opened, open) = mpsc::channel();
-        spawn_then(
+        spawn(
             folders,
             timing,
             move || {

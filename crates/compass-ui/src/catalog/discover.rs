@@ -37,6 +37,12 @@ use windows::Win32::UI::Shell::{
 /// How old a catalog may be before showing the window rebuilds it.
 const STALE_AFTER: Duration = Duration::from_secs(600);
 
+/// How long the first build waits for the watcher's notifications to open
+/// (0.3 ms measured on 2026-11-29) before it starts anyway: a watched folder
+/// on a slow drive must not leave the catalog empty (user decision,
+/// 2026-11-29). A watcher open later asks for one more build.
+const FIRST_BUILD_WAIT: Duration = Duration::from_secs(2);
+
 /// For the window scripts (DEVELOPMENT.md): a folder that replaces the
 /// machine's Start menu. The catalog then holds only the apps its shortcuts
 /// make (`shortcut::as_apps`), so the scripts' results do not depend on what
@@ -344,7 +350,10 @@ struct State {
 }
 
 impl CatalogHandle {
-    /// Start the builder thread; it builds the first catalog at once.
+    /// Start the builder thread and the watcher. The first build starts
+    /// once the watcher's notifications are open, so that a change made
+    /// while it reads the folders is followed (issue #115), and at most
+    /// `FIRST_BUILD_WAIT` after the start in any case.
     pub fn start() -> std::io::Result<Self> {
         if let Some(folder) = fixture_folder() {
             compass_log::info(&format!(
@@ -352,29 +361,48 @@ impl CatalogHandle {
                 folder.display()
             ));
         }
+        Self::start_with(build_now, FIRST_BUILD_WAIT, |handle| {
+            let changed = handle.clone();
+            let opened = handle.clone();
+            watch::spawn(
+                Shell::new().watched(),
+                watch::TIMING,
+                move || changed.rebuild(),
+                move || opened.rebuild(),
+            )
+        })
+    }
+
+    /// `start`, with what builds a catalog, how long the first build waits
+    /// for the watcher, and what starts the watcher: it asks for a build
+    /// once its notifications are open.
+    fn start_with(
+        build: impl Fn() -> Catalog + Send + 'static,
+        first_wait: Duration,
+        watch: impl FnOnce(&Self) -> std::io::Result<()>,
+    ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 catalog: Arc::new(Catalog::default()),
                 built: None,
                 building: false,
-                wanted: true,
+                wanted: false,
             }),
             wake: Condvar::new(),
         });
         let worker = Arc::clone(&shared);
+        let first_by = Instant::now() + first_wait;
         thread::Builder::new()
             .name("compass-catalog".into())
-            .spawn(move || run(&worker))?;
+            .spawn(move || run(&worker, &build, first_by))?;
         let handle = Self { shared };
-        // Without the watcher the catalog still follows changes on show,
-        // when stale: no notice.
-        let watcher = handle.clone();
-        if let Err(error) = watch::spawn(Shell::new().watched(), watch::TIMING, move || {
-            watcher.rebuild()
-        }) {
+        if let Err(error) = watch(&handle) {
+            // Without the watcher the catalog still follows changes on
+            // show, when stale: no notice. Build at once.
             compass_log::warn(&format!(
                 "the app catalog cannot watch for changes: {error}"
             ));
+            handle.rebuild();
         }
         Ok(handle)
     }
@@ -415,21 +443,32 @@ impl CatalogHandle {
     }
 }
 
-/// The builder thread: build when wanted, forever (the launcher is resident).
-fn run(shared: &Shared) {
+/// The builder thread: build when wanted, forever (the launcher is
+/// resident), and the first time at `first_by` if not wanted before.
+fn run(shared: &Shared, build: &impl Fn() -> Catalog, first_by: Instant) {
+    let mut first = true;
     loop {
         {
             let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-            while !state.wanted {
+            if std::mem::take(&mut first) {
+                // Under the same lock as taking `wanted`: a watcher open
+                // after this asks for one more build.
+                let wait = first_by.saturating_duration_since(Instant::now());
                 state = shared
                     .wake
-                    .wait(state)
+                    .wait_timeout_while(state, wait, |state| !state.wanted)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            } else {
+                state = shared
+                    .wake
+                    .wait_while(state, |state| !state.wanted)
                     .unwrap_or_else(PoisonError::into_inner);
             }
             state.wanted = false;
             state.building = true;
         }
-        let catalog = build_now();
+        let catalog = build();
         if !catalog.problems.is_empty() {
             compass_log::warn(&format!(
                 "the app catalog skipped {} item(s): {}",
@@ -447,6 +486,121 @@ fn run(shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+
+    /// A build that sends when it starts, and builds an empty catalog.
+    fn counted() -> (
+        impl Fn() -> Catalog + Send + 'static,
+        mpsc::Receiver<Instant>,
+    ) {
+        let (sender, builds) = mpsc::channel();
+        let build = move || {
+            let _ = sender.send(Instant::now());
+            Catalog::default()
+        };
+        (build, builds)
+    }
+
+    #[test]
+    fn the_first_build_waits_for_the_watcher_to_be_open() {
+        let (build, builds) = counted();
+        // A watcher started, whose notifications are not open yet.
+        let handle = CatalogHandle::start_with(build, Duration::from_secs(60), |_| Ok(())).unwrap();
+        assert!(builds.recv_timeout(Duration::from_millis(300)).is_err());
+        // Open: what the watcher's `opened` does.
+        handle.rebuild();
+        builds
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first build");
+        assert!(
+            builds.recv_timeout(Duration::from_millis(500)).is_err(),
+            "only one"
+        );
+    }
+
+    #[test]
+    fn the_first_build_starts_anyway_and_a_late_watcher_asks_for_one_more() {
+        let (build, builds) = counted();
+        let first_wait = Duration::from_millis(200);
+        let before = Instant::now();
+        let handle = CatalogHandle::start_with(build, first_wait, |_| Ok(())).unwrap();
+        let first = builds
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a build with no watcher open");
+        assert!(first - before >= first_wait, "{:?}", first - before);
+        handle.rebuild();
+        builds
+            .recv_timeout(Duration::from_secs(10))
+            .expect("one more once it is open");
+        assert!(
+            builds.recv_timeout(Duration::from_millis(500)).is_err(),
+            "only one"
+        );
+    }
+
+    #[test]
+    fn the_first_build_starts_at_once_without_a_watcher() {
+        let (build, builds) = counted();
+        let before = Instant::now();
+        let _handle = CatalogHandle::start_with(build, Duration::from_secs(60), |_| {
+            Err(std::io::Error::other("no thread"))
+        })
+        .unwrap();
+        builds
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a build at once");
+        assert!(before.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_change_made_while_the_first_build_reads_is_followed() {
+        let folder = std::env::temp_dir().join(format!(
+            "compass-ui-first-build-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (sender, builds) = mpsc::channel();
+        let shortcut = folder.join("app.lnk");
+        // The first build has read the folder when a shortcut comes.
+        let build = move || {
+            if !shortcut.exists() {
+                std::fs::write(&shortcut, b"x").unwrap();
+            }
+            let _ = sender.send(());
+            Catalog::default()
+        };
+        let timing = watch::Timing {
+            settle: Duration::from_millis(300),
+            again: Duration::from_secs(60),
+            retry: Duration::from_secs(60),
+        };
+        let watched = vec![Watched {
+            folder: folder.clone(),
+            subtree: true,
+            writes: false,
+        }];
+        let _handle = CatalogHandle::start_with(build, Duration::from_secs(60), |handle| {
+            let changed = handle.clone();
+            let opened = handle.clone();
+            watch::spawn(
+                watched,
+                timing,
+                move || changed.rebuild(),
+                move || opened.rebuild(),
+            )
+        })
+        .unwrap();
+        let wait = Duration::from_secs(10);
+        builds.recv_timeout(wait).expect("the first build");
+        builds.recv_timeout(wait).expect("a build for the shortcut");
+        assert!(
+            builds.recv_timeout(Duration::from_secs(1)).is_err(),
+            "and no third: the open is the first build's"
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn only_drive_letter_paths_have_a_root() {
