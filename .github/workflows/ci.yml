@@ -23,9 +23,13 @@ env:
   # line tables keep test backtraces readable and cost far less than full
   # debug information, in compile and link time and in cache size.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+# Every job has a timeout a little above its slowest run with a cold cache,
+# so a hung test fails the run instead of using up the Actions minutes
+# (GitHub's default is 6 h, billed twice on Windows; issue #109).
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       cargo: ${{ steps.select.outputs.cargo }}
       rust: ${{ steps.select.outputs.rust }}
@@ -50,6 +54,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -60,6 +65,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
+    # 12 min at most with the cache.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -94,6 +101,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.installer == 'true'
     runs-on: windows-latest
+    # 20 min at most; uncached.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -116,6 +125,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.page == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: ui
@@ -138,6 +148,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -151,6 +162,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       VERSION: 1.7.12
       SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
@@ -169,6 +181,7 @@ jobs:
     if: always()
     needs: [changes, rustfmt, windows, installer, launcher-page, portable-core, actionlint]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check the selected jobs
         env:

@@ -146,6 +146,12 @@ keep the dependency cache warm: `Swatinem/rust-cache` saves it only from
 days. `ci-gate` is the check to require: GitHub counts a job skipped by its
 `if:` as passed, even when the selection failed.
 
+Every job has a `timeout-minutes` a little above its slowest run with a cold
+cache (40 for `windows`, 45 for `installer`, 10 to 15 on Ubuntu), so a hung
+test fails the run in minutes; without one GitHub waits 6 hours, billed
+twice on Windows (issue #109). Raise a timeout when a job's normal run
+grows towards it.
+
 Pull requests build release binaries only when packaging changes (thin LTO
 and one codegen unit make it slow). When a change could behave differently in
 release, run it yourself:
