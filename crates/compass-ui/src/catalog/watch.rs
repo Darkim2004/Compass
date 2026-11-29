@@ -38,6 +38,7 @@
 //! watcher ends is never freed.
 
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
@@ -96,7 +97,8 @@ pub const TIMING: Timing = Timing {
 /// for the build the open was waited for, and returns whether the open came
 /// late, after that build had begun: a change made just before the open
 /// may then be missing from it, and from the Shell's list for a while, so
-/// the second rebuild comes `timing.again` later, as after a change.
+/// a catch-up rebuild comes `timing.again` later, whatever changes come
+/// meanwhile.
 pub fn spawn(
     folders: Vec<Watched>,
     timing: Timing,
@@ -110,7 +112,7 @@ pub fn spawn(
             let late = opened();
             let mut schedule = Schedule::new(Instant::now(), timing);
             if late {
-                schedule.rebuilt(Instant::now());
+                schedule.opened_late(Instant::now());
             }
             loop {
                 let due = schedule.due(Instant::now());
@@ -130,14 +132,17 @@ pub fn spawn(
 }
 
 /// When the watcher has something to do: ask for a rebuild once a burst
-/// is over and for the second one later, and check the folders every
-/// `retry` on its own clock, which no stream of changes puts off.
+/// is over and for the second one later, catch up after a late open, and
+/// check the folders every `retry`. The check and the catch-up keep clocks
+/// of their own, which no stream of changes puts off.
 struct Schedule {
     timing: Timing,
     /// A burst under way: the rebuild is due once quiet until then.
     settled_at: Option<Instant>,
     /// The second rebuild, unless a change comes first.
     second_at: Option<Instant>,
+    /// The rebuild after a late open, whatever changes come meanwhile.
+    catch_up_at: Option<Instant>,
     next_check: Instant,
 }
 
@@ -154,8 +159,15 @@ impl Schedule {
             timing,
             settled_at: None,
             second_at: None,
+            catch_up_at: None,
             next_check: now + timing.retry,
         }
+    }
+
+    /// The watches opened after the first build began: a rebuild `again`
+    /// later, once the Shell lists what was made just before the open.
+    fn opened_late(&mut self, now: Instant) {
+        self.catch_up_at = Some(now + self.timing.again);
     }
 
     /// A change: the burst goes on, and any second rebuild is the next
@@ -185,16 +197,25 @@ impl Schedule {
             due.rebuild = true;
             self.second_at = None;
         }
+        if self.catch_up_at.is_some_and(|at| now >= at) {
+            due.rebuild = true;
+            self.catch_up_at = None;
+        }
         due
     }
 
     /// How long to wait for a change before something is due.
     fn limit(&self, now: Instant) -> Duration {
-        [Some(self.next_check), self.settled_at, self.second_at]
-            .into_iter()
-            .flatten()
-            .min()
-            .map_or(self.timing.retry, |at| at.saturating_duration_since(now))
+        [
+            Some(self.next_check),
+            self.settled_at,
+            self.second_at,
+            self.catch_up_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map_or(self.timing.retry, |at| at.saturating_duration_since(now))
     }
 }
 
@@ -227,24 +248,36 @@ enum Named {
 /// completes, even one that overflowed it, is a change.
 const BUFFER_WORDS: usize = 256;
 
-/// A folder opened for reading its changes, and the read in flight on it.
-/// Boxed and never moved: Windows holds the addresses of `overlapped` and
-/// `buffer` until the read is over.
+/// What Windows writes into while a read is in flight. Allocated on its
+/// own and reached only through the raw pointer `Request::io`: no Rust
+/// reference to it is formed, so none exists while Windows writes.
 #[repr(C)]
-struct Request {
+struct Io {
     overlapped: OVERLAPPED,
     /// DWORD-aligned, as `ReadDirectoryChangesW` requires.
     buffer: [u32; BUFFER_WORDS],
+}
+
+/// A folder opened for reading its changes, and the read in flight on it.
+struct Request {
+    /// From `Box::into_raw`; freed only once no read is in flight on it.
+    io: NonNull<Io>,
     directory: HANDLE,
     /// The read's manual-reset event, which the wait waits on.
     event: HANDLE,
     subtree: bool,
     filter: FILE_NOTIFY_CHANGE,
-    /// A read is in flight: the storage is Windows' until it is over.
+    /// A read is in flight: `io` is Windows' until it is over.
     pending: bool,
     /// Tests hold a read's end back, as a driver may.
     #[cfg(test)]
     held: bool,
+    /// Tests have the next re-arm fail.
+    #[cfg(test)]
+    unarmable: bool,
+    /// Tests have the wait wait on this instead of `event`.
+    #[cfg(test)]
+    wait_on: Option<HANDLE>,
 }
 
 impl Request {
@@ -277,9 +310,12 @@ impl Request {
         if watched.writes {
             filter |= FILE_NOTIFY_CHANGE_LAST_WRITE;
         }
-        let mut owned = Owned(Some(Box::new(Request {
+        let io = Box::new(Io {
             overlapped: OVERLAPPED::default(),
             buffer: [0; BUFFER_WORDS],
+        });
+        let mut owned = Owned(Some(Request {
+            io: Box::into_non_null(io),
             directory,
             event,
             subtree: watched.subtree,
@@ -287,36 +323,63 @@ impl Request {
             pending: false,
             #[cfg(test)]
             held: false,
-        })));
+            #[cfg(test)]
+            unarmable: false,
+            #[cfg(test)]
+            wait_on: None,
+        }));
         // Not armed: dropped at once, nothing in flight.
         owned.request().arm().then_some(owned)
+    }
+
+    fn overlapped(&self) -> *mut OVERLAPPED {
+        // SAFETY: `io` is live until freed by `Owned`; a raw place, no
+        // reference formed.
+        unsafe { std::ptr::addr_of_mut!((*self.io.as_ptr()).overlapped) }
     }
 
     /// Start a read. False if it cannot be started (the folder deleted).
     fn arm(&mut self) -> bool {
         debug_assert!(!self.pending);
-        // SAFETY: our event; a fresh OVERLAPPED that signals it.
+        #[cfg(test)]
+        if std::mem::take(&mut self.unarmable) {
+            return false;
+        }
+        // SAFETY: our event.
         let _ = unsafe { ResetEvent(self.event) };
-        self.overlapped = OVERLAPPED {
-            hEvent: self.event,
-            ..OVERLAPPED::default()
-        };
-        // SAFETY: the buffer and OVERLAPPED live in this boxed request,
-        // which is not moved or freed until the read is over (`finished`).
+        let overlapped = self.overlapped();
+        // SAFETY: no read is in flight, so Windows is not using `io`; a
+        // raw write of a fresh OVERLAPPED that signals our event, then a
+        // read given raw pointers into `io`, which stays allocated until
+        // the read is over (`Owned`).
         let started = unsafe {
+            overlapped.write(OVERLAPPED {
+                hEvent: self.event,
+                ..OVERLAPPED::default()
+            });
+            let buffer = std::ptr::addr_of_mut!((*self.io.as_ptr()).buffer);
             ReadDirectoryChangesW(
                 self.directory,
-                self.buffer.as_mut_ptr().cast(),
-                std::mem::size_of_val(&self.buffer) as u32,
+                buffer.cast(),
+                std::mem::size_of::<[u32; BUFFER_WORDS]>() as u32,
                 self.subtree,
                 self.filter,
                 None,
-                Some(&mut self.overlapped),
+                Some(overlapped),
                 None,
             )
         };
         self.pending = started.is_ok();
         self.pending
+    }
+
+    /// The handle the wait waits on for this read.
+    fn waited(&self) -> HANDLE {
+        #[cfg(test)]
+        if let Some(handle) = self.wait_on {
+            return handle;
+        }
+        self.event
     }
 
     /// Whether the read is over (or none is in flight), without waiting.
@@ -331,9 +394,9 @@ impl Request {
             return Some(true);
         }
         let mut transferred = 0;
-        // SAFETY: our handle and the OVERLAPPED of its read; no wait.
+        // SAFETY: our handle and the raw OVERLAPPED of its read; no wait.
         let result = unsafe {
-            GetOverlappedResult(self.directory, &self.overlapped, &mut transferred, false)
+            GetOverlappedResult(self.directory, self.overlapped(), &mut transferred, false)
         };
         match result {
             Err(error) if error.code() == ERROR_IO_INCOMPLETE.to_hresult() => None,
@@ -350,8 +413,8 @@ impl Request {
     /// Ask Windows to end the read in flight, if any.
     fn cancel(&mut self) {
         if self.pending {
-            // SAFETY: our handle and the OVERLAPPED of its read.
-            let _ = unsafe { CancelIoEx(self.directory, Some(&self.overlapped)) };
+            // SAFETY: our handle and the raw OVERLAPPED of its read.
+            let _ = unsafe { CancelIoEx(self.directory, Some(self.overlapped())) };
         }
     }
 
@@ -361,10 +424,11 @@ impl Request {
     }
 }
 
-/// A request, its handles closed and its storage freed only once no read
-/// is in flight on it. One still pending when dropped is cancelled and
-/// kept for good: freeing it would let Windows write into freed memory.
-struct Owned(Option<Box<Request>>);
+/// A request, its handles closed and `io` freed only once no read is in
+/// flight on it. One still pending when dropped is cancelled and kept for
+/// good, handles and all: freeing it would let Windows write into freed
+/// memory.
+struct Owned(Option<Request>);
 
 impl Owned {
     fn request(&mut self) -> &mut Request {
@@ -379,14 +443,15 @@ impl Drop for Owned {
         };
         request.cancel();
         if request.finished().is_some() {
-            // SAFETY: our handles, closed once, with no read in flight.
+            // SAFETY: our handles, closed once, and `io` from
+            // `Box::into_raw`, freed once, with no read in flight.
             unsafe {
                 let _ = CloseHandle(request.directory);
                 let _ = CloseHandle(request.event);
+                drop(Box::from_raw(request.io.as_ptr()));
             }
-        } else {
-            Box::leak(request);
         }
+        // Otherwise `io` and the handles are left as they are, for good.
     }
 }
 
@@ -399,13 +464,20 @@ struct Slot {
 }
 
 impl Slot {
-    /// Give the live read up. False, leaving it, if a read given up before
-    /// is still in flight: at most one per folder.
+    /// Give the live read up. A read with nothing in flight (over, or never
+    /// re-armed) is freed at once; one in flight is cancelled and kept until
+    /// it ends, at most one per folder: False, leaving it, if a read given
+    /// up before is still in flight.
     fn retire(&mut self) -> bool {
-        if self.retired.is_some() {
+        let Some(live) = self.live.as_mut() else {
+            return true;
+        };
+        let in_flight = live.request().finished().is_none();
+        if in_flight && self.retired.is_some() {
             return false;
         }
-        if let Some(mut live) = self.live.take() {
+        let mut live = self.live.take().expect("checked above");
+        if in_flight {
             live.request().cancel();
             if live.request().finished().is_none() {
                 self.retired = Some(live);
@@ -498,7 +570,7 @@ impl Notifications {
             .slots
             .iter_mut()
             .enumerate()
-            .filter_map(|(at, slot)| Some((slot.live.as_mut()?.request().event, at)))
+            .filter_map(|(at, slot)| Some((slot.live.as_mut()?.request().waited(), at)))
             .unzip();
         if handles.is_empty() {
             // Nothing to wait on: let the time pass all the same, so that
@@ -869,12 +941,12 @@ mod tests {
         let folders = [names(root.clone()), names(other)];
         let mut watching = Notifications::open(&folders);
         // Without SYNCHRONIZE access, waiting on it fails.
-        // SAFETY: no pointer arguments; the handle is closed with the read.
+        // SAFETY: no pointer arguments; closed below.
         let unwaitable =
             unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, std::process::id()) }
                 .unwrap();
-        // The read's own event still ends it; the wait sees the other.
-        watching.slots[1].live.as_mut().unwrap().request().event = unwaitable;
+        // The wait waits on it in place of the read's event.
+        watching.slots[1].live.as_mut().unwrap().request().wait_on = Some(unwaitable);
         assert!(changed(&mut watching, Duration::ZERO), "a lost watch");
         assert!(
             watching.slots[1].live.is_none(),
@@ -883,6 +955,44 @@ mod tests {
         assert!(watching.slots[0].live.is_some(), "the other is kept");
         std::fs::write(root.join("app.lnk"), b"x").unwrap();
         assert!(changed(&mut watching, Duration::from_secs(10)), "and works");
+        drop(watching);
+        // SAFETY: ours, closed once; no read uses it.
+        let _ = unsafe { CloseHandle(unwaitable) };
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A read that cannot be re-armed is given up even while its folder
+    /// has a read given up before still in flight, since nothing of it is
+    /// in flight: the folder is then watched anew, not left dormant.
+    #[test]
+    fn a_read_that_cannot_be_rearmed_is_replaced_whatever_is_still_in_flight() {
+        let root = scratch("unarmable");
+        let programs = root.join("Programs");
+        std::fs::create_dir(&programs).unwrap();
+        let folders = [names(programs.clone())];
+        let mut watching = Notifications::open(&folders);
+        watching.slots[0].live.as_mut().unwrap().request().held = true;
+        std::fs::rename(&programs, root.join("Programs.old")).unwrap();
+        std::fs::create_dir(&programs).unwrap();
+        watching.look_again(&folders);
+        assert!(watching.slots[0].retired.is_some());
+        while changed(&mut watching, Duration::ZERO) {}
+
+        // The new read ends, and its re-arm fails.
+        watching.slots[0].live.as_mut().unwrap().request().unarmable = true;
+        std::fs::write(programs.join("app.lnk"), b"x").unwrap();
+        assert!(changed(&mut watching, Duration::from_secs(10)));
+        assert!(watching.slots[0].live.is_none(), "given up");
+        assert!(
+            watching.slots[0].retired.is_some(),
+            "the old one still ends"
+        );
+        watching.look_again(&folders);
+        assert_eq!(watches(&mut watching, 0), there(&programs));
+        while changed(&mut watching, Duration::ZERO) {}
+        std::fs::write(programs.join("other.lnk"), b"x").unwrap();
+        assert!(changed(&mut watching, Duration::from_secs(10)), "watched");
+        watching.slots[0].retired.as_mut().unwrap().request().held = false;
         drop(watching);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -941,11 +1051,35 @@ mod tests {
             start + timing.retry - (settled + timing.again),
             "then only the check"
         );
-        // A late open is a rebuild: the second comes `again` later.
+        // A late open: the catch-up comes `again` later.
         let mut late = Schedule::new(start, timing);
-        late.rebuilt(start);
+        late.opened_late(start);
         assert!(!late.due(start + timing.again / 2).rebuild);
         assert!(late.due(start + timing.again).rebuild);
+        assert!(!late.due(start + timing.again).rebuild, "once");
+    }
+
+    /// The catch-up after a late open comes on time even while changes
+    /// never let a burst settle (a document saved on a desktop every
+    /// second), since what was made before the open has no change of its
+    /// own (issue #117).
+    #[test]
+    fn the_catch_up_after_a_late_open_is_never_put_off_by_changes() {
+        let start = Instant::now();
+        let mut schedule = Schedule::new(start, TIMING);
+        schedule.opened_late(start);
+        let mut rebuilds = Vec::new();
+        let mut now = start;
+        while now < start + Duration::from_secs(30) {
+            if schedule.due(now).rebuild {
+                rebuilds.push(now - start);
+            }
+            if (now - start).as_millis().is_multiple_of(1000) {
+                schedule.changed(now);
+            }
+            now += Duration::from_millis(100);
+        }
+        assert_eq!(rebuilds, [TIMING.again]);
     }
 
     #[test]
