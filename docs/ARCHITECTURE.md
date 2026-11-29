@@ -1550,7 +1550,9 @@ reads):
    (a letter that cannot be read says nothing), reads the journal again. Any
    other read error
    means that volume's cursor is no longer valid: the volume alone is
-   scanned again with that reason, the others keep what they read, and a
+   scanned again with that reason, the others keep what they read and are
+   read on in the same poll (a journal that keeps failing does not keep a
+   healthy one from catching up; issue #39), and a
    `journal.read_failed` error (key `journal-read:<unit>`) is shown while
    the scan runs; finishing it clears it. That scan is held back as any
    other (`rescan_failed`, `hold_back`), keeping its reason for when it
