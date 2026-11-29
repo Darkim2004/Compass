@@ -21,7 +21,7 @@ use compass_windows::{
     logical_drives, mount, volume_root, DriveKind, JournalState, Mount, VolumeIdentity,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -119,6 +119,9 @@ struct Seen {
 #[derive(Debug, Default)]
 pub(super) struct DriveMonitor {
     seen: BTreeMap<String, Seen>,
+    /// The letters the last poll could not read, when it listed the drives:
+    /// `None` when it could not, or no poll was made yet (`tells`).
+    unclear: Option<BTreeSet<String>>,
 }
 
 impl DriveMonitor {
@@ -164,9 +167,11 @@ impl DriveMonitor {
             for seen in self.seen.values_mut() {
                 seen.confirmed = false;
             }
+            self.unclear = None;
             return Vec::new();
         };
-        let unclear: Vec<String> = probed.unclear.iter().map(|root| identity(root)).collect();
+        let unclear: BTreeSet<String> = probed.unclear.iter().map(|root| identity(root)).collect();
+        self.unclear = Some(unclear.clone());
         let mut now: BTreeMap<String, (PathBuf, VolumeIdentity)> = probed
             .mounted
             .into_iter()
@@ -267,6 +272,33 @@ impl DriveMonitor {
             .ok()
             .and_then(|volume| self.seen.get(&identity(&volume)))
             .is_some_and(|seen| seen.confirmed && !seen.missed)
+    }
+
+    /// Whether the last poll listed the drives.
+    fn listed(&self) -> bool {
+        self.unclear.is_some()
+    }
+
+    /// Whether the last poll positively says what is on the letter of
+    /// `root`, whether or not the polls follow it: it listed the drives,
+    /// and found there a volume read in full, its GUID included, or none at
+    /// all. A letter it could not read, or missed only once, says nothing.
+    fn tells(&self, root: &Path) -> bool {
+        let (Ok(volume), Some(unclear)) = (volume_root(root), &self.unclear) else {
+            return false;
+        };
+        let key = identity(&volume);
+        match self.seen.get(&key) {
+            Some(seen) => {
+                seen.confirmed
+                    && !seen.missed
+                    && seen
+                        .identity
+                        .as_ref()
+                        .is_some_and(|found| found.guid.is_some())
+            }
+            None => !unclear.contains(&key),
+        }
     }
 
     /// Whether the volume on the letter of `root` is now another one than
@@ -461,6 +493,17 @@ impl Attached {
     /// `DriveMonitor::confirms`).
     pub(super) fn confirms(&self, root: &Path) -> bool {
         self.drives.confirms(root)
+    }
+
+    /// Whether the last poll listed the drives.
+    pub(super) fn listed(&self) -> bool {
+        self.drives.listed()
+    }
+
+    /// Whether the last poll positively says what is on `root`'s letter
+    /// (see `DriveMonitor::tells`).
+    pub(super) fn tells(&self, root: &Path) -> bool {
+        self.drives.tells(root)
     }
 
     /// Whether another volume than the polls saw is on `root`'s letter now

@@ -1921,14 +1921,24 @@ root ID):
   could not be listed): a probe that fails says nothing, so nothing is
   forgotten or moved on it. A unit a start could resume is parked, off the
   index and out of reach of a rewrite of `index.db` (when it cannot be
-  parked it stays in `index.db`, unserved, until the next rewrite of the
-  whole store); if it is indexed now it is *unverified*
-  (`Scanner::unverified`), indexing, its watcher paths and follow-up scans
-  dropped: neither scanned nor served
+  parked it stays in `index.db`, unserved, `Persistence::kept`). One that
+  cannot be parked and is not indexed now (a drive found automatically,
+  when the drives could not be listed) is not forgotten by `load_into`,
+  and every scan waits, since a scan rewrites the whole store, until a
+  poll that lists the drives tells what is on its letter, which parks it
+  if it can be then and forgets it otherwise, or until
+  `UNVERIFIED_PATIENCE` from the first such poll that could not read the
+  letter (`Scanner::undecided`, `settle_undecided`). If it is indexed now
+  it is *unverified* (`Scanner::unverified`), indexing, its watcher paths
+  and follow-up scans dropped: neither scanned nor served
   until a poll positively finds a volume on its letter, whether or not the
   letter changed, which resumes it from where it was parked when it is its
   volume (`settle_unverified`) and scans it otherwise, or until
-  `UNVERIFIED_PATIENCE` (60 s) has passed, after which it is scanned. A unit
+  `UNVERIFIED_PATIENCE` (60 s) has passed, after which it is scanned. That
+  scan is published even when no poll read the volume's GUID, as for a
+  volume that has none (a SUBST drive): the one exception to publishing
+  only what a letter positively holds (user decision, 2026-11-29), so that
+  a letter whose GUID cannot be read for good is still indexed. A unit
   that could not be resumed anyway is scanned.
 
 Then what was parked of a volume that is here now goes back into the store
@@ -1942,7 +1952,11 @@ loads only the rows under the resumed units' roots
 (`Store::load_index_under_while`; an entry of a volume mounted in a folder
 of another is that volume's, `owner_of`), reads each resumed unit's
 identity again (`still_its_volume`), drops one whose letter does not hold
-it any more, and publishes the rest **staged** (user decision, 2026-11-29):
+it any more (`StartPlan::changed`), which then waits, indexing and not
+scanned, for a probe that positively finds its volume (`Scanner::hold_changed`,
+`held`), what the store holds of it parkable meanwhile, whatever the live
+state says is due (`parkable`, `unloaded`), so a volume that moved to
+another letter resumes there, and publishes the rest **staged** (user decision, 2026-11-29):
 their roots are hidden (`SearchIndex::hide`, which `search` skips while
 every other operation sees the records, so the ranking stays exact), and
 each is served only once its own journal has caught up, whatever another

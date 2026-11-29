@@ -115,7 +115,11 @@ replay.
   letter positively holds the same volume (its own GUID, never one filled
   in); a unit whose drive the last probe missed, or changed while it was
   read, is scanned only once a probe positively finds its volume, and is
-  indexing meanwhile.
+  indexing meanwhile. One exception (user decision 2026-11-29): a unit
+  `unverified` at start is scanned after 60 s (`UNVERIFIED_PATIENCE`) even
+  if no probe read its GUID, and that scan is published. A saved unit that
+  could be neither told nor parked at start stays in `index.db`, and no
+  scan rewrites the store until a probe tells what is on its letter.
 - Parked volumes (user decisions 2026-11-26, 2026-11-28): a departed drive
   that a start could resume is kept in a file of its own under `parked\`,
   never in memory or in `index.db`, and resumed when it is back, on any

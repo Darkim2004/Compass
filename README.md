@@ -576,10 +576,12 @@ which drives or folders are indexed, or to skip some subtrees, create
   to date from its journal instead of scanned again. A drive is told apart
   by its volume GUID and serial, not its letter: another drive on a
   letter, or the same drive formatted again, is scanned. After a restart, a
-  drive has results once it is brought up to date from its journal, or once
-  its scan finishes; nothing older is shown meanwhile. A listed root whose drive is not connected is left out with the
-  warning `scan.drive_missing`, so `compass` exits with 3 until the drive is
-  back; it is scanned as soon as it is.
+  drive has results once it is brought up to date from its journal, or, when
+  it is scanned, once its scan has read its names (on NTFS, before their
+  sizes and dates are read); nothing older is shown meanwhile. A listed root
+  whose drive is not connected is left out with the warning
+  `scan.drive_missing`, so `compass` exits with 3 until the drive is back;
+  it is scanned as soon as it is.
 - `exclusions`: subtrees that are never indexed.
 
 Restart the service after editing the file. Management commands need an
