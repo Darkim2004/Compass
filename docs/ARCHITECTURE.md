@@ -2861,10 +2861,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
   the watcher's notifications are open, so that a change made while it
   reads the folders is followed (issue #115); it waits at most 2 s for them
   (`FIRST_BUILD_WAIT`, user decision 2026-11-29), and a watcher open later
-  asks for one more build and, as a change does, the second rebuild 10 s
-  after it (issue #117): a shortcut made just before a late open leaves no
-  notification, and the Shell may list it only after that build. An open
-  on time asks for nothing more. Opening them took 0.3 ms, and the first catalog
+  asks for one more build and a catch-up rebuild 10 s after it, on a clock
+  of its own that no change puts off (issue #117): a shortcut made just
+  before a late open leaves no notification, and the Shell may list it
+  only after that build. An open on time asks for nothing more. Opening them took 0.3 ms, and the first catalog
   was published as soon as before (measured 2026-11-29). Without a watcher
   it builds at once. It is in a COM apartment only while it builds; nothing
   waits for it.

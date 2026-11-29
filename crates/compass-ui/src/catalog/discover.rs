@@ -40,8 +40,8 @@ const STALE_AFTER: Duration = Duration::from_secs(600);
 /// How long the first build waits for the watcher's notifications to open
 /// (0.3 ms measured on 2026-11-29) before it starts anyway: a watched folder
 /// on a slow drive must not leave the catalog empty (user decision,
-/// 2026-11-29). A watcher open later asks for one more build, and for the
-/// second rebuild after it, as a change does (issue #117).
+/// 2026-11-29). A watcher open later asks for one more build, and for a
+/// catch-up rebuild after it (issue #117).
 const FIRST_BUILD_WAIT: Duration = Duration::from_secs(2);
 
 /// For the window scripts (DEVELOPMENT.md): a folder that replaces the
