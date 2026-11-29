@@ -105,6 +105,10 @@ pub(super) struct Persistence {
     /// The unit notes the store holds, once they are known (read at start,
     /// or written by a save).
     units: Option<UnitNotes>,
+    /// The saved units a start could not tell (who is on their letter) nor
+    /// park (`park_unit_keeping`): kept in the store as they are, unserved,
+    /// until a probe tells, even when they are not indexed now (issue #39).
+    kept: BTreeSet<String>,
 }
 
 /// A store that keeps failing: since when, how often, why, and when to try
@@ -126,6 +130,7 @@ impl Persistence {
             failing: None,
             corrupt: None,
             units: None,
+            kept: BTreeSet::new(),
         }
     }
 
@@ -137,6 +142,7 @@ impl Persistence {
             failing: None,
             corrupt: None,
             units: None,
+            kept: BTreeSet::new(),
         }
     }
 
@@ -233,7 +239,8 @@ impl Persistence {
     /// no longer listed) is then forgotten in the store (issue #97), so the
     /// start needs no rebuild to drop it; one that shares paths with a unit
     /// indexed now (`leaves_whole`) stays, for the rebuild that follows to
-    /// drop.
+    /// drop. So does one a start could not tell nor park (`kept`): nothing
+    /// says it is gone.
     ///
     /// Any failure publishes an empty index instead: an unusable file is
     /// set aside, and anything else is recorded as a persistence issue
@@ -316,7 +323,7 @@ impl Persistence {
             .map(|saved| saved.units)
             .iter()
             .flat_map(|units| units.keys())
-            .filter(|key| leaves_whole(key, indexed))
+            .filter(|key| leaves_whole(key, indexed) && !self.kept.contains(*key))
             .cloned()
             .collect();
         for key in &departed {
@@ -453,6 +460,8 @@ impl Persistence {
                     journal.saved_whole();
                 }
                 self.units = Some(notes.units.clone());
+                // Saved without them.
+                self.kept.clear();
                 self.failing = None;
                 // The replacement now holds the whole index: rebuilt.
                 if let Some(message) = self.corrupt.take() {
@@ -498,6 +507,7 @@ impl Persistence {
                 if notes.is_some() {
                     self.units = notes;
                 }
+                self.kept.remove(key);
             }
             Err(error) => self.fail(format!(
                 "cannot remove {key} from the store; will retry: {error:#}"
@@ -537,7 +547,8 @@ impl Persistence {
     /// `park_unit` for a unit whose volume could not be told at start
     /// (issue #39): nothing says it is gone or another, so when it cannot be
     /// parked it stays in the store as it is, not served, instead of being
-    /// forgotten. Returns whether it was parked.
+    /// forgotten (`kept`), even by a start that does not index it now
+    /// (`load_into`). Returns whether it was parked.
     pub(super) fn park_unit_keeping(
         &mut self,
         key: &str,
@@ -554,9 +565,16 @@ impl Persistence {
                 log::info(&format!(
                     "{key} cannot be parked, and stays in the store unserved: {error:#}"
                 ));
+                self.kept.insert(key.to_owned());
                 false
             }
         }
+    }
+
+    /// The units `park_unit_keeping` kept in the store, which no forgetting
+    /// at start and no save of the whole index has removed since.
+    pub(super) fn kept(&self) -> &BTreeSet<String> {
+        &self.kept
     }
 
     fn export_unit(

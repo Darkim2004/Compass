@@ -99,14 +99,22 @@ pub(super) fn start_scanner(
             let stop_requested = Arc::clone(&stop);
             // Only what is resumed (issues #39, #97).
             // Each read again before its entries are published: a drive that
-            // changed since the probe is scanned instead.
+            // changed since the probe waits for one (`StartPlan::changed`).
             let fingerprints = &plan.fingerprints;
-            let still = |unit: &Unit| still_its_volume(unit, fingerprints.get(&unit.key));
+            let changed = std::cell::RefCell::new(BTreeSet::new());
+            let still = |unit: &Unit| {
+                let still = still_its_volume(unit, fingerprints.get(&unit.key));
+                if !still {
+                    changed.borrow_mut().insert(unit.key.clone());
+                }
+                still
+            };
             if !persistence.load_into(&shared, &units, &mut plan.resuming, still, || {
                 !stop_requested.load(Ordering::SeqCst)
             }) {
                 return;
             }
+            plan.changed = changed.into_inner();
             let coverage = OwnedScope {
                 roots,
                 exclusions,
@@ -129,9 +137,11 @@ pub(super) fn start_scanner(
                 resumed: false,
                 held: BTreeSet::new(),
                 parkable: BTreeMap::new(),
+                unloaded: BTreeSet::new(),
                 deferred: None,
                 deferred_reasons: Vec::new(),
                 unverified: BTreeMap::new(),
+                undecided: BTreeMap::new(),
                 waiting_arrivals: Vec::new(),
                 staged: BTreeMap::new(),
                 caught_up: BTreeSet::new(),
@@ -183,7 +193,13 @@ struct Scanner {
     /// Scans wait meanwhile, for at most `PARKABLE_PATIENCE`, since a scan
     /// saves the store anew without it (`hold_back`).
     parkable: BTreeMap<String, Instant>,
-    /// Scans waiting for `parkable` to be settled.
+    /// The units of `parkable` that a start was to resume, but whose letter
+    /// did not hold their volume any more once their cached entries were
+    /// read (`StartPlan::changed`): nothing of them is live, so what the
+    /// store holds of them is as the last run saved it, whatever the live
+    /// state says is due.
+    unloaded: BTreeSet<String>,
+    /// Scans waiting for `parkable` or `undecided` to be settled.
     deferred: Option<Plan>,
     /// Why the scans held back were asked for (a journal that could not be
     /// read), given with the scan that runs them.
@@ -194,8 +210,18 @@ struct Scanner {
     /// volume, which resumes them from where they were parked, or another
     /// one, which has them scanned. Past `UNVERIFIED_PATIENCE` they are
     /// scanned anyway, so a letter that cannot be read for good is not left
-    /// unindexed.
+    /// unindexed, and that scan is published even if no poll read the
+    /// volume's GUID: the one exception to publishing only what a letter
+    /// positively holds (user decision 2026-11-29).
     unverified: BTreeMap<String, Instant>,
+    /// The saved units the start could neither tell nor park
+    /// (`Persistence::kept`) and does not index (a drive found
+    /// automatically, when the drives could not be listed), with when a
+    /// poll that listed the drives first failed to read their letter. Every
+    /// scan waits while one is left, since a scan saves the store anew
+    /// without it, until a poll tells who is on its letter, or for
+    /// `UNVERIFIED_PATIENCE` from that failure (`settle_undecided`).
+    undecided: BTreeMap<String, Option<Instant>>,
     /// Drive roots where a volume arrived that is still known on a letter
     /// the last poll missed (`left_unsettled`): taken in once that letter is
     /// settled, at the next poll.
@@ -443,6 +469,17 @@ impl Scanner {
                 }
             }
         }
+        self.hold_changed(&plan);
+        self.undecided = self
+            .persistence
+            .kept()
+            .iter()
+            .filter(|key| !self.units.iter().any(|unit| unit.key == **key))
+            .map(|key| (key.clone(), None))
+            .collect();
+        if !self.undecided.is_empty() {
+            self.next_drive_poll = Instant::now();
+        }
         if !self.ntfs_enabled {
             return (Vec::new(), Some(Plan::All));
         }
@@ -459,7 +496,7 @@ impl Scanner {
         let mut failed = Vec::new();
         for unit in &self.units {
             if !plan.resuming.contains(&unit.key) {
-                if !self.unverified.contains_key(&unit.key) {
+                if !self.unverified.contains_key(&unit.key) && !self.held.contains(&unit.key) {
                     rest.insert(unit.key.clone());
                 }
                 continue;
@@ -580,6 +617,32 @@ impl Scanner {
         }
         let scan = (!rest.is_empty() || !departed.is_empty()).then_some(Plan::Units(rest));
         (journals, scan)
+    }
+
+    /// The units the start was to resume whose letter did not hold their
+    /// volume any more once their cached entries were read
+    /// (`StartPlan::changed`), as for a journal batch that could not be
+    /// confirmed (`batch_unconfirmed`): none is scanned before a poll
+    /// positively finds its volume on its letter (`held`), being indexed
+    /// meanwhile, and what the store holds of it, the position the start
+    /// was to carry on from, is parked if it turns out to be gone
+    /// (`parkable`, `unloaded`). Who it was is known meanwhile, so that its
+    /// arrival on another letter waits for its own to be settled
+    /// (`left_unsettled`).
+    fn hold_changed(&mut self, plan: &StartPlan) {
+        for key in &plan.changed {
+            if !self.units.iter().any(|unit| unit.key == *key) {
+                continue;
+            }
+            self.parkable.insert(key.clone(), Instant::now());
+            self.unloaded.insert(key.clone());
+            self.held.insert(key.clone());
+            if let Ok(mut state) = self.shared.write() {
+                state.await_probe(key);
+                state.set_fingerprint(key, plan.fingerprints.get(key).cloned());
+            }
+            self.next_drive_poll = Instant::now();
+        }
     }
 
     /// Scan the units `plan` covers, keeping the others as they are, and
@@ -731,6 +794,7 @@ impl Scanner {
         // The store was saved anew without what it held of a journal
         // dropped before: nothing of it is left to park.
         self.parkable.clear();
+        self.unloaded.clear();
         let unconfirmed = unconfirmed.into_inner();
         if !unconfirmed.is_empty() {
             // Not published (`seed::withhold`): scanned again once a poll,
@@ -751,7 +815,8 @@ impl Scanner {
     ///   scanned then. Scanning it now would read a drive that may be going
     ///   away, which fails the scan;
     /// - everything else while a unit may still be parked from the store
-    ///   (`parkable`), for at most `PARKABLE_PATIENCE`: a scan saves the
+    ///   (`parkable`), for at most `PARKABLE_PATIENCE`, or while a saved
+    ///   unit not indexed waits to be told (`undecided`): a scan saves the
     ///   store anew, without it. What waits is `deferred`, taken back here.
     fn hold_back(&mut self, scan: &mut Option<Plan>) {
         if let Some(deferred) = self.deferred.take() {
@@ -798,7 +863,8 @@ impl Scanner {
         }
         self.parkable
             .retain(|_, since| since.elapsed() < PARKABLE_PATIENCE);
-        if !self.parkable.is_empty() {
+        self.unloaded.retain(|key| self.parkable.contains_key(key));
+        if !self.parkable.is_empty() || !self.undecided.is_empty() {
             self.deferred = scan.take();
         }
     }
@@ -1051,6 +1117,8 @@ impl Scanner {
                 }
             }
         }
+        // Parked, if it can be, before its volume's arrival looks for it.
+        self.settle_undecided();
         // Those that waited first, in the order they came.
         let mut arrivals: Vec<PathBuf> = std::mem::take(&mut self.waiting_arrivals)
             .into_iter()
@@ -1111,6 +1179,7 @@ impl Scanner {
         self.held = waiting;
         // There after all: nothing of it is to be parked.
         self.parkable.retain(|key, _| !found.contains(key));
+        self.unloaded.retain(|key| !found.contains(key));
         if !found.is_empty() {
             Plan::add(&mut plan, Plan::Units(found));
         }
@@ -1269,6 +1338,46 @@ impl Scanner {
         (!scan.is_empty()).then_some(Plan::Units(scan))
     }
 
+    /// The saved units not indexed that the start could neither tell nor
+    /// park (`undecided`), once a poll tells who is on their letter, or
+    /// their wait ends: parked if they can be now, and their volume is then
+    /// resumed if it is the one that arrives there; forgotten otherwise.
+    /// The wait starts with the first poll that lists the drives but cannot
+    /// read their letter, so a letter that cannot be read for good does not
+    /// keep the scans waiting.
+    fn settle_undecided(&mut self) {
+        let now = Instant::now();
+        let listed = self.attached.listed();
+        let mut settled = Vec::new();
+        for (key, until) in &mut self.undecided {
+            if self.attached.tells(&parked::volume_of(key)) || until.is_some_and(|at| now >= at) {
+                settled.push(key.clone());
+            } else if listed && until.is_none() {
+                *until = Some(now + UNVERIFIED_PATIENCE);
+            }
+        }
+        let mut parked = false;
+        for key in settled {
+            self.undecided.remove(&key);
+            let volume = parked::volume_of(&key);
+            let roots = std::slice::from_ref(&volume);
+            match self.persistence.saved_note(&key).cloned() {
+                Some(note) if self.persistence.park_unit(&key, roots, &note, now_unix()) => {
+                    log::info(&format!(
+                        "{}: what was saved of it is kept to resume from",
+                        volume.display()
+                    ));
+                    parked = true;
+                }
+                Some(_) => {}
+                None => self.persistence.forget_unit(&key, roots),
+            }
+        }
+        if parked {
+            self.persistence.prune_parked(now_unix());
+        }
+    }
+
     /// The volume at `volume` (a drive root) went away: its unit leaves
     /// the index and the store, with nothing outstanding, unless its roots
     /// were listed in `config.json`, which then say they are missing.
@@ -1295,6 +1404,7 @@ impl Scanner {
             }
         }
         let unconfirmed = self.parkable.remove(&key).is_some();
+        let as_saved = self.unloaded.remove(&key);
         let journal = journals
             .iter()
             .position(|journal| VolumeJournal::volume_key(journal.volume()) == key)
@@ -1305,7 +1415,9 @@ impl Scanner {
         // no rename half read, whose origin only the journal in memory
         // knows (#96). A journal dropped because a batch of it could not be
         // confirmed (`batch_unconfirmed`) left the store at a position a
-        // start could carry on from, if the store still says so.
+        // start could carry on from, if the store still says so, and so did
+        // one the start was to resume, but found changed (`hold_changed`),
+        // whatever is due on it live: nothing of it was.
         let note = match (&journal, self.shared.read()) {
             (Some(journal), Ok(state)) if !journal.has_pending_rename() => unit_notes(
                 std::slice::from_ref(&unit),
@@ -1316,7 +1428,7 @@ impl Scanner {
             )
             .remove(&unit.key)
             .filter(|note| note.resumable),
-            (None, Ok(state)) if unconfirmed && !state.due().covers(&key) => self
+            (None, Ok(state)) if unconfirmed && (as_saved || !state.due().covers(&key)) => self
                 .persistence
                 .saved_note(&key)
                 .filter(|note| {
@@ -1853,6 +1965,12 @@ struct StartPlan {
     /// once a probe positively finds their volume, or scanned after a while
     /// (`Scanner::unverified`).
     unverified: BTreeSet<String>,
+    /// The units of `resuming` whose letter no longer held their volume
+    /// once their cached entries were read (`Persistence::load_into`), set
+    /// after it: nothing of them was served. Each waits for a probe that
+    /// positively finds its volume, which has it scanned (`Scanner::held`);
+    /// if it is gone instead, what the store holds of it is parked.
+    changed: BTreeSet<String>,
     /// The parked files read back into the store, by unit: deleted once the
     /// unit is resumed, and kept otherwise, to resume from later.
     unparked: BTreeMap<String, PathBuf>,
@@ -1939,7 +2057,9 @@ fn standing(note: &UnitNote, checkpoint: Option<&Checkpoint>, found: &Found) -> 
 ///   otherwise left to `load_into`, which forgets what is not indexed now;
 /// - unknown: parked if a start could resume it, and, if it is indexed now,
 ///   `unverified`; never forgotten for it, since a probe that fails says
-///   nothing. One that could not be resumed anyway is scanned.
+///   nothing. One that could not be resumed anyway is scanned. One not
+///   indexed now that cannot be parked stays in the store, and the scans
+///   wait for a poll to tell (`Scanner::undecided`).
 ///
 /// Then what was parked of a unit indexed now that is here again goes back
 /// into the store, so the start resumes it like any other (`resume`), when
@@ -3346,9 +3466,11 @@ mod tests {
             resumed: false,
             held: BTreeSet::new(),
             parkable: BTreeMap::new(),
+            unloaded: BTreeSet::new(),
             deferred: None,
             deferred_reasons: Vec::new(),
             unverified: BTreeMap::new(),
+            undecided: BTreeMap::new(),
             waiting_arrivals: Vec::new(),
             staged: BTreeMap::new(),
             caught_up: BTreeSet::new(),
@@ -3451,9 +3573,11 @@ mod tests {
             resumed: false,
             held: BTreeSet::new(),
             parkable: BTreeMap::new(),
+            unloaded: BTreeSet::new(),
             deferred: None,
             deferred_reasons: Vec::new(),
             unverified: BTreeMap::new(),
+            undecided: BTreeMap::new(),
             waiting_arrivals: Vec::new(),
             staged: BTreeMap::new(),
             caught_up: BTreeSet::new(),
@@ -3689,6 +3813,163 @@ mod tests {
         scanner.take_in(Some(changes), &mut journals, &mut scan);
         assert!(scanner.unverified.is_empty());
         assert!(scan.is_some_and(|plan| plan.covers(&key)));
+    }
+
+    /// A unit the start was to resume whose letter no longer held its
+    /// volume once its cached entries were read, with nothing parked of it
+    /// (issue #39): neither scanned nor forgotten meanwhile, it waits,
+    /// indexing, for the polls, and when its volume turns out to have moved
+    /// to a free letter, what the store holds of it is parked before the
+    /// arrival there looks for it.
+    #[test]
+    fn a_unit_changed_while_its_cache_was_read_is_parked_when_it_moved() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let free = ('D'..='Z')
+            .rev()
+            .map(|letter| PathBuf::from(format!("{letter}:\\")))
+            .find(|root| !root.exists())
+            .expect("a free drive letter");
+        let (mut scanner, shared) = watched_scanner(
+            vec![root.clone(), free.clone()],
+            temp.0.join("data"),
+            |_| false,
+        );
+        let unit = scanner.units[0].clone();
+        let real = compass_windows::volume_identity(&unit.volume, false).unwrap();
+        let saved = Fingerprint::of(&real).expect("a volume with a GUID");
+        scanner.persistence = Persistence::at(temp.0.join("index.db"));
+        scanner.persistence.save_for_test(
+            vec![crate::test_support::entry(
+                &root.join("a.txt").to_string_lossy(),
+            )],
+            &[Checkpoint {
+                volume: unit.key.clone(),
+                root_id: 5,
+                journal_id: 1,
+                next_usn: 64,
+            }],
+            &UnitNotes::from([(
+                unit.key.clone(),
+                UnitNote {
+                    scope: scope_note(&unit, &[], false),
+                    resumable: true,
+                    volume: Some(saved.clone()),
+                },
+            )]),
+        );
+        let plan = StartPlan {
+            changed: BTreeSet::from([unit.key.clone()]),
+            fingerprints: BTreeMap::from([(unit.key.clone(), saved)]),
+            ..StartPlan::default()
+        };
+        let (mut journals, mut scan) = scanner.resume(plan);
+        scanner.hold_back(&mut scan);
+        assert_eq!(scan, None);
+        assert!(scanner.held.contains(&unit.key));
+        let status = shared.read().unwrap().status();
+        assert!(status.indexing && !status.complete);
+
+        // Missed on its letter, and there on a free one: the arrival waits.
+        let moved = || Probed {
+            mounted: vec![(free.clone(), real.clone())],
+            unclear: Vec::new(),
+        };
+        let changes = scanner.attached.observe(moved());
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert_eq!(scanner.waiting_arrivals, std::slice::from_ref(&free));
+        assert!(scanner.persistence.saved_note(&unit.key).is_some());
+
+        // Gone from its letter: parked, then the arrival is taken in.
+        let changes = scanner.attached.observe(moved());
+        assert_eq!(changes, [Change::Departed(unit.volume.clone())]);
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert!(scanner.persistence.saved_note(&unit.key).is_none());
+        let parked = std::fs::read_dir(temp.0.join("parked")).unwrap().count();
+        assert_eq!(parked, 1, "what was saved of it is parked");
+        let keys: Vec<&str> = scanner.units.iter().map(|unit| unit.key.as_str()).collect();
+        assert_eq!(keys, [identity(&free)]);
+    }
+
+    /// A saved drive the start could neither tell nor park, and does not
+    /// index (the drives could not be listed), stays in the store (issue
+    /// #39): it is not forgotten as not indexed, and no scan saves the store
+    /// anew before a poll tells what is on its letter. Then it is parked,
+    /// now that it can be, and the scans go on.
+    #[test]
+    fn a_drive_that_could_not_be_told_nor_parked_is_kept_until_a_poll_tells() {
+        let temp = TempDir::new();
+        // A file where the parked volumes' folder goes: none can be parked.
+        let in_the_way = temp.0.join("parked");
+        std::fs::write(&in_the_way, "in the way").unwrap();
+        let volume = volume_root(&temp.0).unwrap();
+        let key = identity(&volume);
+        let unit = units_of(std::slice::from_ref(&volume)).remove(0);
+        let mut persistence = Persistence::at(temp.0.join("index.db"));
+        persistence.save_for_test(
+            vec![crate::test_support::entry(
+                &volume.join("a.txt").to_string_lossy(),
+            )],
+            &[Checkpoint {
+                volume: key.clone(),
+                root_id: 5,
+                journal_id: 1,
+                next_usn: 64,
+            }],
+            &UnitNotes::from([(
+                key.clone(),
+                UnitNote {
+                    scope: scope_note(&unit, &[], true),
+                    resumable: true,
+                    volume: Some(fingerprint(1)),
+                },
+            )]),
+        );
+        let probe = StartProbe {
+            found: Box::new(|_| Found::Unclear),
+            journal: Box::new(|_| None),
+        };
+        let plan = plan_start(
+            &mut persistence,
+            &[],
+            &[],
+            true,
+            &probe,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(persistence.kept(), &BTreeSet::from([key.clone()]));
+        let shared = Arc::new(RwLock::new(State::loading()));
+        assert!(persistence.load_into(&shared, &[], &mut plan.resuming.clone(), |_| true, || true));
+        assert!(persistence.saved_note(&key).is_some(), "kept at start");
+
+        let (mut scanner, _shared) = watched_scanner(Vec::new(), temp.0.join("data"), |_| false);
+        scanner.persistence = persistence;
+        let (mut journals, mut scan) = scanner.resume(plan);
+        scanner.hold_back(&mut scan);
+        assert_eq!(scan, None);
+
+        // A poll that cannot read its letter says nothing; its wait starts.
+        let changes = scanner.attached.observe(Probed {
+            mounted: Vec::new(),
+            unclear: vec![volume.clone()],
+        });
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert!(scanner.undecided[&key].is_some());
+        scanner.hold_back(&mut scan);
+        assert_eq!(scan, None);
+        assert!(scanner.persistence.saved_note(&key).is_some());
+
+        // Nothing on its letter: parked, and the scans go on.
+        std::fs::remove_file(&in_the_way).unwrap();
+        let changes = scanner.attached.observe(Probed::default());
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert!(scanner.undecided.is_empty());
+        assert!(scanner.persistence.saved_note(&key).is_none());
+        assert_eq!(std::fs::read_dir(&in_the_way).unwrap().count(), 1);
+        scanner.hold_back(&mut scan);
+        assert_eq!(scan, Some(Plan::All));
     }
 
     /// A journal held while its drive seemed gone is read again only once a
