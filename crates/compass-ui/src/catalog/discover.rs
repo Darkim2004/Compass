@@ -40,7 +40,8 @@ const STALE_AFTER: Duration = Duration::from_secs(600);
 /// How long the first build waits for the watcher's notifications to open
 /// (0.3 ms measured on 2026-11-29) before it starts anyway: a watched folder
 /// on a slow drive must not leave the catalog empty (user decision,
-/// 2026-11-29). A watcher open later asks for one more build.
+/// 2026-11-29). A watcher open later asks for one more build, and for the
+/// second rebuild after it, as a change does (issue #117).
 const FIRST_BUILD_WAIT: Duration = Duration::from_secs(2);
 
 /// For the window scripts (DEVELOPMENT.md): a folder that replaces the
@@ -368,14 +369,14 @@ impl CatalogHandle {
                 Shell::new().watched(),
                 watch::TIMING,
                 move || changed.rebuild(),
-                move || opened.rebuild(),
+                move || opened.opened(),
             )
         })
     }
 
     /// `start`, with what builds a catalog, how long the first build waits
-    /// for the watcher, and what starts the watcher: it asks for a build
-    /// once its notifications are open.
+    /// for the watcher, and what starts the watcher: it calls `opened` once
+    /// its notifications are open.
     fn start_with(
         build: impl Fn() -> Catalog + Send + 'static,
         first_wait: Duration,
@@ -415,6 +416,21 @@ impl CatalogHandle {
             state.wanted = true;
             self.shared.wake.notify_one();
         }
+    }
+
+    /// The watcher's notifications are open: start the first build, which
+    /// waits for this, or build again if it has begun (it waited
+    /// `FIRST_BUILD_WAIT` in vain). Returns whether the open came late, so
+    /// that the watcher asks for the second rebuild too.
+    pub fn opened(&self) -> bool {
+        let mut state = self.lock();
+        // Decided under the lock the builder takes the first build under.
+        let late = state.building || state.built.is_some();
+        if !state.wanted {
+            state.wanted = true;
+            self.shared.wake.notify_one();
+        }
+        late
     }
 
     /// The catalog as last built (empty before the first build ends).
@@ -507,8 +523,8 @@ mod tests {
         // A watcher started, whose notifications are not open yet.
         let handle = CatalogHandle::start_with(build, Duration::from_secs(60), |_| Ok(())).unwrap();
         assert!(builds.recv_timeout(Duration::from_millis(300)).is_err());
-        // Open: what the watcher's `opened` does.
-        handle.rebuild();
+        // Open: what the watcher does.
+        assert!(!handle.opened(), "on time");
         builds
             .recv_timeout(Duration::from_secs(10))
             .expect("the first build");
@@ -528,7 +544,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("a build with no watcher open");
         assert!(first - before >= first_wait, "{:?}", first - before);
-        handle.rebuild();
+        assert!(handle.opened(), "late");
         builds
             .recv_timeout(Duration::from_secs(10))
             .expect("one more once it is open");
@@ -563,9 +579,11 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let (sender, builds) = mpsc::channel();
         let shortcut = folder.join("app.lnk");
-        // The first build has read the folder when a shortcut comes.
+        // The first build has read the folder when a shortcut comes. Once:
+        // a build after the test, the folder gone, writes nothing.
+        let written = std::sync::atomic::AtomicBool::new(false);
         let build = move || {
-            if !shortcut.exists() {
+            if !written.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 std::fs::write(&shortcut, b"x").unwrap();
             }
             let _ = sender.send(());
@@ -588,7 +606,7 @@ mod tests {
                 watched,
                 timing,
                 move || changed.rebuild(),
-                move || opened.rebuild(),
+                move || opened.opened(),
             )
         })
         .unwrap();
@@ -598,6 +616,108 @@ mod tests {
         assert!(
             builds.recv_timeout(Duration::from_secs(1)).is_err(),
             "and no third: the open is the first build's"
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A catalog started with a real watcher of an empty folder of the
+    /// test's own, opened after `open_after`; its builds report when they
+    /// ran and whether the Shell listed the shortcut by then (from
+    /// `listed_after` on).
+    fn watched_start(
+        name: &str,
+        first_wait: Duration,
+        open_after: Duration,
+        listed_after: Duration,
+        timing: watch::Timing,
+    ) -> (CatalogHandle, mpsc::Receiver<(Duration, bool)>, PathBuf) {
+        let folder = std::env::temp_dir().join(format!(
+            "compass-ui-{name}-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let start = Instant::now();
+        let (sender, builds) = mpsc::channel();
+        let build = move || {
+            let ran = start.elapsed();
+            let _ = sender.send((ran, ran >= listed_after));
+            Catalog::default()
+        };
+        let watched = vec![Watched {
+            folder: folder.clone(),
+            subtree: true,
+            writes: false,
+        }];
+        let handle = CatalogHandle::start_with(build, first_wait, |handle| {
+            let (changed, opened) = (handle.clone(), handle.clone());
+            thread::spawn(move || {
+                thread::sleep(open_after);
+                watch::spawn(
+                    watched,
+                    timing,
+                    move || changed.rebuild(),
+                    move || opened.opened(),
+                )
+            });
+            Ok(())
+        })
+        .unwrap();
+        (handle, builds, folder)
+    }
+
+    /// A watcher open after the first build began (issue #117): a shortcut
+    /// made just before the open left no notification, and the Shell lists
+    /// it only after the build the open asks for. The second rebuild,
+    /// `again` after the open, has it.
+    #[test]
+    fn a_late_watcher_open_is_followed_by_the_second_rebuild() {
+        let timing = watch::Timing {
+            settle: Duration::from_millis(300),
+            again: Duration::from_millis(1000),
+            retry: Duration::from_secs(60),
+        };
+        let (_handle, builds, folder) = watched_start(
+            "late-open",
+            Duration::from_millis(100),
+            Duration::from_millis(400),
+            Duration::from_millis(900),
+            timing,
+        );
+        let wait = Duration::from_secs(10);
+        let (_, listed) = builds.recv_timeout(wait).expect("the first build");
+        assert!(!listed);
+        let (opened, listed) = builds.recv_timeout(wait).expect("a build at the open");
+        assert!(!listed, "before the Shell lists it");
+        let (second, listed) = builds.recv_timeout(wait).expect("the second rebuild");
+        assert!(listed, "the shortcut is in the catalog");
+        // A timed wait may end a timer tick early.
+        assert!(second - opened >= timing.again - Duration::from_millis(50));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// An open on time is the first build's: no second rebuild follows it.
+    #[test]
+    fn an_open_on_time_asks_for_one_build() {
+        let timing = watch::Timing {
+            settle: Duration::from_millis(300),
+            again: Duration::from_millis(500),
+            retry: Duration::from_secs(60),
+        };
+        let (_handle, builds, folder) = watched_start(
+            "on-time-open",
+            Duration::from_secs(60),
+            Duration::ZERO,
+            Duration::ZERO,
+            timing,
+        );
+        builds
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first build");
+        assert!(
+            builds.recv_timeout(timing.again * 3).is_err(),
+            "and no second"
         );
         let _ = std::fs::remove_dir_all(&folder);
     }
