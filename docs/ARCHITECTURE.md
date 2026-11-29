@@ -2881,8 +2881,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   again, since a change made while its replacement was opened would be
   lost (issue #114). A folder missing, or whose notification fails (the
   folder deleted), is looked for every 60 s of quiet, so one created later
-  is watched too; a failed wait closes only the notifications that fail on
-  their own. Losing a folder's notification and getting one count as
+  is watched too. A failed wait closes the notifications that fail on
+  their own, or all of them when none does, and they are opened again
+  like missing ones. Losing a folder's notification and getting one count as
   changes, settled and rebuilt twice like any other, since its apps may
   have gone or come while it was not watched. Measured in the real window: a shortcut
   added to the Start Menu shows as an app about 13 s later, and one deleted

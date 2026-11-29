@@ -74,10 +74,21 @@ pub fn spawn(
     timing: Timing,
     changed: impl Fn() + Send + 'static,
 ) -> std::io::Result<()> {
+    spawn_then(folders, timing, changed, || {})
+}
+
+/// `spawn`, calling `opened` once the notifications are first open.
+fn spawn_then(
+    folders: Vec<Watched>,
+    timing: Timing,
+    changed: impl Fn() + Send + 'static,
+    opened: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
     thread::Builder::new()
         .name("compass-catalog-watch".into())
         .spawn(move || {
             let mut watching = Notifications::open(&folders);
+            opened();
             let mut second_due = false;
             loop {
                 // While a folder is not watched, look again once all is
@@ -130,7 +141,8 @@ impl Notifications {
             got: false,
         };
         watching.look_again(folders);
-        // Watching starts here: nothing was missed.
+        // Watching starts here, and what came before is not its to catch
+        // up: the first notifications are no change.
         watching.got = false;
         watching
     }
@@ -272,6 +284,27 @@ mod tests {
         matches!(watching.wait(Some(limit)), Waited::Changed)
     }
 
+    /// A watcher of `folders`, once its notifications are open, and the
+    /// times of its rebuilds.
+    fn watcher(folders: Vec<Watched>, timing: Timing) -> mpsc::Receiver<Instant> {
+        let (sender, changes) = mpsc::channel();
+        let (opened, open) = mpsc::channel();
+        spawn_then(
+            folders,
+            timing,
+            move || {
+                let _ = sender.send(Instant::now());
+            },
+            move || {
+                let _ = opened.send(());
+            },
+        )
+        .unwrap();
+        open.recv_timeout(Duration::from_secs(10))
+            .expect("the notifications are open");
+        changes
+    }
+
     #[test]
     fn a_change_is_kept_while_a_missing_folder_is_looked_for_again() {
         let root = scratch("kept");
@@ -379,13 +412,7 @@ mod tests {
             again: Duration::from_millis(1500),
             retry: Duration::from_millis(50),
         };
-        let (sender, changes) = mpsc::channel();
-        spawn(vec![names(folder.clone())], timing, move || {
-            let _ = sender.send(Instant::now());
-        })
-        .unwrap();
-        // Let the watcher open its notification.
-        thread::sleep(Duration::from_millis(200));
+        let changes = watcher(vec![names(folder.clone())], timing);
         let wait = Duration::from_secs(10);
         // The receiver may run late: the times are the callbacks' own. A
         // timed wait may end a timer tick early.
@@ -416,7 +443,6 @@ mod tests {
         ));
         let below = folder.join("Programs");
         std::fs::create_dir_all(&below).unwrap();
-        let (sender, changes) = mpsc::channel();
         // Names only: a folder's write time, reported late or not at all,
         // would make the count of rebuilds a matter of timing.
         let timing = Timing {
@@ -424,7 +450,7 @@ mod tests {
             again: Duration::from_millis(1500),
             retry: Duration::from_millis(50),
         };
-        spawn(
+        let changes = watcher(
             vec![
                 Watched {
                     folder: folder.clone(),
@@ -439,13 +465,7 @@ mod tests {
                 },
             ],
             timing,
-            move || {
-                let _ = sender.send(());
-            },
-        )
-        .unwrap();
-        // Let the watcher open its notifications.
-        thread::sleep(Duration::from_millis(200));
+        );
         for index in 0..5 {
             std::fs::write(below.join(format!("app {index}.lnk")), b"x").unwrap();
             thread::sleep(Duration::from_millis(50));
@@ -491,21 +511,16 @@ mod tests {
             again: Duration::from_secs(60),
             retry: Duration::from_secs(60),
         };
-        let watcher = |writes: bool| {
-            let (sender, changes) = mpsc::channel();
+        let watching = |writes: bool| {
             let watched = Watched {
                 folder: folder.clone(),
                 subtree: true,
                 writes,
             };
-            spawn(vec![watched], timing, move || {
-                let _ = sender.send(());
-            })
-            .unwrap();
-            changes
+            watcher(vec![watched], timing)
         };
-        let with_writes = watcher(true);
-        let names_only = watcher(false);
+        let with_writes = watching(true);
+        let names_only = watching(false);
         thread::sleep(Duration::from_millis(500));
         assert!(with_writes.try_recv().is_err(), "nothing changed yet");
         // Same name, new content: a new target or new arguments.
