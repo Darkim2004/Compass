@@ -408,7 +408,7 @@ impl Persistence {
     }
 
     /// Set the database aside after `error` showed it to be unusable and
-    /// open a new, empty one.
+    /// open a new, empty one, which holds nothing to keep (`kept`).
     fn replace_faulty_store(&mut self, error: &anyhow::Error) -> Result<()> {
         // Closed first: an open file cannot be renamed.
         self.store = None;
@@ -418,7 +418,17 @@ impl Persistence {
             .ok_or_else(|| anyhow!("the index store is not available"))?;
         self.corrupt = Some(quarantine(path, error)?);
         self.store = Some(Store::open(path).context("create a new index database")?);
+        self.kept.clear();
         Ok(())
+    }
+
+    /// Stop keeping the units that `journals` follow: what the store holds
+    /// of them is the live state's now (issue #39).
+    fn release_followed(&mut self, journals: &[VolumeJournal]) {
+        for journal in journals {
+            self.kept
+                .remove(&VolumeJournal::volume_key(journal.volume()));
+        }
     }
 
     /// Make the store hold `index` (the index the journals follow their
@@ -427,7 +437,9 @@ impl Persistence {
     /// against a new database if the old one turns out to be unusable.
     ///
     /// What the store holds of the `kept` units stays as it is, with their
-    /// saved notes, whatever `index` and `notes` say of them (issue #39).
+    /// saved notes, whatever `index` and `notes` say of them (issue #39),
+    /// but for one that a journal of `journals` follows: the live state is
+    /// its own then.
     pub(super) fn replace_all(
         &mut self,
         index: &SearchIndex,
@@ -435,6 +447,7 @@ impl Persistence {
         notes: &Notes<'_>,
     ) -> Result<()> {
         let corrupt_before = self.corrupt.is_some();
+        self.release_followed(journals);
         let names: Vec<_> = journals
             .iter()
             .map(|journal| move |visit: &mut NameVisitor<'_>| journal.names_in(index, visit))
@@ -480,8 +493,8 @@ impl Persistence {
         let mut result = self.store().and_then(|store| save(store, &merged, &kept));
         if let Err(error) = &result {
             if store_fault(error).is_some() {
-                // A new database holds nothing to keep.
-                self.kept.clear();
+                // A new database holds nothing to keep
+                // (`replace_faulty_store`).
                 merged = notes.units.clone();
                 result = self
                     .replace_faulty_store(error)
@@ -970,6 +983,8 @@ pub(super) fn commit_delta(
         return;
     }
     let delta = delta.finish();
+    // A unit a journal follows is the live state's, not kept as saved.
+    persistence.release_followed(journals);
     if !persistence.dirty() {
         // Paths denied to the service are saved as recovery state instead:
         // they do not keep the saved index from being resumed (issue #49).
@@ -1204,6 +1219,67 @@ mod tests {
             .load_entries()
             .unwrap()
             .is_empty());
+    }
+
+    /// A kept unit that a journal follows again (resumed from where it was
+    /// parked) is the live state's (issue #39): the next save, a retry
+    /// after a failed write included, writes its live entries, names and
+    /// position instead of leaving what was kept, so the saved position never
+    /// runs ahead of what the store holds.
+    #[test]
+    fn a_kept_unit_followed_by_a_journal_is_saved_live() {
+        let note = UnitNote {
+            scope: "e".into(),
+            resumable: true,
+            volume: None,
+        };
+        let mut persistence = Persistence::new(Store::in_memory().unwrap());
+        let units = UnitNotes::from([("e:".to_owned(), note.clone())]);
+        persistence.save_for_test(
+            vec![entry("E:\\old.txt")],
+            &[Checkpoint {
+                volume: "e:".into(),
+                root_id: 5,
+                journal_id: 2,
+                next_usn: 64,
+            }],
+            &units,
+        );
+        let unit = Unit {
+            key: "e:".into(),
+            volume: PathBuf::from("E:\\"),
+            roots: vec![PathBuf::from("E:\\")],
+        };
+        persistence.keep(&unit, &[]);
+        let mut journals = vec![VolumeJournal::new(
+            PathBuf::from("E:\\"),
+            compass_windows::UsnCursor {
+                journal_id: 2,
+                next_usn: 512,
+            },
+            crate::windows::volume::VolumeTree::new(PathBuf::from("E:\\"), 5),
+        )];
+        persistence.fail("cannot persist index updates; will retry: test".into());
+        persistence.failing.as_mut().unwrap().retry_at = Instant::now();
+        let shared = loading();
+        shared
+            .write()
+            .unwrap()
+            .publish_cached(SearchIndex::new(vec![entry("E:\\new.txt")]));
+        persistence.retry_snapshot(&shared, &mut journals, |_, _| units.clone());
+        assert!(!persistence.dirty());
+        assert!(!persistence.is_kept("e:"));
+        let saved = persistence.saved().unwrap();
+        assert_eq!(saved.checkpoints[0].next_usn, 512);
+        let paths: Vec<String> = persistence
+            .store()
+            .unwrap()
+            .load_entries()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        assert_eq!(paths, ["E:\\new.txt"]);
     }
 
     /// Notes saved before the volume's identity was kept (issue #39) read as
