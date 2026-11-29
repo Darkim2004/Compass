@@ -2861,7 +2861,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
   the watcher's notifications are open, so that a change made while it
   reads the folders is followed (issue #115); it waits at most 2 s for them
   (`FIRST_BUILD_WAIT`, user decision 2026-11-29), and a watcher open later
-  asks for one more build. Opening them took 0.3 ms, and the first catalog
+  asks for one more build and, as a change does, the second rebuild 10 s
+  after it (issue #117): a shortcut made just before a late open leaves no
+  notification, and the Shell may list it only after that build. An open
+  on time asks for nothing more. Opening them took 0.3 ms, and the first catalog
   was published as soon as before (measured 2026-11-29). Without a watcher
   it builds at once. It is in a COM apartment only while it builds; nothing
   waits for it.
@@ -2880,18 +2883,32 @@ TypeScript and Tailwind v4, in the system's WebView2.
   then a second one 10 s later unless another change comes first: the
   Shell lists a new shortcut in its app list about 3 s after the file
   appears (2.8 s measured), so the first rebuild can still see the old list.
-  The folders stay watched between the two. The notifications stay open
-  and are re-armed after each signal (`FindNextChangeNotification`, which
-  keeps a change made before the re-arm); opening them for every wait lost
-  such changes (seen in CI). A notification that works is never opened
-  again, since a change made while its replacement was opened would be
-  lost (issue #114). A folder missing, or whose notification fails (the
-  folder deleted), is looked for every 60 s of quiet, so one created later
-  is watched too. A failed wait closes the notifications that fail on
-  their own, or all of them when none does, and they are opened again
-  like missing ones. Losing a folder's notification and getting one count as
-  changes, settled and rebuilt twice like any other, since its apps may
-  have gone or come while it was not watched. Measured in the real window: a shortcut
+  The folders stay watched between the two. Each folder is opened and read
+  for changes (`ReadDirectoryChangesW`, overlapped, on a manual-reset event
+  the watcher waits on) on that one handle, re-armed after each signal:
+  Windows keeps the changes made before the re-arm and reports them at
+  once. Opening the notifications for every wait lost such changes (seen
+  in CI). A read that works is never replaced while its folder is the one
+  under the name, since a change made while its replacement was opened
+  would be lost (issue #114). Every 60 s, on a clock of its own that no
+  stream of changes puts off, each folder's name is checked (issue #117):
+  a folder missing is looked for, so one created later is watched too, and
+  one whose name holds another folder now (renamed away and made anew) or
+  nothing is watched anew, since the handle follows the folder it opened.
+  The folder compared is the one the read's own handle names (`FileIdInfo`,
+  128-bit IDs, so ReFS too); a name that cannot be read says nothing. The
+  check runs on time, but its opens are synchronous: a folder on a share
+  that does not answer can hold it up. A read that fails (its folder
+  deleted) or cannot be re-armed is given up, and so are the reads whose
+  events fail a wait on their own, or all of them when none does; they are
+  watched again like missing ones. A read given up is cancelled and its
+  storage, handle and event are kept until Windows says it is over,
+  without waiting for it, so a cancellation a driver leaves pending holds
+  up nothing else; each folder has at most one such read, and while it has
+  one its folder is not replaced a second time. Storage still in use when
+  the watcher ends is never freed. Losing a folder's watch and getting one
+  count as changes, settled and rebuilt twice like any other, since its
+  apps may have gone or come while it was not watched. Measured in the real window: a shortcut
   added to the Start Menu shows as an app about 13 s later, and one deleted
   goes about 13 s later. The Shell's app list shows a shortcut's new target
   about 3 s after an edit in place (2.7 s measured), so the second rebuild
