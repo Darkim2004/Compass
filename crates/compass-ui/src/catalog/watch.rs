@@ -15,20 +15,24 @@
 //! The notifications stay open and are re-armed after each signal
 //! (`FindNextChangeNotification`): Windows keeps a change that comes before
 //! the re-arm and signals it at once, so none is lost between waits
-//! (opening them for every wait lost such changes). They are opened again
-//! after a failure (a watched folder deleted), and, while some folder does
-//! not exist, every `retry` of quiet, so one created later is picked up.
+//! (opening them for every wait lost such changes). A notification that
+//! works is never opened again: a change made while its replacement was
+//! being opened would signal the old one only, and be lost (issue #114).
+//! A folder that cannot be watched (not there yet) or whose notification
+//! fails (the folder deleted) is looked for again every `retry` of quiet.
+//! Losing a folder's notification and getting one count as changes, since
+//! its apps may have gone, or come while it was not watched.
 
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HANDLE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{HANDLE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
     FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
 };
-use windows::Win32::System::Threading::{WaitForMultipleObjects, INFINITE};
+use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject, INFINITE};
 
 /// A folder to watch, whether everything below it too, and whether files
 /// written count as well as names.
@@ -76,42 +80,25 @@ pub fn spawn(
             let mut watching = Notifications::open(&folders);
             let mut second_due = false;
             loop {
-                // While a folder is missing, look again once all is quiet.
-                let retry = (watching.missing > 0).then_some(timing.retry);
+                // While a folder is not watched, look again once all is
+                // quiet.
                 let limit = if second_due {
                     Some(timing.again)
                 } else {
-                    retry
+                    watching.incomplete().then_some(timing.retry)
                 };
                 match watching.wait(limit) {
                     Waited::Changed => {
                         // Wait the burst out.
-                        let mut settled = watching.wait(Some(timing.settle));
-                        while let Waited::Changed = settled {
-                            settled = watching.wait(Some(timing.settle));
-                        }
+                        while let Waited::Changed = watching.wait(Some(timing.settle)) {}
                         changed();
                         second_due = true;
-                        if let Waited::Failed = settled {
-                            watching = Notifications::open(&folders);
-                        }
                     }
                     Waited::Quiet if second_due => {
                         changed();
                         second_due = false;
                     }
-                    // Quiet for `retry`: nothing is pending, so opening
-                    // again loses nothing and picks up new folders.
-                    Waited::Quiet => watching = Notifications::open(&folders),
-                    Waited::Failed => {
-                        if std::mem::take(&mut second_due) {
-                            changed();
-                        }
-                        if watching.handles.is_empty() {
-                            thread::sleep(timing.retry);
-                        }
-                        watching = Notifications::open(&folders);
-                    }
+                    Waited::Quiet => watching.look_again(&folders),
                 }
             }
         })?;
@@ -119,83 +106,137 @@ pub fn spawn(
 }
 
 enum Waited {
+    /// A change, a folder's notification lost, or one got.
     Changed,
     /// The time ran out with no change.
     Quiet,
-    /// No folder is watched, or waiting or re-arming failed.
-    Failed,
 }
 
 /// Change notification handles, closed on drop.
 struct Notifications {
-    handles: Vec<HANDLE>,
-    /// Folders that could not be watched (not there yet, say).
-    missing: usize,
+    /// One for each of the first 64 folders (the limit of a wait): its
+    /// notification, or `None` while the folder cannot be watched (not
+    /// there yet, or deleted).
+    slots: Vec<Option<HANDLE>>,
+    /// A folder got its notification since the last wait.
+    got: bool,
 }
 
 impl Notifications {
-    /// One for each folder that can be watched (at most 64, the limit of a
-    /// wait); the others are counted as missing.
+    /// A notification for each folder that can be watched.
     fn open(folders: &[Watched]) -> Self {
-        use std::os::windows::ffi::OsStrExt;
-        let mut handles = Vec::new();
-        for watched in folders.iter().take(64) {
-            let name: Vec<u16> = watched
-                .folder
-                .as_os_str()
-                .encode_wide()
-                .chain([0])
-                .collect();
-            let mut filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME;
-            if watched.writes {
-                filter |= FILE_NOTIFY_CHANGE_LAST_WRITE;
-            }
-            // SAFETY: `name` is NUL-terminated and outlives the call.
-            let opened = unsafe {
-                FindFirstChangeNotificationW(PCWSTR(name.as_ptr()), watched.subtree, filter)
-            };
-            if let Ok(handle) = opened {
-                if !handle.is_invalid() {
-                    handles.push(handle);
-                }
+        let mut watching = Self {
+            slots: vec![None; folders.len().min(64)],
+            got: false,
+        };
+        watching.look_again(folders);
+        // Watching starts here: nothing was missed.
+        watching.got = false;
+        watching
+    }
+
+    /// Whether some folder is not watched.
+    fn incomplete(&self) -> bool {
+        self.slots.iter().any(Option::is_none)
+    }
+
+    /// Open the notifications of the folders not watched. The others stay
+    /// as they are, with any change they hold.
+    fn look_again(&mut self, folders: &[Watched]) {
+        for (slot, watched) in self.slots.iter_mut().zip(folders) {
+            if slot.is_none() {
+                *slot = notification(watched);
+                self.got |= slot.is_some();
             }
         }
-        let missing = folders.len().min(64) - handles.len();
-        Self { handles, missing }
     }
 
     /// Wait for a change, at most `limit` (forever without one), and re-arm
-    /// the notification that signalled it.
-    fn wait(&self, limit: Option<Duration>) -> Waited {
-        if self.handles.is_empty() {
-            return Waited::Failed;
+    /// the notification that signalled it. A notification that cannot be
+    /// re-armed or waited on is closed, and that is a change too.
+    fn wait(&mut self, limit: Option<Duration>) -> Waited {
+        // What a folder holds may have changed while it was not watched.
+        if std::mem::take(&mut self.got) {
+            return Waited::Changed;
+        }
+        let (handles, owners): (Vec<HANDLE>, Vec<usize>) = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, handle)| handle.map(|handle| (handle, slot)))
+            .unzip();
+        if handles.is_empty() {
+            // Nothing to wait on: let the time pass all the same, so that
+            // the second rebuild and the next look keep their times.
+            match limit {
+                Some(limit) => thread::sleep(limit),
+                None => thread::park(),
+            }
+            return Waited::Quiet;
         }
         let milliseconds = limit.map_or(INFINITE, |limit| {
             u32::try_from(limit.as_millis()).unwrap_or(INFINITE - 1)
         });
-        // SAFETY: valid notification handles, closed only on drop.
-        let result: WAIT_EVENT =
-            unsafe { WaitForMultipleObjects(&self.handles, false, milliseconds) };
+        // SAFETY: valid notification handles, closed only by `close`.
+        let result: WAIT_EVENT = unsafe { WaitForMultipleObjects(&handles, false, milliseconds) };
         if result == WAIT_TIMEOUT {
             return Waited::Quiet;
         }
         let index = result.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
-        let Some(&handle) = self.handles.get(index) else {
-            return Waited::Failed;
-        };
-        // SAFETY: a valid notification handle of ours.
-        match unsafe { FindNextChangeNotification(handle) } {
-            Ok(()) => Waited::Changed,
-            Err(_) => Waited::Failed,
+        if let (Some(&handle), Some(&slot)) = (handles.get(index), owners.get(index)) {
+            // SAFETY: a valid notification handle of ours.
+            if unsafe { FindNextChangeNotification(handle) }.is_err() {
+                // Its folder was deleted, say.
+                self.close(slot);
+            }
+            return Waited::Changed;
+        }
+        // The wait failed: close the notifications that fail on their own,
+        // or all of them if none does, rather than fail again forever.
+        let failing: Vec<usize> = handles
+            .iter()
+            .zip(&owners)
+            // SAFETY: as above; a zero timeout only tests the handle.
+            .filter(|(&handle, _)| unsafe { WaitForSingleObject(handle, 0) } == WAIT_FAILED)
+            .map(|(_, &slot)| slot)
+            .collect();
+        for slot in if failing.is_empty() { owners } else { failing } {
+            self.close(slot);
+        }
+        Waited::Changed
+    }
+
+    fn close(&mut self, slot: usize) {
+        if let Some(handle) = self.slots[slot].take() {
+            // SAFETY: a handle of ours, taken out of its slot: closed once.
+            let _ = unsafe { FindCloseChangeNotification(handle) };
         }
     }
 }
 
+/// A change notification for `watched`, if the folder can be watched.
+fn notification(watched: &Watched) -> Option<HANDLE> {
+    use std::os::windows::ffi::OsStrExt;
+    let name: Vec<u16> = watched
+        .folder
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME;
+    if watched.writes {
+        filter |= FILE_NOTIFY_CHANGE_LAST_WRITE;
+    }
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    let opened =
+        unsafe { FindFirstChangeNotificationW(PCWSTR(name.as_ptr()), watched.subtree, filter) };
+    opened.ok().filter(|handle| !handle.is_invalid())
+}
+
 impl Drop for Notifications {
     fn drop(&mut self) {
-        for handle in self.handles.drain(..) {
-            // SAFETY: each handle is ours and closed once.
-            let _ = unsafe { FindCloseChangeNotification(handle) };
+        for slot in 0..self.slots.len() {
+            self.close(slot);
         }
     }
 }
@@ -204,6 +245,167 @@ impl Drop for Notifications {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+    use std::time::Instant;
+
+    /// An empty folder of this test's own, removed first if left over.
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!(
+            "compass-ui-watch-{name}-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// Its names, everything below it included.
+    fn names(folder: PathBuf) -> Watched {
+        Watched {
+            folder,
+            subtree: true,
+            writes: false,
+        }
+    }
+
+    fn changed(watching: &mut Notifications, limit: Duration) -> bool {
+        matches!(watching.wait(Some(limit)), Waited::Changed)
+    }
+
+    #[test]
+    fn a_change_is_kept_while_a_missing_folder_is_looked_for_again() {
+        let root = scratch("kept");
+        let watched = root.join("watched");
+        std::fs::create_dir(&watched).unwrap();
+        let folders = [names(watched.clone()), names(root.join("missing"))];
+        let mut watching = Notifications::open(&folders);
+        assert!(watching.incomplete());
+        std::fs::write(watched.join("app.lnk"), b"x").unwrap();
+        // Signalled, and not yet seen by a wait.
+        let handle = watching.slots[0].expect("the folder is watched");
+        // SAFETY: a valid notification handle of `watching`.
+        assert_eq!(
+            unsafe { WaitForSingleObject(handle, 10_000) },
+            WAIT_OBJECT_0
+        );
+        watching.look_again(&folders);
+        assert!(
+            changed(&mut watching, Duration::ZERO),
+            "the change survives the look"
+        );
+        drop(watching);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_watched_late_is_a_change_and_is_then_watched() {
+        let root = scratch("late");
+        let early = root.join("early");
+        let late = root.join("late");
+        std::fs::create_dir(&early).unwrap();
+        // Siblings: a change in `late` cannot wake the watch of `early`.
+        let folders = [names(early), names(late.clone())];
+        let mut watching = Notifications::open(&folders);
+        assert!(watching.slots[1].is_none(), "not there yet");
+        std::fs::create_dir(&late).unwrap();
+        std::fs::write(late.join("app.lnk"), b"x").unwrap();
+        watching.look_again(&folders);
+        assert!(!watching.incomplete());
+        // The shortcut came while the folder was not watched.
+        assert!(
+            changed(&mut watching, Duration::ZERO),
+            "a change to catch up"
+        );
+        assert!(!changed(&mut watching, Duration::ZERO), "only one");
+        std::fs::write(late.join("other.lnk"), b"x").unwrap();
+        assert!(
+            changed(&mut watching, Duration::from_secs(10)),
+            "a change in it"
+        );
+        drop(watching);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_watched_folder_deleted_is_a_change_and_is_looked_for_again() {
+        let root = scratch("deleted");
+        let folder = root.join("Programs");
+        std::fs::create_dir(&folder).unwrap();
+        let folders = [names(folder.clone())];
+        let mut watching = Notifications::open(&folders);
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(changed(&mut watching, Duration::from_secs(10)));
+        assert!(watching.incomplete(), "its notification is closed");
+        // Nothing to wait on: the time passes all the same.
+        let before = Instant::now();
+        assert!(!changed(&mut watching, Duration::from_millis(100)));
+        assert!(before.elapsed() >= Duration::from_millis(100));
+        std::fs::create_dir(&folder).unwrap();
+        watching.look_again(&folders);
+        assert!(!watching.incomplete());
+        assert!(changed(&mut watching, Duration::ZERO), "watched again");
+        drop(watching);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_wait_closes_the_failing_handle_and_keeps_the_others() {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        let root = scratch("failed");
+        let folders = [names(root.clone()), names(root.join("missing"))];
+        let mut watching = Notifications::open(&folders);
+        // Without SYNCHRONIZE access, waiting on it fails.
+        // SAFETY: no pointer arguments; the handle is closed with the slot.
+        let unwaitable =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, std::process::id()) }
+                .unwrap();
+        watching.slots[1] = Some(unwaitable);
+        assert!(changed(&mut watching, Duration::ZERO), "a lost handle");
+        assert!(watching.slots[1].is_none(), "the failing one is closed");
+        assert!(watching.slots[0].is_some(), "the other is kept");
+        std::fs::write(root.join("app.lnk"), b"x").unwrap();
+        assert!(changed(&mut watching, Duration::from_secs(10)), "and works");
+        drop(watching);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_watched_folder_deleted_or_back_asks_for_both_rebuilds() {
+        let root = scratch("rebuilds");
+        let folder = root.join("Programs");
+        std::fs::create_dir(&folder).unwrap();
+        let timing = Timing {
+            settle: Duration::from_millis(300),
+            again: Duration::from_millis(1500),
+            retry: Duration::from_millis(50),
+        };
+        let (sender, changes) = mpsc::channel();
+        spawn(vec![names(folder.clone())], timing, move || {
+            let _ = sender.send(Instant::now());
+        })
+        .unwrap();
+        // Let the watcher open its notification.
+        thread::sleep(Duration::from_millis(200));
+        let wait = Duration::from_secs(10);
+        // The receiver may run late: the times are the callbacks' own. A
+        // timed wait may end a timer tick early.
+        let apart = timing.again - Duration::from_millis(50);
+        std::fs::remove_dir(&folder).unwrap();
+        let first = changes.recv_timeout(wait).expect("a rebuild once deleted");
+        let second = changes.recv_timeout(wait).expect("the second rebuild");
+        assert!(second - first >= apart, "{:?} apart", second - first);
+        assert!(
+            changes.recv_timeout(Duration::from_millis(500)).is_err(),
+            "and no third while it is missing"
+        );
+        // Back with a shortcut already in it, found by the next look.
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("app.lnk"), b"x").unwrap();
+        let third = changes.recv_timeout(wait).expect("a rebuild once back");
+        let fourth = changes.recv_timeout(wait).expect("its second rebuild");
+        assert!(fourth - third >= apart, "{:?} apart", fourth - third);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_burst_of_changes_asks_for_a_rebuild_and_a_second_one_later() {
