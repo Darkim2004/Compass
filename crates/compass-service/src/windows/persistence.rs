@@ -26,7 +26,7 @@ use crate::log;
 use anyhow::{anyhow, bail, Context, Result};
 use compass_core::condition::code;
 use compass_core::{
-    store_fault, Checkpoint, Condition, Entry, NameVisitor, Recovery, SearchIndex, Store,
+    store_fault, Checkpoint, Condition, Entry, Kept, NameVisitor, Recovery, SearchIndex, Store,
     VolumeChange, VolumeImage,
 };
 use serde::{Deserialize, Serialize};
@@ -105,10 +105,21 @@ pub(super) struct Persistence {
     /// The unit notes the store holds, once they are known (read at start,
     /// or written by a save).
     units: Option<UnitNotes>,
-    /// The saved units a start could not tell (who is on their letter) nor
-    /// park (`park_unit_keeping`): kept in the store as they are, unserved,
-    /// until a probe tells, even when they are not indexed now (issue #39).
-    kept: BTreeSet<String>,
+    /// The saved units whose fate no probe has told yet (issue #39), by
+    /// key: what the store holds of them, a state a start could carry on
+    /// from, stays as it is through every save (`replace_all`), though the
+    /// live index does not hold it, until they are parked, forgotten or
+    /// scanned (`keep`, `release`).
+    kept: BTreeMap<String, KeptUnit>,
+}
+
+/// Where a kept unit's saved state is (`Persistence::kept`).
+#[derive(Clone, Debug)]
+struct KeptUnit {
+    roots: Vec<PathBuf>,
+    /// Folders under `roots` that belong to other units (volumes mounted
+    /// there), which are saved as usual.
+    inside: Vec<PathBuf>,
 }
 
 /// A store that keeps failing: since when, how often, why, and when to try
@@ -130,7 +141,7 @@ impl Persistence {
             failing: None,
             corrupt: None,
             units: None,
-            kept: BTreeSet::new(),
+            kept: BTreeMap::new(),
         }
     }
 
@@ -142,7 +153,7 @@ impl Persistence {
             failing: None,
             corrupt: None,
             units: None,
-            kept: BTreeSet::new(),
+            kept: BTreeMap::new(),
         }
     }
 
@@ -242,14 +253,15 @@ impl Persistence {
     /// drop. So does one a start could not tell nor park (`kept`): nothing
     /// says it is gone.
     ///
-    /// Any failure publishes an empty index instead: an unusable file is
-    /// set aside, and anything else is recorded as a persistence issue
-    /// and retried.
-    ///
     /// `still` is asked of each unit resumed once its entries are loaded,
     /// right before they are published: one whose letter does not hold its
     /// volume any more leaves `resuming`, with any unit resumed under it,
-    /// and nothing of them is published.
+    /// and nothing of them is published. What the store holds of it is kept
+    /// as it is (`keep`) until a probe tells what happened to it.
+    ///
+    /// Any failure publishes an empty index instead: an unusable file is
+    /// set aside, and anything else is recorded as a persistence issue
+    /// and retried.
     pub(super) fn load_into(
         &mut self,
         shared: &SharedState,
@@ -293,6 +305,7 @@ impl Persistence {
                 "{} changed while the cache was read; nothing saved of it is served",
                 unit.volume.display()
             ));
+            self.keep(unit, indexed);
             for root in &unit.roots {
                 index.delete_subtree(&root.to_string_lossy());
             }
@@ -323,7 +336,7 @@ impl Persistence {
             .map(|saved| saved.units)
             .iter()
             .flat_map(|units| units.keys())
-            .filter(|key| leaves_whole(key, indexed) && !self.kept.contains(*key))
+            .filter(|key| leaves_whole(key, indexed) && !self.kept.contains_key(*key))
             .cloned()
             .collect();
         for key in &departed {
@@ -412,6 +425,9 @@ impl Persistence {
     /// volumes in) and each journal's volume as it is now,
     /// writing only what differs from what it holds. The save is repeated
     /// against a new database if the old one turns out to be unusable.
+    ///
+    /// What the store holds of the `kept` units stays as it is, with their
+    /// saved notes, whatever `index` and `notes` say of them (issue #39).
     pub(super) fn replace_all(
         &mut self,
         index: &SearchIndex,
@@ -419,49 +435,66 @@ impl Persistence {
         notes: &Notes<'_>,
     ) -> Result<()> {
         let corrupt_before = self.corrupt.is_some();
-        let units = encode_units(notes.units);
-        let result = {
-            let names: Vec<_> = journals
-                .iter()
-                .map(|journal| move |visit: &mut NameVisitor<'_>| journal.names_in(index, visit))
-                .collect();
-            let volumes: Vec<VolumeImage<'_>> = journals
-                .iter()
-                .zip(&names)
-                .map(|(journal, names)| VolumeImage {
-                    checkpoint: journal.checkpoint(),
-                    names,
-                })
-                .collect();
-            let full_scan = notes.full_scan_unix.map(|time| time.to_string());
+        let names: Vec<_> = journals
+            .iter()
+            .map(|journal| move |visit: &mut NameVisitor<'_>| journal.names_in(index, visit))
+            .collect();
+        let volumes: Vec<VolumeImage<'_>> = journals
+            .iter()
+            .zip(&names)
+            .map(|(journal, names)| VolumeImage {
+                checkpoint: journal.checkpoint(),
+                names,
+            })
+            .collect();
+        let full_scan = notes.full_scan_unix.map(|time| time.to_string());
+        // The save of `units` with `kept` left as stored.
+        let save = |store: &mut Store, units: &UnitNotes, kept: &Kept<'_>| {
+            let units = encode_units(units);
             let mut meta = vec![(UNITS, units.as_str())];
             if let Some(full_scan) = &full_scan {
-                meta.push((FULL_SCAN, full_scan));
+                meta.push((FULL_SCAN, full_scan.as_str()));
             }
-            let recovery = notes.recovery;
-            let mut result = self
-                .store()
-                .and_then(|store| store.save_index_with_recovery(index, &volumes, &meta, recovery));
-            if let Err(error) = &result {
-                if store_fault(error).is_some() {
-                    result = self
-                        .replace_faulty_store(error)
-                        .and_then(|()| self.store())
-                        .and_then(|store| {
-                            store.save_index_with_recovery(index, &volumes, &meta, recovery)
-                        });
-                }
-            }
-            result
+            store.save_index_keeping(index, &volumes, &meta, notes.recovery, kept)
         };
+        let mut merged = notes.units.clone();
+        for key in self.kept.keys() {
+            match self.units.as_ref().and_then(|units| units.get(key)) {
+                Some(note) => merged.insert(key.clone(), note.clone()),
+                None => merged.remove(key),
+            };
+        }
+        let text = |paths: &mut dyn Iterator<Item = &PathBuf>| -> Vec<String> {
+            paths
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect()
+        };
+        let kept_roots = text(&mut self.kept.values().flat_map(|kept| &kept.roots));
+        let kept_inside = text(&mut self.kept.values().flat_map(|kept| &kept.inside));
+        let kept_volumes: Vec<String> = self.kept.keys().cloned().collect();
+        let kept = Kept {
+            roots: &kept_roots,
+            inside: &kept_inside,
+            volumes: &kept_volumes,
+        };
+        let mut result = self.store().and_then(|store| save(store, &merged, &kept));
+        if let Err(error) = &result {
+            if store_fault(error).is_some() {
+                // A new database holds nothing to keep.
+                self.kept.clear();
+                merged = notes.units.clone();
+                result = self
+                    .replace_faulty_store(error)
+                    .and_then(|()| self.store())
+                    .and_then(|store| save(store, &merged, &Kept::default()));
+            }
+        }
         match &result {
             Ok(()) => {
                 for journal in journals {
                     journal.saved_whole();
                 }
-                self.units = Some(notes.units.clone());
-                // Saved without them.
-                self.kept.clear();
+                self.units = Some(merged);
                 self.failing = None;
                 // The replacement now holds the whole index: rebuilt.
                 if let Some(message) = self.corrupt.take() {
@@ -481,8 +514,10 @@ impl Persistence {
     /// entries and denied paths under `roots`, its volume's names and
     /// journal position, and its note, in one write. A store that is
     /// failing is left alone: it is rewritten from the live index, which no
-    /// longer holds the unit, once it works again.
+    /// longer holds the unit, once it works again. Either way it is not kept
+    /// any more.
     pub(super) fn forget_unit(&mut self, key: &str, roots: &[PathBuf]) {
+        self.kept.remove(key);
         if self.dirty() {
             return;
         }
@@ -507,7 +542,6 @@ impl Persistence {
                 if notes.is_some() {
                     self.units = notes;
                 }
-                self.kept.remove(key);
             }
             Err(error) => self.fail(format!(
                 "cannot remove {key} from the store; will retry: {error:#}"
@@ -547,14 +581,15 @@ impl Persistence {
     /// `park_unit` for a unit whose volume could not be told at start
     /// (issue #39): nothing says it is gone or another, so when it cannot be
     /// parked it stays in the store as it is, not served, instead of being
-    /// forgotten (`kept`), even by a start that does not index it now
-    /// (`load_into`). Returns whether it was parked.
+    /// forgotten (`keep_roots`, with `units` the units indexed now). Returns
+    /// whether it was parked.
     pub(super) fn park_unit_keeping(
         &mut self,
         key: &str,
         roots: &[PathBuf],
         note: &UnitNote,
         departed_unix: i64,
+        units: &[Unit],
     ) -> bool {
         match self.export_unit(key, roots, note, departed_unix) {
             Ok(()) => {
@@ -565,16 +600,57 @@ impl Persistence {
                 log::info(&format!(
                     "{key} cannot be parked, and stays in the store unserved: {error:#}"
                 ));
-                self.kept.insert(key.to_owned());
+                self.keep_roots(key, roots, units);
                 false
             }
         }
     }
 
-    /// The units `park_unit_keeping` kept in the store, which no forgetting
-    /// at start and no save of the whole index has removed since.
-    pub(super) fn kept(&self) -> &BTreeSet<String> {
-        &self.kept
+    /// Keep what the store holds of `unit`, a state a start could carry on
+    /// from, as it is through every save (`replace_all`) until it is parked,
+    /// forgotten or released (issue #39): a probe has yet to tell whether its
+    /// volume is gone, there, or another. `units` are the units indexed now,
+    /// whose roots under `unit`'s are saved as usual.
+    pub(super) fn keep(&mut self, unit: &Unit, units: &[Unit]) {
+        self.keep_roots(&unit.key, &unit.roots, units);
+    }
+
+    fn keep_roots(&mut self, key: &str, roots: &[PathBuf], units: &[Unit]) {
+        let inside = units
+            .iter()
+            .filter(|other| other.key != key)
+            .flat_map(|other| &other.roots)
+            .filter(|root| {
+                roots.iter().any(|kept| {
+                    !crate::windows::scope::path_eq(root, kept)
+                        && crate::windows::scope::path_is_under(root, kept)
+                })
+            })
+            .cloned()
+            .collect();
+        self.kept.insert(
+            key.to_owned(),
+            KeptUnit {
+                roots: roots.to_vec(),
+                inside,
+            },
+        );
+    }
+
+    /// Stop keeping the unit `key` (`keep`): its scan is about to replace
+    /// what the store holds of it.
+    pub(super) fn release(&mut self, key: &str) {
+        self.kept.remove(key);
+    }
+
+    /// Whether what the store holds of the unit `key` is kept (`keep`).
+    pub(super) fn is_kept(&self, key: &str) -> bool {
+        self.kept.contains_key(key)
+    }
+
+    /// The units kept (`keep`).
+    pub(super) fn kept(&self) -> impl Iterator<Item = &String> {
+        self.kept.keys()
     }
 
     fn export_unit(
@@ -924,14 +1000,18 @@ pub(super) fn commit_delta(
         }
         let nothing_outstanding = outstanding.as_ref().is_some_and(BTreeSet::is_empty);
         // Notes the store holds but this run does not know are not to be
-        // trusted either: none is resumable then.
+        // trusted either: none is resumable then. A kept unit's are not this
+        // delta's: what the store holds of it stays as it was (issue #39).
+        let kept = &persistence.kept;
         let marked = persistence
             .units
             .as_ref()
             .map_or_else(UnitNotes::new, |notes| {
                 let mut notes = notes.clone();
                 for (key, note) in notes.iter_mut() {
-                    if outstanding.as_ref().is_none_or(|keys| keys.contains(key)) {
+                    if !kept.contains_key(key)
+                        && outstanding.as_ref().is_none_or(|keys| keys.contains(key))
+                    {
                         note.resumable = false;
                     }
                 }
@@ -1035,8 +1115,11 @@ mod tests {
     }
 
     /// A unit whose volume could not be told, and that cannot be parked,
-    /// stays in the store (issue #39): nothing says it is gone. One that
-    /// departed is forgotten either way, as before.
+    /// stays in the store (issue #39): nothing says it is gone. It stays
+    /// through every save of the whole index, a scan's or a retry's after a
+    /// failed write, though the live index does not hold it, with its
+    /// entries, checkpoint and note, until it departs, which forgets it as
+    /// before.
     #[test]
     fn a_unit_that_cannot_be_parked_is_kept_unless_it_departed() {
         let note = UnitNote {
@@ -1053,16 +1136,74 @@ mod tests {
         // In memory: there is no folder to park in.
         let mut persistence = Persistence::new(Store::in_memory().unwrap());
         let units = UnitNotes::from([("e:".to_owned(), note.clone())]);
-        persistence.save_for_test(vec![entry("E:\\a.txt")], &[checkpoint], &units);
-        let roots = [PathBuf::from("E:\\")];
-        assert!(!persistence.park_unit_keeping("e:", &roots, &note, 1_800_000_000));
-        assert!(persistence.saved().unwrap().units.contains_key("e:"));
-        assert_eq!(
-            persistence.store().unwrap().load_entries().unwrap().len(),
-            1
+        persistence.save_for_test(
+            vec![entry("E:\\a.txt")],
+            std::slice::from_ref(&checkpoint),
+            &units,
         );
+        let roots = [PathBuf::from("E:\\")];
+        assert!(!persistence.park_unit_keeping("e:", &roots, &note, 1_800_000_000, &[]));
+        assert!(persistence.is_kept("e:"));
+        let as_saved = |persistence: &mut Persistence| {
+            let saved = persistence.saved().unwrap();
+            assert_eq!(saved.units.get("e:"), Some(&note));
+            assert_eq!(saved.checkpoints, std::slice::from_ref(&checkpoint));
+            let mut paths: Vec<String> = persistence
+                .store()
+                .unwrap()
+                .load_entries()
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(as_saved(&mut persistence), ["E:\\a.txt"]);
+
+        // A scan of another volume saves the whole index, without it.
+        let other = UnitNotes::from([(
+            "c:".to_owned(),
+            UnitNote {
+                scope: "c".into(),
+                resumable: false,
+                volume: None,
+            },
+        )]);
+        persistence
+            .replace_all(
+                &SearchIndex::new(vec![entry("C:\\b.txt")]),
+                &mut [],
+                &Notes {
+                    units: &other,
+                    ..notes()
+                },
+            )
+            .unwrap();
+        assert_eq!(as_saved(&mut persistence), ["C:\\b.txt", "E:\\a.txt"]);
+        assert!(persistence.saved().unwrap().units.contains_key("c:"));
+
+        // So does the retry after a failed write, from the live index.
+        persistence.fail("cannot persist index updates; will retry: test".into());
+        persistence.failing.as_mut().unwrap().retry_at = Instant::now();
+        persistence.retry_snapshot(&loading(), &mut [], |_, _| UnitNotes::new());
+        assert!(!persistence.dirty());
+        assert_eq!(as_saved(&mut persistence), ["E:\\a.txt"]);
+
+        // Gone: forgotten, and the next save does not bring it back.
         assert!(!persistence.park_unit("e:", &roots, &note, 1_800_000_000));
+        assert!(!persistence.is_kept("e:"));
         assert!(persistence.saved().unwrap().units.is_empty());
+        persistence
+            .replace_all(&SearchIndex::default(), &mut [], &notes())
+            .unwrap();
+        assert!(persistence.saved().unwrap().checkpoints.is_empty());
+        assert!(persistence
+            .store()
+            .unwrap()
+            .load_entries()
+            .unwrap()
+            .is_empty());
     }
 
     /// Notes saved before the volume's identity was kept (issue #39) read as

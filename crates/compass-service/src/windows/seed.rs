@@ -155,6 +155,11 @@ pub(super) fn scan_units(
         });
         let unit = rebuild.scan.iter().find(|unit| unit.key == *key);
         let confirmed = unit.is_some_and(|unit| (rebuild.confirmed)(unit));
+        if confirmed {
+            // What the store kept of it while a probe had yet to tell
+            // (issue #39) is replaced by what was read.
+            persistence.release(key);
+        }
         if let (Some(unit), false) = (unit, confirmed) {
             // What was read may be another volume's: none of it is
             // published or saved, and the unit waits for a drive probe.

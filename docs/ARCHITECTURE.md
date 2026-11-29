@@ -558,6 +558,11 @@ the caller chooses.
   `save_index_with_recovery(index, volumes, meta, recovery)` also makes the
   `recovery` table exactly the given conditions (those without a path are not
   recovery state and are skipped); plain `save_index` saves none.
+  `save_index_keeping(..., kept)` leaves `kept` (`Kept`: subtrees, minus
+  folders inside them saved as usual, and volumes) as stored: their rows and
+  recovery paths are neither compared nor written, whatever the index holds
+  there, and their checkpoints and names are neither removed nor written,
+  on the compared path and on the rewrite alike (issue #39).
 - `save_snapshot` is the full rewrite: it deletes everything and inserts the
   given entries, each volume's checkpoint and names, and the notes, and
   clears the recovery state (`delete_subtree` clears the paths at and under
@@ -1292,6 +1297,12 @@ keep the host from starting (§7.4).
   state has them, so the save keeps them.
   Only what differs from the store is written (§3.5). If the database turns out to be
   unusable it is set aside and the save is repeated against a new one.
+  The units `keep` holds (whose fate no probe has told yet, §7.2) are left
+  as the store holds them, with their saved notes in place of whatever
+  `notes` says (`Store::save_index_keeping`), until `release` (a confirmed
+  scan of the unit is about to be saved), `park_unit` or `forget_unit`; a
+  new database after a faulty one holds nothing to keep. `commit_delta`
+  never marks a kept unit's note.
 - `saved` and `load_tree` read that state back for a resuming start (§7.1).
   `load_tree` is given the live index cell, which already holds the cached
   records, and `VolumeTree::restore` adds the volume's saved names to it.
@@ -1489,9 +1500,7 @@ reads):
    read, a GUID that cannot, or drives that cannot be listed at all, is no
    evidence, and they wait on, so a drive that cannot be told about is not
    scanned again and again. A departed or replaced one is taken out of
-   them first, and out of the scans waiting in `deferred`, except a
-   rebuild of everything: the volume that comes on its letter may be
-   resumed.
+   them first: the volume that comes on its letter may be resumed.
    Then it collects watcher paths and watcher rescan requests (the unit of
    the root whose watch reported it), after the probe so that a signal of
    a watch the probe dropped is ignored (`WatchSet::current`): a rescan
@@ -1510,10 +1519,16 @@ reads):
    the probes, which either confirm the drive gone, and the unit leaves
    unscanned, or find it, and it is scanned then. Scanning it before would
    fail on a drive that may only be going away, with `scan.failed` and its
-   saved state lost. While a unit may still be parked from the store
-   (`parkable`, below), every scan waits (`deferred`), for at most 30 s
-   (`PARKABLE_PATIENCE`): a scan saves the store anew without that unit's
-   journal position and names. The
+   saved state lost. No scan waits for a unit that may still be parked
+   from the store: what the store holds of one is *kept*
+   (`Persistence::keep`, issue #39), and every save of the whole index, a
+   scan's or the retry after a failed write, leaves its entries, recovery
+   paths, journal position, names and note as they are, and writes nothing
+   the live index holds under its roots (`Store::save_index_keeping`; a
+   folder of it where another unit's volume is mounted is saved as usual).
+   It stays kept, however long the probes take, until it is parked or
+   forgotten when it departs, or a scan of it that ends with its drive
+   confirmed is published (`seed`, `Persistence::release`). The
    journals of the units scanned are dropped first,
    because they refer to the index being replaced; the others are kept, and
    follow their volumes in the new index. Watcher changes on the units
@@ -1531,10 +1546,11 @@ reads):
    have been out of reach), and since the journal went past it, the journal
    is dropped, the drives are probed at once and the unit waits in `held`,
    being indexed meanwhile (`State::await_probe`; `batch_unconfirmed`). The
-   store still holds the unit as of its last committed batch, so if the
-   probes confirm the drive gone, that is parked when the store's note
-   still says a start could carry on from it and no rename was under way
-   at that batch (`VolumeJournal::saved_mid_rename`, #96; `parkable`). For
+   store still holds the unit as of its last committed batch, kept as it
+   is meanwhile when no rename was under way at that batch
+   (`VolumeJournal::saved_mid_rename`, #96), so if the probes confirm the
+   drive gone, that is parked when the store's note still says a start
+   could carry on from it and nothing is due on it live. For
    the same reason a scanned unit whose drive does not hold the same volume
    when the scan ends is not published (`Rebuild::confirmed`,
    `seed::withhold`): its records, names and journal are taken out of the
@@ -1920,15 +1936,15 @@ root ID):
 - unknown (the letter is unclear, its GUID cannot be read, or the drives
   could not be listed): a probe that fails says nothing, so nothing is
   forgotten or moved on it. A unit a start could resume is parked, off the
-  index and out of reach of a rewrite of `index.db` (when it cannot be
-  parked it stays in `index.db`, unserved, `Persistence::kept`). One that
-  cannot be parked and is not indexed now (a drive found automatically,
-  when the drives could not be listed) is not forgotten by `load_into`,
-  and every scan waits, since a scan rewrites the whole store, until a
-  poll that lists the drives tells what is on its letter, which parks it
-  if it can be then and forgets it otherwise, or until
-  `UNVERIFIED_PATIENCE` from the first such poll that could not read the
-  letter (`Scanner::undecided`, `settle_undecided`). If it is indexed now
+  index and out of reach of a rewrite of `index.db`; when it cannot be
+  parked it stays in `index.db`, unserved and kept through every save
+  (`Persistence::keep`). One that cannot be parked and is not indexed now
+  (a drive found automatically, when the drives could not be listed) is
+  not forgotten by `load_into` either, and stays kept, however long it
+  takes, until a poll that lists the drives tells what is on its letter
+  (`DriveMonitor::tells`: a volume read in full there, or none), which
+  parks it if it can be then and forgets it otherwise
+  (`Scanner::undecided`, `settle_undecided`). If it is indexed now
   it is *unverified* (`Scanner::unverified`), indexing, its watcher paths
   and follow-up scans dropped: neither scanned nor served
   until a poll positively finds a volume on its letter, whether or not the
@@ -1954,9 +1970,10 @@ of another is that volume's, `owner_of`), reads each resumed unit's
 identity again (`still_its_volume`), drops one whose letter does not hold
 it any more (`StartPlan::changed`), which then waits, indexing and not
 scanned, for a probe that positively finds its volume (`Scanner::hold_changed`,
-`held`), what the store holds of it parkable meanwhile, whatever the live
-state says is due (`parkable`, `unloaded`), so a volume that moved to
-another letter resumes there, and publishes the rest **staged** (user decision, 2026-11-29):
+`held`), what the store holds of it kept meanwhile and parked if it turns
+out to be gone, whatever the live state says is due (`unloaded`), so a
+volume that moved to another letter resumes there, and publishes the rest
+**staged** (user decision, 2026-11-29):
 their roots are hidden (`SearchIndex::hide`, which `search` skips while
 every other operation sees the records, so the ranking stays exact), and
 each is served only once its own journal has caught up, whatever another
@@ -1964,8 +1981,8 @@ journal did, and its letter is checked again to hold the volume saved
 (`Scanner::reveal_staged`, which reveals it and deletes the parked file it
 was read back from); the replay is reported until nothing is staged. A
 unit that fails the check has its staged entries and journal dropped
-unserved, keeps its parked file (and what the store holds of it stays
-parkable, as for a batch that could not be confirmed), and waits, indexing,
+unserved, keeps its parked file (and what the store holds of it is kept,
+as for a batch that could not be confirmed), and waits, indexing,
 for a probe that positively finds its volume, which has it scanned, or
 confirms it gone. A scan that keeps a staged unit keeps it
 hidden (`seed::keep`). A saved unit
@@ -1981,7 +1998,11 @@ Each unit (each volume, §5.5) is resumed on its own (`Scanner::resume`,
 means that unit is scanned. `plan_start` checks all but the names before
 the publish (`start_resumable`); a unit whose resume then fails has its
 published subtree taken out of the index again before it is scanned, with
-any unit resumed under it:
+any unit resumed under it. When its letter does not hold its volume any
+more by then (`still_its_volume`), it is not scanned but held and kept, as
+for a change `load_into` found: that is a drive that cannot be confirmed
+again, not a journal that cannot carry on on a volume known to be there.
+The conditions are:
 
 - its saved note says it may be resumed: its last scan covered everything
   it could, it is followed through a journal, and nothing has been left
@@ -2467,7 +2488,7 @@ module):
 
 | Area | What is covered |
 | --- | --- |
-| core | The compiled query (the bit-parallel edit distance against the table distance on random strings, each kind of edit, patterns longer than a word, stems and extensions against the standard library, the literal text wildcards require, including alternatives and unreadable patterns), that wildcard, extension and stem-signature candidates lose no match against a check of every record, one case folding for every kind of query, bounded growth after trimming, substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, exact path rebuilding (separators, `C:\` and `/` roots, UNC), component identity (case, separators, final sigma), in-place metadata refreshes, pruning and compaction, batched directory removal and re-creation, tree-based and case-sensitive `--under`, early stop at the limit, posting-list encoding, seeking and intersection, SQLite round trips, identity-keyed upserts, range deletes, schema replacement, write-ahead-log mode, store faults (a corrupt file, a newer schema) against environment failures, a cancelled load, volume state saved with the entries and moved by each batch, files known by ID (found at the nodes their records use, a renamed directory taking its names and records along, a parent named before it is known and placed later, every name of a hard-linked file kept until each is removed, a record inserted with its file ID, names that differ only in case, files surviving the removal of their records and compaction, names added in any order), and the differential save (an empty store round trip, only changed rows written, only changed files' names rewritten, notes no longer given removed, the result equal to the index after random changes, the fallback to a rewrite), the recovery state (saved with an index, following removals and upserts by path identity, none from a plain save), and the conditions (the serialized form, an unknown severity reading as a warning, a reply without `conditions` reading as legacy warnings, and every code being in the table of §8.1). Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
+| core | The compiled query (the bit-parallel edit distance against the table distance on random strings, each kind of edit, patterns longer than a word, stems and extensions against the standard library, the literal text wildcards require, including alternatives and unreadable patterns), that wildcard, extension and stem-signature candidates lose no match against a check of every record, one case folding for every kind of query, bounded growth after trimming, substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, exact path rebuilding (separators, `C:\` and `/` roots, UNC), component identity (case, separators, final sigma), in-place metadata refreshes, pruning and compaction, batched directory removal and re-creation, tree-based and case-sensitive `--under`, early stop at the limit, posting-list encoding, seeking and intersection, SQLite round trips, identity-keyed upserts, range deletes, schema replacement, write-ahead-log mode, store faults (a corrupt file, a newer schema) against environment failures, a cancelled load, volume state saved with the entries and moved by each batch, files known by ID (found at the nodes their records use, a renamed directory taking its names and records along, a parent named before it is known and placed later, every name of a hard-linked file kept until each is removed, a record inserted with its file ID, names that differ only in case, files surviving the removal of their records and compaction, names added in any order), and the differential save (an empty store round trip, only changed rows written, only changed files' names rewritten, notes no longer given removed, the result equal to the index after random changes, the fallback to a rewrite, a kept volume left as stored on both paths), the recovery state (saved with an index, following removals and upserts by path identity, none from a plain save), and the conditions (the serialized form, an unknown severity reading as a warning, a reply without `conditions` reading as legacy warnings, and every code being in the table of §8.1). Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
 | windows | USN record parsing (including malformed and unpaired-surrogate records), a root's own file reference (and none for a root that is a junction), file layout parsing (only files with several names, never a DOS alias, names past the buffer), the `FSCTL_*` codes against the Windows SDK, when a journal continues from a cursor, file-ID resolution, the batch directory listing (file references, hard links sharing an ID, listed metadata against a metadata read, metadata by file ID, directories larger than one buffer, paths beyond `MAX_PATH`), walker exclusions (case-insensitive, below a directory), symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus two ignored live NTFS tests that need elevation (enumeration and the journal; the file layout's names of a hard link). |
 | service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, that denied paths leave the index incomplete but resumable and settle when read, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the per-path schedule of the denied-path retry, a resumed index getting its saved unreadable paths back, denied paths saved as recovery state by a delta without marking the index not resumable, denied files saved as the unlisted folder that holds them, the host's exit code and code per cause, tree derivation over the index, hard-link bookkeeping (names adopted from the file layout only for known files), entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and their unit's resumable mark, partial publishes, units (roots grouped by volume, the exclusions that matter to one, what is due and what a scan settles unit by unit, a resumed unit complete while another is still to be scanned, a scan of one unit keeping the others as they were, a tree copied into another index, something outstanding on one unit marking only it, scan plans), indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file, a file whose other name is outside the roots read from the file, names directly in a root not taken for second names), the scope note of a unit, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | log | The size cap and rotation to one old copy, and the line format with and without a code. |

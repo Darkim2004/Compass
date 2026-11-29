@@ -274,11 +274,6 @@ impl DriveMonitor {
             .is_some_and(|seen| seen.confirmed && !seen.missed)
     }
 
-    /// Whether the last poll listed the drives.
-    fn listed(&self) -> bool {
-        self.unclear.is_some()
-    }
-
     /// Whether the last poll positively says what is on the letter of
     /// `root`, whether or not the polls follow it: it listed the drives,
     /// and found there a volume read in full, its GUID included, or none at
@@ -493,11 +488,6 @@ impl Attached {
     /// `DriveMonitor::confirms`).
     pub(super) fn confirms(&self, root: &Path) -> bool {
         self.drives.confirms(root)
-    }
-
-    /// Whether the last poll listed the drives.
-    pub(super) fn listed(&self) -> bool {
-        self.drives.listed()
     }
 
     /// Whether the last poll positively says what is on `root`'s letter

@@ -555,6 +555,61 @@ pub struct Recovery<'a> {
     pub rescanned: &'a [String],
 }
 
+/// What a save of the whole index leaves as the store holds it
+/// ([`Store::save_index_keeping`]): the entries and recovery paths at or
+/// under one of `roots` and not at or under one of `inside`, and the
+/// checkpoint and names of each of `volumes`. What the index holds there is
+/// not written either.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Kept<'a> {
+    pub roots: &'a [String],
+    /// Subtrees of `roots` that are saved as usual (another volume mounted
+    /// in a folder of a kept one, say).
+    pub inside: &'a [String],
+    pub volumes: &'a [String],
+}
+
+/// [`Kept`] as identity-key ranges, for checking each row.
+struct KeptKeys {
+    roots: Vec<(String, String, String)>,
+    inside: Vec<(String, String, String)>,
+    volumes: Vec<String>,
+}
+
+impl KeptKeys {
+    fn of(kept: &Kept<'_>) -> Self {
+        let ranges = |paths: &[String]| {
+            paths
+                .iter()
+                .map(|path| {
+                    let key = path_identity_key(path);
+                    let (lower, upper) = descendant_key_range(&key);
+                    (key, lower, upper)
+                })
+                .collect()
+        };
+        Self {
+            roots: ranges(kept.roots),
+            inside: ranges(kept.inside),
+            volumes: kept.volumes.to_vec(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.roots.is_empty() && self.volumes.is_empty()
+    }
+
+    /// Whether the row with the identity key `key` is kept as stored.
+    fn holds(&self, key: &str) -> bool {
+        let within = |ranges: &[(String, String, String)]| {
+            ranges.iter().any(|(root, lower, upper)| {
+                key == root || (key >= lower.as_str() && key < upper.as_str())
+            })
+        };
+        within(&self.roots) && !within(&self.inside)
+    }
+}
+
 /// What a volume exported by [`Store::export_volume`] holds besides its rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportedVolume {
@@ -1186,7 +1241,7 @@ impl Store {
         volumes: &[VolumeImage<'_>],
         meta: &[(&str, &str)],
     ) -> Result<()> {
-        self.save_index_limited(index, volumes, meta, &[], MAX_DOOMED_KEYS)
+        self.save_index_limited(index, volumes, meta, &[], &Kept::default(), MAX_DOOMED_KEYS)
     }
 
     /// [`Store::save_index`] that also makes `recovery` the saved recovery
@@ -1199,7 +1254,29 @@ impl Store {
         meta: &[(&str, &str)],
         recovery: &[Condition],
     ) -> Result<()> {
-        self.save_index_limited(index, volumes, meta, recovery, MAX_DOOMED_KEYS)
+        self.save_index_limited(
+            index,
+            volumes,
+            meta,
+            recovery,
+            &Kept::default(),
+            MAX_DOOMED_KEYS,
+        )
+    }
+
+    /// [`Store::save_index_with_recovery`] that leaves `kept` as the store
+    /// holds it: the saved state of volumes whose fate is not known yet,
+    /// which the index does not hold. A volume of `volumes` that is kept is
+    /// not written.
+    pub fn save_index_keeping(
+        &mut self,
+        index: &SearchIndex,
+        volumes: &[VolumeImage<'_>],
+        meta: &[(&str, &str)],
+        recovery: &[Condition],
+        kept: &Kept<'_>,
+    ) -> Result<()> {
+        self.save_index_limited(index, volumes, meta, recovery, kept, MAX_DOOMED_KEYS)
     }
 
     fn save_index_limited(
@@ -1208,13 +1285,38 @@ impl Store {
         volumes: &[VolumeImage<'_>],
         meta: &[(&str, &str)],
         recovery: &[Condition],
+        kept: &Kept<'_>,
         doomed_limit: usize,
     ) -> Result<()> {
+        let kept = KeptKeys::of(kept);
         let transaction = self.connection.transaction()?;
-        sync_entries(&transaction, index, doomed_limit)?;
-        sync_volumes(&transaction, volumes)?;
-        transaction.execute("DELETE FROM recovery", [])?;
-        insert_recovery(&transaction, recovery)?;
+        sync_entries(&transaction, index, &kept, doomed_limit)?;
+        sync_volumes(&transaction, volumes, &kept)?;
+        if kept.is_empty() {
+            transaction.execute("DELETE FROM recovery", [])?;
+            insert_recovery(&transaction, recovery)?;
+        } else {
+            let stored: Vec<String> = {
+                let mut statement = transaction.prepare("SELECT key FROM recovery")?;
+                let rows = statement.query_map([], |row| row.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let mut delete = transaction.prepare_cached("DELETE FROM recovery WHERE key = ?1")?;
+            for key in stored.iter().filter(|key| !kept.holds(key)) {
+                delete.execute([key])?;
+            }
+            let recovery: Vec<Condition> = recovery
+                .iter()
+                .filter(|condition| {
+                    !condition
+                        .path
+                        .as_deref()
+                        .is_some_and(|path| kept.holds(&path_identity_key(path)))
+                })
+                .cloned()
+                .collect();
+            insert_recovery(&transaction, &recovery)?;
+        }
         let mut wanted: Vec<(&str, String)> = vec![
             (ENTRY_COUNT, index.len().to_string()),
             (NAME_BYTES, index.name_bytes().to_string()),
@@ -1479,10 +1581,11 @@ fn write_meta(transaction: &Transaction<'_>, meta: &[(&str, &str)]) -> Result<()
 const MAX_DOOMED_KEYS: usize = 100_000;
 
 /// Bring the `entries` table to the records of `index`, writing only rows
-/// that differ.
+/// that differ, and leaving the rows `kept` holds as they are.
 fn sync_entries(
     transaction: &Transaction<'_>,
     index: &SearchIndex,
+    kept: &KeptKeys,
     doomed_limit: usize,
 ) -> Result<()> {
     let mut seen = vec![false; index.slot_count()];
@@ -1498,6 +1601,9 @@ fn sync_entries(
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let key: String = row.get(0)?;
+            if kept.holds(&key) {
+                continue;
+            }
             let path: String = row.get(1)?;
             let current = index.slot_of(&path).and_then(|slot| {
                 let entry = index.entry_at(slot)?;
@@ -1534,9 +1640,18 @@ fn sync_entries(
             }
         }
     }
-    let live = |slot: u32| index.entry_at(slot);
+    // What the index holds where the store's rows are kept is not written.
+    let live = |slot: u32| {
+        index
+            .entry_at(slot)
+            .filter(|entry| kept.roots.is_empty() || !kept.holds(&path_identity_key(&entry.path)))
+    };
     if overflow {
-        transaction.execute("DELETE FROM entries", [])?;
+        if kept.roots.is_empty() {
+            transaction.execute("DELETE FROM entries", [])?;
+        } else {
+            delete_entries_but_kept(transaction, kept)?;
+        }
         insert_entries(transaction, (0..seen.len() as u32).filter_map(live))?;
         return Ok(());
     }
@@ -1556,19 +1671,48 @@ fn sync_entries(
     Ok(())
 }
 
+/// Delete every entry but those `kept` holds.
+fn delete_entries_but_kept(transaction: &Transaction<'_>, kept: &KeptKeys) -> Result<()> {
+    let held = vec!["(key = ? OR (key >= ? AND key < ?))"; kept.roots.len()].join(" OR ");
+    let values = kept
+        .roots
+        .iter()
+        .flat_map(|(root, lower, upper)| [root, lower, upper]);
+    transaction.execute(
+        &format!("DELETE FROM entries WHERE NOT ({held})"),
+        rusqlite::params_from_iter(values),
+    )?;
+    let mut exact = transaction.prepare_cached("DELETE FROM entries WHERE key = ?1")?;
+    let mut range =
+        transaction.prepare_cached("DELETE FROM entries WHERE key >= ?1 AND key < ?2")?;
+    for (root, lower, upper) in &kept.inside {
+        exact.execute([root])?;
+        range.execute([lower, upper])?;
+    }
+    Ok(())
+}
+
 /// Bring `volumes` and `names` to the given volumes, writing only the files
-/// whose names differ.
-fn sync_volumes(transaction: &Transaction<'_>, volumes: &[VolumeImage<'_>]) -> Result<()> {
+/// whose names differ, and leaving those of the volumes `kept` holds as they
+/// are.
+fn sync_volumes(
+    transaction: &Transaction<'_>,
+    volumes: &[VolumeImage<'_>],
+    kept: &KeptKeys,
+) -> Result<()> {
+    let wanted = |volume: &str| {
+        kept.volumes.iter().any(|kept| kept == volume)
+            || volumes
+                .iter()
+                .any(|image| image.checkpoint.volume == volume)
+    };
     let stored: Vec<String> = {
         let mut statement = transaction.prepare("SELECT volume FROM volumes")?;
         let rows = statement.query_map([], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     for volume in stored {
-        if !volumes
-            .iter()
-            .any(|image| image.checkpoint.volume == volume)
-        {
+        if !wanted(&volume) {
             transaction.execute("DELETE FROM volumes WHERE volume = ?1", [&volume])?;
         }
     }
@@ -1579,13 +1723,13 @@ fn sync_volumes(transaction: &Transaction<'_>, volumes: &[VolumeImage<'_>]) -> R
         rows.collect::<rusqlite::Result<_>>()?
     };
     for volume in named {
-        if !volumes
-            .iter()
-            .any(|image| image.checkpoint.volume == volume)
-        {
+        if !wanted(&volume) {
             transaction.execute("DELETE FROM names WHERE volume = ?1", [&volume])?;
         }
     }
+    let volumes = volumes
+        .iter()
+        .filter(|image| !kept.volumes.contains(&image.checkpoint.volume));
     for volume in volumes {
         write_checkpoint(transaction, &volume.checkpoint)?;
         sync_names(transaction, volume)?;
@@ -3788,6 +3932,114 @@ mod tests {
         assert_eq!(store.meta("units").unwrap().as_deref(), Some("c only"));
     }
 
+    /// A save of the whole index that keeps a volume (issue #39) leaves its
+    /// rows, recovery paths, checkpoint and names as stored, though the
+    /// index holds none of them, and writes nothing the index holds there,
+    /// but for what is under a subtree saved as usual. The rest is saved as
+    /// usual, whether rows are compared or rewritten (the overflow path).
+    #[test]
+    fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
+        let denied = |path: &str| {
+            Condition::warning(condition::code::SCAN_ACCESS_DENIED, "denied").with_path(path)
+        };
+        let names = names_of(&[(10, 5, "a")]);
+        let paths = |store: &Store| -> Vec<String> {
+            let mut paths: Vec<String> = store
+                .load_entries()
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect();
+            paths.sort();
+            paths
+        };
+        for doomed_limit in [MAX_DOOMED_KEYS, 0] {
+            let mut store = Store::in_memory().unwrap();
+            store
+                .save_index_with_recovery(
+                    &SearchIndex::new(vec![
+                        entry("C:/a.txt", "a.txt", Some(1), false, 0),
+                        entry("C:/gone.txt", "gone.txt", Some(1), false, 0),
+                        entry("E:/old.txt", "old.txt", Some(1), false, 0),
+                        entry("E:/mnt/stale.txt", "stale.txt", Some(1), false, 0),
+                    ]),
+                    &[
+                        VolumeImage {
+                            checkpoint: checkpoint("c:", 1),
+                            names: &names,
+                        },
+                        VolumeImage {
+                            checkpoint: checkpoint("e:", 7),
+                            names: &names,
+                        },
+                    ],
+                    &[],
+                    &[denied("C:/locked"), denied("E:/locked")],
+                )
+                .unwrap();
+
+            let index = SearchIndex::new(vec![
+                entry("C:/a.txt", "a.txt", Some(2), false, 0),
+                entry("C:/b.txt", "b.txt", Some(1), false, 0),
+                // Not written: E: is kept as stored.
+                entry("E:/new.txt", "new.txt", Some(1), false, 0),
+                // Saved as usual: another volume, mounted in a folder of E:.
+                entry("E:/mnt/fresh.txt", "fresh.txt", Some(1), false, 0),
+            ]);
+            store
+                .save_index_limited(
+                    &index,
+                    &[
+                        VolumeImage {
+                            checkpoint: checkpoint("c:", 2),
+                            names: &names,
+                        },
+                        // Not written either.
+                        VolumeImage {
+                            checkpoint: checkpoint("e:", 8),
+                            names: &names_of(&[]),
+                        },
+                    ],
+                    &[],
+                    &[denied("C:/other"), denied("E:/other")],
+                    &Kept {
+                        roots: &["E:\\".to_owned()],
+                        inside: &["E:\\mnt".to_owned()],
+                        volumes: &["e:".to_owned()],
+                    },
+                    doomed_limit,
+                )
+                .unwrap();
+
+            assert_eq!(
+                paths(&store),
+                ["C:/a.txt", "C:/b.txt", "E:/mnt/fresh.txt", "E:/old.txt"],
+                "limit {doomed_limit}"
+            );
+            let size = |path: &str| {
+                store
+                    .load_entries()
+                    .unwrap()
+                    .into_iter()
+                    .find(|entry| entry.path == path)
+                    .and_then(|entry| entry.size)
+            };
+            assert_eq!(size("C:/a.txt"), Some(2));
+            let recovery: Vec<String> = store
+                .recovery()
+                .unwrap()
+                .into_iter()
+                .map(|condition| condition.path.unwrap())
+                .collect();
+            assert_eq!(recovery, ["C:/other", "E:/locked"]);
+            assert_eq!(
+                store.checkpoints().unwrap(),
+                vec![checkpoint("c:", 2), checkpoint("e:", 7)]
+            );
+            assert_eq!(saved_names(&store, "e:").len(), 1);
+        }
+    }
+
     #[test]
     fn recovery_paths_are_saved_with_the_index_and_follow_its_changes() {
         let denied = |path: &str| {
@@ -3937,7 +4189,9 @@ mod tests {
         let mut store = Store::in_memory().unwrap();
         store.save_index(&first, &[], &[]).unwrap();
         let before = rows_changed(&store);
-        store.save_index_limited(&second, &[], &[], &[], 2).unwrap();
+        store
+            .save_index_limited(&second, &[], &[], &[], &Kept::default(), 2)
+            .unwrap();
         // Everything was deleted and 17 records inserted again.
         assert!(rows_changed(&store) - before >= 20 + 17);
         assert_eq!(stored_entries(&store), live_entries(&second));
@@ -3946,7 +4200,9 @@ mod tests {
         let mut store = Store::in_memory().unwrap();
         store.save_index(&first, &[], &[]).unwrap();
         let before = rows_changed(&store);
-        store.save_index_limited(&second, &[], &[], &[], 3).unwrap();
+        store
+            .save_index_limited(&second, &[], &[], &[], &Kept::default(), 3)
+            .unwrap();
         assert!(rows_changed(&store) - before <= 3 + 1 + 2);
         assert_eq!(stored_entries(&store), live_entries(&second));
     }
