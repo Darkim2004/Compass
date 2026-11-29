@@ -495,7 +495,10 @@ fn apply_directory_change(
     }
 }
 
-pub(super) fn record_journal_counts(shared: &SharedState, journals: &[VolumeJournal]) {
+pub(super) fn record_journal_counts<'a>(
+    shared: &SharedState,
+    journals: impl IntoIterator<Item = &'a VolumeJournal>,
+) {
     if let Ok(mut state) = shared.write() {
         for journal in journals {
             let volume = identity(&journal.volume);

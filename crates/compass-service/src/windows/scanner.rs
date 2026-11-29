@@ -1738,14 +1738,16 @@ impl Scanner {
     /// records remain to be read (the bound was hit). A journal that fails
     /// is read no further in this poll, and the others go on (issue #39): a
     /// journal that keeps failing must not keep a healthy one from catching
-    /// up. The error lists, in order, the index of each journal that failed
-    /// and why: one that could not be read needs its volume scanned again,
-    /// one whose letter no longer holds its volume waits for the drive
-    /// polls; the others have kept what they read.
+    /// up. The error says whether the others have records left, and lists,
+    /// in order, the index of each journal that failed and why: one that
+    /// could not be read needs its volume scanned again, one whose letter no
+    /// longer holds its volume waits for the drive polls; the others have
+    /// kept what they read.
+    #[allow(clippy::type_complexity)]
     fn drain_journals(
         &mut self,
         journals: &mut [VolumeJournal],
-    ) -> std::result::Result<bool, Vec<(usize, anyhow::Error)>> {
+    ) -> std::result::Result<bool, (bool, Vec<(usize, anyhow::Error)>)> {
         let scope = self.coverage.scope();
         // A journal whose drive seems gone waits for the drive polls.
         let mut pending: Vec<bool> = journals
@@ -1801,20 +1803,30 @@ impl Scanner {
                 pending[at] = moved;
             }
         }
+        let failed: Vec<usize> = failures.iter().map(|(at, _)| *at).collect();
         self.caught_up = caught_up(
             journals
                 .iter()
                 .map(|journal| VolumeJournal::volume_key(journal.volume())),
             &pending,
-            &failures.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+            &failed,
             &self.suspended,
         );
+        // What the others committed is reported whatever failed; a failed
+        // one's last batch was not committed.
+        record_journal_counts(
+            &self.shared,
+            journals
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| !failed.contains(at))
+                .map(|(_, journal)| journal),
+        );
+        let more = pending.contains(&true);
         if !failures.is_empty() {
             failures.sort_by_key(|(at, _)| *at);
-            return Err(failures);
+            return Err((more, failures));
         }
-        record_journal_counts(&self.shared, journals);
-        let more = pending.contains(&true);
         // Still replaying while anything is staged: it is served only once
         // checked (`reveal_staged`, which clears this).
         if !more && self.suspended.is_empty() && self.staged.is_empty() {
@@ -2389,7 +2401,10 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
                         }
                     }
                 }
-                Err(failures) => {
+                Err((more, failures)) => {
+                    // What the others have left is read at once; a failed
+                    // one waits for the next poll, or the probe it asked for.
+                    catching_up = more;
                     // The last first, so that removing one leaves the
                     // positions of the others as they were.
                     let mut rescan = None;
@@ -2415,10 +2430,11 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
                             Some(fresh) => journals = fresh,
                             None => return,
                         }
+                        // The other journals may have fallen behind while
+                        // it ran.
+                        catching_up = !journals.is_empty();
                         next_journal_poll = Instant::now();
                     }
-                    // The other journals may still be catching up.
-                    catching_up = !journals.is_empty();
                 }
             }
         }
@@ -3340,9 +3356,10 @@ mod tests {
         // The broken one first: it does not keep the healthy one from being
         // read to its end in the same poll (issue #39).
         let mut journals = vec![lost, journal];
-        let mut failures = scanner
+        let (more, mut failures) = scanner
             .drain_journals(&mut journals)
             .expect_err("the first journal cannot be read");
+        assert!(!more, "the healthy journal was read to its end");
         assert_eq!(failures.len(), 1);
         let (failed, err) = failures.remove(0);
         assert_eq!(failed, 0);
