@@ -622,15 +622,13 @@ mod tests {
 
     /// A catalog started with a real watcher of an empty folder of the
     /// test's own, opened after `open_after`; its builds report when they
-    /// ran and whether the Shell listed the shortcut by then (from
-    /// `listed_after` on).
+    /// ran.
     fn watched_start(
         name: &str,
         first_wait: Duration,
         open_after: Duration,
-        listed_after: Duration,
         timing: watch::Timing,
-    ) -> (CatalogHandle, mpsc::Receiver<(Duration, bool)>, PathBuf) {
+    ) -> (CatalogHandle, mpsc::Receiver<Duration>, PathBuf) {
         let folder = std::env::temp_dir().join(format!(
             "compass-ui-{name}-{}-{:?}",
             std::process::id(),
@@ -641,8 +639,7 @@ mod tests {
         let start = Instant::now();
         let (sender, builds) = mpsc::channel();
         let build = move || {
-            let ran = start.elapsed();
-            let _ = sender.send((ran, ran >= listed_after));
+            let _ = sender.send(start.elapsed());
             Catalog::default()
         };
         let watched = vec![Watched {
@@ -668,11 +665,12 @@ mod tests {
     }
 
     /// A watcher open after the first build began (issue #117): a shortcut
-    /// made just before the open left no notification, and the Shell lists
-    /// it only after the build the open asks for. The second rebuild,
-    /// `again` after the open, has it.
+    /// made just before the open left no notification, and the Shell may
+    /// list it only after the build the open asks for. A catch-up rebuild
+    /// follows, `again` after the open, whatever the timing of the two
+    /// builds before it.
     #[test]
-    fn a_late_watcher_open_is_followed_by_the_second_rebuild() {
+    fn a_late_watcher_open_is_followed_by_a_catch_up_rebuild() {
         let timing = watch::Timing {
             settle: Duration::from_millis(300),
             again: Duration::from_millis(1000),
@@ -682,18 +680,18 @@ mod tests {
             "late-open",
             Duration::from_millis(100),
             Duration::from_millis(400),
-            Duration::from_millis(900),
             timing,
         );
         let wait = Duration::from_secs(10);
-        let (_, listed) = builds.recv_timeout(wait).expect("the first build");
-        assert!(!listed);
-        let (opened, listed) = builds.recv_timeout(wait).expect("a build at the open");
-        assert!(!listed, "before the Shell lists it");
-        let (second, listed) = builds.recv_timeout(wait).expect("the second rebuild");
-        assert!(listed, "the shortcut is in the catalog");
+        builds.recv_timeout(wait).expect("the first build");
+        let opened = builds.recv_timeout(wait).expect("a build at the open");
+        let caught_up = builds.recv_timeout(wait).expect("the catch-up");
         // A timed wait may end a timer tick early.
-        assert!(second - opened >= timing.again - Duration::from_millis(50));
+        assert!(caught_up - opened >= timing.again - Duration::from_millis(50));
+        assert!(
+            builds.recv_timeout(timing.again * 2).is_err(),
+            "and no other"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -708,7 +706,6 @@ mod tests {
         let (_handle, builds, folder) = watched_start(
             "on-time-open",
             Duration::from_secs(60),
-            Duration::ZERO,
             Duration::ZERO,
             timing,
         );
