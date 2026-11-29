@@ -2877,9 +2877,14 @@ TypeScript and Tailwind v4, in the system's WebView2.
   The folders stay watched between the two. The notifications stay open
   and are re-armed after each signal (`FindNextChangeNotification`, which
   keeps a change made before the re-arm); opening them for every wait lost
-  such changes (seen in CI). They are opened again after a failure, and
-  every 60 s of quiet while some folder is missing, so one created later is
-  watched too. Measured in the real window: a shortcut
+  such changes (seen in CI). A notification that works is never opened
+  again, since a change made while its replacement was opened would be
+  lost (issue #114). A folder missing, or whose notification fails (the
+  folder deleted), is looked for every 60 s of quiet, so one created later
+  is watched too; a failed wait closes only the notifications that fail on
+  their own. Losing a folder's notification and getting one count as
+  changes, settled and rebuilt twice like any other, since its apps may
+  have gone or come while it was not watched. Measured in the real window: a shortcut
   added to the Start Menu shows as an app about 13 s later, and one deleted
   goes about 13 s later. The Shell's app list shows a shortcut's new target
   about 3 s after an edit in place (2.7 s measured), so the second rebuild
