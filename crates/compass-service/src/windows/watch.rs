@@ -332,6 +332,79 @@ mod tests {
         assert!(watches.is_watched(&second));
     }
 
+    /// Watches dropped while their folders are removed never get stuck
+    /// (issue #108). notify 8.2.1 could re-arm a dropped watch's read on its
+    /// closed handle, which Windows may already have given to the removal's
+    /// own open of a folder: both then waited on each other for good
+    /// (notify-rs/notify#1051, fixed in 8.2.2). Being a race, it shows only
+    /// over many rounds: `COMPASS_WATCH_CHURN_SECS` of them (default 20),
+    /// failing once a worker makes no progress for
+    /// `COMPASS_WATCH_CHURN_STUCK_SECS` (default 30).
+    #[test]
+    #[ignore = "a stress run of many seconds; see DEVELOPMENT.md"]
+    fn watch_churn_dropped_watches_never_get_stuck() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Instant;
+        let seconds = |name: &str, default: u64| {
+            let value = std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse().ok());
+            Duration::from_secs(value.unwrap_or(default))
+        };
+        let run_for = seconds("COMPASS_WATCH_CHURN_SECS", 20);
+        let stuck_after = seconds("COMPASS_WATCH_CHURN_STUCK_SECS", 30);
+        const WORKERS: usize = 12;
+        let temp = TempDir::new();
+        let rounds: Arc<Vec<AtomicUsize>> =
+            Arc::new((0..WORKERS).map(|_| AtomicUsize::new(0)).collect());
+        let until = Instant::now() + run_for;
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|worker| {
+                let (rounds, base) = (Arc::clone(&rounds), temp.0.clone());
+                std::thread::spawn(move || {
+                    let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
+                    let (mut watches, _events) = WatchSet::new(base.join("data"));
+                    let mut round = 0;
+                    while Instant::now() < until {
+                        let folder = base.join(format!("w{worker}-{round}"));
+                        std::fs::create_dir_all(&folder).unwrap();
+                        let only = [folder.clone()];
+                        assert!(watches.sync(&only, &only, &shared).is_empty());
+                        // Reads that complete, so that one may be queued
+                        // when the watch is dropped.
+                        for file in 0..20 {
+                            std::fs::write(folder.join(format!("{file}.txt")), "x").unwrap();
+                        }
+                        watches.sync(&[], &[], &shared);
+                        let _ = std::fs::remove_dir_all(&folder);
+                        round += 1;
+                        rounds[worker].store(round, Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect();
+        let mut last: Vec<(usize, Instant)> = vec![(0, Instant::now()); WORKERS];
+        while !workers.iter().all(|worker| worker.is_finished()) {
+            std::thread::sleep(Duration::from_millis(100));
+            for (worker, (seen, since)) in last.iter_mut().enumerate() {
+                let now = rounds[worker].load(Ordering::Relaxed);
+                if now != *seen {
+                    (*seen, *since) = (now, Instant::now());
+                } else if !workers[worker].is_finished() && since.elapsed() >= stuck_after {
+                    panic!("worker {worker} is stuck after {now} rounds");
+                }
+            }
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        let total: usize = rounds
+            .iter()
+            .map(|round| round.load(Ordering::Relaxed))
+            .sum();
+        println!("{total} rounds over {WORKERS} workers");
+    }
+
     #[test]
     fn watch_targets_skip_roots_on_journaled_volumes() {
         let journals = vec![VolumeJournal::new(
