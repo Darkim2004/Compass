@@ -171,6 +171,16 @@ impl VolumeTree {
         self.root_id
     }
 
+    /// Those of `files` whose path the index holds a record at, looked up
+    /// under one lock.
+    pub(super) fn with_records(&self, files: Vec<(u64, PathBuf)>) -> Vec<(u64, PathBuf)> {
+        let index = read_index(&self.index);
+        files
+            .into_iter()
+            .filter(|(_, path)| index.contains_path(&path.to_string_lossy()))
+            .collect()
+    }
+
     /// The index the tree is in.
     #[cfg(test)]
     pub(super) fn index_cell(&self) -> IndexCell {
