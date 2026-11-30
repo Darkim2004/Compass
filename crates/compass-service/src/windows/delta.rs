@@ -3,7 +3,7 @@
 use super::scope::{identity, remove_key_subtree, Scope};
 use compass_core::condition::code;
 use compass_core::{path_identity_key, Condition, Entry, Severity, VolumeId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -92,6 +92,16 @@ impl Delta {
         self.path_notices.insert(identity(path), condition);
     }
 
+    /// The paths this delta removes so far, to ask about many paths.
+    pub(super) fn removed(&self) -> Removed {
+        Removed(
+            self.removals
+                .iter()
+                .map(|path| path_identity_key(path).trim_end_matches('/').to_owned())
+                .collect(),
+        )
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.removals.is_empty()
             && self.moved.is_empty()
@@ -109,6 +119,29 @@ impl Delta {
             upserts: self.upserts.into_values().collect(),
             path_issues: self.path_issues,
             path_notices: self.path_notices,
+        }
+    }
+}
+
+/// The identity keys of the paths a delta removes (`Delta::removed`).
+pub(super) struct Removed(HashSet<String>);
+
+impl Removed {
+    /// Whether `path`, or a directory above it, is removed.
+    pub(super) fn covers(&self, path: &Path) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let key = path_identity_key(&path.to_string_lossy());
+        let mut key = key.trim_end_matches('/');
+        loop {
+            if self.0.contains(key) {
+                return true;
+            }
+            match key.rfind('/') {
+                Some(at) => key = &key[..at],
+                None => return false,
+            }
         }
     }
 }

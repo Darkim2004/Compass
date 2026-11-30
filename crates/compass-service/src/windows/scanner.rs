@@ -1877,6 +1877,11 @@ impl Scanner {
                 break;
             }
             for (at, journal) in journals.iter_mut().enumerate() {
+                // Between buffers: a buffer is applied whole, directories
+                // read again after its records included (issue #110).
+                if scope.cancelled() {
+                    break;
+                }
                 if !pending[at] {
                     continue;
                 }
@@ -3263,6 +3268,11 @@ mod tests {
         write("keep\\rewritten.txt", "after, and longer");
         write("new\\short-lived.txt", "x");
         std::fs::remove_file(root.join("new\\short-lived.txt")).unwrap();
+        // A known directory that only gains an entry: no record names it,
+        // yet its time changes (issue #110). The second's boundary is
+        // crossed first, so that the change shows.
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
+        write("keep\\added.txt", "e");
 
         // Second run: load, resume, replay.
         let shared = Arc::new(RwLock::new(State::loading()));
@@ -3283,30 +3293,33 @@ mod tests {
                 break;
             }
         }
-        let describe = |path: &str, size: Option<u64>| {
-            let relative = Path::new(path).strip_prefix(&root).unwrap();
-            (identity(relative), size)
+        // Directories with their modification times, which a walk reads
+        // from each directory itself.
+        let describe = |entry: &compass_core::Entry| {
+            let relative = Path::new(&entry.path).strip_prefix(&root).unwrap();
+            let modified = entry.is_dir.then_some(entry.modified);
+            (identity(relative), entry.size, modified)
         };
         let mut indexed: Vec<_> = shared
             .read()
             .unwrap()
             .index()
             .active_entries()
-            .map(|entry| describe(&entry.path, entry.size))
+            .map(|entry| describe(&entry))
             .collect();
         let mut on_disk: Vec<_> = scope
             .walk(&coverage.roots)
             .unwrap()
             .entries
             .iter()
-            .map(|entry| describe(&entry.path, entry.size))
+            .map(describe)
             .collect();
         indexed.sort();
         on_disk.sort();
         assert_eq!(indexed, on_disk);
         assert!(indexed
             .iter()
-            .any(|(path, size)| path.ends_with("dir-new/inner/c.txt") && *size == Some(1)));
+            .any(|(path, size, _)| path.ends_with("dir-new/inner/c.txt") && *size == Some(1)));
 
         // The replay was saved as it went: a third run starts from its end,
         // with the same index, and has nothing left to read.

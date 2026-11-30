@@ -93,10 +93,16 @@ pub struct FileRef {
 /// metadata is the directory's copy. NTFS refreshes it when a file is
 /// closed, and for a file with several names only in the directory the
 /// file was changed through, so a caller that needs the current values of
-/// such files must read them from the file itself.
+/// such files must read them from the file itself. A subdirectory's times
+/// and attributes come from its own record instead, read on the handle
+/// that opens it for listing: the copy lags whenever an entry was added to
+/// or removed from it since it was last opened (issue #110).
 ///
-/// Entries are reported directory by directory: everything in a
-/// directory, then the contents of each of its subdirectories in turn.
+/// Entries are reported directory by directory: the files and links in a
+/// directory, then each of its subdirectories in turn, the subdirectory's
+/// own entry first and then its contents. A directory's entry therefore
+/// always arrives before anything in it, but a sibling's entry may arrive
+/// after it.
 pub fn scan_each_with_refs(
     roots: &[PathBuf],
     exclusions: &[PathBuf],
@@ -1587,15 +1593,8 @@ mod windows {
     /// The file ID of the file behind `handle` and the serial number of the
     /// volume holding it, from one call.
     fn file_reference_and_serial(handle: Handle) -> Result<(u64, u32)> {
-        let mut info = FileInformation::default();
-        // SAFETY: `info` is a writable `BY_HANDLE_FILE_INFORMATION`.
-        if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
-            return Err(last_error("GetFileInformationByHandle"));
-        }
-        Ok((
-            ((info.index_high as u64) << 32) | info.index_low as u64,
-            info.volume,
-        ))
+        let info = information(handle).context("GetFileInformationByHandle")?;
+        Ok((info.index(), info.volume))
     }
     /// The file ID of the file behind `handle` and of the directory that
     /// holds the name it was opened by, from the file's USN record
@@ -1692,6 +1691,8 @@ mod windows {
     /// links and junctions); the standard library calls exactly these
     /// symlinks.
     const NAME_SURROGATE: u32 = 0x2000_0000;
+    /// `FileAttributeTagInfo`, a `FILE_INFO_BY_HANDLE_CLASS`.
+    const FILE_ATTRIBUTE_TAG_INFO: u32 = 9;
     /// `FileIdBothDirectoryInfo`, a `FILE_INFO_BY_HANDLE_CLASS`.
     const FILE_ID_BOTH_DIRECTORY_INFO: u32 = 10;
     /// Bytes before the name in a `FILE_ID_BOTH_DIR_INFO` record.
@@ -1729,6 +1730,59 @@ mod windows {
         depth: usize,
         /// Some exclusion lies below it, so its entries must be checked.
         guarded: bool,
+        /// What the listing of its parent said about it, when that listing
+        /// gave its file ID: it is reported once the directory is opened.
+        listed: Option<ListedDirectory>,
+    }
+
+    /// A directory's entry as its parent's listing gave it. Its times there
+    /// are the parent's copy, which NTFS refreshes only when the directory
+    /// itself is opened and closed: an entry added to or removed from it
+    /// changes its own times but not, until then, that copy (issue #110).
+    struct ListedDirectory {
+        name: String,
+        created: i64,
+        modified: i64,
+        attributes: u32,
+        /// The file ID of the directory listing it.
+        parent: Option<u64>,
+    }
+
+    impl ListedDirectory {
+        /// Its entry at `path`, with `own` the metadata of the directory
+        /// behind the handle it was opened by, when that was read: its
+        /// file ID and volume serial, and what its record holds. That is
+        /// used only when it is the directory listed, the same file ID on
+        /// the volume of the walk's root (`root_serial`); otherwise the
+        /// listed copy stays.
+        fn entry(
+            self,
+            path: &str,
+            id: u64,
+            own: Option<(u64, u32, FileStat)>,
+            root_serial: Option<u32>,
+        ) -> (Entry, Option<FileRef>) {
+            let (created, modified, attributes) = match own {
+                Some((own_id, serial, stat)) if own_id == id && Some(serial) == root_serial => {
+                    (stat.created, stat.modified, stat.attributes)
+                }
+                _ => (
+                    unix_seconds(self.created),
+                    unix_seconds(self.modified),
+                    self.attributes,
+                ),
+            };
+            let entry = Entry {
+                path: path.to_owned(),
+                name: self.name,
+                size: None,
+                created: Some(created),
+                modified: Some(modified),
+                is_dir: true,
+                attributes,
+            };
+            (entry, self.parent.map(|parent| FileRef { id, parent }))
+        }
     }
 
     /// One record of a directory listing, borrowed from the buffer.
@@ -1942,8 +1996,11 @@ mod windows {
             path: root_text,
             id: None,
             depth: 0,
+            listed: None,
         }];
-        while let Some(directory) = pending.pop() {
+        // The serial number of the volume the root's handle is on.
+        let mut root_serial = None;
+        while let Some(mut directory) = pending.pop() {
             if cancel.load(Ordering::Relaxed) {
                 return false;
             }
@@ -1958,22 +2015,42 @@ mod windows {
                     ));
                 }
             };
+            let deferred = directory.listed.take();
             let handle = match open_directory(&directory.path) {
                 Ok(handle) => handle,
                 Err(error) => {
                     if let Some(entry) = unopened_root.take() {
                         sink(entry, None);
                     }
+                    if let (Some(listed), Some(id)) = (deferred, directory.id) {
+                        let (entry, file) = listed.entry(&directory.path, id, None, None);
+                        sink(entry, file);
+                    }
                     report(error, result);
                     continue;
                 }
             };
+            let raw = handle.as_raw_handle() as Handle;
             if let Some(entry) = unopened_root.take() {
-                sink(entry, own_file_ref(handle.as_raw_handle() as Handle));
+                sink(entry, own_file_ref(raw));
+            }
+            // What the directory's own record holds: unlike its parent's
+            // copy, current (issue #110). A failed read is no evidence of
+            // anything; the listed copy stays.
+            let own = information(raw).ok();
+            if directory.depth == 0 {
+                root_serial = own.as_ref().map(|info| info.volume);
+            }
+            if let (Some(listed), Some(id)) = (deferred, directory.id) {
+                let own = own
+                    .as_ref()
+                    .map(|info| (info.index(), info.volume, info.stat()));
+                let (entry, file) = listed.entry(&directory.path, id, own, root_serial);
+                sink(entry, file);
             }
             let own_id = directory
                 .id
-                .or_else(|| file_reference(handle.as_raw_handle() as Handle).ok());
+                .or_else(|| own.as_ref().map(FileInformation::index));
             let mut subdirectories = Vec::new();
             let listed = {
                 let mut each = |listed: Listed<'_>| -> bool {
@@ -1983,9 +2060,7 @@ mod windows {
                     if listed.name == [b'.', 0] || listed.name == [b'.', 0, b'.', 0] {
                         return true;
                     }
-                    let is_link = listed.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-                        && listed.reparse_tag & NAME_SURROGATE != 0;
-                    let is_dir = listed.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_link;
+                    let is_dir = is_walked_directory(listed.attributes, listed.reparse_tag);
                     let Some(name) = utf16_name(listed.name) else {
                         // Every descendant shares the unrepresentable
                         // component, so the directory is not entered.
@@ -2000,21 +2075,30 @@ mod windows {
                         return true;
                     }
                     if is_dir {
+                        // Reported once it is opened, with its own times.
                         subdirectories.push(Directory {
                             guarded: directory.guarded && guards(&path, &lowered),
-                            path: path.clone(),
+                            path,
                             id: Some(listed.id),
                             depth: directory.depth + 1,
+                            listed: Some(ListedDirectory {
+                                name,
+                                created: listed.created,
+                                modified: listed.modified,
+                                attributes: listed.attributes,
+                                parent: own_id,
+                            }),
                         });
+                        return true;
                     }
                     sink(
                         Entry {
                             path,
                             name,
-                            size: (!is_dir).then_some(listed.size),
+                            size: Some(listed.size),
                             created: Some(unix_seconds(listed.created)),
                             modified: Some(unix_seconds(listed.modified)),
-                            is_dir,
+                            is_dir: false,
                             attributes: listed.attributes,
                         },
                         own_id.map(|parent| FileRef {
@@ -2104,6 +2188,8 @@ mod windows {
                             path: path_text.clone(),
                             id: None,
                             depth: directory.depth + 1,
+                            // Read from the directory itself just now.
+                            listed: None,
                         });
                     }
                     sink(super::entry_from_metadata(path_text, name, &metadata), None);
@@ -2119,11 +2205,22 @@ mod windows {
         Ok(true)
     }
 
+    /// Whether an entry with these attributes and reparse tag is a
+    /// directory the walk enters: a directory that is not a link (a
+    /// name-surrogate reparse point such as a junction or a symbolic link).
+    fn is_walked_directory(attributes: u32, reparse_tag: u32) -> bool {
+        let is_link =
+            attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && reparse_tag & NAME_SURROGATE != 0;
+        attributes & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_link
+    }
+
     /// What a file's own record says about it, as opposed to the copy a
     /// directory listing gives.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct FileStat {
         pub attributes: u32,
+        /// Only meaningful with the reparse-point attribute; 0 otherwise.
+        pub reparse_tag: u32,
         pub size: u64,
         /// Unix seconds.
         pub created: i64,
@@ -2131,6 +2228,63 @@ mod windows {
         pub modified: i64,
         /// Number of names (hard links) the file has.
         pub links: u32,
+    }
+
+    impl FileStat {
+        /// Whether the file is a directory that a walk lists as one, not
+        /// a link to one.
+        pub fn is_directory(&self) -> bool {
+            is_walked_directory(self.attributes, self.reparse_tag)
+        }
+    }
+
+    impl FileInformation {
+        fn index(&self) -> u64 {
+            (u64::from(self.index_high) << 32) | u64::from(self.index_low)
+        }
+
+        /// The file's metadata, without its reparse tag.
+        fn stat(&self) -> FileStat {
+            let filetime = |time: &FileTime| (i64::from(time.high) << 32) | i64::from(time.low);
+            FileStat {
+                attributes: self.attributes,
+                reparse_tag: 0,
+                size: (u64::from(self.size_high) << 32) | u64::from(self.size_low),
+                created: unix_seconds(filetime(&self.creation)),
+                modified: unix_seconds(filetime(&self.write)),
+                links: self.links,
+            }
+        }
+    }
+
+    /// `GetFileInformationByHandle` on `handle`.
+    fn information(handle: Handle) -> io::Result<FileInformation> {
+        let mut info = FileInformation::default();
+        // SAFETY: `info` is a writable `BY_HANDLE_FILE_INFORMATION`.
+        if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info)
+    }
+
+    /// The reparse tag of the reparse point behind `handle`.
+    fn reparse_tag(handle: Handle) -> io::Result<u32> {
+        // `FILE_ATTRIBUTE_TAG_INFO`: the attributes, then the tag.
+        let mut info = [0u32; 2];
+        // SAFETY: `info` is a writable `FILE_ATTRIBUTE_TAG_INFO` of the
+        // size passed.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FILE_ATTRIBUTE_TAG_INFO,
+                info.as_mut_ptr().cast(),
+                size_of_val(&info) as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info[1])
     }
 
     /// Reads file metadata by file ID on one volume, without resolving a
@@ -2148,7 +2302,8 @@ mod windows {
         }
 
         /// The current metadata of the file with this ID. A link is not
-        /// followed, and no access to the file's contents is requested.
+        /// followed, and no access to the file's contents is requested. A
+        /// reparse point whose tag cannot be read is an error.
         pub fn metadata(&self, id: u64) -> io::Result<FileStat> {
             let descriptor = FileIdDescriptor {
                 size: size_of::<FileIdDescriptor>() as u32,
@@ -2170,24 +2325,59 @@ mod windows {
                 return Err(io::Error::last_os_error());
             }
             let handle = OwnedHandle(handle);
-            let mut info = FileInformation::default();
-            if unsafe { GetFileInformationByHandle(handle.0, &mut info) } == 0 {
-                return Err(io::Error::last_os_error());
+            let mut stat = information(handle.0)?.stat();
+            if stat.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                stat.reparse_tag = reparse_tag(handle.0)?;
             }
-            let filetime = |time: &FileTime| (i64::from(time.high) << 32) | i64::from(time.low);
-            Ok(FileStat {
-                attributes: info.attributes,
-                size: (u64::from(info.size_high) << 32) | u64::from(info.size_low),
-                created: unix_seconds(filetime(&info.creation)),
-                modified: unix_seconds(filetime(&info.write)),
-                links: info.links,
-            })
+            Ok(stat)
         }
     }
 
     #[cfg(test)]
     mod tests {
-        use super::{parse_records, V2_HEADER};
+        use super::{parse_records, FileStat, ListedDirectory, UNIX_EPOCH_FILETIME, V2_HEADER};
+
+        /// A subdirectory's entry takes the times and attributes of the
+        /// directory its handle opened only when that is the directory
+        /// listed: the same file ID on the volume of the root (issue #110).
+        #[test]
+        fn a_directory_entry_takes_its_own_metadata_only_from_the_directory_listed() {
+            const LISTED: i64 = UNIX_EPOCH_FILETIME + 10 * 10_000_000;
+            let listed = || ListedDirectory {
+                name: "sub".into(),
+                created: LISTED,
+                modified: LISTED,
+                attributes: 0x10,
+                parent: Some(7),
+            };
+            let own = FileStat {
+                attributes: 0x12,
+                reparse_tag: 0,
+                size: 0,
+                created: 20,
+                modified: 30,
+                links: 1,
+            };
+            let times =
+                |entry: &compass_core::Entry| (entry.created, entry.modified, entry.attributes);
+            let (entry, file) = listed().entry("C:\\r\\sub", 9, Some((9, 1, own)), Some(1));
+            assert_eq!(times(&entry), (Some(20), Some(30), 0x12));
+            assert_eq!(file, Some(crate::FileRef { id: 9, parent: 7 }));
+            assert!(entry.is_dir && entry.size.is_none() && entry.name == "sub");
+            for (own, root_serial) in [
+                // Another directory has its name now.
+                (Some((8, 1, own)), Some(1)),
+                // On another volume (a mount point), or the root's unknown.
+                (Some((9, 2, own)), Some(1)),
+                (Some((9, 1, own)), None),
+                // Its metadata could not be read.
+                (None, Some(1)),
+            ] {
+                let (entry, _) = listed().entry("C:\\r\\sub", 9, own, root_serial);
+                assert_eq!(times(&entry), (Some(10), Some(10), 0x10), "{own:?}");
+            }
+        }
+
         fn sample() -> Vec<u8> {
             let name = "a.txt"
                 .encode_utf16()
@@ -2830,11 +3020,10 @@ mod scan_tests {
         .unwrap();
         assert!(result.warnings.is_empty(), "{:?}", result.warnings);
         assert_eq!(seen.len(), 5);
-        // A directory's entries come before the contents of its subdirectories.
+        // A directory's entry comes before its contents.
         assert_eq!(order[0], "root");
-        assert!(
-            order[1..3].contains(&"a.txt".to_owned()) && order[1..3].contains(&"sub".to_owned())
-        );
+        let at = |name: &str| order.iter().position(|seen| seen == name).unwrap();
+        assert!(at("sub") < at("b.txt") && at("sub") < at("a-again.txt"));
 
         let root_id = file_reference_number(&root).unwrap();
         let sub_id = file_reference_number(&sub).unwrap();
@@ -2893,6 +3082,83 @@ mod scan_tests {
             .unwrap()
             .metadata(0x0000_ffff_ffff_fff0)
             .is_err());
+    }
+
+    /// Sibling directories: each one's entry comes before anything in it,
+    /// though now after what is in an earlier sibling (issue #110).
+    #[cfg(windows)]
+    #[test]
+    fn each_directory_entry_arrives_before_its_contents() {
+        use super::scan_each_with_refs;
+        use std::sync::atomic::AtomicBool;
+
+        let temp = TempTree::new();
+        let root = temp.path().join("root");
+        for directory in ["a", "b", "a\\deeper"] {
+            fs::create_dir_all(root.join(directory)).unwrap();
+            fs::write(root.join(directory).join("in.txt"), "x").unwrap();
+        }
+        fs::write(root.join("top.txt"), "x").unwrap();
+        let mut order: Vec<PathBuf> = Vec::new();
+        scan_each_with_refs(
+            std::slice::from_ref(&root),
+            &[],
+            &AtomicBool::new(false),
+            |entry, _| order.push(PathBuf::from(entry.path)),
+        )
+        .unwrap();
+        assert_eq!(order.len(), 1 + 1 + 3 + 3);
+        for (at, path) in order.iter().enumerate().skip(1) {
+            let parent = path.parent().unwrap();
+            let parent_at = order.iter().position(|seen| seen == parent);
+            assert!(
+                parent_at.is_some_and(|parent_at| parent_at < at),
+                "{} before its directory: {order:?}",
+                path.display()
+            );
+        }
+    }
+
+    /// Read by ID, a junction is a link, not a directory: its reparse tag
+    /// says so.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_read_by_id_is_not_a_directory() {
+        use super::{scan_each_with_refs, FileIdReader};
+        use std::process::Command;
+        use std::sync::atomic::AtomicBool;
+
+        let temp = TempTree::new();
+        let root = temp.path().join("root");
+        let target = root.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let output = Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(root.join("junction"))
+            .arg(&target)
+            .output()
+            .expect("run mklink to create a test junction");
+        assert!(output.status.success(), "could not create test junction");
+        let mut ids = std::collections::HashMap::new();
+        scan_each_with_refs(
+            std::slice::from_ref(&root),
+            &[],
+            &AtomicBool::new(false),
+            |entry, file| {
+                ids.insert(entry.name, file.expect("a file reference").id);
+            },
+        )
+        .unwrap();
+        let reader = FileIdReader::open(&root).unwrap();
+        let junction = reader.metadata(ids["junction"]).unwrap();
+        assert!(!junction.is_directory(), "{junction:?}");
+        assert_eq!(
+            junction.reparse_tag, 0xA000_0003,
+            "IO_REPARSE_TAG_MOUNT_POINT"
+        );
+        let target = reader.metadata(ids["target"]).unwrap();
+        assert!(target.is_directory());
+        assert_eq!(target.reparse_tag, 0);
     }
 
     #[cfg(windows)]
