@@ -644,10 +644,13 @@ with `FileIdBothDirectoryInfo` returns the names, sizes, timestamps,
 attributes and file IDs of as many entries as fit a 64 KiB buffer, and no
 entry is opened. (The previous walker opened every entry to read its
 metadata: about half a million opens on a Windows volume.) Entries are
-reported directory by directory: everything in a directory, then the
-contents of each subdirectory in turn. A file system that cannot list with
-file IDs falls back, per directory, to the standard iterator and one
-metadata read per entry, which is also what other platforms use (`walkdir`).
+reported directory by directory: the files and links in a directory, then
+each subdirectory in turn, its own entry just before its contents. A
+directory's entry therefore always comes before anything in it, though not
+necessarily before what is in an earlier sibling. A file system that cannot
+list with file IDs falls back, per directory, to the standard iterator and
+one metadata read per entry, which is also what other platforms use
+(`walkdir`).
 
 The listed metadata is the directory's own copy. NTFS refreshes it when a
 file is closed, and for a file with several names only in the directory the
@@ -655,7 +658,17 @@ file was changed through. So a file that stays open while it grows lists its
 size as of its last close, and a hard link changed through another name lists
 stale values; `FileIdReader::metadata` reads the file's own record by ID
 (`OpenFileById`), and the NTFS seed uses it for files with several names
-(§7.2).
+(§7.2). A subdirectory's copy lags too: adding, removing or renaming an
+entry in it changes its own times, but its parent's copy only when something
+next opens and closes it (seen on a test volume; on the system volumes tried
+the copy was current, so the walk cannot rely on either). So a
+subdirectory's entry takes its times and attributes from its own record,
+read (`GetFileInformationByHandle`) on the handle the walk opens it by to
+list it, when that read succeeds and names the directory listed: the file
+ID the listing gave, on the volume of the root. Otherwise the listed copy
+stays. The open itself, what it lists and the fallback are as before (issue
+#110); between the listing and the open the name can be made to resolve
+elsewhere, which the walk does not detect (#120).
 
 - **It does not follow symlinks or junctions** below a root (a root that is
   itself a link to a directory is followed), and excluded subtrees are pruned
@@ -1754,8 +1767,30 @@ IDs that could not be placed (`unresolved`) or were skipped for their names
     removed from the index but stays in the tree, because a parent
     directory may have been renamed since the record was written.
 - Within one buffer, a file is stat-ed once, however many records it has
-  (`stat_cache`), unless its names changed: every record in the buffer was
-  written before the buffer was read, so one read reflects them all.
+  (`Buffer::stat_cache`), unless its names changed: every record in the
+  buffer was written before the buffer was read, so one read reflects them
+  all.
+- A name added, removed or renamed in a directory changes the directory's
+  times, but NTFS journals only the entry, with the directory as its parent;
+  no record names the directory (issue #110). So the parent of every create,
+  delete and rename record (the old parent for an old-name record), and for
+  a `HARD_LINK_CHANGE` the directory of every known name before and after
+  it, is gathered (`Buffer::parents`), whatever the scope says about the
+  entry: an excluded file still changes its directory. After the buffer's
+  records, `refresh_parents` reads each one that has not had a successful
+  read of its own record in the buffer (`Buffer::refreshed`), is placed by
+  the tree, is in scope, is not under `\$Extend` and is not at or below a
+  path the buffer removes. It reads it by file ID
+  (`FileIdReader::metadata`), so that it is the directory the records named
+  and not whatever has its path now, and indexes its metadata at the tree's
+  path; only a directory that is not a link counts (the tag is read for a
+  reparse point). A directory that is gone, unreadable or no longer a
+  directory is left alone: no removal, no condition, since later records or
+  the next scan say what became of it. The reads are part of the buffer:
+  its delta and its position are committed together, and the stop flag is
+  checked between buffers, before each volume's, not during one. These are
+  not the only ways a directory's times can change (its own records, such
+  as setting its times, go through the ordinary path above).
 - Replay never indexes a path under the volume's `\$Extend` (`ntfs_internal`):
   a record placed there removes the path and raises nothing. That directory
   is NTFS's own and no directory listing shows it, so a scan never indexes
@@ -2214,6 +2249,15 @@ dropped immediately, because nothing is rescanned. The store, which goes by
 path, deletes the old path's range and upserts the rescanned entries; it never
 sees the intermediate state.
 
+**A directory's own times** change when a name in it is added, removed or
+renamed. Replay reads such a directory again after the buffer holding the
+record (§5.5, issue #110). On a watched root it is read again when the
+watcher reports its own path or a path above it, which nothing guarantees
+for a change to one of its entries: there it may keep its old times until
+the unit's next scan, which the 15-minute check runs because a watched unit
+is always due. That is not a deadline: the scan has to run and finish
+first.
+
 ### 7.4 Persistence failures
 
 The store is a cache, so none of its failures stops the host; they differ in
@@ -2493,8 +2537,8 @@ module):
 | Area | What is covered |
 | --- | --- |
 | core | The compiled query (the bit-parallel edit distance against the table distance on random strings, each kind of edit, patterns longer than a word, stems and extensions against the standard library, the literal text wildcards require, including alternatives and unreadable patterns), that wildcard, extension and stem-signature candidates lose no match against a check of every record, one case folding for every kind of query, bounded growth after trimming, substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, exact path rebuilding (separators, `C:\` and `/` roots, UNC), component identity (case, separators, final sigma), in-place metadata refreshes, pruning and compaction, batched directory removal and re-creation, tree-based and case-sensitive `--under`, early stop at the limit, posting-list encoding, seeking and intersection, SQLite round trips, identity-keyed upserts, range deletes, schema replacement, write-ahead-log mode, store faults (a corrupt file, a newer schema) against environment failures, a cancelled load, volume state saved with the entries and moved by each batch, files known by ID (found at the nodes their records use, a renamed directory taking its names and records along, a parent named before it is known and placed later, every name of a hard-linked file kept until each is removed, a record inserted with its file ID, names that differ only in case, files surviving the removal of their records and compaction, names added in any order), and the differential save (an empty store round trip, only changed rows written, only changed files' names rewritten, notes no longer given removed, the result equal to the index after random changes, the fallback to a rewrite, a kept volume left as stored on both paths), the recovery state (saved with an index, following removals and upserts by path identity, none from a plain save), and the conditions (the serialized form, an unknown severity reading as a warning, a reply without `conditions` reading as legacy warnings, and every code being in the table of §8.1). Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
-| windows | USN record parsing (including malformed and unpaired-surrogate records), a root's own file reference (and none for a root that is a junction), file layout parsing (only files with several names, never a DOS alias, names past the buffer), the `FSCTL_*` codes against the Windows SDK, when a journal continues from a cursor, file-ID resolution, the batch directory listing (file references, hard links sharing an ID, listed metadata against a metadata read, metadata by file ID, directories larger than one buffer, paths beyond `MAX_PATH`), walker exclusions (case-insensitive, below a directory), symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus two ignored live NTFS tests that need elevation (enumeration and the journal; the file layout's names of a hard link). |
-| service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, that denied paths leave the index incomplete but resumable and settle when read, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the per-path schedule of the denied-path retry, a resumed index getting its saved unreadable paths back, denied paths saved as recovery state by a delta without marking the index not resumable, denied files saved as the unlisted folder that holds them, the host's exit code and code per cause, tree derivation over the index, hard-link bookkeeping (names adopted from the file layout only for known files), entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and their unit's resumable mark, partial publishes, units (roots grouped by volume, the exclusions that matter to one, what is due and what a scan settles unit by unit, a resumed unit complete while another is still to be scanned, a scan of one unit keeping the others as they were, a tree copied into another index, something outstanding on one unit marking only it, scan plans), indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file, a file whose other name is outside the roots read from the file, names directly in a root not taken for second names), the scope note of a unit, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
+| windows | USN record parsing (including malformed and unpaired-surrogate records), a root's own file reference (and none for a root that is a junction), file layout parsing (only files with several names, never a DOS alias, names past the buffer), the `FSCTL_*` codes against the Windows SDK, when a journal continues from a cursor, file-ID resolution, the batch directory listing (file references, hard links sharing an ID, listed metadata against a metadata read, metadata by file ID, a junction read by ID being no directory, each directory's entry before its contents, a directory's own metadata taken only from the directory listed, directories larger than one buffer, paths beyond `MAX_PATH`), walker exclusions (case-insensitive, below a directory), symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus two ignored live NTFS tests that need elevation (enumeration and the journal; the file layout's names of a hard link). |
+| service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, that denied paths leave the index incomplete but resumable and settle when read, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the per-path schedule of the denied-path retry, a resumed index getting its saved unreadable paths back, denied paths saved as recovery state by a delta without marking the index not resumable, denied files saved as the unlisted folder that holds them, the host's exit code and code per cause, tree derivation over the index, hard-link bookkeeping (names adopted from the file layout only for known files), entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, directories whose entries changed read again by file ID after the buffer (create, delete, a rename split across buffers, hard links, an excluded entry, out of scope, read once, below a removed path, replaced at its path, no longer a directory or unreadable, a volume root), non-Unicode names, a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, batches saved with their names and position and their unit's resumable mark, partial publishes, units (roots grouped by volume, the exclusions that matter to one, what is due and what a scan settles unit by unit, a resumed unit complete while another is still to be scanned, a scan of one unit keeping the others as they were, a tree copied into another index, something outstanding on one unit marking only it, scan plans), indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file, a file whose other name is outside the roots read from the file, names directly in a root not taken for second names), the scope note of a unit, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk, directory times included), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | log | The size cap and rotation to one old copy, and the line format with and without a code. |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. The setup program's hidden operations, and that `compass service` does not take them. |
 | compass-ui | `shell`: the identifier and main binary name in `tauri.conf.json` are the ones `compass_service::startup` uses. `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, only the newest waiting search and the newest waiting probe run (a search first), a probe tells an unreachable service from one that answers by the error's type, and a probe's reply serializes flat. `layout`: placement and fitting at several screen sizes and scales, and the alert's height and placement. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |

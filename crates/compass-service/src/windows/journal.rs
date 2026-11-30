@@ -8,12 +8,13 @@ use super::volume::{Link, Unplaced, VolumeTree};
 use anyhow::{Context, Result};
 use compass_core::condition::code;
 use compass_core::{
-    attribute, Checkpoint, Condition, NameVisitor, SearchIndex, VolumeChange, VolumeId,
+    attribute, Checkpoint, Condition, Entry, NameVisitor, SearchIndex, VolumeChange, VolumeId,
 };
 use compass_windows::{
-    replay_usn_journal, unreadable, usn_reason, UsnChange, UsnCursor, UsnJournal,
+    replay_usn_journal, unreadable, usn_reason, FileIdReader, FileStat, UsnChange, UsnCursor,
+    UsnJournal,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(super) struct VolumeJournal {
@@ -176,29 +177,167 @@ pub(super) fn replay_journal(
     scope: &Scope,
     denied: &HashSet<String>,
 ) -> Result<(Delta, bool)> {
-    let mut delta = Delta::default();
     let before = journal.cursor;
     let changes = replay_usn_journal(&journal.volume, &mut journal.cursor)
         .with_context(|| format!("replay USN journal for {}", journal.volume.display()))?;
     let moved = journal.cursor != before;
-    // Every record in one buffer was written before the buffer was read,
-    // so one metadata read per unmoved file reflects them all.
-    let mut stat_cache = HashSet::new();
-    for change in changes {
-        apply_usn_change(journal, &change, scope, &mut delta, &mut stat_cache, denied);
-    }
+    // Opened at most once per buffer, and only when a directory's entries
+    // changed.
+    let mut reader = None;
+    let volume = journal.volume.clone();
+    let mut read_by_id = |id: u64| -> std::io::Result<FileStat> {
+        reader
+            .get_or_insert_with(|| FileIdReader::open(&volume).map_err(std::io::Error::other))
+            .as_ref()
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .metadata(id)
+    };
+    let delta = apply_buffer(journal, &changes, scope, denied, &mut read_by_id);
     Ok((delta, moved))
 }
 
-/// Translate one journal record into tree and index changes. Records are
-/// processed some time after they were written, so the file may already
-/// be gone or renamed; that is normal and later records describe it.
+/// What the records of one buffer have in common.
+#[derive(Default)]
+struct Buffer {
+    /// Files whose metadata was read for this buffer. Every record in one
+    /// buffer was written before the buffer was read, so one metadata read
+    /// per unmoved file reflects them all.
+    stat_cache: HashSet<u64>,
+    /// Directories that an entry was added to, removed from, or renamed
+    /// into or out of. NTFS changes such a directory's times but journals
+    /// only the entry (issue #110), so they are read again after the
+    /// buffer (`refresh_parents`).
+    parents: BTreeSet<u64>,
+    /// Directories whose own records had their metadata read and indexed
+    /// for this buffer, which therefore need no second read.
+    refreshed: HashSet<u64>,
+}
+
+/// Apply one buffer of records: each record, then the directories whose
+/// entries they changed. `read_by_id` reads a file's metadata by its ID.
+fn apply_buffer(
+    journal: &mut VolumeJournal,
+    changes: &[UsnChange],
+    scope: &Scope,
+    denied: &HashSet<String>,
+    read_by_id: &mut dyn FnMut(u64) -> std::io::Result<FileStat>,
+) -> Delta {
+    let mut delta = Delta::default();
+    let mut buffer = Buffer::default();
+    for change in changes {
+        apply_usn_change(journal, change, scope, &mut delta, &mut buffer, denied);
+    }
+    refresh_parents(journal, &buffer, scope, &mut delta, read_by_id);
+    delta
+}
+
+/// Index the current metadata of the directories whose entries the
+/// buffer's records changed (`Buffer::parents`), each read by its file ID,
+/// so that it is the directory the record named and not whatever has its
+/// path now, at the path the tree gives it.
+///
+/// Nothing else follows from a read: a directory that cannot be placed,
+/// is out of scope, or is removed by this buffer is left alone, and so is
+/// one that is gone, cannot be read or is no longer a directory (a later
+/// record or the next scan tells what happened to it). It is never
+/// removed and raises no condition. Part of applying the buffer, so not
+/// stopped halfway: the delta and the position are committed together.
+fn refresh_parents(
+    journal: &mut VolumeJournal,
+    buffer: &Buffer,
+    scope: &Scope,
+    delta: &mut Delta,
+    read_by_id: &mut dyn FnMut(u64) -> std::io::Result<FileStat>,
+) {
+    let pending: Vec<(u64, PathBuf)> = buffer
+        .parents
+        .iter()
+        .filter(|id| !buffer.refreshed.contains(id))
+        .filter_map(|&id| Some((id, journal.tree.known_path(id)?)))
+        .filter(|(_, path)| scope.contains(path) && !ntfs_internal(&journal.volume, path))
+        .collect();
+    if pending.is_empty() {
+        return;
+    }
+    // A removed path is stale: whatever is read by ID belongs elsewhere.
+    let removed = delta.removed();
+    for (id, path) in pending {
+        if removed.covers(&path) {
+            continue;
+        }
+        let Ok(stat) = read_by_id(id) else {
+            continue;
+        };
+        if !stat.is_directory() {
+            continue;
+        }
+        // As a scan names it: a volume's root has no name of its own.
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        delta.upsert(Entry {
+            path: path.to_string_lossy().into_owned(),
+            name,
+            size: None,
+            created: Some(stat.created),
+            modified: Some(stat.modified),
+            is_dir: true,
+            attributes: stat.attributes,
+        });
+    }
+}
+
+/// Reasons whose record says an entry of the record's parent directory was
+/// added, removed or renamed (for an old-name record, of the old parent).
+const NAME_CHANGES: u32 = usn_reason::FILE_CREATE
+    | usn_reason::FILE_DELETE
+    | usn_reason::RENAME_OLD_NAME
+    | usn_reason::RENAME_NEW_NAME
+    | usn_reason::HARD_LINK_CHANGE;
+
+/// Translate one journal record into tree and index changes, and note the
+/// directories whose entries it changed. Records are processed some time
+/// after they were written, so the file may already be gone or renamed;
+/// that is normal and later records describe it.
 fn apply_usn_change(
     journal: &mut VolumeJournal,
     change: &UsnChange,
     scope: &Scope,
     delta: &mut Delta,
-    stat_cache: &mut HashSet<u64>,
+    buffer: &mut Buffer,
+    denied: &HashSet<String>,
+) {
+    if change.reason & NAME_CHANGES == 0 {
+        apply_record(journal, change, scope, delta, buffer, denied);
+        return;
+    }
+    buffer.parents.insert(change.parent_file_reference_number);
+    // A hard link added or removed: the record may carry any of the
+    // file's names, so every directory holding one, before and after.
+    let hard_link = change.reason & usn_reason::HARD_LINK_CHANGE != 0;
+    let id = change.file_reference_number;
+    if hard_link {
+        buffer
+            .parents
+            .extend(journal.tree.links(id).iter().map(|link| link.parent));
+    }
+    apply_record(journal, change, scope, delta, buffer, denied);
+    if hard_link {
+        buffer
+            .parents
+            .extend(journal.tree.links(id).iter().map(|link| link.parent));
+    }
+}
+
+/// Translate one journal record into tree and index changes.
+fn apply_record(
+    journal: &mut VolumeJournal,
+    change: &UsnChange,
+    scope: &Scope,
+    delta: &mut Delta,
+    buffer: &mut Buffer,
     denied: &HashSet<String>,
 ) {
     let id = change.file_reference_number;
@@ -229,7 +368,7 @@ fn apply_usn_change(
             }
         }
         journal.tree.remove(id);
-        stat_cache.remove(&id);
+        buffer.stat_cache.remove(&id);
         // Nothing is left to place: a record that could not be placed
         // earlier described a file that no longer exists.
         journal.unresolved.remove(&id);
@@ -238,9 +377,9 @@ fn apply_usn_change(
         return;
     }
     if change.file_attributes & attribute::DIRECTORY != 0 {
-        apply_directory_change(journal, change, scope, delta, stat_cache, denied);
+        apply_directory_change(journal, change, scope, delta, buffer, denied);
     } else {
-        apply_file_change(journal, change, link, scope, delta, stat_cache);
+        apply_file_change(journal, change, link, scope, delta, &mut buffer.stat_cache);
     }
 }
 
@@ -383,9 +522,10 @@ fn apply_directory_change(
     change: &UsnChange,
     scope: &Scope,
     delta: &mut Delta,
-    stat_cache: &mut HashSet<u64>,
+    buffer: &mut Buffer,
     denied: &HashSet<String>,
 ) {
+    let stat_cache = &mut buffer.stat_cache;
     let id = change.file_reference_number;
     let renamed = change.reason & usn_reason::RENAME_NEW_NAME != 0;
     // Where the directory was. A rename says so itself: its old-name record
@@ -444,6 +584,7 @@ fn apply_directory_change(
     let moved_from = previous.filter(|previous| *previous != path);
     if let Some(previous) = &moved_from {
         stat_cache.remove(&id);
+        buffer.refreshed.remove(&id);
         if scope.contains(previous) {
             delta.remove(previous);
         }
@@ -472,6 +613,9 @@ fn apply_directory_change(
     match entry_from_path(&path, &change.name, change.file_attributes) {
         Ok(entry) => {
             let is_dir = entry.is_dir;
+            if is_dir {
+                buffer.refreshed.insert(id);
+            }
             delta.upsert(entry);
             // Descendants' paths changed (or entered the scope), or the
             // folder could not be read and its permissions may have changed:
@@ -578,6 +722,10 @@ mod tests {
     }
 
     /// `apply_all` with `denied` the folders that could not be read.
+    ///
+    /// Nothing is read by file ID, since most of these tests make IDs up,
+    /// and a made-up ID may well be a real file on the volume (the
+    /// `replay_*` helpers read by ID).
     fn apply_all_denied(
         journal: &mut VolumeJournal,
         roots: &[PathBuf],
@@ -589,12 +737,30 @@ mod tests {
             exclusions: &[],
             cancel: &NEVER_CANCELLED,
         };
-        let mut delta = Delta::default();
-        let mut stat_cache = HashSet::new();
-        for record in records {
-            apply_usn_change(journal, record, &scope, &mut delta, &mut stat_cache, denied);
-        }
-        delta
+        let mut unread = |_| Err(std::io::ErrorKind::NotFound.into());
+        apply_buffer(journal, records, &scope, denied, &mut unread)
+    }
+
+    /// Apply records as one buffer, reading by file ID on the volume of
+    /// `journal` as replay does, with `exclusions`.
+    fn replay_excluding(
+        journal: &mut VolumeJournal,
+        roots: &[PathBuf],
+        exclusions: &[PathBuf],
+        records: &[UsnChange],
+    ) -> Delta {
+        let scope = Scope {
+            roots,
+            exclusions,
+            cancel: &NEVER_CANCELLED,
+        };
+        let reader = FileIdReader::open(&journal.volume).unwrap();
+        let mut read_by_id = |id| reader.metadata(id);
+        apply_buffer(journal, records, &scope, &HashSet::new(), &mut read_by_id)
+    }
+
+    fn replay_all(journal: &mut VolumeJournal, roots: &[PathBuf], records: &[UsnChange]) -> Delta {
+        replay_excluding(journal, roots, &[], records)
     }
 
     fn key(path: &Path) -> String {
@@ -901,14 +1067,14 @@ mod tests {
             cancel: &NEVER_CANCELLED,
         };
         let mut delta = Delta::default();
-        let mut stat_cache = HashSet::new();
+        let mut buffer = Buffer::default();
         let new_name = directory(moved_id, parent_id, "new", usn_reason::RENAME_NEW_NAME);
         apply_usn_change(
             &mut journal,
             &new_name,
             &scope,
             &mut delta,
-            &mut stat_cache,
+            &mut buffer,
             &HashSet::new(),
         );
         let parts = delta.finish();
@@ -936,7 +1102,7 @@ mod tests {
             &closed,
             &scope,
             &mut delta,
-            &mut stat_cache,
+            &mut buffer,
             &HashSet::new(),
         );
         assert!(delta.is_empty(), "the directory was walked a second time");
@@ -1595,13 +1761,13 @@ mod tests {
         };
         let write = change(50, ROOT_ID, "log.txt", usn_reason::DATA_EXTEND, false);
         let mut delta = Delta::default();
-        let mut stat_cache = HashSet::new();
+        let mut buffer = Buffer::default();
         apply_usn_change(
             &mut journal,
             &write,
             &scope,
             &mut delta,
-            &mut stat_cache,
+            &mut buffer,
             &HashSet::new(),
         );
         // If the second record re-read metadata, it would now see the file gone.
@@ -1611,7 +1777,7 @@ mod tests {
             &write,
             &scope,
             &mut delta,
-            &mut stat_cache,
+            &mut buffer,
             &HashSet::new(),
         );
         let parts = delta.finish();
@@ -1771,5 +1937,318 @@ mod tests {
         assert!(journal.has_unresolved());
         assert_eq!(journal.tree.known_path(21), None);
         assert_eq!(journal.tree.links(21).len(), 1, "the file is still known");
+    }
+
+    /// `dir` with the file `dir\a.txt` under a fresh temporary root, as the
+    /// file system names them. Returns the root, `dir` and its real ID, and
+    /// a journal whose tree knows `dir`.
+    fn parent_fixture() -> (TempDir, PathBuf, PathBuf, u64, VolumeJournal) {
+        use compass_windows::file_reference_number;
+        let (temp, root) = real_temp();
+        let dir = root.join("dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        let dir_id = file_reference_number(&dir).unwrap();
+        let root_id = file_reference_number(&root).unwrap();
+        let mut journal = VolumeJournal::new(
+            root.clone(),
+            UsnCursor {
+                journal_id: 0,
+                next_usn: 0,
+            },
+            VolumeTree::new(root.clone(), root_id),
+        );
+        journal.tree.insert(dir_id, root_id, "dir", true);
+        (temp, root, dir, dir_id, journal)
+    }
+
+    /// The entry `parts` upserts at `path`.
+    fn upsert_at<'a>(
+        parts: &'a crate::windows::delta::DeltaParts,
+        path: &Path,
+    ) -> Option<&'a Entry> {
+        parts
+            .upserts
+            .iter()
+            .find(|entry| path_eq(Path::new(&entry.path), path))
+    }
+
+    /// `path`'s modification time, read from the directory itself.
+    fn modified(path: &Path) -> Option<i64> {
+        crate::windows::metadata::entry_from_path(path, "", 0)
+            .unwrap()
+            .modified
+    }
+
+    /// Set a directory's modification time, `seconds` after the epoch.
+    fn set_modified(path: &Path, seconds: u64) {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    /// NTFS journals only the entry when a directory's entries change, not
+    /// the directory, yet the directory's times change (issue #110): the
+    /// directory is read again, by its ID, after the buffer.
+    #[test]
+    fn a_directory_whose_entries_changed_is_read_again() {
+        let (_temp, root, dir, dir_id, mut journal) = parent_fixture();
+        let roots = vec![root.clone()];
+        // Not what a listing would say, so that only a read gives it.
+        set_modified(&dir, 1_000_000_000);
+        for reason in [usn_reason::FILE_CREATE, usn_reason::FILE_DELETE] {
+            let parts =
+                replay_all(&mut journal, &roots, &[file(40, dir_id, "b.txt", reason)]).finish();
+            let entry = upsert_at(&parts, &dir).expect("the directory is read again");
+            assert!(entry.is_dir && entry.size.is_none() && entry.name == "dir");
+            assert_eq!(entry.modified, Some(1_000_000_000));
+            assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
+        }
+        // A record that changes no name says nothing about the directory.
+        let write = file(41, dir_id, "a.txt", usn_reason::DATA_EXTEND);
+        let parts = replay_all(&mut journal, &roots, &[write]).finish();
+        assert!(upsert_at(&parts, &dir).is_none());
+    }
+
+    #[test]
+    fn a_rename_reads_the_directory_left_and_the_one_entered() {
+        use compass_windows::file_reference_number;
+        let (_temp, root, dir, dir_id, mut journal) = parent_fixture();
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let other_id = file_reference_number(&other).unwrap();
+        journal
+            .tree
+            .insert(other_id, journal.tree.root_id(), "other", true);
+        journal
+            .tree
+            .add_link(FILE, Link::new(dir_id, "a.txt", true));
+        rename_with_retry(dir.join("a.txt"), other.join("a.txt")).unwrap();
+        let roots = vec![root.clone()];
+        // Each half of the rename in a buffer of its own.
+        let old = file(FILE, dir_id, "a.txt", usn_reason::RENAME_OLD_NAME);
+        let parts = replay_all(&mut journal, &roots, &[old]).finish();
+        assert_eq!(upserted(&parts), vec![key(&dir)]);
+        let new = file(FILE, other_id, "a.txt", usn_reason::RENAME_NEW_NAME);
+        let parts = replay_all(&mut journal, &roots, &[new]).finish();
+        assert_eq!(
+            upserted(&parts),
+            vec![key(&other), key(&other.join("a.txt"))]
+        );
+        assert_eq!(removed(&parts), vec![key(&dir.join("a.txt"))]);
+    }
+
+    #[test]
+    fn an_excluded_entry_still_has_its_directory_read_again() {
+        let (_temp, root, dir, dir_id, mut journal) = parent_fixture();
+        let excluded = dir.join("private.txt");
+        std::fs::write(&excluded, "x").unwrap();
+        let created = file(40, dir_id, "private.txt", usn_reason::FILE_CREATE);
+        let parts = replay_excluding(
+            &mut journal,
+            std::slice::from_ref(&root),
+            std::slice::from_ref(&excluded),
+            &[created],
+        )
+        .finish();
+        assert_eq!(upserted(&parts), vec![key(&dir)]);
+    }
+
+    /// Replay `records` as one buffer, recording which IDs are read and
+    /// answering every read with a directory.
+    fn replay_counting(
+        journal: &mut VolumeJournal,
+        roots: &[PathBuf],
+        records: &[UsnChange],
+        stat: FileStat,
+    ) -> (crate::windows::delta::DeltaParts, Vec<u64>) {
+        let scope = Scope {
+            roots,
+            exclusions: &[],
+            cancel: &NEVER_CANCELLED,
+        };
+        let mut read = Vec::new();
+        let mut read_by_id = |id| {
+            read.push(id);
+            Ok(stat)
+        };
+        let delta = apply_buffer(journal, records, &scope, &HashSet::new(), &mut read_by_id);
+        (delta.finish(), read)
+    }
+
+    fn directory_stat(modified: i64) -> FileStat {
+        FileStat {
+            attributes: attribute::DIRECTORY,
+            reparse_tag: 0,
+            size: 0,
+            created: 1,
+            modified,
+            links: 1,
+        }
+    }
+
+    #[test]
+    fn a_directory_outside_the_roots_is_not_read() {
+        let (_temp, mut journal) = linked_fixture();
+        let roots = vec![journal.volume.join("two")];
+        let created = file(40, ONE, "b.txt", usn_reason::FILE_CREATE);
+        let (parts, read) = replay_counting(&mut journal, &roots, &[created], directory_stat(5));
+        assert!(read.is_empty(), "{read:?}");
+        assert!(parts.upserts.is_empty());
+    }
+
+    #[test]
+    fn a_directory_with_a_record_of_its_own_is_read_once() {
+        let (_temp, mut journal) = linked_fixture();
+        let roots = vec![journal.volume.clone()];
+        let (parts, read) = replay_counting(
+            &mut journal,
+            &roots,
+            &[
+                directory(ONE, ROOT_ID, "one", usn_reason::BASIC_INFO_CHANGE),
+                file(40, ONE, "b.txt", usn_reason::FILE_CREATE),
+            ],
+            directory_stat(5),
+        );
+        // `one` was read from its path, for its own record.
+        assert!(read.is_empty(), "{read:?}");
+        let one = journal.volume.join("one");
+        assert_ne!(upsert_at(&parts, &one).unwrap().modified, Some(5));
+    }
+
+    #[test]
+    fn a_hard_link_change_reads_every_directory_holding_a_name() {
+        let (temp, mut journal) = linked_fixture();
+        let roots = vec![temp.0.clone()];
+        std::fs::hard_link(temp.0.join("one\\a.txt"), temp.0.join("two\\b.txt")).unwrap();
+        // The record names the file by its first name only.
+        let added = file(FILE, ONE, "a.txt", usn_reason::HARD_LINK_CHANGE);
+        journal.tree.add_link(FILE, Link::new(TWO, "b.txt", true));
+        let (parts, mut read) = replay_counting(&mut journal, &roots, &[added], directory_stat(5));
+        read.sort_unstable();
+        assert_eq!(read, vec![ONE, TWO]);
+        for directory in ["one", "two"] {
+            let entry = upsert_at(&parts, &temp.0.join(directory)).unwrap();
+            assert_eq!((entry.modified, entry.is_dir), (Some(5), true));
+        }
+    }
+
+    #[test]
+    fn a_volume_root_read_again_is_named_as_a_scan_names_it() {
+        let volume = PathBuf::from("C:\\");
+        let mut journal = VolumeJournal::new(
+            volume.clone(),
+            UsnCursor {
+                journal_id: 0,
+                next_usn: 0,
+            },
+            VolumeTree::new(volume.clone(), ROOT_ID),
+        );
+        let created = file(
+            40,
+            ROOT_ID,
+            "compass-test-never-there.txt",
+            usn_reason::FILE_DELETE,
+        );
+        let roots = vec![volume.clone()];
+        let (parts, _) = replay_counting(&mut journal, &roots, &[created], directory_stat(5));
+        let entry = upsert_at(&parts, &volume).unwrap();
+        assert_eq!((entry.path.as_str(), entry.name.as_str()), ("C:\\", "C:\\"));
+    }
+
+    #[test]
+    fn what_is_no_longer_a_directory_or_cannot_be_read_is_left_alone() {
+        let (_temp, mut journal) = linked_fixture();
+        let roots = vec![journal.volume.clone()];
+        let created = file(40, ONE, "b.txt", usn_reason::FILE_CREATE);
+        let junction = FileStat {
+            attributes: attribute::DIRECTORY | attribute::REPARSE_POINT,
+            reparse_tag: 0xA000_0003,
+            ..directory_stat(5)
+        };
+        let plain = FileStat {
+            attributes: attribute::ARCHIVE,
+            ..directory_stat(5)
+        };
+        for stat in [junction, plain] {
+            let (parts, read) =
+                replay_counting(&mut journal, &roots, std::slice::from_ref(&created), stat);
+            assert_eq!(read, vec![ONE]);
+            assert!(parts.upserts.is_empty(), "{:?}", parts.upserts);
+            assert_eq!(
+                removed(&parts),
+                vec![key(&journal.volume.join("one\\b.txt"))]
+            );
+        }
+        // Gone or unreadable: no removal, no condition.
+        let scope = Scope {
+            roots: &roots,
+            exclusions: &[],
+            cancel: &NEVER_CANCELLED,
+        };
+        let mut denied = |_| Err(std::io::ErrorKind::PermissionDenied.into());
+        let parts = apply_buffer(
+            &mut journal,
+            &[created],
+            &scope,
+            &HashSet::new(),
+            &mut denied,
+        )
+        .finish();
+        assert!(parts.upserts.is_empty() && parts.path_issues.is_empty());
+        assert_eq!(
+            removed(&parts),
+            vec![key(&journal.volume.join("one\\b.txt"))]
+        );
+    }
+
+    /// The directory's path in the tree is stale (it was renamed and the
+    /// rename's records come later) and another directory has that path
+    /// now: the row there gets the metadata of the directory renamed,
+    /// which is the one the row belongs to, never the newcomer's.
+    #[test]
+    fn a_directory_is_read_by_its_id_not_by_its_path() {
+        let (_temp, root, dir, dir_id, mut journal) = parent_fixture();
+        let moved = root.join("moved");
+        rename_with_retry(&dir, &moved).unwrap();
+        set_modified(&moved, 1_000_000_000);
+        std::fs::create_dir(&dir).unwrap();
+        set_modified(&dir, 1_200_000_000);
+        let created = file(40, dir_id, "b.txt", usn_reason::FILE_CREATE);
+        let parts = replay_all(&mut journal, std::slice::from_ref(&root), &[created]).finish();
+        assert_eq!(modified(&dir), Some(1_200_000_000));
+        assert_eq!(
+            upsert_at(&parts, &dir).unwrap().modified,
+            Some(1_000_000_000)
+        );
+    }
+
+    /// A directory gone from its path: removed by the buffer, and so is
+    /// everything below it, which is not read again.
+    #[test]
+    fn a_directory_below_a_removed_path_is_not_read_again() {
+        let (temp, mut journal) = linked_fixture();
+        let roots = vec![temp.0.clone()];
+        const INNER: u64 = 50;
+        journal.tree.insert(INNER, TWO, "inner", true);
+        std::fs::remove_dir_all(temp.0.join("two")).unwrap();
+        let (parts, read) = replay_counting(
+            &mut journal,
+            &roots,
+            &[
+                directory(TWO, ROOT_ID, "two", usn_reason::BASIC_INFO_CHANGE),
+                file(40, INNER, "b.txt", usn_reason::FILE_CREATE),
+            ],
+            directory_stat(5),
+        );
+        assert!(read.is_empty(), "{read:?}");
+        assert!(parts.upserts.is_empty(), "{:?}", parts.upserts);
+        assert!(removed(&parts).contains(&key(&temp.0.join("two"))));
     }
 }
