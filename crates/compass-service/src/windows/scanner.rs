@@ -3,7 +3,7 @@
 use super::config::Roots;
 use super::delta::{rescan_into, Delta};
 use super::drives::{Attached, Change, Fingerprint, Found, Verdict, DRIVE_POLL_INTERVAL};
-use super::journal::{record_journal_counts, replay_journal, VolumeJournal};
+use super::journal::{record_journal_counts, replay_journal, Interrupted, VolumeJournal};
 use super::parked;
 use super::persistence::{commit_delta, Persistence, Saved, UnitNote, UnitNotes};
 use super::scope::{identity, path_eq, path_is_under, OwnedScope, Scope};
@@ -1896,6 +1896,9 @@ impl Scanner {
                 };
                 let (delta, moved) = match replay_journal(journal, &scope, &denied) {
                     Ok(read) => read,
+                    // Stopping: the buffer is not committed, and the caller
+                    // saves nothing more (`Interrupted`).
+                    Err(error) if error.is::<Interrupted>() => return Ok(true),
                     Err(error) => {
                         failures.push((at, error));
                         pending[at] = false;
@@ -2518,7 +2521,13 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
         }
         if !journals.is_empty() && (catching_up || Instant::now() >= next_journal_poll) {
             next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
-            match scanner.drain_journals(&mut journals) {
+            let drained = scanner.drain_journals(&mut journals);
+            // A buffer cut short by the stop changed the live tree without
+            // being committed: nothing may be saved after it (`Interrupted`).
+            if scanner.stopping() {
+                return;
+            }
+            match drained {
                 Ok(more) => {
                     catching_up = more;
                     // A unit whose journal has caught up is served once
@@ -3273,6 +3282,30 @@ mod tests {
         // crossed first, so that the change shows.
         std::thread::sleep(std::time::Duration::from_millis(1_100));
         write("keep\\added.txt", "e");
+
+        // A run stopped while it replays: the stop cuts short the walk of
+        // `dir-new` that the rename needs, so the buffer is abandoned and
+        // nothing of it is saved (`Interrupted`).
+        {
+            use std::sync::atomic::Ordering;
+            let shared = Arc::new(RwLock::new(State::loading()));
+            let mut persistence = Persistence::at(store_path.clone());
+            assert!(persistence.load_into(&shared, &units, &mut keys(&units), |_| true, || true));
+            let index = shared.read().unwrap().index_cell();
+            let saved = persistence.saved().unwrap();
+            let mut journal = resume_unit(&mut persistence, &saved, &index, unit, &note, &coverage)
+                .expect("the saved state resumes");
+            let before = journal.checkpoint();
+            coverage.stop.store(true, Ordering::SeqCst);
+            let replayed = replay_journal(&mut journal, &coverage.scope(), &HashSet::new());
+            coverage.stop.store(false, Ordering::SeqCst);
+            let Err(error) = replayed else {
+                panic!("a stopped replay returned a delta");
+            };
+            assert!(error.is::<Interrupted>(), "{error:#}");
+            assert_eq!(journal.checkpoint(), before);
+            assert_eq!(persistence.saved().unwrap().checkpoints, vec![before]);
+        }
 
         // Second run: load, resume, replay.
         let shared = Arc::new(RwLock::new(State::loading()));
