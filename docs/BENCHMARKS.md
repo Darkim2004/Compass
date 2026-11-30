@@ -1224,3 +1224,59 @@ rebuilt one: every path, the files over 1 MiB, the files modified this
 month, and E: and F: with their metadata, apart from E:'s root folder
 modified time (as in the sections above). G: attached again was scanned on
 its own (3.7 s) and the marker found.
+
+## Directory times read again after a name changes (2026-11-30)
+
+Issue #110: replay reads again, by file ID, each directory an entry was
+added to, removed from or renamed in, and the walk takes a subdirectory's
+times from the handle it lists it through. Measured on the test VM (Windows
+11, 6 logical processors, 3.3 GiB), installed service, release builds of
+`main` (aed6b5a) and of the change (e6032be), back to back, run as `main`,
+change, change, `main` (`x110b.ps1`), with `C:\` as the only root (514,600
+entries) and 20,000 empty directories made for the backlog:
+
+| Measure | `main` | Change |
+| --- | ---: | ---: |
+| First scan (install to complete) | 27.27 s (cold cache), 11.85 s | 11.74 s, 11.88 s |
+| Rebuild | 10.12-12.09 s | 10.43-11.18 s |
+| Peak private during a rebuild | 236-250 MiB | 233-243 MiB |
+| Service CPU in 60 s with nothing changing | 0 ms | 0 ms |
+| One file added to each of the 20,000 directories while stopped: all found after the start | 3.21 s, 3.26 s | 3.72 s, 3.73 s |
+| Service CPU from the start until then | 2.05 s, 2.11 s | 2.66 s, 2.69 s |
+
+The walk's extra `GetFileInformationByHandle` per directory is within the
+noise of a whole-drive scan. Reading 20,000 directories again costs about
+0.5 s of catch-up and 0.6 s of CPU, about 30 µs each; a buffer holds at
+most about 13,000 of them, so a stop, checked between buffers, waits at most
+some 0.4 s longer.
+
+The directory times themselves (`x110j.ps1`, the 4 GiB NTFS test volume
+E:, roots `E:\` and `F:\`, a fresh fixture per run in which a file added to
+a directory left its parent's copy of the directory's time behind): a file
+added to five directories while the service ran, then, while it was
+stopped, files added to, removed from and moved between sixteen others and
+one created and deleted in `E:\`. Every directory row was compared with the
+time read from the directory itself, last:
+
+| Index | `main` | Change |
+| --- | --- | --- |
+| After live replay (the five directories) | 5 of 5 wrong | 0 wrong |
+| Resumed | 20 of 39 wrong, `E:\` included | 0 of 61 wrong |
+| Rebuilt | 16 of 39 wrong (the listed copies) | 0 of 61 wrong |
+
+With the change the resumed index's metadata on E: was the rebuilt one's,
+also with BitLocker turned on and off on E: while the service was stopped
+(0 of 105 wrong), the case of #39's scenario J where the issue was found.
+
+Stopping during such a catch-up (`x110s.ps1`, change at 61038db against
+`main`; three rounds each): while stopped, one file added to each of the
+20,000 directories and a directory of 20,000 files in 200 subdirectories
+renamed; the service started, and stopped as soon as it answered (0.11 to
+0.16 s after the start). The stop took 0.41 s in every round with the
+change and 0.21 to 0.41 s with `main`. After each restart all 20,000 files
+were found and the renamed directory's 20,000 files were under its new name
+only. At the end, the resumed index under the fixture matched a rebuilt one
+row for row with the change (100,203 rows, metadata included); with `main`
+the 20,000 directories' times differed. The log does not say whether a stop
+came while a buffer was applied or before replay began; the elevated
+`live_resume` test covers the buffer a stop cuts short.
