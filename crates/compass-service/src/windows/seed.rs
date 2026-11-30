@@ -82,6 +82,10 @@ pub(super) struct Rebuild<'a> {
     /// Who the volume a confirmed unit's scan read is (issue #39), saved
     /// with its note (`Attached::fingerprint`).
     pub(super) fingerprint: &'a dyn Fn(&Unit) -> Option<Fingerprint>,
+    /// The `watch:` conditions of the walked roots whose watch reported
+    /// trouble since the walk began (`watch::Walk::disturbed`), asked as
+    /// the scan is published and published with it (issue #99).
+    pub(super) disturbed: &'a dyn Fn() -> Vec<(String, Condition)>,
 }
 
 /// Scan the units `rebuild.scan` into a new index that holds the others as
@@ -209,6 +213,7 @@ pub(super) fn scan_units(
         rescan_reason,
         awaiting,
         started,
+        rebuild.disturbed,
     ))
 }
 
@@ -316,6 +321,7 @@ fn publish_seed(
     rescan_reason: Option<String>,
     awaiting: Vec<String>,
     started: Instant,
+    disturbed: &dyn Fn() -> Vec<(String, Condition)>,
 ) -> Vec<VolumeJournal> {
     let mut seed = seed;
     // Built incrementally, the index has spare capacity to give back.
@@ -348,8 +354,15 @@ fn publish_seed(
         rescan_reason,
         awaiting,
     };
+    let mut lost = 0;
     if let Ok(mut state) = shared.write() {
         state.finish_full_scan(scan);
+        // In the same write: a watched root whose watch lost changes is not
+        // seen complete for a moment (issue #99).
+        for (key, condition) in disturbed() {
+            lost += 1;
+            state.set_issue(key, Some(condition));
+        }
         // Verified now, for the units scanned (issue #39); the kept ones'
         // are what the state had.
         for (key, note) in notes.units {
@@ -358,9 +371,10 @@ fn publish_seed(
         persistence.report(&mut state);
     }
     log::info(&format!(
-        "{what} finished in {:.1?}: {indexed} entries, {warning_count} warnings, coverage {}",
+        "{what} finished in {:.1?}: {indexed} entries, {} warnings, coverage {}",
         started.elapsed(),
-        if incomplete {
+        warning_count + lost,
+        if incomplete || lost > 0 {
             "incomplete"
         } else if unreadable {
             "complete but for paths denied to the service"
@@ -1011,6 +1025,7 @@ mod tests {
                 missing_roots: false,
                 confirmed: &|_| true,
                 fingerprint: &|_| None,
+                disturbed: &Vec::new,
             },
             false,
             None,
@@ -1380,6 +1395,7 @@ mod tests {
             None,
             Vec::new(),
             Instant::now(),
+            &Vec::new,
         );
     }
 
