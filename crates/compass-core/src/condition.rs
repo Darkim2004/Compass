@@ -159,6 +159,8 @@ pub mod code {
     // Live updates.
     /// A root cannot be watched for changes.
     pub const WATCH_UNAVAILABLE: &str = "watch.unavailable";
+    /// A root's watch lost changes or ended; the root is walked again.
+    pub const WATCH_EVENTS_LOST: &str = "watch.events_lost";
     /// Changed entries the journal reported could not be placed.
     pub const JOURNAL_UNPLACEABLE: &str = "journal.unplaceable";
     /// A change journal could not be read; a full scan follows.
@@ -213,6 +215,7 @@ pub mod code {
         INDEX_REPLAYING,
         INDEX_METADATA_PENDING,
         WATCH_UNAVAILABLE,
+        WATCH_EVENTS_LOST,
         JOURNAL_UNPLACEABLE,
         JOURNAL_READ_FAILED,
         STORE_WRITE_FAILED,

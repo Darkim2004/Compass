@@ -71,7 +71,7 @@ pub(super) fn start_scanner(
         })
         .cloned()
         .collect();
-    watches.sync(&initial_targets, &[], &shared);
+    watches.sync(&initial_targets, &shared);
     if let Ok(mut state) = shared.write() {
         state.set_units(units.clone());
         state.set_missing(attached.missing_conditions());
@@ -601,7 +601,7 @@ impl Scanner {
             started.elapsed()
         ));
         let targets = watch_targets(&self.coverage.roots, &journals, self.ntfs_enabled);
-        self.watches.sync(&targets, &[], &self.shared);
+        self.watches.sync(&targets, &self.shared);
         if let Ok(mut state) = self.shared.write() {
             state.resume(saved.full_scan_unix, recovery, &resumed);
             for key in &resumed {
@@ -657,15 +657,16 @@ impl Scanner {
     /// stopping. The journals of the units scanned are dropped first: they
     /// follow the index being replaced.
     ///
-    /// A unit with a root that could not be watched at some point since it
-    /// was last walked, and is watched now, is then scanned again: what
-    /// changed on it unwatched, during the walk or since, only a walk finds,
-    /// and its condition stays until one is made with the watch armed
-    /// (`WatchSet`). Again until no such root is left: a root watched at
-    /// the start of a scan stays watched through it and is settled by it,
-    /// so each scan settles at least one, and there are at most as many
-    /// scans as roots. A root whose watch fails again keeps its condition,
-    /// and the periodic check walks it (`due`).
+    /// A unit with a root that is unsettled (`WatchSet`: it could not be
+    /// watched at some point since it was last walked, or its watch lost
+    /// changes or ended, before the walk or during it) and is due is then
+    /// scanned again: what changed on it meanwhile only a walk finds, and
+    /// its condition stays until one is made with one watch whole
+    /// throughout. Again while such a unit is due, at most as many times as
+    /// there are roots: a root whose walk was to settle it and did not
+    /// waits `RECOVERY_RETRY` before it is due again, keeping its
+    /// condition, so each round either settles a root or stops one from
+    /// being due.
     fn rebuild(
         &mut self,
         plan: Plan,
@@ -674,21 +675,7 @@ impl Scanner {
     ) -> Option<Vec<VolumeJournal>> {
         let mut journals = self.scan_plan(plan, journals, reason)?;
         for _ in 0..self.coverage.roots.len() {
-            let unsettled = self.watches.unsettled_but_watched();
-            // Not one waiting to be told (`unverified`), which `hold_back`
-            // keeps from every scan.
-            let again: BTreeSet<String> = self
-                .units
-                .iter()
-                .filter(|unit| {
-                    !self.unverified.contains_key(&unit.key)
-                        && unit
-                            .roots
-                            .iter()
-                            .any(|root| unsettled.iter().any(|path| path_eq(path, root)))
-                })
-                .map(|unit| unit.key.clone())
-                .collect();
+            let (again, roots) = self.unsettled_due();
             // Held back like any scan (issue #39): not one waiting for a
             // probe that positively finds its volume, nor one the last
             // probe missed; it is walked once that probe comes.
@@ -700,17 +687,30 @@ impl Scanner {
             if again.is_empty() {
                 break;
             }
-            let roots: Vec<String> = unsettled
-                .iter()
-                .map(|root| root.display().to_string())
-                .collect();
-            let reason = format!(
-                "watched again after a time it could not be: {}",
-                roots.join(", ")
-            );
+            let reason = unsettled_reason(&roots);
             journals = self.scan_plan(Plan::Units(again), journals, Some(reason))?;
         }
         Some(journals)
+    }
+
+    /// The units with an unsettled root that is due to be walked again
+    /// (`WatchSet::due`), and those roots. Not one waiting to be told
+    /// (`unverified`), which `hold_back` keeps from every scan.
+    fn unsettled_due(&self) -> (BTreeSet<String>, Vec<PathBuf>) {
+        let due = self.watches.due(self.watches.now());
+        let units: BTreeSet<String> = self
+            .units
+            .iter()
+            .filter(|unit| {
+                !self.unverified.contains_key(&unit.key)
+                    && unit
+                        .roots
+                        .iter()
+                        .any(|root| due.iter().any(|path| path_eq(path, root)))
+            })
+            .map(|unit| unit.key.clone())
+            .collect();
+        (units, due)
     }
 
     /// One scan of `rebuild`, without the scans that may follow it.
@@ -762,10 +762,24 @@ impl Scanner {
                 )
             })
             .collect();
+        // Watched from before the scan: a unit that turns out to have no
+        // usable journal any more is then followed from before its walk, so
+        // nothing that changes meanwhile is missed, if its watch can be
+        // armed. The sync after the scan leaves watched only what needs it.
+        let during = watch_targets(&self.coverage.roots, &kept_journals, self.ntfs_enabled);
+        self.watches.sync(&during, &self.shared);
+        let walked: Vec<PathBuf> = scan.iter().flat_map(|unit| unit.roots.clone()).collect();
+        // What the watches of the walked roots report from here on, and
+        // what they reported since the sync, is told with the scan as it is
+        // published (`Walk::disturbed`), so that it is never published
+        // complete with a change lost; the sync after the scan settles only
+        // the roots whose watch stayed whole and quiet throughout.
+        let mut walk = self.watches.begin_walk(&walked, &self.shared);
         let attached = &self.attached;
         // The units whose drive did not positively hold their volume when
         // their scan ended (`Rebuild::confirmed`).
         let unconfirmed = RefCell::new(BTreeSet::new());
+        let disturbed = || walk.disturbed();
         let rebuild = Rebuild {
             scan: &scan,
             keep: &keep,
@@ -783,21 +797,8 @@ impl Scanner {
                 holds
             },
             fingerprint: &|unit: &Unit| attached.fingerprint(&unit.volume),
+            disturbed: &disturbed,
         };
-        // Watched from before the scan: a unit that turns out to have no
-        // usable journal any more is then followed from before its walk, so
-        // nothing that changes meanwhile is missed, if its watch can be
-        // armed. The sync after the scan leaves watched only what needs it,
-        // and what was noticed on the others is then dropped
-        // (`WatchSet::covers`); it settles the roots walked while watched.
-        let during = watch_targets(&self.coverage.roots, &rebuild.journals, self.ntfs_enabled);
-        let refused = self.watches.sync(&during, &[], &self.shared);
-        let walked: Vec<PathBuf> = scan
-            .iter()
-            .flat_map(|unit| &unit.roots)
-            .filter(|root| !refused.iter().any(|path| path_eq(path, root)))
-            .cloned()
-            .collect();
         let journals = scan_units(
             &self.shared,
             &mut self.persistence,
@@ -813,11 +814,18 @@ impl Scanner {
         if !unconfirmed.is_empty() {
             // Not published (`seed::withhold`): scanned again once a poll,
             // which comes at once, positively finds the volume on its letter.
+            // Its walk settles nothing.
+            let withheld: Vec<PathBuf> = scan
+                .iter()
+                .filter(|unit| unconfirmed.contains(&unit.key))
+                .flat_map(|unit| unit.roots.clone())
+                .collect();
+            walk.leave_out(&withheld);
             self.held.extend(unconfirmed);
             self.next_drive_poll = Instant::now();
         }
         let targets = watch_targets(&self.coverage.roots, &journals, self.ntfs_enabled);
-        self.watches.sync(&targets, &walked, &self.shared);
+        self.watches.sync_after(&targets, walk, &self.shared);
         Some(journals)
     }
 
@@ -1053,8 +1061,11 @@ impl Scanner {
     /// watches reported, adding the scans they call for to `scan`. In that
     /// order, so that a signal of a watch the poll dropped (its drive gone,
     /// or another volume on its letter) is not taken for one about what is
-    /// watched now (issue #94). Returns the reasons for the rescans the
-    /// watches asked for, and the paths they reported changed.
+    /// watched now (issue #94). A root whose watch lost changes or ended
+    /// says so at once (`watch.events_lost`), even while its scan waits for
+    /// a probe; the units with an unsettled root that is due are scanned
+    /// (`WatchSet::due`). Returns the reasons for those scans, and the
+    /// paths the watches reported changed.
     fn take_in(
         &mut self,
         changes: Option<Vec<Change>>,
@@ -1066,24 +1077,32 @@ impl Scanner {
                 Plan::add(scan, more);
             }
         }
-        let mut reasons = Vec::new();
         let mut paths = Vec::new();
         for signal in self.watch_rx.try_iter() {
             // What a watch reported after it was dropped is not about what
             // is watched now: the root's journal covers it since, or its
             // drive went away, maybe with another one on its letter now.
-            match signal {
-                WatchSignal::Paths(from, changed) if self.watches.current(&from) => {
-                    paths.extend(changed)
-                }
-                WatchSignal::Rescan(from, reason) if self.watches.current(&from) => {
-                    if let Some(unit) = unit_of(&self.units, &from.root) {
-                        Plan::add(scan, Plan::Units(BTreeSet::from([unit.key.clone()])));
-                    }
-                    reasons.push(reason);
-                }
-                _ => {}
+            let WatchSignal::Paths(from, changed) = signal;
+            if self.watches.current(&from) {
+                paths.extend(changed);
             }
+        }
+        let troubled = self.watches.absorb(&self.shared);
+        let (again, due) = self.unsettled_due();
+        let mut reasons = Vec::new();
+        if !again.is_empty() {
+            reasons.extend(
+                troubled
+                    .iter()
+                    .filter(|(root, _)| due.iter().any(|path| path_eq(path, root)))
+                    .map(|(root, reason)| {
+                        format!("the watch of {} lost changes ({reason})", root.display())
+                    }),
+            );
+            if reasons.is_empty() {
+                reasons.push(unsettled_reason(&due));
+            }
+            Plan::add(scan, Plan::Units(again));
         }
         (reasons, paths)
     }
@@ -1142,23 +1161,7 @@ impl Scanner {
             }
         }
         // Watching less may have let a root be watched that could not be
-        // before: what changed on it meanwhile only a walk finds.
-        let unsettled = self.watches.unsettled_but_watched();
-        let again: BTreeSet<String> = self
-            .units
-            .iter()
-            .filter(|unit| {
-                !self.unverified.contains_key(&unit.key)
-                    && unit
-                        .roots
-                        .iter()
-                        .any(|root| unsettled.iter().any(|path| path_eq(path, root)))
-            })
-            .map(|unit| unit.key.clone())
-            .collect();
-        if !again.is_empty() {
-            Plan::add(&mut plan, Plan::Units(again));
-        }
+        // before: `take_in` has it walked once due (`unsettled_due`).
         // A journal that failed while its drive seemed gone is read again
         // once a poll positively finds its volume on its letter: a letter
         // that could not be read says nothing (issue #39), and reading it
@@ -1327,7 +1330,7 @@ impl Scanner {
                     journals.push(journal);
                     self.resumed = true;
                     let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
-                    self.watches.sync(&targets, &[], &self.shared);
+                    self.watches.sync(&targets, &self.shared);
                 }
                 Err(why) => {
                     log::info(&format!(
@@ -1458,7 +1461,7 @@ impl Scanner {
             Err(_) => 0,
         };
         let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
-        self.watches.sync(&targets, &[], &self.shared);
+        self.watches.sync(&targets, &self.shared);
         log::info(&format!(
             "{} was disconnected; its {removed} entries left the index in {:.1?} \
              (the store in {stored:.1?}){}",
@@ -1494,7 +1497,7 @@ impl Scanner {
                 journals.push(journal);
                 self.resumed = true;
                 let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
-                self.watches.sync(&targets, &[], &self.shared);
+                self.watches.sync(&targets, &self.shared);
                 None
             }
             Err(why) => {
@@ -2608,6 +2611,18 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
     }
 }
 
+/// Why the units of the unsettled roots `roots` are walked again.
+fn unsettled_reason(roots: &[PathBuf]) -> String {
+    let roots: Vec<String> = roots
+        .iter()
+        .map(|root| root.display().to_string())
+        .collect();
+    format!(
+        "walked again after a time its watch lost changes or could not be armed: {}",
+        roots.join(", ")
+    )
+}
+
 /// What the paths a watch reported changed are now, read again (`None`
 /// when stopping).
 fn watched_delta(changed_paths: &[PathBuf], scope: &Scope) -> Option<Delta> {
@@ -2668,9 +2683,10 @@ mod tests {
     use crate::windows::state::State;
     use crate::windows::test_support::{rename_with_retry, TempDir};
     use crate::windows::units::units_of;
+    use crate::windows::watch::{Stage, RECOVERY_RETRY};
     use compass_core::{SearchRequest, Store};
     use compass_windows::file_reference_number;
-    use std::sync::RwLock;
+    use std::sync::{Mutex, RwLock};
 
     /// The keys of `units`, as resumed.
     fn keys(units: &[Unit]) -> BTreeSet<String> {
@@ -4445,30 +4461,308 @@ mod tests {
         assert_eq!(found("here.txt"), 0);
     }
 
-    /// A rescan asked by a watch that the drive poll then drops, because
-    /// another volume is on its letter, is not about the volume there now:
-    /// it is ignored, so it cannot undo what the poll did (issue #94).
+    /// The codes of the conditions outstanding, and whether the index is
+    /// complete.
+    fn outstanding(shared: &SharedState) -> (Vec<String>, bool) {
+        let status = shared.read().unwrap().status();
+        let codes = status.conditions.into_iter().map(|c| c.code).collect();
+        (codes, status.complete)
+    }
+
+    /// What the state said as each scan was published (`outstanding`).
+    type Publications = Arc<Mutex<Vec<(Vec<String>, bool)>>>;
+
+    /// Have the scanner's watches count the scans published, and note what
+    /// the state says as each is: before the sync after it settles
+    /// anything.
+    fn note_publications(scanner: &mut Scanner) -> Publications {
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let notes = Arc::clone(&published);
+        scanner.watches.hook_with(move |stage, _, shared| {
+            if stage == Stage::Published {
+                notes.lock().unwrap().push(outstanding(shared));
+            }
+        });
+        published
+    }
+
+    /// A watch that ends while nothing is scanned (issue #99) says so at
+    /// once: the index is not complete. Its unit is scanned, which watches
+    /// the root anew, and is complete again once walked with the new watch.
     #[test]
-    fn a_signal_of_a_watch_the_poll_drops_is_ignored() {
+    fn a_watch_that_ends_says_so_at_once_and_its_root_is_watched_and_walked_again() {
         let temp = TempDir::new();
-        let (mut scanner, _shared, volume) = scanned_root(&temp);
+        let (mut scanner, shared, _volume) = scanned_root(&temp);
         let root = scanner.units[0].roots[0].clone();
-        std::fs::write(root.join("later.txt"), "x").unwrap();
+        let key = scanner.units[0].key.clone();
+        scanner.watches.disturb(&root, true);
+
+        let mut scan = None;
+        let (reasons, _) = scanner.take_in(None, &mut Vec::new(), &mut scan);
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert_eq!(scan, Some(Plan::Units(BTreeSet::from([key]))));
+        assert_eq!(
+            outstanding(&shared),
+            (vec![code::WATCH_EVENTS_LOST.to_owned()], false)
+        );
+
+        scanner.rebuild(scan.unwrap(), Vec::new(), None).unwrap();
+        assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
+        std::fs::write(root.join("after.txt"), "x").unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let tag = loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match scanner.watch_rx.recv_timeout(left) {
-                Ok(WatchSignal::Paths(tag, _)) => break tag,
+                Ok(WatchSignal::Paths(tag, paths))
+                    if paths.iter().any(|path| path.ends_with("after.txt")) =>
+                {
+                    break tag
+                }
                 Ok(_) => {}
-                Err(error) => panic!("the watch reported nothing: {error}"),
+                Err(error) => panic!("the new watch reported nothing: {error}"),
             }
         };
+        assert!(scanner.watches.current(&tag));
+        let mut scan = None;
+        scanner.take_in(None, &mut Vec::new(), &mut scan);
+        assert_eq!(scan, None, "nothing more to walk");
+    }
+
+    /// A loss taken in while the unit's drive was missed by the last probe
+    /// says so although its scan waits for the next probe (issue #39): the
+    /// index is not complete meanwhile.
+    #[test]
+    fn a_lost_watch_says_so_while_its_scan_waits_for_a_probe() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, volume) = scanned_root(&temp);
+        let root = scanner.units[0].roots[0].clone();
+        let key = scanner.units[0].key.clone();
+        let missed = scanner.attached.observe(Probed::default());
+        assert!(missed.is_empty());
+        scanner.watches.disturb(&root, false);
+
+        let mut scan = None;
+        scanner.take_in(Some(missed), &mut Vec::new(), &mut scan);
+        scanner.hold_back(&mut scan);
+        assert_eq!(scan, None);
+        assert!(scanner.held.contains(&key));
+        assert_eq!(
+            outstanding(&shared),
+            (vec![code::WATCH_EVENTS_LOST.to_owned()], false)
+        );
+
+        let back = scanner.attached.observe(as_it_is(&volume));
+        let mut scan = None;
+        scanner.take_in(Some(back), &mut Vec::new(), &mut scan);
+        scanner.hold_back(&mut scan);
+        assert_eq!(scan, Some(Plan::Units(BTreeSet::from([key]))));
+        scanner.rebuild(scan.unwrap(), Vec::new(), None).unwrap();
+        assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
+    }
+
+    /// A scan is never published complete while the watch of a root it
+    /// walked lost changes or ended, whether that came between the watches'
+    /// sync before the walk and the walk, or during the walk (issue #99).
+    /// The root is walked again at once, and the second walk settles it.
+    #[test]
+    fn a_scan_is_not_published_complete_when_a_walked_watch_lost_changes() {
+        for when in [Stage::Synced, Stage::Walking] {
+            let temp = TempDir::new();
+            let (mut scanner, shared, _volume) = scanned_root(&temp);
+            let root = scanner.units[0].roots[0].clone();
+            let published = Arc::new(Mutex::new(Vec::new()));
+            let (notes, armed) = (Arc::clone(&published), Arc::new(Mutex::new(true)));
+            scanner.watches.hook_with(move |stage, watches, shared| {
+                if stage == when && std::mem::take(&mut *armed.lock().unwrap()) {
+                    watches.disturb(&root, when == Stage::Synced);
+                }
+                if stage == Stage::Published {
+                    notes.lock().unwrap().push(outstanding(shared));
+                }
+            });
+
+            scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+            // The second walk's publication still shows the loss: the sync
+            // right after it settles the root.
+            let lost = (vec![code::WATCH_EVENTS_LOST.to_owned()], false);
+            assert_eq!(*published.lock().unwrap(), [lost.clone(), lost], "{when:?}");
+            assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
+        }
+    }
+
+    /// A watch that ends while another unit, or none, is scanned keeps that
+    /// scan from being published complete, though the root is not walked by
+    /// it; the scan's sync arms the root anew, and the root keeps what its
+    /// old watch reported: it is walked again, and only then complete.
+    #[test]
+    fn a_watch_replaced_during_the_scan_of_another_unit_keeps_its_loss() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, _volume) = scanned_root(&temp);
+        let root = scanner.units[0].roots[0].clone();
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let (notes, armed) = (Arc::clone(&published), Arc::new(Mutex::new(true)));
+        scanner.watches.hook_with(move |stage, watches, shared| {
+            if stage == Stage::Walking && std::mem::take(&mut *armed.lock().unwrap()) {
+                watches.disturb(&root, true);
+            }
+            if stage == Stage::Published {
+                notes.lock().unwrap().push(outstanding(shared));
+            }
+        });
+
+        scanner
+            .rebuild(Plan::Units(BTreeSet::new()), Vec::new(), None)
+            .unwrap();
+        let published = published.lock().unwrap();
+        assert_eq!(published.len(), 2, "a follow-up walked the root");
+        assert_eq!(
+            published[0],
+            (vec![code::WATCH_EVENTS_LOST.to_owned()], false)
+        );
+        assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
+    }
+
+    /// A root whose watch loses changes in every walk is walked again once,
+    /// then waits `RECOVERY_RETRY` with its condition kept, while another
+    /// root that could not be watched at first is still settled; drive
+    /// polls and later passes ask for nothing before the wait is over.
+    #[test]
+    fn a_root_that_keeps_losing_changes_is_walked_again_once_then_waits() {
+        let temp = TempDir::new();
+        let (troubled, other) = (temp.0.join("troubled"), temp.0.join("other"));
+        std::fs::create_dir_all(&troubled).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let refused_once = other.clone();
+        let mut asked = 0;
+        let (mut scanner, shared) = watched_scanner(
+            vec![troubled.clone(), other.clone()],
+            temp.0.join("data"),
+            move |path| {
+                if !path_eq(path, &refused_once) {
+                    return false;
+                }
+                asked += 1;
+                asked == 1
+            },
+        );
+        let walks = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&walks);
+        let disturbed = troubled.clone();
+        scanner.watches.hook_with(move |stage, watches, _| {
+            if stage == Stage::Walking {
+                *counted.lock().unwrap() += 1;
+                watches.disturb(&disturbed, false);
+            }
+        });
+
+        scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+        assert_eq!(*walks.lock().unwrap(), 2, "one walk again, not more");
+        assert_eq!(
+            outstanding(&shared),
+            (vec![code::WATCH_EVENTS_LOST.to_owned()], false)
+        );
+        let status = shared.read().unwrap().status();
+        assert_eq!(
+            status.conditions[0].path.as_deref(),
+            Some(troubled.display().to_string().as_str()),
+            "the other root is settled"
+        );
+        drop(status);
+        for _ in 0..3 {
+            let mut scan = None;
+            scanner.take_in(Some(Vec::new()), &mut Vec::new(), &mut scan);
+            assert_eq!(scan, None);
+        }
+
+        scanner.watches.pass_time(RECOVERY_RETRY);
+        let mut scan = None;
+        scanner.take_in(None, &mut Vec::new(), &mut scan);
+        assert_eq!(
+            scan,
+            Some(Plan::Units(BTreeSet::from([scanner.units[0].key.clone()])))
+        );
+    }
+
+    /// A watched folder removed ends its watch (issue #99): its unit is
+    /// scanned once, which cannot watch it, and nothing more is asked while
+    /// it is missing. Once it is back, the next sync watches it, and it is
+    /// walked again at once and complete.
+    #[test]
+    fn a_removed_watched_folder_is_tried_once_then_walked_once_back() {
+        let temp = TempDir::new();
+        let (gone, other) = (temp.0.join("gone"), temp.0.join("other"));
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("here.txt"), "x").unwrap();
+        let (mut scanner, shared) = watched_scanner(
+            vec![gone.clone(), other.clone()],
+            temp.0.join("data"),
+            |_| false,
+        );
+        scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+        assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
+
+        std::fs::remove_dir_all(&gone).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let scan = loop {
+            let mut scan = None;
+            scanner.take_in(None, &mut Vec::new(), &mut scan);
+            if scan.is_some() {
+                break scan;
+            }
+            assert!(Instant::now() < deadline, "the removal was not reported");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let walks = note_publications(&mut scanner);
+        scanner.rebuild(scan.unwrap(), Vec::new(), None).unwrap();
+        assert_eq!(walks.lock().unwrap().len(), 1, "tried once");
+        assert_eq!(
+            outstanding(&shared),
+            (
+                vec![
+                    code::SCAN_FAILED.to_owned(),
+                    code::WATCH_UNAVAILABLE.to_owned()
+                ],
+                false
+            )
+        );
+        for _ in 0..3 {
+            let mut scan = None;
+            scanner.take_in(Some(Vec::new()), &mut Vec::new(), &mut scan);
+            assert_eq!(scan, None);
+        }
+
+        // Back: a scan of no unit syncs the watches, which watch it, and the
+        // follow-up walks it.
+        std::fs::create_dir_all(&gone).unwrap();
+        scanner
+            .rebuild(Plan::Units(BTreeSet::new()), Vec::new(), None)
+            .unwrap();
+        assert_eq!(walks.lock().unwrap().len(), 3);
+        assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
+    }
+
+    /// What a watch that the drive poll then drops reported, because
+    /// another volume is on its letter, is not about the volume there now:
+    /// its paths and its lost changes are ignored, so they cannot undo what
+    /// the poll did (issue #94).
+    #[test]
+    fn a_signal_of_a_watch_the_poll_drops_is_ignored() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, volume) = scanned_root(&temp);
+        let root = scanner.units[0].roots[0].clone();
+        std::fs::write(root.join("later.txt"), "x").unwrap();
+        let WatchSignal::Paths(tag, _) = scanner
+            .watch_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the watch reported something");
         assert!(scanner.watches.current(&tag));
         let (signals, watch_rx) = mpsc::channel();
         scanner.watch_rx = watch_rx;
         signals
-            .send(WatchSignal::Rescan(tag, "events lost".into()))
+            .send(WatchSignal::Paths(tag, vec![root.join("later.txt")]))
             .unwrap();
+        scanner.watches.disturb(&root, false);
 
         let replaced = scanner.attached.observe(another_volume_on(&volume));
         assert_eq!(replaced, [Change::Replaced(volume)]);
@@ -4476,6 +4770,15 @@ mod tests {
         let (reasons, paths) = scanner.take_in(Some(replaced), &mut Vec::new(), &mut scan);
         assert!(reasons.is_empty(), "{reasons:?}");
         assert!(paths.is_empty());
+        let status = shared.read().unwrap().status();
+        assert!(
+            !status
+                .conditions
+                .iter()
+                .any(|condition| condition.code == code::WATCH_EVENTS_LOST),
+            "{:?}",
+            status.conditions
+        );
     }
 
     /// With every listed root on a drive that is not connected, there is

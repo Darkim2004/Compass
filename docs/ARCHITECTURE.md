@@ -1508,7 +1508,7 @@ reads):
    (`VolumeJournal::continued_by`); otherwise, and always for a watched
    one, whose watch is armed anew first (`WatchSet::rearm`), it is scanned.
    A root that could not be watched and is watched now that a departure
-   leaves less to watch is walked again, as after a scan. The units that
+   leaves less to watch is walked again once due, as after a scan. The units that
    wait in `held` (below) are to be scanned once a probe positively finds
    their volume on its letter (`Attached::confirms`: there, not missed,
    its identity read in full, by this probe); a letter that cannot be
@@ -1516,11 +1516,13 @@ reads):
    evidence, and they wait on, so a drive that cannot be told about is not
    scanned again and again. A departed or replaced one is taken out of
    them first: the volume that comes on its letter may be resumed.
-   Then it collects watcher paths and watcher rescan requests (the unit of
-   the root whose watch reported it), after the probe so that a signal of
-   a watch the probe dropped is ignored (`WatchSet::current`): a rescan
-   that a removed volume's watch asked for must not rebuild the volume
-   just resumed on its letter (`Scanner::take_in`). Watcher paths and
+   Then it collects watcher paths and takes in what the watches reported
+   of themselves (`WatchSet::absorb`), asking a scan of the units whose
+   unsettled roots are due (`WatchSet::due`), after the probe so that what
+   a watch the probe dropped reported is ignored (`WatchSet::current`, and
+   the record of a root that left goes with it): a removed volume's watch
+   must not have the volume just resumed on its letter rebuilt
+   (`Scanner::take_in`). Watcher paths and
    scans asked only for units that left are dropped. With every listed
    root on a missing drive, a scan has no root to read and that is no gap
    of its own (`Rebuild::missing_roots`: no `scan.no_roots`);
@@ -1829,33 +1831,67 @@ it has now. The tree records which files those are (`track_changes`,
 saved names (`VolumeTree::restore`). An earlier `usn-cursors.json` file is
 no longer written; a leftover one is deleted at start.
 
-**`watch.rs`: `WatchSet`** owns one `notify` watcher per watched root.
+**`watch.rs`: `WatchSet`** keeps a record per watched root, which outlives
+its watches, and one `notify` watcher (notify 9) per watch.
 
 - Each watcher's callback forwards changed paths (except under the data
   directory, compared by path identity like everything else) as
-  `WatchSignal::Paths`, and turns watcher errors or possible event loss into
-  `WatchSignal::Rescan`. Both carry the watch's `Tag`: its root and a
+  `WatchSignal::Paths`, carrying the watch's `Tag`: its root and a
   generation that is new each time the root is watched, so a signal from a
   watch since dropped (its drive removed, maybe another volume on the
   letter now; issue #94) is not taken for the current watch's
-  (`current`), and a rescan is asked for the root's unit alone. `rearm`
-  drops a root's watch so the next `sync` arms a new one, for a volume that
-  may have been away.
-- `sync(targets, walked)` watches and unwatches roots to match `targets`, and
-  records a `watch:` condition (`watch.unavailable`, a warning) for any root
-  it cannot watch. A root that could not be watched may have changed unseen,
-  so arming its watch later does not clear its condition: only a walk made
-  with the watch armed throughout does (`walked`, from the sync after a
-  scan). `Scanner::rebuild` scans again the units with such a root that is
-  watched now (`unsettled_but_watched`), held back like any scan
-  (`hold_back`: not a unit that waits for a probe), until none is left, so a walk made
-  unwatched (a journal that failed and fell back to one, say) cannot end
-  complete with a change missed. Each of these scans settles at least one
-  root (one watched when it starts stays watched through it), so there are
-  at most as many as roots. One whose watch fails again keeps its
-  condition, and the periodic check walks it. This covers the failures
-  `watch` reports; a watch the system drops silently is not noticed (#99),
-  except when its drive goes away, which the drive probes notice.
+  (`current`). `rearm` drops a root's watch so the next `sync` arms a new
+  one, for a volume that may have been away; what the old watch reported is
+  dropped with it, since a scan of the unit follows.
+- What a watch says of itself goes to its `Trouble` word, in one atomic
+  step on the watcher's thread (issue #99): a count of the reports of lost
+  changes (an event that `need_rescan`, or of kind `Other`: Windows'
+  overflow) and a mark, kept by every later report, once the watch has
+  ended (any watcher error, which notify 9 sends for a read that failed or
+  could not be started again before it stops the watch; or the removal of
+  the watched folder itself). The callback never takes the state's lock.
+- The scanner takes the words in (`absorb`, in `take_in` after the drive
+  probe, and at the start of every `sync`, before any watch is replaced):
+  a root whose word moved is unsettled and gets `watch.events_lost`, at
+  once, so the index is incomplete even while the scan waits for a probe;
+  an ended watch is dropped, so the next sync arms another. A loss on a
+  settled root is `pending`: its unit is walked once even with no watch
+  left, and that scan's sync arms the new one; so is one on a root that was
+  due anyway (watchable again), while one that waits after a failed
+  recovery keeps waiting. Roots that leave the targets
+  take their record with them (a drive gone, a journal following them now).
+- `sync(targets)` watches and unwatches roots to match `targets`, and
+  records `watch.unavailable` (a warning) for any root it cannot watch. A
+  root that could not be watched, or lost changes, may have changed unseen,
+  so arming its watch later does not clear its condition: only a walk does,
+  made while one watch stayed whole and quiet throughout. `begin_walk`
+  notes, after the sync before a scan's walk, every watch and its word as
+  last taken in, and the records of the walked roots; the scan, as it is
+  published, asks `Walk::disturbed` in the same write of the state, and
+  every watched root, walked or kept, whose word moved since (before the
+  walk or during it) gets `watch.events_lost` there, so no scan is
+  published complete with a change lost. `sync_after` then settles the
+  walked roots whose watch is still the one the walk began with and
+  reported nothing since. A sync publishes what it took in before it arms
+  any watch, which can take a while (a share).
+- Recovery is bounded: `due(now)` lists the unsettled roots that are watched
+  or `pending`, unless they wait. A walk that was to settle a root (it was
+  pending, or unsettled and watched when the walk began) and did not leaves
+  it waiting `RECOVERY_RETRY` (15 minutes, the periodic check's interval),
+  its condition kept; a root's first loss during an unrelated walk is
+  walked again at once. A watch that ended and is replaced keeps the wait;
+  a root that could not be registered and can be now (issue #93) is walked
+  at once. `Scanner::rebuild` scans again, at most as many times as there
+  are roots, the units of the due roots, and `take_in` asks for them on
+  every pass, held back like any scan (`hold_back`: not a unit that waits
+  for a probe).
+- Known limits (issue #123): notify 9.0.0 still re-arms, reporting
+  nothing, a read that fails with access denied on a folder that is there
+  and not being deleted, and ends silently a read cancelled by someone
+  else; a read pending on a volume that is dismounted or taken offline
+  never completes; and a watched folder renamed away and replaced under its
+  name keeps the old folder's watch. What is lost this way is noticed only
+  by the periodic check.
 - `watch_targets` decides which roots need watching: all of them without the
   NTFS backend, otherwise only those on volumes without an active journal.
 
@@ -2167,7 +2203,10 @@ the new index replaces the old one, the scan's conditions and completeness are
 recorded, and every per-path and category condition (journal ones, including
 `journal.read_failed`, and the non-Unicode ones) is cleared, since the fresh
 scan reconciles them. The watch conditions are re-evaluated by the following
-`WatchSet::sync` (§5.5: only a walk made while watched clears one), and the store's by `Persistence::report` (§7.4). A full scan
+`WatchSet::sync_after` (§5.5: only a walk made while one watch stayed whole
+and quiet clears one; a walked root whose watch reported trouble gets
+`watch.events_lost` as the scan is published), and the store's by
+`Persistence::report` (§7.4). A full scan
 is cancelled (publishing nothing) if a stop arrives.
 
 **A scan of some units** (issue #93: the units a start could not resume, one
@@ -2238,10 +2277,10 @@ whatever another volume needs. An index whose only gaps are denied paths
 counts as healthy in this sense, though it answers `complete = false` (§8).
 
 Both incremental sources produce a `Delta`, committed through `commit_delta`
-(store first, then index). Watcher errors or possible event loss, as the
-backend reports them, escalate to a scan of the watched units (on Windows,
-`notify` reports neither an overflow nor a watch it drops: #99), and a journal read failure to a scan of its volume; the latter
-shows as the
+(store first, then index). A watch that lost changes or ended, as the
+backend reports it, makes its root unsettled (`watch.events_lost`) and
+escalates to a scan of its unit (§5.5, issue #99), and a journal read
+failure to a scan of its volume; the latter shows as the
 `journal.read_failed` error until that scan finishes.
 
 **A directory that moves** is the one change a journal record makes to more
@@ -2442,6 +2481,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `index.replaying` | info | A resumed index is catching up with the changes made since Compass last ran. |
 | `index.metadata_pending` | info | The names are searchable; their metadata is still being read by the running full scan (a scan of some volumes publishes nothing early). |
 | `watch.unavailable` | warning | A root that needs watching cannot be watched, so changes there are noticed only by the periodic scan. |
+| `watch.events_lost` | warning | A watched root's watch reported lost changes (an overflow) or ended (a read failed, or the watched folder was removed), before or during a walk of it (issue #99). Shown as soon as the scanner takes it in, even while the root's scan waits for a drive probe; cleared only by a walk made while one watch stayed whole and quiet throughout. A watch that cannot be armed again turns it into `watch.unavailable`. |
 | `journal.unplaceable` | warning | Changed entries the journal reported could not be placed, so the index may be stale there; the next periodic scan reconciles them. Counts the entries. |
 | `journal.read_failed` | error | A change journal could not be read; the cursor is no longer valid and a scan of that volume follows, which clears the condition. |
 | `store.write_failed` | warning, then error | The index could not be saved (or the cache could not be loaded). A warning at the first failed write, retried on a back-off; an error when it has kept failing for 10 minutes with changes unsaved. Cleared when a save succeeds. Never makes the index incomplete (§7.4). |

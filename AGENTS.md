@@ -86,6 +86,12 @@ replay.
   are, journals included.
 - Hard links: every name is kept; an unknown name without a rename record is
   an added name, not a move.
+- Watched roots (issue #99): what a watch reports of itself (lost changes,
+  or its end) goes to the root's record in `WatchSet`, which outlives the
+  watch; the root says so at once (`watch.events_lost`) and only a walk made
+  while one watch stayed whole and quiet, from before the walk until the
+  scan is published, settles it. A recovery walk that fails leaves the root
+  waiting `RECOVERY_RETRY`.
 - A start publishes only what it resumes (user decision 2026-11-28, issue
   #39): what the cache holds of any unit scanned instead (a watched one, a
   changed scope, another volume, an identity that cannot be read) is not
