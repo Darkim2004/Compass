@@ -2602,7 +2602,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `compass-pipe-client` (one per connection) | `pipe_server` | Reads one request, takes the state **read** lock, writes the reply. |
 | notify's internal thread | `WatchSet::new` | Sends `WatchSignal`s to the scanner through a channel. |
 | `compass-watch-close` (one per watch being closed) | `removal::Cell` | Closes a retired watch (notify's `unwatch`), then tells the root's cell; sends `WatchSignal::Idle`. |
-| The system's thread pool | `CM_Register_Notification` (`removal::Guard`) | Runs a guard's callback when its volume is about to be removed (§5.5): takes only its root's cell lock, closes handles, waits at most `RELEASE_WAIT`; never the state's or the index's lock. |
+| The system's thread pool | `CM_Register_Notification` (`removal::Guard`) | Runs a guard's callback when its volume is about to be removed (§5.5): takes only its root's cell lock, closes handles, waits at most `RELEASE_WAIT` (but see §5.5 when no closer thread can start); never the state's or the index's lock. |
 | A scoped thread per NTFS volume, during a full scan | `seed_ntfs` | Reads the volume's linked names (`read_linked_names`, §7.2) and returns them to the scanner when it joins; takes no lock. |
 
 There are two locks. The state is one `RwLock<State>`. The search index inside
