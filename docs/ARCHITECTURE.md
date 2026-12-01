@@ -1907,14 +1907,18 @@ its watches, and one `notify` watcher (notify 9) per watch.
   through it (`retire`): an ended watch, `rearm`, a root leaving the
   targets, a guard's release. The watcher is closed on a closer thread of
   its own (notify's `unwatch`, which returns once the folder's handle is
-  closed). No guard nor watch of the root is made while one is closing: a
-  sync waits up to `CLOSE_GRACE` (1 s), once, then leaves the root
-  `deferred`, with `watch.unavailable`, as a root that could not be
-  watched. The cell of a root that leaves the targets while its watch is
-  closing is kept (`retiring`) and taken back if the root is watched
-  again. When the close ends, the closer sends `WatchSignal::Idle`, and
-  `take_in` syncs once `ready_deferred` says a deferred root can be armed:
-  it is then due, and walked once.
+  closed; in place, if no thread can be started). No guard nor watch of the
+  root is made while one is closing: a sync waits up to `CLOSE_GRACE`
+  (1 s), once, then leaves the root `deferred`, unsettled, with
+  `watch.unavailable`. A walk made while it is deferred tries to settle
+  nothing, so it earns no wait, while a wait a recovery made under a watch
+  earned is kept. The cell of a root that leaves the targets while its
+  watch is closing is kept (`retiring`) and taken back if the root is
+  watched again. When the close ends, the closer sends `WatchSignal::Idle`,
+  and `take_in` syncs once `ready_deferred` says a deferred root can be
+  armed: it is then due, and walked once. A root that then cannot be
+  watched for another reason is refused like any other, and no longer
+  deferred.
 
 **`removal.rs`: guards and cells (issue #104).** Each watched root's `Cell`
 holds, under one lock, its watcher (`current`), whether one is being opened
@@ -1967,8 +1971,11 @@ and `unloaded`), so a departure parks it from there. The probes then make the
 unit depart (missed twice), or, once a probe positively finds its volume
 after a failed removal (`Stayed`) or after a completed one (`removed`: a
 volume back on its letter before any probe missed it),
-`recover_removals` renews its guards, and the unit, released from `held`,
-is scanned and watched again. A read already in progress when the removal
+`recover_removals` takes in what the released watches reported (so the
+roots stay unsettled and say so), renews the guards, and holds the unit,
+which this same poll releases to be scanned and watched again: whether or
+not the removal's signal was taken in first, since the drive probe runs
+before the signals are read. A read already in progress when the removal
 is asked (a walk, a subtree read) can still refuse it; the removal works once
 that read is done.
 

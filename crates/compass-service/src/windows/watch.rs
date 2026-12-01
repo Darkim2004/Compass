@@ -261,6 +261,9 @@ struct Attempt {
     root: PathBuf,
     was_pending: bool,
     was_unsettled: bool,
+    /// It could not be watched for its last watch was still closing (issue
+    /// #104): walked without a watch, which tries to settle nothing.
+    was_deferred: bool,
 }
 
 /// What came of arming a root's watch (`WatchSet::watch`).
@@ -547,9 +550,9 @@ impl WatchSet {
                 Arming::Leaving => {}
                 Arming::Busy => {
                     // Its last watch is still closing (issue #104): it is
-                    // armed once that ends, like a root that could not be
-                    // watched and can be again.
-                    root.refused = true;
+                    // armed once that ends (`ready_deferred`). A walk made
+                    // meanwhile, without a watch, is no failed recovery
+                    // (`settle`), while a wait a recovery earned is kept.
                     root.deferred = true;
                     root.unsettled = true;
                     root.issue = Some(
@@ -565,6 +568,9 @@ impl WatchSet {
                     failed.push(target.clone());
                 }
                 Arming::Failed(err) => {
+                    // A refusal like any other: retried by the syncs that
+                    // come anyway, not at once.
+                    root.deferred = false;
                     root.refused = true;
                     root.unsettled = true;
                     root.issue = Some(
@@ -665,7 +671,8 @@ impl WatchSet {
                 .armed
                 .iter()
                 .any(|armed| armed.walked && path_eq(&armed.root, &attempt.root));
-            if attempt.was_pending || (attempt.was_unsettled && watched) {
+            if !attempt.was_deferred && (attempt.was_pending || (attempt.was_unsettled && watched))
+            {
                 // The walk was to settle it and did not.
                 root.pending = false;
                 root.recover_after = Some(now + RECOVERY_RETRY);
@@ -690,6 +697,7 @@ impl WatchSet {
                     root: root.path.clone(),
                     was_pending: root.pending,
                     was_unsettled: root.unsettled,
+                    was_deferred: root.deferred,
                 });
             }
             if let Some(watch) = &root.watch {
@@ -771,8 +779,12 @@ impl WatchSet {
 
     /// `roots`' drive is known again after a removal it was told of (it
     /// failed, or the volume is back): their guards are dropped, and the
-    /// next sync makes new ones and watches them again (issue #104).
-    pub(super) fn renew(&mut self, roots: &[PathBuf]) {
+    /// next sync makes new ones and watches them again (issue #104). What
+    /// their released watches reported (the release itself) is taken in
+    /// first, and published, so the roots stay unsettled and say so until
+    /// they are walked once watched.
+    pub(super) fn renew(&mut self, roots: &[PathBuf], shared: &SharedState) {
+        self.take_trouble(self.now());
         for root in self
             .roots
             .iter_mut()
@@ -782,6 +794,7 @@ impl WatchSet {
             root.cell.retire_current();
             root.unguard();
         }
+        self.publish(shared);
     }
 
     /// Whether a root could not be armed only because its last watch was
@@ -1059,6 +1072,7 @@ pub(super) fn watch_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows::removal::{open_alone, open_alone_once};
     use crate::windows::state::State;
     use crate::windows::test_support::TempDir;
     use crate::windows::volume::VolumeTree;
@@ -1560,19 +1574,6 @@ mod tests {
         assert!(total > 0, "no round ran");
     }
 
-    /// Whether no handle at all is open on `path` (none of this process's
-    /// watches and guards): only then can it be opened unshared.
-    fn openable_alone(path: &Path) -> bool {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_BACKUP_SEMANTICS, to open a folder.
-        std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .custom_flags(0x0200_0000)
-            .open(path)
-            .is_ok()
-    }
-
     /// A root whose drive is about to be removed (issue #104) has its watch
     /// and its guard's handle closed before the callback returns; it is
     /// neither watched again nor said to be unwatchable, nor due, while its
@@ -1593,13 +1594,10 @@ mod tests {
         let walk = walked(&mut watches, &targets, &shared);
         watches.sync_after(&targets, walk, &shared);
         assert!(watches.is_watched(&root) && codes(&shared).is_empty());
-        assert!(!openable_alone(&root), "watched and guarded");
+        assert!(open_alone_once(&root).is_err(), "watched and guarded");
 
         watches.notify_removal(&root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
-        assert!(
-            openable_alone(&root),
-            "released before the callback returned"
-        );
+        open_alone(&root).expect("released before the callback returned");
         let epoch = events
             .try_iter()
             .find_map(|signal| match signal {
@@ -1614,13 +1612,13 @@ mod tests {
         assert_eq!(codes(&shared), [code::WATCH_EVENTS_LOST]);
         assert!(watches.sync(&targets, &shared).is_empty());
         assert!(!watches.is_watched(&root));
-        assert!(openable_alone(&root), "not watched again");
+        open_alone(&root).expect("not watched again");
         assert_eq!(codes(&shared), [code::WATCH_EVENTS_LOST]);
         assert!(watches.due(watches.now()).is_empty());
 
         watches.notify_removal(&root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
         assert!(watches.stayed(&targets));
-        watches.renew(&targets);
+        watches.renew(&targets, &shared);
         assert!(!watches.leaving(&targets));
         assert!(watches.sync(&targets, &shared).is_empty());
         assert!(watches.is_watched(&root));
@@ -1679,6 +1677,77 @@ mod tests {
         assert_eq!(watches.due(watches.now()), targets);
     }
 
+    /// Wait until a sync can arm the deferred roots.
+    fn until_ready(watches: &WatchSet) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !watches.ready_deferred() {
+            assert!(Instant::now() < deadline, "the close never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A root whose arm waited for a close and then fails for real is
+    /// refused like any other: no longer ready to be armed, so it is not
+    /// tried again on every pass of the scanner.
+    #[test]
+    fn a_deferred_root_that_then_cannot_be_watched_is_no_longer_deferred() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let targets = vec![root.clone()];
+        let shared = new_shared();
+        let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+        let gate = watches.gate();
+        watches.sync(&targets, &shared);
+        std::fs::write(root.join("held.txt"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        watches.rearm(&root);
+        assert_eq!(watches.sync(&targets, &shared), targets);
+        assert!(watches.roots[0].deferred);
+
+        gate.open();
+        until_ready(&watches);
+        watches.refuse_with(|_| true);
+        assert_eq!(watches.sync(&targets, &shared), targets);
+        assert!(!watches.ready_deferred());
+        assert_eq!(codes(&shared), [code::WATCH_UNAVAILABLE]);
+    }
+
+    /// A recovery walk whose watch ended during it earns its wait
+    /// (`RECOVERY_RETRY`), even if that watch takes long to close and the
+    /// next one is armed only once it is: the wait is kept.
+    #[test]
+    fn a_slow_close_keeps_the_wait_a_failed_recovery_earned() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let targets = vec![root.clone()];
+        let shared = new_shared();
+        let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+        let gate = watches.gate();
+        watches.sync(&targets, &shared);
+        watches.disturb(&root, false);
+        watches.absorb(&shared);
+        assert_eq!(watches.due(watches.now()), targets);
+        // An event its thread is held in, so that its close waits.
+        std::fs::write(root.join("held.txt"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+
+        // The recovery walk, during which the watch ends.
+        let walk = watches.begin_walk(&targets, &shared);
+        watches.disturb(&root, true);
+        walk.disturbed();
+        watches.sync_after(&targets, walk, &shared);
+        assert!(watches.roots[0].deferred, "its close is slow");
+
+        gate.open();
+        until_ready(&watches);
+        assert!(watches.sync(&targets, &shared).is_empty());
+        assert!(watches.is_watched(&root));
+        assert!(watches.due(watches.now()).is_empty(), "the wait is kept");
+        assert_eq!(watches.due(watches.now() + RECOVERY_RETRY), targets);
+    }
+
     /// A watch opened while its root's drive began to be removed is closed
     /// at once, off the syncing thread, which goes on to the other roots;
     /// the root is neither watched nor said to be unwatchable.
@@ -1704,7 +1773,7 @@ mod tests {
         assert!(watches.roots[0]
             .cell
             .wait_idle(Instant::now() + Duration::from_secs(10)));
-        assert!(openable_alone(&leaving), "the late watch was closed");
+        open_alone(&leaving).expect("the late watch was closed");
     }
 
     #[test]
