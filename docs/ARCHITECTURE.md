@@ -752,7 +752,7 @@ src/
     │   IPC ──────────── client.rs  server.rs  security.rs
     │   index state ──── state.rs  delta.rs  scope.rs  persistence.rs
     │   indexing ─────── scanner.rs  seed.rs  journal.rs  volume.rs
-    │                    watch.rs  metadata.rs
+    │                    watch.rs  removal.rs  metadata.rs
     └── test_support.rs  temp dirs, test pipe server
 ```
 
@@ -1344,7 +1344,7 @@ keep the host from starting (§7.4).
   (a warning at the first failed write, an error once it has kept failing for
   10 minutes) and `store.corrupt`. Neither makes the index incomplete (§8).
 
-### 5.5 Indexing: `scanner.rs`, `seed.rs`, `journal.rs`, `volume.rs`, `watch.rs`, `metadata.rs`
+### 5.5 Indexing: `scanner.rs`, `seed.rs`, `journal.rs`, `volume.rs`, `watch.rs`, `removal.rs`, `metadata.rs`
 
 **`units.rs`: `Unit`** is what is scanned, resumed and settled on its own
 (issue #93): a volume and the roots on it (`units_of`, which groups the
@@ -1894,6 +1894,83 @@ its watches, and one `notify` watcher (notify 9) per watch.
   by the periodic check.
 - `watch_targets` decides which roots need watching: all of them without the
   NTFS backend, otherwise only those on volumes without an active journal.
+- A watched drive can be removed while it is watched (issue #104). A watch
+  keeps its root's folder open, and Windows refuses to remove a volume with
+  a handle open on it, so each root has a guard (`removal.rs`, below) that
+  releases the watch when the volume is about to be removed. A root whose
+  guard was told so (`leaving`) is neither armed nor said to be unwatchable,
+  is not `due`, and its unit is not read (see the scanner, below).
+  `removal` says what a current guard was told, `renew` drops the guards of
+  roots whose drive is known again, so the next sync makes new ones, and
+  `rearm` drops a root's guard with its watch.
+- A root's watcher is in its `Cell` (`removal.rs`), and a watch ends only
+  through it (`retire`): an ended watch, `rearm`, a root leaving the
+  targets, a guard's release. The watcher is closed on a closer thread of
+  its own (notify's `unwatch`, which returns once the folder's handle is
+  closed). No guard nor watch of the root is made while one is closing: a
+  sync waits up to `CLOSE_GRACE` (1 s), once, then leaves the root
+  `deferred`, with `watch.unavailable`, as a root that could not be
+  watched. The cell of a root that leaves the targets while its watch is
+  closing is kept (`retiring`) and taken back if the root is watched
+  again. When the close ends, the closer sends `WatchSignal::Idle`, and
+  `take_in` syncs once `ready_deferred` says a deferred root can be armed:
+  it is then due, and walked once.
+
+**`removal.rs`: guards and cells (issue #104).** Each watched root's `Cell`
+holds, under one lock, its watcher (`current`), whether one is being opened
+or closed (`opening`, `closing`), the guard registered now (`epoch`) and what
+that guard was told (`Phase`: `Active`, `Leaving`, `Gone`, `Stayed`).
+
+- A `Guard` is a device notification, `CM_Register_Notification` filtered on a
+  handle to the root opened as notify opens it (following junctions), with
+  no right to its contents. It is made only for a folder of its own drive's
+  volume: the volume GUID of the opened handle
+  (`GetFinalPathNameByHandleW`) is the letter's. A root that leads to
+  another volume (a junction, a mounted folder) or to none (a share) is
+  watched without, as before #104, and the log says so once (user decision,
+  2026-12-01). The callback runs on a thread of the system's pool, the same
+  in service and foreground mode.
+- On a removal query, a removal pending or complete, the callback, for the
+  current epoch only (a guard replaced since, or one that could not be
+  unregistered, acts on nothing): marks the root `Leaving` (`Gone` on
+  completion), reports the watch `Ended` ("its drive is being removed"),
+  so the gap is known before anything waits, hands the watcher to a closer
+  thread, closes the guard's own handle (it would refuse the removal as
+  well), waits until the root is neither opening nor closing a watch, at
+  most `RELEASE_WAIT` (5 s, per callback: a volume with several watched
+  roots may take that long for each), and sends `WatchSignal::Removal(root,
+  epoch)`. It never vetoes the removal. A failed removal makes a `Leaving`
+  root `Stayed`; a failure without a query of ours changes nothing.
+- Arming takes three steps: under the lock, a root that is `Active` and has
+  no watch, opening or closing, is marked opening; notify's `watch` runs
+  without the lock; under the lock again, the watch becomes the root's
+  watch if the root is still `Active`, and is otherwise handed to a closer
+  in the same step that ends `opening`, so a removal's callback never finds
+  the root idle while a late watch holds a handle.
+- Dropping a guard unregisters it (from the scanner thread, never inside a
+  callback), and leaves the root `Active` with no epoch. If unregistering
+  fails, its handle is closed and its small context is kept for good, since
+  a callback may still come; it acts on nothing.
+- Known limit: notify 9.0.0's `unwatch` returns `Ok` even when `CancelIo`
+  fails, leaving the folder's handle open; the removal is then refused, as
+  before #104.
+
+The scanner's part (`scanner.rs`): a current `Removal` signal holds the root's
+unit (`held`), says it is being indexed (`await_probe`) and asks for a drive
+probe at once; `Gone` also marks it `removed`. While a root is leaving,
+`hold_back` holds its unit's scan back, `readable` refuses to read its
+unit's changes or unreadable paths, and a scan asks `Rebuild::admitted`
+just before each unit's walk: a unit that is not admitted is not read, and
+like an unconfirmed one (issue #94) it is withheld from the published
+index and waits for a probe, while the store keeps it (`Persistence::keep`,
+and `unloaded`), so a departure parks it from there. The probes then make the
+unit depart (missed twice), or, once a probe positively finds its volume
+after a failed removal (`Stayed`) or after a completed one (`removed`: a
+volume back on its letter before any probe missed it),
+`recover_removals` renews its guards, and the unit, released from `held`,
+is scanned and watched again. A read already in progress when the removal
+is asked (a walk, a subtree read) can still refuse it; the removal works once
+that read is done.
 
 **`metadata.rs`**: `entry_from_path` stats a single path into an `Entry`
 (attributes from the journal record when known, otherwise from metadata).
@@ -2230,6 +2307,7 @@ scan took 34 s (`docs/BENCHMARKS.md`).
 | Periodic full scan | Every 15 min, **only when one is due** | Full reconciliation |
 | Retry of denied paths | Paths the service may not read, checked every 15 min when no full scan is due | Each path, an hour after it is first seen, then daily |
 | Drive probes | The eligible drive letters, every 5 s (§5.5) | A drive that leaves is dropped, one that arrives is scanned |
+| Removal guards | Watched roots on a volume of their own letter (§5.5, issue #104) | A volume about to be removed has its watches released and is not read; a probe follows at once |
 
 The periodic scan is the only thing that notices a change on a root no journal
 covers when a notification is lost, and the only thing that settles
@@ -2514,6 +2592,8 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `compass-pipe` | `host` | Accept loop. |
 | `compass-pipe-client` (one per connection) | `pipe_server` | Reads one request, takes the state **read** lock, writes the reply. |
 | notify's internal thread | `WatchSet::new` | Sends `WatchSignal`s to the scanner through a channel. |
+| `compass-watch-close` (one per watch being closed) | `removal::Cell` | Closes a retired watch (notify's `unwatch`), then tells the root's cell; sends `WatchSignal::Idle`. |
+| The system's thread pool | `CM_Register_Notification` (`removal::Guard`) | Runs a guard's callback when its volume is about to be removed (§5.5): takes only its root's cell lock, closes handles, waits at most `RELEASE_WAIT`; never the state's or the index's lock. |
 | A scoped thread per NTFS volume, during a full scan | `seed_ntfs` | Reads the volume's linked names (`read_linked_names`, §7.2) and returns them to the scanner when it joins; takes no lock. |
 
 There are two locks. The state is one `RwLock<State>`. The search index inside
@@ -2666,8 +2746,13 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   restart would resume it. A unit whose drive changed while it was read
   stays indexing until a probe can tell its volume is there or gone, so a
   letter that stays unreadable keeps it so.
-  Releasing the handles of a drive that is to be safely removed is still
-  to do (issue #94). Compass does
+  A watched drive is released when it is to be safely removed (issue #104,
+  §5.5), except when a walk or subtree read of it is in progress at that
+  moment, or the watched root leads to another volume (a junction or a
+  mounted folder) or to none (a share): the removal is then refused, and
+  works again once the read is done. Windows itself may refuse one for a
+  few seconds after a burst of writes, with no handle of Compass's open.
+  Compass does
   not create a missing journal, so a new NTFS volume without one is walked
   and watched (issue #95).
 - **A scan of some volumes still copies the others.** Recovery is per

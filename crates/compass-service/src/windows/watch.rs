@@ -8,10 +8,17 @@
 //! root's record, which outlives the watch. A root that lost changes is
 //! unsettled, says so (`watch.events_lost`), and is walked again; only a
 //! walk made while one watch stayed whole throughout settles it.
+//!
+//! A watched drive can be removed while it is watched (issue #104): each
+//! root has a guard (`removal.rs`) that releases its watch when its volume
+//! is about to be removed, and the root is neither watched nor read until
+//! the removal fails or the volume is back.
 
 use super::journal::VolumeJournal;
+use super::removal::{Arm, Cell as RootCell, Guard, Phase, Unguarded};
 use super::scope::{identity, path_eq, path_is_under};
 use super::state::{SharedState, WATCH_ISSUE};
+use crate::log;
 use compass_core::condition::code;
 use compass_core::Condition;
 use compass_windows::volume_root;
@@ -28,6 +35,11 @@ use std::time::{Duration, Instant};
 /// anyway.
 pub(super) const RECOVERY_RETRY: Duration = Duration::from_secs(15 * 60);
 
+/// How long a sync waits, once per root, for the root's last watch to
+/// close before it leaves the root to be armed when that is done
+/// (`WatchSet::ready_deferred`).
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
+
 /// Which watch a signal comes from: the root it watches, and which watch of
 /// that root, since each time a root is watched anew it gets another
 /// `generation`. A signal of a watch since dropped (its drive removed, or
@@ -43,11 +55,17 @@ pub(super) struct Tag {
 pub(super) enum WatchSignal {
     /// Paths that changed under the watched root.
     Paths(Tag, Vec<PathBuf>),
+    /// The guard (its epoch) of the root was told of its volume's removal,
+    /// or that the removal failed (issue #104): see `WatchSet::removal`.
+    Removal(PathBuf, u64),
+    /// The root closed the last of its watches being closed: one whose arm
+    /// was fenced by it can be armed now (`WatchSet::ready_deferred`).
+    Idle,
 }
 
 /// What a notification says about the watch itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Report {
+pub(super) enum Report {
     Fine,
     /// Changes were lost (an overflow); the watch goes on.
     Missed,
@@ -70,7 +88,7 @@ pub(super) struct Trouble {
 }
 
 impl Trouble {
-    fn report(&self, report: Report, reason: String) {
+    pub(super) fn report(&self, report: Report, reason: String) {
         if report == Report::Fine {
             return;
         }
@@ -85,7 +103,7 @@ impl Trouble {
             });
     }
 
-    fn word(&self) -> u64 {
+    pub(super) fn word(&self) -> u64 {
         self.word.load(Ordering::Acquire)
     }
 
@@ -141,16 +159,25 @@ fn classify(
 }
 
 /// One watch of a root, with a watcher of its own so that what it reports
-/// says which root it is about.
+/// says which root it is about. The watcher itself is in the root's cell,
+/// which closes it (`RootCell::retire`).
 struct Watch {
     tag: Tag,
     trouble: Arc<Trouble>,
-    _watcher: RecommendedWatcher,
 }
 
 /// A root to watch, across its watches.
 struct Root {
     path: PathBuf,
+    /// Its watcher, and what its guard was told (issue #104). It outlives
+    /// the root's record while a watch of it is still closing
+    /// (`WatchSet::retiring`).
+    cell: Arc<RootCell>,
+    guard: Option<Guard>,
+    /// No guard can be made for it (not a folder of its own drive's volume,
+    /// or the notification was refused): watched without, as before #104,
+    /// until it is watched anew.
+    unguarded: bool,
     watch: Option<Watch>,
     /// The current watch's trouble word as last taken in.
     seen: u64,
@@ -164,6 +191,10 @@ struct Root {
     pending: bool,
     /// The last attempt to watch it failed.
     refused: bool,
+    /// The last attempt failed only because a watch of it was still
+    /// closing: it is armed again as soon as that ends
+    /// (`WatchSet::ready_deferred`). Kept until it is armed.
+    deferred: bool,
     /// Not walked again for being unsettled before then: a walk that was to
     /// settle it did not.
     recover_after: Option<Instant>,
@@ -172,17 +203,40 @@ struct Root {
 }
 
 impl Root {
-    fn new(path: &Path) -> Self {
+    fn new(path: &Path, cell: Arc<RootCell>) -> Self {
         Self {
             path: path.to_path_buf(),
+            cell,
+            guard: None,
+            unguarded: false,
             watch: None,
             seen: 0,
             unsettled: false,
             pending: false,
             refused: false,
+            deferred: false,
             recover_after: None,
             issue: None,
         }
+    }
+
+    /// End its watch, if it has one: the cell closes it.
+    fn unwatch(&mut self) {
+        if let Some(watch) = self.watch.take() {
+            self.cell.retire(watch.tag.generation);
+        }
+    }
+
+    /// Drop its guard, unregistering it (issue #104): the next sync makes a
+    /// new one.
+    fn unguard(&mut self) {
+        self.guard = None;
+        self.unguarded = false;
+    }
+
+    /// Whether its volume is being removed, or was, as its guard was told.
+    fn leaving(&self) -> bool {
+        self.cell.phase() != Phase::Active
     }
 
     fn settle(&mut self) {
@@ -207,6 +261,17 @@ struct Attempt {
     root: PathBuf,
     was_pending: bool,
     was_unsettled: bool,
+}
+
+/// What came of arming a root's watch (`WatchSet::watch`).
+enum Arming {
+    Watch(Watch),
+    /// Its last watch is still closing, which no new one may be armed
+    /// before (issue #104).
+    Busy,
+    /// Its volume is being removed, or was.
+    Leaving,
+    Failed(notify::Error),
 }
 
 /// A root with a watch as the walk began: which watch, and its trouble word
@@ -268,7 +333,13 @@ pub(super) struct WatchSet {
     /// the source.
     data_directory: PathBuf,
     roots: Vec<Root>,
+    /// The cells of roots no longer watched whose watch is still closing:
+    /// a root watched again takes its cell back, so that close still fences
+    /// it (issue #104). Dropped once idle.
+    retiring: Vec<Arc<RootCell>>,
     next_generation: u64,
+    /// The guard last registered.
+    next_epoch: u64,
     /// Decides whether to refuse a watch, in place of the system.
     #[cfg(test)]
     refuse: Option<Box<Refusal>>,
@@ -278,6 +349,9 @@ pub(super) struct WatchSet {
     /// Holds the callbacks of the watches armed from then on.
     #[cfg(test)]
     gate: Option<Arc<Gate>>,
+    /// Run while a watch is being opened, before notify is asked for it.
+    #[cfg(test)]
+    arm_hook: Option<Box<ArmHook>>,
     /// Added to the time.
     #[cfg(test)]
     skew: Duration,
@@ -300,6 +374,9 @@ pub(super) enum Stage {
 
 #[cfg(test)]
 type Hook = dyn FnMut(Stage, &WatchSet, &SharedState) + Send;
+
+#[cfg(test)]
+type ArmHook = dyn FnMut(&Path, &Arc<RootCell>) + Send;
 
 /// Holds the callbacks of watches while closed, for at most 30 s.
 #[cfg(test)]
@@ -337,13 +414,17 @@ impl WatchSet {
             sender,
             data_directory,
             roots: Vec::new(),
+            retiring: Vec::new(),
             next_generation: 0,
+            next_epoch: 0,
             #[cfg(test)]
             refuse: None,
             #[cfg(test)]
             hook: None,
             #[cfg(test)]
             gate: None,
+            #[cfg(test)]
+            arm_hook: None,
             #[cfg(test)]
             skew: Duration::ZERO,
         };
@@ -393,8 +474,19 @@ impl WatchSet {
         }
         let now = self.now();
         let listed = |path: &Path| targets.iter().any(|target| path_eq(target, path));
-        // Dropping a watcher stops it.
-        self.roots.retain(|root| listed(&root.path));
+        let (kept, left): (Vec<Root>, Vec<Root>) = std::mem::take(&mut self.roots)
+            .into_iter()
+            .partition(|root| listed(&root.path));
+        self.roots = kept;
+        for mut root in left {
+            root.unwatch();
+            root.cell.retire_current();
+            root.unguard();
+            if root.cell.busy() {
+                self.retiring.push(Arc::clone(&root.cell));
+            }
+        }
+        self.retiring.retain(|cell| cell.busy());
         self.take_trouble(now);
         if let Some(walk) = walk {
             self.settle(walk, now);
@@ -410,26 +502,69 @@ impl WatchSet {
             {
                 Some(at) => at,
                 None => {
-                    self.roots.push(Root::new(target));
+                    // A root watched again takes back its cell, whose
+                    // close in progress fences it.
+                    let cell = match self
+                        .retiring
+                        .iter()
+                        .position(|cell| path_eq(cell.root(), target))
+                    {
+                        Some(at) => self.retiring.swap_remove(at),
+                        None => RootCell::new(target, self.sender.clone()),
+                    };
+                    self.roots.push(Root::new(target, cell));
                     self.roots.len() - 1
                 }
             };
-            if self.roots[at].watch.is_some() {
+            let root = &self.roots[at];
+            // Being removed, or removed: neither watched nor said to be
+            // unwatchable until its drive is known again (issue #104).
+            if root.watch.is_some() || root.leaving() {
                 continue;
             }
-            let armed = self.watch(target);
+            let mut armed = self.arm(at);
+            // A watch just ended (`rearm`, a watch that ended) usually
+            // closes within a millisecond: waited for briefly, once, before
+            // the root is left to be armed when it is done.
+            if matches!(armed, Arming::Busy)
+                && !self.roots[at].deferred
+                && self.roots[at].cell.wait_idle(Instant::now() + CLOSE_GRACE)
+            {
+                armed = self.arm(at);
+            }
             let root = &mut self.roots[at];
             match armed {
-                Ok(watch) => {
+                Arming::Watch(watch) => {
                     root.watch = Some(watch);
                     root.seen = 0;
+                    root.deferred = false;
                     // Watchable again (issue #93): walked at once. A watch
                     // that ended and is replaced keeps its wait.
                     if std::mem::take(&mut root.refused) {
                         root.recover_after = None;
                     }
                 }
-                Err(err) => {
+                Arming::Leaving => {}
+                Arming::Busy => {
+                    // Its last watch is still closing (issue #104): it is
+                    // armed once that ends, like a root that could not be
+                    // watched and can be again.
+                    root.refused = true;
+                    root.deferred = true;
+                    root.unsettled = true;
+                    root.issue = Some(
+                        Condition::warning(
+                            code::WATCH_UNAVAILABLE,
+                            format!(
+                                "cannot watch {} yet: its previous watch is still closing",
+                                target.display()
+                            ),
+                        )
+                        .with_path(target.display().to_string()),
+                    );
+                    failed.push(target.clone());
+                }
+                Arming::Failed(err) => {
                     root.refused = true;
                     root.unsettled = true;
                     root.issue = Some(
@@ -487,7 +622,7 @@ impl WatchSet {
             root.issue = Some(events_lost(&root.path, &reason));
             root.seen = word;
             if word & ENDED != 0 {
-                root.watch = None;
+                root.unwatch();
             }
             troubled.push((root.path.clone(), reason));
         }
@@ -577,7 +712,7 @@ impl WatchSet {
 
     /// The roots to walk again for being unsettled: watched, or with a loss
     /// no walk has tried to make good yet, and not waiting after a walk
-    /// that did not settle them.
+    /// that did not settle them, nor on a drive being removed.
     pub(super) fn due(&self, now: Instant) -> Vec<PathBuf> {
         self.roots
             .iter()
@@ -585,24 +720,76 @@ impl WatchSet {
                 root.unsettled
                     && (root.watch.is_some() || root.pending)
                     && root.recover_after.is_none_or(|after| now >= after)
+                    && !root.leaving()
             })
             .map(|root| root.path.clone())
             .collect()
     }
 
-    /// Drop the watch of `root`, so that the next `sync` arms a new one: the
-    /// volume under it may have been away (a drive removed and connected
-    /// again between two polls), and an old watch then reports nothing.
-    /// What it reported is about that old volume and is dropped with it: a
-    /// scan of the unit follows.
+    /// Drop the watch of `root`, and its guard, so that the next `sync`
+    /// arms new ones: the volume under it may have been away (a drive
+    /// removed and connected again between two polls), and an old watch
+    /// then reports nothing. What it reported is about that old volume and
+    /// is dropped with it: a scan of the unit follows.
     pub(super) fn rearm(&mut self, root: &Path) {
         if let Some(root) = self
             .roots
             .iter_mut()
             .find(|watched| path_eq(&watched.path, root))
         {
-            root.watch = None;
+            root.unwatch();
+            root.cell.retire_current();
+            root.unguard();
         }
+    }
+
+    /// Whether any of `roots` is on a drive being removed, or removed, as
+    /// its guard was told (issue #104): nothing reads it until a drive
+    /// probe tells what became of it (`renew`, or its unit departs).
+    pub(super) fn leaving(&self, roots: &[PathBuf]) -> bool {
+        self.roots
+            .iter()
+            .any(|root| root.leaving() && roots.iter().any(|path| path_eq(path, &root.path)))
+    }
+
+    /// Whether any of `roots` was told its drive's removal failed.
+    pub(super) fn stayed(&self, roots: &[PathBuf]) -> bool {
+        self.roots.iter().any(|root| {
+            root.cell.phase() == Phase::Stayed && roots.iter().any(|path| path_eq(path, &root.path))
+        })
+    }
+
+    /// What the guard `epoch` of `root` was told, if it is the root's
+    /// guard still: a signal of a guard since dropped says nothing.
+    pub(super) fn removal(&self, root: &Path, epoch: u64) -> Option<Phase> {
+        self.roots
+            .iter()
+            .find(|watched| path_eq(&watched.path, root))
+            .filter(|watched| watched.cell.epoch() == epoch && epoch != 0)
+            .map(|watched| watched.cell.phase())
+    }
+
+    /// `roots`' drive is known again after a removal it was told of (it
+    /// failed, or the volume is back): their guards are dropped, and the
+    /// next sync makes new ones and watches them again (issue #104).
+    pub(super) fn renew(&mut self, roots: &[PathBuf]) {
+        for root in self
+            .roots
+            .iter_mut()
+            .filter(|root| root.leaving() && roots.iter().any(|path| path_eq(path, &root.path)))
+        {
+            root.unwatch();
+            root.cell.retire_current();
+            root.unguard();
+        }
+    }
+
+    /// Whether a root could not be armed only because its last watch was
+    /// still closing, which has ended: a sync arms it now.
+    pub(super) fn ready_deferred(&self) -> bool {
+        self.roots
+            .iter()
+            .any(|root| root.deferred && !root.cell.busy() && !root.leaving())
     }
 
     /// Whether `tag` is of a watch still in place: what an older watch of
@@ -614,7 +801,7 @@ impl WatchSet {
     }
 
     #[cfg(test)]
-    fn is_watched(&self, root: &Path) -> bool {
+    pub(super) fn is_watched(&self, root: &Path) -> bool {
         self.roots
             .iter()
             .any(|watched| path_eq(&watched.path, root) && watched.watch.is_some())
@@ -632,25 +819,96 @@ impl WatchSet {
         }
     }
 
-    /// A watcher of `target` whose signals carry a new tag.
-    fn watch(&mut self, target: &Path) -> notify::Result<Watch> {
+    /// Guard and watch the root at `at`.
+    fn arm(&mut self, at: usize) -> Arming {
+        match self.guard(at) {
+            true => self.watch(at),
+            false => Arming::Busy,
+        }
+    }
+
+    /// Make sure the root at `at` has a guard (issue #104), unless it cannot
+    /// have one: then it is watched without, as before, and the log says
+    /// why once. False when its last watch is still closing, which no new
+    /// guard nor watch may be made before.
+    fn guard(&mut self, at: usize) -> bool {
+        let root = &self.roots[at];
+        if root.guard.is_some() || root.unguarded {
+            return true;
+        }
+        if root.cell.busy() {
+            return false;
+        }
+        self.next_epoch += 1;
+        let epoch = self.next_epoch;
+        let root = &mut self.roots[at];
+        match Guard::new(&root.cell, epoch) {
+            Ok(guard) => root.guard = Some(guard),
+            // Its watch cannot be armed either, and says why; a guard is
+            // tried again with the next watch.
+            Err(Unguarded::Open(_)) => {}
+            Err(why) => {
+                root.unguarded = true;
+                log::info(&format!(
+                    "{} is watched without a guard, so its drive cannot be removed while it is watched: {why}",
+                    root.path.display()
+                ));
+            }
+        }
+        true
+    }
+
+    /// Arm a watch of the root at `at`, through its cell.
+    fn watch(&mut self, at: usize) -> Arming {
+        self.next_generation += 1;
+        let generation = self.next_generation;
+        let cell = Arc::clone(&self.roots[at].cell);
+        match cell.begin_arm(generation) {
+            Arm::Ready => {}
+            Arm::Busy => return Arming::Busy,
+            Arm::Leaving => return Arming::Leaving,
+        }
+        let target = self.roots[at].path.clone();
+        #[cfg(test)]
+        if let Some(hook) = self.arm_hook.as_mut() {
+            hook(&target, &cell);
+        }
+        let trouble = Arc::new(Trouble::default());
+        let tag = Tag {
+            root: target.clone(),
+            generation,
+        };
+        match self.watcher(&target, &tag, &trouble) {
+            Err(err) => {
+                cell.abort_arm(generation);
+                Arming::Failed(err)
+            }
+            Ok(watcher) => match cell.finish_arm(generation, watcher, Arc::clone(&trouble)) {
+                true => Arming::Watch(Watch { tag, trouble }),
+                false => Arming::Leaving,
+            },
+        }
+    }
+
+    /// A watcher of `target` whose signals carry `tag` and whose trouble
+    /// goes to `trouble`.
+    fn watcher(
+        &mut self,
+        target: &Path,
+        tag: &Tag,
+        trouble: &Arc<Trouble>,
+    ) -> notify::Result<RecommendedWatcher> {
         #[cfg(test)]
         if let Some(refuse) = self.refuse.as_mut() {
             if refuse(target) {
                 return Err(notify::Error::generic("refused by the test"));
             }
         }
-        self.next_generation += 1;
-        let tag = Tag {
-            root: target.to_path_buf(),
-            generation: self.next_generation,
-        };
-        let trouble = Arc::new(Trouble::default());
         let (sender, data_directory, from, record) = (
             self.sender.clone(),
             self.data_directory.clone(),
             tag.clone(),
-            Arc::clone(&trouble),
+            Arc::clone(trouble),
         );
         #[cfg(test)]
         let gate = self.gate.clone();
@@ -667,11 +925,36 @@ impl WatchSet {
                 record.report(report, reason);
             })?;
         watcher.watch(target, RecursiveMode::Recursive)?;
-        Ok(Watch {
-            tag,
-            trouble,
-            _watcher: watcher,
-        })
+        Ok(watcher)
+    }
+
+    /// Run `hook` while each watch is being opened, before notify is asked.
+    #[cfg(test)]
+    pub(super) fn arm_hook_with(
+        &mut self,
+        hook: impl FnMut(&Path, &Arc<RootCell>) + Send + 'static,
+    ) {
+        self.arm_hook = Some(Box::new(hook));
+    }
+
+    /// Act on the device notification `action` as the guard of `root`
+    /// would, on another thread (as the system's are); returns once it is
+    /// done.
+    #[cfg(test)]
+    pub(super) fn notify_removal(
+        &self,
+        root: &Path,
+        action: windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_NOTIFY_ACTION,
+    ) {
+        let guard = self
+            .roots
+            .iter()
+            .find(|watched| path_eq(&watched.path, root))
+            .and_then(|watched| watched.guard.as_ref())
+            .expect("a guarded root");
+        std::thread::scope(|scope| {
+            scope.spawn(|| guard.act(action));
+        });
     }
 
     /// Have `refuse` decide whether each watch asked of the system fails.
@@ -1275,6 +1558,153 @@ mod tests {
             .sum();
         println!("{total} rounds over {WORKERS} workers");
         assert!(total > 0, "no round ran");
+    }
+
+    /// Whether no handle at all is open on `path` (none of this process's
+    /// watches and guards): only then can it be opened unshared.
+    fn openable_alone(path: &Path) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS, to open a folder.
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(0x0200_0000)
+            .open(path)
+            .is_ok()
+    }
+
+    /// A root whose drive is about to be removed (issue #104) has its watch
+    /// and its guard's handle closed before the callback returns; it is
+    /// neither watched again nor said to be unwatchable, nor due, while its
+    /// drive is leaving, and says it lost changes. Once the removal has
+    /// failed and its guard is renewed, it is watched again and walked once.
+    #[test]
+    fn a_root_whose_drive_is_being_removed_is_released_and_left_alone() {
+        use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+            CM_NOTIFY_ACTION_DEVICEQUERYREMOVE, CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED,
+        };
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let targets = vec![root.clone()];
+        let shared = new_shared();
+        let (mut watches, events) = WatchSet::new(temp.0.join("data"));
+        watches.sync(&targets, &shared);
+        let walk = walked(&mut watches, &targets, &shared);
+        watches.sync_after(&targets, walk, &shared);
+        assert!(watches.is_watched(&root) && codes(&shared).is_empty());
+        assert!(!openable_alone(&root), "watched and guarded");
+
+        watches.notify_removal(&root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+        assert!(
+            openable_alone(&root),
+            "released before the callback returned"
+        );
+        let epoch = events
+            .try_iter()
+            .find_map(|signal| match signal {
+                WatchSignal::Removal(_, epoch) => Some(epoch),
+                _ => None,
+            })
+            .expect("the removal is signalled");
+        assert_eq!(watches.removal(&root, epoch), Some(Phase::Leaving));
+        assert_eq!(watches.removal(&root, epoch + 1), None, "another guard's");
+        assert!(watches.leaving(&targets));
+        watches.absorb(&shared);
+        assert_eq!(codes(&shared), [code::WATCH_EVENTS_LOST]);
+        assert!(watches.sync(&targets, &shared).is_empty());
+        assert!(!watches.is_watched(&root));
+        assert!(openable_alone(&root), "not watched again");
+        assert_eq!(codes(&shared), [code::WATCH_EVENTS_LOST]);
+        assert!(watches.due(watches.now()).is_empty());
+
+        watches.notify_removal(&root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
+        assert!(watches.stayed(&targets));
+        watches.renew(&targets);
+        assert!(!watches.leaving(&targets));
+        assert!(watches.sync(&targets, &shared).is_empty());
+        assert!(watches.is_watched(&root));
+        assert_eq!(watches.due(watches.now()), targets);
+        let walk = walked(&mut watches, &targets, &shared);
+        watches.sync_after(&targets, walk, &shared);
+        assert!(codes(&shared).is_empty());
+    }
+
+    /// A root dropped from the targets while its watch cannot close yet
+    /// (notify's thread is held in an event), then wanted again, is not
+    /// guarded nor watched until that close is done (issue #104): it says
+    /// so meanwhile, and once the close is done it is ready to be armed,
+    /// due at once.
+    #[test]
+    fn a_root_watched_again_waits_for_its_last_watch_to_close() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let targets = vec![root.clone()];
+        let shared = new_shared();
+        let (mut watches, events) = WatchSet::new(temp.0.join("data"));
+        let gate = watches.gate();
+        watches.sync(&targets, &shared);
+        let walk = walked(&mut watches, &targets, &shared);
+        watches.sync_after(&targets, walk, &shared);
+        // An event the watch's thread is held in: its close waits for it.
+        std::fs::write(root.join("held.txt"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+
+        watches.sync(&[], &shared);
+        assert_eq!(watches.retiring.len(), 1);
+        assert_eq!(watches.sync(&targets, &shared), targets);
+        assert!(watches.retiring.is_empty(), "its cell was taken back");
+        assert!(!watches.is_watched(&root));
+        assert!(watches.roots[0].guard.is_none(), "nor guarded");
+        assert_eq!(codes(&shared), [code::WATCH_UNAVAILABLE]);
+        assert!(!watches.ready_deferred());
+        // Not waited for again.
+        let started = Instant::now();
+        watches.sync(&targets, &shared);
+        assert!(started.elapsed() < CLOSE_GRACE);
+
+        gate.open();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !watches.ready_deferred() {
+            assert!(Instant::now() < deadline, "the close never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(events
+            .try_iter()
+            .any(|signal| matches!(signal, WatchSignal::Idle)));
+        assert!(watches.sync(&targets, &shared).is_empty());
+        assert!(watches.is_watched(&root) && watches.roots[0].guard.is_some());
+        assert!(!watches.ready_deferred());
+        assert_eq!(watches.due(watches.now()), targets);
+    }
+
+    /// A watch opened while its root's drive began to be removed is closed
+    /// at once, off the syncing thread, which goes on to the other roots;
+    /// the root is neither watched nor said to be unwatchable.
+    #[test]
+    fn a_watch_opened_as_its_drive_leaves_is_closed_and_the_sync_goes_on() {
+        let temp = TempDir::new();
+        let (leaving, other) = (temp.0.join("leaving"), temp.0.join("other"));
+        std::fs::create_dir_all(&leaving).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let targets = vec![leaving.clone(), other.clone()];
+        let shared = new_shared();
+        let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+        let marked = leaving.clone();
+        watches.arm_hook_with(move |root, cell| {
+            if path_eq(root, &marked) {
+                cell.mark_leaving();
+            }
+        });
+        assert!(watches.sync(&targets, &shared).is_empty());
+        assert!(!watches.is_watched(&leaving));
+        assert!(watches.is_watched(&other));
+        assert!(codes(&shared).is_empty());
+        assert!(watches.roots[0]
+            .cell
+            .wait_idle(Instant::now() + Duration::from_secs(10)));
+        assert!(openable_alone(&leaving), "the late watch was closed");
     }
 
     #[test]
