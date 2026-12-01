@@ -1910,7 +1910,8 @@ its watches, and one `notify` watcher (notify 9) per watch.
   closed; in place, if no thread can be started). No guard nor watch of the
   root is made while one is closing: a sync waits up to `CLOSE_GRACE`
   (1 s), once, then leaves the root `deferred`, unsettled, with
-  `watch.unavailable`. A walk made while it is deferred tries to settle
+  `watch.unavailable`, and not `due` until it is armed. A walk made while
+  it is deferred (its unit's scan asked for otherwise) tries to settle
   nothing, so it earns no wait, while a wait a recovery made under a watch
   earned is kept. The cell of a root that leaves the targets while its
   watch is closing is kept (`retiring`) and taken back if the root is
@@ -1942,7 +1943,8 @@ that guard was told (`Phase`: `Active`, `Leaving`, `Gone`, `Stayed`).
   thread, closes the guard's own handle (it would refuse the removal as
   well), waits until the root is neither opening nor closing a watch, at
   most `RELEASE_WAIT` (5 s, per callback: a volume with several watched
-  roots may take that long for each), and sends `WatchSignal::Removal(root,
+  roots may take that long for each; unbounded only if no closer thread can
+  be started, when the watch is closed in place), and sends `WatchSignal::Removal(root,
   epoch)`. It never vetoes the removal. A failed removal makes a `Leaving`
   root `Stayed`; a failure without a query of ours changes nothing.
 - Arming takes three steps: under the lock, a root that is `Active` and has
