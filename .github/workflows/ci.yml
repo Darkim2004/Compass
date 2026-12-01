@@ -26,14 +26,9 @@ env:
 # Every job has a timeout a little above its slowest run with a cold cache,
 # so a hung test fails the run instead of using up the Actions minutes
 # (GitHub's default is 6 h, billed twice on Windows; issue #109).
-#
-# Temporary, until the Actions minutes reset on 2026-12-01 (issue #112): the
-# jobs run on self-hosted runners, the Windows ones on the test VM, the
-# Ubuntu ones in an Ubuntu 24.04 container. Revert this to windows-latest and
-# ubuntu-latest then.
 jobs:
   changes:
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       cargo: ${{ steps.select.outputs.cargo }}
@@ -58,7 +53,7 @@ jobs:
   rustfmt:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +64,7 @@ jobs:
   windows:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: [self-hosted, Windows]
+    runs-on: windows-latest
     # 12 min at most with the cache.
     timeout-minutes: 40
     steps:
@@ -105,7 +100,7 @@ jobs:
   installer:
     needs: changes
     if: needs.changes.outputs.installer == 'true'
-    runs-on: [self-hosted, Windows]
+    runs-on: windows-latest
     # 20 min at most; uncached.
     timeout-minutes: 45
     steps:
@@ -129,7 +124,7 @@ jobs:
   launcher-page:
     needs: changes
     if: needs.changes.outputs.page == 'true'
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
@@ -152,7 +147,7 @@ jobs:
   portable-core:
     needs: changes
     if: needs.changes.outputs.core == 'true'
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -166,7 +161,7 @@ jobs:
   actionlint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       VERSION: 1.7.12
@@ -185,7 +180,7 @@ jobs:
   ci-gate:
     if: always()
     needs: [changes, rustfmt, windows, installer, launcher-page, portable-core, actionlint]
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Check the selected jobs
