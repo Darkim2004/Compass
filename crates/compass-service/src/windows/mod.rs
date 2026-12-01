@@ -11,6 +11,7 @@ mod metadata;
 mod parked;
 mod path_env;
 mod persistence;
+mod removal;
 mod running;
 mod scanner;
 mod scope;

@@ -6,6 +6,7 @@ use super::drives::{Attached, Change, Fingerprint, Found, Verdict, DRIVE_POLL_IN
 use super::journal::{record_journal_counts, replay_journal, Interrupted, VolumeJournal};
 use super::parked;
 use super::persistence::{commit_delta, Persistence, Saved, UnitNote, UnitNotes};
+use super::removal::Phase;
 use super::scope::{identity, path_eq, path_is_under, OwnedScope, Scope};
 use super::seed::{scan_units, Rebuild};
 use super::state::{write_index, IndexCell, SharedState, State, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
@@ -136,6 +137,7 @@ pub(super) fn start_scanner(
                 next_drive_poll: Instant::now() + DRIVE_POLL_INTERVAL,
                 resumed: false,
                 held: BTreeSet::new(),
+                removed: BTreeSet::new(),
                 unloaded: BTreeSet::new(),
                 deferred_reasons: Vec::new(),
                 unverified: BTreeMap::new(),
@@ -184,6 +186,10 @@ struct Scanner {
     /// were read, or the last poll missed it. A unit that leaves meanwhile
     /// is not scanned, and neither is one resumed in its place (issue #94).
     held: BTreeSet<String>,
+    /// The units a guard was told were removed (issue #104): watched again
+    /// once a later poll positively finds their volume on their letter
+    /// (`recover_removals`), if they have not departed by then.
+    removed: BTreeSet<String>,
     /// The units kept in the store (`Persistence::keep`, issue #39) of
     /// which nothing is live: a start was to resume them, but their letter
     /// did not hold their volume any more, or a start could not tell nor
@@ -779,6 +785,10 @@ impl Scanner {
         // The units whose drive did not positively hold their volume when
         // their scan ended (`Rebuild::confirmed`).
         let unconfirmed = RefCell::new(BTreeSet::new());
+        // The units not read because their drive was being removed when
+        // their turn came (issue #104).
+        let skipped = RefCell::new(BTreeSet::new());
+        let watches = &self.watches;
         let disturbed = || walk.disturbed();
         let rebuild = Rebuild {
             scan: &scan,
@@ -798,6 +808,13 @@ impl Scanner {
             },
             fingerprint: &|unit: &Unit| attached.fingerprint(&unit.volume),
             disturbed: &disturbed,
+            admitted: &|unit: &Unit| {
+                let admitted = !watches.leaving(&unit.roots);
+                if !admitted {
+                    skipped.borrow_mut().insert(unit.key.clone());
+                }
+                admitted
+            },
         };
         let journals = scan_units(
             &self.shared,
@@ -810,7 +827,12 @@ impl Scanner {
         // A unit whose confirmed scan replaced what was kept of it is live.
         let persistence = &self.persistence;
         self.unloaded.retain(|key| persistence.is_kept(key));
-        let unconfirmed = unconfirmed.into_inner();
+        let skipped = skipped.into_inner();
+        // Nothing of one is live, and the store kept it as it was
+        // (`Rebuild::admitted`): what departs then parks from that.
+        self.unloaded.extend(skipped.iter().cloned());
+        let mut unconfirmed = unconfirmed.into_inner();
+        unconfirmed.extend(skipped);
         if !unconfirmed.is_empty() {
             // Not published (`seed::withhold`): scanned again once a poll,
             // which comes at once, positively finds the volume on its letter.
@@ -860,7 +882,11 @@ impl Scanner {
             .units
             .iter()
             .filter(|unit| plan.covers(&unit.key))
-            .partition(|unit| self.held.contains(&unit.key) || self.attached.missed(&unit.volume));
+            .partition(|unit| {
+                self.held.contains(&unit.key)
+                    || self.attached.missed(&unit.volume)
+                    || self.watches.leaving(&unit.roots)
+            });
         if !waiting.is_empty() {
             let rest: BTreeSet<String> = rest.into_iter().map(|unit| unit.key.clone()).collect();
             let waiting: Vec<String> = waiting.into_iter().map(|unit| unit.key.clone()).collect();
@@ -995,12 +1021,15 @@ impl Scanner {
     }
 
     /// Whether what is read of `unit` through its letter may be committed
-    /// (issue #94): it waits for no drive poll (`held`), the last poll did
-    /// not miss it, and its letter positively holds its volume now.
+    /// (issue #94), and read at all: it waits for no drive poll (`held`),
+    /// the last poll did not miss it, its letter positively holds its volume
+    /// now, and no guard of its roots was told the drive is being removed
+    /// (issue #104).
     fn readable(&self, unit: &Unit) -> bool {
         !self.held.contains(&unit.key)
             && !self.attached.missed(&unit.volume)
             && self.attached.holds(&unit.volume)
+            && !self.watches.leaving(&unit.roots)
     }
 
     /// Apply what the watches reported changed, unit by unit, as an
@@ -1078,14 +1107,34 @@ impl Scanner {
             }
         }
         let mut paths = Vec::new();
-        for signal in self.watch_rx.try_iter() {
-            // What a watch reported after it was dropped is not about what
-            // is watched now: the root's journal covers it since, or its
-            // drive went away, maybe with another one on its letter now.
-            let WatchSignal::Paths(from, changed) = signal;
-            if self.watches.current(&from) {
-                paths.extend(changed);
+        let signals: Vec<WatchSignal> = self.watch_rx.try_iter().collect();
+        for signal in signals {
+            match signal {
+                // What a watch reported after it was dropped is not about
+                // what is watched now: the root's journal covers it since,
+                // or its drive went away, maybe with another one on its
+                // letter now.
+                WatchSignal::Paths(from, changed) => {
+                    if self.watches.current(&from) {
+                        paths.extend(changed);
+                    }
+                }
+                // Only the root's guard now speaks for it (issue #104).
+                WatchSignal::Removal(root, epoch) => {
+                    if let Some(phase) = self.watches.removal(&root, epoch) {
+                        self.removal_told(&root, phase);
+                    }
+                }
+                // `ready_deferred`, below, says whether it lets a root be
+                // armed.
+                WatchSignal::Idle => {}
             }
+        }
+        // A root whose arm waited for its last watch to close is armed once
+        // that is done (issue #104); then it is due, and walked.
+        if self.watches.ready_deferred() {
+            let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
+            self.watches.sync(&targets, &self.shared);
         }
         let troubled = self.watches.absorb(&self.shared);
         let (again, due) = self.unsettled_due();
@@ -1177,12 +1226,16 @@ impl Scanner {
         // letter is scanned (`depart` took out what left). What this poll
         // could not tell about waits on: an unclear letter, or a GUID that
         // could not be read, is no evidence, and scanning on it would only
-        // end unconfirmed again.
+        // end unconfirmed again. Nor is a drive still being removed
+        // (issue #104).
+        self.recover_removals();
         let (found, waiting): (BTreeSet<String>, BTreeSet<String>) =
             std::mem::take(&mut self.held).into_iter().partition(|key| {
-                self.units
-                    .iter()
-                    .any(|unit| unit.key == *key && self.attached.confirms(&unit.volume))
+                self.units.iter().any(|unit| {
+                    unit.key == *key
+                        && self.attached.confirms(&unit.volume)
+                        && !self.watches.leaving(&unit.roots)
+                })
             });
         self.held = waiting;
         // There after all: its scan replaces what the store keeps of it,
@@ -1399,6 +1452,7 @@ impl Scanner {
         // Not scanned: it is not there. What comes on its letter is decided
         // on its own (`arrive`).
         self.held.remove(&key);
+        self.removed.remove(&key);
         let kept = self.persistence.is_kept(&key);
         let as_saved = self.unloaded.remove(&key);
         let journal = journals
@@ -1700,6 +1754,63 @@ impl Scanner {
         self.persistence.release(&unit.key);
         self.unloaded.remove(&unit.key);
         Ok(VolumeJournal::resumed(volume, cursor, tree))
+    }
+
+    /// The guard of the watched `root` was told of its drive's removal
+    /// (issue #104), and its watch released: its unit is not read until a
+    /// drive probe tells what became of it, which comes at once. The probes
+    /// then have it depart, or, once its volume is positively there again
+    /// and the removal failed or is over (`recover_removals`), watched and
+    /// scanned again, which reads what changed meanwhile.
+    fn removal_told(&mut self, root: &Path, phase: Phase) {
+        let Some(unit) = unit_of(&self.units, root).cloned() else {
+            return;
+        };
+        if phase == Phase::Gone {
+            self.removed.insert(unit.key.clone());
+        }
+        if self.held.insert(unit.key.clone()) {
+            log::info(&format!(
+                "{} is being removed; it is not read until the drive polls tell what became of it",
+                unit.volume.display()
+            ));
+        }
+        if let Ok(mut state) = self.shared.write() {
+            state.await_probe(&unit.key);
+        }
+        self.next_drive_poll = Instant::now();
+    }
+
+    /// The units whose drive's removal failed, or that were removed
+    /// (`removed`) and whose volume is back, as this poll positively finds
+    /// it on their letter: their roots get new guards and watches at the
+    /// next sync, and they are scanned once released from `held`. The poll
+    /// came after the removal was taken in, so it is about the volume as it
+    /// is since. A configured folder that is not there is then left to the
+    /// usual watch and scan conditions.
+    fn recover_removals(&mut self) {
+        let back: Vec<Unit> = self
+            .units
+            .iter()
+            .filter(|unit| {
+                (self.removed.contains(&unit.key) || self.watches.stayed(&unit.roots))
+                    && self.attached.holds(&unit.volume)
+            })
+            .cloned()
+            .collect();
+        for unit in back {
+            let removed = self.removed.remove(&unit.key);
+            log::info(&format!(
+                "{} {}; it is watched again and scanned",
+                unit.volume.display(),
+                if removed {
+                    "is back"
+                } else {
+                    "was not removed after all"
+                }
+            ));
+            self.watches.renew(&unit.roots);
+        }
     }
 
     /// The volume at `volume` is the one indexed, but it was missing from a
@@ -3536,6 +3647,7 @@ mod tests {
             next_drive_poll: Instant::now(),
             resumed: false,
             held: BTreeSet::new(),
+            removed: BTreeSet::new(),
             unloaded: BTreeSet::new(),
             deferred_reasons: Vec::new(),
             unverified: BTreeMap::new(),
@@ -3641,6 +3753,7 @@ mod tests {
             next_drive_poll: Instant::now(),
             resumed: false,
             held: BTreeSet::new(),
+            removed: BTreeSet::new(),
             unloaded: BTreeSet::new(),
             deferred_reasons: Vec::new(),
             unverified: BTreeMap::new(),
@@ -4901,10 +5014,15 @@ mod tests {
         let (mut scanner, shared, volume) = scanned_root(&temp);
         let root = scanner.units[0].roots[0].clone();
         std::fs::write(root.join("later.txt"), "x").unwrap();
-        let WatchSignal::Paths(tag, _) = scanner
-            .watch_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the watch reported something");
+        let tag = loop {
+            if let WatchSignal::Paths(tag, _) = scanner
+                .watch_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the watch reported something")
+            {
+                break tag;
+            }
+        };
         assert!(scanner.watches.current(&tag));
         let (signals, watch_rx) = mpsc::channel();
         scanner.watch_rx = watch_rx;
@@ -5035,5 +5153,260 @@ mod tests {
         }
         scanner.join().unwrap();
         drop(scan_tx);
+    }
+
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_NOTIFY_ACTION_DEVICEQUERYREMOVE, CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED,
+        CM_NOTIFY_ACTION_DEVICEREMOVECOMPLETE,
+    };
+
+    fn entries_named(shared: &SharedState, name: &str) -> usize {
+        let request = SearchRequest {
+            query: Some(name.into()),
+            ..SearchRequest::default()
+        };
+        shared
+            .read()
+            .unwrap()
+            .query(&request)
+            .unwrap()
+            .entries
+            .len()
+    }
+
+    fn stored_entries(scanner: &mut Scanner) -> usize {
+        scanner
+            .persistence
+            .store()
+            .unwrap()
+            .load_entries()
+            .unwrap()
+            .len()
+    }
+
+    /// A watched drive about to be removed (issue #104): its unit is held,
+    /// nothing reads it (a scan asked of it waits), and once the polls miss
+    /// it twice it departs as any drive that leaves.
+    #[test]
+    fn a_drive_being_removed_is_held_unread_and_departs() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, volume) = scanned_root(&temp);
+        let key = scanner.units[0].key.clone();
+        let root = scanner.units[0].roots[0].clone();
+        let mut journals = Vec::new();
+        let mut scan = None;
+
+        scanner
+            .watches
+            .notify_removal(&root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+        scanner.take_in(None, &mut journals, &mut scan);
+        assert!(scanner.held.contains(&key));
+        assert!(!scanner.watches.is_watched(&root));
+        let (codes, complete) = outstanding(&shared);
+        assert_eq!(codes, [code::WATCH_EVENTS_LOST]);
+        assert!(!complete);
+        let mut asked = Some(Plan::Units(BTreeSet::from([key.clone()])));
+        scanner.hold_back(&mut asked);
+        assert_eq!(asked, None, "not scanned while it leaves");
+
+        scanner
+            .watches
+            .notify_removal(&root, CM_NOTIFY_ACTION_DEVICEREMOVECOMPLETE);
+        scanner.take_in(None, &mut journals, &mut scan);
+        assert!(scanner.removed.contains(&key));
+        assert!(scanner.attached.observe(Probed::default()).is_empty());
+        let gone = scanner.attached.observe(Probed::default());
+        assert_eq!(gone, [Change::Departed(volume)]);
+        scanner.take_in(Some(gone), &mut journals, &mut scan);
+        assert_eq!(scan, None);
+        assert!(scanner.units.is_empty() && scanner.removed.is_empty());
+        let (codes, _) = outstanding(&shared);
+        assert_eq!(codes, [code::SCAN_DRIVE_MISSING]);
+    }
+
+    /// A removal that fails (another program holds the drive): once a poll
+    /// positively finds the volume, the root is watched again and the unit
+    /// scanned once, which reads what changed while it was not watched.
+    #[test]
+    fn a_removal_that_fails_has_the_drive_watched_again_and_scanned() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, volume) = scanned_root(&temp);
+        let key = scanner.units[0].key.clone();
+        let root = scanner.units[0].roots[0].clone();
+        let mut journals = Vec::new();
+        let mut scan = None;
+        scanner
+            .watches
+            .notify_removal(&root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+        std::fs::write(root.join("meanwhile.txt"), "x").unwrap();
+        scanner
+            .watches
+            .notify_removal(&root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
+        scanner.take_in(None, &mut journals, &mut scan);
+        assert_eq!(scan, None);
+        assert!(scanner.held.contains(&key));
+
+        let changes = scanner.attached.observe(as_it_is(&volume));
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert_eq!(scan, Some(Plan::Units(BTreeSet::from([key.clone()]))));
+        assert!(!scanner.watches.leaving(std::slice::from_ref(&root)));
+        scanner.hold_back(&mut scan);
+        scanner
+            .rebuild(scan.take().unwrap(), journals, None)
+            .unwrap();
+        assert!(scanner.watches.is_watched(&root));
+        assert_eq!(
+            found_complete(&shared, &["here.txt", "meanwhile.txt"]),
+            [1, 1]
+        );
+    }
+
+    /// A volume removed and back on its letter before any poll missed it
+    /// (issue #104): a poll after the removal was taken in that positively
+    /// finds it has its roots watched again, and the unit scanned; a
+    /// configured folder missing by then only says so, and holds back
+    /// nothing else.
+    #[test]
+    fn a_volume_back_before_a_poll_missed_it_is_watched_again_whatever_folder_is_missing() {
+        let temp = TempDir::new();
+        let (keep, archive) = (temp.0.join("keep"), temp.0.join("archive"));
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(keep.join("kept.txt"), "x").unwrap();
+        let (mut scanner, shared) = watched_scanner(
+            vec![keep.clone(), archive.clone()],
+            temp.0.join("data"),
+            |_| false,
+        );
+        scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+        let key = scanner.units[0].key.clone();
+        let volume = scanner.units[0].volume.clone();
+        let mut journals = Vec::new();
+        let mut scan = None;
+        for root in [&keep, &archive] {
+            scanner
+                .watches
+                .notify_removal(root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+            scanner
+                .watches
+                .notify_removal(root, CM_NOTIFY_ACTION_DEVICEREMOVECOMPLETE);
+        }
+        scanner.take_in(None, &mut journals, &mut scan);
+        assert!(scanner.removed.contains(&key));
+        std::fs::remove_dir_all(&archive).unwrap();
+
+        let changes = scanner.attached.observe(as_it_is(&volume));
+        assert!(changes.is_empty(), "no poll missed it");
+        scanner.take_in(Some(changes), &mut journals, &mut scan);
+        assert!(scanner.removed.is_empty());
+        assert_eq!(scan, Some(Plan::Units(BTreeSet::from([key]))));
+        scanner
+            .rebuild(scan.take().unwrap(), journals, None)
+            .unwrap();
+        assert!(scanner.watches.is_watched(&keep));
+        assert!(!scanner.watches.is_watched(&archive));
+        assert!(scanner.held.is_empty());
+        assert_eq!(entries_named(&shared, "kept.txt"), 1);
+        let (codes, _) = outstanding(&shared);
+        assert!(
+            codes.contains(&code::WATCH_UNAVAILABLE.to_owned()),
+            "{codes:?}"
+        );
+    }
+
+    /// A removal that comes after the scan was planned, during the sync
+    /// before its walk: the unit is not read when its turn comes, nothing
+    /// of it is published, what the store holds of it is kept (to be parked
+    /// if it leaves), and it waits for a poll.
+    #[test]
+    fn a_unit_whose_drive_leaves_before_its_walk_is_not_read_and_its_store_is_kept() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, _volume) = scanned_root(&temp);
+        let key = scanner.units[0].key.clone();
+        let root = scanner.units[0].roots[0].clone();
+        let before = stored_entries(&mut scanner);
+        assert!(before > 0);
+        let armed = Arc::new(Mutex::new(false));
+        let arm = Arc::clone(&armed);
+        let leaving = root.clone();
+        scanner.watches.hook_with(move |stage, watches, _| {
+            if stage == Stage::Synced && std::mem::take(&mut *arm.lock().unwrap()) {
+                watches.notify_removal(&leaving, CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+            }
+        });
+        *armed.lock().unwrap() = true;
+        let mut scan = Some(Plan::Units(BTreeSet::from([key.clone()])));
+        scanner.hold_back(&mut scan);
+        assert!(scan.is_some(), "planned before the removal");
+        scanner.rebuild(scan.unwrap(), Vec::new(), None).unwrap();
+        assert!(scanner.held.contains(&key));
+        assert!(scanner.unloaded.contains(&key));
+        assert!(scanner.persistence.is_kept(&key));
+        assert_eq!(stored_entries(&mut scanner), before, "the store kept it");
+        assert_eq!(entries_named(&shared, "here.txt"), 0, "nothing published");
+        assert!(!outstanding(&shared).1);
+    }
+
+    /// Paths a watch reported, read after the drive began to be removed:
+    /// nothing is read, and the unit waits for a poll.
+    #[test]
+    fn changes_reported_on_a_drive_being_removed_are_not_read() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, _volume) = scanned_root(&temp);
+        let key = scanner.units[0].key.clone();
+        let root = scanner.units[0].roots[0].clone();
+        std::fs::write(root.join("late.txt"), "x").unwrap();
+        scanner
+            .watches
+            .notify_removal(&root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+        scanner.apply_watched(&[root.join("late.txt")]);
+        assert_eq!(entries_named(&shared, "late.txt"), 0);
+        assert!(scanner.held.contains(&key));
+    }
+
+    /// A root dropped from the targets while its watch cannot close, then
+    /// scanned again (issue #104): the scan walks it unwatched, saying so;
+    /// once the old watch has closed, the scanner loop alone arms it and
+    /// has it walked once, at once, which settles it.
+    #[test]
+    fn a_root_whose_old_watch_was_closing_is_armed_and_walked_once_it_is_closed() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("here.txt"), "x").unwrap();
+        let (mut scanner, shared) =
+            watched_scanner(vec![root.clone()], temp.0.join("data"), |_| false);
+        let gate = scanner.watches.gate();
+        scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+        let key = scanner.units[0].key.clone();
+        // An event its watch's thread is held in: its close waits for it.
+        std::fs::write(root.join("held.txt"), "x").unwrap();
+        thread::sleep(Duration::from_millis(200));
+        scanner.watches.sync(&[], &shared);
+
+        scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+        assert!(!scanner.watches.is_watched(&root));
+        let (codes, complete) = outstanding(&shared);
+        assert_eq!(codes, [code::WATCH_UNAVAILABLE]);
+        assert!(!complete);
+
+        gate.open();
+        let mut journals = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut scan = None;
+        while scan.is_none() {
+            assert!(Instant::now() < deadline, "never armed again");
+            thread::sleep(Duration::from_millis(10));
+            scanner.take_in(None, &mut journals, &mut scan);
+        }
+        assert_eq!(scan, Some(Plan::Units(BTreeSet::from([key]))));
+        assert!(scanner.watches.is_watched(&root));
+        scanner
+            .rebuild(scan.take().unwrap(), journals, None)
+            .unwrap();
+        assert_eq!(found_complete(&shared, &["here.txt", "held.txt"]), [1, 1]);
+        let mut again = None;
+        scanner.take_in(None, &mut Vec::new(), &mut again);
+        assert_eq!(again, None, "walked once");
     }
 }

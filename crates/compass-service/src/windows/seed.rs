@@ -17,7 +17,7 @@ use compass_windows::{
     enumerate_linked_names, enumerate_volume, query_usn_cursor, volume_root, FileIdReader,
     NtfsRecord,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -40,6 +40,8 @@ struct Seed {
     incomplete: bool,
     /// What each unit scanned so far found, by the unit's key.
     scanned: Vec<(String, UnitScan)>,
+    /// The units not read when their turn came (`Rebuild::admitted`).
+    skipped: BTreeSet<String>,
 }
 
 impl Seed {
@@ -86,6 +88,11 @@ pub(super) struct Rebuild<'a> {
     /// trouble since the walk began (`watch::Walk::disturbed`), asked as
     /// the scan is published and published with it (issue #99).
     pub(super) disturbed: &'a dyn Fn() -> Vec<(String, Condition)>,
+    /// Whether a unit may be read now, asked just before its walk: not
+    /// while its drive is being removed (issue #104). A unit not admitted
+    /// is not read, published nor saved, like one whose drive changed
+    /// (`confirmed`), and what the store holds of it is kept.
+    pub(super) admitted: &'a dyn Fn(&Unit) -> bool,
 }
 
 /// Scan the units `rebuild.scan` into a new index that holds the others as
@@ -128,11 +135,22 @@ pub(super) fn scan_units(
         return None;
     }
     if ntfs_enabled {
-        seed_ntfs(shared, scope, rebuild.scan, whole, &mut seed);
+        seed_ntfs(
+            shared,
+            scope,
+            rebuild.scan,
+            whole,
+            rebuild.admitted,
+            &mut seed,
+        );
     } else {
         // Walk order is kept, so results list in a stable order.
         for unit in rebuild.scan {
-            seed_portable(&unit.roots, scope, &mut seed);
+            if (rebuild.admitted)(unit) {
+                seed_portable(&unit.roots, scope, &mut seed);
+            } else {
+                seed.skipped.insert(unit.key.clone());
+            }
             seed.finish_unit(&unit.key);
         }
     }
@@ -158,7 +176,14 @@ pub(super) fn scan_units(
             VolumeJournal::volume_key(journal.volume()) == *key && !journal.has_unresolved()
         });
         let unit = rebuild.scan.iter().find(|unit| unit.key == *key);
-        let confirmed = unit.is_some_and(|unit| (rebuild.confirmed)(unit));
+        let skipped = seed.skipped.contains(key);
+        let confirmed = !skipped && unit.is_some_and(|unit| (rebuild.confirmed)(unit));
+        if let (Some(unit), true) = (unit, skipped) {
+            // Its drive is being removed (issue #104): what the store holds
+            // of it is kept through this save, to be parked if it leaves.
+            let all: Vec<Unit> = rebuild.scan.iter().chain(rebuild.keep).cloned().collect();
+            persistence.keep(unit, &all);
+        }
         if confirmed {
             // What the store kept of it while a probe had yet to tell
             // (issue #39) is replaced by what was read.
@@ -167,7 +192,7 @@ pub(super) fn scan_units(
         if let (Some(unit), false) = (unit, confirmed) {
             // What was read may be another volume's: none of it is
             // published or saved, and the unit waits for a drive probe.
-            withhold(&seed.index, &mut seed.journals, unit);
+            withhold(&seed.index, &mut seed.journals, unit, skipped);
             seed.unreadable.retain(|condition| {
                 !condition
                     .path
@@ -218,9 +243,10 @@ pub(super) fn scan_units(
 }
 
 /// Take out of `index` what a scan read of `unit`, whose drive did not
-/// hold its volume when the scan ended (issue #94): its records, and its
-/// journal with what the index knows by ID of its volume's files.
-fn withhold(index: &IndexCell, journals: &mut Vec<VolumeJournal>, unit: &Unit) {
+/// hold its volume when the scan ended (issue #94), or was not read at all
+/// for its drive was being removed (`skipped`, issue #104): its records,
+/// and its journal with what the index knows by ID of its volume's files.
+fn withhold(index: &IndexCell, journals: &mut Vec<VolumeJournal>, unit: &Unit, skipped: bool) {
     let mut index = write_index(index);
     if let Some(at) = journals
         .iter()
@@ -232,8 +258,17 @@ fn withhold(index: &IndexCell, journals: &mut Vec<VolumeJournal>, unit: &Unit) {
         index.delete_subtree(&root.to_string_lossy());
     }
     log::info(&format!(
-        "the drive of {} changed while it was scanned; what was read of it is not kept",
-        unit.volume.display()
+        "{}; it is scanned once a drive poll finds it",
+        match skipped {
+            true => format!(
+                "{} was not scanned: its drive is being removed",
+                unit.volume.display()
+            ),
+            false => format!(
+                "the drive of {} changed while it was scanned; what was read of it is not kept",
+                unit.volume.display()
+            ),
+        }
     ));
 }
 
@@ -389,11 +424,23 @@ fn publish_seed(
 /// when it has none. In a full scan (`whole`) each volume's names are made
 /// searchable as soon as they are enumerated; a scan of some units serves
 /// the index as it was until it is done, since it has to hold the others.
-fn seed_ntfs(shared: &SharedState, scope: &Scope, units: &[Unit], whole: bool, seed: &mut Seed) {
+fn seed_ntfs(
+    shared: &SharedState,
+    scope: &Scope,
+    units: &[Unit],
+    whole: bool,
+    admitted: &dyn Fn(&Unit) -> bool,
+    seed: &mut Seed,
+) {
     // One enumeration and one journal per volume, however many roots it has.
     for unit in units {
         if scope.cancelled() {
             return;
+        }
+        if !admitted(unit) {
+            seed.skipped.insert(unit.key.clone());
+            seed.finish_unit(&unit.key);
+            continue;
         }
         if !seed_ntfs_unit(shared, scope, unit, whole, seed) {
             return;
@@ -1026,6 +1073,7 @@ mod tests {
                 confirmed: &|_| true,
                 fingerprint: &|_| None,
                 disturbed: &Vec::new,
+                admitted: &|_| true,
             },
             false,
             None,

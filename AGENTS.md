@@ -138,6 +138,17 @@ replay.
   arrival. Kept for less than 30 days and 500 MiB in all,
   oldest departures evicted first; the expiry takes the time as an argument
   (test the boundaries with it).
+- Safe removal of a watched drive (issue #104, user decisions 2026-12-01):
+  each watched root on a volume of its own letter has a device notification
+  (`removal.rs`) whose callback releases the root's watch and its own handle
+  before it returns, and never vetoes. Until a probe tells what became of
+  the drive, the root is not armed or `due`, and its unit is not read
+  (`WatchSet::leaving`, checked where a read is admitted). A root leading to
+  another volume (a junction, a mounted folder) or to none is watched
+  without one. A watch ends only through its root's cell (`retire`, on a
+  closer thread), and none is armed while one is closing. notify's
+  `unwatch` is trusted to close (its CancelIo-failure leak is a known
+  limit).
 
 **Conditions** ([§8.1](docs/ARCHITECTURE.md#81-conditions)).
 - Everything the service, CLI or launcher reports as wrong or worth knowing

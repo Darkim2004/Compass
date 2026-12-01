@@ -581,7 +581,12 @@ which drives or folders are indexed, or to skip some subtrees, create
   sizes and dates are read); nothing older is shown meanwhile. A listed root
   whose drive is not connected is left out with the warning
   `scan.drive_missing`, so `compass` exits with 3 until the drive is back;
-  it is scanned as soon as it is.
+  it is scanned as soon as it is. A drive the service watches (one without
+  a change journal, such as an exFAT stick) can be safely removed while the
+  service runs: the service lets go of it when Windows asks. A removal
+  that comes while the service is reading that drive (a scan of it) is
+  still refused; try again once the scan is done. The same goes for a
+  listed folder that is a link to another drive.
 - `exclusions`: subtrees that are never indexed.
 
 Restart the service after editing the file. Management commands need an
