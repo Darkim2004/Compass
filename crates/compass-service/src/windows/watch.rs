@@ -729,6 +729,10 @@ impl WatchSet {
                     && (root.watch.is_some() || root.pending)
                     && root.recover_after.is_none_or(|after| now >= after)
                     && !root.leaving()
+                    // Armed again first, once its last watch has closed
+                    // (`ready_deferred`): walking it before that would
+                    // settle nothing.
+                    && !root.deferred
             })
             .map(|root| root.path.clone())
             .collect()
@@ -1711,6 +1715,44 @@ mod tests {
         assert_eq!(watches.sync(&targets, &shared), targets);
         assert!(!watches.ready_deferred());
         assert_eq!(codes(&shared), [code::WATCH_UNAVAILABLE]);
+    }
+
+    /// A root whose watch ended, and cannot close yet, is walked once (its
+    /// unit's scan was asked for), and then is not due again while its
+    /// arm waits: once the close is done and it is armed, it is due, once.
+    #[test]
+    fn a_root_waiting_for_a_close_is_not_due_again_until_armed() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let targets = vec![root.clone()];
+        let shared = new_shared();
+        let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+        let gate = watches.gate();
+        watches.sync(&targets, &shared);
+        let walk = walked(&mut watches, &targets, &shared);
+        watches.sync_after(&targets, walk, &shared);
+        std::fs::write(root.join("held.txt"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        watches.disturb(&root, true);
+        watches.absorb(&shared);
+        assert_eq!(watches.due(watches.now()), targets, "asked for once");
+
+        // That scan: its watch cannot be armed before the close is done.
+        watches.sync(&targets, &shared);
+        let walk = walked(&mut watches, &targets, &shared);
+        watches.sync_after(&targets, walk, &shared);
+        assert!(watches.roots[0].deferred);
+        assert!(watches.due(watches.now()).is_empty(), "not walked again");
+
+        gate.open();
+        until_ready(&watches);
+        assert!(watches.sync(&targets, &shared).is_empty());
+        assert_eq!(watches.due(watches.now()), targets, "walked once armed");
+        let walk = walked(&mut watches, &targets, &shared);
+        watches.sync_after(&targets, walk, &shared);
+        assert!(watches.due(watches.now()).is_empty());
+        assert!(codes(&shared).is_empty());
     }
 
     /// A recovery walk whose watch ended during it earns its wait

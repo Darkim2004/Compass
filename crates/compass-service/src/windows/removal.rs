@@ -42,7 +42,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 /// How long a removal's callback waits for the root's watch to close
 /// before it lets the removal go on (which then fails, as it did before
 /// #104). The wait is per callback: with one guard per root, a volume with
-/// several watched roots may take this long for each.
+/// several watched roots may take this long for each. It is not bounded
+/// when no closer thread can be started: the watch is then closed in place,
+/// for as long as that takes.
 pub(super) const RELEASE_WAIT: Duration = Duration::from_secs(5);
 
 /// What the root's current guard was told of its volume's removal.
