@@ -1809,7 +1809,13 @@ impl Scanner {
                     "was not removed after all"
                 }
             ));
-            self.watches.renew(&unit.roots);
+            self.watches.renew(&unit.roots, &self.shared);
+            // Scanned once released below, whether or not its removal's
+            // signal was taken in yet: its watch was released meanwhile.
+            self.held.insert(unit.key.clone());
+            if let Ok(mut state) = self.shared.write() {
+                state.await_probe(&unit.key);
+            }
         }
     }
 
@@ -5229,6 +5235,15 @@ mod tests {
     /// scanned once, which reads what changed while it was not watched.
     #[test]
     fn a_removal_that_fails_has_the_drive_watched_again_and_scanned() {
+        // The signals taken in before the poll that finds the volume, or
+        // both actions before the scanner looks, with a poll due: then the
+        // poll comes first.
+        for signals_first in [true, false] {
+            failed_removal(signals_first);
+        }
+    }
+
+    fn failed_removal(signals_first: bool) {
         let temp = TempDir::new();
         let (mut scanner, shared, volume) = scanned_root(&temp);
         let key = scanner.units[0].key.clone();
@@ -5242,14 +5257,18 @@ mod tests {
         scanner
             .watches
             .notify_removal(&root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
-        scanner.take_in(None, &mut journals, &mut scan);
-        assert_eq!(scan, None);
-        assert!(scanner.held.contains(&key));
-
+        if signals_first {
+            scanner.take_in(None, &mut journals, &mut scan);
+            assert_eq!(scan, None);
+            assert!(scanner.held.contains(&key));
+        }
         let changes = scanner.attached.observe(as_it_is(&volume));
         scanner.take_in(Some(changes), &mut journals, &mut scan);
         assert_eq!(scan, Some(Plan::Units(BTreeSet::from([key.clone()]))));
         assert!(!scanner.watches.leaving(std::slice::from_ref(&root)));
+        let (codes, complete) = outstanding(&shared);
+        assert_eq!(codes, [code::WATCH_EVENTS_LOST], "the gap is told");
+        assert!(!complete);
         scanner.hold_back(&mut scan);
         scanner
             .rebuild(scan.take().unwrap(), journals, None)

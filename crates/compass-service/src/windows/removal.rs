@@ -230,25 +230,29 @@ impl Cell {
     /// own: `unwatch` returns once its directory handle is closed, which
     /// may take long.
     fn close(cell: &Arc<Self>, watcher: RecommendedWatcher) {
-        let (give, take) = mpsc::channel::<RecommendedWatcher>();
-        let _ = give.send(watcher);
-        let closer = Arc::clone(cell);
+        // Shared with the thread, so that it comes back if the thread
+        // cannot be started.
+        let slot = Arc::new(Mutex::new(Some(watcher)));
+        let (closer, held) = (Arc::clone(cell), Arc::clone(&slot));
         let spawned = std::thread::Builder::new()
             .name("compass-watch-close".into())
             .spawn(move || {
-                if let Ok(watcher) = take.recv() {
+                let taken = held.lock().unwrap_or_else(PoisonError::into_inner).take();
+                if let Some(watcher) = taken {
                     closer.closed(watcher);
                 }
             });
         if let Err(err) = spawned {
-            // The closure, and the receiver with it, came back dropped:
-            // the watcher is with the sender's channel no more. It was
-            // dropped with it, which stops the watch in the background.
+            // Closed here then, so that the root is never idle while the
+            // handle may still be open.
             log::warn(&format!(
-                "cannot start a thread to close the watch of {}: {err}",
+                "cannot start a thread to close the watch of {}: {err}; it is closed in place",
                 cell.root.display()
             ));
-            cell.done_closing();
+            let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(watcher) = taken {
+                cell.closed(watcher);
+            }
         }
     }
 
@@ -649,37 +653,57 @@ impl Drop for Guard {
     }
 }
 
+/// Open `path` with no sharing at all, once: this fails while any other
+/// handle is open on it, this process's watches and guards included.
+#[cfg(test)]
+pub(super) fn open_alone_once(path: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+    let name = wide(path);
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ,
+            0,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    drop(Handle(handle));
+    Ok(())
+}
+
+/// `open_alone_once`, tried again for up to 2 s while it fails with a
+/// sharing violation: another process (an antivirus) may open a new folder
+/// for a moment, while a handle left open here stays open.
+#[cfg(test)]
+pub(super) fn open_alone(path: &Path) -> std::io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match open_alone_once(path) {
+            Err(err)
+                if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::windows::test_support::TempDir;
     use notify::RecursiveMode;
     use std::sync::atomic::Ordering;
-    use windows_sys::Win32::Foundation::GENERIC_READ;
-
-    /// Whether `path` can be opened with no sharing at all: only when no
-    /// other handle is open on it (this process's watches and guards
-    /// included).
-    fn openable_alone(path: &Path) -> bool {
-        let name = wide(path);
-        // SAFETY: `name` is NUL-terminated and outlives the call.
-        let handle = unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                GENERIC_READ,
-                0,
-                std::ptr::null(),
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS,
-                std::ptr::null_mut(),
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        drop(Handle(handle));
-        true
-    }
 
     fn armed(cell: &Arc<Cell>, generation: u64) -> Arc<Trouble> {
         assert_eq!(cell.begin_arm(generation), Arm::Ready);
@@ -707,10 +731,10 @@ mod tests {
         let cell = Cell::new(&root, sender);
         let guard = Guard::new(&cell, 7).expect("a guard on a temporary folder");
         let trouble = armed(&cell, 1);
-        assert!(!openable_alone(&root), "watched and guarded");
+        assert!(open_alone_once(&root).is_err(), "watched and guarded");
 
         guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
-        assert!(openable_alone(&root), "both handles closed on return");
+        open_alone(&root).expect("both handles closed on return");
         assert_eq!(cell.phase(), Phase::Leaving);
         assert_ne!(trouble.word(), 0, "the gap is recorded");
         assert_eq!(cell.begin_arm(2), Arm::Leaving, "nothing is armed");
@@ -742,10 +766,10 @@ mod tests {
         armed(&cell, 1);
         guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
         assert_eq!(cell.phase(), Phase::Active);
-        assert!(!openable_alone(&root));
+        assert!(open_alone_once(&root).is_err());
         guard.act(CM_NOTIFY_ACTION_DEVICEREMOVEPENDING);
         assert_eq!(cell.phase(), Phase::Leaving);
-        assert!(openable_alone(&root));
+        open_alone(&root).expect("no handle left open");
     }
 
     /// A removal that comes while a watch is being opened waits for it: the
@@ -780,7 +804,7 @@ mod tests {
         watcher.watch(&root, RecursiveMode::Recursive).unwrap();
         assert!(!cell.finish_arm(1, watcher, Arc::default()));
         callback.join().unwrap();
-        assert!(openable_alone(&root), "closed before the callback returned");
+        open_alone(&root).expect("closed before the callback returned");
         assert!(!cell.busy());
     }
 
@@ -836,7 +860,7 @@ mod tests {
                 Err(_) => panic!("the close never finished"),
             }
         }
-        assert!(openable_alone(&root));
+        open_alone(&root).expect("no handle left open");
         assert_eq!(cell.begin_arm(2), Arm::Ready);
     }
 
@@ -866,7 +890,7 @@ mod tests {
         drop(new);
         cell.retire_current();
         assert!(cell.wait_idle(Instant::now() + Duration::from_secs(10)));
-        assert!(openable_alone(&root), "the kept context holds no handle");
+        open_alone(&root).expect("the kept context holds no handle");
     }
 
     #[test]
