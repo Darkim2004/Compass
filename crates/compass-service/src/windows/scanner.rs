@@ -1,7 +1,7 @@
 //! The indexing worker: full scans, journal polling and watcher updates.
 
 use super::config::Roots;
-use super::delta::{rescan_into, Delta};
+use super::delta::{rescan_into, settle_unreached, Delta};
 use super::drives::{Attached, Change, Fingerprint, Found, Verdict, DRIVE_POLL_INTERVAL};
 use super::journal::{record_journal_counts, replay_journal, Interrupted, VolumeJournal};
 use super::parked;
@@ -2631,6 +2631,11 @@ fn watched_delta(changed_paths: &[PathBuf], scope: &Scope) -> Option<Delta> {
         if scope.cancelled() {
             return None;
         }
+        // Before the path is read: a read of it goes through a link put
+        // above it since the watch reported it (issue #126).
+        if settle_unreached(&path, scope, &mut delta) {
+            continue;
+        }
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 delta.remove(&path);
@@ -2681,7 +2686,7 @@ mod tests {
     use super::*;
     use crate::windows::drives::Probed;
     use crate::windows::state::State;
-    use crate::windows::test_support::{rename_with_retry, TempDir};
+    use crate::windows::test_support::{junction, rename_with_retry, TempDir};
     use crate::windows::units::units_of;
     use crate::windows::watch::{Stage, RECOVERY_RETRY};
     use compass_core::{SearchRequest, Store};
@@ -4333,6 +4338,150 @@ mod tests {
         scanner.retry_unreadable(None);
         assert_eq!(found(&shared), 0);
         assert_eq!(unreadable(), 0);
+    }
+
+    /// A scanned watched root holding `a\b\x.txt` and `here.txt`, with a
+    /// folder `outside` beside it that holds `b\leak.txt`.
+    fn scanned_nested_root(temp: &TempDir) -> (Scanner, SharedState, PathBuf) {
+        let outside = temp.0.join("outside");
+        std::fs::create_dir_all(outside.join("b")).unwrap();
+        std::fs::write(outside.join("b").join("leak.txt"), "x").unwrap();
+        std::fs::write(outside.join("b").join("inside.txt"), "x").unwrap();
+        std::fs::write(outside.join("inside.txt"), "x").unwrap();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(root.join("a").join("b")).unwrap();
+        std::fs::write(root.join("a").join("b").join("x.txt"), "x").unwrap();
+        let (scanner, shared, volume) = scanned_root(temp);
+        assert_eq!(found_complete(&shared, &["x.txt", "leak.txt"]), [1, 0]);
+        (scanner, shared, volume)
+    }
+
+    /// Replace `root\a` by a junction to `target`, the real folder kept
+    /// aside as `moved`.
+    fn replace_a_with_a_junction(temp: &TempDir, target: &Path) {
+        let a = temp.0.join("root").join("a");
+        rename_with_retry(&a, temp.0.join("moved")).unwrap();
+        junction(&a, target);
+    }
+
+    /// Fake that `denied` was found unreadable and is due for a retry.
+    fn due_as_denied(scanner: &mut Scanner, shared: &SharedState, denied: &Path) {
+        let condition = Condition::warning(code::SCAN_ACCESS_DENIED, "access denied")
+            .with_path(denied.display().to_string());
+        {
+            let mut state = shared.write().unwrap();
+            let index = state.index_cell();
+            state.finish_full_scan(crate::windows::state::FullScan {
+                index,
+                scanned: Vec::new(),
+                whole: false,
+                unreadable: vec![condition],
+                rescan_reason: None,
+                awaiting: Vec::new(),
+            });
+        }
+        assert_eq!(shared.read().unwrap().unreadable_paths().len(), 1);
+        let key = compass_core::path_identity_key(&denied.display().to_string());
+        scanner.unreadable.paths.insert(key, Instant::now());
+    }
+
+    /// A link a watch reports below a watched root is indexed as the entry
+    /// it is, as a full scan lists it, and not walked into: what its
+    /// target holds is out of scope (issue #126).
+    #[test]
+    fn a_link_reported_by_a_watch_is_indexed_without_its_target() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, _volume) = scanned_root(&temp);
+        let root = scanner.units[0].roots[0].clone();
+        let outside = temp.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("insidejunction.txt"), "x").unwrap();
+        let link = root.join("linkjunction");
+        junction(&link, &outside);
+
+        scanner.apply_watched(std::slice::from_ref(&link));
+        assert_eq!(
+            found_complete(&shared, &["linkjunction", "insidejunction.txt"]),
+            [1, 0]
+        );
+    }
+
+    /// A path a watch reported before a folder above it became a link is
+    /// not in the root any more: it is removed, and nothing is read through
+    /// the link (issue #126).
+    #[test]
+    fn a_path_reported_below_a_folder_that_became_a_link_is_removed() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, _volume) = scanned_nested_root(&temp);
+        let reported = scanner.units[0].roots[0].join("a").join("b");
+        replace_a_with_a_junction(&temp, &temp.0.join("outside"));
+
+        scanner.apply_watched(std::slice::from_ref(&reported));
+        assert_eq!(found_complete(&shared, &["leak.txt", "x.txt"]), [0, 0]);
+    }
+
+    /// The link above the reported path is ruled out before the path is
+    /// read: here the read fails with something other than not found, which
+    /// would otherwise be a condition on the path (issue #126).
+    #[test]
+    fn a_link_above_a_path_is_ruled_out_before_the_path_is_read() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, _volume) = scanned_nested_root(&temp);
+        let a = scanner.units[0].roots[0].join("a");
+        let reported = a.join("b");
+        // A junction to itself: reading what is below it cannot be resolved.
+        let moved = temp.0.join("moved");
+        rename_with_retry(&a, &moved).unwrap();
+        junction(&a, &a);
+        let error = std::fs::symlink_metadata(&reported).unwrap_err();
+        assert_ne!(error.kind(), std::io::ErrorKind::NotFound, "{error:?}");
+        assert!(std::fs::symlink_metadata(&a).is_ok());
+
+        scanner.apply_watched(std::slice::from_ref(&reported));
+        assert_eq!(found_complete(&shared, &["x.txt"]), [0]);
+    }
+
+    /// A path denied to the service and replaced by a link is read again as
+    /// the link it is, not followed, and no longer denied; what the index
+    /// held below it from before goes, as a walk of the root lists the link
+    /// alone (issue #126).
+    #[test]
+    fn a_denied_path_replaced_by_a_link_is_indexed_without_its_target() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, volume) = scanned_nested_root(&temp);
+        let root = scanner.units[0].roots[0].clone();
+        let denied = root.join("denied");
+        std::fs::create_dir_all(&denied).unwrap();
+        std::fs::write(denied.join("earlier.txt"), "x").unwrap();
+        scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+        assert_eq!(found_complete(&shared, &["earlier.txt"]), [1]);
+        due_as_denied(&mut scanner, &shared, &denied);
+        std::fs::remove_dir_all(&denied).unwrap();
+        junction(&denied, &temp.0.join("outside"));
+
+        scanner.attached.observe(as_it_is(&volume));
+        scanner.retry_unreadable(None);
+        assert!(shared.read().unwrap().unreadable_paths().is_empty());
+        assert_eq!(
+            found_complete(&shared, &["denied", "inside.txt", "earlier.txt"]),
+            [1, 0, 0]
+        );
+    }
+
+    /// The same when the folder above the denied path became the link
+    /// (issue #126).
+    #[test]
+    fn a_denied_path_below_a_folder_that_became_a_link_is_settled_unread() {
+        let temp = TempDir::new();
+        let (mut scanner, shared, volume) = scanned_nested_root(&temp);
+        let denied = scanner.units[0].roots[0].join("a").join("b");
+        due_as_denied(&mut scanner, &shared, &denied);
+        replace_a_with_a_junction(&temp, &temp.0.join("outside"));
+
+        scanner.attached.observe(as_it_is(&volume));
+        scanner.retry_unreadable(None);
+        assert!(shared.read().unwrap().unreadable_paths().is_empty());
+        assert_eq!(found_complete(&shared, &["inside.txt", "x.txt"]), [0, 0]);
     }
 
     /// A unit kept in the store while a probe has yet to tell what happened

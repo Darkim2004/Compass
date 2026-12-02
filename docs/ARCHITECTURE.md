@@ -671,7 +671,10 @@ stays. The open itself, what it lists and the fallback are as before (issue
 elsewhere, which the walk does not detect (#120).
 
 - **It does not follow symlinks or junctions** below a root (a root that is
-  itself a link to a directory is followed), and excluded subtrees are pruned
+  itself a link to a directory is followed). A walk that starts below a
+  root, `scan_below_root`, keeps that rule: when its start is a link, the
+  start is reported as an entry and nothing below it is walked, as a walk of the
+  root lists it (issue #126). Excluded subtrees are pruned
   before being entered (exclusions are compared as lexically absolute paths,
   ignoring case; only directories with an exclusion below them check their
   entries at all).
@@ -1271,8 +1274,21 @@ file. A directory's upsert settles nothing, since it reads the directory's
 own metadata, not what is in it, which is what its conditions are about.
 `apply_delta` logs `<path> can be read again` (or `<path> no longer exists`)
 for each denied path it settles. `finish` converts it into `DeltaParts` for
-application. `rescan_into(path)` marks the path rescanned, then
-walks a subtree and upserts everything in it, recording what it could not read
+application. `rescan_into(path)` reads a path that a watch reported, that a
+journal record moved, or whose denial is retried. It reads the path as a walk of its
+root would reach it (issue #126). `settle_unreached` first reads every folder
+between the deepest root the path is under and the path, by
+`Scope::link_above`. A link among them means the root's walk lists that link
+and stops there, so the path is removed. A folder that is gone also removes
+it, and one that cannot be read is an issue for the path; in each case
+nothing is walked. `watched_delta` runs the same check before it reads the
+reported path itself, which would go through the link. Otherwise
+`rescan_into` marks the path rescanned, then
+walks the subtree with `Scope::walk_from` (a configured root follows its own
+link; any other start that is a link is upserted as an entry, not walked,
+with whatever the index held below it removed first, since the retry of a
+denied path does not remove before reading) and upserts everything in it,
+recording what it could not read
 as one summarized path issue: a condition for the path with the first
 message and a count of the others, `scan.access_denied` only when every one
 was denied (that code is saved as recovery state and retried on its own, §7.3)
@@ -1284,6 +1300,12 @@ exclusions) plus the stop flag.
 - `contains(path)` is the in-scope test; `walk(roots)` is the scoped,
   cancellable directory walk, `walk_into` the same walk handing each entry to
   a callback, and `walk_with_refs` that walk reporting file references.
+  `walk_from(start)` walks one path at or below a root: a configured root
+  follows its own link, and any other start goes through `scan_below_root`.
+  `link_above(path)` gives the first link between the deepest root `path`
+  is under and `path` (issue #126). A link put there after that check, or
+  at the start between its check and the walk's open, is still followed:
+  that is the walker's race (#120).
 - `OwnedScope` is the worker's owned copy that lends out `Scope`s.
 - The path helpers `identity`, `path_eq`, `path_is_under` and
   `remove_key_subtree` all compare by identity key, so they agree with the
