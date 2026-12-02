@@ -2720,6 +2720,61 @@ mod windows {
             path.file_name().unwrap().to_string_lossy().into_owned()
         }
 
+        /// A buffer of journal records ends wherever the records fill it,
+        /// so it can end between the two records of a rename (issue #96).
+        /// Renames with long names fill some twenty buffers; a boundary
+        /// falls after an old-name record about once in three.
+        #[test]
+        #[ignore = "requires an administrator and a local NTFS temporary directory"]
+        fn live_journal_buffer_can_end_inside_a_rename() {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!("compass-split-{nonce}"));
+            std::fs::create_dir_all(&root).unwrap();
+            let result = (|| -> anyhow::Result<()> {
+                let start = crate::query_usn_cursor(&root)?;
+                let padding = "n".repeat(150);
+                let mut current = root.join(format!("{padding}-0"));
+                std::fs::write(&current, "x")?;
+                let id = crate::file_reference_number(&current)?;
+                for step in 1..=20_000 {
+                    let next = root.join(format!("{padding}-{step}"));
+                    std::fs::rename(&current, &next)?;
+                    current = next;
+                }
+                let end = crate::query_usn_cursor(&root)?;
+                let mut cursor = start;
+                let (mut buffers, mut splits) = (0, 0);
+                let mut ended_on_old_name = false;
+                while cursor.next_usn < end.next_usn {
+                    let changes = crate::replay_usn_journal(&root, &mut cursor)?;
+                    buffers += 1;
+                    let ours: Vec<_> = changes
+                        .iter()
+                        .filter(|change| change.file_reference_number == id)
+                        .collect();
+                    if ended_on_old_name
+                        && ours.first().is_some_and(|change| {
+                            change.reason & crate::usn_reason::RENAME_NEW_NAME != 0
+                        })
+                    {
+                        splits += 1;
+                    }
+                    ended_on_old_name = ours.last().is_some_and(|change| {
+                        change.reason & crate::usn_reason::RENAME_OLD_NAME != 0
+                            && change.reason & crate::usn_reason::RENAME_NEW_NAME == 0
+                    });
+                }
+                eprintln!("{buffers} buffers, {splits} ended inside a rename");
+                anyhow::ensure!(splits > 0, "no buffer of {buffers} ended inside a rename");
+                Ok(())
+            })();
+            std::fs::remove_dir_all(&root).unwrap();
+            result.unwrap();
+        }
+
         #[test]
         #[ignore = "requires an administrator and a local NTFS temporary directory"]
         fn live_ntfs_enumeration_and_journal() {

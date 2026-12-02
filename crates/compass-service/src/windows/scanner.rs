@@ -1328,9 +1328,7 @@ impl Scanner {
                 // could carry on from, if the volume turns out to have gone:
                 // kept, and parked then, as for a batch that could not be
                 // confirmed.
-                if !journal.saved_mid_rename() {
-                    self.persistence.keep(&unit, &self.units);
-                }
+                self.persistence.keep(&unit, &self.units);
                 live.forget_volume(journal.volume_id());
             }
             for root in &unit.roots {
@@ -1461,16 +1459,16 @@ impl Scanner {
             .map(|at| journals.remove(at));
         let missing = self.attached.leave(&unit);
         // Kept to resume from when it comes back, if a start could resume
-        // it: followed through its journal, nothing outstanding on it, and
-        // no rename half read, whose origin only the journal in memory
-        // knows (#96). A unit kept in the store (`Persistence::keep`: a
+        // it: followed through its journal and nothing outstanding on it (a
+        // rename half read is saved with its position, #96). A unit kept in
+        // the store (`Persistence::keep`: a
         // journal batch that could not be confirmed, a unit the start could
         // not tell, or found changed) is there at a position a start could
         // carry on from, if the store still says so: as it was saved,
         // whatever is due on it live, when nothing of it is live
         // (`unloaded`).
         let note = match (&journal, self.shared.read()) {
-            (Some(journal), Ok(state)) if !journal.has_pending_rename() => unit_notes(
+            (Some(journal), Ok(state)) => unit_notes(
                 std::slice::from_ref(&unit),
                 &self.coverage.exclusions,
                 self.ntfs_enabled,
@@ -1590,10 +1588,6 @@ impl Scanner {
                 now_unix(),
             )
             .ok_or(None)?;
-        let cursor = UsnCursor {
-            journal_id: parked.checkpoint.journal_id,
-            next_usn: parked.checkpoint.next_usn,
-        };
         // A refusal keeps the file: the journal and the identity are read
         // apart, and what changed in between may not last. Age, the budget
         // and the volume's next parking delete it.
@@ -1753,7 +1747,7 @@ impl Scanner {
         // that cannot be confirmed keeps it again (`batch_unconfirmed`).
         self.persistence.release(&unit.key);
         self.unloaded.remove(&unit.key);
-        Ok(VolumeJournal::resumed(volume, cursor, tree))
+        Ok(VolumeJournal::resumed(volume, &checkpoint, tree))
     }
 
     /// The guard of the watched `root` was told of its drive's removal
@@ -1907,10 +1901,8 @@ impl Scanner {
             journal.volume().display()
         ));
         self.suspended.remove(&key);
-        if !journal.saved_mid_rename() {
-            if let Some(unit) = self.units.iter().find(|unit| unit.key == key) {
-                self.persistence.keep(unit, &self.units);
-            }
+        if let Some(unit) = self.units.iter().find(|unit| unit.key == key) {
+            self.persistence.keep(unit, &self.units);
         }
         if let Ok(mut state) = self.shared.write() {
             state.await_probe(&key);
@@ -2532,7 +2524,7 @@ fn resume_unit(
         .map_err(|_| Some("its saved file names cannot be read"))?
         // Stopping.
         .ok_or(None)?;
-    Ok(VolumeJournal::resumed(volume, cursor, tree))
+    Ok(VolumeJournal::resumed(volume, checkpoint, tree))
 }
 
 /// The volume keys of the journals (`keys`, in order) that a poll read to
@@ -2879,6 +2871,7 @@ mod tests {
                 root_id: 5,
                 journal_id: journal_of(letter),
                 next_usn: 64,
+                renames: Vec::new(),
             })
             .collect();
         let entries = letters
@@ -3086,6 +3079,7 @@ mod tests {
                 root_id: 5,
                 journal_id: 10 + u64::from(*n),
                 next_usn: 64,
+                renames: Vec::new(),
             })
             .collect();
         let entries = saved
@@ -3194,6 +3188,7 @@ mod tests {
             root_id: 5,
             journal_id: 11,
             next_usn: 64,
+            renames: Vec::new(),
         };
         let here = Found::Mounted(volume_numbered(1, 11));
         let recreated = Found::Mounted(volume_numbered(1, 12));
@@ -4084,6 +4079,7 @@ mod tests {
                 root_id: 5,
                 journal_id: 1,
                 next_usn: 64,
+                renames: Vec::new(),
             }],
             &UnitNotes::from([(
                 unit.key.clone(),
@@ -4176,6 +4172,7 @@ mod tests {
                 root_id: 5,
                 journal_id: 1,
                 next_usn: 64,
+                renames: Vec::new(),
             }],
             &UnitNotes::from([(
                 key.clone(),
@@ -4628,6 +4625,7 @@ mod tests {
             root_id: 5,
             journal_id: 3,
             next_usn: 96,
+            renames: Vec::new(),
         };
         scanner
             .persistence

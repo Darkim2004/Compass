@@ -500,12 +500,13 @@ fn parse_attribute_filter(value: &str) -> Result<AttributeFilter> {
     })
 }
 
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
 
 /// How far a volume's change journal has been applied to the stored
 /// entries. It is saved in the same transaction as the changes it covers,
 /// so after any interruption the store holds a consistent state to resume
-/// from: entries, file names and position all as of the same record.
+/// from: entries, file names, position and renames under way all as of the
+/// same record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
     /// Names the volume. The caller chooses the form and looks it up by it.
@@ -516,6 +517,11 @@ pub struct Checkpoint {
     pub journal_id: u64,
     /// The first journal record not yet applied.
     pub next_usn: i64,
+    /// The renames under way at `next_usn`, in increasing order of file ID:
+    /// each file whose old-name record was applied and whose new-name record
+    /// was not, with the name it is renamed from. Only the old-name record
+    /// says which name that is, and it is not read again (issue #96).
+    pub renames: Vec<(u64, FileName)>,
 }
 
 /// One name of a file on a volume: the directory holding it, by file ID,
@@ -734,7 +740,8 @@ impl Store {
         if version < SCHEMA_VERSION {
             // Version 1 keyed rows by the raw path, so its rows cannot satisfy
             // the identity-key invariant; version 2 had no volume state. Version 3 had no
-            // recovery state. The cache is rebuilt by the next scan.
+            // recovery state. Version 4 had no renames under way (issue #96). The cache
+            // is rebuilt by the next scan.
             connection.execute_batch(
                 "BEGIN IMMEDIATE;
                  DROP INDEX IF EXISTS entries_name_idx;
@@ -743,6 +750,7 @@ impl Store {
                  DROP TABLE IF EXISTS names;
                  DROP TABLE IF EXISTS meta;
                  DROP TABLE IF EXISTS recovery;
+                 DROP TABLE IF EXISTS renames;
                  CREATE TABLE entries (
                     key TEXT PRIMARY KEY NOT NULL,
                     path TEXT NOT NULL,
@@ -779,7 +787,15 @@ impl Store {
                     code TEXT NOT NULL,
                     message TEXT NOT NULL
                  ) WITHOUT ROWID;
-                 PRAGMA user_version = 4;
+                 CREATE TABLE renames (
+                    volume TEXT NOT NULL,
+                    id INTEGER NOT NULL,
+                    parent INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    is_unicode INTEGER NOT NULL,
+                    PRIMARY KEY (volume, id)
+                 ) WITHOUT ROWID;
+                 PRAGMA user_version = 5;
                  COMMIT;",
             )?;
         }
@@ -935,7 +951,7 @@ impl Store {
                     )?;
                 }
             }
-            for table in ["volumes", "names"] {
+            for table in ["volumes", "names", "renames"] {
                 transaction.execute(
                     &format!(
                         "INSERT INTO exported.{table} SELECT * FROM main.{table} WHERE volume = ?1"
@@ -1049,7 +1065,10 @@ impl Store {
                         OR typeof(next_usn) != 'integer')
                  + (SELECT COUNT(*) FROM exported.recovery
                      WHERE typeof(path) != 'text' OR typeof(severity) != 'text'
-                        OR typeof(code) != 'text' OR typeof(message) != 'text')",
+                        OR typeof(code) != 'text' OR typeof(message) != 'text')
+                 + (SELECT COUNT(*) FROM exported.renames
+                     WHERE typeof(id) != 'integer' OR typeof(parent) != 'integer'
+                        OR typeof(name) != 'text' OR typeof(is_unicode) != 'integer')",
                 [],
                 |row| row.get(0),
             )?;
@@ -1062,8 +1081,9 @@ impl Store {
                 delete_subtree_in(&transaction, root)?;
             }
             transaction.execute("DELETE FROM main.names WHERE volume = ?1", [&volume])?;
+            transaction.execute("DELETE FROM main.renames WHERE volume = ?1", [&volume])?;
             if letter.is_none() {
-                for table in ["entries", "recovery", "volumes", "names"] {
+                for table in ["entries", "recovery", "volumes", "names", "renames"] {
                     transaction.execute(
                         &format!(
                             "INSERT OR REPLACE INTO main.{table} SELECT * FROM exported.{table}"
@@ -1094,6 +1114,9 @@ impl Store {
                     "INSERT OR REPLACE INTO main.names
                      SELECT ?1 || substr(volume, 2), id, position, parent, name, is_unicode
                      FROM exported.names",
+                    "INSERT OR REPLACE INTO main.renames
+                     SELECT ?1 || substr(volume, 2), id, parent, name, is_unicode
+                     FROM exported.renames",
                 ] {
                     transaction.execute(copy, [&lower])?;
                 }
@@ -1118,18 +1141,10 @@ impl Store {
             "{} has schema version {version}, not {SCHEMA_VERSION}",
             path.to_string_lossy()
         );
-        let checkpoint = connection.query_row(
-            "SELECT volume, root_id, journal_id, next_usn FROM volumes",
-            [],
-            |row| {
-                Ok(Checkpoint {
-                    volume: row.get(0)?,
-                    root_id: row.get::<_, i64>(1)? as u64,
-                    journal_id: row.get::<_, i64>(2)? as u64,
-                    next_usn: row.get(3)?,
-                })
-            },
-        )?;
+        let checkpoint = read_checkpoints(&connection)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("{} holds no volume", path.to_string_lossy()))?;
         let mut statement = connection.prepare("SELECT key, value FROM meta ORDER BY key")?;
         let meta = statement
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -1184,7 +1199,7 @@ impl Store {
         let transaction = self.connection.transaction()?;
         transaction.execute_batch(
             "DELETE FROM entries; DELETE FROM volumes; DELETE FROM names; DELETE FROM meta;
-             DELETE FROM recovery;",
+             DELETE FROM recovery; DELETE FROM renames;",
         )?;
         let (count, name_bytes) = insert_entries(&transaction, entries)?;
         write_meta(
@@ -1432,6 +1447,7 @@ impl Store {
         }
         transaction.execute("DELETE FROM volumes WHERE volume = ?1", [volume])?;
         transaction.execute("DELETE FROM names WHERE volume = ?1", [volume])?;
+        transaction.execute("DELETE FROM renames WHERE volume = ?1", [volume])?;
         write_meta(&transaction, meta)?;
         transaction.commit()?;
         Ok(())
@@ -1439,18 +1455,7 @@ impl Store {
 
     /// The saved checkpoint of every volume.
     pub fn checkpoints(&self) -> Result<Vec<Checkpoint>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT volume, root_id, journal_id, next_usn FROM volumes ORDER BY volume")?;
-        let rows = statement.query_map([], |row| {
-            Ok(Checkpoint {
-                volume: row.get(0)?,
-                root_id: row.get::<_, i64>(1)? as u64,
-                journal_id: row.get::<_, i64>(2)? as u64,
-                next_usn: row.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        read_checkpoints(&self.connection)
     }
 
     /// Hand every saved name of every file on `volume` to `visit`, with the
@@ -1562,7 +1567,66 @@ fn write_checkpoint(transaction: &Transaction<'_>, checkpoint: &Checkpoint) -> R
             checkpoint.journal_id as i64,
             checkpoint.next_usn
         ])?;
+    transaction
+        .prepare_cached("DELETE FROM renames WHERE volume = ?1")?
+        .execute([&checkpoint.volume])?;
+    let mut insert = transaction.prepare_cached(
+        "INSERT INTO renames (volume, id, parent, name, is_unicode) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for (id, from) in &checkpoint.renames {
+        insert.execute(params![
+            checkpoint.volume,
+            *id as i64,
+            from.parent as i64,
+            from.name,
+            from.unicode
+        ])?;
+    }
     Ok(())
+}
+
+/// Every checkpoint `connection` holds, in order of volume, each with its
+/// renames under way.
+fn read_checkpoints(connection: &Connection) -> Result<Vec<Checkpoint>> {
+    let mut statement = connection
+        .prepare("SELECT volume, root_id, journal_id, next_usn FROM volumes ORDER BY volume")?;
+    let rows = statement.query_map([], |row| {
+        Ok(Checkpoint {
+            volume: row.get(0)?,
+            root_id: row.get::<_, i64>(1)? as u64,
+            journal_id: row.get::<_, i64>(2)? as u64,
+            next_usn: row.get(3)?,
+            renames: Vec::new(),
+        })
+    })?;
+    let mut checkpoints: Vec<Checkpoint> = rows.collect::<rusqlite::Result<_>>()?;
+    let mut statement = connection
+        .prepare("SELECT volume, id, parent, name, is_unicode FROM renames ORDER BY volume, id")?;
+    let renames = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)? as u64,
+            FileName {
+                parent: row.get::<_, i64>(2)? as u64,
+                name: row.get(3)?,
+                unicode: row.get(4)?,
+            },
+        ))
+    })?;
+    for rename in renames {
+        let (volume, id, from) = rename?;
+        if let Some(checkpoint) = checkpoints
+            .iter_mut()
+            .find(|checkpoint| checkpoint.volume == volume)
+        {
+            checkpoint.renames.push((id, from));
+        }
+    }
+    // SQLite orders the IDs as signed integers.
+    for checkpoint in &mut checkpoints {
+        checkpoint.renames.sort_by_key(|(id, _)| *id);
+    }
+    Ok(checkpoints)
 }
 
 fn write_meta(transaction: &Transaction<'_>, meta: &[(&str, &str)]) -> Result<()> {
@@ -1734,6 +1798,12 @@ fn sync_volumes(
         write_checkpoint(transaction, &volume.checkpoint)?;
         sync_names(transaction, volume)?;
     }
+    // Renames under way of volumes that are gone: every volume kept or
+    // written has its checkpoint by now.
+    transaction.execute(
+        "DELETE FROM renames WHERE volume NOT IN (SELECT volume FROM volumes)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -2848,14 +2918,27 @@ mod tests {
     #[test]
     fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
         let mut store = Store::in_memory().unwrap();
+        // A file ID with its top bit set must survive SQLite's signed integers.
+        let high = 0xFFFE_0000_0000_0010u64;
         let checkpoint = Checkpoint {
             volume: "c:".into(),
             root_id: 5,
             journal_id: u64::MAX - 7,
             next_usn: 1_000,
+            // In increasing order of ID taken as unsigned, as replay keeps
+            // them: read back in that order, not SQLite's.
+            renames: vec![
+                (11, file_name(10, "a-before.txt")),
+                (
+                    high,
+                    FileName {
+                        parent: 10,
+                        name: "\u{fffd}-before.bin".into(),
+                        unicode: false,
+                    },
+                ),
+            ],
         };
-        // A file ID with its top bit set must survive SQLite's signed integers.
-        let high = 0xFFFE_0000_0000_0010u64;
         let image = |visit: &mut NameVisitor<'_>| {
             visit(10, 5, "docs", true);
             visit(11, 10, "a.txt", true);
@@ -2896,8 +2979,10 @@ mod tests {
 
         // A batch: one file loses a name, one is gone, one is new; the
         // checkpoint moves; one note changes and the other stays.
+        // The renames under way are replaced: one ended, one began.
         let moved = Checkpoint {
             next_usn: 2_000,
+            renames: vec![(12, file_name(10, "b-before.txt"))],
             ..checkpoint
         };
         store
@@ -2915,7 +3000,7 @@ mod tests {
                 &[("resumable", "0")],
             )
             .unwrap();
-        assert_eq!(store.checkpoints().unwrap(), vec![moved]);
+        assert_eq!(store.checkpoints().unwrap(), vec![moved.clone()]);
         assert_eq!(
             saved_names(&store, "c:"),
             vec![
@@ -2927,6 +3012,26 @@ mod tests {
         assert_eq!(store.meta("resumable").unwrap().as_deref(), Some("0"));
         assert_eq!(store.meta("scope").unwrap().as_deref(), Some("c:"));
         assert_eq!(store.load_entries().unwrap().len(), 1);
+
+        // A batch that ends the last rename under way leaves none.
+        let settled = Checkpoint {
+            next_usn: 3_000,
+            renames: Vec::new(),
+            ..moved
+        };
+        store
+            .apply_checkpointed(
+                &[],
+                &[],
+                &[VolumeChange {
+                    checkpoint: settled.clone(),
+                    files: Vec::new(),
+                }],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(store.checkpoints().unwrap(), vec![settled]);
+        assert_eq!(stored_renames(&store), 0);
 
         // A stopped visit reports that it did not finish.
         let mut seen = 0;
@@ -3132,6 +3237,7 @@ mod tests {
         store
             .forget_volume("d:", &["D:\\".to_owned()], &[])
             .unwrap();
+        assert_eq!(stored_renames(&store), 1);
         store
             .upsert_entries(&[entry("D:/other.txt", "other.txt", Some(3), false, 0)])
             .unwrap();
@@ -3231,10 +3337,13 @@ mod tests {
                 &[],
             )
             .unwrap();
+        // D:'s rename under way went with its checkpoint.
+        assert_eq!(stored_renames(&store), 2);
 
         store
             .import_volume_as(&parked.0, &["F:\\".to_owned()], &[("units", "moved")], 'F')
             .unwrap();
+        assert_eq!(stored_renames(&store), 2);
         let entries = store.load_entries().unwrap();
         let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
         assert_eq!(paths, ["C:/a.txt", "F:/", "F:/w", "F:/w/b.txt"]);
@@ -3662,13 +3771,24 @@ mod tests {
         )
     }
 
+    /// A checkpoint with a rename under way whose name tells the position,
+    /// so that a checkpoint saved at another position compares unequal.
     fn checkpoint(volume: &str, next_usn: i64) -> Checkpoint {
         Checkpoint {
             volume: volume.into(),
             root_id: 5,
             journal_id: 9,
             next_usn,
+            renames: vec![(11, file_name(10, &format!("before-{next_usn}.txt")))],
         }
+    }
+
+    /// How many renames under way the store holds, of any volume.
+    fn stored_renames(store: &Store) -> i64 {
+        store
+            .connection
+            .query_row("SELECT COUNT(*) FROM renames", [], |row| row.get(0))
+            .unwrap()
     }
 
     /// Names as `(file, parent, name)`, handed over in the order given.
@@ -3750,8 +3870,9 @@ mod tests {
         save(&mut store);
         let before = rows_changed(&store);
         save(&mut store);
-        // Only the checkpoint is upserted unconditionally.
-        assert_eq!(rows_changed(&store) - before, 1);
+        // Only the checkpoint is upserted unconditionally, and its rename
+        // under way written again (deleted and inserted).
+        assert_eq!(rows_changed(&store) - before, 1 + 2);
     }
 
     #[test]
@@ -3806,9 +3927,10 @@ mod tests {
             )
             .unwrap();
         // 11: delete 2, insert 1. 12: delete 1, insert 2. 13: delete 1.
-        // 14: insert 1. Volume d: its name and its checkpoint. The
-        // checkpoint of c:.
-        assert_eq!(rows_changed(&store) - before, 3 + 3 + 1 + 1 + 2 + 1);
+        // 14: insert 1. Volume d: its name, its checkpoint and its rename
+        // under way. The checkpoint of c: and its rename under way, deleted
+        // and inserted.
+        assert_eq!(rows_changed(&store) - before, 3 + 3 + 1 + 1 + 3 + 3);
         assert_eq!(
             saved_names(&store, "c:"),
             expected_names(&[

@@ -1147,6 +1147,7 @@ mod tests {
             root_id: 5,
             journal_id: 2,
             next_usn: 64,
+            renames: Vec::new(),
         };
         // In memory: there is no folder to park in.
         let mut persistence = Persistence::new(Store::in_memory().unwrap());
@@ -1242,6 +1243,7 @@ mod tests {
                 root_id: 5,
                 journal_id: 2,
                 next_usn: 64,
+                renames: Vec::new(),
             }],
             &units,
         );
@@ -1325,6 +1327,7 @@ mod tests {
                 root_id: 5,
                 journal_id,
                 next_usn: 64,
+                renames: Vec::new(),
             },
             names: &names,
         };
@@ -1473,6 +1476,7 @@ mod tests {
                 root_id: 5,
                 journal_id: 1,
                 next_usn: 64,
+                renames: Vec::new(),
             },
             names: &names,
         };

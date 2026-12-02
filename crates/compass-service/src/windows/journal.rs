@@ -8,7 +8,8 @@ use super::volume::{Link, Unplaced, VolumeTree};
 use anyhow::{Context, Result};
 use compass_core::condition::code;
 use compass_core::{
-    attribute, Checkpoint, Condition, Entry, NameVisitor, SearchIndex, VolumeChange, VolumeId,
+    attribute, Checkpoint, Condition, Entry, FileName, NameVisitor, SearchIndex, VolumeChange,
+    VolumeId,
 };
 use compass_windows::{
     replay_usn_journal, unreadable, usn_reason, FileIdReader, FileStat, UsnChange, UsnCursor,
@@ -31,14 +32,12 @@ pub(super) struct VolumeJournal {
     /// IDs since the last full scan skipped for non-Unicode names.
     non_unicode: HashSet<u64>,
     /// The name each in-progress rename started from, taken from its
-    /// old-name record until the matching new-name record arrives (possibly
-    /// in a later buffer).
+    /// old-name record until the matching new-name record arrives, possibly
+    /// in a later buffer or after a restart: it is saved with the position
+    /// (issue #96).
     renaming: HashMap<u64, Link>,
     /// The cursor the store holds for this volume, once it holds one.
     saved: Option<UsnCursor>,
-    /// Whether a rename was under way when the store was last given this
-    /// volume's position (`has_pending_rename` as of that save).
-    saved_mid_rename: bool,
 }
 
 impl VolumeJournal {
@@ -52,16 +51,25 @@ impl VolumeJournal {
             non_unicode: HashSet::new(),
             renaming: HashMap::new(),
             saved: None,
-            saved_mid_rename: false,
         }
     }
 
     /// A journal picked up where an earlier run of the host left it: the
-    /// tree and the cursor are the ones the store holds.
-    pub(super) fn resumed(volume: PathBuf, cursor: UsnCursor, mut tree: VolumeTree) -> Self {
+    /// tree, and the position and renames under way of `checkpoint`, are
+    /// the ones the store holds.
+    pub(super) fn resumed(volume: PathBuf, checkpoint: &Checkpoint, mut tree: VolumeTree) -> Self {
         tree.track_changes();
+        let cursor = UsnCursor {
+            journal_id: checkpoint.journal_id,
+            next_usn: checkpoint.next_usn,
+        };
         Self {
             saved: Some(cursor),
+            renaming: checkpoint
+                .renames
+                .iter()
+                .map(|(id, from)| (*id, Link::from_saved(from)))
+                .collect(),
             ..Self::new(volume, cursor, tree)
         }
     }
@@ -96,32 +104,26 @@ impl VolumeJournal {
         journal.continues(&self.cursor)
     }
 
-    /// Whether a rename is under way: its old-name record was read, its
-    /// new-name record not yet. What that origin was is kept only here, so
-    /// a position saved now cannot be carried on from as soundly (#96).
-    pub(super) fn has_pending_rename(&self) -> bool {
-        !self.renaming.is_empty()
-    }
-
-    /// Whether a rename was under way when the store was last given this
-    /// volume's position: the store then holds a position that cannot be
-    /// carried on from as soundly, whatever this journal read since (#96).
-    pub(super) fn saved_mid_rename(&self) -> bool {
-        self.saved_mid_rename
-    }
-
     /// The name the store knows this volume by.
     pub(super) fn volume_key(volume: &Path) -> String {
         identity(volume)
     }
 
-    /// How far the journal has been applied, for the store.
+    /// How far the journal has been applied, with the renames under way
+    /// there, for the store.
     pub(super) fn checkpoint(&self) -> Checkpoint {
+        let mut renames: Vec<(u64, FileName)> = self
+            .renaming
+            .iter()
+            .map(|(id, from)| (*id, from.saved()))
+            .collect();
+        renames.sort_by_key(|(id, _)| *id);
         Checkpoint {
             volume: Self::volume_key(&self.volume),
             root_id: self.tree.root_id(),
             journal_id: self.cursor.journal_id,
             next_usn: self.cursor.next_usn,
+            renames,
         }
     }
 
@@ -136,7 +138,6 @@ impl VolumeJournal {
     /// failing that saves the whole volume later.
     pub(super) fn take_change(&mut self) -> VolumeChange {
         self.saved = Some(self.cursor);
-        self.saved_mid_rename = self.has_pending_rename();
         VolumeChange {
             checkpoint: self.checkpoint(),
             files: self.tree.take_changes(),
@@ -146,7 +147,6 @@ impl VolumeJournal {
     /// The whole volume was just saved as it is now.
     pub(super) fn saved_whole(&mut self) {
         self.saved = Some(self.cursor);
-        self.saved_mid_rename = self.has_pending_rename();
         self.tree.track_changes();
     }
 
@@ -1035,11 +1035,11 @@ mod tests {
         );
     }
 
-    /// Whether a rename was under way is remembered as of the last save,
-    /// whatever was read since: a journal dropped after reading past it
-    /// still says whether the store's position splits a rename (issue #94).
+    /// A batch that ends between the two records of a rename hands the
+    /// rename over with its position, and one that ends it hands over none
+    /// (issue #96).
     #[test]
-    fn a_rename_under_way_is_remembered_as_of_the_last_save() {
+    fn a_rename_under_way_goes_with_the_position() {
         let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
         let roots = vec![root.clone()];
         let mut journal = journal_at(&root);
@@ -1047,14 +1047,92 @@ mod tests {
         let old = directory(moved_id, parent_id, "old", usn_reason::RENAME_OLD_NAME);
         let new = directory(moved_id, parent_id, "new", usn_reason::RENAME_NEW_NAME);
         apply_all(&mut journal, &roots, &[old]);
-        assert!(journal.has_pending_rename() && !journal.saved_mid_rename());
-        journal.take_change();
-        assert!(journal.saved_mid_rename());
-        // Read to the end of the rename, but not saved yet.
+        assert_eq!(
+            journal.take_change().checkpoint.renames,
+            vec![(
+                moved_id,
+                FileName {
+                    parent: parent_id,
+                    name: "old".into(),
+                    unicode: true
+                }
+            )]
+        );
         apply_all(&mut journal, &roots, &[new]);
-        assert!(!journal.has_pending_rename() && journal.saved_mid_rename());
-        journal.take_change();
-        assert!(!journal.saved_mid_rename());
+        assert!(journal.take_change().checkpoint.renames.is_empty());
+    }
+
+    /// A stop between the two records of a rename (issue #96): the old name
+    /// is saved with the position, so the new-name record read after the
+    /// restart renames exactly that name, though the tree never knew it.
+    /// Without it, the file's one known name would have been taken for the
+    /// one renamed, and removed though it still exists.
+    #[test]
+    fn a_rename_split_by_a_restart_renames_the_name_its_old_name_record_gave() {
+        use crate::windows::persistence::{Notes, Persistence};
+        use compass_core::Store;
+
+        // The tree knows only `one\a.txt`; `two\b.txt`, a second name the
+        // scan did not report, is renamed to `two\c.txt`.
+        let (temp, mut journal) = linked_fixture();
+        let a = temp.0.join("one").join("a.txt");
+        let b = temp.0.join("two").join("b.txt");
+        let c = temp.0.join("two").join("c.txt");
+        std::fs::hard_link(&a, &c).unwrap();
+        let roots = vec![temp.0.clone()];
+        let units = unit_notes(&journal, true);
+        let notes = Notes {
+            units: &units,
+            full_scan_unix: Some(42),
+            recovery: &[],
+        };
+        let mut persistence = Persistence::new(Store::in_memory().unwrap());
+
+        // The buffer read before the stop ends with the old-name record.
+        let delta = apply_all(
+            &mut journal,
+            &roots,
+            &[file(FILE, TWO, "b.txt", usn_reason::RENAME_OLD_NAME)],
+        );
+        assert!(delta.is_empty());
+        journal.cursor = UsnCursor {
+            journal_id: 9,
+            next_usn: 2_000,
+        };
+        let index = journal.tree.index_cell();
+        persistence
+            .replace_all(
+                &read_index(&index),
+                std::slice::from_mut(&mut journal),
+                &notes,
+            )
+            .unwrap();
+
+        // The next start resumes from what the store holds.
+        let checkpoint = persistence.saved().unwrap().checkpoints[0].clone();
+        assert_eq!(
+            checkpoint.renames,
+            vec![(
+                FILE,
+                FileName {
+                    parent: TWO,
+                    name: "b.txt".into(),
+                    unicode: true
+                }
+            )]
+        );
+        let tree = saved_tree(&mut persistence, &journal);
+        let mut resumed = VolumeJournal::resumed(journal.volume.clone(), &checkpoint, tree);
+        assert_eq!(resumed.checkpoint(), checkpoint);
+        let parts = apply_all(
+            &mut resumed,
+            &roots,
+            &[file(FILE, TWO, "c.txt", usn_reason::RENAME_NEW_NAME)],
+        )
+        .finish();
+        assert_eq!(removed(&parts), vec![key(&b)]);
+        assert_eq!(upserted(&parts), vec![key(&a), key(&c)]);
+        assert!(resumed.renaming.is_empty());
     }
 
     #[test]
