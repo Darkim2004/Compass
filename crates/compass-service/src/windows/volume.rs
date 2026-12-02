@@ -31,6 +31,20 @@ impl Link {
             unicode,
         }
     }
+
+    /// As the store saves it.
+    pub(super) fn saved(&self) -> FileName {
+        FileName {
+            parent: self.parent,
+            name: self.name.to_string(),
+            unicode: self.unicode,
+        }
+    }
+
+    /// As the store saved it.
+    pub(super) fn from_saved(name: &FileName) -> Self {
+        Self::new(name.parent, &name.name, name.unicode)
+    }
 }
 
 enum Unresolved {

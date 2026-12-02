@@ -172,7 +172,8 @@ replay.
 
 **Persistence** ([§3.5](docs/ARCHITECTURE.md#35-store-the-sqlite-cache)). The
 store is a cache: old schemas are rebuilt, never migrated. A journal batch
-commits entries, names and position together. Raise `SCHEMA_VERSION` for a
+commits entries, names, position and the renames under way there together
+(issue #96). Raise `SCHEMA_VERSION` for a
 schema change and `RESUME_FORMAT` (`scanner.rs`) when a saved index becomes
 unfit to resume from.
 

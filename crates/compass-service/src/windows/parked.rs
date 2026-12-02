@@ -398,6 +398,7 @@ mod tests {
                             root_id: 5,
                             journal_id,
                             next_usn: 0,
+                            renames: Vec::new(),
                         },
                         names: &names,
                     }],
