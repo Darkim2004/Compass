@@ -1,18 +1,17 @@
-//! Windows file discovery and change notification support for Compass.
+//! Windows file discovery and USN change journal support for Compass.
 //! The scan path is portable; volume discovery and USN APIs are Windows-only.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvError, RecvTimeoutError};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::AtomicBool;
+#[cfg(not(windows))]
+use std::sync::atomic::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use compass_core::condition::code;
 use compass_core::{Condition, Entry};
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
 #[cfg(not(windows))]
 use walkdir::WalkDir;
 
@@ -734,72 +733,6 @@ pub fn replay_usn_journal(root: &Path, cursor: &mut UsnCursor) -> Result<Vec<Usn
     {
         let _ = (root, cursor);
         anyhow::bail!("USN journal access is available only on Windows")
-    }
-}
-
-/// Recursive notification wrapper. The flag signals that a full scan is needed.
-pub struct ChangeWatcher {
-    watcher: RecommendedWatcher,
-    receiver: Receiver<notify::Result<Event>>,
-    rescan_required: Arc<AtomicBool>,
-}
-
-impl ChangeWatcher {
-    /// Start recursive watches for each path.
-    pub fn new(paths: &[PathBuf]) -> Result<Self> {
-        let (sender, receiver) = mpsc::channel();
-        let rescan_required = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&rescan_required);
-        let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-            match &event {
-                Ok(event) if matches!(event.kind, notify::EventKind::Other) => {
-                    flag.store(true, Ordering::Release)
-                }
-                Err(_) => flag.store(true, Ordering::Release),
-                _ => {}
-            }
-            let _ = sender.send(event);
-        })
-        .context("create filesystem watcher")?;
-        let mut this = Self {
-            watcher,
-            receiver,
-            rescan_required,
-        };
-        for path in paths {
-            this.watch(path)?;
-        }
-        Ok(this)
-    }
-
-    /// Add a recursive watch root.
-    pub fn watch(&mut self, path: &Path) -> Result<()> {
-        self.watcher
-            .watch(path, RecursiveMode::Recursive)
-            .with_context(|| format!("watch {}", path.display()))
-    }
-
-    /// Block until an event or watcher error is received.
-    pub fn recv(&self) -> std::result::Result<notify::Result<Event>, RecvError> {
-        self.receiver.recv()
-    }
-
-    /// Wait for an event up to timeout.
-    pub fn recv_timeout(
-        &self,
-        timeout: Duration,
-    ) -> std::result::Result<notify::Result<Event>, RecvTimeoutError> {
-        self.receiver.recv_timeout(timeout)
-    }
-
-    /// Check whether the backend may have dropped events.
-    pub fn needs_rescan(&self) -> bool {
-        self.rescan_required.load(Ordering::Acquire)
-    }
-
-    /// Read and clear the rescan flag.
-    pub fn take_rescan_required(&self) -> bool {
-        self.rescan_required.swap(false, Ordering::AcqRel)
     }
 }
 

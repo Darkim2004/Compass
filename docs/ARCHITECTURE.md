@@ -728,11 +728,12 @@ though the names themselves are never indexed. A USN record's timestamp is
 the time of the journal event, not a file time, and is never stored as one:
 file times always come from the file's own metadata.
 
-Some exports (`scan`, `ChangeWatcher`, `enumerate_ntfs`,
-`enumerate_ntfs_with_ids`) are only used by this crate's own tests. The service
-uses `scan_with_cancel`, `scan_each`, `scan_each_with_refs`, `enumerate_volume`,
+Some exports (`scan`, `enumerate_ntfs`, `enumerate_ntfs_with_ids`) are only
+used by this crate's own tests. The service uses `scan_with_cancel`,
+`scan_each`, `scan_each_with_refs`, `enumerate_volume`,
 `enumerate_linked_names`, `FileIdReader`, the journal functions and
-`file_reference_number`, and `notify` directly.
+`file_reference_number`. This crate watches nothing: the service's watched
+roots use `notify` directly (`WatchSet` in `watch.rs`, §5.5).
 
 ---
 
