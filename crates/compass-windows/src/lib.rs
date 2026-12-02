@@ -107,6 +107,40 @@ pub fn scan_each_with_refs(
     roots: &[PathBuf],
     exclusions: &[PathBuf],
     cancel: &AtomicBool,
+    sink: impl FnMut(Entry, Option<FileRef>),
+) -> Result<ScanResult> {
+    scan_starts(roots, true, exclusions, cancel, sink)
+}
+
+/// [`scan_with_cancel`] of a path below a root, as a walk of that root
+/// reaches it (issue #126): a `start` that is a link (a junction or a
+/// symbolic link) is reported as an entry and not followed, as the walk
+/// lists every link below a root. Anything else is walked as a root is.
+/// The caller checks that nothing between the root and `start` is a link.
+pub fn scan_below_root(
+    start: &Path,
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Result<ScanResult> {
+    let mut entries = Vec::new();
+    let mut result = scan_starts(
+        &[start.to_path_buf()],
+        false,
+        exclusions,
+        cancel,
+        |entry, _| entries.push(entry),
+    )?;
+    result.entries = entries;
+    Ok(result)
+}
+
+/// Walk each of `starts`, following one that is a link to a directory
+/// only when `follow_start_links` (a root's own link).
+fn scan_starts(
+    starts: &[PathBuf],
+    follow_start_links: bool,
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
     mut sink: impl FnMut(Entry, Option<FileRef>),
 ) -> Result<ScanResult> {
     let exclusions = exclusions
@@ -114,15 +148,29 @@ pub fn scan_each_with_refs(
         .map(|p| lexical_absolute(p))
         .collect::<Vec<_>>();
     let mut result = ScanResult::default();
-    for root in roots {
-        let root = lexical_absolute(root);
-        if is_excluded(&root, &exclusions) {
+    for start in starts {
+        let start = lexical_absolute(start);
+        if is_excluded(&start, &exclusions) {
             continue;
         }
         #[cfg(windows)]
-        let finished = windows::walk_root(&root, &exclusions, cancel, &mut result, &mut sink);
+        let finished = windows::walk_root(
+            &start,
+            follow_start_links,
+            &exclusions,
+            cancel,
+            &mut result,
+            &mut sink,
+        );
         #[cfg(not(windows))]
-        let finished = walk_root(&root, &exclusions, cancel, &mut result, &mut sink);
+        let finished = walk_root(
+            &start,
+            follow_start_links,
+            &exclusions,
+            cancel,
+            &mut result,
+            &mut sink,
+        );
         if !finished {
             result.cancelled = true;
             return Ok(result);
@@ -136,6 +184,7 @@ pub fn scan_each_with_refs(
 #[cfg(not(windows))]
 fn walk_root(
     root: &Path,
+    follow_link: bool,
     exclusions: &[PathBuf],
     cancel: &AtomicBool,
     result: &mut ScanResult,
@@ -143,6 +192,7 @@ fn walk_root(
 ) -> bool {
     let mut walker = WalkDir::new(root)
         .follow_links(false)
+        .follow_root_links(follow_link)
         .into_iter()
         .filter_entry(|entry| !is_excluded(&lexical_absolute(entry.path()), exclusions));
     while let Some(item) = walker.next() {
@@ -1928,10 +1978,13 @@ mod windows {
             .any(|excluded| excluded.starts_with(&prefix))
     }
 
-    /// Walk one root, reading directories in batches. Returns false when
-    /// cancelled. See `scan_each_with_refs` for what is reported.
+    /// Walk one root, reading directories in batches, following the root
+    /// when it is a link to a directory only if `follow_link`. Returns
+    /// false when cancelled. See `scan_each_with_refs` for what is
+    /// reported.
     pub(super) fn walk_root(
         root: &Path,
+        follow_link: bool,
         exclusions: &[PathBuf],
         cancel: &AtomicBool,
         result: &mut ScanResult,
@@ -1964,9 +2017,10 @@ mod windows {
             return true;
         };
         // A root that is a link to a directory is followed; links found
-        // below a root never are.
+        // below a root never are, even where a walk starts (issue #126).
         let listable = metadata.is_dir()
-            || (metadata.file_type().is_symlink()
+            || (follow_link
+                && metadata.file_type().is_symlink()
                 && fs::metadata(root).is_ok_and(|target| target.is_dir()));
         let entry = super::entry_from_metadata(root_text.clone(), name, &metadata);
         // A directory root is reported once it is open, with its file ID,
@@ -2950,6 +3004,95 @@ mod scan_tests {
         let target_id = file_reference_number(&target).unwrap();
         assert_eq!(seen[1].0, "a.txt");
         assert_eq!(seen[1].1.map(|file| file.parent), Some(target_id));
+    }
+
+    /// A walk started below a root (a watcher's change, a retry) reports a
+    /// link at its start as one entry and does not enter it, as the walk of
+    /// the root lists it; a configured root still follows its own link, and
+    /// a plain directory is walked the same either way (issue #126).
+    #[cfg(windows)]
+    #[test]
+    fn a_start_below_a_root_that_is_a_link_is_an_entry_not_walked() {
+        use super::{scan_below_root, scan_with_cancel};
+        use std::process::Command;
+        use std::sync::atomic::AtomicBool;
+
+        const REPARSE_POINT: u32 = 0x400;
+
+        let temp = TempTree::new();
+        let target = temp.path().join("target");
+        let junction = temp.path().join("junction");
+        let plain = temp.path().join("plain");
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(target.join("a.txt"), "a").unwrap();
+        fs::write(plain.join("b.txt"), "b").unwrap();
+        let output = Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .expect("run mklink to create a test junction");
+        assert!(
+            output.status.success(),
+            "could not create test junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let cancel = AtomicBool::new(false);
+
+        let below = scan_below_root(&junction, &[], &cancel).unwrap();
+        assert_eq!(below.entries.len(), 1, "{:?}", below.entries);
+        let link = &below.entries[0];
+        assert_eq!(Path::new(&link.path), junction);
+        assert_eq!(link.name, "junction");
+        assert!(!link.is_dir);
+        assert_ne!(link.attributes & REPARSE_POINT, 0);
+        assert!(below.warnings.is_empty(), "{:?}", below.warnings);
+        assert!(!below.cancelled);
+
+        // A root that is a link is still followed.
+        let root = scan_with_cancel(std::slice::from_ref(&junction), &[], &cancel).unwrap();
+        assert!(root.entries.iter().any(|entry| entry.name == "a.txt"));
+
+        let paths = |result: &super::ScanResult| {
+            let mut paths = result
+                .entries
+                .iter()
+                .map(|entry| (entry.path.clone(), entry.is_dir))
+                .collect::<Vec<_>>();
+            paths.sort();
+            paths
+        };
+        let below = scan_below_root(&plain, &[], &cancel).unwrap();
+        let root = scan_with_cancel(std::slice::from_ref(&plain), &[], &cancel).unwrap();
+        assert!(below.entries.iter().any(|entry| entry.name == "b.txt"));
+        assert_eq!(paths(&below), paths(&root));
+    }
+
+    /// The portable walk of `a_start_below_a_root_that_is_a_link_is_an_entry_not_walked`
+    /// (issue #126).
+    #[cfg(unix)]
+    #[test]
+    fn a_start_below_a_root_that_is_a_symlink_is_an_entry_not_walked() {
+        use super::{scan_below_root, scan_with_cancel};
+        use std::os::unix::fs::symlink;
+        use std::sync::atomic::AtomicBool;
+
+        let temp = TempTree::new();
+        let target = temp.path().join("target");
+        let alias = temp.path().join("alias");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("a.txt"), "a").unwrap();
+        symlink(&target, &alias).unwrap();
+        let cancel = AtomicBool::new(false);
+
+        let below = scan_below_root(&alias, &[], &cancel).unwrap();
+        assert_eq!(below.entries.len(), 1, "{:?}", below.entries);
+        assert_eq!(Path::new(&below.entries[0].path), alias);
+        assert!(!below.entries[0].is_dir);
+
+        let root = scan_with_cancel(std::slice::from_ref(&alias), &[], &cancel).unwrap();
+        assert!(root.entries.iter().any(|entry| entry.name == "a.txt"));
     }
 
     #[cfg(windows)]

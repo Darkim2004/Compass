@@ -57,6 +57,22 @@ pub(super) fn rename_with_retry(
     }
 }
 
+/// Make `link` a junction to `target` (`mklink /J`, which needs no
+/// elevation). `target` may be `link` itself, a junction loop.
+pub(super) fn junction(link: &Path, target: &Path) {
+    let output = std::process::Command::new("cmd.exe")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("run mklink to create a test junction");
+    assert!(
+        output.status.success(),
+        "could not create test junction: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 pub(super) fn test_pipe_name() -> String {
     format!(r"\\.\pipe\{}", unique("Compass.Test"))
 }
