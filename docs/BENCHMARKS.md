@@ -1046,7 +1046,8 @@ lazily (ARCHITECTURE.md §12).
 - **New NTFS volumes have no journal**, and Compass does not create one:
   `FSCTL_QUERY_USN_JOURNAL` failed with error 1179
   (`ERROR_JOURNAL_NOT_ACTIVE`) on both freshly formatted volumes, which were
-  then walked and watched (`scan.journal_unavailable`, info). Issue #95.
+  then walked and watched (`scan.journal_unavailable`, info). Issue #95;
+  the service creates it since (see "Missing journals created", 2026-12-04).
 - **One root without a journal costs every volume its resume.** With E: and F:
   unjournaled, or G: on exFAT, every start was a full scan of all volumes
   (10 to 19 s here; "not resuming from the saved index: it was not left
@@ -1280,3 +1281,63 @@ row for row with the change (100,203 rows, metadata included); with `main`
 the 20,000 directories' times differed. The log does not say whether a stop
 came while a buffer was applied or before replay began; the elevated
 `live_resume` test covers the buffer a stop cuts short.
+
+## Missing journals created (2026-12-04)
+
+Issue #95, on the test VM (Windows 11 build 22621.6060), with fresh
+expandable VHDX volumes, which Windows reports as fixed drives.
+
+**What NTFS gives.** `FSCTL_CREATE_USN_JOURNAL` on a volume whose journal is
+not active (error 1179), each journal deleted and confirmed absent before
+the next request, read back at once with `FSCTL_QUERY_USN_JOURNAL`:
+
+| Volume | Asked (maximum, delta) | Got |
+| --- | --- | --- |
+| 4 GB | 32 MiB, 8 MiB | 2 MiB, 512 KiB |
+| 4 GB | 32 MiB, 4 MiB | 2 MiB, 512 KiB |
+| 4 GB | 0, 0 | 2 MiB, 512 KiB |
+| 4 GB | 16 MiB, 4 MiB | 16 MiB, 4 MiB |
+| 4 GB | 31 MiB, 8 MiB | 31 MiB, 7.75 MiB |
+| 4 GB | 33 MiB, 8 MiB | 33 MiB, 8 MiB |
+| 4 GB | 128 MiB, 8 MiB | 128 MiB, 8 MiB |
+| 300 MB | 32 MiB, 8 MiB | 1 MiB, 256 KiB |
+| 12 GB | 32 MiB, 8 MiB | 4 MiB, 1 MiB |
+| 64 GB, 256 GB, 1 TB | 32 MiB, 8 MiB | 32 MiB, 8 MiB |
+
+Exactly 32 MiB is taken like 0, NTFS's default, which it scales down on
+volumes under about 64 GB; no Microsoft document found says so (measured
+behaviour). This is also why `fsutil usn createjournal m=33554432 a=8388608`
+left 2 MB and 4 MB journals in the #40 run. On an existing journal the same
+call only grew the values (asking 64 MiB after 128 MiB left 128 MiB). The
+creation works on a volume handle opened with `GENERIC_READ`. Compass asks
+32 MiB / 8 MiB and reports what it got (user decision 2026-12-04).
+
+**The service** (release build of the change, installed with
+`compass service install`, no `config.json`; scenario `s95.ps1`):
+
+| Case | Result |
+| --- | --- |
+| first start: E: (4 GB, 5,000 files, no journal), F: (NTFS attached read-only), X: (300 MB NTFS, no journal), V: exFAT, W: FAT32 | full scan 24.4 s; journals created on E: (2 MiB) and X: (1 MiB), `scan.journal_created` for each; F: `no journal was created: it is read-only`; V: and W: walked as before |
+| 300 files made on E: right after | found within 4 s, through the journal |
+| the next 40 s of drive polls (E:'s journal went from absent to active) | no scan |
+| stopped; 400 files made on E:, a folder renamed, one deleted, 3,000 files made and deleted; started | `resumed 3 of 6 volumes` (C:, E:, X:) in 0.27 s, the walked F:, V:, W: scanned in 2.4 s; the index then matched a rebuilt one (every path, files over 1 MiB, files modified this month, and E: with sizes, dates and attributes: no difference) |
+| E:'s journal deleted while running (`fsutil usn deletejournal /d`), 200 files made at once | replay failed (1179), `scan of E:\` 2.4 s, a new 2 MiB journal; the 200 files and 100 made later found. The deletion ended before the scan, so the in-progress case (1178) did not occur |
+| `"create_journals": false`, H: (2 GB, no journal) added while stopped | H: walked and watched, `no journal was created: create_journals is false in config.json`, its 300 files found |
+| the setting removed, restart | H: scanned with a new journal |
+| J: (2 GB, no journal) attached while running | `scan of J:\` 2.6 s, a new journal, its 300 files found (some made during the scan) |
+| `"roots": ["G:\\Alias"]`, a junction to `G:\Data` on a volume without a journal | none created (`G:\Alias is not that volume's own folder`), walked and watched; a file made in `G:\Data` found as `G:\Alias\new95.txt` |
+
+The ignored `a_missing_journal_is_created_on_the_volume_named_only` test
+passed on a fresh volume labelled `COMPASS-J95` (named by its GUID path):
+another serial refused with the journal still absent, then created, then a
+second call with other sizes left it unchanged. Named with another volume's
+GUID, it stopped at the label check.
+
+After the review of the change (the creation logged when it is made, a
+removal or stop checked again just before it), a K: (2 GB, no journal)
+attached while running was scanned in 2.5 s with a new 2 MiB journal, its
+creation logged once, a second before the scan finished, and its 300 files
+found. With the permit also asked inside `create_usn_journal`, the ignored
+test (now with a withdrawn call that must leave the journal absent) passed
+again on a fresh T:, and an M: attached while running got its 2 MiB journal
+the same way.
