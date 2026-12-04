@@ -73,4 +73,4 @@ jobs:
           $version = '${{ github.ref_name }}'.TrimStart('v')
           $flags = @()
           if ($version.Contains('-')) { $flags += '--prerelease' }
-          gh release create '${{ github.ref_name }}' $setup.FullName "$($setup.FullName).sig" target/release/bundle/nsis/latest.json --verify-tag --title "Compass $version" @flags --notes "Setup program for Windows 10 and 11 (x64): installs the Compass service, the compass CLI and the launcher, or upgrades an earlier version. It is not signed yet, so Windows SmartScreen asks for confirmation before running it. latest.json and the .sig file are the launcher's update feed."
+          gh release create '${{ github.ref_name }}' $setup.FullName "$($setup.FullName).sig" target/release/bundle/nsis/latest.json --verify-tag --title "Compass $version" @flags --notes "Setup program for Windows 11 (x64): installs the Compass service, the compass CLI and the launcher, or upgrades an earlier version. It is not signed yet, so Windows SmartScreen asks for confirmation before running it. latest.json and the .sig file are the launcher's update feed."

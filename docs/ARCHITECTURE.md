@@ -3845,8 +3845,7 @@ extraction, and its tests drive it with a fake one, without the Shell):
   tested with a fake extractor), the tray menu, a hotkey held by another
   program, real typing and the real hotkey (the window scripts drive the page
   instead), several monitors or scaling other than 200 %, the light theme,
-  Windows 10, and the keystroke-to-paint numbers on the VM's index (#32,
-  #45).
+  and the keystroke-to-paint numbers on the VM's index (#32, #45).
 - The ghost completion shows only while the input's text fits in the bar:
   the copy under the input does not follow its sideways scroll, so past that
   width the completion falls outside and is clipped.
