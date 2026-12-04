@@ -535,8 +535,10 @@ anything; the [launcher](#updates) does.
 The index updates itself as files change. The installed service scans a drive
 once, when it is first started; after that it follows the drive's change
 journal, and a restart picks up from where it stopped, including whatever
-changed in between, without scanning again. It scans a drive again by itself
-when it has to: the roots or exclusions on that drive changed, its journal
+changed in between, without scanning again. A fixed NTFS drive that has no
+change journal gets one, created by the service during that first scan (see
+`create_journals`), and is followed through it from then on. It scans a
+drive again by itself when it has to: the roots or exclusions on that drive changed, its journal
 was replaced or no longer reaches back far enough, or something on it could
 not be read or placed (a check every 15 minutes, while that is so). Each
 drive is scanned on its own: the others keep their results, and what changed
@@ -588,6 +590,22 @@ which drives or folders are indexed, or to skip some subtrees, create
   still refused; try again once the scan is done. The same goes for a
   listed folder that is a link to another drive.
 - `exclusions`: subtrees that are never indexed.
+- `create_journals` (default `true`; `false` turns it off): when a fixed NTFS
+  drive has no change journal, the service creates one during that drive's
+  scan, so the drive is followed through it and resumed at the next start
+  instead of being scanned again at every start. It does so only for a fixed
+  NTFS drive that is not read-only, never for a removable drive, and not for
+  a drive with a configured root that is a junction or a mounted folder,
+  or lies under one. It asks for a journal of 32 MiB with an 8 MiB allocation
+  delta. Windows may make it smaller on a small drive: in our tests a 4 GB
+  drive got 2 MiB and a 12 GB one 4 MiB, while drives of 64 GB and more got
+  32 MiB. The sizes it gave are reported. An existing journal is never
+  changed. A journal
+  deleted while the service runs is created again at that drive's next scan,
+  which the deletion causes. A created journal is reported in `compass
+  status` as the info condition `scan.journal_created` until that drive is
+  scanned again. With `false`, such drives are walked and watched, and rescanned
+  at every start and every 15 minutes, as an exFAT drive is.
 
 Restart the service after editing the file. Management commands need an
 administrator terminal:

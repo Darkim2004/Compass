@@ -685,10 +685,12 @@ impl State {
         }
         // What the scan found, as clients will be told it: aggregated, so a
         // volume of unreadable folders is a few lines and a count.
+        // (A created journal was logged when it was created: issue #95.)
         let found: Vec<&Condition> = scan
             .scanned
             .iter()
             .flat_map(|(_, scanned)| &scanned.conditions)
+            .filter(|condition| condition.code != code::SCAN_JOURNAL_CREATED)
             .collect();
         for condition in aggregated(found)
             .iter()

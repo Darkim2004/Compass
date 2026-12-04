@@ -421,11 +421,16 @@ fn open_root(root: &Path) -> std::io::Result<Handle> {
     Ok(Handle(handle))
 }
 
-/// Whether the folder open on `handle` is on the volume of `root`'s letter.
-fn on_its_own_volume(root: &Path, handle: &Handle) -> bool {
-    let Ok(letter) = volume_root(root) else {
-        return false;
-    };
+/// Where `root` leads, opened as the walk and the watcher open it
+/// (following junctions), named from its volume's GUID path:
+/// `\\?\Volume{GUID}\Data` (`\\?\Volume{GUID}\` for a volume's root). `None`
+/// when it cannot be opened or named.
+pub(super) fn final_path(root: &Path) -> Option<String> {
+    final_path_of(&open_root(root).ok()?)
+}
+
+/// `final_path` of the folder open on `handle`.
+fn final_path_of(handle: &Handle) -> Option<String> {
     let mut opened = vec![0u16; 1024];
     // SAFETY: the buffer is as long as the length given.
     let length = unsafe {
@@ -436,9 +441,17 @@ fn on_its_own_volume(root: &Path, handle: &Handle) -> bool {
             VOLUME_NAME_GUID,
         )
     } as usize;
-    if length == 0 || length >= opened.len() {
+    (length != 0 && length < opened.len()).then(|| String::from_utf16_lossy(&opened[..length]))
+}
+
+/// Whether the folder open on `handle` is on the volume of `root`'s letter.
+fn on_its_own_volume(root: &Path, handle: &Handle) -> bool {
+    let Ok(letter) = volume_root(root) else {
         return false;
-    }
+    };
+    let Some(opened) = final_path_of(handle) else {
+        return false;
+    };
     let mut mounted = [0u16; 64];
     let name = wide(&letter);
     // SAFETY: `name` is NUL-terminated and the buffer as long as the length
@@ -454,8 +467,7 @@ fn on_its_own_volume(root: &Path, handle: &Handle) -> bool {
         .position(|&c| c == 0)
         .unwrap_or(mounted.len());
     let volume = String::from_utf16_lossy(&mounted[..end]).to_lowercase();
-    let opened = String::from_utf16_lossy(&opened[..length]).to_lowercase();
-    !volume.is_empty() && opened.starts_with(&volume)
+    !volume.is_empty() && opened.to_lowercase().starts_with(&volume)
 }
 
 /// What a guard's callback acts on.

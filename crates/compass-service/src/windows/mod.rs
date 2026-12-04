@@ -7,6 +7,7 @@ mod drives;
 mod host;
 mod install;
 mod journal;
+mod journal_creation;
 mod metadata;
 mod parked;
 mod path_env;

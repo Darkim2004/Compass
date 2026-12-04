@@ -144,6 +144,9 @@ pub mod code {
     pub const SCAN_NO_ROOTS: &str = "scan.no_roots";
     /// A volume is scanned and followed without its change journal.
     pub const SCAN_JOURNAL_UNAVAILABLE: &str = "scan.journal_unavailable";
+    /// The service created a change journal on a volume that had none, and
+    /// follows the volume through it from then on (issue #95).
+    pub const SCAN_JOURNAL_CREATED: &str = "scan.journal_created";
     /// A configured root whose drive is not connected: it is not indexed
     /// until the drive is back, and no scan is due for it meanwhile.
     pub const SCAN_DRIVE_MISSING: &str = "scan.drive_missing";
@@ -210,6 +213,7 @@ pub mod code {
         SCAN_NON_UNICODE,
         SCAN_NO_ROOTS,
         SCAN_JOURNAL_UNAVAILABLE,
+        SCAN_JOURNAL_CREATED,
         SCAN_DRIVE_MISSING,
         INDEX_LOADING,
         INDEX_REPLAYING,

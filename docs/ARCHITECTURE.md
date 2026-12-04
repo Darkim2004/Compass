@@ -720,6 +720,9 @@ an elevated administrator:
 | `enumerate_linked_names(path, cancel)` | `FSCTL_QUERY_FILE_LAYOUT` with `QUERY_FILE_LAYOUT_INCLUDE_NAMES`, in 1 MiB buffers | Every name of each file that has more than one, as `NtfsRecord`s; DOS 8.3 aliases (names in the DOS namespace only) are not names of their own and are left out. About as fast as `enumerate_volume` (0.94 s against 0.79 s for 476,000 files). |
 | `query_usn_cursor(path)` | `FSCTL_QUERY_USN_JOURNAL` | The journal's ID and next USN: a "you are here" bookmark. |
 | `query_usn_journal(path)` | `FSCTL_QUERY_USN_JOURNAL` | The same query with the oldest record still held as well (`UsnJournal`). `UsnJournal::continues(cursor)` says whether reading can go on from a saved cursor without missing a record: same journal ID, cursor not older than the first record and not beyond the next. Resuming at start (§7.1) relies on it. |
+| `journal_not_active(error)` | The typed `UsnQueryError { code }` that `query_usn_cursor` and `query_usn_journal` errors carry | True only for exactly `ERROR_JOURNAL_NOT_ACTIVE` (1179): a missing journal. A journal being deleted (1178), access denied and every other failure are not. It is what lets the service create a journal (issue #95). |
+| `volume_device(guid)` | Pure string handling | The `\\?\Volume{GUID}` path of a volume, for opening it by identity. It refuses anything that is not a volume GUID path, so a drive letter can never reach `create_usn_journal`. |
+| `create_usn_journal(guid, serial, maximum, delta, proceed)` | One handle on `volume_device(guid)`: `GetDriveTypeW`, `GetVolumeInformationByHandleW`, `FSCTL_QUERY_USN_JOURNAL`, `FSCTL_CREATE_USN_JOURNAL` | Creating the journal of a fixed NTFS volume that has none. Everything is done on the one handle: the volume must be `DRIVE_FIXED`, NTFS, of the expected serial and not read-only, else `JournalCreation::Refused(why)`. It then queries the journal: active gives `Existing` (left untouched, since creating over a journal would change sizes other programs may rely on); an error other than 1179 gives `NotAbsent(code)`; on 1179 it asks the caller's `proceed` (a stop or a removal learnt meanwhile gives `Withdrawn`, with nothing done), then creates it (the control code works on a `GENERIC_READ` volume handle) and queries again, giving `Created(Ok(JournalSizes))` with the sizes NTFS gave, or `Created(Err(why))` when only the readback failed. The API has no create-only flag, so another program creating a journal between the query and the creation cannot be ruled out. |
 | `file_reference_number(path)` | `GetFileInformationByHandle` on the path | A file's ID; used to check that a volume's root directory is still the one that was indexed. |
 | `replay_usn_journal(path, &mut cursor)` | `FSCTL_READ_USN_JOURNAL` | One buffer of change records after the cursor, and the advanced cursor. Fails if the journal ID changed (the journal was deleted or recreated), which forces a rescan. |
 | `path_from_file_reference(volume, id)` | `OpenFileById` + `GetFinalPathNameByHandleW` | Resolving a directory the in-memory tree does not know. |
@@ -735,9 +738,10 @@ file times always come from the file's own metadata.
 Some exports (`scan`, `enumerate_ntfs`, `enumerate_ntfs_with_ids`) are only
 used by this crate's own tests. The service uses `scan_with_cancel`,
 `scan_each`, `scan_each_with_refs`, `enumerate_volume`,
-`enumerate_linked_names`, `FileIdReader`, the journal functions and
-`file_reference_number`. This crate watches nothing: the service's watched
-roots use `notify` directly (`WatchSet` in `watch.rs`, §5.5).
+`enumerate_linked_names`, `FileIdReader`, the journal functions (including
+`create_usn_journal`) and `file_reference_number`. This crate watches
+nothing: the service's watched roots use `notify` directly (`WatchSet` in
+`watch.rs`, §5.5).
 
 ---
 
@@ -760,7 +764,8 @@ src/
     │   IPC ──────────── client.rs  server.rs  security.rs
     │   index state ──── state.rs  delta.rs  scope.rs  persistence.rs
     │   indexing ─────── scanner.rs  seed.rs  journal.rs  volume.rs
-    │                    watch.rs  removal.rs  metadata.rs
+    │                    journal_creation.rs  watch.rs  removal.rs
+    │                    metadata.rs
     └── test_support.rs  temp dirs, test pipe server
 ```
 
@@ -862,10 +867,14 @@ go on. The state logs a condition once, when it appears or changes, and
 
 - `data_dir`: `%ProgramData%\Compass` for the service; in the foreground,
   `COMPASS_DATA_DIR` or `.\.compass-dev`.
-- `configured_scopes` reads `config.json` (`roots`, `exclusions`). In the
+- `configured_settings` reads `config.json` (`roots`, `exclusions`,
+  `create_journals`). `create_journals` is a boolean, true when the file or
+  the key is missing: whether the service creates the change journal of an
+  NTFS volume that has none (§5.5, issue #95). In the
   foreground it also applies `COMPASS_ROOTS` (replaces the roots) and
   `COMPASS_EXCLUSIONS` (adds to them); both are `;`-separated. Every path is
-  made absolute once, so later comparisons are simple. It returns `Roots`:
+  made absolute once, so later comparisons are simple. It returns `Settings`
+  (`roots`, `exclusions`, `create_journals`), where `roots` is a `Roots`:
   `Listed` (the configured roots; with none, the foreground's current
   directory) or, for the service with no configured roots, `FixedDrives`,
   which the scanner resolves to the fixed drives mounted now and follows as
@@ -1371,7 +1380,7 @@ keep the host from starting (§7.4).
   (a warning at the first failed write, an error once it has kept failing for
   10 minutes) and `store.corrupt`. Neither makes the index incomplete (§8).
 
-### 5.5 Indexing: `scanner.rs`, `seed.rs`, `journal.rs`, `volume.rs`, `watch.rs`, `removal.rs`, `metadata.rs`
+### 5.5 Indexing: `scanner.rs`, `seed.rs`, `journal.rs`, `journal_creation.rs`, `volume.rs`, `watch.rs`, `removal.rs`, `metadata.rs`
 
 **`units.rs`: `Unit`** is what is scanned, resumed and settled on its own
 (issue #93): a volume and the roots on it (`units_of`, which groups the
@@ -1641,7 +1650,8 @@ journal copies into it (`VolumeJournal::moved_to`, `VolumeTree::copy_into`);
 nothing about them is read from the disk, and they are not replayed while
 the scan runs, so their positions still describe what was copied. The units
 to scan go through `seed_ntfs` (each volume from its MFT, or walked when it
-has no journal) or a plain walk. The seed is persisted straight from the
+has no journal and none can be created, `journal_creation.rs` below) or a
+plain walk. The seed is persisted straight from the
 index together with the journal positions (`publish_seed`, which holds the
 index for reading while `Persistence::replace_all` runs) and swapped in with
 `finish_full_scan`. With nothing to keep it is a full scan (`whole`). Walk
@@ -1669,10 +1679,16 @@ What a scan reports, and at which severity (the codes are in §8.1):
   one `scan.failed` warning with the number of names, and makes the scan
   incomplete. A metadata walk that fails as a whole is `scan.failed` as info,
   for the same reason.
+- **Journal created.** A journal the service created for a unit during its
+  scan (`journal_creation.rs`) is `scan.journal_created`, info, with the
+  volume as its path and the sizes NTFS gave in the message. It is one of
+  the unit's scan conditions: shown until that volume's next scan, not after
+  a restart that resumes it.
 - **No journal.** A volume or root that is scanned and followed without its
   change journal (USN unavailable, or the NTFS seed failed and the walk was
   used) is `scan.journal_unavailable`, info: its results are right and the
-  watcher keeps them fresh.
+  watcher keeps them fresh. When no journal was created for a volume that
+  has none, the message ends `; no journal was created: <why>`.
 - **Progress.** While a full scan has published the names and their metadata is not
   read yet, `index.metadata_pending` (info).
 
@@ -1681,6 +1697,72 @@ or `coverage complete but for paths denied to the service` when the only gaps
 are the `unreadable` ones. A scanned unit is saved as resumable (`UnitNote::resumable`) when
 the scan left nothing out on it but those paths and it is followed through a
 journal.
+
+**`journal_creation.rs`: `make_journal`** creates the change journal of an
+NTFS volume that has none (issue #95; user decisions 2026-11-25 and
+2026-12-04). `seed_ntfs_unit` calls it, through `Rebuild::journal_maker`,
+when the ordinary `query_usn_cursor` of a unit being scanned fails with
+exactly `ERROR_JOURNAL_NOT_ACTIVE` (`journal_not_active`); a journal being
+deleted (1178), access denied or any other failure is not a missing
+journal, and the unit is walked and watched. It acts only when all of these
+hold, and otherwise says why not:
+
+- `create_journals` is on (§5.2).
+- The drive polls identified the volume on the unit's letter with a GUID
+  (`Attached::fingerprint`), and the letter positively holds that same volume
+  now (fingerprint verdict `Same`).
+- At least one of the unit's roots is in scope (the unit is not wholly
+  excluded).
+- Every root of the unit, opened as the walk and the watcher open it
+  (following junctions; `removal::final_path`, with
+  `VOLUME_NAME_GUID`), is that volume's own folder at the root's own path.
+  A root that is a junction (even to another folder of the same volume),
+  lies under one, or is a mounted folder or another volume keeps the whole
+  unit walked and watched: a journal of this volume would record the changes
+  under the folder the root leads to, not under the root.
+- `compass_windows::create_usn_journal` does not refuse the volume (§4.2):
+  fixed, NTFS, the expected serial, not read-only. A journal that already
+  exists is left as it is.
+
+It asks for a 32 MiB maximum and an 8 MiB allocation delta (`JOURNAL_MAXIMUM`,
+`JOURNAL_DELTA`; the typical settings Everything's documentation gives).
+Measured on the test VM (BENCHMARKS.md), that request got what a request of
+0 gets: 1 MiB with a 256 KiB delta on 300 MB, 2 MiB / 512 KiB on 4 GB,
+4 MiB / 1 MiB on 12 GB, 32 MiB / 8 MiB on 64 GB, 256 GB and 1 TB; the other
+requests measured on 4 GB were kept (16, 33 and 128 MiB), 31 MiB / 8 MiB
+giving 31 MiB / 7.75 MiB. The sizes obtained are reported, not corrected
+(user decision 2026-12-04). A created journal is `scan.journal_created` in
+the unit's conditions, saying what was created; whether the volume is then
+followed through it is the scan's to say (a cursor query or an enumeration
+that fails still falls back to the walk, with `scan.journal_unavailable`).
+The creation is logged when it is made, not when the scan publishes, since
+a stopped or withheld scan publishes nothing and the next run cannot tell
+who made the journal; the scan's log of its conditions leaves it out. A
+journal found active when it was to be created (another program made it
+meanwhile) is logged and used. When none is created, the
+`scan.journal_unavailable` message says why. The scan asks again whether
+the unit may still be read (`Rebuild::admitted`, and the stop flag) after
+the checks, and `create_usn_journal` asks once more after its own query of
+the volume, just before the creation; a refusal is checked the same way
+before the walk that replaces the journal, since a root probe that failed
+may have failed because the drive is going. A removal (issue #104) or a
+stop that came meanwhile wins: nothing is created, and the unit is not read
+(`Made::Withdrawn`), like one not admitted at its turn. A change already
+asked of NTFS when the removal comes is not undone.
+
+The ordinary query then runs again and the cursor is taken from the new
+journal before the MFT enumeration, as for any journaled volume. The watch
+the unit had is dropped when the scan is published (`watch_targets` follows
+the journals), and the unit's note is resumable, so the next start resumes
+the volume from its journal instead of scanning it. A journal deleted while
+the service runs (`fsutil usn deletejournal`) fails the replay, that volume
+is scanned, and the scan creates a new one (user decision 2026-12-04); if
+the scan comes while the deletion is still in progress (1178), the volume
+is walked and watched until its next scan, which creates it. Nothing is
+created for a removable drive (even NTFS), a read-only volume, exFAT or FAT,
+a network share, a volume without a GUID (a `SUBST` drive), a unit whose
+letter changed hands, or a wholly excluded unit. The foreground host reads
+no journals and creates none.
 
 **`volume.rs`: `VolumeTree`** is one NTFS volume's view of the files the
 search index knows by ID (§3.3), with the Windows side of it. It used to be a
@@ -1961,7 +2043,8 @@ that guard was told (`Phase`: `Active`, `Leaving`, `Gone`, `Stayed`).
   handle to the root opened as notify opens it (following junctions), with
   no right to its contents. It is made only for a folder of its own drive's
   volume: the volume GUID of the opened handle
-  (`GetFinalPathNameByHandleW`) is the letter's. A root that leads to
+  (`GetFinalPathNameByHandleW`, `final_path`, which journal creation shares)
+  is the letter's. A root that leads to
   another volume (a junction, a mounted folder) or to none (a share) is
   watched without, as before #104, and the log says so once (user decision,
   2026-12-01). The callback runs on a thread of the system's pool, the same
@@ -2073,7 +2156,7 @@ sequenceDiagram
 
     Host->>Host: data dir, protect ACL (service), log::init
     Host->>Host: State::loading() (no results yet)
-    Host->>Host: configured_scopes + exclude data dir
+    Host->>Host: configured_settings + exclude data dir
     Host->>Scanner: start_scanner (watch non-journaled roots)
     Host->>Pipe: spawn pipe_server
     Host->>Host: report Running to SCM, wait for stop
@@ -2233,7 +2316,9 @@ meanwhile`), and so is a saved unit that is not indexed any more (`... is
 not indexed any more; its saved entries are left out`). The units that
 cannot be resumed (a volume without a journal always) are then scanned,
 keeping the resumed ones as they are (§7.2), before the resumed journals
-are replayed; with none resumed, it is a full scan. Such a unit not indexed
+are replayed; with none resumed, it is a full scan. A fixed NTFS volume
+without a journal gets one at that scan when it may (§5.5), so the next
+start resumes it. Such a unit not indexed
 any more takes a rebuild that scans nothing, which leaves its entries out.
 
 The foreground host never resumes: it has no journals, so it scans at every
@@ -2309,7 +2394,11 @@ enumerated once):
 The log records how long each step took (`MFT records enumerated`, `entries
 listed`, `index written to the store`).
 
-If a volume has no usable journal or enumeration fails, Compass falls back to
+If a volume has no journal, the service first tries to create one
+(`journal_creation.rs`, §5.5): on success the cursor is taken from it and the
+volume is seeded from its MFT like any journaled one, with a
+`scan.journal_created` condition (info). If no journal is usable or created,
+or enumeration fails, Compass falls back to
 the portable walk for those roots, uses notifications for them, and adds a
 `scan.journal_unavailable` condition (info: the results are right).
 
@@ -2595,6 +2684,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `scan.no_roots` | warning | No root is configured or available to scan. |
 | `scan.drive_missing` | warning | A root listed in `config.json` whose drive is not connected (at start, or since it was removed): it is not indexed until the drive is back, one condition per root, with its path. Keeps the index incomplete but asks for no scan, so a missing drive costs no periodic rescans (issue #94). A drive found automatically (no roots listed) leaves silently instead. |
 | `scan.journal_unavailable` | info | A volume or root is scanned and followed without its change journal (USN unavailable, or the NTFS seed failed and the walk was used); the watcher and periodic scans keep it fresh. |
+| `scan.journal_created` | info | The service created a change journal on a fixed NTFS volume that had none (issue #95), with the volume as its path and the sizes NTFS gave in its message (whether the volume is then followed through it is said by the absence or presence of `scan.journal_unavailable`). Logged when the journal is created. Shown until the volume's next scan. |
 | `index.loading` | info | The cached index is being read; results are not available yet. |
 | `index.replaying` | info | A resumed index is catching up with the changes made since Compass last ran. |
 | `index.metadata_pending` | info | The names are searchable; their metadata is still being read by the running full scan (a scan of some volumes publishes nothing early). |
@@ -2791,9 +2881,13 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md §6](../DEVELOPMENT.
   mounted folder) or to none (a share): the removal is then refused, and
   works again once the read is done. Windows itself may refuse one for a
   few seconds after a burst of writes, with no handle of Compass's open.
-  Compass does
-  not create a missing journal, so a new NTFS volume without one is walked
-  and watched (issue #95).
+  An NTFS volume without a journal is walked and watched when none can be
+  created for it (removable, read-only, a root that is a junction or a
+  mounted folder, `create_journals` off; §5.5, issue #95).
+- **A created journal is as small as NTFS makes it.** On the volumes
+  measured under 64 GB (300 MB to 12 GB), the 32 MiB journal Compass asks
+  for came out at 1 to 4 MiB (§5.5), so heavy churn while the service is stopped can pass the journal's
+  first record, and that volume is scanned at the next start.
 - **A scan of some volumes still copies the others.** Recovery is per
   volume (issue #93), but the kept volumes are copied into the new index, a
   cost that grows with everything indexed (about 2.5 s for 1.14 million

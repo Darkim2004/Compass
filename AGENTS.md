@@ -86,6 +86,15 @@ replay.
   are, journals included.
 - Hard links: every name is kept; an unknown name without a rename record is
   an added name, not a move.
+- Missing journals (issue #95, user decisions 2026-11-25, 2026-12-04): a
+  scan whose query fails with exactly `ERROR_JOURNAL_NOT_ACTIVE` creates the
+  journal (`journal_creation.rs`) unless `config.json` says
+  `create_journals: false`, asking 32 MiB / 8 MiB and reporting what NTFS
+  gives (`scan.journal_created`, info), also after a deletion while running.
+  Only on the volume the polls saw on the letter, opened by its GUID and
+  checked by serial on the same handle (fixed, NTFS, writable), never through
+  a letter; only when every root of the unit is that volume's own folder (no
+  junction or mounted-folder root); an active journal is never changed.
 - Watched roots (issue #99): what a watch reports of itself (lost changes,
   or its end) goes to the root's record in `WatchSet`, which outlives the
   watch; the root says so at once (`watch.events_lost`) and only a walk made

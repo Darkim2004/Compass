@@ -462,7 +462,11 @@ Notes:
   `USN unavailable for C:\; using watcher and periodic scans: ...`, means the
   NTFS path failed and the service fell back to walking and notifications.
   No such condition, and live changes appearing within about 2 s, means the
-  journal is in use.
+  journal is in use. A `scan.journal_created` condition (info) means the
+  service created that volume's journal during its scan and follows it from
+  then on; the condition stays until that volume is scanned again. On a test
+  VM, freshly formatted NTFS VHDX volumes have no journal, so the service
+  creates one for each (unless `create_journals` is `false` in `config.json`).
 - **Check whether a start scanned or resumed.** `service.log` says
   `resumed from the saved index in ...; replaying the changes since` when the
   saved index was used, or `not resuming from the saved index: <reason>`
