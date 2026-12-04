@@ -721,6 +721,126 @@ pub fn query_usn_journal(root: &Path) -> Result<UsnJournal> {
     }
 }
 
+/// Why `FSCTL_QUERY_USN_JOURNAL` failed: the Win32 code it returned. The
+/// error `query_usn_journal` and `query_usn_cursor` return carries it when
+/// the query itself failed (not the opening of the volume).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsnQueryError {
+    pub code: u32,
+}
+
+impl std::fmt::Display for UsnQueryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "FSCTL_QUERY_USN_JOURNAL failed with Win32 error {}",
+            self.code
+        )
+    }
+}
+
+impl std::error::Error for UsnQueryError {}
+
+/// `ERROR_JOURNAL_NOT_ACTIVE`: the volume has no change journal, and none
+/// is being deleted.
+pub const ERROR_JOURNAL_NOT_ACTIVE: u32 = 1179;
+
+/// Whether `error`, from `query_usn_journal` or `query_usn_cursor`, says
+/// exactly that the volume has no active journal (`ERROR_JOURNAL_NOT_ACTIVE`).
+/// A journal being deleted, access denied or a volume that could not be
+/// opened is not that.
+pub fn journal_not_active(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<UsnQueryError>()
+        .is_some_and(|query| query.code == ERROR_JOURNAL_NOT_ACTIVE)
+}
+
+/// The sizes of a change journal, as `FSCTL_QUERY_USN_JOURNAL` reports them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JournalSizes {
+    /// The size NTFS trims the journal back to.
+    pub maximum: u64,
+    /// How much it adds and trims at a time.
+    pub allocation_delta: u64,
+}
+
+/// What `create_usn_journal` did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JournalCreation {
+    /// The volume is not a fixed, writable NTFS volume with the expected
+    /// serial: nothing was done. Says why.
+    Refused(String),
+    /// A journal was active when queried: it was left as it is.
+    Existing,
+    /// The query failed with another code than `ERROR_JOURNAL_NOT_ACTIVE`
+    /// (a journal being deleted, say): nothing was done.
+    NotAbsent(u32),
+    /// The journal was created. The sizes read back after it, or why they
+    /// could not be (another program may have started deleting it): the
+    /// creation happened either way.
+    Created(std::result::Result<JournalSizes, String>),
+    /// The caller's `proceed` said no, asked after the last query and just
+    /// before the creation: nothing was done.
+    Withdrawn,
+}
+
+/// The device path (`\\?\Volume{GUID}`) and root (`\\?\Volume{GUID}\`) of
+/// the volume named by `guid`, which must be a volume GUID path as
+/// `GetVolumeNameForVolumeMountPointW` gives it (`\\?\Volume{GUID}\`, in
+/// any case). Anything else, a drive letter or a folder above all, is
+/// refused: a volume to be changed is named by its identity, never by a
+/// letter that another volume may hold by now.
+pub fn volume_device(guid: &str) -> Result<(String, String)> {
+    let refused = || anyhow::anyhow!("{guid} is not a volume GUID path");
+    let prefix = guid.get(..11).ok_or_else(refused)?;
+    let rest = guid.get(11..).ok_or_else(refused)?;
+    anyhow::ensure!(prefix.eq_ignore_ascii_case("\\\\?\\Volume{"), refused());
+    let id = rest.strip_suffix("}\\").ok_or_else(refused)?;
+    let groups: Vec<&str> = id.split('-').collect();
+    let shaped = groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
+        && groups
+            .iter()
+            .all(|group| group.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    anyhow::ensure!(shaped, refused());
+    let device = format!("\\\\?\\Volume{{{id}}}");
+    let root = format!("{device}\\");
+    Ok((device, root))
+}
+
+/// Create a change journal on the volume `guid` (a volume GUID path, see
+/// `volume_device`) if it has none, asking for `maximum` bytes and an
+/// allocation delta of `delta`.
+///
+/// Everything is done on one handle to that volume, opened by its GUID,
+/// never through a drive letter: it must be a fixed drive, NTFS, writable
+/// and have the serial `serial`, or the call is `Refused`; the journal is
+/// queried on the handle, and only when the answer is exactly
+/// `ERROR_JOURNAL_NOT_ACTIVE` is it created and queried again. An active
+/// journal is never changed (creating one over it would set its sizes).
+/// Another program may still create one between the query and the
+/// creation; nothing can rule that out. `proceed` is asked once that query
+/// has said there is none, just before the creation: when it says no (the
+/// caller is stopping, or the volume is being removed), nothing is done and
+/// the call is `Withdrawn`. An error when the volume cannot be opened or
+/// read, or the creation fails.
+pub fn create_usn_journal(
+    guid: &str,
+    serial: u32,
+    maximum: u64,
+    delta: u64,
+    proceed: &dyn Fn() -> bool,
+) -> Result<JournalCreation> {
+    #[cfg(windows)]
+    {
+        windows::create_usn_journal(guid, serial, maximum, delta, proceed)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (guid, serial, maximum, delta, proceed);
+        anyhow::bail!("USN journal access is available only on Windows")
+    }
+}
+
 /// Return the next buffer of journal records after `cursor` and advance it.
 /// One call returns at most one buffer (1 MiB); call again while the cursor
 /// keeps advancing to drain the journal.
@@ -777,6 +897,7 @@ mod windows {
     const FSCTL_ENUM_USN_DATA: u32 = ctl_code(44, METHOD_NEITHER);
     const FSCTL_READ_USN_JOURNAL: u32 = ctl_code(46, METHOD_NEITHER);
     const FSCTL_QUERY_USN_JOURNAL: u32 = ctl_code(61, METHOD_BUFFERED);
+    const FSCTL_CREATE_USN_JOURNAL: u32 = ctl_code(57, METHOD_NEITHER);
     const FSCTL_READ_FILE_USN_DATA: u32 = ctl_code(58, METHOD_NEITHER);
     const FSCTL_QUERY_FILE_LAYOUT: u32 = ctl_code(157, METHOD_NEITHER);
     const QUERY_FILE_LAYOUT_RESTART: u32 = 0x1;
@@ -836,6 +957,17 @@ mod windows {
             length: u32,
             flags: u32,
         ) -> u32;
+        #[allow(clippy::too_many_arguments)] // The Win32 signature.
+        fn GetVolumeInformationByHandleW(
+            handle: Handle,
+            label: *mut u16,
+            label_len: u32,
+            serial: *mut u32,
+            max_component: *mut u32,
+            flags: *mut u32,
+            file_system: *mut u16,
+            file_system_len: u32,
+        ) -> i32;
     }
 
     /// FILE_ID_DESCRIPTOR with the 64-bit `FileIdType` member of its union.
@@ -1334,8 +1466,144 @@ mod windows {
     pub fn query_usn_journal(root: &Path) -> Result<super::UsnJournal> {
         let volume = open_volume(&volume_root(root)?)?;
         let data = query_journal_data(volume.0)
-            .map_err(|code| anyhow!("FSCTL_QUERY_USN_JOURNAL failed with Win32 error {code}"))?;
+            .map_err(|code| anyhow::Error::new(super::UsnQueryError { code }))?;
         parse_journal(&data)
+    }
+
+    /// See `crate::create_usn_journal`.
+    pub fn create_usn_journal(
+        guid: &str,
+        serial: u32,
+        maximum: u64,
+        delta: u64,
+        proceed: &dyn Fn() -> bool,
+    ) -> Result<super::JournalCreation> {
+        use super::JournalCreation::{Created, Existing, NotAbsent, Refused, Withdrawn};
+        let (device, root) = super::volume_device(guid)?;
+        let wide_root = wide_null(&root);
+        // SAFETY: `wide_root` is null-terminated.
+        let kind = unsafe { GetDriveTypeW(wide_root.as_ptr()) };
+        if kind != DRIVE_FIXED {
+            return Ok(Refused(format!(
+                "it is not a fixed drive (drive type {kind})"
+            )));
+        }
+        let volume = open_handle(&device, GENERIC_READ, FILE_ATTRIBUTE_NORMAL)
+            .with_context(|| format!("open volume {guid}"))?;
+        let facts = volume_facts(volume.0).with_context(|| format!("read volume {guid}"))?;
+        if facts.serial != serial {
+            return Ok(Refused(format!(
+                "its serial is {:08X}, not {serial:08X}: another volume",
+                facts.serial
+            )));
+        }
+        if !facts.file_system.eq_ignore_ascii_case("NTFS") {
+            return Ok(Refused(format!("its file system is {}", facts.file_system)));
+        }
+        if facts.read_only {
+            return Ok(Refused("it is read-only".to_string()));
+        }
+        match query_journal_data(volume.0) {
+            Ok(_) => return Ok(Existing),
+            Err(code) if code as i32 == ERROR_JOURNAL_NOT_ACTIVE => {}
+            Err(code) => return Ok(NotAbsent(code)),
+        }
+        // Opening and reading the volume takes time: what the caller learnt
+        // meanwhile (a stop, a removal) wins over the change.
+        if !proceed() {
+            return Ok(Withdrawn);
+        }
+        let mut input = CreateJournalData {
+            maximum_size: maximum,
+            allocation_delta: delta,
+        };
+        let mut returned = 0u32;
+        // SAFETY: `volume` is open; `input` outlives the synchronous call and
+        // its size is the one passed; the control code returns no output.
+        let ok = unsafe {
+            DeviceIoControl(
+                volume.0,
+                FSCTL_CREATE_USN_JOURNAL,
+                (&mut input as *mut CreateJournalData).cast(),
+                size_of::<CreateJournalData>() as u32,
+                null_mut(),
+                0,
+                &mut returned,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(last_error("FSCTL_CREATE_USN_JOURNAL"));
+        }
+        let sizes = query_journal_data(volume.0)
+            .map_err(|code| format!("FSCTL_QUERY_USN_JOURNAL failed with Win32 error {code}"))
+            .and_then(|data| parse_sizes(&data).map_err(|error| format!("{error:#}")));
+        Ok(Created(sizes))
+    }
+
+    /// CREATE_USN_JOURNAL_DATA.
+    #[repr(C)]
+    struct CreateJournalData {
+        maximum_size: u64,
+        allocation_delta: u64,
+    }
+
+    /// What `GetVolumeInformationByHandleW` says of the volume of `handle`.
+    struct VolumeFacts {
+        /// Read by the test that needs its disposable volume to say so.
+        #[cfg_attr(not(test), allow(dead_code))]
+        label: String,
+        serial: u32,
+        file_system: String,
+        read_only: bool,
+    }
+
+    fn volume_facts(handle: Handle) -> Result<VolumeFacts> {
+        const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
+        const NAME_CHARS: usize = 261;
+        let mut label = [0u16; NAME_CHARS];
+        let mut file_system = [0u16; NAME_CHARS];
+        let (mut serial, mut component, mut flags) = (0u32, 0u32, 0u32);
+        // SAFETY: `handle` is open and each buffer is as long as the length
+        // passed with it.
+        let ok = unsafe {
+            GetVolumeInformationByHandleW(
+                handle,
+                label.as_mut_ptr(),
+                NAME_CHARS as u32,
+                &mut serial,
+                &mut component,
+                &mut flags,
+                file_system.as_mut_ptr(),
+                NAME_CHARS as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(last_error("GetVolumeInformationByHandleW"));
+        }
+        let text = |units: &[u16]| {
+            let end = units
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(units.len());
+            String::from_utf16_lossy(&units[..end])
+        };
+        Ok(VolumeFacts {
+            label: text(&label),
+            serial,
+            file_system: text(&file_system),
+            read_only: flags & FILE_READ_ONLY_VOLUME != 0,
+        })
+    }
+
+    /// The sizes in a USN_JOURNAL_DATA (V0 and later): MaximumSize and
+    /// AllocationDelta follow the ID and four USNs.
+    fn parse_sizes(data: &[u8]) -> Result<super::JournalSizes> {
+        ensure!(data.len() >= 56, "USN query returned a truncated buffer");
+        Ok(super::JournalSizes {
+            maximum: get_u64(data, 40)?,
+            allocation_delta: get_u64(data, 48)?,
+        })
     }
 
     /// The USN_JOURNAL_DATA of the volume behind `volume`, trimmed to what the
@@ -2559,6 +2827,8 @@ mod windows {
             assert_eq!(super::FSCTL_ENUM_USN_DATA, 0x0009_00B3);
             assert_eq!(super::FSCTL_READ_USN_JOURNAL, 0x0009_00BB);
             assert_eq!(super::FSCTL_QUERY_USN_JOURNAL, 0x0009_00F4);
+            assert_eq!(super::FSCTL_CREATE_USN_JOURNAL, 0x0009_00E7);
+            assert_eq!(std::mem::size_of::<super::CreateJournalData>(), 16);
             assert_eq!(super::FSCTL_READ_FILE_USN_DATA, 0x0009_00EB);
             assert_eq!(super::FSCTL_QUERY_FILE_LAYOUT, 0x0009_0277);
             assert_eq!(std::mem::size_of::<super::QueryFileLayoutInput>(), 32);
@@ -2655,6 +2925,87 @@ mod windows {
             }
             // ERROR_ACCESS_DENIED: not elevated.
             assert!(matches!(super::journal_error_state(5), Unknown(_)));
+        }
+
+        #[test]
+        fn journal_sizes_are_read_after_the_id_and_the_usns() {
+            let mut data = vec![0u8; 80];
+            data[40..48].copy_from_slice(&(2u64 << 20).to_le_bytes());
+            data[48..56].copy_from_slice(&(512u64 << 10).to_le_bytes());
+            assert_eq!(
+                super::parse_sizes(&data).unwrap(),
+                crate::JournalSizes {
+                    maximum: 2 << 20,
+                    allocation_delta: 512 << 10,
+                }
+            );
+            assert!(super::parse_sizes(&data[..48]).is_err());
+        }
+
+        /// The label the VM harness gives the disposable volume of
+        /// `a_missing_journal_is_created_on_the_volume_named_only`.
+        const DISPOSABLE_LABEL: &str = "COMPASS-J95";
+
+        /// Run on the test VM against a freshly formatted NTFS volume
+        /// labelled `COMPASS-J95`, named by its GUID path in
+        /// `COMPASS_TEST_JOURNAL_VOLUME` (a letter is refused). It deletes
+        /// no journal: it refuses to run unless the volume has none, and
+        /// leaves the one it creates.
+        #[test]
+        #[ignore = "requires an administrator and a fresh disposable NTFS volume (see the doc)"]
+        fn a_missing_journal_is_created_on_the_volume_named_only() {
+            use crate::JournalCreation::{Created, Existing, Refused, Withdrawn};
+            let guid = std::env::var("COMPASS_TEST_JOURNAL_VOLUME")
+                .expect("COMPASS_TEST_JOURNAL_VOLUME names the disposable volume");
+            let (device, _) = crate::volume_device(&guid).expect("a volume GUID path");
+            let volume =
+                super::open_handle(&device, super::GENERIC_READ, super::FILE_ATTRIBUTE_NORMAL)
+                    .unwrap();
+            let facts = super::volume_facts(volume.0).unwrap();
+            assert_eq!(facts.label, DISPOSABLE_LABEL, "not the disposable volume");
+            let absent = || {
+                super::query_journal_data(volume.0)
+                    .is_err_and(|code| code as i32 == super::ERROR_JOURNAL_NOT_ACTIVE)
+            };
+            assert!(
+                absent(),
+                "the disposable volume must start without a journal"
+            );
+            const MIB: u64 = 1 << 20;
+            // Another volume's serial: nothing is done.
+            let other = facts.serial ^ 1;
+            let go = || true;
+            assert!(matches!(
+                crate::create_usn_journal(&guid, other, 32 * MIB, 8 * MIB, &go).unwrap(),
+                Refused(_)
+            ));
+            assert!(absent());
+            // Withdrawn by the caller after the volume's own query said
+            // there is none: nothing is done.
+            let asked = std::cell::Cell::new(false);
+            let withdraw = || {
+                asked.set(true);
+                false
+            };
+            assert_eq!(
+                crate::create_usn_journal(&guid, facts.serial, 32 * MIB, 8 * MIB, &withdraw)
+                    .unwrap(),
+                Withdrawn
+            );
+            assert!(asked.get());
+            assert!(absent());
+            let created = crate::create_usn_journal(&guid, facts.serial, 32 * MIB, 8 * MIB, &go);
+            let Ok(Created(Ok(sizes))) = created else {
+                panic!("{created:?}");
+            };
+            assert!(sizes.maximum > 0 && sizes.allocation_delta > 0, "{sizes:?}");
+            // An active journal is left as it is, whatever is asked.
+            assert_eq!(
+                crate::create_usn_journal(&guid, facts.serial, 16 * MIB, 4 * MIB, &go).unwrap(),
+                Existing
+            );
+            let now = super::parse_sizes(&super::query_journal_data(volume.0).unwrap()).unwrap();
+            assert_eq!(now, sizes);
         }
 
         #[test]
@@ -2826,6 +3177,64 @@ mod windows {
             std::fs::remove_dir(root).unwrap();
             result.unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod journal_tests {
+    use super::{journal_not_active, volume_device, UsnQueryError};
+
+    #[test]
+    fn a_volume_to_change_is_named_only_by_its_guid_path() {
+        let guid = "\\\\?\\Volume{6c97f9a4-0000-0000-0000-100000000000}\\";
+        assert_eq!(
+            volume_device(guid).unwrap(),
+            (
+                "\\\\?\\Volume{6c97f9a4-0000-0000-0000-100000000000}".to_string(),
+                guid.to_string()
+            )
+        );
+        // As `Fingerprint` keeps it, in lower case.
+        assert_eq!(
+            volume_device(&guid.to_lowercase()).unwrap().1,
+            "\\\\?\\Volume{6c97f9a4-0000-0000-0000-100000000000}\\"
+        );
+        for not_a_guid in [
+            "E:\\",
+            "E:",
+            "\\\\.\\E:",
+            "\\\\?\\E:\\",
+            "C:\\mnt\\vol\\",
+            "\\\\?\\Volume{6c97f9a4-0000-0000-0000-100000000000}",
+            "\\\\?\\Volume{6c97f9a4-0000-0000-0000-100000000000}\\folder\\",
+            "\\\\?\\Volume{6c97f9a4-0000-0000-0000-10000000000}\\",
+            "\\\\?\\Volume{6c97f9a4-0000-0000-0000-10000000000g}\\",
+            "\\\\?\\Volume{6c97f9a400000000000010000000000000}\\",
+            "",
+        ] {
+            assert!(volume_device(not_a_guid).is_err(), "{not_a_guid}");
+        }
+    }
+
+    #[test]
+    fn only_a_journal_not_active_is_one_to_create() {
+        let query = |code| anyhow::Error::new(UsnQueryError { code });
+        assert!(journal_not_active(&query(1179)));
+        assert!(journal_not_active(
+            &query(1179).context("query the journal of E:\\")
+        ));
+        // Being deleted, access denied, not supported.
+        for code in [1178, 5, 1, 50] {
+            assert!(!journal_not_active(&query(code)), "{code}");
+        }
+        // The volume could not be opened: no query was made.
+        assert!(!journal_not_active(&anyhow::anyhow!(
+            "open volume for E:\\: Win32 error 1179"
+        )));
+        assert_eq!(
+            query(1179).to_string(),
+            "FSCTL_QUERY_USN_JOURNAL failed with Win32 error 1179"
+        );
     }
 }
 
