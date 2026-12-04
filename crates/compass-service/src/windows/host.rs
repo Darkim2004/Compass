@@ -1,7 +1,7 @@
 //! Host lifecycle: SCM or foreground startup, worker threads and shutdown.
 
 use super::client::connect_wakeup_pipe;
-use super::config::{configured_scopes, data_dir, store_path, Roots};
+use super::config::{configured_settings, data_dir, store_path, Roots, Settings};
 use super::persistence::Persistence;
 use super::scanner::{start_scanner, ScanTrigger};
 use super::scope::path_eq;
@@ -131,8 +131,11 @@ fn host(
     // not to start: see `Persistence`.
     let shared = Arc::new(RwLock::new(State::loading()));
     let (scan_tx, scan_rx) = mpsc::channel::<ScanTrigger>();
-    let (roots, mut exclusions) =
-        configured_scopes(&dir, foreground).context(HostFailure::Configuration)?;
+    let Settings {
+        roots,
+        mut exclusions,
+        create_journals,
+    } = configured_settings(&dir, foreground).context(HostFailure::Configuration)?;
     if !exclusions.iter().any(|excluded| path_eq(excluded, &dir)) {
         exclusions.push(dir.clone());
     }
@@ -141,8 +144,14 @@ fn host(
         Roots::FixedDrives => "every fixed drive, as drives come and go".into(),
     };
     log::info(&format!(
-        "roots: {listed}; exclusions: {}",
-        display_paths(&exclusions)
+        "roots: {listed}; exclusions: {}; missing change journals {}",
+        display_paths(&exclusions),
+        match (foreground, create_journals) {
+            // The foreground host reads no journal (`ntfs_enabled`).
+            (true, _) => "not created (foreground)",
+            (false, true) => "created",
+            (false, false) => "not created (create_journals is false)",
+        }
     ));
     let stop = Arc::new(AtomicBool::new(false));
     let scanner_thread = start_scanner(
@@ -153,6 +162,7 @@ fn host(
         exclusions,
         dir.clone(),
         !foreground,
+        create_journals,
         Arc::clone(&stop),
     )?;
 

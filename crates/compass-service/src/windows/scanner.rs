@@ -4,9 +4,10 @@ use super::config::Roots;
 use super::delta::{rescan_into, settle_unreached, Delta};
 use super::drives::{Attached, Change, Fingerprint, Found, Verdict, DRIVE_POLL_INTERVAL};
 use super::journal::{record_journal_counts, replay_journal, Interrupted, VolumeJournal};
+use super::journal_creation::{JournalMaker, JOURNAL_DELTA, JOURNAL_MAXIMUM};
 use super::parked;
 use super::persistence::{commit_delta, Persistence, Saved, UnitNote, UnitNotes};
-use super::removal::Phase;
+use super::removal::{final_path, Phase};
 use super::scope::{identity, path_eq, path_is_under, OwnedScope, Scope};
 use super::seed::{scan_units, Rebuild};
 use super::state::{write_index, IndexCell, SharedState, State, JOURNAL_READ_ISSUE, REPLAY_ISSUE};
@@ -17,8 +18,8 @@ use anyhow::{Context, Result};
 use compass_core::condition::code;
 use compass_core::{Checkpoint, Condition};
 use compass_windows::{
-    query_usn_cursor, query_usn_journal, unreadable, volume_identity, volume_root, JournalState,
-    UsnCursor, UsnJournal, VolumeIdentity,
+    create_usn_journal, mount, query_usn_cursor, query_usn_journal, unreadable, volume_identity,
+    volume_root, JournalState, Mount, UsnCursor, UsnJournal, VolumeIdentity,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -52,6 +53,7 @@ pub(super) fn start_scanner(
     exclusions: Vec<PathBuf>,
     data_directory: PathBuf,
     ntfs_enabled: bool,
+    create_journals: bool,
     stop: Arc<AtomicBool>,
 ) -> Result<thread::JoinHandle<()>> {
     let (mut watches, watch_rx) = WatchSet::new(data_directory.clone());
@@ -128,6 +130,7 @@ pub(super) fn start_scanner(
                 units,
                 data_directory,
                 ntfs_enabled,
+                create_journals,
                 watches,
                 scan_rx,
                 watch_rx,
@@ -166,6 +169,9 @@ struct Scanner {
     units: Vec<Unit>,
     data_directory: PathBuf,
     ntfs_enabled: bool,
+    /// Whether a scan creates the change journal of a fixed NTFS volume
+    /// that has none (`config.json`'s `create_journals`, issue #95).
+    create_journals: bool,
     watches: WatchSet,
     scan_rx: mpsc::Receiver<ScanTrigger>,
     watch_rx: mpsc::Receiver<WatchSignal>,
@@ -790,6 +796,18 @@ impl Scanner {
         let skipped = RefCell::new(BTreeSet::new());
         let watches = &self.watches;
         let disturbed = || walk.disturbed();
+        let mounted = |root: &Path| match mount(root, false) {
+            Mount::Mounted(now) => Some(now),
+            Mount::Absent | Mount::Unknown(_) => None,
+        };
+        let create = |guid: &str, serial: u32, proceed: &dyn Fn() -> bool| {
+            create_usn_journal(guid, serial, JOURNAL_MAXIMUM, JOURNAL_DELTA, proceed)
+        };
+        let journal_maker = self.create_journals.then_some(JournalMaker {
+            mounted: &mounted,
+            final_path: &final_path,
+            create: &create,
+        });
         let rebuild = Rebuild {
             scan: &scan,
             keep: &keep,
@@ -815,6 +833,7 @@ impl Scanner {
                 }
                 admitted
             },
+            journal_maker,
         };
         let journals = scan_units(
             &self.shared,
@@ -3639,6 +3658,7 @@ mod tests {
             units: units.clone(),
             data_directory: database.0.join("data"),
             ntfs_enabled: true,
+            create_journals: false,
             watches,
             scan_rx,
             watch_rx,
@@ -3745,6 +3765,7 @@ mod tests {
             units,
             data_directory: data,
             ntfs_enabled: false,
+            create_journals: false,
             watches,
             scan_rx,
             watch_rx,
@@ -5134,6 +5155,7 @@ mod tests {
             Roots::Listed(vec![root.clone()]),
             Vec::new(),
             temp.0.join("data"),
+            false,
             false,
             Arc::clone(&stop),
         )

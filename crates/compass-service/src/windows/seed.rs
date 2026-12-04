@@ -2,6 +2,7 @@
 
 use super::drives::Fingerprint;
 use super::journal::VolumeJournal;
+use super::journal_creation::{make_journal, JournalMaker, Made};
 use super::metadata::entry_from_path;
 use super::persistence::{Notes, Persistence, UnitNote, UnitNotes};
 use super::scope::{path_is_under, Scope};
@@ -14,8 +15,8 @@ use crate::log;
 use compass_core::condition::code;
 use compass_core::{attribute, Condition, Entry, SearchIndex, Severity, VolumeId};
 use compass_windows::{
-    enumerate_linked_names, enumerate_volume, query_usn_cursor, volume_root, FileIdReader,
-    NtfsRecord,
+    enumerate_linked_names, enumerate_volume, journal_not_active, query_usn_cursor, volume_root,
+    FileIdReader, NtfsRecord,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -93,6 +94,9 @@ pub(super) struct Rebuild<'a> {
     /// is not read, published nor saved, like one whose drive changed
     /// (`confirmed`), and what the store holds of it is kept.
     pub(super) admitted: &'a dyn Fn(&Unit) -> bool,
+    /// How a scanned unit's missing change journal is created (issue #95);
+    /// `None` when `config.json` turns it off.
+    pub(super) journal_maker: Option<JournalMaker<'a>>,
 }
 
 /// Scan the units `rebuild.scan` into a new index that holds the others as
@@ -135,12 +139,27 @@ pub(super) fn scan_units(
         return None;
     }
     if ntfs_enabled {
+        let make = |unit: &Unit| {
+            let expected = (rebuild.fingerprint)(unit);
+            // Admitted again just before the volume is changed: a removal
+            // or a stop that came during the checks wins, and the unit is
+            // then not read, as one not admitted at its turn.
+            let proceed = || !scope.cancelled() && (rebuild.admitted)(unit);
+            make_journal(
+                rebuild.journal_maker.as_ref(),
+                unit,
+                expected.as_ref(),
+                scope,
+                &proceed,
+            )
+        };
         seed_ntfs(
             shared,
             scope,
             rebuild.scan,
             whole,
             rebuild.admitted,
+            &make,
             &mut seed,
         );
     } else {
@@ -430,6 +449,7 @@ fn seed_ntfs(
     units: &[Unit],
     whole: bool,
     admitted: &dyn Fn(&Unit) -> bool,
+    make_journal: &dyn Fn(&Unit) -> Made,
     seed: &mut Seed,
 ) {
     // One enumeration and one journal per volume, however many roots it has.
@@ -442,7 +462,7 @@ fn seed_ntfs(
             seed.finish_unit(&unit.key);
             continue;
         }
-        if !seed_ntfs_unit(shared, scope, unit, whole, seed) {
+        if !seed_ntfs_unit(shared, scope, unit, whole, make_journal, seed) {
             return;
         }
         seed.finish_unit(&unit.key);
@@ -455,6 +475,7 @@ fn seed_ntfs_unit(
     scope: &Scope,
     unit: &Unit,
     whole: bool,
+    make_journal: &dyn Fn(&Unit) -> Made,
     seed: &mut Seed,
 ) -> bool {
     let volume = unit.volume.clone();
@@ -474,13 +495,36 @@ fn seed_ntfs_unit(
         return true;
     }
     {
-        let cursor = match query_usn_cursor(&volume) {
+        // A volume whose journal is not active, and only that, may have one
+        // created (issue #95); the cursor is then taken from it, before the
+        // enumeration, like any journaled volume's.
+        let mut queried = query_usn_cursor(&volume);
+        let mut not_created = String::new();
+        if queried.as_ref().is_err_and(journal_not_active) {
+            match make_journal(unit) {
+                Made::Created(condition) => {
+                    seed.conditions.push(condition);
+                    queried = query_usn_cursor(&volume);
+                }
+                Made::Existing => queried = query_usn_cursor(&volume),
+                Made::Not(why) => not_created = format!("; no journal was created: {why}"),
+                // Stopping, or its drive is being removed (issue #104): it
+                // is not read, like a unit not admitted at its turn.
+                Made::Withdrawn if scope.cancelled() => return false,
+                Made::Withdrawn => {
+                    seed.skipped.insert(unit.key.clone());
+                    return true;
+                }
+            }
+        }
+        let cursor = match queried {
             Ok(cursor) => cursor,
             Err(err) => {
                 seed.conditions.push(journal_unavailable(
                     &volume,
                     format!(
-                        "USN unavailable for {}; using watcher and periodic scans: {err:#}",
+                        "USN unavailable for {}; using watcher and periodic scans: \
+                         {err:#}{not_created}",
                         volume.display()
                     ),
                 ));
@@ -1074,6 +1118,7 @@ mod tests {
                 fingerprint: &|_| None,
                 disturbed: &Vec::new,
                 admitted: &|_| true,
+                journal_maker: None,
             },
             false,
             None,
