@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/Darkim2004/Compass/actions/workflows/ci.yml"><img src="https://github.com/Darkim2004/Compass/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4" alt="Platform: Windows 10 and 11">
+  <img src="https://img.shields.io/badge/platform-Windows%2011-0078D4" alt="Platform: Windows 11">
   <img src="https://img.shields.io/badge/built%20with-Rust-B7410E" alt="Built with Rust">
   <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
 </p>
@@ -76,9 +76,10 @@ cannot be changed), adds that folder to the system `PATH`, starts the service
 (every fixed drive with a drive letter is indexed until you write
 [`config.json`](#configuration-and-management)), adds a Compass shortcut to
 everyone's Start menu and, if "Run Compass" stays ticked, starts the launcher
-for you. It needs administrator rights and runs on Windows 10 and 11 (x64);
-it installs the WebView2 runtime if it is missing. The setup is not signed
-yet, so Windows SmartScreen asks for confirmation before running it.
+for you. It needs administrator rights and runs on Windows 11 (x64); Windows
+10 is not supported. It installs the WebView2 runtime if it is missing. The
+setup is not signed yet, so Windows SmartScreen asks for confirmation before
+running it.
 
 - **Upgrade** by running a newer setup: the service, the index, the
   configuration and every user's settings are kept. Running launchers are
@@ -693,9 +694,8 @@ under the cursor, about a fifth down from the top. It searches through the
 Compass service, so the service must be running (installed, or a foreground
 host on the same pipe). The hotkey toggles the bar; Esc clears the text, then
 hides it; it also hides when it loses focus. A tray icon (Show, Open settings
-file, Clear history, Check for updates, Quit) is the way back in, and a second launch just shows the bar. On
-Windows 11 the bar has an Acrylic background; on Windows 10 it is a solid
-colour.
+file, Clear history, Check for updates, Quit) is the way back in, and a second launch just shows the bar. The
+bar has an Acrylic background.
 
 Type to search. The search is ranked and covers files and folders, with the
 best match first (exact names, then prefixes and word starts; applications
@@ -948,8 +948,7 @@ index and start-at-login entry kept), uninstalling with and without "Delete
 the application data", the CLI's refusals, the Start menu entry's
 AppUserModelID and a notification shown as "Compass", the start-at-login entry
 written under `HKCU` only (also by an elevated launcher), and what a leftover
-entry does at sign-in and after a reinstall. Windows 10 has not been tested
-yet.
+entry does at sign-in and after a reinstall.
 
 Files with several names (hard links, which Windows uses for most files in
 `C:\Windows\System32`) are found under every name and kept up to date as

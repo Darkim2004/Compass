@@ -18,7 +18,7 @@ Related documents:
 
 ## 1. Setting up a machine
 
-Compass is developed on Windows 10/11 x64. You need:
+Compass is developed on Windows 11 x64. You need:
 
 - **Rust stable with the MSVC toolchain** (`rustup default stable-x86_64-pc-windows-msvc`),
   with the `rustfmt` and `clippy` components.
