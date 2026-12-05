@@ -385,8 +385,12 @@ theme, other monitors and scaling are checked by hand.
 
 ### Where tests live
 
-Unit tests sit next to the code, in each module's `#[cfg(test)] mod tests`.
-Shared fixtures:
+Unit tests are each module's `#[cfg(test)] mod tests`, in a file of its own
+when longer than about 50 lines: the tests of `windows/scanner.rs` are in
+`windows/scanner/tests.rs`, those of a `lib.rs` or `mod.rs` in `tests.rs`
+beside it ([coding standards](docs/CODING_STANDARDS.md#4-testing-and-reliability)).
+Their paths are those of the module, so `cargo test -p compass-service
+windows::scanner::tests::` runs one module's tests. Shared fixtures:
 
 - `compass-service/src/test_support.rs`: `entry(path)` builds a test `Entry`.
 - `compass-service/src/windows/test_support.rs`: `TempDir` (a unique
