@@ -152,9 +152,15 @@ narrowest scope, with a comment saying why the lint is wrong there.
 - **A bug fix comes with a regression test** that fails without the fix,
   unless that is impractical (a race in the real window, for instance); say so
   in the pull request.
-- **Tests live beside the code** in `#[cfg(test)] mod tests`, with shared
-  fixtures in the `test_support.rs` modules. Page logic is tested through
-  `check-search.ts` and `check-icons.ts`.
+- **Unit tests are a child module of the code they test**, so they keep
+  access to its private items through `use super::*`. A test module of more
+  than about 50 lines goes in its own file, declared `#[cfg(test)] mod
+  tests;`: `foo.rs` keeps its tests in `foo/tests.rs`, and `lib.rs`,
+  `main.rs` and `mod.rs` in `tests.rs` beside them. A shorter one may stay
+  inline at the end of the file. Tests that use only a crate's public API
+  go in its `tests/` directory. Shared fixtures are in the
+  `test_support.rs` modules. Page logic is tested through `check-search.ts`
+  and `check-icons.ts`.
 - **Test behaviour, not structure.** Assert on results, state and replies, not
   on private fields or call sequences, so refactoring does not break tests.
 - **Cover the edges:** empty input, Unicode and case-folding, very long paths,

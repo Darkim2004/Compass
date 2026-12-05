@@ -1,0 +1,204 @@
+use super::*;
+use crate::windows::test_support::TempDir;
+use notify::RecursiveMode;
+use std::sync::atomic::Ordering;
+
+fn armed(cell: &Arc<Cell>, generation: u64) -> Arc<Trouble> {
+    assert_eq!(cell.begin_arm(generation), Arm::Ready);
+    let mut watcher =
+        notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).expect("a watcher");
+    watcher
+        .watch(cell.root(), RecursiveMode::Recursive)
+        .expect("a watch");
+    let trouble = Arc::new(Trouble::default());
+    assert!(cell.finish_arm(generation, watcher, Arc::clone(&trouble)));
+    trouble
+}
+
+unsafe extern "system" fn refuse_to_unregister(_: HCMNOTIFICATION) -> CONFIGRET {
+    // CR_FAILURE
+    13
+}
+
+#[test]
+fn a_folder_of_its_own_volume_is_guarded_and_released_before_the_callback_returns() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let (sender, signals) = mpsc::channel();
+    let cell = Cell::new(&root, sender);
+    let guard = Guard::new(&cell, 7).expect("a guard on a temporary folder");
+    let trouble = armed(&cell, 1);
+    assert!(open_alone_once(&root).is_err(), "watched and guarded");
+
+    guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+    open_alone(&root).expect("both handles closed on return");
+    assert_eq!(cell.phase(), Phase::Leaving);
+    assert_ne!(trouble.word(), 0, "the gap is recorded");
+    assert_eq!(cell.begin_arm(2), Arm::Leaving, "nothing is armed");
+    let removal = signals
+        .try_iter()
+        .find(|signal| matches!(signal, WatchSignal::Removal(..)));
+    assert!(matches!(removal, Some(WatchSignal::Removal(_, 7))));
+
+    // Again, as when the removal goes on: nothing more to do.
+    guard.act(CM_NOTIFY_ACTION_DEVICEREMOVEPENDING);
+    assert_eq!(cell.phase(), Phase::Leaving);
+    guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
+    assert_eq!(cell.phase(), Phase::Stayed);
+    guard.act(CM_NOTIFY_ACTION_DEVICEREMOVECOMPLETE);
+    assert_eq!(cell.phase(), Phase::Gone);
+    drop(guard);
+    assert_eq!(cell.phase(), Phase::Active, "no guard, nothing told");
+    assert_eq!(cell.begin_arm(3), Arm::Ready);
+}
+
+#[test]
+fn a_failure_without_a_query_changes_nothing_and_a_pending_removal_releases() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let (sender, _signals) = mpsc::channel();
+    let cell = Cell::new(&root, sender);
+    let guard = Guard::new(&cell, 1).unwrap();
+    armed(&cell, 1);
+    guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
+    assert_eq!(cell.phase(), Phase::Active);
+    assert!(open_alone_once(&root).is_err());
+    guard.act(CM_NOTIFY_ACTION_DEVICEREMOVEPENDING);
+    assert_eq!(cell.phase(), Phase::Leaving);
+    open_alone(&root).expect("no handle left open");
+}
+
+/// A removal that comes while a watch is being opened waits for it: the
+/// watch, once open, is closed at once, and the callback returns only
+/// then.
+#[test]
+fn a_removal_during_an_open_waits_for_the_late_watch_to_close() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let (sender, _signals) = mpsc::channel();
+    let cell = Cell::new(&root, sender);
+    let guard = Arc::new(Mutex::new(Some(Guard::new(&cell, 1).unwrap())));
+    assert_eq!(cell.begin_arm(1), Arm::Ready);
+    let callback = {
+        let guard = Arc::clone(&guard);
+        std::thread::spawn(move || {
+            guard
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+        })
+    };
+    while cell.phase() == Phase::Active {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The open finishes after the removal began.
+    let mut watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap();
+    watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+    assert!(!cell.finish_arm(1, watcher, Arc::default()));
+    callback.join().unwrap();
+    open_alone(&root).expect("closed before the callback returned");
+    assert!(!cell.busy());
+}
+
+/// A close that cannot finish (notify's thread is stuck in an event)
+/// lets the callback return at its deadline, and fences every watch of
+/// the root until it is done.
+#[test]
+fn a_close_that_hangs_ends_the_wait_at_the_deadline_and_fences_new_watches() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let (sender, signals) = mpsc::channel();
+    let cell = Cell::new(&root, sender);
+    let guard = Guard::with(
+        &cell,
+        1,
+        Duration::from_millis(300),
+        CM_Unregister_Notification,
+    )
+    .unwrap();
+    let (hold, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let (entered, inside) = mpsc::channel::<()>();
+    let entered = Mutex::new(entered);
+    assert_eq!(cell.begin_arm(1), Arm::Ready);
+    let mut watcher = notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
+        let _ = entered.lock().unwrap().send(());
+        let _ = held.lock().unwrap().recv();
+    })
+    .unwrap();
+    watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+    assert!(cell.finish_arm(1, watcher, Arc::default()));
+    std::fs::write(root.join("x.txt"), "x").unwrap();
+    inside.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let started = Instant::now();
+    guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(300) && took < Duration::from_secs(5));
+    assert!(cell.busy(), "still closing");
+    // Another query meanwhile does nothing more.
+    guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+    guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
+    drop(guard);
+    assert_eq!(cell.begin_arm(2), Arm::Busy, "fenced while closing");
+
+    drop(hold);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match signals.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(WatchSignal::Idle) => break,
+            Ok(_) => {}
+            Err(_) => panic!("the close never finished"),
+        }
+    }
+    open_alone(&root).expect("no handle left open");
+    assert_eq!(cell.begin_arm(2), Arm::Ready);
+}
+
+/// A guard replaced by another is inert: what its callback is told
+/// later changes nothing of the root's new watch.
+#[test]
+fn a_replaced_guard_acts_on_nothing() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let (sender, _signals) = mpsc::channel();
+    let cell = Cell::new(&root, sender);
+    let mut old = Guard::new(&cell, 1).unwrap();
+    let context = old.context;
+    // As if its unregistration had failed: the context stays.
+    old.unregister = refuse_to_unregister;
+    let freed = Arc::clone(&old.context().freed);
+    drop(old);
+    assert!(!freed.load(Ordering::SeqCst), "kept for a late callback");
+    let new = Guard::new(&cell, 2).unwrap();
+    armed(&cell, 1);
+
+    // SAFETY: the context was kept (above).
+    unsafe { &*context }.on_action(CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+    assert_eq!(cell.phase(), Phase::Active);
+    assert_eq!(cell.begin_arm(2), Arm::Busy, "the new watch is untouched");
+    drop(new);
+    cell.retire_current();
+    assert!(cell.wait_idle(Instant::now() + Duration::from_secs(10)));
+    open_alone(&root).expect("the kept context holds no handle");
+}
+
+#[test]
+fn a_folder_that_leads_to_no_volume_of_its_own_is_not_guarded() {
+    let (sender, _signals) = mpsc::channel();
+    let missing = Cell::new(Path::new("C:\\no\\such\\folder\\here"), sender.clone());
+    assert!(matches!(Guard::new(&missing, 1), Err(Unguarded::Open(_))));
+    // A share is on no lettered volume.
+    let share = Cell::new(Path::new("\\\\localhost\\C$\\Windows"), sender);
+    assert!(matches!(
+        Guard::new(&share, 1),
+        Err(Unguarded::OtherVolume) | Err(Unguarded::Open(_))
+    ));
+}

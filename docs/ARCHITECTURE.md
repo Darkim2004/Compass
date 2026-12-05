@@ -1038,7 +1038,7 @@ signed for the launcher's updater (`build-installer.ps1 -UpdaterArtifacts`,
 which merges `tauri.updater.conf.json`, with the release job's secrets
 `TAURI_SIGNING_PRIVATE_KEY` and `_PASSWORD`); `update-feed.ps1` writes
 `latest.json` (version, notes, date, and for `windows-x86_64` the
-signature and the release's download URL); an ignored test in `update.rs`
+signature and the release's download URL); an ignored test of `update.rs`
 checks that feed against the public key in `tauri.conf.json` before
 anything is published; and the release carries the setup, its `.sig` and
 `latest.json`. A version with a suffix (`1.1.0-beta.1`) is published as a
@@ -2789,8 +2789,8 @@ kept deliberately small:
 
 ## 11. Testing
 
-Unit tests sit next to the code they cover (`#[cfg(test)] mod tests` in each
-module):
+Unit tests are a child module of the code they cover (`#[cfg(test)] mod
+tests` in each module, in `<module>/tests.rs` when long):
 
 | Area | What is covered |
 | --- | --- |
