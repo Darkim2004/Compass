@@ -2790,7 +2790,7 @@ kept deliberately small:
 ## 11. Testing
 
 Unit tests are a child module of the code they cover (`#[cfg(test)] mod
-tests` in each module, in `<module>/tests.rs` when long):
+tests` in each module, in `<module>/tests.rs`):
 
 | Area | What is covered |
 | --- | --- |

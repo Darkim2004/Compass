@@ -153,11 +153,10 @@ narrowest scope, with a comment saying why the lint is wrong there.
   unless that is impractical (a race in the real window, for instance); say so
   in the pull request.
 - **Unit tests are a child module of the code they test**, so they keep
-  access to its private items through `use super::*`. A test module of more
-  than about 50 lines goes in its own file, declared `#[cfg(test)] mod
-  tests;`: `foo.rs` keeps its tests in `foo/tests.rs`, and `lib.rs`,
-  `main.rs` and `mod.rs` in `tests.rs` beside them. A shorter one may stay
-  inline at the end of the file. Tests that use only a crate's public API
+  access to its private items through `use super::*`. The module is always
+  a file of its own, declared `#[cfg(test)] mod tests;`, never inline:
+  `foo.rs` keeps its tests in `foo/tests.rs`, and `lib.rs`, `main.rs` and
+  `mod.rs` in `tests.rs` beside them. Tests that use only a crate's public API
   go in its `tests/` directory. Shared fixtures are in the
   `test_support.rs` modules. Page logic is tested through `check-search.ts`
   and `check-icons.ts`.

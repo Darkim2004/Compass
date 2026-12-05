@@ -385,8 +385,8 @@ theme, other monitors and scaling are checked by hand.
 
 ### Where tests live
 
-Unit tests are each module's `#[cfg(test)] mod tests`, in a file of its own
-when longer than about 50 lines: the tests of `windows/scanner.rs` are in
+Unit tests are each module's `#[cfg(test)] mod tests`, always in a file of
+its own: the tests of `windows/scanner.rs` are in
 `windows/scanner/tests.rs`, those of a `lib.rs` or `mod.rs` in `tests.rs`
 beside it ([coding standards](docs/CODING_STANDARDS.md#4-testing-and-reliability)).
 Their paths are those of the module, so `cargo test -p compass-service

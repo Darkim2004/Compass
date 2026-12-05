@@ -288,9 +288,9 @@ User decisions (2026-11-24):
   go to a GitHub issue rather than into the current change.
 - A bug fix comes with a regression test. Follow
   [CODING_STANDARDS.md §4](docs/CODING_STANDARDS.md#4-testing-and-reliability).
-- Unit tests are the module's `#[cfg(test)] mod tests`; past about 50 lines
-  they live in a file of their own, the tests of `foo.rs` in
-  `foo/tests.rs`, not inline at the end of the source file.
+- Unit tests are the module's `#[cfg(test)] mod tests`, always in a file of
+  their own (the tests of `foo.rs` in `foo/tests.rs`), never inline in the
+  source file, however short.
 - Run the checks of [DEVELOPMENT.md §3](DEVELOPMENT.md#3-the-everyday-loop)
   that the change touches; all of them before declaring Rust work done, and
   the page checks for `ui/`. A documentation-only change needs no build.
