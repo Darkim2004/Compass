@@ -123,7 +123,8 @@ fn scan_does_not_follow_symlinks_and_can_exclude_them() {
 #[cfg(windows)]
 #[test]
 fn a_root_that_is_a_junction_is_walked_without_the_targets_file_reference() {
-    use super::{file_reference_number, scan_each_with_refs, FileRef};
+    use super::{scan_each_with_refs, FileRef};
+    use crate::file_reference_number;
     use std::process::Command;
     use std::sync::atomic::AtomicBool;
 
@@ -282,7 +283,8 @@ fn scan_prunes_and_does_not_follow_excluded_junctions() {
 #[cfg(windows)]
 #[test]
 fn listed_entries_carry_file_references_and_the_metadata_of_the_files() {
-    use super::{file_reference_number, scan_each_with_refs, FileIdReader, FileRef};
+    use super::{scan_each_with_refs, FileIdReader, FileRef};
+    use crate::file_reference_number;
     use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
 

@@ -1,0 +1,331 @@
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+#[cfg(not(windows))]
+use std::sync::atomic::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use compass_core::condition::code;
+use compass_core::{Condition, Entry};
+#[cfg(not(windows))]
+use walkdir::WalkDir;
+
+#[derive(Debug, Default)]
+pub struct ScanResult {
+    pub entries: Vec<Entry>,
+    pub warnings: Vec<Condition>,
+    pub notices: Vec<Condition>,
+    pub cancelled: bool,
+}
+
+pub fn scan(roots: &[PathBuf], exclusions: &[PathBuf]) -> Result<ScanResult> {
+    scan_with_cancel(roots, exclusions, &AtomicBool::new(false))
+}
+
+pub fn scan_with_cancel(
+    roots: &[PathBuf],
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Result<ScanResult> {
+    let mut entries = Vec::new();
+    let mut result = scan_each(roots, exclusions, cancel, |entry| entries.push(entry))?;
+    result.entries = entries;
+    Ok(result)
+}
+
+pub fn scan_each(
+    roots: &[PathBuf],
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+    mut sink: impl FnMut(Entry),
+) -> Result<ScanResult> {
+    scan_each_with_refs(roots, exclusions, cancel, |entry, _| sink(entry))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileRef {
+    pub id: u64,
+    pub parent: u64,
+}
+
+pub fn scan_each_with_refs(
+    roots: &[PathBuf],
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+    sink: impl FnMut(Entry, Option<FileRef>),
+) -> Result<ScanResult> {
+    scan_starts(roots, true, exclusions, cancel, sink)
+}
+
+pub fn scan_below_root(
+    start: &Path,
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Result<ScanResult> {
+    let mut entries = Vec::new();
+    let mut result = scan_starts(
+        &[start.to_path_buf()],
+        false,
+        exclusions,
+        cancel,
+        |entry, _| entries.push(entry),
+    )?;
+    result.entries = entries;
+    Ok(result)
+}
+
+fn scan_starts(
+    starts: &[PathBuf],
+    follow_start_links: bool,
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+    mut sink: impl FnMut(Entry, Option<FileRef>),
+) -> Result<ScanResult> {
+    let exclusions = exclusions
+        .iter()
+        .map(|p| lexical_absolute(p))
+        .collect::<Vec<_>>();
+    let mut result = ScanResult::default();
+    for start in starts {
+        let start = lexical_absolute(start);
+        if is_excluded(&start, &exclusions) {
+            continue;
+        }
+        #[cfg(windows)]
+        let finished = windows::walk_root(
+            &start,
+            follow_start_links,
+            &exclusions,
+            cancel,
+            &mut result,
+            &mut sink,
+        );
+        #[cfg(not(windows))]
+        let finished = walk_root(
+            &start,
+            follow_start_links,
+            &exclusions,
+            cancel,
+            &mut result,
+            &mut sink,
+        );
+        if !finished {
+            result.cancelled = true;
+            return Ok(result);
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(not(windows))]
+fn walk_root(
+    root: &Path,
+    follow_link: bool,
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+    result: &mut ScanResult,
+    sink: &mut dyn FnMut(Entry, Option<FileRef>),
+) -> bool {
+    let mut walker = WalkDir::new(root)
+        .follow_links(false)
+        .follow_root_links(follow_link)
+        .into_iter()
+        .filter_entry(|entry| !is_excluded(&lexical_absolute(entry.path()), exclusions));
+    while let Some(item) = walker.next() {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let entry = match item {
+            Ok(entry) => entry,
+            Err(error) if error.depth() > 0 && is_not_found(error.io_error()) => continue,
+            Err(error) => {
+                let message = match error.path() {
+                    Some(path) => format!("cannot scan {}: {error}", path.display()),
+                    None => format!("cannot scan path: {error}"),
+                };
+                result
+                    .warnings
+                    .push(unreadable(message, error.path(), error.io_error()));
+                continue;
+            }
+        };
+        let path = entry.path();
+        let (Some(path_text), Some(name)) = (
+            strict_os_string(path.as_os_str()),
+            strict_os_string(entry.file_name()),
+        ) else {
+            if entry.file_type().is_dir() {
+                walker.skip_current_dir();
+            }
+            result.notices.push(non_unicode_notice(
+                entry.file_type().is_dir(),
+                path.parent().unwrap_or(path),
+            ));
+            continue;
+        };
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => sink(entry_from_metadata(path_text, name, &metadata), None),
+            Err(error) if entry.depth() > 0 && is_not_found(Some(&error)) => {}
+            Err(error) => result.warnings.push(unreadable(
+                format!("metadata unavailable for {}: {error}", path.display()),
+                Some(path),
+                Some(&error),
+            )),
+        }
+    }
+    true
+}
+
+fn non_unicode_notice(is_dir: bool, parent: &Path) -> Condition {
+    let message = format!(
+        "skipped {} with a non-Unicode name under {}",
+        if is_dir {
+            "a directory (and its contents)"
+        } else {
+            "an entry"
+        },
+        parent.display()
+    );
+    Condition::info(code::SCAN_NON_UNICODE, message).with_path(parent.display().to_string())
+}
+
+pub fn unreadable(
+    message: String,
+    path: Option<&Path>,
+    error: Option<&std::io::Error>,
+) -> Condition {
+    let denied = error.is_some_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+    let code = if denied {
+        code::SCAN_ACCESS_DENIED
+    } else {
+        code::SCAN_FAILED
+    };
+    let condition = Condition::warning(code, message);
+    match path {
+        Some(path) => condition.with_path(path.display().to_string()),
+        None => condition,
+    }
+}
+
+#[cfg(not(windows))]
+fn is_not_found(error: Option<&std::io::Error>) -> bool {
+    error.is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn lexical_absolute(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        use std::path::Component;
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(path) = strict_os_string(path.as_os_str()).map(|value| value.to_lowercase())
+        else {
+            return false;
+        };
+        exclusions.iter().any(|excluded| {
+            let Some(excluded) =
+                strict_os_string(excluded.as_os_str()).map(|value| value.to_lowercase())
+            else {
+                return false;
+            };
+            let prefix = if excluded.ends_with('\\') {
+                excluded
+            } else {
+                format!("{excluded}\\")
+            };
+            path == prefix.trim_end_matches('\\') || path.starts_with(&prefix)
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        exclusions.iter().any(|excluded| path.starts_with(excluded))
+    }
+}
+
+pub(crate) fn strict_os_string(value: &OsStr) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        String::from_utf16(&value.encode_wide().collect::<Vec<_>>()).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        value.to_str().map(str::to_owned)
+    }
+}
+
+pub(crate) fn entry_from_metadata(path: String, name: String, metadata: &fs::Metadata) -> Entry {
+    let is_dir = metadata.is_dir();
+    #[cfg(not(windows))]
+    let is_symlink = metadata.file_type().is_symlink();
+    #[cfg(windows)]
+    let attributes = {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes()
+    };
+    #[cfg(not(windows))]
+    let attributes = {
+        let mut attributes = 0;
+        if metadata.permissions().readonly() {
+            attributes |= 0x01;
+        }
+        if is_dir {
+            attributes |= 0x10;
+        } else if !is_symlink {
+            attributes |= 0x20;
+        }
+        if name.starts_with('.') {
+            attributes |= 0x02;
+        }
+        if is_symlink {
+            attributes |= 0x400;
+        }
+        attributes
+    };
+    Entry {
+        path,
+        name,
+        size: if is_dir { None } else { Some(metadata.len()) },
+        created: metadata.created().ok().and_then(system_time_seconds),
+        modified: metadata.modified().ok().and_then(system_time_seconds),
+        is_dir,
+        attributes,
+    }
+}
+
+fn system_time_seconds(time: SystemTime) -> Option<i64> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(value) => i64::try_from(value.as_secs()).ok(),
+        Err(error) => i64::try_from(error.duration().as_secs()).ok().map(|s| -s),
+    }
+}
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+pub use windows::{FileIdReader, FileStat};
+
+#[cfg(test)]
+mod tests;
