@@ -15,6 +15,19 @@ lies under it or holds it (a volume mounted in a folder of another, a share
 under another), so nothing of theirs is under its key.
 
 **`scanner.rs`** is the single indexing worker thread (`compass-scanner`).
+It holds `start_scanner`, the `Scanner` state, `scanner_loop`, the scope and
+unit notes saved with the index (`scope_note`, `unit_notes`, `RESUME_FORMAT`)
+and the small queries on the units. The rest is in children, as `impl Scanner`
+blocks and their own types: `scanner/start.rs` (the start plan, `plan_start`
+and its probes, `Scanner::resume`, `resume_unit`), `scanner/plan.rs` (`Plan`,
+`rebuild`, `scan_plan`, `hold_back`, `due`), `scanner/watched.rs` (the
+changes a watch reports, `take_in`, the retry of unreadable paths),
+`scanner/drives.rs` (following the drive polls: `follow_drives`, `depart`,
+`arrive`, `resume_parked`, the removal signals; not `windows/drives.rs`, which
+probes the drives) and `scanner/journals.rs` (draining the journals and what
+becomes of one that fails). Its tests are in `scanner/tests.rs` (shared
+fixtures) and `scanner/tests/` (`start`, `plan`, `watched`, `drives`,
+`removal` and `watch_loss`, by what each test exercises).
 `start_scanner` probes the drives (`Attached::start`) for the units to
 index, creates the `WatchSet`, watches the roots that will not have a
 journal *before* the first scan (so nothing is missed during it), gives the
