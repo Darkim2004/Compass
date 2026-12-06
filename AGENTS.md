@@ -71,7 +71,7 @@ service and the CLI.
 **The index as each volume's namespace**
 ([the search index](docs/architecture/compass-core.md#searchindex-indexrs-postingsrs)). Read
 [Files known by ID](docs/architecture/compass-core.md#files-known-by-id)
-before changing that block of `index.rs`.
+before changing `index/files.rs`.
 Its operations are what journal replay runs on, so changing them changes
 replay.
 

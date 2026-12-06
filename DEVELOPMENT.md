@@ -732,7 +732,7 @@ migration is needed, but cover the replacement in a test.
 **Changing journal replay, persistence, the index's file-ID operations or what an index contains**
 
 A healthy volume is never rescanned, so a replay error would stay unnoticed.
-The file-ID operations of `SearchIndex` (`add_name`, `set_name`,
+The file-ID operations of `SearchIndex` (`index/files.rs`: `add_name`, `set_name`,
 `remove_name`, `place_file`, `insert_identified`, `add_names`,
 `clear_records_under` and the rest of
 [Files known by ID](docs/architecture/compass-core.md#files-known-by-id)) are the namespace journal replay runs on, so a change to them is a
