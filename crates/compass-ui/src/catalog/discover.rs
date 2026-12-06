@@ -1,16 +1,3 @@
-//! The catalog from the Shell, built in the background.
-//!
-//! `Shell` is the real `Source`: the Start menu's app list
-//! (`shell:AppsFolder`), package manifests, the execution aliases and the
-//! Start Menu shortcuts; with `FIXTURE_VARIABLE` set, a fixture folder's
-//! shortcuts alone. `CatalogHandle` owns one builder thread. It builds
-//! once at startup and again when the catalog has grown stale and the window
-//! is shown. A build never blocks searching or showing: until the first
-//! one ends, the catalog is empty and the launcher works as before.
-//!
-//! The thread is in a COM apartment only while it builds, so it never sits
-//! in one without pumping messages.
-
 use super::shortcut::Root;
 use super::watch::{self, Watched};
 use super::{alias, build, shortcut, Alias, Catalog, ShellApp, Shortcut, Source};
@@ -34,28 +21,15 @@ use windows::Win32::UI::Shell::{
     SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
 
-/// How old a catalog may be before showing the window rebuilds it.
 const STALE_AFTER: Duration = Duration::from_secs(600);
 
-/// How long the first build waits for the watcher's notifications to open
-/// (0.3 ms measured on 2026-11-29) before it starts anyway: a watched folder
-/// on a slow drive must not leave the catalog empty (user decision,
-/// 2026-11-29). A watcher open later asks for one more build, and for a
-/// catch-up rebuild after it (issue #117).
 const FIRST_BUILD_WAIT: Duration = Duration::from_secs(2);
 
-/// For the window scripts (DEVELOPMENT.md): a folder that replaces the
-/// machine's Start menu. The catalog then holds only the apps its shortcuts
-/// make (`shortcut::as_apps`), so the scripts' results do not depend on what
-/// the machine has installed. Unset, the catalog is the machine's.
 pub const FIXTURE_VARIABLE: &str = "COMPASS_UI_CATALOG_FOLDER";
 
-/// The Shell, the file system and the user's environment.
 pub struct Shell {
     aliases: Option<PathBuf>,
     shortcuts: Vec<Root>,
-    /// The fixture folder of `FIXTURE_VARIABLE`: the app list is made from
-    /// `shortcuts` rather than read from `shell:AppsFolder`.
     apps_from_shortcuts: bool,
 }
 
@@ -84,13 +58,10 @@ impl Shell {
                     under("APPDATA", "Microsoft\\Windows\\Start Menu\\Programs"),
                     12,
                 ),
-                // Quick Launch holds the taskbar's pins (`User Pinned\TaskBar`)
-                // and the shortcuts apps leave there.
                 root(
                     under("APPDATA", "Microsoft\\Internet Explorer\\Quick Launch"),
                     3,
                 ),
-                // The desktops themselves, not their folders.
                 root(known_folder(&FOLDERID_Desktop), 0),
                 root(known_folder(&FOLDERID_PublicDesktop), 0),
             ]
@@ -102,7 +73,6 @@ impl Shell {
     }
 }
 
-/// The folder `FIXTURE_VARIABLE` names, if it is set and not empty.
 fn fixture_folder() -> Option<PathBuf> {
     std::env::var_os(FIXTURE_VARIABLE)
         .filter(|folder| !folder.is_empty())
@@ -110,9 +80,6 @@ fn fixture_folder() -> Option<PathBuf> {
 }
 
 impl Shell {
-    /// The folders whose changes may add, remove or change apps. A shortcut
-    /// or an alias may be rewritten in place (a new target, arguments or
-    /// package), so their writes count too.
     pub fn watched(&self) -> Vec<Watched> {
         let mut folders: Vec<Watched> = self
             .shortcuts
@@ -130,8 +97,6 @@ impl Shell {
                 writes: true,
             });
         }
-        // A folder for each package registered for this user: only its
-        // coming and going matters.
         if self.apps_from_shortcuts {
             return folders;
         }
@@ -146,7 +111,6 @@ impl Shell {
     }
 }
 
-/// Where a known folder is (the desktop may have moved to OneDrive).
 fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     // SAFETY: no token; the string the Shell allocates is freed by `take`.
     unsafe {
@@ -209,14 +173,9 @@ impl Source for Shell {
     }
 }
 
-/// `GetDriveTypeW`'s answers for a fixed disk and a RAM disk (WinBase.h;
-/// the SDK's constants are behind a feature this crate does not build).
 const DRIVE_FIXED: u32 = 3;
 const DRIVE_RAMDISK: u32 = 6;
 
-/// Whether a file or folder is at `path`, for a path on a local fixed
-/// drive. A network share or a removable drive may be slow or away, a
-/// refused read proves nothing: those are not known (`None`).
 fn exists_locally(path: &str) -> Option<bool> {
     let root: Vec<u16> = drive_root(path)?.encode_utf16().chain([0]).collect();
     // SAFETY: `root` is NUL-terminated and outlives the call.
@@ -231,7 +190,6 @@ fn exists_locally(path: &str) -> Option<bool> {
     }
 }
 
-/// The root (`C:\`) of a path that starts with a drive letter.
 fn drive_root(path: &str) -> Option<String> {
     match path.as_bytes() {
         [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic() => {
@@ -241,8 +199,6 @@ fn drive_root(path: &str) -> Option<String> {
     }
 }
 
-/// The items of `shell:AppsFolder`. The calling thread must be in an
-/// apartment.
 fn apps_folder(problems: &mut Vec<String>) -> windows::core::Result<Vec<ShellApp>> {
     // SAFETY: COM calls on a thread in an apartment; every string the Shell
     // allocates is freed by `take`.
@@ -267,10 +223,6 @@ fn apps_folder(problems: &mut Vec<String>) -> windows::core::Result<Vec<ShellApp
     }
 }
 
-/// One item's facts. Missing properties are `None`.
-///
-/// # Safety
-/// The calling thread must be in an apartment.
 unsafe fn app(
     item: &IShellItem,
     install_path: Option<&PROPERTYKEY>,
@@ -289,7 +241,6 @@ unsafe fn app(
     }
 }
 
-/// A property key the `windows` crate has no constant for, by its name.
 fn property_key(name: &str) -> Option<PROPERTYKEY> {
     let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let mut key = PROPERTYKEY::default();
@@ -299,10 +250,6 @@ fn property_key(name: &str) -> Option<PROPERTYKEY> {
         .map(|()| key)
 }
 
-/// A string the Shell allocated, copied and freed.
-///
-/// # Safety
-/// `text` must be a NUL-terminated string from `CoTaskMemAlloc`.
 unsafe fn take(text: PWSTR) -> String {
     unsafe {
         let copy = text.to_string().unwrap_or_default();
@@ -311,7 +258,6 @@ unsafe fn take(text: PWSTR) -> String {
     }
 }
 
-/// Build the catalog from the Shell on this thread.
 pub fn build_now() -> Catalog {
     let apartment = match Apartment::enter() {
         Ok(apartment) => apartment,
@@ -331,7 +277,6 @@ pub fn build_now() -> Catalog {
     catalog
 }
 
-/// The current catalog, and the thread that rebuilds it.
 #[derive(Clone)]
 pub struct CatalogHandle {
     shared: Arc<Shared>,
@@ -344,17 +289,12 @@ struct Shared {
 
 struct State {
     catalog: Arc<Catalog>,
-    /// When the current catalog was built.
     built: Option<Instant>,
     building: bool,
     wanted: bool,
 }
 
 impl CatalogHandle {
-    /// Start the builder thread and the watcher. The first build starts
-    /// once the watcher's notifications are open, so that a change made
-    /// while it reads the folders is followed (issue #115), and at most
-    /// `FIRST_BUILD_WAIT` after the start in any case.
     pub fn start() -> std::io::Result<Self> {
         if let Some(folder) = fixture_folder() {
             compass_log::info(&format!(
@@ -374,9 +314,6 @@ impl CatalogHandle {
         })
     }
 
-    /// `start`, with what builds a catalog, how long the first build waits
-    /// for the watcher, and what starts the watcher: it calls `opened` once
-    /// its notifications are open.
     fn start_with(
         build: impl Fn() -> Catalog + Send + 'static,
         first_wait: Duration,
@@ -398,8 +335,6 @@ impl CatalogHandle {
             .spawn(move || run(&worker, &build, first_by))?;
         let handle = Self { shared };
         if let Err(error) = watch(&handle) {
-            // Without the watcher the catalog still follows changes on
-            // show, when stale: no notice. Build at once.
             compass_log::warn(&format!(
                 "the app catalog cannot watch for changes: {error}"
             ));
@@ -408,8 +343,6 @@ impl CatalogHandle {
         Ok(handle)
     }
 
-    /// Build again in the background, after any build under way: apps
-    /// were installed or removed.
     pub fn rebuild(&self) {
         let mut state = self.lock();
         if !state.wanted {
@@ -418,13 +351,8 @@ impl CatalogHandle {
         }
     }
 
-    /// The watcher's notifications are open: start the first build, which
-    /// waits for this, or build again if it has begun (it waited
-    /// `FIRST_BUILD_WAIT` in vain). Returns whether the open came late, so
-    /// that the watcher asks for the second rebuild too.
     pub fn opened(&self) -> bool {
         let mut state = self.lock();
-        // Decided under the lock the builder takes the first build under.
         let late = state.building || state.built.is_some();
         if !state.wanted {
             state.wanted = true;
@@ -433,13 +361,10 @@ impl CatalogHandle {
         late
     }
 
-    /// The catalog as last built (empty before the first build ends).
     pub fn current(&self) -> Arc<Catalog> {
         Arc::clone(&self.lock().catalog)
     }
 
-    /// Rebuild in the background if the catalog is older than
-    /// `STALE_AFTER` and no build is under way or wanted.
     pub fn refresh_if_stale(&self) {
         let mut state = self.lock();
         let stale = state
@@ -459,16 +384,12 @@ impl CatalogHandle {
     }
 }
 
-/// The builder thread: build when wanted, forever (the launcher is
-/// resident), and the first time at `first_by` if not wanted before.
 fn run(shared: &Shared, build: &impl Fn() -> Catalog, first_by: Instant) {
     let mut first = true;
     loop {
         {
             let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
             if std::mem::take(&mut first) {
-                // Under the same lock as taking `wanted`: a watcher open
-                // after this asks for one more build.
                 let wait = first_by.saturating_duration_since(Instant::now());
                 state = shared
                     .wake

@@ -1,27 +1,3 @@
-//! The in-memory search index.
-//!
-//! Records are stored the way a file system stores names: as a tree of
-//! path components. Each component is one `Node` (its parent, its name in a
-//! shared string arena, and a few flags), so a directory's name is stored
-//! once however many entries it holds, and full paths are rebuilt only for
-//! the records a search returns. An indexed record is a `Slot` holding the
-//! metadata, linked to the node of its last component. Directories that are
-//! ancestors of records without being records themselves are nodes with no
-//! slot.
-//!
-//! Lookups:
-//! - `children` finds a node from its parent and case-folded name, which
-//!   resolves a path in one hash lookup per component;
-//! - `trigrams` maps every case-folded trigram of an entry name to the
-//!   slots whose names contain it, as compressed posting lists. Substring,
-//!   exact and fuzzy queries take their candidates from it; every candidate
-//!   is then checked by the real matcher.
-//!
-//! Removing a record frees its slot at once but leaves its ID listed in
-//! the trigram postings until compaction, which rebuilds everything once
-//! about half of the stored slots and nodes are garbage. Updating the
-//! metadata of a record that keeps its name reuses its slot.
-
 use crate::matcher::{extension_of, stem_signature, NameMatcher, Required};
 use crate::postings::Postings;
 use crate::rank::{unix_now, Match, Ranking};
@@ -37,104 +13,64 @@ use hashbrown::HashTable;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 
-/// No node, no parent, or no slot.
 const NONE: u32 = u32::MAX;
 const UNKNOWN_SIZE: u64 = u64::MAX;
 const UNKNOWN_TIME: i64 = i64::MIN;
 
-// `Node::flags`.
-/// The separator before this component is `\` rather than `/`.
 const BACKSLASH: u16 = 1 << 0;
-/// The record's path ended with `/` (such as `/`) or `\` (such as `C:\`).
 const TRAILING_SLASH: u16 = 1 << 1;
 const TRAILING_BACKSLASH: u16 = 1 << 2;
-/// The record at this node is a directory.
 const DIRECTORY: u16 = 1 << 3;
-/// Pruned: no longer reachable, awaiting compaction.
 const DEAD: u16 = 1 << 4;
-/// The record at this node has an entry in `odd_names`.
 const ODD_NAME: u16 = 1 << 5;
-/// The name is a lossy stand-in for one that is not valid Unicode, so no
-/// path can be built through this node.
 const NON_UNICODE: u16 = 1 << 6;
-/// A file known only by its ID (something named it as a parent): it has no
-/// name and no parent yet, and is not in the `children` table.
 const UNPLACED: u16 = 1 << 7;
 
-/// No file ID. Neither NTFS (whose IDs carry a sequence number that starts
-/// at one) nor a Unix file system (inode zero) uses it.
 const NO_FILE: u64 = 0;
 
-/// The longest component a node stores, in bytes. No file system has names
-/// near this long; a longer one is cut at a character boundary.
 const MAX_NAME: usize = u16::MAX as usize;
 
-/// Parent chains deeper than this are treated as broken.
 const MAX_DEPTH: usize = 1024;
 
-/// Trigram intersection stops narrowing once this few candidates are left.
 const ENOUGH_CANDIDATES: usize = 32;
 
-/// Compaction waits for at least this much garbage.
 const MIN_GARBAGE: usize = 256;
 
-/// Bytes of names no node refers to any more (left by renames) are
-/// reclaimed once they are at least this many and half of all names.
 const MIN_NAME_GARBAGE: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug)]
 struct Node {
     parent: u32,
     name_start: u32,
-    /// The record whose path ends at this node, or `NONE`.
     slot: u32,
-    /// Live child nodes, so a node with none can be removed at once.
     children: u32,
-    /// The next node of the same file (a file with hard links has one node
-    /// per name), in a ring; `NONE` when the node has no file ID.
     next_name: u32,
     name_len: u16,
     flags: u16,
-    /// The ID of the file this component names on its volume, or `NO_FILE`.
     file: u64,
 }
 
-// Half a million of these are the bulk of the index's fixed-size part.
 const _: () = assert!(std::mem::size_of::<Node>() == 32);
 
-/// A volume whose files are known by ID as well as by path; see
-/// [`SearchIndex::add_volume`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VolumeId(u32);
 
 struct Volume {
-    /// The node of the volume's root directory.
     root: u32,
-    /// The root's path as it was given, such as `C:\`.
     root_text: Box<str>,
-    /// Whether names below the root are joined with `\`.
     backslash: bool,
-    /// One node of each known file, found by the file's ID; the file's
-    /// other names follow through `Node::next_name`.
     ids: HashTable<u32>,
 }
 
-/// Why a file known by ID has no path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoPath {
-    /// This file (the one asked about, or an ancestor) is known only by
-    /// its ID: where it is has to be asked of the file system.
     Unknown(u64),
-    /// A component is not valid Unicode.
     NonUnicode,
-    /// The parent chain is broken or too deep.
     Broken,
 }
 
-/// Metadata of one record. Unknown values are stored as sentinels.
 #[derive(Clone, Copy, Debug)]
 struct Slot {
-    /// `NONE` once the record is removed.
     node: u32,
     attributes: u32,
     size: u64,
@@ -142,32 +78,19 @@ struct Slot {
     modified: i64,
 }
 
-/// Heap bytes held by each part of a `SearchIndex`, from string and vector
-/// capacities and hash table buckets. It excludes allocator overhead, so it
-/// is a breakdown for analysis, not a process total.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryReport {
-    /// Live records.
     pub entries: usize,
-    /// Record slots, including removed ones awaiting compaction.
     pub slots: usize,
-    /// Path component nodes, including pruned ones.
     pub nodes: usize,
     pub node_structs: usize,
     pub slot_structs: usize,
-    /// The component name arena, plus the few entry names that differ from
-    /// their last path component (such as a scan root named `C:\`).
     pub names: usize,
-    /// The table finding a node by parent and name.
     pub children: usize,
-    /// Trigram map slots plus compressed posting lists.
     pub trigrams: usize,
     pub trigram_count: usize,
-    /// Slot IDs listed across all trigram posting lists.
     pub trigram_postings: usize,
-    /// The tables finding a node by its file's ID, one per volume.
     pub file_ids: usize,
-    /// Separate heap blocks, each of which also costs allocator overhead.
     pub allocations: usize,
 }
 
@@ -182,44 +105,22 @@ impl MemoryReport {
     }
 }
 
-/// An incrementally maintained index over file records; see the module
-/// documentation. Search results are returned in the order records were
-/// first inserted, except for fuzzy queries, which are ranked by edit
-/// distance, then name and path.
-///
-/// Path identity follows `path_identity_key`: separators are equivalent,
-/// trailing separators are ignored, and case is folded. A returned path is
-/// rebuilt from its components, so it uses the current spelling of each
-/// ancestor directory (the latest inserted, or the directory's own record).
 #[derive(Default)]
 pub struct SearchIndex {
     nodes: Vec<Node>,
     slots: Vec<Slot>,
-    /// For each slot, a summary of its name's stem that lets a fuzzy
-    /// search reject most records without reading their names; see
-    /// `matcher::stem_signature`.
     signatures: Vec<u32>,
     names: String,
-    /// Entry names that differ from their path's last component, by slot.
     odd_names: HashMap<u32, Box<str>>,
     children: HashTable<u32>,
     hasher: DefaultHashBuilder,
     trigrams: HashMap<u64, Postings>,
     live: usize,
-    /// Removed slots plus pruned nodes.
     garbage: usize,
-    /// Bytes of `names` that renamed nodes no longer use.
     name_garbage: usize,
-    /// The parent text and node of the last insertion. Scans insert
-    /// directory by directory, so most insertions skip resolving the parent.
     parent_cache: Option<(String, u32)>,
-    /// Volumes whose files are also known by ID; see `add_volume`.
     volumes: Vec<Volume>,
-    /// Files that lost a name to another file since `take_displaced`.
     displaced: Vec<(VolumeId, u64)>,
-    /// Paths whose subtrees `search` does not return (`hide`): records
-    /// staged there are kept and changed as any others, but not served
-    /// until they are revealed.
     hidden: Vec<String>,
 }
 
@@ -233,7 +134,6 @@ impl FromIterator<Entry> for SearchIndex {
 }
 
 impl Extend<Entry> for SearchIndex {
-    /// Insert or replace each entry, as `insert` does.
     fn extend<I: IntoIterator<Item = Entry>>(&mut self, entries: I) {
         let entries = entries.into_iter();
         let additional = entries.size_hint().0;
@@ -251,7 +151,6 @@ impl SearchIndex {
         entries.into_iter().collect()
     }
 
-    /// Number of live records.
     pub fn len(&self) -> usize {
         self.live
     }
@@ -260,7 +159,6 @@ impl SearchIndex {
         self.live == 0
     }
 
-    /// Live records in insertion order, each built on demand.
     pub fn active_entries(&self) -> impl Iterator<Item = Entry> + '_ {
         let mut chain = Vec::new();
         (0..self.slots.len() as u32)
@@ -268,18 +166,15 @@ impl SearchIndex {
             .map(move |slot| self.entry(slot, &mut chain))
     }
 
-    /// Whether a live record has the same path identity as `path`.
     pub fn contains_path(&self, path: &str) -> bool {
         self.find_node(path)
             .is_some_and(|node| self.nodes[node as usize].slot != NONE)
     }
 
-    /// Insert `entry`, replacing any record with the same path identity.
     pub fn insert(&mut self, entry: Entry) {
         self.insert_at(entry);
     }
 
-    /// `insert`, returning the node of the record.
     fn insert_at(&mut self, entry: Entry) -> u32 {
         let (node, trailing, last) = self.place(&entry.path);
         self.rename(node, last);
@@ -300,8 +195,6 @@ impl SearchIndex {
 
         let existing = self.nodes[node as usize].slot;
         if existing != NONE {
-            // A record that keeps its (folded) name keeps its slot and
-            // postings; only its metadata and spelling change.
             let same_name = match (self.odd_names.get(&existing), &odd) {
                 (None, None) => true,
                 (Some(old), Some(new)) => fold_eq(old, new),
@@ -336,9 +229,6 @@ impl SearchIndex {
         node
     }
 
-    /// Apply watcher changes without rebuilding the index. Removed paths also
-    /// remove separator-bounded descendants. Upserts for an existing path
-    /// replace the old record.
     pub fn apply_changes(&mut self, upserts: Vec<Entry>, removed_paths: &[String]) {
         self.remove_subtrees(removed_paths);
         self.extend(upserts);
@@ -350,9 +240,6 @@ impl SearchIndex {
         self.maybe_compact();
     }
 
-    /// Make room for about `records` more records whose names total about
-    /// `name_bytes`, ahead of a bulk load of known size. Directories that
-    /// are only ancestors need nodes and names too, hence the margin.
     pub fn reserve(&mut self, records: usize, name_bytes: usize) {
         self.slots.reserve_exact(records);
         self.signatures.reserve_exact(records);
@@ -360,7 +247,6 @@ impl SearchIndex {
         self.names.reserve_exact(name_bytes + name_bytes / 8);
     }
 
-    /// Release spare capacity, for example once a bulk build is finished.
     pub fn shrink_to_fit(&mut self) {
         self.nodes.shrink_to_fit();
         self.slots.shrink_to_fit();
@@ -382,11 +268,8 @@ impl SearchIndex {
         self.displaced.shrink_to_fit();
     }
 
-    /// Where this index's heap memory goes; see `MemoryReport`.
     pub fn memory_report(&self) -> MemoryReport {
         use std::mem::size_of;
-        // A hashbrown table has a power-of-two number of buckets, at most
-        // seven-eighths full, plus one control byte per bucket.
         fn buckets(capacity: usize, bucket: usize) -> usize {
             if capacity == 0 {
                 0
@@ -427,10 +310,6 @@ impl SearchIndex {
         report
     }
 
-    /// Keep the subtree at `path` (and whatever is added under it later)
-    /// out of `search` until `reveal`: what is staged there, say a volume
-    /// read back before it is verified, is indexed and kept up to date but
-    /// not served. Every other operation sees it as usual.
     pub fn hide(&mut self, path: &str) {
         let key = crate::path_identity_key(path);
         if !self.hidden.contains(&key) {
@@ -438,13 +317,11 @@ impl SearchIndex {
         }
     }
 
-    /// Serve the subtree at `path` again, at once (see `hide`).
     pub fn reveal(&mut self, path: &str) {
         let key = crate::path_identity_key(path);
         self.hidden.retain(|hidden| *hidden != key);
     }
 
-    /// The paths kept out of `search` (`hide`), as path identity keys.
     pub fn hidden(&self) -> &[String] {
         &self.hidden
     }
@@ -490,15 +367,11 @@ impl SearchIndex {
             })
             .transpose()?;
         let under = request.under.as_deref();
-        // Staged subtrees (`hide`), by node: a candidate under one is never
-        // a result, so the ranking of the rest stays exact.
         let hidden: Vec<u32> = self
             .hidden
             .iter()
             .filter_map(|path| self.find_node(path))
             .collect();
-        // A case-insensitive `under` is the subtree of one node; a
-        // case-sensitive one compares rebuilt path text.
         let under_node = match under {
             Some(root) if !request.case_sensitive => match self.find_node(root) {
                 Some(node) => Some(node),
@@ -508,22 +381,12 @@ impl SearchIndex {
         };
         let under_text = under.filter(|_| request.case_sensitive);
 
-        // The query is prepared once; see `matcher`.
         let (matcher, required) = NameMatcher::compile(request)?;
-        // A fuzzy query first checks each record's stored stem signature.
         let admitted = matcher.as_fuzzy().and_then(|fuzzy| fuzzy.stem_filter());
 
-        // Trigram postings give a compact candidate set whenever the query
-        // requires some text of at least three characters: a substring or
-        // exact name, the literal parts of a wildcard, enough of a fuzzy
-        // query, or failing those the extensions asked for. Anything else
-        // checks every record.
         let candidates = if let Some(fuzzy) = matcher.as_fuzzy() {
             self.fuzzy_candidates(&fuzzy.folded_query(), fuzzy.max_edits())
         } else if let Some(fuzzy) = matcher.tolerance() {
-            // Names near the query, and names containing it. A short query
-            // has no fuzzy candidates (every record is one), and then the
-            // postings of the substring part need not be read.
             self.fuzzy_candidates(&fuzzy.folded_query(), fuzzy.max_edits())
                 .and_then(|near| {
                     let contained = self.required_candidates(&required)?;
@@ -551,7 +414,6 @@ impl SearchIndex {
             }
         };
 
-        // Without ranking, matching can stop at the limit.
         let stop_at = if request.fuzzy || request.rank {
             None
         } else {
@@ -563,7 +425,6 @@ impl SearchIndex {
         let mut path = String::new();
         let mut scratch = String::new();
         let mut chain = Vec::new();
-        // Matching slots, each with its fuzzy distance (zero otherwise).
         let mut matched: Vec<(u32, usize)> = Vec::new();
         for id in candidates {
             if stop_at.is_some_and(|limit| matched.len() >= limit) {
@@ -581,8 +442,6 @@ impl SearchIndex {
             if hidden.iter().any(|&root| self.is_within(slot.node, root)) {
                 continue;
             }
-            // Cheapest first: the metadata in the slot, then the tree,
-            // then the name, then the rebuilt path.
             let is_dir = self.nodes[slot.node as usize].flags & DIRECTORY != 0;
             if let Some(kind) = kind {
                 if (kind == EntryKind::Directory) != is_dir {
@@ -630,8 +489,6 @@ impl SearchIndex {
                 }
             }
             let signature = self.signatures[id as usize];
-            // A ranked fuzzy query whose best kept matches no typo can
-            // beat stops computing edit distances.
             let typos = ranking.as_ref().is_none_or(Ranking::typos_can_enter);
             let Some(distance) = matcher.distance_with(name, Some(signature), typos, &mut scratch)
             else {
@@ -698,10 +555,6 @@ impl SearchIndex {
         Ok(results)
     }
 
-    /// Slots whose folded names contain the trigrams `required` asks for,
-    /// in slot order; `None` (every slot) when it asks for none. The list
-    /// may hold more slots than strictly qualify: every candidate is
-    /// checked by the matcher, so narrowing stops once the list is short.
     fn required_candidates(&self, required: &Required) -> Option<Vec<u32>> {
         let mut candidates = if required.grams.is_empty() {
             None
@@ -722,7 +575,6 @@ impl SearchIndex {
             {
                 break;
             }
-            // A name satisfies the group through any one alternative.
             let mut union: Vec<u32> = Vec::new();
             let mut unconstrained = false;
             for alternative in alternatives {
@@ -745,18 +597,12 @@ impl SearchIndex {
         candidates
     }
 
-    /// A name within `k` OSA edits must retain all but at most four
-    /// distinct query trigrams per edit. The filter therefore stays complete
-    /// while skipping most entries for longer queries; short queries safely
-    /// fall back to every slot (`None`).
     fn fuzzy_candidates(&self, folded_query: &str, max_edits: usize) -> Option<Vec<u32>> {
         let grams = trigram_keys(folded_query);
         let minimum_overlap = grams.len().saturating_sub(max_edits.saturating_mul(4));
         if minimum_overlap == 0 {
             return None;
         }
-        // One counter per slot: posting lists are read once each, in
-        // order, and the candidates come out sorted.
         let mut shared = vec![0u8; self.slots.len()];
         for gram in &grams {
             if let Some(postings) = self.trigrams.get(gram) {
@@ -766,7 +612,6 @@ impl SearchIndex {
                 }
             }
         }
-        // A saturated counter still passes, so the result stays complete.
         let needed = minimum_overlap.min(usize::from(u8::MAX)) as u8;
         Some(
             shared
@@ -782,8 +627,6 @@ impl SearchIndex {
         node_name(&self.names, &self.nodes[node as usize])
     }
 
-    /// The name of a live record. Few records have an odd name, and the
-    /// node flag spares the others a map lookup.
     fn entry_name(&self, slot: u32) -> &str {
         let node = &self.nodes[self.slots[slot as usize].node as usize];
         if node.flags & ODD_NAME != 0 {
@@ -794,7 +637,6 @@ impl SearchIndex {
         node_name(&self.names, node)
     }
 
-    /// Build the record in a live slot. `chain` is scratch space.
     fn entry(&self, slot: u32, chain: &mut Vec<u32>) -> Entry {
         let record = self.slots[slot as usize];
         let mut path = String::new();
@@ -810,7 +652,6 @@ impl SearchIndex {
         }
     }
 
-    /// Rebuild the path of `node` into `out`. `chain` is scratch space.
     fn write_path(&self, node: u32, out: &mut String, chain: &mut Vec<u32>) {
         chain.clear();
         let mut current = node;
@@ -833,8 +674,6 @@ impl SearchIndex {
         }
     }
 
-    /// The names of the ancestors of `node`, nearest first, as its path
-    /// spells them (at most `MAX_DEPTH`).
     fn ancestor_names(&self, node: u32) -> impl Iterator<Item = &str> + '_ {
         let mut current = self.nodes[node as usize].parent;
         let mut steps = 0;
@@ -849,7 +688,6 @@ impl SearchIndex {
         })
     }
 
-    /// Whether `node` is `ancestor` or below it.
     fn is_within(&self, mut node: u32, ancestor: u32) -> bool {
         while node != NONE {
             if node == ancestor {
@@ -872,7 +710,6 @@ impl SearchIndex {
             .copied()
     }
 
-    /// The node of `path`, if every component is known.
     fn find_node(&self, path: &str) -> Option<u32> {
         let (trimmed, _) = trim_trailing(path);
         let mut node = NONE;
@@ -882,8 +719,6 @@ impl SearchIndex {
         Some(node)
     }
 
-    /// The node of `path`, creating missing components, with the trailing
-    /// separator flags and the last component's text.
     fn place<'a>(&mut self, path: &'a str) -> (u32, u16, &'a str) {
         let (trimmed, trailing) = trim_trailing(path);
         let (parent, backslash, last) = match trimmed.rfind(['/', '\\']) {
@@ -921,9 +756,6 @@ impl SearchIndex {
         (node, trailing, last)
     }
 
-    /// Resolve every component of `path` (already trimmed), creating the
-    /// missing ones. A directory known only as an ancestor takes the
-    /// spelling of the latest path naming it.
     fn place_components(&mut self, path: &str) -> u32 {
         let mut node = NONE;
         for (backslash, name) in components(path) {
@@ -950,8 +782,6 @@ impl SearchIndex {
         id
     }
 
-    /// A node outside the `children` table, which the caller adds it to
-    /// unless it is to stay unplaced.
     fn new_node(&mut self, parent: u32, name: &str, flags: u16) -> u32 {
         let id = u32::try_from(self.nodes.len())
             .ok()
@@ -974,7 +804,6 @@ impl SearchIndex {
         id
     }
 
-    /// Enter a node in the `children` table under its parent and name.
     fn key(&mut self, node: u32) {
         let hash = node_hash(&self.nodes, &self.names, &self.hasher, node);
         let (nodes, names, hasher) = (&self.nodes, &self.names, &self.hasher);
@@ -982,8 +811,6 @@ impl SearchIndex {
             .insert_unique(hash, node, |&id| node_hash(nodes, names, hasher, id));
     }
 
-    /// Take a node out of the `children` table; it must still have the
-    /// parent and name it was entered under.
     fn unkey(&mut self, node: u32) {
         let hash = node_hash(&self.nodes, &self.names, &self.hasher, node);
         if let Ok(found) = self.children.find_entry(hash, |&id| id == node) {
@@ -991,8 +818,6 @@ impl SearchIndex {
         }
     }
 
-    /// Respell a node's name. `name` folds to the same text, so the node's
-    /// hash is unchanged.
     fn rename(&mut self, node: u32, name: &str) {
         let name = clip(name);
         if self.name_of(node) == name {
@@ -1003,7 +828,6 @@ impl SearchIndex {
         if record.name_len as usize == name.len() {
             self.names.replace_range(start..start + name.len(), name);
         } else {
-            // The old spelling stays in the arena until compaction.
             self.name_garbage += record.name_len as usize;
             record.name_start =
                 u32::try_from(self.names.len()).expect("Compass index names exceed 4 GiB");
@@ -1023,7 +847,6 @@ impl SearchIndex {
         self.garbage += 1;
     }
 
-    /// Detach a node from the lookup table and mark it dead.
     fn unlink(&mut self, node: u32) {
         if self.nodes[node as usize].flags & UNPLACED == 0 {
             self.unkey(node);
@@ -1032,9 +855,6 @@ impl SearchIndex {
         self.garbage += 1;
     }
 
-    /// Whether nothing needs `node` any more: it holds no record, has no
-    /// children, names no file and is no volume's root. A file known only
-    /// by its ID is kept just for the children placed under it.
     fn is_spare(&self, node: u32) -> bool {
         let record = &self.nodes[node as usize];
         record.slot == NONE
@@ -1044,8 +864,6 @@ impl SearchIndex {
             && !self.volumes.iter().any(|volume| volume.root == node)
     }
 
-    /// Remove `node` and then each ancestor, as long as nothing needs them
-    /// (see `is_spare`).
     fn prune(&mut self, mut node: u32) {
         while node != NONE && self.is_spare(node) {
             if self.nodes[node as usize].file != NO_FILE {
@@ -1060,7 +878,6 @@ impl SearchIndex {
         }
     }
 
-    /// Remove the records at and below each path.
     fn remove_subtrees(&mut self, paths: &[String]) {
         let roots: Vec<u32> = paths
             .iter()
@@ -1070,10 +887,6 @@ impl SearchIndex {
         self.remove_under(roots);
     }
 
-    /// Remove the records at and below each node. The nodes themselves go
-    /// too, except those that name a file known by ID (and their
-    /// ancestors): what the file system holds there is still known, only
-    /// not indexed.
     fn remove_under(&mut self, mut roots: Vec<u32>) {
         roots.retain(|&node| {
             if self.nodes[node as usize].flags & DEAD != 0 {
@@ -1092,8 +905,6 @@ impl SearchIndex {
         if roots.is_empty() {
             return;
         }
-        // Whether each node lies at or below a root: unknown, yes or no.
-        // A node's answer is its parent's, so each chain is walked once.
         const UNKNOWN: u8 = 0;
         const DOOMED: u8 = 1;
         const SPARED: u8 = 2;
@@ -1129,7 +940,6 @@ impl SearchIndex {
                 self.free_slot(slot);
             }
         }
-        // Leaves go first and take their emptied ancestors with them.
         for id in 0..self.nodes.len() as u32 {
             if fate[id as usize] == DOOMED {
                 self.prune(id);
@@ -1146,12 +956,7 @@ impl SearchIndex {
         }
     }
 
-    /// Drop removed slots and pruned nodes, renumbering what is left in the
-    /// same order, and rebuild the lookups. No record is copied as an
-    /// `Entry`, so this needs little more than the index's own size.
     fn compact(&mut self) {
-        // A node can come before its parent (a moved directory keeps its
-        // number), so every node is numbered before any is rewritten.
         let mut renumbered = vec![NONE; self.nodes.len()];
         let mut live = 0u32;
         for (old, node) in self.nodes.iter().enumerate() {
@@ -1200,7 +1005,6 @@ impl SearchIndex {
         }
         for volume in &mut self.volumes {
             volume.root = renumber(volume.root);
-            // A file's hash does not depend on its node's number.
             for node in volume.ids.iter_mut() {
                 *node = renumbered[*node as usize];
             }
@@ -1231,32 +1035,7 @@ impl SearchIndex {
     }
 }
 
-/// Files known by ID.
-///
-/// On a volume registered with [`SearchIndex::add_volume`], a node can also
-/// carry the ID of the file its component names (an NTFS file reference
-/// number, say), and the volume finds that node again from the ID. The tree
-/// of path components then doubles as the volume's namespace: a change
-/// journal that reports changes by file ID and parent ID is followed in the
-/// same nodes that searches rebuild paths from, instead of in a second copy
-/// of every name. A node that names a file stays for as long as the file is
-/// known, whether or not a record is indexed at its path, so files outside
-/// the indexed scope cost a node each and nothing else.
-///
-/// A file with hard links has one node per name. A directory can be named
-/// as a parent before anything else is known about it: it is then a node
-/// without name or parent, under which its children are placed, until
-/// [`SearchIndex::add_name`] or [`SearchIndex::place_file`] says where it
-/// is.
-///
-/// Names are identified as paths are, without regard to case. Where two
-/// files of one directory have names that differ only in case, the one
-/// noted last has the name; the other is reported by
-/// [`SearchIndex::take_displaced`].
 impl SearchIndex {
-    /// Register the volume whose root directory is at `root` (such as
-    /// `C:\`) and has the ID `root_file`. Registering a root again returns
-    /// the same volume.
     pub fn add_volume(&mut self, root: &str, root_file: u64) -> VolumeId {
         let (trimmed, _) = trim_trailing(root);
         let node = self.place_components(trimmed);
@@ -1282,8 +1061,6 @@ impl SearchIndex {
         volume
     }
 
-    /// The volume registered at `root` (`add_volume`), if any, without
-    /// registering it. Roots are told apart as paths are.
     pub fn volume_at(&self, root: &str) -> Option<VolumeId> {
         let key = crate::path_identity_key(root);
         self.volumes
@@ -1292,21 +1069,17 @@ impl SearchIndex {
             .map(|at| VolumeId(at as u32))
     }
 
-    /// How many files of `volume` are known by ID.
     pub fn file_count(&self, volume: VolumeId) -> usize {
         self.volumes
             .get(volume.0 as usize)
             .map_or(0, |volume| volume.ids.len())
     }
 
-    /// Whether `file` has at least one name (and is not merely known as
-    /// some other file's parent).
     pub fn knows_file(&self, volume: VolumeId, file: u64) -> bool {
         self.primary(volume, file)
             .is_some_and(|node| self.nodes[node as usize].flags & UNPLACED == 0)
     }
 
-    /// Under how many names `file` is known.
     pub fn name_count(&self, volume: VolumeId, file: u64) -> usize {
         let Some(first) = self.primary(volume, file) else {
             return 0;
@@ -1317,9 +1090,6 @@ impl SearchIndex {
         self.ring(first).count()
     }
 
-    /// Every known name of `file`, first known first. A name whose
-    /// directory is not known by ID (the file was placed by path) is left
-    /// out.
     pub fn names_of(&self, volume: VolumeId, file: u64) -> Vec<FileName> {
         let Some(first) = self.primary(volume, file) else {
             return Vec::new();
@@ -1334,8 +1104,6 @@ impl SearchIndex {
             .collect()
     }
 
-    /// Whether `file` is known under exactly this name in directory
-    /// `parent`.
     pub fn has_name(&self, volume: VolumeId, file: u64, parent: u64, name: &str) -> bool {
         file != NO_FILE
             && self
@@ -1346,9 +1114,6 @@ impl SearchIndex {
                 })
     }
 
-    /// Note that `file` has the name `name` in directory `parent`, keeping
-    /// its other names. Returns false when it was already known under
-    /// exactly that name.
     pub fn add_name(
         &mut self,
         volume: VolumeId,
@@ -1364,7 +1129,6 @@ impl SearchIndex {
         let parent_node = self.directory_node(volume, parent);
         if let Some(first) = self.primary(volume, file) {
             if self.nodes[first as usize].flags & UNPLACED != 0 {
-                // Known only by its ID until now: this is where it is.
                 self.move_node(first, parent_node, name, unicode, volume);
                 return true;
             }
@@ -1395,10 +1159,6 @@ impl SearchIndex {
         }
     }
 
-    /// Give `file` exactly one name, `name` in directory `parent`, dropping
-    /// any others: what a directory, which cannot have hard links, is
-    /// renamed or moved by. Everything known below it moves with it,
-    /// records included. Returns false when nothing changed.
     pub fn set_name(
         &mut self,
         volume: VolumeId,
@@ -1430,7 +1190,6 @@ impl SearchIndex {
         true
     }
 
-    /// Forget one name of `file`. Returns false if it was not known.
     pub fn remove_name(&mut self, volume: VolumeId, file: u64, parent: u64, name: &str) -> bool {
         let node = self
             .known_directory(volume, parent)
@@ -1445,7 +1204,6 @@ impl SearchIndex {
         }
     }
 
-    /// Forget `file` and all its names.
     pub fn remove_file(&mut self, volume: VolumeId, file: u64) {
         let mut guard = self.nodes.len();
         while let Some(node) = self.primary(volume, file) {
@@ -1458,12 +1216,6 @@ impl SearchIndex {
         }
     }
 
-    /// Forget every file `volume` knows by ID, as for a volume that is gone:
-    /// the nodes that only named a file go, with the ancestors nothing else
-    /// needs. Records are not touched; a node that holds one stays, without
-    /// its ID, until the record is removed (`delete_subtree` of the root).
-    /// The volume stays registered, knowing nothing, so that registering
-    /// its root again finds it.
     pub fn forget_volume(&mut self, volume: VolumeId) {
         let Some(known) = self.volumes.get_mut(volume.0 as usize) else {
             return;
@@ -1473,14 +1225,12 @@ impl SearchIndex {
         for first in firsts {
             nodes.extend(self.ring(first));
         }
-        // Taken out of the table above, so each node is let go directly.
         for &node in &nodes {
             let record = &mut self.nodes[node as usize];
             record.file = NO_FILE;
             record.next_name = NONE;
         }
         for node in nodes {
-            // A node pruned already, as an ancestor of another, is dead.
             self.prune(node);
         }
         self.displaced.retain(|&(owner, _)| owner != volume);
@@ -1488,7 +1238,6 @@ impl SearchIndex {
         self.maybe_compact();
     }
 
-    /// The path of `file` (by its first known name).
     pub fn file_path(&self, volume: VolumeId, file: u64) -> Result<String, NoPath> {
         let Some(known) = self.volumes.get(volume.0 as usize) else {
             return Err(NoPath::Broken);
@@ -1528,10 +1277,6 @@ impl SearchIndex {
         Ok(path)
     }
 
-    /// Note that the file system says `file` (a directory) is at `path`.
-    /// This is for a file that [`SearchIndex::file_path`] reports as
-    /// unknown: whatever was placed under it by ID is then found at that
-    /// path.
     pub fn place_file(&mut self, volume: VolumeId, file: u64, path: &str) {
         let Some(root) = self.volumes.get(volume.0 as usize).map(|known| known.root) else {
             return;
@@ -1562,10 +1307,6 @@ impl SearchIndex {
         self.move_node(node, parent, last, true, volume);
     }
 
-    /// [`SearchIndex::insert`] for a record whose file ID is known: the
-    /// record's path is noted as a name of `file`. Returns true when that
-    /// made it one more name of a file already known under another: a hard
-    /// link.
     pub fn insert_identified(&mut self, entry: Entry, volume: VolumeId, file: u64) -> bool {
         let node = self.insert_at(entry);
         if file == NO_FILE || volume.0 as usize >= self.volumes.len() {
@@ -1580,8 +1321,6 @@ impl SearchIndex {
         let known = self.primary(volume, file);
         if let Some(first) = known {
             if self.nodes[first as usize].flags & UNPLACED != 0 {
-                // Known only by its ID until now: what was placed under it
-                // belongs here.
                 self.forget_file(first);
                 self.absorb(first, node);
                 self.attach(node, volume, file);
@@ -1592,9 +1331,6 @@ impl SearchIndex {
         known.is_some()
     }
 
-    /// Remove the records at and below each of `files`, keeping what is
-    /// known of the files themselves. For directories that moved: their
-    /// records moved with them and are indexed again from the disk.
     pub fn clear_records_under(&mut self, files: &[(VolumeId, u64)]) {
         let roots: Vec<u32> = files
             .iter()
@@ -1604,11 +1340,6 @@ impl SearchIndex {
         self.maybe_compact();
     }
 
-    /// Hand every name of every file known on `volume` to `visit`: the
-    /// file's ID, its directory's, the name, and whether the name is valid
-    /// Unicode. Files come in increasing order of ID taken as a signed
-    /// integer, a file's names one after another, which is the order
-    /// [`crate::Store::save_index`] wants them in. The root has no name.
     pub fn for_each_name(&self, volume: VolumeId, visit: &mut NameVisitor<'_>) {
         let Some(known) = self.volumes.get(volume.0 as usize) else {
             return;
@@ -1628,11 +1359,6 @@ impl SearchIndex {
         }
     }
 
-    /// [`SearchIndex::add_name`] for `count` names at once, `row(i)` giving
-    /// each as the file's ID, its directory's ID, the name and whether it
-    /// is valid Unicode. The names may come in any order: each directory is
-    /// placed before what it holds, so that nothing has to be moved
-    /// afterwards.
     pub fn add_names<'a>(
         &mut self,
         volume: VolumeId,
@@ -1642,7 +1368,6 @@ impl SearchIndex {
         const NEW: u8 = 0;
         const WAITING: u8 = 1;
         const DONE: u8 = 2;
-        // The first row of each file: where to look a parent up.
         let mut first_row: HashMap<u64, u32> = HashMap::with_capacity(count);
         for index in 0..count {
             first_row.entry(row(index).0).or_insert(index as u32);
@@ -1659,8 +1384,6 @@ impl SearchIndex {
                 if state[index] == NEW {
                     state[index] = WAITING;
                     if self.known_directory(volume, parent).is_none() {
-                        // A parent that is itself waiting closes a cycle,
-                        // which the rows cannot resolve: it stays unknown.
                         if let Some(&parent_row) = first_row.get(&parent) {
                             if state[parent_row as usize] == NEW {
                                 pending.push(parent_row as usize);
@@ -1676,13 +1399,10 @@ impl SearchIndex {
         }
     }
 
-    /// The files that lost a name to another file since the last call,
-    /// because both had the same name but for its case.
     pub fn take_displaced(&mut self) -> Vec<(VolumeId, u64)> {
         std::mem::take(&mut self.displaced)
     }
 
-    /// One node of `file`: the one its other names are reached from.
     fn primary(&self, volume: VolumeId, file: u64) -> Option<u32> {
         if file == NO_FILE {
             return None;
@@ -1697,7 +1417,6 @@ impl SearchIndex {
             .copied()
     }
 
-    /// The nodes of one file, starting with `first`.
     fn ring(&self, first: u32) -> impl Iterator<Item = u32> + '_ {
         let mut next = Some(first);
         let mut steps = 0usize;
@@ -1711,10 +1430,6 @@ impl SearchIndex {
         })
     }
 
-    /// The name `node` gives its file: the directory's ID, the name and
-    /// whether it is valid Unicode. `None` for the volume's root, for a
-    /// file known only by its ID, and when the directory's own ID is not
-    /// known.
     fn name_at(&self, volume: VolumeId, node: u32) -> Option<(u64, &str, bool)> {
         let root = self.volumes[volume.0 as usize].root;
         let record = &self.nodes[node as usize];
@@ -1741,8 +1456,6 @@ impl SearchIndex {
         }
     }
 
-    /// The node of directory `file`, if it is known. A volume whose root
-    /// has no ID takes "no file" to mean its root.
     fn known_directory(&self, volume: VolumeId, file: u64) -> Option<u32> {
         if file == NO_FILE {
             let root = self.volumes.get(volume.0 as usize)?.root;
@@ -1751,8 +1464,6 @@ impl SearchIndex {
         self.primary(volume, file)
     }
 
-    /// The node of directory `file`. One that is not known yet becomes a
-    /// file known only by its ID: a node to place its children under.
     fn directory_node(&mut self, volume: VolumeId, file: u64) -> u32 {
         if let Some(node) = self.known_directory(volume, file) {
             return node;
@@ -1764,8 +1475,6 @@ impl SearchIndex {
         node
     }
 
-    /// Give `node`, which names no file, the ID `file`: the file's first
-    /// name, or one more.
     fn attach(&mut self, node: u32, volume: VolumeId, file: u64) {
         match self.primary(volume, file) {
             Some(first) => {
@@ -1785,7 +1494,6 @@ impl SearchIndex {
         self.nodes[node as usize].file = file;
     }
 
-    /// Take `node`'s file ID away; the file keeps its other names.
     fn forget_file(&mut self, node: u32) {
         let file = self.nodes[node as usize].file;
         if file == NO_FILE {
@@ -1797,7 +1505,6 @@ impl SearchIndex {
             let previous = self.ring(node).last().unwrap_or(node);
             self.nodes[previous as usize].next_name = next;
         }
-        // Only the node the volume finds the file by is in its table.
         let hash = file_hash(&self.hasher, file);
         for volume in &mut self.volumes {
             if let Ok(found) = volume.ids.find_entry(hash, |&id| id == node) {
@@ -1814,7 +1521,6 @@ impl SearchIndex {
         record.next_name = NONE;
     }
 
-    /// `forget_file` for a node whose name another file is taking.
     fn displace(&mut self, node: u32) {
         let file = self.nodes[node as usize].file;
         let volume = (0..self.volumes.len() as u32)
@@ -1829,8 +1535,6 @@ impl SearchIndex {
         self.forget_file(node);
     }
 
-    /// Put `node` under `new_parent` with the name `name`, with everything
-    /// below it. A node already there is merged into it.
     fn move_node(
         &mut self,
         node: u32,
@@ -1841,9 +1545,6 @@ impl SearchIndex {
     ) {
         self.parent_cache = None;
         if new_parent == node || self.is_within(new_parent, node) {
-            // The new parent lies below the node itself: what is known of
-            // this part of the volume contradicts itself. Where the node
-            // is has to be asked of the file system again.
             self.unplace(node);
             return;
         }
@@ -1884,14 +1585,11 @@ impl SearchIndex {
         if placed && old_parent != NONE && old_parent != new_parent {
             self.prune(old_parent);
         }
-        // Records cannot stay where no path leads to them.
         if !self.has_path(node) {
             self.remove_under(vec![node]);
         }
     }
 
-    /// Whether a path can be built for `node`: every component up to the
-    /// top has a place and a name in Unicode.
     fn has_path(&self, node: u32) -> bool {
         let mut current = node;
         let mut depth = 0;
@@ -1906,8 +1604,6 @@ impl SearchIndex {
         true
     }
 
-    /// Make `node` a file known only by its ID again. The records at and
-    /// below it go: their paths are not known any more.
     fn unplace(&mut self, node: u32) {
         if self.nodes[node as usize].flags & UNPLACED != 0
             || self.volumes.iter().any(|volume| volume.root == node)
@@ -1931,10 +1627,6 @@ impl SearchIndex {
         self.parent_cache = None;
     }
 
-    /// Merge `from` into `into`, which has (or is taking) the same place:
-    /// the children of `from` become children of `into`, merged in turn
-    /// with any of the same name; `into` takes the record and the file ID
-    /// of `from` where it has none of its own; `from` is removed.
     fn absorb(&mut self, from: u32, into: u32) {
         self.parent_cache = None;
         if self.nodes[from as usize].children > 0 {
@@ -2000,14 +1692,11 @@ impl SearchIndex {
     }
 }
 
-/// What the store needs to compare itself with the index record by record.
 impl SearchIndex {
-    /// Slots in use, removed ones included: slot numbers are below this.
     pub(crate) fn slot_count(&self) -> usize {
         self.slots.len()
     }
 
-    /// The slot of the live record with the same path identity as `path`.
     pub(crate) fn slot_of(&self, path: &str) -> Option<u32> {
         let node = self.find_node(path)?;
         if node == NONE {
@@ -2017,7 +1706,6 @@ impl SearchIndex {
         (slot != NONE).then_some(slot)
     }
 
-    /// The record in `slot`, or `None` when it was removed.
     pub(crate) fn entry_at(&self, slot: u32) -> Option<Entry> {
         if self.slots.get(slot as usize)?.node == NONE {
             return None;
@@ -2025,7 +1713,6 @@ impl SearchIndex {
         Some(self.entry(slot, &mut Vec::new()))
     }
 
-    /// Total length of the names of the live records, without building paths.
     pub(crate) fn name_bytes(&self) -> usize {
         (0..self.slots.len() as u32)
             .filter(|&slot| self.slots[slot as usize].node != NONE)
@@ -2034,27 +1721,20 @@ impl SearchIndex {
     }
 }
 
-/// The least a full vector grows by.
 const MIN_GROWTH: usize = 1024;
 
-/// Make room for `additional` more elements. A full vector grows by an
-/// eighth of its size rather than doubling: once a scan has trimmed the
-/// index to size, doubling on the first later insertion would hold as much
-/// spare memory as the records themselves.
 fn make_room<T>(vector: &mut Vec<T>, additional: usize) {
     if vector.capacity() - vector.len() < additional {
         vector.reserve_exact(additional.max(vector.capacity() / 8).max(MIN_GROWTH));
     }
 }
 
-/// `make_room` for the name arena, in bytes.
 fn make_text_room(text: &mut String, additional: usize) {
     if text.capacity() - text.len() < additional {
         text.reserve_exact(additional.max(text.capacity() / 8).max(MIN_GROWTH));
     }
 }
 
-/// The union of two increasing lists.
 fn merge_sorted(left: &[u32], right: &[u32]) -> Vec<u32> {
     let mut merged = Vec::with_capacity(left.len() + right.len());
     let (mut l, mut r) = (0, 0);
@@ -2069,7 +1749,6 @@ fn merge_sorted(left: &[u32], right: &[u32]) -> Vec<u32> {
     merged
 }
 
-/// The IDs present in both of two increasing lists.
 fn intersect_sorted(left: &[u32], right: &[u32]) -> Vec<u32> {
     let mut common = Vec::new();
     let (mut l, mut r) = (0, 0);
@@ -2100,7 +1779,6 @@ fn separator(flags: u16) -> char {
     }
 }
 
-/// The hash of a component: its parent and its folded name.
 fn component_hash(hasher: &DefaultHashBuilder, parent: u32, name: &str) -> u64 {
     let mut state = hasher.build_hasher();
     state.write_u32(parent);
@@ -2127,7 +1805,6 @@ fn file_hash(hasher: &DefaultHashBuilder, file: u64) -> u64 {
     state.finish()
 }
 
-/// `name` cut to what a node can store; see `MAX_NAME`.
 fn clip(name: &str) -> &str {
     if name.len() <= MAX_NAME {
         return name;
@@ -2139,9 +1816,6 @@ fn clip(name: &str) -> &str {
     &name[..end]
 }
 
-/// `path` without trailing separators, and flags recording which one it
-/// ended with. `/` becomes the empty top-level component, the parent of
-/// every absolute Unix path.
 fn trim_trailing(path: &str) -> (&str, u16) {
     let trimmed = path.trim_end_matches(['/', '\\']);
     let trailing = match path.as_bytes().get(trimmed.len()) {
@@ -2152,9 +1826,6 @@ fn trim_trailing(path: &str) -> (&str, u16) {
     (trimmed, trailing)
 }
 
-/// The components of a trimmed path, each with whether a backslash
-/// precedes it. `/` and `\` both separate; an empty text is one empty
-/// component, as is the start of an absolute Unix path.
 fn components(path: &str) -> impl Iterator<Item = (bool, &str)> {
     let mut rest = Some(path);
     let mut backslash = false;

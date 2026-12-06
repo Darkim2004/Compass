@@ -15,8 +15,6 @@ fn main() -> Result<()> {
                 }
                 Ok(())
             }
-            // The setup program tells these apart from each other and from
-            // an unknown argument (exit code 1).
             Err(error) if error.is::<NotInstalled>() => {
                 eprintln!("Error: {error:#}");
                 std::process::exit(EXIT_NOT_INSTALLED);

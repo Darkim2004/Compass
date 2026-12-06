@@ -1,12 +1,7 @@
-//! Fixtures shared by unit tests across the crate.
-
 use compass_core::Entry;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The system allocator, counting live bytes and blocks so memory tests can
-/// measure exactly what a structure holds. The cost is two atomic updates
-/// per allocation, in test builds only.
 struct CountingAllocator;
 
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -47,8 +42,6 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-/// Bytes and blocks currently allocated by the whole test process. Used by
-/// the Windows memory measurements; the allocator itself counts everywhere.
 #[cfg(windows)]
 pub(crate) fn live_heap() -> (usize, usize) {
     (
@@ -57,7 +50,6 @@ pub(crate) fn live_heap() -> (usize, usize) {
     )
 }
 
-/// The most bytes allocated at once since the last `reset_peak_heap`.
 #[cfg(windows)]
 pub(crate) fn peak_heap() -> usize {
     PEAK_BYTES.load(Ordering::Relaxed)

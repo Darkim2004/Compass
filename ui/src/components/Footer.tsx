@@ -13,7 +13,6 @@ const HINTS: ReadonlyArray<{ label: string; keys: readonly string[] }> = [
 
 function Gear() {
   return (
-    // Six teeth around the hub, both centred on (8, 8).
     <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
       <circle cx="8" cy="8" r="2.5" />
       <path
@@ -26,8 +25,6 @@ function Gear() {
 
 export const Footer = memo(function Footer({ onSettings }: FooterProps) {
   return (
-    // The gear's centre is on the column of the bar's and the rows' icons (30px
-    // from the left), the hints end where their type labels do (20px from the right).
     <div className="footer-surface flex h-footer shrink-0 items-center gap-2 pr-5 pl-4">
       <button
         type="button"
@@ -39,7 +36,6 @@ export const Footer = memo(function Footer({ onSettings }: FooterProps) {
       >
         <Gear />
       </button>
-      {/* The footer holds the gear and the keys only (issue #21). */}
       <span className="flex-1" />
       <div className="flex shrink-0 items-center gap-4 text-[12px] text-muted">
         {HINTS.map(({ label, keys }) => (

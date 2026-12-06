@@ -1,8 +1,3 @@
-# For resize.mjs: a solid green window behind the launcher, so that the
-# launcher's Acrylic samples a known colour and the capture can tell the
-# window from what is behind it. Topmost, so that no other window comes
-# between; never activated, and below the launcher once resize.mjs shows the
-# launcher again. Runs until its process is ended.
 param([int]$X, [int]$Y, [int]$Width, [int]$Height)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @'

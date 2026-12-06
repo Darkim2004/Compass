@@ -1,20 +1,3 @@
-//! The SQLite startup cache and how index changes reach it.
-//!
-//! The cache only saves a start from serving nothing until the first scan
-//! finishes, so no failure here stops the host. A database file that is
-//! itself unusable (corrupt, or written by a newer Compass) is set aside as
-//! `index.db.bad` and a new one is built; a failure of the environment (a
-//! locked file, an access check, a full disk) leaves the file alone and is
-//! retried, with the index served from memory meanwhile.
-
-//!
-//! Besides the entries, the store holds what a later start needs to carry
-//! on from where this run stopped instead of scanning again: each volume's
-//! file names (what the index knows of its files by ID) and how far its
-//! change journal has been
-//! applied, saved in the same transaction as the entries they describe, and
-//! notes saying whether that state can be trusted (`Notes`).
-
 use super::delta::Delta;
 use super::drives::Fingerprint;
 use super::journal::VolumeJournal;
@@ -34,96 +17,51 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// After a failed write the store is rewritten from the live index, first
-/// after this long, then after twice as long each time, up to
-/// `PERSIST_RETRY_MAX`.
 const PERSIST_RETRY_FIRST: Duration = Duration::from_secs(15);
 const PERSIST_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
-/// A store that has kept failing this long, with changes still unsaved, is
-/// an error rather than a warning: the index is not being saved.
 const PERSIST_ESCALATION: Duration = Duration::from_secs(10 * 60);
 
-// Keys of the notes saved with the index.
 const UNITS: &str = "units";
 const FULL_SCAN: &str = "full_scan_unix";
 
-/// What a saved index says about one unit (one volume, see `units.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct UnitNote {
-    /// What was indexed on it and how (see `Scanner::scope_note`). A start
-    /// with a different scope cannot resume it.
     pub(super) scope: String,
-    /// Whether a later start may resume it from the saved state: it is
-    /// followed through a journal and nothing is outstanding on it that only
-    /// a scan settles (`State::due`).
     pub(super) resumable: bool,
-    /// Who the volume whose entries are saved was (issue #39), as last
-    /// verified (`State::fingerprint`). `None` in a note saved before it was
-    /// kept, which keeps the checks of that time (its letter, journal ID and
-    /// root ID), and for a volume without a GUID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) volume: Option<Fingerprint>,
 }
 
-/// The notes of each unit, by the unit's key.
 pub(super) type UnitNotes = BTreeMap<String, UnitNote>;
 
-/// What a saved index says about itself.
 pub(super) struct Notes<'a> {
-    /// Every unit of the index.
     pub(super) units: &'a UnitNotes,
-    /// When the last full scan (of every unit) finished.
     pub(super) full_scan_unix: Option<i64>,
-    /// The paths the index could not cover, to restore when resuming
-    /// (`State::recovery`).
     pub(super) recovery: &'a [Condition],
 }
 
-/// The state an earlier run left in the store.
 pub(super) struct Saved {
     pub(super) units: UnitNotes,
     pub(super) full_scan_unix: Option<i64>,
     pub(super) checkpoints: Vec<Checkpoint>,
-    /// See `Notes::recovery`.
     pub(super) recovery: Vec<Condition>,
 }
 
-/// The SQLite cache plus whether it has fallen behind the live index.
 pub(super) struct Persistence {
-    /// Where the database lives; `None` for a store that cannot be
-    /// reopened (in memory).
     path: Option<PathBuf>,
-    /// `None` until opened, and again after a failure to open.
     store: Option<Store>,
-    /// Set while the store has fallen behind the live index (it is
-    /// "dirty"): incremental writes are skipped and the whole store is
-    /// rewritten instead, on a back-off.
     failing: Option<Failing>,
-    /// Why an unusable database was set aside, until a whole index has been
-    /// saved to the one that replaced it.
     corrupt: Option<String>,
-    /// The unit notes the store holds, once they are known (read at start,
-    /// or written by a save).
     units: Option<UnitNotes>,
-    /// The saved units whose fate no probe has told yet (issue #39), by
-    /// key: what the store holds of them, a state a start could carry on
-    /// from, stays as it is through every save (`replace_all`), though the
-    /// live index does not hold it, until they are parked, forgotten or
-    /// scanned (`keep`, `release`).
     kept: BTreeMap<String, KeptUnit>,
 }
 
-/// Where a kept unit's saved state is (`Persistence::kept`).
 #[derive(Clone, Debug)]
 struct KeptUnit {
     roots: Vec<PathBuf>,
-    /// Folders under `roots` that belong to other units (volumes mounted
-    /// there), which are saved as usual.
     inside: Vec<PathBuf>,
 }
 
-/// A store that keeps failing: since when, how often, why, and when to try
-/// again.
 struct Failing {
     since: Instant,
     attempts: u32,
@@ -132,7 +70,6 @@ struct Failing {
 }
 
 impl Persistence {
-    /// A cache on an already open store.
     #[cfg(test)]
     pub(super) fn new(store: Store) -> Self {
         Self {
@@ -145,7 +82,6 @@ impl Persistence {
         }
     }
 
-    /// A cache in the database at `path`, opened when first used.
     pub(super) fn at(path: PathBuf) -> Self {
         Self {
             path: Some(path),
@@ -157,9 +93,6 @@ impl Persistence {
         }
     }
 
-    /// Save `entries`, with a checkpoint (and no names) for each of
-    /// `checkpoints` and `units` as the notes, as a run would have left
-    /// them.
     #[cfg(test)]
     pub(super) fn save_for_test(
         &mut self,
@@ -186,17 +119,14 @@ impl Persistence {
         self.units = Some(units.clone());
     }
 
-    /// The note the store holds for the unit `key`, when it is known.
     pub(super) fn saved_note(&self, key: &str) -> Option<&UnitNote> {
         self.units.as_ref()?.get(key)
     }
 
-    /// Whether the store has fallen behind the live index.
     pub(super) fn dirty(&self) -> bool {
         self.failing.is_some()
     }
 
-    /// Record a failed write: a warning at once, retried on a back-off.
     fn fail(&mut self, message: String) {
         let now = Instant::now();
         let (since, attempts) = match &self.failing {
@@ -211,10 +141,6 @@ impl Persistence {
         });
     }
 
-    /// Show the store's conditions in `state`: a failing store (an error
-    /// once it has failed for `PERSIST_ESCALATION`) and a database that was
-    /// set aside. Neither makes the index incomplete: the index is right,
-    /// it is only not being saved.
     pub(super) fn report(&self, state: &mut State) {
         let write = self.failing.as_ref().map(|failing| {
             if failing.since.elapsed() >= PERSIST_ESCALATION {
@@ -234,34 +160,6 @@ impl Persistence {
         state.set_issue(CORRUPT_ISSUE, self.corrupt.clone().map(corrupt_condition));
     }
 
-    /// Open the cache and publish what it holds of the units `resuming`
-    /// (keys of units of `indexed`), whose journals carry on from where the
-    /// last run stopped, so searches have their results while the journals
-    /// replay. Returns false when `keep_going` ended the load or the
-    /// clean-up after it (a stop request).
-    ///
-    /// Nothing else is published, nor even read (user decision,
-    /// 2026-11-28, issue #39): what the cache holds of a unit scanned at
-    /// this start may be stale, whatever its volume, since no journal says
-    /// what changed while no host ran, and it waits for the scan to replace
-    /// it. Entries of a volume mounted in a folder of a unit resumed are
-    /// that volume's (`owner_of`). What the cache holds of a saved unit that
-    /// is not among `indexed` any more (its drive is gone, or its roots are
-    /// no longer listed) is then forgotten in the store (issue #97), so the
-    /// start needs no rebuild to drop it; one that shares paths with a unit
-    /// indexed now (`leaves_whole`) stays, for the rebuild that follows to
-    /// drop. So does one a start could not tell nor park (`kept`): nothing
-    /// says it is gone.
-    ///
-    /// `still` is asked of each unit resumed once its entries are loaded,
-    /// right before they are published: one whose letter does not hold its
-    /// volume any more leaves `resuming`, with any unit resumed under it,
-    /// and nothing of them is published. What the store holds of it is kept
-    /// as it is (`keep`) until a probe tells what happened to it.
-    ///
-    /// Any failure publishes an empty index instead: an unusable file is
-    /// set aside, and anything else is recorded as a persistence issue
-    /// and retried.
     pub(super) fn load_into(
         &mut self,
         shared: &SharedState,
@@ -293,9 +191,6 @@ impl Persistence {
                 }
             }
         };
-        // Read while the entries loaded: a drive that changed since is not
-        // served (issue #39), nor is a unit resumed under it, whose entries
-        // go with its subtree.
         let changed: Vec<&Unit> = indexed
             .iter()
             .filter(|unit| resuming.contains(&unit.key) && !still(unit))
@@ -317,9 +212,6 @@ impl Persistence {
             });
             resuming.remove(&unit.key);
         }
-        // Published staged: hidden from search until their journals have
-        // caught up and their letters are checked again (user decision,
-        // 2026-11-28; `Scanner::reveal_staged`).
         for unit in indexed.iter().filter(|unit| resuming.contains(&unit.key)) {
             for root in &unit.roots {
                 index.hide(&root.to_string_lossy());
@@ -354,8 +246,6 @@ impl Persistence {
         if !departed.is_empty() {
             let forgetting = Instant::now();
             for key in &departed {
-                // Each in a transaction of its own: a stop between two
-                // leaves the others in the store, for the next start.
                 if !keep_going() {
                     return false;
                 }
@@ -370,8 +260,6 @@ impl Persistence {
         true
     }
 
-    /// The stored entries at or under `roots` that `admit` accepts.
-    /// `Ok(None)` when cancelled.
     fn load(
         &mut self,
         roots: &[String],
@@ -383,7 +271,6 @@ impl Persistence {
             .load_index_under_while(roots, admit, keep_going);
         match loaded {
             Err(error) if store_fault(&error).is_some() => {
-                // The file opened, but its rows cannot be read.
                 self.replace_faulty_store(&error)?;
                 Ok(Some(SearchIndex::default()))
             }
@@ -391,7 +278,6 @@ impl Persistence {
         }
     }
 
-    /// The open store, opening it first if needed.
     pub(super) fn store(&mut self) -> Result<&mut Store> {
         if self.store.is_none() {
             let path = self
@@ -407,10 +293,7 @@ impl Persistence {
         Ok(self.store.as_mut().expect("just opened"))
     }
 
-    /// Set the database aside after `error` showed it to be unusable and
-    /// open a new, empty one, which holds nothing to keep (`kept`).
     fn replace_faulty_store(&mut self, error: &anyhow::Error) -> Result<()> {
-        // Closed first: an open file cannot be renamed.
         self.store = None;
         let path = self
             .path
@@ -422,8 +305,6 @@ impl Persistence {
         Ok(())
     }
 
-    /// Stop keeping the units that `journals` follow: what the store holds
-    /// of them is the live state's now (issue #39).
     fn release_followed(&mut self, journals: &[VolumeJournal]) {
         for journal in journals {
             self.kept
@@ -431,15 +312,6 @@ impl Persistence {
         }
     }
 
-    /// Make the store hold `index` (the index the journals follow their
-    /// volumes in) and each journal's volume as it is now,
-    /// writing only what differs from what it holds. The save is repeated
-    /// against a new database if the old one turns out to be unusable.
-    ///
-    /// What the store holds of the `kept` units stays as it is, with their
-    /// saved notes, whatever `index` and `notes` say of them (issue #39),
-    /// but for one that a journal of `journals` follows: the live state is
-    /// its own then.
     pub(super) fn replace_all(
         &mut self,
         index: &SearchIndex,
@@ -461,7 +333,6 @@ impl Persistence {
             })
             .collect();
         let full_scan = notes.full_scan_unix.map(|time| time.to_string());
-        // The save of `units` with `kept` left as stored.
         let save = |store: &mut Store, units: &UnitNotes, kept: &Kept<'_>| {
             let units = encode_units(units);
             let mut meta = vec![(UNITS, units.as_str())];
@@ -493,8 +364,6 @@ impl Persistence {
         let mut result = self.store().and_then(|store| save(store, &merged, &kept));
         if let Err(error) = &result {
             if store_fault(error).is_some() {
-                // A new database holds nothing to keep
-                // (`replace_faulty_store`).
                 merged = notes.units.clone();
                 result = self
                     .replace_faulty_store(error)
@@ -509,11 +378,8 @@ impl Persistence {
                 }
                 self.units = Some(merged);
                 self.failing = None;
-                // The replacement now holds the whole index: rebuilt.
                 if let Some(message) = self.corrupt.take() {
                     if !corrupt_before {
-                        // Set aside and rebuilt within this save, so the
-                        // state never showed it: this is its only record.
                         log::condition(&corrupt_condition(message));
                     }
                 }
@@ -523,12 +389,6 @@ impl Persistence {
         result
     }
 
-    /// Forget the unit `key`, whose volume went away (issue #94): its
-    /// entries and denied paths under `roots`, its volume's names and
-    /// journal position, and its note, in one write. A store that is
-    /// failing is left alone: it is rewritten from the live index, which no
-    /// longer holds the unit, once it works again. Either way it is not kept
-    /// any more.
     pub(super) fn forget_unit(&mut self, key: &str, roots: &[PathBuf]) {
         self.kept.remove(key);
         if self.dirty() {
@@ -562,20 +422,10 @@ impl Persistence {
         }
     }
 
-    /// The folder of the parked volumes (`parked.rs`), for a store in a
-    /// file.
     pub(super) fn parked_folder(&self) -> Option<PathBuf> {
         self.path.as_deref().and_then(parked::folder)
     }
 
-    /// Park the unit `key`, a volume that went away, whose `note` says it
-    /// may be resumed: what the store holds of it (entries and denied paths
-    /// under `roots`, names, journal position) goes to a file of its own,
-    /// with the note and `departed_unix`, and then leaves the store
-    /// (`forget_unit`). Nothing is parked while the store is failing (it
-    /// does not hold what the live index does), or when the volume has no
-    /// saved journal position. Returns whether it was parked; either way
-    /// the unit has left the store.
     pub(super) fn park_unit(
         &mut self,
         key: &str,
@@ -591,11 +441,6 @@ impl Persistence {
         parked.is_ok()
     }
 
-    /// `park_unit` for a unit whose volume could not be told at start
-    /// (issue #39): nothing says it is gone or another, so when it cannot be
-    /// parked it stays in the store as it is, not served, instead of being
-    /// forgotten (`keep_roots`, with `units` the units indexed now). Returns
-    /// whether it was parked.
     pub(super) fn park_unit_keeping(
         &mut self,
         key: &str,
@@ -619,11 +464,6 @@ impl Persistence {
         }
     }
 
-    /// Keep what the store holds of `unit`, a state a start could carry on
-    /// from, as it is through every save (`replace_all`) until it is parked,
-    /// forgotten or released (issue #39): a probe has yet to tell whether its
-    /// volume is gone, there, or another. `units` are the units indexed now,
-    /// whose roots under `unit`'s are saved as usual.
     pub(super) fn keep(&mut self, unit: &Unit, units: &[Unit]) {
         self.keep_roots(&unit.key, &unit.roots, units);
     }
@@ -650,18 +490,14 @@ impl Persistence {
         );
     }
 
-    /// Stop keeping the unit `key` (`keep`): its scan is about to replace
-    /// what the store holds of it.
     pub(super) fn release(&mut self, key: &str) {
         self.kept.remove(key);
     }
 
-    /// Whether what the store holds of the unit `key` is kept (`keep`).
     pub(super) fn is_kept(&self, key: &str) -> bool {
         self.kept.contains_key(key)
     }
 
-    /// The units kept (`keep`).
     pub(super) fn kept(&self) -> impl Iterator<Item = &String> {
         self.kept.keys()
     }
@@ -687,8 +523,6 @@ impl Persistence {
             .ok_or_else(|| anyhow!("no journal position is saved"))?;
         std::fs::create_dir_all(&folder).with_context(|| format!("create {}", folder.display()))?;
         let path = folder.join(parked::file_name(key, checkpoint.journal_id));
-        // Written under another name and renamed when whole, so a parked
-        // file is either complete or not there.
         let partial = with_suffix(&path, ".partial");
         parked::remove(&partial);
         let notes = parked::notes(note, departed_unix);
@@ -709,19 +543,12 @@ impl Persistence {
         if exported.is_err() {
             parked::remove(&partial);
         }
-        // Parked anew: what was parked of it before (from another letter,
-        // or with another journal) goes, now that this is in place.
         if let (Ok(()), Some(fingerprint)) = (&exported, &note.volume) {
             parked::remove_others(&folder, fingerprint, &path);
         }
         exported
     }
 
-    /// What was parked of the volume now mounted for the unit `key` with
-    /// the journal `journal_id`: the parked volume that is `fingerprint`,
-    /// from whatever letter (issue #39), or else one parked from this
-    /// letter with this journal before fingerprints were kept. One gone for
-    /// 30 days or more at `now_unix` is not found, and its file is deleted.
     pub(super) fn find_parked(
         &self,
         key: &str,
@@ -742,17 +569,6 @@ impl Persistence {
         Some(parked)
     }
 
-    /// Copy `parked` back into the store as the unit `key`, in place of
-    /// whatever it holds under `roots`, with `note`, in one write. Its file
-    /// is kept: the caller deletes it once the resume is accepted. A volume parked from another drive letter (issue
-    /// #39) has every path moved to the letter of `key` as it is read back,
-    /// and `note` is its note with the scope moved there too.
-    /// Nothing is moved while the store is failing: it does not hold what
-    /// the live index does, and resuming from it could bring back what is
-    /// not there. A failure leaves the file (a busy database may let it be
-    /// read back later; past its age it is deleted) and the store as they
-    /// were, and is not taken for a fault of `index.db`, since it may be the
-    /// parked file's: the unit is then scanned.
     pub(super) fn unpark(
         &mut self,
         parked: &Parked,
@@ -779,14 +595,10 @@ impl Persistence {
                 .ok_or_else(|| anyhow!("{key} is not a drive letter's unit"))?;
             store.import_volume_as(&parked.path, &roots, &meta, letter)?;
         }
-        // The file stays until the resume is accepted (`parked::remove`):
-        // until then it is what a later try resumes from (issue #39).
         self.units = Some(notes);
         Ok(())
     }
 
-    /// Hand the store's entries at or under `roots` to `visit` until it
-    /// returns false.
     pub(super) fn entries_under(
         &mut self,
         roots: &[PathBuf],
@@ -799,28 +611,21 @@ impl Persistence {
         self.store()?.for_each_entry_under(&roots, visit)
     }
 
-    /// The store's recovery state (its denied paths), for a resumed unit.
     pub(super) fn recovery(&mut self) -> Result<Vec<Condition>> {
         self.store()?.recovery()
     }
 
-    /// Delete the parked volumes that are too old or past the budget at
-    /// `now_unix` (`parked::prune`).
     pub(super) fn prune_parked(&self, now_unix: i64) {
         if let Some(folder) = self.parked_folder() {
             parked::prune(&folder, now_unix);
         }
     }
 
-    /// What an earlier run left in the store, if it can be read and the
-    /// store is in step with the index just loaded from it.
     pub(super) fn saved(&mut self) -> Option<Saved> {
         if self.dirty() {
             return None;
         }
         let store = self.store().ok()?;
-        // An index saved before the notes were kept by unit has none: it is
-        // not resumed (its scope note says an older format anyway).
         let units = serde_json::from_str(&store.meta(UNITS).ok()??).ok()?;
         let saved = Saved {
             units,
@@ -835,9 +640,6 @@ impl Persistence {
         Some(saved)
     }
 
-    /// Rebuild the saved tree of the volume at `root` in `index`, which
-    /// holds the entries loaded from the same store. `Ok(None)` when
-    /// `keep_going` ended the load.
     pub(super) fn load_tree(
         &mut self,
         checkpoint: &Checkpoint,
@@ -856,10 +658,6 @@ impl Persistence {
         })
     }
 
-    /// After a failed write the store no longer mirrors memory, so later
-    /// deltas cannot be applied to it incrementally. Rewrite it from the
-    /// live index once the back-off since the last attempt has passed.
-    /// `units` gives each unit's notes as the live state stands.
     pub(super) fn retry_snapshot(
         &mut self,
         shared: &SharedState,
@@ -870,8 +668,6 @@ impl Persistence {
             Some(failing) if Instant::now() >= failing.retry_at => {}
             _ => return,
         }
-        // Written under the read lock rather than from a copy: searches
-        // still run, and only this (scanner) thread ever takes the write lock.
         match shared.read() {
             Ok(state) => {
                 let recovery = state.recovery();
@@ -882,7 +678,6 @@ impl Persistence {
                     recovery: &recovery,
                 };
                 let index = state.index();
-                // A failure is recorded by `replace_all`.
                 let _ = self.replace_all(&index, journals, &notes);
             }
             Err(_) => return,
@@ -893,7 +688,6 @@ impl Persistence {
     }
 }
 
-/// How long to wait after the `attempts`-th failed write in a row.
 fn retry_delay(attempts: u32) -> Duration {
     let doublings = attempts.saturating_sub(1).min(16);
     PERSIST_RETRY_FIRST
@@ -905,9 +699,6 @@ fn corrupt_condition(message: String) -> Condition {
     Condition::warning(code::STORE_CORRUPT, message)
 }
 
-/// Open the database at `path`, with why it had to be replaced if it did.
-/// One that is unusable is set aside first, so this only fails for reasons
-/// that may pass.
 fn open_store(path: &Path) -> Result<(Store, Option<String>)> {
     match Store::open(path) {
         Err(error) if store_fault(&error).is_some() => {
@@ -925,11 +716,6 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Move an unusable database out of the way as `<name>.bad`, replacing any
-/// earlier one, so a new database can take its place. Its write-ahead log
-/// and rollback journal describe the old file and must not meet the new
-/// one, so they are removed. Returns what happened, for the `store.corrupt`
-/// condition (which is what logs it).
 fn quarantine(path: &Path, error: &anyhow::Error) -> Result<String> {
     let bad = with_suffix(path, ".bad");
     let message = format!(
@@ -939,7 +725,6 @@ fn quarantine(path: &Path, error: &anyhow::Error) -> Result<String> {
         bad.display()
     );
     if let Err(renamed) = std::fs::rename(path, &bad) {
-        // No copy can be kept; a new database is still worth more.
         std::fs::remove_file(path).with_context(|| {
             format!(
                 "set aside the unusable database {} (rename failed: {renamed})",
@@ -953,24 +738,6 @@ fn quarantine(path: &Path, error: &anyhow::Error) -> Result<String> {
     Ok(message)
 }
 
-/// Persist a delta, then apply it to the live index. The live index is
-/// updated even when persistence fails; the store is then rewritten from
-/// it by `Persistence::retry_snapshot`.
-///
-/// `journals` are the journals the delta was read from (none for changes
-/// from the watcher). What their records changed in each volume's names,
-/// and the position each has reached, are saved in the same transaction as
-/// the entries, so the store always holds a state some journal position
-/// produced, and a later start can resume from it.
-///
-/// A delta that leaves something outstanding on a unit (an unreadable path,
-/// a record that could not be placed) marks that unit's saved state, in that
-/// same transaction, as not to be resumed from: the index may be missing a
-/// change that only a scan would find. Once nothing is outstanding on it any
-/// more (the path was indexed or removed after all) the mark is lifted
-/// again, by a delta from the unit's journal. Lifting it is a separate,
-/// later write: an interruption in between only costs the next start a scan
-/// of that unit. `units` tells which unit a path belongs to.
 pub(super) fn commit_delta(
     shared: &SharedState,
     persistence: &mut Persistence,
@@ -983,17 +750,13 @@ pub(super) fn commit_delta(
         return;
     }
     let delta = delta.finish();
-    // A unit a journal follows is the live state's, not kept as saved.
     persistence.release_followed(journals);
     if !persistence.dirty() {
-        // Paths denied to the service are saved as recovery state instead:
-        // they do not keep the saved index from being resumed (issue #49).
         let (recovery, others): (Vec<&Condition>, Vec<&Condition>) =
             delta.path_issues.values().partition(|condition| {
                 condition.code == code::SCAN_ACCESS_DENIED && condition.path.is_some()
             });
         let recovery: Vec<Condition> = recovery.into_iter().cloned().collect();
-        // The units left with something outstanding; `None` for all of them.
         let mut outstanding: Option<BTreeSet<String>> = Some(
             journals
                 .iter()
@@ -1014,9 +777,6 @@ pub(super) fn commit_delta(
             }
         }
         let nothing_outstanding = outstanding.as_ref().is_some_and(BTreeSet::is_empty);
-        // Notes the store holds but this run does not know are not to be
-        // trusted either: none is resumable then. A kept unit's are not this
-        // delta's: what the store holds of it stays as it was (issue #39).
         let kept = &persistence.kept;
         let marked = persistence
             .units
@@ -1061,8 +821,6 @@ pub(super) fn commit_delta(
         if let Err(err) = applied {
             persistence.fail(format!("cannot persist index updates; will retry: {err:#}"));
             if store_fault(&err).is_some() {
-                // A new database cannot take a delta: it gets the whole
-                // index, and without waiting for the back-off.
                 let _ = persistence.replace_faulty_store(&err);
                 if let Some(failing) = &mut persistence.failing {
                     failing.retry_at = Instant::now();
@@ -1076,7 +834,6 @@ pub(super) fn commit_delta(
         }
         persistence.report(&mut state);
     }
-    // A journal's unit with nothing outstanding any more may be resumed.
     if persistence.dirty() || journals.is_empty() {
         return;
     }
@@ -1105,7 +862,6 @@ pub(super) fn commit_delta(
     }
 }
 
-/// The unit notes as the store keeps them: one JSON object by unit key.
 fn encode_units(units: &UnitNotes) -> String {
     serde_json::to_string(units).expect("unit notes are plain strings and flags")
 }

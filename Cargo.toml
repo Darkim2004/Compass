@@ -2,8 +2,6 @@
 members = ["crates/compass-core", "crates/compass-log", "crates/compass-windows", "crates/compass-service", "crates/compass-cli", "crates/compass-ui"]
 resolver = "2"
 
-# One version for the service, the CLI and the launcher, which are released
-# and installed together; the launcher's tauri.conf.json takes it from here.
 [workspace.package]
 version = "1.0.0"
 

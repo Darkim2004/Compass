@@ -6,9 +6,7 @@ struct Fake {
     manifests: HashMap<String, String>,
     aliases: Vec<Alias>,
     shortcuts: Vec<Shortcut>,
-    /// Squirrel installs: folder → its `app-<version>` folders.
     squirrel: HashMap<String, Vec<String>>,
-    /// What `exists` answers for a path; anything else exists.
     found: HashMap<String, Option<bool>>,
     manifest_reads: usize,
 }
@@ -89,12 +87,10 @@ fn a_shortcut_recording_the_app_aumid_is_the_app() {
                 aumid: Some("chrome".into()),
                 ..shortcut(pinned, CHROME, "--source-shortcut-location=taskbar")
             },
-            // A web app Chrome installed: its own AUMID, another app.
             Shortcut {
                 aumid: Some("Chrome._crx_abc".into()),
                 ..shortcut("C:\\Desktop\\YouTube.lnk", CHROME, "--app-id=abc")
             },
-            // Chrome's program without its AUMID: no evidence.
             shortcut("C:\\Desktop\\Chrome guest.lnk", CHROME, "--guest"),
         ],
         ..Fake::default()
@@ -125,9 +121,7 @@ fn an_app_whose_program_is_gone_is_left_out() {
     };
     let catalog = build(&mut fake);
     let names: Vec<&str> = catalog.apps.iter().map(|app| app.name.as_str()).collect();
-    // A program that cannot be checked keeps its app.
     assert_eq!(names, ["Tool", "Chrome"]);
-    // The shortcut left behind stays a file row of its own.
     assert!(catalog.app_of(left_behind).is_none());
     assert!(catalog.app_of(gone).is_none());
 }
@@ -136,7 +130,6 @@ fn an_app_whose_program_is_gone_is_left_out() {
 fn squirrel_starts_are_seen_through() {
     let mut fake = Fake {
         apps: vec![
-            // The Shell lists the stub; a shortcut names Update.exe.
             desktop("Discord", &format!("{DISCORD}\\Discord.exe"), ""),
             desktop(
                 "Slack",
@@ -177,13 +170,11 @@ fn squirrel_starts_are_seen_through() {
         app("C:\\Users\\A\\AppData\\Local\\slack\\app-4.40.1\\slack.exe"),
         Some("Slack")
     );
-    // Its program's name is its own name: no extra key.
     assert!(
         catalog.apps[1].keys.is_empty(),
         "{:?}",
         catalog.apps[1].keys
     );
-    // Update.exe itself updates every Squirrel app: never one of them.
     assert_eq!(app(&format!("{DISCORD}\\Update.exe")), None);
 }
 
@@ -272,7 +263,6 @@ fn a_localized_package_is_found_by_its_executable_and_aliases() {
     ] {
         assert_eq!(catalog.app_of(file).map(|app| app.name.as_str()), Some("Blocco note"), "{file}");
     }
-    // The stubs in Windows have no verifiable link to the package.
     assert!(catalog
         .app_of("C:\\Windows\\System32\\notepad.exe")
         .is_none());
@@ -326,15 +316,12 @@ fn shortcuts_with_the_same_target_and_arguments_are_the_app() {
         .is_some());
     assert!(catalog.app_of("C:\\Start Menu\\Chrome Guest.lnk").is_none());
     assert!(catalog.app_of("C:\\Start Menu\\Chrome plain.lnk").is_none());
-    // With arguments, the program alone is not verifiably the same app.
     assert!(catalog.app_of(chrome).is_none());
     assert!(catalog.apps[0].keys.is_empty());
 }
 
 #[test]
 fn a_fixture_folder_of_shortcuts_is_a_catalog_of_its_own() {
-    // The window scripts' fixture (`discover::FIXTURE_VARIABLE`): the
-    // folder's shortcuts are the whole Start menu.
     let shortcuts = vec![
         shortcut(
             "C:\\Fixture\\Start Menu\\Programs\\Notepad Copy.lnk",
@@ -346,7 +333,6 @@ fn a_fixture_folder_of_shortcuts_is_a_catalog_of_its_own() {
             "C:\\Tool\\tool.exe",
             "--safe",
         ),
-        // A shortcut to a shell item has no program: no app.
         shortcut("C:\\Fixture\\Start Menu\\Programs\\Settings.lnk", "", ""),
     ];
     let mut fake = Fake {
@@ -363,7 +349,6 @@ fn a_fixture_folder_of_shortcuts_is_a_catalog_of_its_own() {
         "C:\\Fixture\\Projects\\alpha\\notepad-copy.exe"
     );
     assert!(!notepad.packaged);
-    // Its shortcut and its program are rows the app takes the place of.
     for row in [
         "C:\\Fixture\\Start Menu\\Programs\\Notepad Copy.lnk",
         "C:\\Fixture\\Projects\\alpha\\notepad-copy.exe",
@@ -374,7 +359,6 @@ fn a_fixture_folder_of_shortcuts_is_a_catalog_of_its_own() {
             "{row}"
         );
     }
-    // A program started with arguments is not the app itself.
     assert!(catalog.app_of("C:\\Tool\\tool.exe").is_none());
 }
 

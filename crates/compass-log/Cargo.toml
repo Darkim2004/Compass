@@ -7,5 +7,5 @@ description = "Size-capped, rotating log file shared by the Compass service and 
 
 [dependencies]
 chrono = { version = "0.4", features = ["clock"] }
-# For `Severity` and `Condition`: a log line names a condition's severity and code.
+# `Severity` and `Condition`, which a log line names.
 compass-core = { path = "../compass-core" }

@@ -32,7 +32,6 @@ fn kind_takes_the_kind_and_defaults_to_files() {
     assert!(Args::try_parse_from(["compass", "x", "--kind", "pdf"]).is_err());
 }
 
-/// Issue #84: the fields were printed under a "Status" key.
 #[test]
 fn status_prints_the_documented_fields_at_the_top_level() {
     let status = compass_service::Status {
@@ -96,7 +95,6 @@ fn a_newer_version_is_an_info_condition_that_keeps_the_status_complete() {
     assert_eq!(printed["complete"], true);
     assert_eq!(printed["conditions"][0]["code"], "update.available");
     assert_eq!(printed["conditions"][0]["severity"], "info");
-    // A service that predates conditions keeps its warnings.
     let printed: serde_json::Value = serde_json::from_str(
         &status_output(Reply::Status(status(vec!["old".into()])), note()).unwrap(),
     )
@@ -132,7 +130,6 @@ fn status_and_rebuild_report_errors_and_unexpected_replies() {
 
 const TODAY: (i32, u32, u32) = (2026, 11, 19);
 
-/// The request `arguments` send, with a fixed today and profile folder.
 fn search(arguments: &[&str]) -> Result<Search> {
     let today = NaiveDate::from_ymd_opt(TODAY.0, TODAY.1, TODAY.2).unwrap();
     search_request(parse(arguments), today, Some("C:\\Users\\A"))
@@ -150,7 +147,6 @@ fn searches_are_ranked_and_fuzzy_by_default() {
     assert!(request.rank && request.fuzzy);
     assert_eq!(request.kind, "file");
     assert_eq!(request.limit, None);
-    // Fuzzy steps aside where it does not apply, instead of failing.
     for arguments in [
         &["*.pdf"][..],
         &["rep?rt"],
@@ -161,12 +157,10 @@ fn searches_are_ranked_and_fuzzy_by_default() {
         let request = sent(arguments);
         assert!(request.rank && !request.fuzzy, "{arguments:?}");
     }
-    // Unranked fuzzy matches typos only: never a default.
     let request = sent(&["report", "--no-rank"]);
     assert!(!request.rank && !request.fuzzy);
     let request = sent(&["report", "--no-fuzzy"]);
     assert!(request.rank && !request.fuzzy);
-    // The old flags still work and still mean what they did.
     let request = sent(&["report", "--no-rank", "--fuzzy"]);
     assert!(!request.rank && request.fuzzy);
     assert_eq!(sent(&["report", "--rank", "--fuzzy"]), sent(&["report"]));
@@ -190,8 +184,6 @@ fn contradictory_or_misplaced_switches_are_refused() {
             Args::try_parse_from(std::iter::once("compass").chain(arguments.iter().copied()));
         assert!(parsed.is_err(), "{arguments:?}");
     }
-    // An explicit fuzzy request where fuzzy cannot apply is still an
-    // error (exit 2), as is an edit budget without fuzzy.
     for arguments in [
         &["*.pdf", "--fuzzy"][..],
         &["--type", "iso", "--fuzzy"],
@@ -261,14 +253,11 @@ fn a_category_and_the_types_intersect() {
     );
     assert_eq!(note.severity, compass_core::Severity::Info);
 
-    // Nothing in common: no request at all, and never `extensions: []`.
     let none = search(&["x", "--kind", "image", "--type", "pdf"]).unwrap();
     assert_eq!(none.request, None);
     assert!(none.note.is_some());
-    // The rest is still validated first (exit 2, not 1).
     assert!(search(&["x", "--kind", "image", "--type", "pdf", "--size", ">10XB"]).is_err());
 
-    // What is printed: an empty, complete reply with the note, exit 1.
     let response = with_note(Response::new(Vec::new()), none.note);
     assert_eq!(exit_code(&response), 1);
     let mut err = Vec::new();

@@ -1,7 +1,3 @@
-// The real actions, once each, on a fixture file. This opens the file's
-// program and an Explorer window on the desktop and closes them again; the
-// clipboard is used only if it holds plain text, which is put back.
-// `node check-actions.mjs`, after `start.ps1`.
 import { connect, check, finish, sleep, FIXTURE } from './lib.mjs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
@@ -17,7 +13,6 @@ const select = async () => {
   if (s.rows[s.selected] !== notes) throw new Error('notes.txt is not selected: ' + JSON.stringify(s.rows.slice(0, 3)))
 }
 
-// Copy path: only if the clipboard holds plain text or nothing, which is put back.
 const formats = ps(`Add-Type -AssemblyName System.Windows.Forms; ([System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ',')`)
 const textOnly = formats === '' || formats.split(',').every((f) => /Text|Locale|OEM/i.test(f))
 if (textOnly) {
@@ -33,7 +28,6 @@ if (textOnly) {
   console.log('skip copy path: the clipboard holds', formats)
 }
 
-// Show in folder.
 const folders = () => ps(`(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.LocationURL }`)
 const hadFolder = folders().includes('ui-test/fixture/Documents')
 await select()
@@ -49,7 +43,6 @@ const focused = ps(`(New-Object -ComObject Shell.Application).Windows() | Where-
 check(/^notes(\.txt)?$/.test(focused), 'the file is selected in that folder', focused)
 if (!hadFolder) ps(`(New-Object -ComObject Shell.Application).Windows() | Where-Object { $_.LocationURL -like '*ui-test/fixture/Documents*' } | ForEach-Object { $_.Quit() }`)
 
-// Open: the default program for .txt; closed again by its window title.
 const titled = () => ps(`Get-Process | Where-Object { $_.MainWindowTitle -like '*notes.txt*' -or $_.MainWindowTitle -like 'notes *' } | ForEach-Object { "$($_.Id):$($_.ProcessName):$($_.MainWindowTitle)" }`)
 const before = titled()
 await select()

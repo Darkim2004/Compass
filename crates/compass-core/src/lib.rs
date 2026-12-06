@@ -1,5 +1,3 @@
-//! Shared records, search filtering, and SQLite persistence for Compass.
-
 use std::borrow::Borrow;
 use std::path::Path as FsPath;
 
@@ -9,7 +7,6 @@ use globset::{GlobBuilder, GlobMatcher};
 use rusqlite::{params, Connection, OpenFlags, Rows, Transaction};
 use serde::{Deserialize, Serialize};
 
-/// Windows-compatible attribute flags used by [`Entry::attributes`].
 pub mod attribute {
     pub const READONLY: u32 = 0x0000_0001;
     pub const HIDDEN: u32 = 0x0000_0002;
@@ -47,9 +44,6 @@ pub struct SearchRequest {
     pub kind: String,
     pub attributes: Vec<String>,
     pub limit: Option<usize>,
-    /// Return the best matches first instead of in index order; see
-    /// `rank.rs`. With `fuzzy`, names containing the query match as well
-    /// as names within the edit budget. Absent from older requests.
     pub rank: bool,
 }
 
@@ -57,18 +51,9 @@ pub struct SearchRequest {
 pub struct Response {
     pub entries: Vec<Entry>,
     pub complete: bool,
-    /// The messages of `conditions`, kept for clients that predate them.
     pub warnings: Vec<String>,
-    /// The index is still changing on its own (a full scan, the cached
-    /// index loading, or the journal replay after a restart), so the same
-    /// search may soon answer differently. An incomplete reply that is not
-    /// indexing has a lasting gap (a folder that cannot be read, say), which
-    /// asking again will not fill. Absent from older replies.
     #[serde(default)]
     pub indexing: bool,
-    /// What the service knows to be wrong, or worth knowing, each with a
-    /// severity and a code. Absent from older replies: see
-    /// [`conditions_or_legacy`].
     #[serde(default)]
     pub conditions: Vec<Condition>,
 }
@@ -84,8 +69,6 @@ impl Response {
         }
     }
 
-    /// The reply's conditions, or one legacy warning per message from a
-    /// service that predates them.
     pub fn conditions(&self) -> Vec<Condition> {
         conditions_or_legacy(&self.conditions, &self.warnings)
     }
@@ -104,12 +87,10 @@ pub use rank::Scorer;
 
 enum PathFilter {
     Glob(GlobMatcher),
-    /// Folded unless the search is case-sensitive.
     Substring(String),
 }
 
 impl PathFilter {
-    /// `scratch` is reused between calls.
     fn matches(&self, path: &str, case_sensitive: bool, scratch: &mut String) -> bool {
         match self {
             Self::Glob(matcher) => matcher.is_match(normalize_path(path)),
@@ -117,8 +98,6 @@ impl PathFilter {
                 normalize_path(path).contains(pattern.as_str())
             }
             Self::Substring(pattern) => {
-                // Folding leaves separators alone, so they are normalized
-                // in the folded copy.
                 matcher::fold_into(path, scratch);
                 if scratch.contains('\\') {
                     *scratch = scratch.replace('\\', "/");
@@ -151,8 +130,6 @@ fn validate_query(request: &SearchRequest) -> Result<()> {
     Ok(())
 }
 
-/// Distinct trigrams of `folded` (already case-folded), sorted. Each is
-/// three code points packed into one integer.
 fn trigram_keys(folded: &str) -> Vec<u64> {
     let chars: Vec<char> = folded.chars().collect();
     let mut grams: Vec<u64> = chars
@@ -164,7 +141,6 @@ fn trigram_keys(folded: &str) -> Vec<u64> {
     grams
 }
 
-/// The default edit budget of a fuzzy query.
 fn default_max_edits(query: &str) -> usize {
     if query.chars().count() <= 5 {
         1
@@ -232,9 +208,6 @@ fn normalize_path(path: &str) -> String {
     path.replace('\\', "/")
 }
 
-/// The identity key used by the index and the store: separators become `/`,
-/// trailing separators are removed, and case is folded. Two paths with the
-/// same key are treated as the same record.
 pub fn path_identity_key(path: &str) -> String {
     let mut path = normalize_path(path);
     while path.len() > 1 && path.ends_with('/') {
@@ -243,10 +216,6 @@ pub fn path_identity_key(path: &str) -> String {
     fold(&path)
 }
 
-/// The case folding behind path identity and the trigram index: Unicode
-/// lowercase, one character at a time, with final sigma (`ς`) treated as
-/// sigma (`σ`). Unlike `str::to_lowercase` it does not depend on context,
-/// so it can be applied to each path component on its own.
 fn fold_chars(value: &str) -> impl Iterator<Item = char> + '_ {
     value.chars().flat_map(char::to_lowercase).map(|character| {
         if character == '\u{3C2}' {
@@ -265,7 +234,6 @@ fn fold(value: &str) -> String {
     }
 }
 
-/// Whether two strings are equal after `fold`, without allocating.
 fn fold_eq(left: &str, right: &str) -> bool {
     if left.is_ascii() && right.is_ascii() {
         left.eq_ignore_ascii_case(right)
@@ -274,10 +242,6 @@ fn fold_eq(left: &str, right: &str) -> bool {
     }
 }
 
-/// Half-open `[lower, upper)` range containing exactly the identity keys of
-/// the descendants of `key` (itself an identity key; for `/` the range also
-/// contains `/`). `/` and `0` are adjacent code points, so every key beginning
-/// with `key/` sorts inside it, in both Rust and SQLite binary collation.
 pub fn descendant_key_range(key: &str) -> (String, String) {
     let mut lower = key.to_owned();
     if !lower.ends_with('/') {
@@ -502,80 +466,42 @@ fn parse_attribute_filter(value: &str) -> Result<AttributeFilter> {
 
 pub const SCHEMA_VERSION: i32 = 5;
 
-/// How far a volume's change journal has been applied to the stored
-/// entries. It is saved in the same transaction as the changes it covers,
-/// so after any interruption the store holds a consistent state to resume
-/// from: entries, file names, position and renames under way all as of the
-/// same record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
-    /// Names the volume. The caller chooses the form and looks it up by it.
     pub volume: String,
-    /// File ID of the volume's root directory.
     pub root_id: u64,
-    /// Identifies the journal; a different one cannot be resumed.
     pub journal_id: u64,
-    /// The first journal record not yet applied.
     pub next_usn: i64,
-    /// The renames under way at `next_usn`, in increasing order of file ID:
-    /// each file whose old-name record was applied and whose new-name record
-    /// was not, with the name it is renamed from. Only the old-name record
-    /// says which name that is, and it is not read again (issue #96).
     pub renames: Vec<(u64, FileName)>,
 }
 
-/// One name of a file on a volume: the directory holding it, by file ID,
-/// and the name within it. A file with hard links has several.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileName {
     pub parent: u64,
     pub name: String,
-    /// False when `name` is a lossy stand-in for a name that is not valid
-    /// Unicode.
     pub unicode: bool,
 }
 
-/// Receives one name of a file: the file's ID, its parent's, the name, and
-/// whether the name is valid Unicode.
 pub type NameVisitor<'a> = dyn FnMut(u64, u64, &str, bool) + 'a;
 
-/// A whole volume to save: its checkpoint and every name of every file.
 pub struct VolumeImage<'a> {
     pub checkpoint: Checkpoint,
-    /// Hands every name to its argument, a file's names one after another,
-    /// first known first. Files come in increasing order of ID taken as a
-    /// signed 64-bit integer (the order of `ORDER BY id` in SQLite, where IDs
-    /// are stored as `i64`), which [`Store::save_index`] relies on to compare
-    /// with the stored names in one pass. It is run once.
     pub names: &'a dyn Fn(&mut NameVisitor<'_>),
 }
 
-/// How a batch changes the recovery state
-/// ([`Store::apply_checkpointed_with_recovery`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Recovery<'a> {
-    /// Recovery paths to add.
     pub add: &'a [Condition],
-    /// Paths whose contents were read again: the recovery paths at and
-    /// under them are settled (before `add` is added).
     pub rescanned: &'a [String],
 }
 
-/// What a save of the whole index leaves as the store holds it
-/// ([`Store::save_index_keeping`]): the entries and recovery paths at or
-/// under one of `roots` and not at or under one of `inside`, and the
-/// checkpoint and names of each of `volumes`. What the index holds there is
-/// not written either.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Kept<'a> {
     pub roots: &'a [String],
-    /// Subtrees of `roots` that are saved as usual (another volume mounted
-    /// in a folder of a kept one, say).
     pub inside: &'a [String],
     pub volumes: &'a [String],
 }
 
-/// [`Kept`] as identity-key ranges, for checking each row.
 struct KeptKeys {
     roots: Vec<(String, String, String)>,
     inside: Vec<(String, String, String)>,
@@ -605,7 +531,6 @@ impl KeptKeys {
         self.roots.is_empty() && self.volumes.is_empty()
     }
 
-    /// Whether the row with the identity key `key` is kept as stored.
     fn holds(&self, key: &str) -> bool {
         let within = |ranges: &[(String, String, String)]| {
             ranges.iter().any(|(root, lower, upper)| {
@@ -616,44 +541,25 @@ impl KeptKeys {
     }
 }
 
-/// What a volume exported by [`Store::export_volume`] holds besides its rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportedVolume {
     pub checkpoint: Checkpoint,
-    /// The notes it was exported with, in key order.
     pub meta: Vec<(String, String)>,
 }
 
-/// What a batch of journal records changed on a volume, besides entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VolumeChange {
-    /// The position after the batch.
     pub checkpoint: Checkpoint,
-    /// Each file whose names changed, with all the names it has now (none
-    /// when the file is gone).
     pub files: Vec<(u64, Vec<FileName>)>,
 }
 
-/// SQLite-backed entry store. Schema upgrades are guarded by `user_version`.
-///
-/// Rows are keyed by [`path_identity_key`], the same identity the in-memory
-/// index uses, so subtree deletes are indexed range scans. The store is a
-/// startup cache rebuilt by the first full scan: databases from an older
-/// schema are discarded rather than migrated.
 pub struct Store {
     connection: Connection,
 }
 
-/// Why a store's database file itself cannot be used, as opposed to a
-/// failure of the environment (a locked file, a full disk, an access
-/// check) that may pass. The store is a cache, so a faulty file is set
-/// aside and rebuilt; see [`store_fault`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreFault {
-    /// SQLite reports the file as corrupt or as not a database, or a row
-    /// holds a value of the wrong type.
     Corrupt,
-    /// The file was written by a newer Compass (after a downgrade).
     NewerSchema { found: i32 },
 }
 
@@ -672,8 +578,6 @@ impl std::fmt::Display for NewerSchema {
 
 impl std::error::Error for NewerSchema {}
 
-/// Whether `error`, returned by a [`Store`] operation, means that the
-/// database file is unusable. `None` for every other failure.
 pub fn store_fault(error: &anyhow::Error) -> Option<StoreFault> {
     use rusqlite::{Error, ErrorCode};
     for cause in error.chain() {
@@ -701,25 +605,15 @@ pub fn store_fault(error: &anyhow::Error) -> Option<StoreFault> {
     None
 }
 
-/// Rows read between two checks of a cancellable load.
 const LOAD_CHECK_INTERVAL: usize = 4096;
 
-/// The write-ahead log is truncated to this size once it is checkpointed.
 const WAL_SIZE_LIMIT: i64 = 16 * 1024 * 1024;
 
 impl Store {
-    /// Open (creating if needed) the database at `path` in write-ahead-log
-    /// mode: a commit appends to the log beside the database (`-wal`, with
-    /// its `-shm` index) instead of first saving the pages it replaces to
-    /// a rollback journal. With `synchronous = NORMAL` only checkpoints
-    /// wait for the disk, so after a power failure the latest commits can
-    /// be missing but the database stays consistent, which is all a cache
-    /// that every start reconciles needs.
     pub fn open(path: impl AsRef<FsPath>) -> Result<Self> {
         let connection = Connection::open(path).context("opening Compass SQLite database")?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        // The reply names the mode actually in use; a file system without
-        // shared memory keeps the rollback journal, which also works.
+        // The reply is ignored: a file system without shared memory keeps the rollback journal, which also works.
         let _mode: String =
             connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
@@ -738,10 +632,6 @@ impl Store {
             return Err(NewerSchema(version).into());
         }
         if version < SCHEMA_VERSION {
-            // Version 1 keyed rows by the raw path, so its rows cannot satisfy
-            // the identity-key invariant; version 2 had no volume state. Version 3 had no
-            // recovery state. Version 4 had no renames under way (issue #96). The cache
-            // is rebuilt by the next scan.
             connection.execute_batch(
                 "BEGIN IMMEDIATE;
                  DROP INDEX IF EXISTS entries_name_idx;
@@ -811,25 +701,17 @@ impl Store {
         Ok(entries)
     }
 
-    /// Load the stored entries straight into a search index, without an
-    /// intermediate list of every record.
     pub fn load_index(&self) -> Result<SearchIndex> {
         Ok(self
             .load_index_while(|| true)?
             .expect("an unconditional load is never cancelled"))
     }
 
-    /// [`Store::load_index`] that asks `keep_going` every few thousand rows
-    /// and returns `None` as soon as it answers no, so a long load does
-    /// not hold up a shutdown.
     pub fn load_index_while(
         &self,
         mut keep_going: impl FnMut() -> bool,
     ) -> Result<Option<SearchIndex>> {
         let mut index = SearchIndex::default();
-        // Sized from what the last full save counted, so that loading does
-        // not grow the index piece by piece. Later changes make the counts
-        // approximate, which costs nothing but a little growing or trimming.
         let hint = |key| -> usize {
             self.meta(key)
                 .ok()
@@ -851,8 +733,6 @@ impl Store {
         Ok(Some(index))
     }
 
-    /// [`Store::load_index_while`] for the entries at or under `roots`
-    /// alone, those `admit` accepts. Nothing else is read into memory.
     pub fn load_index_under_while(
         &self,
         roots: &[String],
@@ -875,8 +755,6 @@ impl Store {
         Ok(Some(index))
     }
 
-    /// Hand every stored entry to `visit` until it returns false. Returns
-    /// whether every entry was visited.
     fn for_each_entry(&self, mut visit: impl FnMut(Entry) -> bool) -> Result<bool> {
         let mut statement = self.connection.prepare(
             "SELECT path, name, size, created, modified, is_dir, attributes FROM entries ORDER BY key",
@@ -885,8 +763,6 @@ impl Store {
         visit_entries(rows, &mut visit)
     }
 
-    /// Hand every stored entry at or under each of `roots` to `visit` until
-    /// it returns false. Returns whether every entry was visited.
     pub fn for_each_entry_under(
         &self,
         roots: &[String],
@@ -907,12 +783,6 @@ impl Store {
         Ok(true)
     }
 
-    /// Copy what is saved of the volume `volume` into a new database at
-    /// `path`, which must not exist, for a volume that goes away but may come
-    /// back: its entries and recovery paths at and under each of `roots`, its
-    /// checkpoint and names, and the notes `meta`. The copy is a store of its
-    /// own (the same schema), written in one transaction. This store is not
-    /// changed. Fails when nothing is saved of the volume.
     pub fn export_volume(
         &mut self,
         volume: &str,
@@ -922,8 +792,6 @@ impl Store {
     ) -> Result<()> {
         ensure!(!path.exists(), "{} exists already", path.to_string_lossy());
         {
-            // Created with the schema, then made to stand alone: no
-            // write-ahead log beside it once it is closed.
             let created = Store::open(path)?;
             created
                 .connection
@@ -972,12 +840,6 @@ impl Store {
         copied.and(detached)
     }
 
-    /// Bring back a volume exported to `path` (`export_volume`), in one
-    /// transaction: whatever this store holds at and under `roots` and of
-    /// the volume's names first goes, so nothing of another volume stays
-    /// beside it, then its entries, recovery paths, checkpoint and names
-    /// are copied in, and the notes in `meta` are set (others are kept).
-    /// Its own notes are not taken over; read them with `exported_volume`.
     pub fn import_volume(
         &mut self,
         path: &FsPath,
@@ -987,13 +849,6 @@ impl Store {
         self.import_volume_on(path, roots, meta, None)
     }
 
-    /// [`Store::import_volume`] for a volume exported from one drive letter
-    /// that is now on the drive letter `letter`: every path, path key and
-    /// volume name it holds (entries, recovery paths, checkpoint and names,
-    /// all of which start with its drive letter) is rewritten to start with
-    /// `letter` as it is copied in, and what this store holds of the volume
-    /// on `letter` goes first. Its file IDs and names are its own, wherever
-    /// it is mounted.
     pub fn import_volume_as(
         &mut self,
         path: &FsPath,
@@ -1023,9 +878,6 @@ impl Store {
                 exported.checkpoint.volume
             );
         }
-        // The volume's name in this store, and the drive letter, lower case
-        // for keys and names of volumes, upper case for paths, that each
-        // row is rewritten to start with (`?1`, `?2`).
         let (volume, lower, upper) = match letter {
             Some(letter) => {
                 let lower = letter.to_ascii_lowercase().to_string();
@@ -1044,9 +896,6 @@ impl Store {
         self.attach(path)?;
         let copied = (|| -> Result<()> {
             let transaction = self.connection.transaction()?;
-            // SQLite stores what it is given: a row whose values are not of
-            // the types this store writes would make it look corrupt when it
-            // is read later, so such a file is refused before anything moves.
             let malformed: i64 = transaction.query_row(
                 "SELECT
                    (SELECT COUNT(*) FROM exported.entries
@@ -1092,8 +941,6 @@ impl Store {
                     )?;
                 }
             } else {
-                // Only a drive root's own name holds a colon, which no file
-                // name may.
                 for copy in [
                     "INSERT OR REPLACE INTO main.entries
                      SELECT ?1 || substr(key, 2), ?2 || substr(path, 2),
@@ -1129,9 +976,6 @@ impl Store {
         copied.and(detached)
     }
 
-    /// What a volume exported to `path` holds: its checkpoint and notes,
-    /// read without changing the file. Fails for a file that is not such an
-    /// export of this schema.
     pub fn exported_volume(path: &FsPath) -> Result<ExportedVolume> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("open {}", path.to_string_lossy()))?;
@@ -1152,7 +996,6 @@ impl Store {
         Ok(ExportedVolume { checkpoint, meta })
     }
 
-    /// Set the note `key` of a volume exported to `path` to `value`.
     pub fn note_exported(path: &FsPath, key: &str, value: &str) -> Result<()> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .with_context(|| format!("open {}", path.to_string_lossy()))?;
@@ -1177,10 +1020,6 @@ impl Store {
         Ok(())
     }
 
-    /// Atomically replace all indexed entries. Accepts any sequence of
-    /// entries or references, such as `SearchIndex::active_entries`, so a
-    /// caller need not copy the index first. Saved volume state and notes
-    /// described the entries replaced, so they are cleared.
     pub fn save_entries<E: Borrow<Entry>>(
         &mut self,
         entries: impl IntoIterator<Item = E>,
@@ -1188,8 +1027,6 @@ impl Store {
         self.save_snapshot(entries, &[], &[])
     }
 
-    /// Atomically replace everything the store holds: the entries, each
-    /// volume's checkpoint and file names, and the notes in `meta`.
     pub fn save_snapshot<E: Borrow<Entry>>(
         &mut self,
         entries: impl IntoIterator<Item = E>,
@@ -1213,7 +1050,6 @@ impl Store {
             write_checkpoint(&transaction, &volume.checkpoint)?;
             let mut statement = transaction.prepare_cached(INSERT_NAME)?;
             let mut failure = None;
-            // A file's names arrive together, so each gets the next position.
             let (mut current, mut position) = (None, 0i64);
             (volume.names)(&mut |id, parent, name, unicode| {
                 if failure.is_some() {
@@ -1241,15 +1077,6 @@ impl Store {
         Ok(())
     }
 
-    /// Make the store hold exactly `index`, `volumes` and `meta`, in one
-    /// transaction, writing only the rows that differ from what it holds.
-    ///
-    /// A full scan usually finds almost what the store already has, so
-    /// rewriting every row (hundreds of thousands, through the write-ahead
-    /// log) costs far more than comparing and writing the few that changed.
-    /// Each volume's `names` must hand over files in increasing ID order (see
-    /// [`VolumeImage::names`]); otherwise this fails and the store is left
-    /// as it was.
     pub fn save_index(
         &mut self,
         index: &SearchIndex,
@@ -1259,9 +1086,6 @@ impl Store {
         self.save_index_limited(index, volumes, meta, &[], &Kept::default(), MAX_DOOMED_KEYS)
     }
 
-    /// [`Store::save_index`] that also makes `recovery` the saved recovery
-    /// state: the paths the index could not cover, each a condition with
-    /// its path (see [`Store::recovery`]).
     pub fn save_index_with_recovery(
         &mut self,
         index: &SearchIndex,
@@ -1279,10 +1103,6 @@ impl Store {
         )
     }
 
-    /// [`Store::save_index_with_recovery`] that leaves `kept` as the store
-    /// holds it: the saved state of volumes whose fate is not known yet,
-    /// which the index does not hold. A volume of `volumes` that is kept is
-    /// not written.
     pub fn save_index_keeping(
         &mut self,
         index: &SearchIndex,
@@ -1342,7 +1162,6 @@ impl Store {
         Ok(())
     }
 
-    /// Atomically insert or replace entries by path.
     pub fn upsert_entries(&mut self, entries: &[Entry]) -> Result<()> {
         let transaction = self.connection.transaction()?;
         insert_entries(&transaction, entries)?;
@@ -1350,17 +1169,10 @@ impl Store {
         Ok(())
     }
 
-    /// Apply watcher changes atomically. Each removed path deletes that entry
-    /// and any descendants at a path-separator boundary, then upserts are
-    /// applied. This is useful for both file removals and removed directories.
     pub fn apply_changes(&mut self, upserts: &[Entry], removed_paths: &[String]) -> Result<()> {
         self.apply_checkpointed(upserts, removed_paths, &[], &[])
     }
 
-    /// [`Store::apply_changes`] for a batch of journal records: in the same
-    /// transaction, the names of the files the batch touched are replaced,
-    /// each volume's checkpoint moves past the batch, and the notes in
-    /// `meta` are set (others are kept).
     pub fn apply_checkpointed(
         &mut self,
         upserts: &[Entry],
@@ -1377,12 +1189,6 @@ impl Store {
         )
     }
 
-    /// [`Store::apply_checkpointed`] that keeps the recovery state in step,
-    /// as the live index keeps its path conditions: a removed path or a
-    /// rescanned one drops the recovery paths at and under it, an upserted
-    /// file its own (a directory's entry is its own metadata, not what is in
-    /// it), and then `recovery.add` is added (replacing any for the same
-    /// path).
     pub fn apply_checkpointed_with_recovery(
         &mut self,
         upserts: &[Entry],
@@ -1431,10 +1237,6 @@ impl Store {
         Ok(())
     }
 
-    /// Forget a volume that is no longer indexed, in one transaction: the
-    /// entries and recovery paths at and under each of `roots`, the
-    /// volume's checkpoint and names (if it has any), and set the notes in
-    /// `meta` (others are kept).
     pub fn forget_volume(
         &mut self,
         volume: &str,
@@ -1453,15 +1255,10 @@ impl Store {
         Ok(())
     }
 
-    /// The saved checkpoint of every volume.
     pub fn checkpoints(&self) -> Result<Vec<Checkpoint>> {
         read_checkpoints(&self.connection)
     }
 
-    /// Hand every saved name of every file on `volume` to `visit`, with the
-    /// file's ID: a file's names one after another, in the order they were
-    /// saved. Stops when `visit` returns false; returns whether it ran to
-    /// the end.
     pub fn for_each_name(
         &self,
         volume: &str,
@@ -1485,11 +1282,6 @@ impl Store {
         Ok(true)
     }
 
-    /// The saved recovery state: the paths a saved index could not cover
-    /// (a folder the service may not read, say), each as the condition
-    /// that says so, in path order. A start that resumes from the index
-    /// restores them, so the index stays as incomplete as it was and the
-    /// paths are retried.
     pub fn recovery(&self) -> Result<Vec<Condition>> {
         let mut statement = self
             .connection
@@ -1512,7 +1304,6 @@ impl Store {
         Ok(conditions)
     }
 
-    /// Set one note, keeping the others.
     pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
         let transaction = self.connection.transaction()?;
         write_meta(&transaction, &[(key, value)])?;
@@ -1520,7 +1311,6 @@ impl Store {
         Ok(())
     }
 
-    /// A note saved with the index, such as whether it can be resumed.
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
         Ok(self
@@ -1585,8 +1375,6 @@ fn write_checkpoint(transaction: &Transaction<'_>, checkpoint: &Checkpoint) -> R
     Ok(())
 }
 
-/// Every checkpoint `connection` holds, in order of volume, each with its
-/// renames under way.
 fn read_checkpoints(connection: &Connection) -> Result<Vec<Checkpoint>> {
     let mut statement = connection
         .prepare("SELECT volume, root_id, journal_id, next_usn FROM volumes ORDER BY volume")?;
@@ -1622,7 +1410,6 @@ fn read_checkpoints(connection: &Connection) -> Result<Vec<Checkpoint>> {
             checkpoint.renames.push((id, from));
         }
     }
-    // SQLite orders the IDs as signed integers.
     for checkpoint in &mut checkpoints {
         checkpoint.renames.sort_by_key(|(id, _)| *id);
     }
@@ -1640,12 +1427,8 @@ fn write_meta(transaction: &Transaction<'_>, meta: &[(&str, &str)]) -> Result<()
     Ok(())
 }
 
-/// More stale keys than this and [`Store::save_index`] stops comparing and
-/// rewrites the table, so that the list of keys to delete stays bounded.
 const MAX_DOOMED_KEYS: usize = 100_000;
 
-/// Bring the `entries` table to the records of `index`, writing only rows
-/// that differ, and leaving the rows `kept` holds as they are.
 fn sync_entries(
     transaction: &Transaction<'_>,
     index: &SearchIndex,
@@ -1657,7 +1440,6 @@ fn sync_entries(
     let mut rewrite: Vec<u32> = Vec::new();
     let mut overflow = false;
     {
-        // Read-only while the statement is open: all writes come after.
         let mut statement = transaction.prepare(
             "SELECT key, path, name, size, created, modified, is_dir, attributes
              FROM entries ORDER BY key",
@@ -1704,7 +1486,6 @@ fn sync_entries(
             }
         }
     }
-    // What the index holds where the store's rows are kept is not written.
     let live = |slot: u32| {
         index
             .entry_at(slot)
@@ -1725,8 +1506,6 @@ fn sync_entries(
             delete.execute([key])?;
         }
     }
-    // A slot found stale is written again even if a duplicate row marked it
-    // seen; the rest of the unseen slots are the new records.
     for &slot in &rewrite {
         seen[slot as usize] = false;
     }
@@ -1735,7 +1514,6 @@ fn sync_entries(
     Ok(())
 }
 
-/// Delete every entry but those `kept` holds.
 fn delete_entries_but_kept(transaction: &Transaction<'_>, kept: &KeptKeys) -> Result<()> {
     let held = vec!["(key = ? OR (key >= ? AND key < ?))"; kept.roots.len()].join(" OR ");
     let values = kept
@@ -1756,9 +1534,6 @@ fn delete_entries_but_kept(transaction: &Transaction<'_>, kept: &KeptKeys) -> Re
     Ok(())
 }
 
-/// Bring `volumes` and `names` to the given volumes, writing only the files
-/// whose names differ, and leaving those of the volumes `kept` holds as they
-/// are.
 fn sync_volumes(
     transaction: &Transaction<'_>,
     volumes: &[VolumeImage<'_>],
@@ -1780,7 +1555,6 @@ fn sync_volumes(
             transaction.execute("DELETE FROM volumes WHERE volume = ?1", [&volume])?;
         }
     }
-    // Names of volumes that are gone, including any left without a checkpoint.
     let named: Vec<String> = {
         let mut statement = transaction.prepare("SELECT DISTINCT volume FROM names")?;
         let rows = statement.query_map([], |row| row.get(0))?;
@@ -1798,8 +1572,6 @@ fn sync_volumes(
         write_checkpoint(transaction, &volume.checkpoint)?;
         sync_names(transaction, volume)?;
     }
-    // Renames under way of volumes that are gone: every volume kept or
-    // written has its checkpoint by now.
     transaction.execute(
         "DELETE FROM renames WHERE volume NOT IN (SELECT volume FROM volumes)",
         [],
@@ -1901,10 +1673,8 @@ fn sync_names(transaction: &Transaction<'_>, volume: &VolumeImage<'_>) -> Result
     Ok(())
 }
 
-/// The stored names of a volume, a file at a time.
 struct StoredFiles<'a> {
     rows: rusqlite::Rows<'a>,
-    /// The first name of the next file, read ahead.
     head: Option<(i64, FileName)>,
     started: bool,
 }
@@ -1946,12 +1716,9 @@ impl StoredFiles<'_> {
     }
 }
 
-/// A merge join of the given names with the stored ones, both in ID order.
 struct NameMerge<'a, 'b> {
     stored: StoredFiles<'a>,
-    /// The stored file not yet matched, read ahead.
     stored_file: Option<(i64, Vec<FileName>)>,
-    /// The given file being collected.
     current: Option<(i64, Vec<FileName>)>,
     replace: &'b mut Vec<(i64, Vec<FileName>)>,
     remove: &'b mut Vec<i64>,
@@ -1975,7 +1742,6 @@ impl NameMerge<'_, '_> {
         Ok(())
     }
 
-    /// Settle the collected file against the stored ones.
     fn complete(&mut self) -> Result<()> {
         let Some((id, names)) = self.current.take() else {
             return Ok(());
@@ -1983,7 +1749,6 @@ impl NameMerge<'_, '_> {
         if self.stored_file.is_none() {
             self.stored_file = self.stored.next_file()?;
         }
-        // Stored files below this ID are not given any more.
         while let Some((stored_id, _)) = &self.stored_file {
             if *stored_id >= id {
                 break;
@@ -2018,14 +1783,12 @@ impl NameMerge<'_, '_> {
     }
 }
 
-/// Bring the notes to exactly `wanted`, writing only what differs.
 fn sync_meta(transaction: &Transaction<'_>, wanted: &[(&str, String)]) -> Result<()> {
     let mut stored: std::collections::HashMap<String, String> = {
         let mut statement = transaction.prepare("SELECT key, value FROM meta")?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    // A key given twice means its last value, as writing them in turn would.
     let mut wanted_map: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     for (key, value) in wanted {
         wanted_map.insert(key, value);
@@ -2044,14 +1807,9 @@ fn sync_meta(transaction: &Transaction<'_>, wanted: &[(&str, String)]) -> Result
     write_meta(transaction, &changed)
 }
 
-/// Notes the store keeps for itself: how much the last full save held.
 const ENTRY_COUNT: &str = "store.entries";
 const NAME_BYTES: &str = "store.name_bytes";
 
-/// Insert or replace `entries`; returns how many there were and the total
-/// length of their names.
-/// Hand the entries of `rows` (path, name, size, created, modified, is_dir,
-/// attributes) to `visit` until it returns false; returns whether all were.
 fn visit_entries(mut rows: Rows<'_>, visit: &mut impl FnMut(Entry) -> bool) -> Result<bool> {
     while let Some(row) = rows.next()? {
         let wanted = visit(Entry {
@@ -2105,8 +1863,6 @@ fn insert_entries<E: Borrow<Entry>>(
     Ok((count, name_bytes))
 }
 
-/// Whether `volume` names a volume by its drive letter (`e:`), which every
-/// path saved of it starts with.
 fn is_drive_letter_key(volume: &str) -> bool {
     let bytes = volume.as_bytes();
     bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
@@ -2115,19 +1871,15 @@ fn is_drive_letter_key(volume: &str) -> bool {
 fn delete_subtree_in(transaction: &Transaction<'_>, path: &str) -> Result<()> {
     let key = path_identity_key(path);
     let (lower, upper) = descendant_key_range(&key);
-    // Separate primary-key lookup and range statements, so a delete costs the
-    // size of the removed subtree rather than a scan of the whole table.
     transaction
         .prepare_cached("DELETE FROM entries WHERE key = ?1")?
         .execute([&key])?;
     transaction
         .prepare_cached("DELETE FROM entries WHERE key >= ?1 AND key < ?2")?
         .execute([&lower, &upper])?;
-    // A recovery path goes with the path it is about.
     delete_recovery_subtree(transaction, &key)
 }
 
-/// Delete the recovery paths at and under `key`.
 fn delete_recovery_subtree(transaction: &Transaction<'_>, key: &str) -> Result<()> {
     let (lower, upper) = descendant_key_range(key);
     transaction
@@ -2136,8 +1888,6 @@ fn delete_recovery_subtree(transaction: &Transaction<'_>, key: &str) -> Result<(
     Ok(())
 }
 
-/// Insert or replace recovery paths (conditions without a path are not
-/// recovery state and are skipped).
 fn insert_recovery(transaction: &Transaction<'_>, recovery: &[Condition]) -> Result<()> {
     let mut statement = transaction.prepare_cached(
         "INSERT INTO recovery (key, path, severity, code, message) VALUES (?1, ?2, ?3, ?4, ?5)

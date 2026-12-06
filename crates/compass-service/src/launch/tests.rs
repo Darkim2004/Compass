@@ -77,7 +77,6 @@ fn service_commands_accept_only_their_own_options() {
     assert!(parse(&["install", "--purge"]).is_err());
     assert!(parse(&["uninstall", "--no-start"]).is_err());
     assert!(parse(&["start", "--no-start"]).is_err());
-    // The setup program's operations are not `compass service` commands.
     assert!(parse(&["installer-setup"]).is_err());
     assert!(parse(&["installer-remove", "--purge"]).is_err());
 }

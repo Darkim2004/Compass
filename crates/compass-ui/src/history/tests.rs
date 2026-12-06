@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 const NOW: i64 = 1_763_500_000;
 const DAY: i64 = 24 * 3600;
 
-/// A folder under the system's temporary one, removed when dropped.
 struct Temp(PathBuf);
 
 impl Temp {
@@ -49,7 +48,6 @@ fn the_most_frecent_value_comes_first() {
     record(&mut history, "type", "txt", NOW);
     record(&mut history, "kind", "folder", NOW);
     assert_eq!(history.ranked("type", NOW), ["pdf", "txt", "rs"]);
-    // Same count: the more recent first; same time as well: by value.
     record(&mut history, "type", "md", NOW);
     assert_eq!(history.ranked("type", NOW), ["pdf", "md", "txt", "rs"]);
     assert_eq!(history.ranked("kind", NOW), ["folder"]);
@@ -109,7 +107,6 @@ fn empty_values_are_ignored_and_write_nothing() {
 fn a_flag_keeps_at_most_the_cap_and_the_least_frecent_go() {
     let mut history = History::empty();
     for number in 0..=CAP {
-        // The first is the oldest, so the least frecent.
         record(
             &mut history,
             "type",
@@ -121,7 +118,6 @@ fn a_flag_keeps_at_most_the_cap_and_the_least_frecent_go() {
     assert_eq!(kept.len(), CAP);
     assert!(!kept.contains(&"t000".to_owned()));
     assert_eq!(kept[0], format!("t{CAP:03}"));
-    // The cap is per flag.
     record(&mut history, "kind", "file", NOW);
     assert_eq!(history.ranked("type", NOW + CAP as i64).len(), CAP);
 }
@@ -138,7 +134,6 @@ fn a_frequent_value_survives_the_cap_over_newer_single_uses() {
     let kept = history.ranked("type", NOW + 1);
     assert_eq!(kept.len(), CAP);
     assert_eq!(kept[0], "old");
-    // Among the equally frecent, the value order decides who goes.
     assert!(!kept.contains(&format!("t{:03}", CAP - 1)));
     assert!(kept.contains(&"t000".to_owned()));
 }
@@ -152,7 +147,6 @@ fn the_history_is_saved_and_loaded_back() {
     record(&mut history, "type", "pdf", NOW + 5);
     record(&mut history, "in", r"C:\Work", NOW + 5);
     assert!(temp.file().exists());
-    // No temporary file is left behind.
     let leftovers: Vec<_> = std::fs::read_dir(temp.file().parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -206,7 +200,6 @@ fn a_corrupt_file_is_an_empty_history_and_a_problem_until_the_next_save() {
         let problem = problem.unwrap_or_else(|| panic!("{text}: no problem"));
         assert!(problem.contains("ui-history.json"), "{problem}");
         assert!(history.ranked("type", NOW).is_empty());
-        // Left in place until a save replaces it.
         assert_eq!(std::fs::read_to_string(temp.file()).unwrap(), text);
         record(&mut history, "type", "pdf", NOW);
         let (loaded, problem) = History::load(temp.file());
@@ -220,7 +213,6 @@ fn a_corrupt_file_is_an_empty_history_and_a_problem_until_the_next_save() {
 #[test]
 fn an_unreadable_file_is_a_problem_too() {
     let temp = Temp::new();
-    // A folder where the file should be cannot be read as one.
     std::fs::create_dir_all(temp.file()).unwrap();
     let (history, problem) = History::load(temp.file());
     assert!(problem.is_some());
@@ -236,7 +228,6 @@ fn clearing_forgets_everything_and_deletes_the_file() {
     history.clear().unwrap();
     assert!(history.ranked("type", NOW).is_empty());
     assert!(!temp.file().exists());
-    // Nothing to delete is fine, with or without a file behind it.
     history.clear().unwrap();
     History::empty().clear().unwrap();
     let (loaded, problem) = History::load(temp.file());
@@ -246,7 +237,6 @@ fn clearing_forgets_everything_and_deletes_the_file() {
 #[test]
 fn a_failed_save_is_returned_and_memory_is_still_updated() {
     let temp = Temp::new();
-    // The parent folder cannot be created: a file is in its way.
     std::fs::create_dir_all(&temp.0).unwrap();
     std::fs::write(temp.0.join("Compass"), "a file").unwrap();
     let (mut history, _) = History::load(temp.file());
@@ -256,8 +246,6 @@ fn a_failed_save_is_returned_and_memory_is_still_updated() {
 
 #[test]
 fn the_default_path_is_under_the_local_app_data_folder() {
-    // The environment is shared by the tests: only the shape is checked
-    // when it is set.
     if let Some(path) = default_path() {
         assert!(path.ends_with(PathBuf::from("Compass").join("ui-history.json")));
     }

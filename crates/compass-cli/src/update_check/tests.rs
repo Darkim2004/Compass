@@ -26,7 +26,6 @@ fn the_version_is_read_from_the_feed() {
 
 #[test]
 fn the_check_can_be_turned_off() {
-    // Only this test sets the variable in this process.
     std::env::set_var(DISABLE_VARIABLE, "1");
     let pending = start();
     std::env::remove_var(DISABLE_VARIABLE);

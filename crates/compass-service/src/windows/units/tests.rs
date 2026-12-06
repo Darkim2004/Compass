@@ -4,7 +4,6 @@ fn paths(paths: &[&str]) -> Vec<PathBuf> {
     paths.iter().map(PathBuf::from).collect()
 }
 
-/// The drive letter as the volume, as `volume_root` gives it.
 fn drive(path: &Path) -> Option<PathBuf> {
     let text = path.to_string_lossy();
     (text.len() >= 2 && text.as_bytes()[1] == b':')
@@ -41,7 +40,6 @@ fn roots_on_one_volume_share_a_unit() {
         unit_of(&units, Path::new("c:\\work\\a.txt")).map(|unit| &unit.key),
         Some(&units[0].key)
     );
-    // On the volume, but under none of its roots.
     assert_eq!(unit_of(&units, Path::new("C:\\Windows")), None);
 }
 
@@ -67,12 +65,8 @@ fn a_saved_unit_leaves_whole_only_when_no_unit_indexed_now_shares_its_paths() {
     let units = group(&paths(&["C:\\Users", "\\\\server\\share\\a"]), drive);
     assert!(leaves_whole("d:", &units));
     assert!(leaves_whole("//server/share/b", &units));
-    // Indexed now, under another spelling.
     assert!(!leaves_whole("C:", &units));
-    // Under a volume indexed now, though not under its roots: a volume
-    // mounted in a folder.
     assert!(!leaves_whole("c:/mnt/vol", &units));
-    // Holding one indexed now.
     assert!(!leaves_whole("//server/share", &units));
     assert!(leaves_whole("c:", &[]));
 }

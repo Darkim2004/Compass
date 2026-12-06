@@ -1,5 +1,3 @@
-// Checks for the search window's state machine (src/search.ts) and the row
-// path helpers. Run from ui/:  node scripts/check-search.ts
 import assert from 'node:assert/strict'
 import {
   ALERT_DELAY_MS,
@@ -39,7 +37,6 @@ const entry = (path: string, attributes = 0): Entry => ({
 
 type Body = SearchReply extends infer R ? (R extends unknown ? Omit<R, 'seq'> : never) : never
 
-/** How Rust parses text without flags: one search per trimmed text. */
 function plainParse(full: string): ParseView {
   const key = full.trim()
   return key === ''
@@ -47,7 +44,6 @@ function plainParse(full: string): ParseView {
     : { status: 'search', key, flags: [], notes: [], completion: null }
 }
 
-/** A flag of a parse, by its text inside `full`. */
 function flagIn(full: string, flag: string, options: Partial<FlagView> = {}): FlagView {
   const start = full.indexOf(flag)
   assert.ok(start >= 0, `${flag} is in ${full}`)
@@ -63,7 +59,6 @@ function flagIn(full: string, flag: string, options: Partial<FlagView> = {}): Fl
   }
 }
 
-/** Drives the pure module the way the store does, recording the effects. */
 class Driver {
   state: SearchState = initialState()
   effects: Effect[] = []
@@ -75,15 +70,10 @@ class Driver {
     return next.effects
   }
 
-  /**
-   * Types `text` and answers the parse it asks for, with `answer` or else as
-   * Rust parses plain text (no flags): the effects of both, parses left out.
-   */
   type(text: string, answer?: (full: string) => ParseView, caret: number | null = null): Effect[] {
     return this.parsed(this.send({ type: 'input', text, caret }), answer)
   }
 
-  /** Answers the parses among `effects` (and those that follow) with `answer`. */
   parsed(effects: Effect[], answer: (full: string) => ParseView = plainParse): Effect[] {
     const out: Effect[] = []
     let pending = effects
@@ -98,7 +88,6 @@ class Driver {
     return out
   }
 
-  /** The seq of the latest search sent. */
   get seq(): number {
     const searches = this.effects.filter((e) => e.type === 'search')
     const last = searches[searches.length - 1]
@@ -114,7 +103,6 @@ class Driver {
     return this.reply(seq, { status: 'ok', entries: paths.map((p) => entry(p)), complete, warnings, indexing })
   }
 
-  /** Lets the retry timer fire and returns the delay it was armed with. */
   retry(): number {
     const delay = retryDelay(this.state)
     assert.ok(delay !== null, 'a retry is wanted')
@@ -122,7 +110,6 @@ class Driver {
     return delay
   }
 
-  /** The rows listed: the current ones, or the stale ones under an error. */
   get paths(): string[] {
     return listedEntries(this.state).map((e) => e.path)
   }
@@ -132,13 +119,11 @@ class Driver {
   }
 }
 
-/** Whether the window shows more than the bar. */
 const isExpanded = (state: SearchState) => viewOf(state) !== 'bar'
 
 const opens = (effects: Effect[]) => effects.filter((e) => e.type === 'open').map((e) => ('path' in e ? e.path : ''))
 const searches = (effects: Effect[]) => effects.filter((e) => e.type === 'search')
 
-/** The single action effect of a step, of the kind expected. */
 function actionOf(effects: Effect[], kind: 'open' | 'reveal' | 'copyPath'): Extract<Effect, { epoch: number }> {
   assert.equal(effects.length, 1)
   const [effect] = effects
@@ -158,8 +143,6 @@ function scenario(name: string, run: () => void) {
   }
   console.log(`ok   ${name}`)
 }
-
-// --- Query changes, expansion, collapse -------------------------------------
 
 scenario('a query change searches at once and expands; whitespace alone changes nothing', () => {
   const d = new Driver()
@@ -190,7 +173,6 @@ scenario('an empty query sends nothing, clears the rows and collapses', () => {
   assert.equal(d.state.selected, -1)
   assert.equal(isExpanded(d.state), false)
   assert.equal(wantsRetry(d.state), false)
-  // A reply still out when the query emptied cannot bring rows back.
   d.type('b')
   const pending = d.seq
   d.type('')
@@ -199,8 +181,6 @@ scenario('an empty query sends nothing, clears the rows and collapses', () => {
   assert.equal(d.state, before, 'reply after the collapse ignored')
   assert.equal(d.state.shown, null)
 })
-
-// --- Stale replies, old rows -----------------------------------------------
 
 scenario('a reply whose seq is not the latest sent is ignored', () => {
   const d = new Driver()
@@ -231,8 +211,6 @@ scenario('old rows stay visible while a newer query is pending', () => {
   assert.equal(rowsAreCurrent(d.state), false)
 })
 
-// --- Selection: new revision vs refresh ------------------------------------
-
 scenario('a new revision replaces the rows, selects the first and scrolls to the top', () => {
   const d = new Driver()
   d.type('a')
@@ -257,7 +235,6 @@ scenario('a refresh keeps the selected entry by path, without scrolling, and fal
   const scroll = d.state.signals.scrollTop
   const reveal = d.state.signals.reveal
 
-  // The retry: same revision, the entry moved to the end.
   const retry = d.send({ type: 'retry' })
   assert.equal(searches(retry).length, 1)
   assert.equal(d.state.revision, revision)
@@ -267,7 +244,6 @@ scenario('a refresh keeps the selected entry by path, without scrolling, and fal
   assert.equal(d.state.signals.scrollTop, scroll, 'no scroll to the top')
   assert.equal(d.state.signals.reveal, reveal, 'no scroll at all')
 
-  // The rerun on show: the entry is gone.
   d.send({ type: 'hidden' })
   d.send({ type: 'shown' })
   d.ok(d.seq, ['C:\\new.txt', A[0]])
@@ -294,8 +270,6 @@ scenario('selection moves without wrapping; PgUp/PgDn clamp', () => {
   assert.equal(d.state.selected, 1)
   assert.equal(d.state.signals.reveal, before, 'hover does not scroll')
 })
-
-// --- Status rows ---------------------------------------------------------------
 
 scenario('an empty answer shows the muted "No matches" row', () => {
   const d = new Driver()
@@ -380,8 +354,6 @@ scenario('a valid query again drops the error and the stale rows give way to its
   assert.equal(d.state.selected, 0)
 })
 
-// --- Retry ---------------------------------------------------------------------
-
 scenario('retry is wanted for incomplete or unreachable replies only, while visible', () => {
   const wanted: Array<[Body, boolean]> = [
     [{ status: 'ok', entries: [entry(A[0])], complete: false, warnings: ['scan running'] }, true],
@@ -436,7 +408,6 @@ scenario('a lasting warning backs the retry off while nothing changes, up to the
   assert.deepEqual(delays, [RETRY_MIN_MS, 2000, 4000, 8000, 16_000, RETRY_MAX_MS, RETRY_MAX_MS])
   assert.equal(retryDelay(d.state), RETRY_MAX_MS)
 
-  // An empty answer that stays empty backs off too.
   const e = new Driver()
   e.type('zz')
   e.ok(e.seq, [], false, DENIED)
@@ -480,7 +451,6 @@ scenario('indexing and an unreachable service keep the one-second retry', () => 
     assert.equal(d.retry(), RETRY_MIN_MS, 'indexing')
     d.ok(d.seq, A, false, ['scanning'], true)
   }
-  // The scan ends with a lasting gap: the first answer after it is a change.
   d.retry()
   d.ok(d.seq, A, false, DENIED, false)
   assert.equal(retryDelay(d.state), RETRY_MIN_MS)
@@ -496,7 +466,6 @@ scenario('indexing and an unreachable service keep the one-second retry', () => 
     d.reply(d.seq, { status, message: 'x' })
     assert.equal(retryDelay(d.state), RETRY_MIN_MS, `${status}, again`)
   }
-  // Recovery after an outage is a change: the next retry is fast.
   d.retry()
   d.ok(d.seq, A, false, DENIED)
   assert.equal(retryDelay(d.state), RETRY_MIN_MS)
@@ -535,13 +504,10 @@ scenario('the warnings of an incomplete reply are not shown in the window (issue
   assert.equal(d.state.selected, 0)
 })
 
-// --- The fatal screen (issue #21) ----------------------------------------------
-
 const NOT_RUNNING: Body = { status: 'not_running', message: 'no pipe', severity: 'fatal', code: 'service.not_running' }
 const down = (seq: number) =>
   ({ type: 'service', probe: { seq, state: 'down', severity: 'fatal', code: 'service.not_running', message: 'no pipe' } }) as const
 
-/** A shown window whose probe found the service down, before the gate opens. */
 function downOnShow(): Driver {
   const d = new Driver()
   d.send({ type: 'shown' })
@@ -676,8 +642,6 @@ scenario('on the fatal screen Enter retries at once; arrows, hover and clicks do
   assert.deepEqual(d.send({ type: 'retryNow' }), [{ type: 'probe', seq: d.state.lastProbe }], 'the button probes')
 })
 
-// --- Enter, deferred Enter, actions -----------------------------------------
-
 scenario('Enter opens the selected entry of the current rows', () => {
   const d = new Driver()
   d.type('a')
@@ -723,7 +687,6 @@ scenario('a deferred Enter fires once, for its revision and session', () => {
   d.send({ type: 'retry' })
   assert.deepEqual(opens(d.ok(d.seq, A)), [], 'the refresh does not open again')
 
-  // Bound to the session: a deferred Enter of an earlier session never fires.
   const e = new Driver()
   e.type('a')
   e.send({ type: 'enter' })
@@ -732,7 +695,6 @@ scenario('a deferred Enter fires once, for its revision and session', () => {
   e.state = { ...e.state, session: e.state.session + 1 }
   assert.deepEqual(opens(e.ok(e.seq, A)), [], 'other session: nothing opens')
 
-  // Bound to the revision: a stale reply does not fire it.
   const f = new Driver()
   f.type('a')
   const old = f.seq
@@ -742,7 +704,6 @@ scenario('a deferred Enter fires once, for its revision and session', () => {
   assert.notEqual(f.state.deferredEnter, null, 'still waiting for its own revision')
   assert.deepEqual(opens(f.ok(f.seq, AB)), [AB[0]])
 
-  // No rows: nothing to open, and the Enter is spent.
   const g = new Driver()
   g.type('zz')
   g.send({ type: 'enter' })
@@ -762,20 +723,17 @@ scenario('a deferred Enter is dropped by each of its five causes', () => {
     return d
   }
 
-  // 1. The query changes.
   let d = pending()
   d.type('abc')
   assert.equal(d.state.deferredEnter, null, 'query change')
   assert.deepEqual(opens(d.ok(d.seq, AB)), [])
 
-  // 2. Esc.
   d = pending()
   const seq = d.seq
   d.send({ type: 'escape' })
   assert.equal(d.state.deferredEnter, null, 'Esc')
   assert.deepEqual(opens(d.ok(seq, AB)), [])
 
-  // 3. The window hides (focus loss included); a show starts a new session.
   d = pending()
   const hiddenSeq = d.seq
   d.send({ type: 'hidden' })
@@ -786,20 +744,17 @@ scenario('a deferred Enter is dropped by each of its five causes', () => {
   d.send({ type: 'shown' })
   assert.deepEqual(opens(d.ok(d.seq, AB)), [], 'hidden then shown again')
 
-  // 4a. The selection is moved with the keys (even with nowhere to go).
   for (const delta of [1, -1, 8, -8]) {
     d = pending()
     d.send({ type: 'move', delta })
     assert.equal(d.state.deferredEnter, null, `move ${delta}`)
     assert.deepEqual(opens(d.ok(d.seq, AB)), [])
   }
-  // 4b. ... or with the mouse.
   d = pending()
   d.send({ type: 'hover', index: 1 })
   assert.equal(d.state.deferredEnter, null, 'hover')
   assert.deepEqual(opens(d.ok(d.seq, AB)), [])
 
-  // 5. The request fails: its error or the fatal screen shows and nothing opens.
   const failures: Body[] = [
     { status: 'invalid', message: 'x' },
     { status: 'not_running', message: 'x' },
@@ -885,13 +840,6 @@ scenario('a failed action shows an error until the next query change, action or 
   assert.equal(d.state.actionError, null, 'showing the window clears it')
 })
 
-// --- Inline flags: drafts, chips, completion (issues #60 to #62) -------------
-
-/**
- * A parse that knows the flags given: each found in the text is a flag, a
- * draft when listed in `drafts` (with `problem`). The key is the text without
- * its drafts, so a draft leaves the search as it was.
- */
 function flagParse(
   flags: string[],
   { drafts = [] as string[], problem = null as string | null, completion = null as string | null } = {},
@@ -939,7 +887,6 @@ scenario('a finished flag becomes a chip once white space follows it', () => {
   assert.equal(d.state.signals.caret, caret + 1)
   assert.equal(d.state.full, ':type pdf report ')
   assert.deepEqual(searches(effects), [], 'the chip changes nothing in the request')
-  // The parser works on the chips and the input together.
   d.type('report final', parse)
   assert.equal(d.state.full, ':type pdf report final')
   assert.equal(searches(d.effects.slice(-1))[0]?.type, 'search')
@@ -948,7 +895,6 @@ scenario('a finished flag becomes a chip once white space follows it', () => {
 scenario('a flag edited before the caret stays text; pasted flags are all chipped', () => {
   const d = new Driver()
   const parse = flagParse([':type pdf', ':in C:\\x'])
-  // The caret is inside `:type pdf`, which a space already follows.
   d.type(':type pdf report', parse, 4)
   assert.deepEqual(d.state.chips, [], 'being edited: no chip')
   const e = new Driver()
@@ -1025,11 +971,9 @@ scenario('a draft with a problem settles after the pause, then shows it', () => 
   }))
   assert.deepEqual(notices(d.state), [{ kind: 'error', message: ':modified >=2026-: invalid date' }])
   assert.equal(settleDelay(d.state), null, 'settled once')
-  // Typing on starts over.
   d.type('report :modified >=2026-0', parse)
   assert.equal(d.state.settled, false)
   assert.equal(settleDelay(d.state), SETTLE_MS)
-  // A draft without a problem (a value flag with no value yet) never settles.
   const quiet = flagParse([], { drafts: [':type'] })
   d.type('report :type', quiet)
   assert.equal(settleDelay(d.state), null)
@@ -1047,14 +991,12 @@ scenario('Tab accepts the completion and makes the flag a chip', () => {
   assert.deepEqual(d.state.chips, [':type pdf'])
   assert.equal(d.state.text, 'report ')
   assert.equal(searches(effects).length, 1, 'pdf is a new request')
-  // Tab with nothing to complete chips the flag at the end.
   const e = new Driver()
   const parse = flagParse([':exact'])
   e.type('report :exact', parse)
   e.parsed(e.send({ type: 'tab' }), parse)
   assert.deepEqual(e.state.chips, [':exact'])
   assert.equal(e.state.text, 'report ')
-  // On a draft with a problem it shows the problem at once.
   const f = new Driver()
   f.type('report :typ', flagParse([], { drafts: [':typ'], problem: 'not a flag' }))
   assert.deepEqual(f.send({ type: 'tab' }), [{ type: 'parse', text: 'report :typ', seq: f.state.lastParse, settled: true }])
@@ -1074,7 +1016,6 @@ scenario('Backspace at the start turns the last chip into text; × removes a chi
   assert.deepEqual(d.state.chips, [])
   assert.equal(d.state.full, ':exact report')
   assert.deepEqual(d.send({ type: 'unchip' }), [], 'no chip: nothing')
-  // Esc clears the chips with the text.
   d.type(':exact report ', parse, 7)
   assert.deepEqual(d.state.chips, [':exact'])
   d.parsed(d.send({ type: 'escape' }))
@@ -1090,7 +1031,6 @@ scenario('an Enter pressed before the parse answers opens the new rows', () => {
   assert.notEqual(d.state.deferredEnter, null)
   d.parsed(typed)
   assert.deepEqual(opens(d.ok(d.seq, AB)), [AB[0]])
-  // A draft: the rows already answer, so it opens when the parse does.
   const e = new Driver()
   e.type('a')
   e.ok(e.seq, A)
@@ -1107,8 +1047,6 @@ scenario('an action names the text of the search its row came from', () => {
   const action = actionOf(d.send({ type: 'enter' }), 'open')
   assert.equal(action.query, 'report :type pdf')
 })
-
-// --- Paths --------------------------------------------------------------------
 
 scenario('parent paths and the middle-ellipsis split', () => {
   assert.equal(parentPath('C:\\Users\\me\\a.txt'), 'C:\\Users\\me')

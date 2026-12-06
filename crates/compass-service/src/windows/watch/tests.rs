@@ -16,14 +16,12 @@ fn codes(shared: &SharedState) -> Vec<String> {
     status.conditions.into_iter().map(|c| c.code).collect()
 }
 
-/// A walk of `roots` that the scan published with nothing disturbed.
 fn walked(watches: &mut WatchSet, roots: &[PathBuf], shared: &SharedState) -> Walk {
     let walk = watches.begin_walk(roots, shared);
     walk.disturbed();
     walk
 }
 
-/// The next paths a watch reports under its root.
 fn next_paths(events: &mpsc::Receiver<WatchSignal>, name: &str) -> Tag {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -49,14 +47,10 @@ fn notifications_say_what_they_mean_for_the_watch() {
 
     let (paths, said, _) = report(Err(notify::Error::generic("read failed")));
     assert_eq!((paths, said), (vec![], Report::Ended));
-    // A rescan notice, with no path.
     let rescan = notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
     assert_eq!(report(Ok(rescan)).1, Report::Missed);
-    // Flagged whatever its kind.
     let flagged = event(EventKind::Any, "D:\\watched\\a.txt").set_flag(Flag::Rescan);
     assert_eq!(report(Ok(flagged)).1, Report::Missed);
-    // The watched folder itself removed, under another case and
-    // separator: the watch has ended, and the removal is a change.
     let (paths, said, _) = report(Ok(event(
         EventKind::Remove(RemoveKind::Folder),
         "d:/WATCHED",
@@ -65,7 +59,6 @@ fn notifications_say_what_they_mean_for_the_watch() {
         (paths, said),
         (vec![PathBuf::from("d:/WATCHED")], Report::Ended)
     );
-    // A folder under it removed is a change only.
     let (paths, said, _) = report(Ok(event(
         EventKind::Remove(RemoveKind::Any),
         "D:\\watched\\sub",
@@ -74,7 +67,6 @@ fn notifications_say_what_they_mean_for_the_watch() {
         (paths, said),
         (vec![PathBuf::from("D:\\watched\\sub")], Report::Fine)
     );
-    // The data directory's changes are dropped.
     let (paths, said, _) = report(Ok(event(
         EventKind::Create(notify::event::CreateKind::File),
         "D:\\watched\\data\\index.db",
@@ -82,9 +74,6 @@ fn notifications_say_what_they_mean_for_the_watch() {
     assert_eq!((paths, said), (vec![], Report::Fine));
 }
 
-/// An error and the rescan notice that follows it (as notify 9 sends for
-/// a malformed record) leave the watch ended: the second report keeps
-/// the first one's mark.
 #[test]
 fn a_watch_once_ended_stays_ended_through_later_reports() {
     let trouble = Trouble::default();
@@ -105,26 +94,21 @@ fn a_root_watched_again_keeps_its_condition_until_walked_while_watched() {
     let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
     let now = watches.now();
 
-    // A folder that does not exist cannot be watched.
     assert_eq!(watches.sync(&targets, &shared), targets);
     assert_eq!(codes(&shared), [code::WATCH_UNAVAILABLE]);
     assert!(watches.due(now).is_empty());
 
-    // Watched now, but what changed meanwhile is still unseen.
     std::fs::create_dir(&root).unwrap();
     assert!(watches.sync(&targets, &shared).is_empty());
     assert_eq!(codes(&shared), [code::WATCH_UNAVAILABLE]);
     assert_eq!(watches.due(now), targets);
     assert!(watches.is_watched(&root));
 
-    // A walk with the watch armed throughout settles it.
     let walk = walked(&mut watches, &targets, &shared);
     assert!(watches.sync_after(&targets, walk, &shared).is_empty());
     assert!(codes(&shared).is_empty());
     assert!(watches.due(now).is_empty());
 
-    // A root no longer to be watched (a journal follows it now) is
-    // forgotten, condition and all.
     let other = vec![temp.0.join("other")];
     assert_eq!(watches.sync(&other, &shared), other);
     assert!(!watches.is_watched(&root));
@@ -136,8 +120,6 @@ fn a_root_watched_again_keeps_its_condition_until_walked_while_watched() {
     assert!(codes(&shared).is_empty());
 }
 
-/// What a watch reports names it, and once the root is watched anew
-/// (its drive came back) what the old watch reported is not current.
 #[test]
 fn signals_name_their_watch_and_a_new_watch_of_the_root_outdates_them() {
     let temp = TempDir::new();
@@ -161,10 +143,6 @@ fn signals_name_their_watch_and_a_new_watch_of_the_root_outdates_them() {
     assert!(watches.is_watched(&second));
 }
 
-/// A watch that ends while nothing walks its root (the scan of another
-/// root, or a drive that left, syncs the watches) is replaced, and what
-/// it reported stays with the root: it says so and is due at once. What
-/// the ended watch reports later is not taken in.
 #[test]
 fn a_watch_replaced_by_a_sync_leaves_its_loss_with_its_root() {
     let temp = TempDir::new();
@@ -182,7 +160,6 @@ fn a_watch_replaced_by_a_sync_leaves_its_loss_with_its_root() {
     let (old_tag, old_trouble) = (old.tag.clone(), Arc::clone(&old.trouble));
 
     watches.disturb(&b, true);
-    // A walk of `a` alone, as a scan of another unit.
     let walk = walked(&mut watches, std::slice::from_ref(&a), &shared);
     assert!(watches.sync_after(&both, walk, &shared).is_empty());
     assert!(!watches.current(&old_tag), "replaced");
@@ -190,15 +167,10 @@ fn a_watch_replaced_by_a_sync_leaves_its_loss_with_its_root() {
     assert_eq!(codes(&shared), [code::WATCH_EVENTS_LOST]);
     assert_eq!(watches.due(watches.now()), std::slice::from_ref(&b));
 
-    // The old watch is gone; what it reports now changes nothing.
     old_trouble.report(Report::Missed, "late".into());
     assert!(watches.absorb(&shared).is_empty());
 }
 
-/// A walk settles a root only if the watch it began with is its watch
-/// still and reported nothing from before the walk until after it: not
-/// when it ended between the sync before the walk and the walk's
-/// snapshot, nor when it lost changes during the walk.
 #[test]
 fn a_walk_settles_only_with_one_watch_untroubled_from_before_it_to_after() {
     for when in [Stage::Synced, Stage::Walking] {
@@ -217,7 +189,6 @@ fn a_walk_settles_only_with_one_watch_untroubled_from_before_it_to_after() {
             }
         });
         *armed.lock().unwrap() = true;
-        // The sync before the walk, then the walk.
         watches.sync(&targets, &shared);
         let walk = watches.begin_walk(&targets, &shared);
         let disturbed = walk.disturbed();
@@ -225,14 +196,10 @@ fn a_walk_settles_only_with_one_watch_untroubled_from_before_it_to_after() {
         assert_eq!(disturbed[0].1.code, code::WATCH_EVENTS_LOST);
         watches.sync_after(&targets, walk, &shared);
         assert_eq!(codes(&shared), [code::WATCH_EVENTS_LOST], "{when:?}");
-        // Its first loss: walked again at once.
         assert_eq!(watches.due(watches.now()), targets, "{when:?}");
     }
 }
 
-/// A root watchable again after it could not be watched is due; if its
-/// new watch ends before it is walked, it stays due, and one clean walk
-/// under the next watch settles it.
 #[test]
 fn a_root_due_when_its_new_watch_ends_stays_due() {
     let temp = TempDir::new();
@@ -262,10 +229,6 @@ fn a_root_due_when_its_new_watch_ends_stays_due() {
     assert!(watches.due(watches.now()).is_empty());
 }
 
-/// A walk that was to settle a root and did not leaves it waiting
-/// `RECOVERY_RETRY`, condition kept; a watch that ends meanwhile and is
-/// replaced does not cut the wait short, but a root watchable again
-/// after it could not be watched is walked at once (issue #93).
 #[test]
 fn a_failed_recovery_waits_unless_the_root_becomes_watchable_again() {
     let temp = TempDir::new();
@@ -279,7 +242,6 @@ fn a_failed_recovery_waits_unless_the_root_becomes_watchable_again() {
     watches.absorb(&shared);
     assert_eq!(watches.due(watches.now()), targets);
 
-    // The recovery walk is disturbed too.
     let walk = watches.begin_walk(&targets, &shared);
     watches.disturb(&root, false);
     walk.disturbed();
@@ -287,7 +249,6 @@ fn a_failed_recovery_waits_unless_the_root_becomes_watchable_again() {
     assert!(watches.due(watches.now()).is_empty());
     assert_eq!(codes(&shared), [code::WATCH_EVENTS_LOST]);
 
-    // Its next watch ends and is replaced: still waiting.
     watches.disturb(&root, true);
     watches.absorb(&shared);
     assert!(!watches.is_watched(&root));
@@ -296,7 +257,6 @@ fn a_failed_recovery_waits_unless_the_root_becomes_watchable_again() {
     assert!(watches.due(watches.now()).is_empty());
     assert!(watches.due(watches.now() + RECOVERY_RETRY) == targets);
 
-    // It cannot be watched for a while, then can: walked at once.
     let refusing = Arc::new(Mutex::new(false));
     let refuse = Arc::clone(&refusing);
     watches.refuse_with(move |_| *refuse.lock().unwrap());
@@ -315,9 +275,6 @@ fn a_failed_recovery_waits_unless_the_root_becomes_watchable_again() {
     assert!(watches.due(watches.now()).is_empty());
 }
 
-/// A watched folder removed ends its watch; it cannot be watched while
-/// it is gone, and once made again it is watched anew, unsettled until
-/// walked, and its new watch reports what changes in it.
 #[test]
 fn a_watched_folder_removed_ends_its_watch_and_is_watched_once_back() {
     let temp = TempDir::new();
@@ -344,7 +301,6 @@ fn a_watched_folder_removed_ends_its_watch_and_is_watched_once_back() {
     assert_eq!(troubled.len(), 1);
     assert!(!watches.is_watched(&root));
     assert_eq!(codes(&shared), [code::WATCH_EVENTS_LOST]);
-    // Walked once, unwatched, though no watch is left.
     assert_eq!(watches.due(watches.now()), targets);
 
     assert_eq!(watches.sync(&targets, &shared), targets);
@@ -365,10 +321,6 @@ fn a_watched_folder_removed_ends_its_watch_and_is_watched_once_back() {
     assert_ne!(tag, old);
 }
 
-/// Changes beyond what the watch's buffer holds while its thread is
-/// busy are lost, and the watch says so (issue #99): notify 8 did not.
-/// The callback is held while the files are made, so that Windows has
-/// to keep them.
 #[test]
 fn an_overflowing_watch_reports_lost_changes() {
     let temp = TempDir::new();
@@ -386,7 +338,6 @@ fn an_overflowing_watch_reports_lost_changes() {
     }
     let open = Open(gate);
     watches.sync(&targets, &shared);
-    // Far more than 64 KiB of records: each takes 12 bytes and its name.
     for file in 0..5000 {
         let name = format!("a-file-name-long-enough-to-fill-the-buffer-{file:05}.txt");
         std::fs::write(root.join(name), "").unwrap();
@@ -416,14 +367,6 @@ fn an_overflowing_watch_reports_lost_changes() {
     );
 }
 
-/// Watches dropped while their folders are removed never get stuck
-/// (issue #108). notify 8.2.1 could re-arm a dropped watch's read on its
-/// closed handle, which Windows may already have given to the removal's
-/// own open of a folder: both then waited on each other for good
-/// (notify-rs/notify#1051, fixed in 8.2.2). Being a race, it shows only
-/// over many rounds: `COMPASS_WATCH_CHURN_SECS` of them (default 20),
-/// failing once a worker makes no progress for
-/// `COMPASS_WATCH_CHURN_STUCK_SECS` (default 30).
 #[test]
 #[ignore = "a stress run of many seconds; see DEVELOPMENT.md"]
 fn watch_churn_dropped_watches_never_get_stuck() {
@@ -450,7 +393,6 @@ fn watch_churn_dropped_watches_never_get_stuck() {
             let (rounds, base) = (Arc::clone(&rounds), temp.0.clone());
             std::thread::spawn(move || {
                 let shared = new_shared();
-                // Signals are not read: none is kept.
                 let (mut watches, events) = WatchSet::new(base.join("data"));
                 drop(events);
                 let mut round = 0;
@@ -459,8 +401,6 @@ fn watch_churn_dropped_watches_never_get_stuck() {
                     std::fs::create_dir_all(&folder).unwrap();
                     let only = [folder.clone()];
                     assert!(watches.sync(&only, &shared).is_empty());
-                    // Reads that complete, so that one may be queued
-                    // when the watch is dropped.
                     for file in 0..20 {
                         std::fs::write(folder.join(format!("{file}.txt")), "x").unwrap();
                     }
@@ -480,7 +420,6 @@ fn watch_churn_dropped_watches_never_get_stuck() {
             if now != *seen {
                 (*seen, *since) = (now, Instant::now());
             } else if !workers[worker].is_finished() && since.elapsed() >= stuck_after {
-                // Removing the folders now could get stuck the same way.
                 let left = temp.0.clone();
                 std::mem::forget(temp);
                 panic!(
@@ -501,11 +440,6 @@ fn watch_churn_dropped_watches_never_get_stuck() {
     assert!(total > 0, "no round ran");
 }
 
-/// A root whose drive is about to be removed (issue #104) has its watch
-/// and its guard's handle closed before the callback returns; it is
-/// neither watched again nor said to be unwatchable, nor due, while its
-/// drive is leaving, and says it lost changes. Once the removal has
-/// failed and its guard is renewed, it is watched again and walked once.
 #[test]
 fn a_root_whose_drive_is_being_removed_is_released_and_left_alone() {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
@@ -555,11 +489,6 @@ fn a_root_whose_drive_is_being_removed_is_released_and_left_alone() {
     assert!(codes(&shared).is_empty());
 }
 
-/// A root dropped from the targets while its watch cannot close yet
-/// (notify's thread is held in an event), then wanted again, is not
-/// guarded nor watched until that close is done (issue #104): it says
-/// so meanwhile, and once the close is done it is ready to be armed,
-/// due at once.
 #[test]
 fn a_root_watched_again_waits_for_its_last_watch_to_close() {
     let temp = TempDir::new();
@@ -572,7 +501,6 @@ fn a_root_watched_again_waits_for_its_last_watch_to_close() {
     watches.sync(&targets, &shared);
     let walk = walked(&mut watches, &targets, &shared);
     watches.sync_after(&targets, walk, &shared);
-    // An event the watch's thread is held in: its close waits for it.
     std::fs::write(root.join("held.txt"), "x").unwrap();
     std::thread::sleep(Duration::from_millis(200));
 
@@ -584,7 +512,6 @@ fn a_root_watched_again_waits_for_its_last_watch_to_close() {
     assert!(watches.roots[0].guard.is_none(), "nor guarded");
     assert_eq!(codes(&shared), [code::WATCH_UNAVAILABLE]);
     assert!(!watches.ready_deferred());
-    // Not waited for again.
     let started = Instant::now();
     watches.sync(&targets, &shared);
     assert!(started.elapsed() < CLOSE_GRACE);
@@ -604,7 +531,6 @@ fn a_root_watched_again_waits_for_its_last_watch_to_close() {
     assert_eq!(watches.due(watches.now()), targets);
 }
 
-/// Wait until a sync can arm the deferred roots.
 fn until_ready(watches: &WatchSet) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !watches.ready_deferred() {
@@ -613,9 +539,6 @@ fn until_ready(watches: &WatchSet) {
     }
 }
 
-/// A root whose arm waited for a close and then fails for real is
-/// refused like any other: no longer ready to be armed, so it is not
-/// tried again on every pass of the scanner.
 #[test]
 fn a_deferred_root_that_then_cannot_be_watched_is_no_longer_deferred() {
     let temp = TempDir::new();
@@ -640,9 +563,6 @@ fn a_deferred_root_that_then_cannot_be_watched_is_no_longer_deferred() {
     assert_eq!(codes(&shared), [code::WATCH_UNAVAILABLE]);
 }
 
-/// A root whose watch ended, and cannot close yet, is walked once (its
-/// unit's scan was asked for), and then is not due again while its
-/// arm waits: once the close is done and it is armed, it is due, once.
 #[test]
 fn a_root_waiting_for_a_close_is_not_due_again_until_armed() {
     let temp = TempDir::new();
@@ -661,7 +581,6 @@ fn a_root_waiting_for_a_close_is_not_due_again_until_armed() {
     watches.absorb(&shared);
     assert_eq!(watches.due(watches.now()), targets, "asked for once");
 
-    // That scan: its watch cannot be armed before the close is done.
     watches.sync(&targets, &shared);
     let walk = walked(&mut watches, &targets, &shared);
     watches.sync_after(&targets, walk, &shared);
@@ -678,9 +597,6 @@ fn a_root_waiting_for_a_close_is_not_due_again_until_armed() {
     assert!(codes(&shared).is_empty());
 }
 
-/// A recovery walk whose watch ended during it earns its wait
-/// (`RECOVERY_RETRY`), even if that watch takes long to close and the
-/// next one is armed only once it is: the wait is kept.
 #[test]
 fn a_slow_close_keeps_the_wait_a_failed_recovery_earned() {
     let temp = TempDir::new();
@@ -694,11 +610,9 @@ fn a_slow_close_keeps_the_wait_a_failed_recovery_earned() {
     watches.disturb(&root, false);
     watches.absorb(&shared);
     assert_eq!(watches.due(watches.now()), targets);
-    // An event its thread is held in, so that its close waits.
     std::fs::write(root.join("held.txt"), "x").unwrap();
     std::thread::sleep(Duration::from_millis(200));
 
-    // The recovery walk, during which the watch ends.
     let walk = watches.begin_walk(&targets, &shared);
     watches.disturb(&root, true);
     walk.disturbed();
@@ -713,9 +627,6 @@ fn a_slow_close_keeps_the_wait_a_failed_recovery_earned() {
     assert_eq!(watches.due(watches.now() + RECOVERY_RETRY), targets);
 }
 
-/// A watch opened while its root's drive began to be removed is closed
-/// at once, off the syncing thread, which goes on to the other roots;
-/// the root is neither watched nor said to be unwatchable.
 #[test]
 fn a_watch_opened_as_its_drive_leaves_is_closed_and_the_sync_goes_on() {
     let temp = TempDir::new();

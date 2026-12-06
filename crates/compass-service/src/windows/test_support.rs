@@ -1,5 +1,3 @@
-//! Fixtures shared by the Windows host tests.
-
 use super::client::connect_wakeup_pipe;
 use super::server::pipe_server;
 use super::state::State;
@@ -34,9 +32,6 @@ impl Drop for TempDir {
     }
 }
 
-/// A scanner outside the test (for example, antivirus) can briefly keep a
-/// child file open and prevent a directory move on Windows. Retry only
-/// access-denied errors; a persistent failure still returns the OS error.
 pub(super) fn rename_with_retry(
     from: impl AsRef<Path>,
     to: impl AsRef<Path>,
@@ -57,8 +52,6 @@ pub(super) fn rename_with_retry(
     }
 }
 
-/// Make `link` a junction to `target` (`mklink /J`, which needs no
-/// elevation). `target` may be `link` itself, a junction loop.
 pub(super) fn junction(link: &Path, target: &Path) {
     let output = std::process::Command::new("cmd.exe")
         .args(["/C", "mklink", "/J"])
@@ -77,7 +70,6 @@ pub(super) fn test_pipe_name() -> String {
     format!(r"\\.\pipe\{}", unique("Compass.Test"))
 }
 
-/// Run a pipe server on a fresh name; returns the name, stop flag and thread.
 pub(super) fn start_test_server(
     entries: Vec<Entry>,
 ) -> (String, Arc<AtomicBool>, thread::JoinHandle<Result<()>>) {

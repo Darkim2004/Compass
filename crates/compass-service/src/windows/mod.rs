@@ -1,5 +1,3 @@
-//! Windows host: SCM service, named-pipe IPC and the NTFS/portable indexer.
-
 mod client;
 mod config;
 mod delta;
@@ -39,8 +37,6 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
 const PIPE_NAME: &str = r"\\.\pipe\Compass.Index.v1";
 
-/// The pipe name with the `COMPASS_PIPE_NAME` override applied, which
-/// foreground hosts and their clients share.
 fn pipe_name_from_env() -> String {
     std::env::var("COMPASS_PIPE_NAME").unwrap_or_else(|_| PIPE_NAME.to_string())
 }
@@ -49,8 +45,7 @@ const SERVICE_NAME: &str = "CompassIndexService";
 const SERVICE_DISPLAY_NAME: &str = "Compass Index Service";
 
 struct Handle(HANDLE);
-// Ownership of each pipe HANDLE moves to exactly one client thread; the
-// Win32 handle itself is safe to transfer between threads.
+// SAFETY: each handle is owned by exactly one thread at a time, and a Win32 handle may move between threads.
 unsafe impl Send for Handle {}
 
 impl Drop for Handle {

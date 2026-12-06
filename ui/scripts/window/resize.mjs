@@ -1,25 +1,3 @@
-// The window's resizes as they reach the screen (issue #69): records the
-// window growing and collapsing with FFmpeg's Desktop Duplication source
-// (ddagrab, at the monitor's rate) over a solid green backdrop, and measures
-// every transition from the frames:
-//
-// - the window's height per frame, from a column 5 px inside its left edge;
-// - how much of it is painted: rows that match the steady expanded window.
-//   The rest is window without the page in it (an unpainted area shows the
-//   backdrop through, darkened);
-// - the bar's rows against the steady state, for flicker;
-// - refreshes that showed nothing new during a transition (stalls);
-// - in the page: the keystroke to its paint, and requestAnimationFrame
-//   intervals during the transition.
-//
-// It writes summary.json, contact sheets of the first expansion and collapse
-// (expand-frames.png, collapse-frames.png), capture.mp4 and capture-slow.mp4
-// (ten times slower) to the output folder. The backdrop and the window are
-// on the desktop while it runs: leave that part of the screen alone.
-//
-//   node resize.mjs [label] [out dir] [cycles]   (after start.ps1; FFmpeg on
-//   PATH or in FFMPEG; RESIZE_RATE, the monitor's refresh rate, 75 by default)
-//   RESIZE_ANALYZE_ONLY=1 analyses the capture already in the folder again.
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -58,14 +36,12 @@ async function capture() {
   await p.eval(`window.__compass.replay([''])`)
   await sleep(300)
 
-  // The window, 32 px around it, and room below for the expanded height.
   const region = {
     x: rect.frame.left - 32,
     y: rect.frame.top - 32,
     w: (rect.frame.right - rect.frame.left + 64) & ~1,
     h: (Math.round(expanded * scale) + (client.top - rect.frame.top) + 96) & ~1,
   }
-  // Wider than the capture by more than the Acrylic's blur.
   const backdrop = spawn('powershell', powershell('backdrop.ps1', ['-X', String(region.x - 200), '-Y', String(region.y - 200), '-Width', String(region.w + 400), '-Height', String(region.h + 400)]), {
     stdio: 'ignore',
     windowsHide: true,
@@ -104,9 +80,6 @@ async function capture() {
   return run
 }
 
-// The analysed column, 5 px inside the client's left edge, from the client's
-// top. Every captured frame as it came (no padding to a constant rate), with
-// its time: ddagrab gives no frame for a refresh in which nothing changed.
 const columnX = client.left + px(5) - region.x
 const topY = client.top - region.y
 const rows = region.h - topY
@@ -121,11 +94,7 @@ const pixel = (f, y) => {
   const i = (f * rows + y) * 3
   return [raw.stdout[i], raw.stdout[i + 1], raw.stdout[i + 2]]
 }
-// The backdrop and its shadow: no red and no blue (the window always has some).
 const outside = ([r, , b]) => r < 9 && b < 9
-// The window's bottom edge: from the backdrop at the bottom, up through the
-// shadow, which darkens toward the edge, to where it stops darkening. Above
-// it is the window, painted or not (an unpainted part is pure green too).
 const heightOf = (f) => {
   let y = rows - 1
   while (y > 0 && outside(pixel(f, y - 1)) && pixel(f, y - 1)[1] <= pixel(f, y)[1] + 1) y--
@@ -133,7 +102,6 @@ const heightOf = (f) => {
 }
 const heights = Array.from({ length: frameCount }, (_, f) => heightOf(f))
 
-// The steady states: the tallest and shortest heights, held for a while.
 const sorted = [...heights].sort((a, b) => a - b)
 const barHeight = sorted[Math.floor(sorted.length * 0.05)]
 const tallHeight = sorted[Math.floor(sorted.length * 0.95)]
@@ -152,7 +120,6 @@ const barDisturbed = (f) => {
   return bad
 }
 
-// Transitions: from a steady height to another one, held 3 frames.
 const transitions = []
 let f = 1
 while (f < frameCount - 3) {
@@ -171,8 +138,6 @@ while (f < frameCount - 3) {
       frames.push({ frame: g, height: h, unpainted: Math.max(0, h - painted(g, h)), barDisturbed: barDisturbed(g) })
     }
     const middle = frames.slice(1, -1)
-    // Refreshes between the first changed frame and the final one that
-    // showed nothing new: a missing frame, or the same height again.
     let stalls = 0
     for (let g = f + 1; g <= end; g++) {
       stalls += Math.max(0, Math.round((times[g] - times[g - 1]) / PERIOD) - 1)
@@ -198,7 +163,6 @@ while (f < frameCount - 3) {
 }
 writeFileSync(join(out, 'summary.json'), JSON.stringify({ label, scale, rate: RATE, region, frameCount, barHeight, tallHeight, transitions, triggers }, null, 2))
 
-// Contact sheets of the first expansion and collapse, frame by frame.
 for (const kind of ['expand', 'collapse']) {
   const t = transitions.find((x) => x.kind === kind)
   if (!t) continue

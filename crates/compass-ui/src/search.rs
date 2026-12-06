@@ -1,13 +1,3 @@
-//! Searching from the window: the page's text becomes a ranked request to
-//! the service, and the answer goes back to the page as an event.
-//!
-//! One worker thread sends the requests, one at a time. While it waits for
-//! a reply only the newest request is kept: typing ahead of the service
-//! costs one search, not one per keystroke, and a request overtaken while
-//! waiting is never answered (the page ignores stale answers anyway). The
-//! page's probe of whether the service answers (issue #21) goes through the
-//! same worker, one waiting at most, and never ahead of a search.
-
 use crate::catalog::Catalog;
 use crate::query_syntax::{self, Context, Plan};
 use compass_core::condition::code;
@@ -19,19 +9,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// How an app row's path starts: it is launched through the Shell's app
-/// list, `shell:AppsFolder\<launch name>`.
 pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
-/// Where an app is scored as if its shortcut were: the machine's Start Menu.
-/// An app then ranks exactly as its Start Menu shortcut would.
 const START_MENU: &str = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs";
 
-/// The whole budget of one request: waiting for a pipe instance, sending
-/// and reading the reply. Past it the page shows "not responding" and the
-/// next request is tried.
 const REPLY_DEADLINE: Duration = Duration::from_secs(2);
 
-/// What the page shows of an entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Row {
     pub path: String,
@@ -39,9 +21,6 @@ pub struct Row {
     pub is_dir: bool,
     pub attributes: u32,
     pub modified: Option<i64>,
-    /// An application from the catalog (issue #16): `path` is
-    /// `shell:AppsFolder\<launch name>` and `name` its display name.
-    /// Serialized only when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub app: bool,
 }
@@ -59,10 +38,6 @@ impl From<Entry> for Row {
     }
 }
 
-/// Whether the query asks for files rather than apps: a wildcard, or a
-/// name with an extension (`notepad.exe`; an extension has a letter, so
-/// `python 3.14` is not one). Such text drops the apps
-/// (`query_syntax::shows_apps`, issue #64).
 pub(crate) fn is_file_search(query: &str) -> bool {
     has_wildcard(query)
         || query.rsplit_once('.').is_some_and(|(stem, extension)| {
@@ -77,7 +52,6 @@ pub(crate) fn is_file_search(query: &str) -> bool {
         })
 }
 
-/// The words of a name with more than one: runs of letters and digits.
 fn words(name: &str) -> impl Iterator<Item = &str> {
     let mut words: Vec<&str> = name
         .split(|character: char| !character.is_alphanumeric())
@@ -89,16 +63,6 @@ fn words(name: &str) -> impl Iterator<Item = &str> {
     words.into_iter()
 }
 
-/// The service's `rows` with the catalog's apps merged in (issue #16), at
-/// most `limit`. Only for a search whose filters keep apps (the plan's
-/// `apps`, issue #64).
-///
-/// Every row is scored with the core's ranking (`Scorer`). An app scores
-/// as its Start Menu shortcut would, by its name or any of its keys, and at
-/// least as well as any of its duplicates among the rows. A row that
-/// verifiably is an app shown is dropped: the app takes its place. The
-/// rows keep the service's order among themselves; an app comes before a
-/// row with the same score.
 pub fn merge(rows: Vec<Row>, catalog: &Catalog, scorer: &Scorer, limit: usize) -> Vec<Row> {
     if catalog.apps.is_empty() {
         return rows;
@@ -130,14 +94,10 @@ pub fn merge(rows: Vec<Row>, catalog: &Catalog, scorer: &Scorer, limit: usize) -
             scorer.score(&format!("{START_MENU}\\{name}.lnk"), false, 0, None)
         };
         let names = std::iter::once(&app.name).chain(&app.keys);
-        let score = names.filter_map(|name| score_name(name)).max().or_else(|| {
-            // A typo in one word of a longer name: `chorme` for "Google
-            // Chrome", too far from the whole name. Only when the whole name
-            // does not match, so a word can match only by a typo (a word
-            // containing the query would make the name contain it), never
-            // lifting a prefix or substring match.
-            words(&app.name).filter_map(score_name).max()
-        });
+        let score = names
+            .filter_map(|name| score_name(name))
+            .max()
+            .or_else(|| words(&app.name).filter_map(score_name).max());
         if let Some(score) = score {
             apps.insert(index, score);
         }
@@ -153,8 +113,6 @@ pub fn merge(rows: Vec<Row>, catalog: &Catalog, scorer: &Scorer, limit: usize) -
         App(usize),
         Row(Row),
     }
-    /// Score first; then an app before a row; then shorter app names, or
-    /// the service's order.
     type Order = (Reverse<i32>, u8, usize, usize);
     let mut items: Vec<(Order, Item)> = apps
         .iter()
@@ -190,9 +148,6 @@ pub fn merge(rows: Vec<Row>, catalog: &Catalog, scorer: &Scorer, limit: usize) -
         .collect()
 }
 
-/// How a search ended. Each failure has the severity and code of the
-/// condition it is (issue #20), so that the page decides from those and
-/// never from `message`, which is for people.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
@@ -200,37 +155,25 @@ pub enum Outcome {
         entries: Vec<Row>,
         complete: bool,
         warnings: Vec<String>,
-        /// The service is still indexing: the page asks again within a
-        /// second rather than backing off as it does under a lasting
-        /// warning (issue #5).
         indexing: bool,
-        /// The service's conditions (one legacy warning per message from
-        /// an older service).
         conditions: Vec<Condition>,
     },
-    /// Nothing to search for; nothing was sent.
     Empty,
-    /// Refused before sending (`query.invalid`, an error).
     Invalid {
         message: String,
         severity: Severity,
         code: &'static str,
     },
-    /// The service's pipe does not exist (`service.not_running`, fatal).
     NotRunning {
         message: String,
         severity: Severity,
         code: &'static str,
     },
-    /// No reply within `REPLY_DEADLINE` (`service.not_responding`, fatal).
     NotResponding {
         message: String,
         severity: Severity,
         code: &'static str,
     },
-    /// Any other failure: the pipe is not the service's
-    /// (`service.refused`, fatal), or the service's own errors and any
-    /// other (`service.error`, an error).
     Failed {
         message: String,
         severity: Severity,
@@ -280,7 +223,6 @@ impl Outcome {
     }
 }
 
-/// The answer to the page's request number `seq`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SearchReply {
     pub seq: u64,
@@ -288,20 +230,17 @@ pub struct SearchReply {
     pub outcome: Outcome,
 }
 
-/// The launcher's settings for a search, as the parser takes them.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub limit: usize,
     pub fuzzy: bool,
 }
 
-/// The profile folder, for `~`.
 pub fn home() -> Option<String> {
     std::env::home_dir().and_then(|home| home.into_os_string().into_string().ok())
 }
 
 impl Options {
-    /// The parser's context now: today's local date and the profile folder.
     pub fn context<'a>(&self, home: Option<&'a str>) -> Context<'a> {
         Context {
             today: chrono::Local::now().date_naive(),
@@ -312,18 +251,12 @@ impl Options {
     }
 }
 
-/// The characters that make a query a wildcard pattern in the core
-/// (`contains_glob_meta` there; the tests check the two agree).
 fn has_wildcard(query: &str) -> bool {
     query
         .chars()
         .any(|character| matches!(character, '*' | '?' | '[' | '{'))
 }
 
-/// What `text` plans without contacting the service: `Err` with the
-/// outcome when nothing is sent (nothing to search for, an invalid value,
-/// or filters that exclude each other), else the request and whether apps
-/// are merged. The parser has validated the request as the service would.
 fn plan(parsed: query_syntax::Parsed) -> Result<(SearchRequest, bool, Vec<Condition>), Outcome> {
     match parsed.plan {
         Plan::Nothing => Err(Outcome::Empty),
@@ -339,9 +272,6 @@ fn plan(parsed: query_syntax::Parsed) -> Result<(SearchRequest, bool, Vec<Condit
     }
 }
 
-/// Parse, send one search, then merge the catalog's apps into the answer
-/// when its filters keep them. `settled`: the user paused, so the word being
-/// typed counts as finished (`query_syntax`).
 pub(crate) fn run(
     text: &str,
     settled: bool,
@@ -364,8 +294,6 @@ pub(crate) fn run(
     let request = Request::Search(Box::new(request));
     let reply = compass_service::request_with_timeout(request, REPLY_DEADLINE);
     service.observe(&reply);
-    // Without the service nothing answers, apps included: the page shows
-    // the failure (issue #21).
     match reply {
         Ok(Reply::Search(response)) => {
             let mut conditions = response.conditions();
@@ -388,9 +316,6 @@ pub(crate) fn run(
     }
 }
 
-/// Tell a missing pipe, a silent service and a pipe that is not the
-/// service's from every other failure, by the error's type (never its
-/// text).
 fn failure(error: &anyhow::Error) -> Outcome {
     let message = format!("{error:#}");
     match compass_service::unreachable(error) {
@@ -401,10 +326,6 @@ fn failure(error: &anyhow::Error) -> Outcome {
     }
 }
 
-/// Logs each change of whether the service answers: the launcher's log
-/// says when it lost the service and why, without a line per keystroke.
-/// Nothing typed is logged: an error the service returns for a request may
-/// quote the query, so it only counts as an answer.
 #[derive(Default)]
 pub(crate) struct ServiceLog {
     last: Option<&'static str>,
@@ -441,15 +362,10 @@ impl ServiceLog {
     }
 }
 
-/// Whether the service can be reached, as the probe found it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ServiceState {
-    /// The service answered (or failed in a way that does not say it is
-    /// unreachable: a search reports its own error).
     Ok,
-    /// Fatal: the service cannot be reached, and why. `code` is what the
-    /// page decides from, never `message`.
     Down {
         severity: Severity,
         code: &'static str,
@@ -457,7 +373,6 @@ pub enum ServiceState {
     },
 }
 
-/// The answer to the page's probe number `seq`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ServiceReply {
     pub seq: u64,
@@ -465,9 +380,6 @@ pub struct ServiceReply {
     pub state: ServiceState,
 }
 
-/// What a `Request::Status` reply says of reachability, by the error's type
-/// (never its text). Any reply, `Reply::Error` included, means the service
-/// answered.
 fn classify(reply: &anyhow::Result<Reply>) -> ServiceState {
     let Err(error) = reply else {
         return ServiceState::Ok;
@@ -485,7 +397,6 @@ fn classify(reply: &anyhow::Result<Reply>) -> ServiceState {
     }
 }
 
-/// Ask the service for its status, only to know whether it answers.
 fn probe(seq: u64, service: &mut ServiceLog) -> ServiceReply {
     let reply = compass_service::request_with_timeout(Request::Status, REPLY_DEADLINE);
     service.observe(&reply);
@@ -495,7 +406,6 @@ fn probe(seq: u64, service: &mut ServiceLog) -> ServiceReply {
     }
 }
 
-/// What the worker is asked to do.
 #[derive(Debug)]
 enum Job {
     Search {
@@ -508,14 +418,12 @@ enum Job {
     },
 }
 
-/// What the worker delivers: one event per kind of job.
 #[derive(Debug)]
 pub enum Answer {
     Search(SearchReply),
     Service(ServiceReply),
 }
 
-/// The newest search and the newest probe not yet started.
 #[derive(Default)]
 struct Waiting {
     search: Option<Job>,
@@ -523,24 +431,18 @@ struct Waiting {
 }
 
 impl Waiting {
-    /// A search first: a probe never overtakes one.
     fn take(&mut self) -> Option<Job> {
         self.search.take().or_else(|| self.probe.take())
     }
 }
 
-/// The waiting jobs, and the signal that one arrived.
 type Slot = Arc<(Mutex<Waiting>, Condvar)>;
 
-/// Hands the page's searches and probes to the worker thread.
 pub struct Searcher {
     slot: Slot,
 }
 
 impl Searcher {
-    /// Start the worker. `catalog` gives the application catalog as it is
-    /// when a reply arrives; `deliver` is called on the worker with each
-    /// answer.
     pub fn start(
         options: Options,
         catalog: impl Fn() -> Arc<Catalog> + Send + 'static,
@@ -565,7 +467,6 @@ impl Searcher {
     ) -> std::io::Result<Self> {
         let slot: Slot = Arc::default();
         let worker = Arc::clone(&slot);
-        // The worker lives as long as the process, like the window.
         std::thread::Builder::new()
             .name("search".into())
             .spawn(move || loop {
@@ -586,14 +487,10 @@ impl Searcher {
         Ok(Self { slot })
     }
 
-    /// Search for `text`; a search still waiting for the worker is replaced
-    /// and never answered.
     pub fn submit(&self, seq: u64, text: String, settled: bool) {
         self.put(|waiting| waiting.search = Some(Job::Search { seq, text, settled }));
     }
 
-    /// Ask whether the service answers; the answer is a `ServiceReply`. A
-    /// probe still waiting is replaced and never answered.
     pub fn probe(&self, seq: u64) {
         self.put(|waiting| waiting.probe = Some(Job::Probe { seq }));
     }

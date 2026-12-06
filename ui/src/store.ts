@@ -1,8 +1,3 @@
-// The one search state of the page: holds it, runs the effects the state
-// machine asks for, and keeps the retry timer. Components read it through
-// `useSyncExternalStore`; handlers call `dispatch`, so none of them closes
-// over stale state.
-
 import * as api from './api'
 import {
   initialState,
@@ -20,7 +15,6 @@ const listeners = new Set<() => void>()
 let retryTimer: number | undefined
 let settleTimer: number | undefined
 let gateTimer: number | undefined
-/** The parse the settle timer was armed for. */
 let settleView: SearchState['view'] = null
 
 export function getState(): SearchState {
@@ -45,10 +39,6 @@ export function dispatch(event: SearchEvent): void {
   if (changed) [...listeners].forEach((listener) => listener())
 }
 
-/**
- * The input's change handler, with its caret when known; the measuring hook
- * types through it too.
- */
 export function changeText(text: string, caret: number | null = null): void {
   dispatch({ type: 'input', text, caret })
 }
@@ -61,8 +51,6 @@ function run(effect: Effect): void {
         .parse(text, effect.settled)
         .then((view) => dispatch({ type: 'parsed', seq, view }))
         .catch((error: unknown) => {
-          // Without the parse the text is still searched as it is, so that
-          // the search reports what is wrong.
           api.warnOnce(error)
           const plain = text.trim()
           const plan = plain === '' ? { status: 'nothing' as const } : { status: 'search' as const, key: plain }
@@ -72,7 +60,6 @@ function run(effect: Effect): void {
     }
     case 'search': {
       const { seq } = effect
-      // A command that fails outright would leave the query pending for ever.
       api.search(effect.text, seq, effect.settled).catch((error: unknown) => {
         api.warnOnce(error)
         dispatch({ type: 'reply', reply: { seq, status: 'failed', message: api.errorMessage(error) } })
@@ -81,9 +68,6 @@ function run(effect: Effect): void {
     }
     case 'probe': {
       const { seq } = effect
-      // A command that fails outright would leave the probe outstanding for
-      // ever. It is answered as reachable: it proved nothing, and a search
-      // still finds out.
       api.probe(seq).catch((error: unknown) => {
         api.warnOnce(error)
         dispatch({ type: 'service', probe: { seq, state: 'ok' } })
@@ -91,7 +75,6 @@ function run(effect: Effect): void {
       return
     }
     case 'startGate': {
-      // One timer per show; a gate for an older session is ignored by the state.
       window.clearTimeout(gateTimer)
       const { session } = effect
       gateTimer = window.setTimeout(() => dispatch({ type: 'gate', session }), effect.ms)
@@ -115,10 +98,6 @@ function run(effect: Effect): void {
   }
 }
 
-// The timer runs from a reply that asks for a retry, not on a fixed beat: a
-// request that takes its whole deadline is not overtaken by the next one.
-// Every search clears it (nothing is wanted while a reply is outstanding),
-// so it is always armed with the delay the latest reply set.
 function syncRetry(): void {
   const delay = retryDelay(state)
   if (delay !== null && retryTimer === undefined) {
@@ -132,8 +111,6 @@ function syncRetry(): void {
   }
 }
 
-// The pause after a draft flag (issue #61): armed once for each parse that
-// leaves a draft with a problem, and dropped when the text changes.
 function syncSettle(): void {
   const delay = settleDelay(state)
   if (delay === null || state.view !== settleView) {
@@ -150,10 +127,6 @@ function syncSettle(): void {
   }
 }
 
-/**
- * Connects the state to the shell's events and tells the shell which size
- * the page is in. The result disconnects.
- */
 export function connect(onAppearance: (appearance: api.Appearance) => void): () => void {
   const detach = api.subscribe({
     appearance: onAppearance,
@@ -162,9 +135,7 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
     results: (reply) => dispatch({ type: 'reply', reply }),
     service: (probe) => dispatch({ type: 'service', probe }),
   })
-  // The appearance event may have fired before the listener existed.
   api.appearance().then(onAppearance).catch(api.warnOnce)
-  // After a reload the shell may still hold the size of the previous page.
   api.setView(viewOf(state))
   return detach
 }

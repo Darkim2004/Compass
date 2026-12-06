@@ -10,6 +10,5 @@ fn the_curve_starts_at_zero_ends_at_one_and_never_goes_back() {
         assert!(value >= last, "{i}: {value} after {last}");
         last = value;
     }
-    // Front-loaded, as an ease-out is: past half way at a third of the time.
     assert!(ease(1.0 / 3.0) > 0.5);
 }

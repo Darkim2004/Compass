@@ -1,21 +1,3 @@
-//! Letting a watched drive be removed while it is watched (issue #104).
-//!
-//! A watch keeps its root's folder open, and Windows refuses to remove a
-//! volume that has a handle open on it ("This device is currently in use").
-//! So a watched root has a guard: a device notification
-//! (`CM_Register_Notification`, filtered on a handle to the root itself)
-//! whose callback, when the volume is about to be removed, releases the
-//! root's watch and the guard's own handle before it returns, and keeps the
-//! root from being watched or read again until the removal fails or the
-//! volume is back.
-//!
-//! What a root's watch is, and what removal its guard was told of, live in
-//! the root's `Cell`, which outlives its watches and guards and is changed
-//! only under its one lock. A watch ends only through the cell
-//! (`Cell::retire`), on a closer thread of its own, and none is armed while
-//! one is still closing: a close that takes long fences every later watch of
-//! the root, whatever happened to its guards meanwhile.
-
 use super::watch::{Report, Trouble, WatchSignal};
 use crate::log;
 use compass_windows::volume_root;
@@ -39,38 +21,20 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, OPEN_EXISTING, VOLUME_NAME_GUID,
 };
 
-/// How long a removal's callback waits for the root's watch to close
-/// before it lets the removal go on (which then fails, as it did before
-/// #104). The wait is per callback: with one guard per root, a volume with
-/// several watched roots may take this long for each. It is not bounded
-/// when no closer thread can be started: the watch is then closed in place,
-/// for as long as that takes.
 pub(super) const RELEASE_WAIT: Duration = Duration::from_secs(5);
 
-/// What the root's current guard was told of its volume's removal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
-    /// Nothing, or no guard: the root may be watched and read.
     Active,
-    /// The volume is about to be removed (a query, or a removal pending):
-    /// nothing watches or reads it until the outcome is known.
     Leaving,
-    /// The volume was removed.
     Gone,
-    /// The removal failed: the root is watched again once a drive probe
-    /// positively finds its volume (`WatchSet::renew`).
     Stayed,
 }
 
-/// Whether a watch of the root may be armed (`Cell::begin_arm`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Arm {
-    /// Go on: the root is marked opening until `finish_arm` or
-    /// `abort_arm`.
     Ready,
-    /// A watch is armed, opening or still closing.
     Busy,
-    /// Its volume is being removed, or was.
     Leaving,
 }
 
@@ -81,14 +45,10 @@ struct Current {
 }
 
 struct CellState {
-    /// The guard registered now, 0 for none: only its callback acts.
     epoch: u64,
-    /// What that guard was told.
     phase: Phase,
     current: Option<Current>,
-    /// The generation of a watch being opened (on the scanner thread).
     opening: Option<u64>,
-    /// Watches being closed, each on a closer thread.
     closing: usize,
 }
 
@@ -98,12 +58,10 @@ impl CellState {
     }
 }
 
-/// A watched root's watch, and what its guard was told: see the module.
 pub(super) struct Cell {
     root: PathBuf,
     sender: mpsc::Sender<WatchSignal>,
     state: Mutex<CellState>,
-    /// Told whenever the root stops opening or closing a watch.
     idle: Condvar,
 }
 
@@ -131,7 +89,6 @@ impl Cell {
         &self.root
     }
 
-    /// A watch of the root is being opened or closed.
     pub(super) fn busy(&self) -> bool {
         self.lock().busy()
     }
@@ -140,13 +97,10 @@ impl Cell {
         self.lock().phase
     }
 
-    /// The guard registered now (0: none).
     pub(super) fn epoch(&self) -> u64 {
         self.lock().epoch
     }
 
-    /// Start arming the watch `generation`. On `Ready` the root is opening:
-    /// `finish_arm` or `abort_arm` must follow.
     pub(super) fn begin_arm(&self, generation: u64) -> Arm {
         let mut state = self.lock();
         if state.phase != Phase::Active {
@@ -159,7 +113,6 @@ impl Cell {
         Arm::Ready
     }
 
-    /// The watch `generation` could not be opened.
     pub(super) fn abort_arm(&self, generation: u64) {
         let mut state = self.lock();
         if state.opening == Some(generation) {
@@ -168,11 +121,6 @@ impl Cell {
         }
     }
 
-    /// The watch `generation` is open: it is the root's watch, unless a
-    /// removal began while it was opened. Then it is closed at once (on a
-    /// closer thread) and false is returned. Both in the one step that ends
-    /// `opening`, so a removal's callback never finds the root idle while
-    /// this watch holds a handle.
     pub(super) fn finish_arm(
         self: &Arc<Self>,
         generation: u64,
@@ -199,8 +147,6 @@ impl Cell {
         false
     }
 
-    /// End the watch `generation`, if it is the root's watch: on a closer
-    /// thread, which the root waits for before any other watch.
     pub(super) fn retire(self: &Arc<Self>, generation: u64) {
         let state = self.lock();
         if state
@@ -214,7 +160,6 @@ impl Cell {
         }
     }
 
-    /// End whatever watch the root has.
     pub(super) fn retire_current(self: &Arc<Self>) {
         let state = self.lock();
         self.retire_locked(state);
@@ -228,12 +173,7 @@ impl Cell {
         }
     }
 
-    /// Close `watcher`, counted in `closing` already, on a thread of its
-    /// own: `unwatch` returns once its directory handle is closed, which
-    /// may take long.
     fn close(cell: &Arc<Self>, watcher: RecommendedWatcher) {
-        // Shared with the thread, so that it comes back if the thread
-        // cannot be started.
         let slot = Arc::new(Mutex::new(Some(watcher)));
         let (closer, held) = (Arc::clone(cell), Arc::clone(&slot));
         let spawned = std::thread::Builder::new()
@@ -245,8 +185,6 @@ impl Cell {
                 }
             });
         if let Err(err) = spawned {
-            // Closed here then, so that the root is never idle while the
-            // handle may still be open.
             log::warn(&format!(
                 "cannot start a thread to close the watch of {}: {err}; it is closed in place",
                 cell.root.display()
@@ -259,8 +197,7 @@ impl Cell {
     }
 
     fn closed(&self, mut watcher: RecommendedWatcher) {
-        // An error says notify had ended the watch already (a failed
-        // read): nothing is left to close.
+        // An error means notify had ended the watch already: nothing is left to close.
         let _ = watcher.unwatch(&self.root);
         drop(watcher);
         self.done_closing();
@@ -277,21 +214,17 @@ impl Cell {
         }
     }
 
-    /// Mark the root as leaving, as its guard's callback would, without
-    /// releasing anything.
     #[cfg(test)]
     pub(super) fn mark_leaving(&self) {
         self.lock().phase = Phase::Leaving;
     }
 
-    /// Make `epoch` the guard registered now, with nothing told yet.
     fn enroll(&self, epoch: u64) {
         let mut state = self.lock();
         state.epoch = epoch;
         state.phase = Phase::Active;
     }
 
-    /// The guard `epoch` is gone: nothing it was told holds any more.
     fn discharge(&self, epoch: u64) {
         let mut state = self.lock();
         if state.epoch == epoch {
@@ -300,11 +233,6 @@ impl Cell {
         }
     }
 
-    /// The volume of the guard `epoch` is about to be removed, or was
-    /// (`gone`): the root is marked so, its watch reported ended at once,
-    /// so the gap is known before anything waits, and handed back to be
-    /// closed (counted in `closing`). `None` when `epoch` is not the
-    /// current guard's.
     fn leave(&self, epoch: u64, gone: bool) -> Option<Option<RecommendedWatcher>> {
         let mut state = self.lock();
         if epoch == 0 || state.epoch != epoch {
@@ -326,8 +254,6 @@ impl Cell {
         Some(watcher)
     }
 
-    /// The removal the guard `epoch` was asked about failed. True when the
-    /// root was leaving for it.
     fn stay(&self, epoch: u64) -> bool {
         let mut state = self.lock();
         if epoch != 0 && state.epoch == epoch && state.phase == Phase::Leaving {
@@ -337,8 +263,6 @@ impl Cell {
         false
     }
 
-    /// Wait until no watch of the root is opening or closing, or `deadline`.
-    /// True when idle.
     pub(super) fn wait_idle(&self, deadline: Instant) -> bool {
         let mut state = self.lock();
         while state.busy() {
@@ -356,7 +280,6 @@ impl Cell {
     }
 }
 
-/// A handle that is closed when dropped.
 struct Handle(HANDLE);
 
 // SAFETY: a file handle may be used and closed from any thread.
@@ -373,17 +296,10 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
-/// Why a root has no guard.
 #[derive(Debug)]
 pub(super) enum Unguarded {
-    /// The root cannot be opened (its watch fails as well, and says why).
     Open(std::io::Error),
-    /// The root leads to another volume than its letter's (a junction or a
-    /// mounted folder), or is not on a lettered volume (a share): not
-    /// guarded (user decision 2026-12-01), so removing that volume is
-    /// still refused while it is watched.
     OtherVolume,
-    /// The system refused the notification.
     Refused(CONFIGRET),
 }
 
@@ -399,8 +315,6 @@ impl std::fmt::Display for Unguarded {
     }
 }
 
-/// Open `root` the way notify opens a watched folder (following junctions),
-/// with no right to its contents.
 fn open_root(root: &Path) -> std::io::Result<Handle> {
     let name = wide(root);
     // SAFETY: `name` is a NUL-terminated wide string that outlives the call.
@@ -421,15 +335,10 @@ fn open_root(root: &Path) -> std::io::Result<Handle> {
     Ok(Handle(handle))
 }
 
-/// Where `root` leads, opened as the walk and the watcher open it
-/// (following junctions), named from its volume's GUID path:
-/// `\\?\Volume{GUID}\Data` (`\\?\Volume{GUID}\` for a volume's root). `None`
-/// when it cannot be opened or named.
 pub(super) fn final_path(root: &Path) -> Option<String> {
     final_path_of(&open_root(root).ok()?)
 }
 
-/// `final_path` of the folder open on `handle`.
 fn final_path_of(handle: &Handle) -> Option<String> {
     let mut opened = vec![0u16; 1024];
     // SAFETY: the buffer is as long as the length given.
@@ -444,7 +353,6 @@ fn final_path_of(handle: &Handle) -> Option<String> {
     (length != 0 && length < opened.len()).then(|| String::from_utf16_lossy(&opened[..length]))
 }
 
-/// Whether the folder open on `handle` is on the volume of `root`'s letter.
 fn on_its_own_volume(root: &Path, handle: &Handle) -> bool {
     let Ok(letter) = volume_root(root) else {
         return false;
@@ -470,16 +378,11 @@ fn on_its_own_volume(root: &Path, handle: &Handle) -> bool {
     !volume.is_empty() && opened.to_lowercase().starts_with(&volume)
 }
 
-/// What a guard's callback acts on.
 struct Context {
     cell: Arc<Cell>,
     epoch: u64,
-    /// The handle the notification is registered on: closed when the
-    /// volume is about to be removed (it would refuse the removal too) or
-    /// when the guard is dropped.
     registration: Mutex<Option<Handle>>,
     wait: Duration,
-    /// Set when the context is freed.
     #[cfg(test)]
     freed: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -532,7 +435,6 @@ impl Context {
     }
 }
 
-/// The callback of every guard's notification.
 unsafe extern "system" fn notified(
     _notification: HCMNOTIFICATION,
     context: *const c_void,
@@ -553,9 +455,6 @@ unsafe extern "system" fn notified(
 
 type Unregister = unsafe extern "system" fn(HCMNOTIFICATION) -> CONFIGRET;
 
-/// A root's device notification (see the module). Dropping it unregisters
-/// the notification, closes its handle and leaves the root's cell as if no
-/// guard had been: its watch is the caller's to retire.
 pub(super) struct Guard {
     context: *const Context,
     notification: HCMNOTIFICATION,
@@ -570,7 +469,6 @@ unsafe impl Send for Guard {}
 unsafe impl Sync for Guard {}
 
 impl Guard {
-    /// Guard `cell`'s root as the guard `epoch`.
     pub(super) fn new(cell: &Arc<Cell>, epoch: u64) -> Result<Self, Unguarded> {
         Self::with(cell, epoch, RELEASE_WAIT, CM_Unregister_Notification)
     }
@@ -598,8 +496,7 @@ impl Guard {
             #[cfg(test)]
             freed: Arc::default(),
         }));
-        // Enrolled before the callback can run, which may be before the
-        // registration returns.
+        // Enrolled before the callback can run, which may be before the registration returns.
         cell.enroll(epoch);
         let mut notification: HCMNOTIFICATION = std::ptr::null_mut();
         // SAFETY: the filter and the out pointer are valid for the call;
@@ -631,7 +528,6 @@ impl Guard {
         unsafe { &*self.context }
     }
 
-    /// Act on `action` as its callback does.
     #[cfg(test)]
     pub(super) fn act(&self, action: CM_NOTIFY_ACTION) {
         self.context().on_action(action);
@@ -640,7 +536,7 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        // Waits for a callback in progress; never called from one.
+        // Unregistering waits for a callback in progress, so no callback may drop its guard.
         // SAFETY: the notification was registered and is unregistered once.
         let result = unsafe { (self.unregister)(self.notification) };
         let context = self.context();
@@ -657,8 +553,7 @@ impl Drop for Guard {
             // the context.
             drop(unsafe { Box::from_raw(self.context.cast_mut()) });
         } else {
-            // A callback may still come: the context is kept for good. It
-            // acts on nothing (`discharge`), and holds no handle.
+            // A callback may still come: the context is kept for good.
             log::warn(&format!(
                 "cannot unregister the device notification of {} (CONFIGRET {result})",
                 context.cell.root.display()
@@ -667,8 +562,6 @@ impl Drop for Guard {
     }
 }
 
-/// Open `path` with no sharing at all, once: this fails while any other
-/// handle is open on it, this process's watches and guards included.
 #[cfg(test)]
 pub(super) fn open_alone_once(path: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::GENERIC_READ;
@@ -692,9 +585,6 @@ pub(super) fn open_alone_once(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `open_alone_once`, tried again for up to 2 s while it fails with a
-/// sharing violation: another process (an antivirus) may open a new folder
-/// for a moment, while a handle left open here stays open.
 #[cfg(test)]
 pub(super) fn open_alone(path: &Path) -> std::io::Result<()> {
     const ERROR_SHARING_VIOLATION: i32 = 32;

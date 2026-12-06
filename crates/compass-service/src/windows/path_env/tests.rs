@@ -13,7 +13,6 @@ fn an_entry_is_added_once_and_removed_without_touching_the_rest() {
     assert_eq!(added, format!(r"%SystemRoot%\system32;C:\Tools;{DIR}"));
     assert_eq!(with_entry(&added, dir), None);
     assert_eq!(with_entry("", dir).unwrap(), DIR);
-    // Spelled differently, it is still the same directory.
     for existing in [
         r"c:\program files\compass\",
         r#""C:\Program Files\Compass""#,
@@ -49,7 +48,6 @@ fn environment_references_are_expanded_for_comparison_only() {
     assert_eq!(expand("%%"), "%%");
 }
 
-/// The registry code, against a scratch key of the current user.
 #[test]
 fn the_registry_value_keeps_its_type_and_unexpanded_entries() {
     let subkey = format!(r"Software\CompassTest-{}", std::process::id());
@@ -71,7 +69,6 @@ fn the_registry_value_keeps_its_type_and_unexpanded_entries() {
     unsafe { RegCloseKey(created) };
     let dir = Path::new(DIR);
     let result = std::panic::catch_unwind(|| {
-        // A missing value is created.
         assert!(update(HKEY_CURRENT_USER, &subkey, |path| with_entry(path, dir)).unwrap());
         let key = Key::open(HKEY_CURRENT_USER, &subkey).unwrap();
         assert_eq!(key.read(PATH_VALUE).unwrap(), (DIR.into(), REG_EXPAND_SZ));

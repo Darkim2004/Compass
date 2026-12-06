@@ -186,8 +186,6 @@ fn named(names: &[&str]) -> SearchIndex {
     names
         .iter()
         .enumerate()
-        // Its own directory each: names differing only in case would
-        // otherwise be one record.
         .map(|(number, name)| {
             entry(
                 &format!("C:\\files\\{number}\\{name}"),
@@ -209,8 +207,6 @@ fn found(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
         .collect()
 }
 
-/// What a search finds when every record is checked by the matcher
-/// alone, with no trigram candidates.
 fn found_by_matcher_alone(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
     let (matcher, _) = matcher::NameMatcher::compile(request).unwrap();
     let extensions = normalize_extensions(&request.extensions, request.case_sensitive);
@@ -256,7 +252,6 @@ fn wildcard_and_extension_candidates_lose_no_match() {
             });
         }
     }
-    // Enough records that trigram intersection does not stop early.
     for filler in 0..200 {
         names.push(format!("filler-{filler:03}.dll"));
         names.push(format!("filler-{filler:03}.report.pdf"));
@@ -299,7 +294,6 @@ fn wildcard_and_extension_candidates_lose_no_match() {
             );
         }
     }
-    // The patterns above are not vacuous.
     let dll = SearchRequest {
         query: Some("*.dll".into()),
         ..Default::default()
@@ -343,8 +337,6 @@ fn wildcard_and_extension_candidates_lose_no_match() {
 
 #[test]
 fn every_kind_of_query_folds_case_the_way_the_trigram_index_does() {
-    // Capital sigma lowercases to a final sigma at the end of a word
-    // and to a plain one elsewhere; all three are one letter here.
     let index = named(&[
         "\u{39f}\u{394}\u{39f}\u{3a3}",
         "\u{3bf}\u{3b4}\u{3bf}\u{3c2}.txt",
@@ -389,7 +381,6 @@ fn every_kind_of_query_folds_case_the_way_the_trigram_index_does() {
         }),
         2
     );
-    // Case-sensitive searches still tell the spellings apart.
     assert_eq!(
         search(SearchRequest {
             query: Some(plain.into()),
@@ -536,10 +527,6 @@ fn fuzzy_trigram_candidates_preserve_all_matches_within_threshold() {
 
 #[test]
 fn stored_stem_signatures_never_hide_a_fuzzy_match() {
-    // Random short names over few characters, so that near misses,
-    // swaps and repeats are common, plus the cases the signature has
-    // to get right: stems longer than it can count, characters outside
-    // ASCII, a character that folds to two, dots, and no stem at all.
     let mut state = 0x2545_F491_4F6C_DD1Du64;
     let mut next = move || {
         state ^= state << 13;
@@ -619,7 +606,6 @@ fn stored_stem_signatures_never_hide_a_fuzzy_match() {
     };
     check(&index, &names);
 
-    // Signatures follow their records through removals and compaction.
     let removed: Vec<String> = (0..names.len())
         .filter(|number| number % 3 != 0)
         .map(|number| format!("C:\\files\\{number}"))
@@ -755,15 +741,12 @@ fn saved_names(store: &Store, volume: &str) -> Vec<(u64, FileName)> {
 #[test]
 fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
     let mut store = Store::in_memory().unwrap();
-    // A file ID with its top bit set must survive SQLite's signed integers.
     let high = 0xFFFE_0000_0000_0010u64;
     let checkpoint = Checkpoint {
         volume: "c:".into(),
         root_id: 5,
         journal_id: u64::MAX - 7,
         next_usn: 1_000,
-        // In increasing order of ID taken as unsigned, as replay keeps
-        // them: read back in that order, not SQLite's.
         renames: vec![
             (11, file_name(10, "a-before.txt")),
             (
@@ -795,7 +778,6 @@ fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
     assert_eq!(store.checkpoints().unwrap(), vec![checkpoint.clone()]);
     assert_eq!(
         saved_names(&store, "c:"),
-        // Stored as a signed integer, the high ID sorts first.
         vec![
             (
                 high,
@@ -814,9 +796,6 @@ fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
     assert_eq!(store.meta("resumable").unwrap().as_deref(), Some("1"));
     assert_eq!(store.meta("missing").unwrap(), None);
 
-    // A batch: one file loses a name, one is gone, one is new; the
-    // checkpoint moves; one note changes and the other stays.
-    // The renames under way are replaced: one ended, one began.
     let moved = Checkpoint {
         next_usn: 2_000,
         renames: vec![(12, file_name(10, "b-before.txt"))],
@@ -850,7 +829,6 @@ fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
     assert_eq!(store.meta("scope").unwrap().as_deref(), Some("c:"));
     assert_eq!(store.load_entries().unwrap().len(), 1);
 
-    // A batch that ends the last rename under way leaves none.
     let settled = Checkpoint {
         next_usn: 3_000,
         renames: Vec::new(),
@@ -870,7 +848,6 @@ fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
     assert_eq!(store.checkpoints().unwrap(), vec![settled]);
     assert_eq!(stored_renames(&store), 0);
 
-    // A stopped visit reports that it did not finish.
     let mut seen = 0;
     assert!(!store
         .for_each_name("c:", |_, _| {
@@ -880,7 +857,6 @@ fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
         .unwrap());
     assert_eq!(seen, 1);
 
-    // Replacing the entries alone leaves nothing to resume from.
     store
         .save_entries(&[entry("C:\\other", "other", Some(1), false, 0)])
         .unwrap();
@@ -930,7 +906,6 @@ fn sqlite_uses_index_identity_for_upserts_and_subtree_deletes() {
             entry("C:\\Été-old\\b.txt", "b.txt", Some(1), false, 0),
         ])
         .unwrap();
-    // Same identity (slashes and Unicode case differ): replaces, not duplicates.
     store
         .upsert_entries(&[entry("c:/été/A.TXT", "A.TXT", Some(2), false, 0)])
         .unwrap();
@@ -995,9 +970,6 @@ impl Drop for TempFile {
     }
 }
 
-/// A volume exported to a file of its own and imported again comes back
-/// whole, and only it: the other volumes are neither exported nor
-/// touched by the import.
 #[test]
 fn an_exported_volume_stands_alone_and_comes_back_whole() {
     let main = TempFile::new("export-main");
@@ -1032,7 +1004,6 @@ fn an_exported_volume_stands_alone_and_comes_back_whole() {
     store
         .export_volume("d:", &["D:\\".to_owned()], &[("left", "42")], &parked.0)
         .unwrap();
-    // It stands alone: no write-ahead log, its own notes, one volume.
     for suffix in ["-wal", "-shm"] {
         let mut log = parked.0.clone().into_os_string();
         log.push(suffix);
@@ -1053,12 +1024,10 @@ fn an_exported_volume_stands_alone_and_comes_back_whole() {
         assert_eq!(alone.recovery().unwrap(), std::slice::from_ref(&denied));
         assert_eq!(saved_names(&alone, "d:").len(), 2);
     }
-    // Exporting again over it is refused.
     assert!(store
         .export_volume("d:", &["D:\\".to_owned()], &[], &parked.0)
         .is_err());
 
-    // Overlapping roots copy each row once.
     let overlapping = TempFile::new("export-overlap");
     store
         .export_volume(
@@ -1069,8 +1038,6 @@ fn an_exported_volume_stands_alone_and_comes_back_whole() {
         )
         .unwrap();
 
-    // Another volume took the letter meanwhile: what it left under the
-    // paths goes with the import, so the two never mix.
     store
         .forget_volume("d:", &["D:\\".to_owned()], &[])
         .unwrap();
@@ -1098,13 +1065,11 @@ fn an_exported_volume_stands_alone_and_comes_back_whole() {
     );
     assert_eq!(saved_names(&store, "d:").len(), 2);
     assert_eq!(store.recovery().unwrap(), [denied]);
-    // A volume of which nothing is saved cannot be exported.
     let other = TempFile::new("export-none");
     assert!(store
         .export_volume("e:", &["E:\\".to_owned()], &[], &other.0)
         .is_err());
 
-    // A row of the wrong type is refused before anything moves.
     {
         let tampered = Connection::open(&overlapping.0).unwrap();
         tampered
@@ -1122,11 +1087,6 @@ fn an_exported_volume_stands_alone_and_comes_back_whole() {
     assert_eq!(store.load_entries().unwrap(), before);
 }
 
-/// A volume exported from one drive letter and imported on another
-/// (issue #39) comes back under the new letter, whole: its paths, keys
-/// and root's name, its denied paths, checkpoint and names, in place of
-/// whatever the new letter held, names included. Another volume stays
-/// as it was.
 #[test]
 fn an_exported_volume_comes_back_on_another_letter() {
     let main = TempFile::new("reletter-main");
@@ -1156,7 +1116,6 @@ fn an_exported_volume_comes_back_on_another_letter() {
     store
         .export_volume("d:", &["D:\\".to_owned()], &[], &parked.0)
         .unwrap();
-    // Meanwhile F: held another volume, with names of its own.
     let others = names_of(&[(20, 5, "old")]);
     store
         .save_index(
@@ -1174,7 +1133,6 @@ fn an_exported_volume_comes_back_on_another_letter() {
             &[],
         )
         .unwrap();
-    // D:'s rename under way went with its checkpoint.
     assert_eq!(stored_renames(&store), 2);
 
     store
@@ -1239,7 +1197,6 @@ fn a_file_store_uses_the_write_ahead_log_and_survives_reopening() {
 
 #[test]
 fn a_corrupt_database_is_reported_as_a_store_fault() {
-    // Not a database at all.
     let garbage = TempFile::new("garbage");
     std::fs::write(&garbage.0, vec![0x5a; 8192]).unwrap();
     let error = Store::open(&garbage.0)
@@ -1247,8 +1204,6 @@ fn a_corrupt_database_is_reported_as_a_store_fault() {
         .expect("garbage must not open");
     assert_eq!(store_fault(&error), Some(StoreFault::Corrupt), "{error:#}");
 
-    // A real database whose pages were overwritten: the header still
-    // opens, and reading the rows finds the damage.
     let damaged = TempFile::new("damaged");
     {
         let mut store = Store::open(&damaged.0).unwrap();
@@ -1305,8 +1260,6 @@ fn a_database_from_a_newer_version_is_reported_as_a_store_fault() {
 
 #[test]
 fn an_environment_failure_is_not_a_store_fault() {
-    // A directory where the database file should be cannot be opened,
-    // but nothing is wrong with a database.
     let directory = TempFile::new("directory");
     std::fs::create_dir(&directory.0).unwrap();
     let error = Store::open(&directory.0)
@@ -1337,8 +1290,6 @@ fn a_cancelled_load_stops_early_and_returns_nothing() {
     assert_eq!(loaded.len(), entries.len());
 }
 
-/// Only what is under the roots, and admitted, is loaded (issue #39),
-/// and the load stops when asked to.
 #[test]
 fn a_load_under_roots_reads_only_those_admitted_there() {
     let mut store = Store::in_memory().unwrap();
@@ -1405,9 +1356,6 @@ fn index_len_counts_live_records_only() {
     assert!(index.is_empty());
 }
 
-/// Manual release-mode benchmark: `cargo test -p compass-core --release
-/// benchmark_one_million_entries -- --ignored --nocapture`. Reports p95
-/// latency for exact, substring, wildcard, and short fuzzy searches.
 #[test]
 #[ignore = "manual 1M-entry memory/performance benchmark"]
 fn benchmark_one_million_entries() {
@@ -1478,8 +1426,6 @@ fn benchmark_one_million_entries() {
                 assert_eq!(results.len(), 1);
                 assert_eq!(results[0].name, expected_name);
             } else {
-                // There are two records for each x00 through x09 name.
-                // Each is one edit from this short fuzzy query.
                 assert_eq!(results.len(), 20);
             }
         }
@@ -1493,8 +1439,6 @@ fn benchmark_one_million_entries() {
         sorted[rank - 1]
     };
 
-    // Ranked fuzzy searches as a launcher sends them while one types:
-    // the shortest queries match every record, and none stops early.
     for query in ["d", "doc", "docum", "document-0900"] {
         let request = SearchRequest {
             query: Some(query.into()),
@@ -1513,8 +1457,6 @@ fn benchmark_one_million_entries() {
             .collect();
         eprintln!("ranked fuzzy {query:?}: p95={:.2?}", p95(&timings));
     }
-    // For comparison, the cost of visiting every record: a query too
-    // short for trigrams that matches none.
     for (query, rank) in [("q", false), ("q", true)] {
         let request = SearchRequest {
             query: Some(query.into()),
@@ -1531,12 +1473,8 @@ fn benchmark_one_million_entries() {
             .collect();
         eprintln!("scan {query:?} rank={rank}: p95={:.2?}", p95(&timings));
     }
-    // The CLI's defaults before issue #34 (unranked, not fuzzy) and
-    // after it (ranked, fuzzy where fuzzy applies). Without a limit both
-    // return every match; with one, only an unranked search stops early.
     for (query, extension, limit) in [
         (Some("document-0900"), None, None),
-        // One typo away from one name: found only with fuzzy.
         (Some("documnet-0900123"), None, None),
         (Some("doc"), None, None),
         (Some("doc"), None, Some(20)),
@@ -1578,8 +1516,6 @@ fn benchmark_one_million_entries() {
     assert_eq!(total_hits, [100, 100, 100, 2_000]);
 }
 
-// Tests of the differential save, `Store::save_index`.
-
 fn rows_changed(store: &Store) -> u64 {
     store.connection.total_changes()
 }
@@ -1608,8 +1544,6 @@ fn file(number: usize, size: u64) -> Entry {
     )
 }
 
-/// A checkpoint with a rename under way whose name tells the position,
-/// so that a checkpoint saved at another position compares unequal.
 fn checkpoint(volume: &str, next_usn: i64) -> Checkpoint {
     Checkpoint {
         volume: volume.into(),
@@ -1620,7 +1554,6 @@ fn checkpoint(volume: &str, next_usn: i64) -> Checkpoint {
     }
 }
 
-/// How many renames under way the store holds, of any volume.
 fn stored_renames(store: &Store) -> i64 {
     store
         .connection
@@ -1628,7 +1561,6 @@ fn stored_renames(store: &Store) -> i64 {
         .unwrap()
 }
 
-/// Names as `(file, parent, name)`, handed over in the order given.
 fn names_of(list: &[(u64, u64, &'static str)]) -> impl Fn(&mut NameVisitor<'_>) {
     let list = list.to_vec();
     move |visit| {
@@ -1665,8 +1597,6 @@ fn save_index_writes_only_the_rows_that_changed() {
     let mut store = Store::in_memory().unwrap();
     store.save_index(&index, &[], &[]).unwrap();
 
-    // A new record (a longer name than the one removed, so a note
-    // changes too), a removal, a new size, and a change of letter case.
     index.insert(entry(
         "C:/dir1/a-much-longer-name.txt",
         "a-much-longer-name.txt",
@@ -1679,7 +1609,6 @@ fn save_index_writes_only_the_rows_that_changed() {
     index.insert(entry("C:/dir4/File4.TXT", "File4.TXT", Some(10), false, 0));
     let before = rows_changed(&store);
     store.save_index(&index, &[], &[]).unwrap();
-    // Four entry rows and the name-bytes note; the count is unchanged.
     assert_eq!(rows_changed(&store) - before, 5);
     assert_eq!(stored_entries(&store), live_entries(&index));
     assert!(stored_entries(&store)
@@ -1707,8 +1636,6 @@ fn saving_an_unchanged_index_again_writes_no_entries_or_names() {
     save(&mut store);
     let before = rows_changed(&store);
     save(&mut store);
-    // Only the checkpoint is upserted unconditionally, and its rename
-    // under way written again (deleted and inserted).
     assert_eq!(rows_changed(&store) - before, 1 + 2);
 }
 
@@ -1742,8 +1669,6 @@ fn save_index_rewrites_only_files_whose_names_changed() {
         .unwrap();
     assert_eq!(saved_names(&store, "d:"), expected_names(&[(30, 5, "y")]));
 
-    // 11 loses a name, 12 gains one, 13 is gone, 14 is new; 10 and 20
-    // stay. Volume d: is no longer given.
     let second = names_of(&[
         (10, 5, "a"),
         (11, 10, "b"),
@@ -1763,10 +1688,6 @@ fn save_index_rewrites_only_files_whose_names_changed() {
             &[],
         )
         .unwrap();
-    // 11: delete 2, insert 1. 12: delete 1, insert 2. 13: delete 1.
-    // 14: insert 1. Volume d: its name, its checkpoint and its rename
-    // under way. The checkpoint of c: and its rename under way, deleted
-    // and inserted.
     assert_eq!(rows_changed(&store) - before, 3 + 3 + 1 + 1 + 3 + 3);
     assert_eq!(
         saved_names(&store, "c:"),
@@ -1799,14 +1720,12 @@ fn names_out_of_id_order_are_an_error_and_change_nothing() {
         )
     };
 
-    // With nothing stored for the volume yet.
     let backwards = names_of(&[(12, 5, "c"), (11, 5, "b")]);
     let error = save(&mut store, &backwards, 1).unwrap_err();
     assert!(format!("{error:#}").contains("increasing"), "{error:#}");
     assert!(store.checkpoints().unwrap().is_empty());
     assert!(saved_names(&store, "c:").is_empty());
 
-    // With names stored.
     save(&mut store, &good, 2).unwrap();
     let split = names_of(&[(10, 5, "a"), (11, 10, "b"), (10, 5, "a")]);
     for bad in [&backwards, &split] {
@@ -1891,11 +1810,6 @@ fn a_forgotten_volume_leaves_nothing_but_the_other_volumes() {
     assert_eq!(store.meta("units").unwrap().as_deref(), Some("c only"));
 }
 
-/// A save of the whole index that keeps a volume (issue #39) leaves its
-/// rows, recovery paths, checkpoint and names as stored, though the
-/// index holds none of them, and writes nothing the index holds there,
-/// but for what is under a subtree saved as usual. The rest is saved as
-/// usual, whether rows are compared or rewritten (the overflow path).
 #[test]
 fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
     let denied = |path: &str| {
@@ -1940,9 +1854,7 @@ fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
         let index = SearchIndex::new(vec![
             entry("C:/a.txt", "a.txt", Some(2), false, 0),
             entry("C:/b.txt", "b.txt", Some(1), false, 0),
-            // Not written: E: is kept as stored.
             entry("E:/new.txt", "new.txt", Some(1), false, 0),
-            // Saved as usual: another volume, mounted in a folder of E:.
             entry("E:/mnt/fresh.txt", "fresh.txt", Some(1), false, 0),
         ]);
         store
@@ -1953,7 +1865,6 @@ fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
                         checkpoint: checkpoint("c:", 2),
                         names: &names,
                     },
-                    // Not written either.
                     VolumeImage {
                         checkpoint: checkpoint("e:", 8),
                         names: &names_of(&[]),
@@ -2019,7 +1930,6 @@ fn recovery_paths_are_saved_with_the_index_and_follow_its_changes() {
                 denied("C:/w/private"),
                 denied("C:/w/b/locked"),
                 denied("C:/w/c"),
-                // Not recovery state: no path.
                 Condition::warning(condition::code::SCAN_FAILED, "scan failed"),
             ],
         )
@@ -2035,9 +1945,6 @@ fn recovery_paths_are_saved_with_the_index_and_follow_its_changes() {
     assert_eq!(paths(&store), ["C:/w/b/locked", "C:/w/c", "C:/w/private"]);
     assert_eq!(store.recovery().unwrap()[2], denied("C:/w/private"));
 
-    // A removal takes the recovery paths under it; new ones are added,
-    // by path identity. A folder's own entry says nothing about what is
-    // in it, so its recovery path stays.
     store
         .apply_checkpointed_with_recovery(
             &[entry("C:/W/Private", "Private", None, true, 0)],
@@ -2055,7 +1962,6 @@ fn recovery_paths_are_saved_with_the_index_and_follow_its_changes() {
         ["C:/W/C", "C:/w/d", "C:/w/e.txt", "C:/w/private"]
     );
 
-    // A rescan settles everything under it, a file's entry its own.
     store
         .apply_checkpointed_with_recovery(
             &[entry("C:/w/E.txt", "E.txt", Some(1), false, 0)],
@@ -2070,7 +1976,6 @@ fn recovery_paths_are_saved_with_the_index_and_follow_its_changes() {
         .unwrap();
     assert_eq!(paths(&store), ["C:/w/d"]);
 
-    // A plain save holds no recovery state.
     store.save_index(&index, &[], &[]).unwrap();
     assert!(store.recovery().unwrap().is_empty());
 }
@@ -2086,7 +1991,6 @@ fn save_index_removes_notes_that_are_no_longer_given() {
     store
         .save_index(&index, &[], &[("a", "1"), ("c", "3")])
         .unwrap();
-    // b deleted, c written; a and the store's own notes untouched.
     assert_eq!(rows_changed(&store) - before, 2);
     assert_eq!(store.meta("a").unwrap().as_deref(), Some("1"));
     assert_eq!(store.meta("b").unwrap(), None);
@@ -2104,8 +2008,6 @@ impl XorShift {
     }
 }
 
-/// A few hundred records drawn from a pool of 600 paths; some get a
-/// different size or letter case from one draw to the next.
 fn random_index(rng: &mut XorShift) -> SearchIndex {
     let mut index = SearchIndex::default();
     for number in 0..600usize {
@@ -2151,11 +2053,9 @@ fn too_many_stale_keys_fall_back_to_rewriting_the_table() {
     store
         .save_index_limited(&second, &[], &[], &[], &Kept::default(), 2)
         .unwrap();
-    // Everything was deleted and 17 records inserted again.
     assert!(rows_changed(&store) - before >= 20 + 17);
     assert_eq!(stored_entries(&store), live_entries(&second));
 
-    // The same change within the limit writes the few rows that differ.
     let mut store = Store::in_memory().unwrap();
     store.save_index(&first, &[], &[]).unwrap();
     let before = rows_changed(&store);

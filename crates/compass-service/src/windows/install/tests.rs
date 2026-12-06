@@ -89,8 +89,6 @@ fn only_a_missing_service_counts_as_not_installed() {
         installed::<()>(Err(os_error(ERROR_SERVICE_DOES_NOT_EXIST))).unwrap(),
         None
     );
-    // Uninstall used to take any failure to open the service, such as
-    // access denied, for "not installed" and report success.
     let denied = installed::<()>(Err(os_error(
         windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED,
     )))
@@ -103,7 +101,6 @@ fn only_a_missing_service_counts_as_not_installed() {
 
 #[test]
 fn administrator_rights_are_read_from_the_process_token() {
-    // Either answer is right, depending on how the tests were started.
     is_administrator().unwrap();
 }
 
@@ -115,7 +112,6 @@ fn purge_removes_the_whole_directory() {
     let message = purge_directory(&dir, None).unwrap().unwrap();
     assert!(message.starts_with("removed "));
     assert!(!dir.exists());
-    // Purging what is already gone is not an error.
     assert_eq!(purge_directory(&dir, None).unwrap(), None);
 }
 
@@ -136,7 +132,6 @@ fn removing_contents_keeps_only_the_running_executable() {
     tree(&dir);
     let exe = dir.join("compass.exe");
     fs::write(&exe, "exe").unwrap();
-    // Identity comparison: a differently cased path still names it.
     let keep = PathBuf::from(exe.to_string_lossy().to_uppercase());
     remove_contents(&dir, Some(&keep)).unwrap();
     let left: Vec<_> = fs::read_dir(&dir)
@@ -166,7 +161,6 @@ fn purge_does_not_follow_junctions_out_of_the_directory() {
         "could not create test junction: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // Also a junction directly in the purged directory.
     let top_junction = dir.join("top-link");
     let output = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
@@ -181,8 +175,6 @@ fn purge_does_not_follow_junctions_out_of_the_directory() {
     assert!(outside.join("keep.txt").is_file());
 }
 
-/// A purged directory that is itself a junction (a user's
-/// `%LOCALAPPDATA%\Compass` pointing elsewhere): only the junction goes.
 #[test]
 fn purge_of_a_junction_removes_only_the_junction() {
     let temp = TempDir::new();
@@ -205,7 +197,6 @@ fn purge_of_a_junction_removes_only_the_junction() {
     assert!(fs::symlink_metadata(&dir).is_err());
     assert!(outside.join("logs").is_dir());
     assert!(outside.join("index.db").is_file());
-    // A dangling junction is removed as well.
     let dangling = temp.0.join("dangling");
     let gone = temp.0.join("gone");
     fs::create_dir_all(&gone).unwrap();

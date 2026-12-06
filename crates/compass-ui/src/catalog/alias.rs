@@ -1,30 +1,14 @@
-//! Execution aliases: the `*.exe` stubs under
-//! `%LOCALAPPDATA%\Microsoft\WindowsApps` (and its per-package folders) that
-//! start a packaged app. Each is a reparse point
-//! (`IO_REPARSE_TAG_APPEXECLINK`) whose data names the app's package family
-//! and AUMID, so an alias is tied to its app by that data, never by name.
-
-/// `IO_REPARSE_TAG_APPEXECLINK` (checked against the SDK's in a test).
 pub const APP_EXEC_LINK_TAG: u32 = 0x8000_001B;
-/// The version of the data the parser understands.
 const VERSION: u32 = 3;
 
-/// An alias and what it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Alias {
     pub path: String,
     pub package_family: String,
     pub aumid: String,
-    /// The executable it starts, inside the package.
     pub target: String,
 }
 
-/// The package family, AUMID and target of an `FSCTL_GET_REPARSE_POINT`
-/// answer, or `None` if it is not a version-3 app execution link.
-///
-/// Layout: the tag (u32), the data length (u16), a reserved u16, then the
-/// data: the version (u32) and NUL-terminated UTF-16 strings, the package
-/// family, the AUMID, the target and (version 3) the application type.
 pub fn parse(buffer: &[u8]) -> Option<(String, String, String)> {
     let u32_at = |at: usize| -> Option<u32> {
         Some(u32::from_le_bytes(buffer.get(at..at + 4)?.try_into().ok()?))
@@ -54,14 +38,11 @@ pub fn parse(buffer: &[u8]) -> Option<(String, String, String)> {
     Some((package_family, aumid, target))
 }
 
-/// Every alias in `folder` and its immediate subfolders. An alias that
-/// cannot be read is noted in `problems` and skipped.
 #[cfg(windows)]
 pub fn read_all(folder: &std::path::Path, problems: &mut Vec<String>) -> Vec<Alias> {
     let mut found = Vec::new();
     let mut folders = vec![folder.to_path_buf()];
     let Ok(entries) = std::fs::read_dir(folder) else {
-        // No aliases folder: no packaged apps with aliases.
         return found;
     };
     for entry in entries.flatten() {
@@ -88,7 +69,6 @@ pub fn read_all(folder: &std::path::Path, problems: &mut Vec<String>) -> Vec<Ali
                     aumid,
                     target,
                 }),
-                // Another kind of file or reparse point: not an alias.
                 Ok(None) => {}
                 Err(error) => problems.push(format!("alias {}: {error}", path.display())),
             }
@@ -97,7 +77,6 @@ pub fn read_all(folder: &std::path::Path, problems: &mut Vec<String>) -> Vec<Ali
     found
 }
 
-/// The reparse data of `path`, parsed.
 #[cfg(windows)]
 fn read(path: &std::path::Path) -> Result<Option<(String, String, String)>, String> {
     use std::os::windows::ffi::OsStrExt;
@@ -149,7 +128,6 @@ fn read(path: &std::path::Path) -> Result<Option<(String, String, String)>, Stri
             buffer.truncate(returned as usize);
             Ok(parse(&buffer))
         }
-        // ERROR_NOT_A_REPARSE_POINT: a plain executable.
         Err(error)
             if error.code()
                 == windows::Win32::Foundation::ERROR_NOT_A_REPARSE_POINT.to_hresult() =>

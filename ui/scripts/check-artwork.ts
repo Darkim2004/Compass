@@ -1,6 +1,3 @@
-// Checks for the launcher's committed artwork in crates/compass-ui: the tray
-// icons are the regeneration of their SVG, the app icons are what Tauri's
-// build accepts, and both sources render. Run from ui/:  npm run check-artwork
 import { Resvg } from '@resvg/resvg-js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -17,8 +14,6 @@ const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 type Image = { width: number; height: number; colorType: number; depth: number; pixels: Buffer }
 
-// Decodes the PNGs this project commits: 8-bit RGBA, not interlaced. Anything
-// else is an error, since Tauri's build refuses it as an icon as well.
 function decodePng(bytes: Buffer, name: string): Image {
   assert.ok(bytes.subarray(0, 8).equals(SIGNATURE), `${name}: not a PNG`)
   let header: Buffer | undefined
@@ -63,8 +58,6 @@ function decodePng(bytes: Buffer, name: string): Image {
 const pngs = readdirSync(iconsDir).filter((name) => name.endsWith('.png')).sort()
 const isTray = (name: string) => /^tray-\d+\.png$/.test(name)
 
-// Tray icons: regenerated from the SVG and compared by pixels, not bytes, as
-// the compressed stream can differ between Node versions.
 const traySizes = pngs.filter(isTray).map((name) => Number(name.slice(5, -4)))
 assert.ok(traySizes.length > 0, 'icons/tray-<size>.png: no tray icons committed')
 const scratch = mkdtempSync(join(tmpdir(), 'compass-tray-'))
@@ -74,6 +67,7 @@ try {
     [join(here, 'render-icon.cjs'), join(artwork, 'icons-tray-source.svg'), join(scratch, 'tray'), ...traySizes.map(String)],
     { stdio: 'pipe' },
   )
+  // Compared by pixels, not bytes: the compressed stream can differ between Node versions.
   for (const size of traySizes) {
     const name = `icons/tray-${size}.png`
     const committed = decodePng(readFileSync(join(iconsDir, `tray-${size}.png`)), name)
@@ -93,7 +87,6 @@ try {
   rmSync(scratch, { recursive: true, force: true })
 }
 
-// App icons: Tauri compiles in only RGBA PNGs, so every one must be.
 const appSizes: Record<string, number> = { '32x32.png': 32, '64x64.png': 64, '128x128.png': 128, '128x128@2x.png': 256 }
 for (const name of pngs.filter((n) => !isTray(n))) {
   const image = decodePng(readFileSync(join(iconsDir, name)), `icons/${name}`)
@@ -103,7 +96,6 @@ for (const name of pngs.filter((n) => !isTray(n))) {
   else assert.equal(image.width, appSizes[name], `icons/${name}: ${image.width} px does not match its name`)
 }
 
-// icon.ico is what Windows shows for the executable and the shortcut.
 const ico = readFileSync(join(iconsDir, 'icon.ico'))
 assert.equal(ico.readUInt16LE(0), 0, 'icons/icon.ico: reserved field is not 0')
 assert.equal(ico.readUInt16LE(2), 1, 'icons/icon.ico: not an icon (type 1)')
@@ -119,7 +111,6 @@ for (let i = 0; i < count; i++) {
 }
 assert.deepEqual(icoSizes, [16, 24, 32, 48, 64, 256], 'icons/icon.ico: sizes changed')
 
-// Sources: resvg renders them, as the generators do, and they are square.
 for (const name of ['icons-source.svg', 'icons-tray-source.svg']) {
   const { width, height } = new Resvg(readFileSync(join(artwork, name))).render()
   assert.equal(width, height, `${name}: not square (${width}x${height})`)

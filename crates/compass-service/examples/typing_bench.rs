@@ -1,30 +1,9 @@
-//! Replays typing traces keystroke by keystroke and times every search, as
-//! the launcher sends them (`rank`, `fuzzy`, `kind: any`, a limit of 50).
-//!
-//! ```text
-//! cargo run --release -p compass-service --example typing_bench -- [--db PATH] [--pipe] [--rounds N] [--limit N]
-//! ```
-//!
-//! - `--db PATH` loads a saved index (a *copy* of the service's `index.db`:
-//!   opening a store may write to it) and times `SearchIndex::search` in
-//!   this process: the core alone.
-//! - `--pipe` sends each search to the running service (the default pipe,
-//!   or `COMPASS_PIPE_NAME`) and times the whole round trip: connect,
-//!   request, search, reply, parse. One connection per search, as the
-//!   launcher makes.
-//!
-//! Each trace is typed one character at a time; every prefix is a search.
-//! One round is run first and not counted. The report gives percentiles by
-//! query length and overall, the slowest queries, and the best results of
-//! each full query (to check the ranking by eye).
-
 use anyhow::{bail, Context, Result};
 use compass_core::{Entry, SearchRequest, Store};
 use compass_service::{Reply, Request};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-/// What people type into a launcher on a Windows machine, typos included.
 const TRACES: &[&str] = &[
     "notepad",
     "settings",
@@ -48,7 +27,6 @@ const TRACES: &[&str] = &[
     "dsicord",
 ];
 
-/// Query lengths reported together.
 const BUCKETS: &[(usize, usize, &str)] = &[
     (1, 1, "1"),
     (2, 2, "2"),
@@ -101,7 +79,6 @@ fn search_request(query: &str, limit: usize) -> SearchRequest {
     }
 }
 
-/// Every prefix of every trace, in typing order.
 fn keystrokes() -> Vec<String> {
     TRACES
         .iter()
@@ -113,7 +90,6 @@ fn keystrokes() -> Vec<String> {
         .collect()
 }
 
-/// Times of each query over the counted rounds, and its last results.
 #[derive(Default)]
 struct Samples {
     times: BTreeMap<String, Vec<Duration>>,
@@ -153,7 +129,6 @@ fn run(
 }
 
 fn percentile(sorted: &[Duration], fraction: f64) -> Duration {
-    // Nearest rank.
     let rank = ((fraction * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
     sorted[rank - 1]
 }

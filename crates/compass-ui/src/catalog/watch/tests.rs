@@ -1,7 +1,6 @@
 use super::*;
 use std::sync::mpsc;
 
-/// An empty folder of this test's own, removed first if left over.
 fn scratch(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!(
         "compass-ui-watch-{name}-{}-{:?}",
@@ -13,7 +12,6 @@ fn scratch(name: &str) -> PathBuf {
     folder
 }
 
-/// Its names, everything below it included.
 fn names(folder: PathBuf) -> Watched {
     Watched {
         folder,
@@ -26,7 +24,6 @@ fn changed(watching: &mut Notifications, limit: Duration) -> bool {
     matches!(watching.wait(limit), Waited::Changed)
 }
 
-/// The event of slot `at`'s live read.
 fn event(watching: &mut Notifications, at: usize) -> HANDLE {
     watching.slots[at]
         .live
@@ -36,13 +33,10 @@ fn event(watching: &mut Notifications, at: usize) -> HANDLE {
         .event
 }
 
-/// Who the folder slot `at`'s live read watches is. (Handle values say
-/// nothing: Windows reuses them.)
 fn watches(watching: &mut Notifications, at: usize) -> Option<Identity> {
     watching.slots[at].live.as_mut()?.request().identity()
 }
 
-/// Who is under the name `folder` now.
 fn there(folder: &Path) -> Option<Identity> {
     match named(folder) {
         Named::Folder(identity) => Some(identity),
@@ -50,8 +44,6 @@ fn there(folder: &Path) -> Option<Identity> {
     }
 }
 
-/// A watcher of `folders`, once its watches are open, and the times of
-/// its rebuilds.
 fn watcher(folders: Vec<Watched>, timing: Timing) -> mpsc::Receiver<Instant> {
     let (sender, changes) = mpsc::channel();
     let (opened, open) = mpsc::channel();
@@ -81,7 +73,6 @@ fn a_change_is_kept_while_a_missing_folder_is_looked_for_again() {
     let mut watching = Notifications::open(&folders);
     assert!(watching.incomplete());
     std::fs::write(watched.join("app.lnk"), b"x").unwrap();
-    // Signalled, and not yet seen by a wait.
     let handle = event(&mut watching, 0);
     // SAFETY: a valid event of `watching`.
     assert_eq!(
@@ -103,7 +94,6 @@ fn a_folder_watched_late_is_a_change_and_is_then_watched() {
     let early = root.join("early");
     let late = root.join("late");
     std::fs::create_dir(&early).unwrap();
-    // Siblings: a change in `late` cannot wake the watch of `early`.
     let folders = [names(early), names(late.clone())];
     let mut watching = Notifications::open(&folders);
     assert!(watching.slots[1].live.is_none(), "not there yet");
@@ -111,7 +101,6 @@ fn a_folder_watched_late_is_a_change_and_is_then_watched() {
     std::fs::write(late.join("app.lnk"), b"x").unwrap();
     watching.look_again(&folders);
     assert!(!watching.incomplete());
-    // The shortcut came while the folder was not watched.
     assert!(
         changed(&mut watching, Duration::ZERO),
         "a change to catch up"
@@ -136,7 +125,6 @@ fn a_watched_folder_deleted_is_a_change_and_is_looked_for_again() {
     std::fs::remove_dir(&folder).unwrap();
     assert!(changed(&mut watching, Duration::from_secs(10)));
     assert!(watching.incomplete(), "its watch is given up");
-    // Nothing to wait on: the time passes all the same.
     let before = Instant::now();
     assert!(!changed(&mut watching, Duration::from_millis(100)));
     assert!(before.elapsed() >= Duration::from_millis(100));
@@ -148,9 +136,6 @@ fn a_watched_folder_deleted_is_a_change_and_is_looked_for_again() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A folder renamed away, left in place, and made anew under its name
-/// is watched anew at the next check, and that is a change (issue
-/// #117); a folder beside it keeps its watch and the change it holds.
 #[test]
 fn a_folder_replaced_under_its_name_is_watched_anew() {
     let root = scratch("replaced");
@@ -164,7 +149,6 @@ fn a_folder_replaced_under_its_name_is_watched_anew() {
 
     std::fs::rename(&programs, root.join("Programs.old")).unwrap();
     std::fs::create_dir(&programs).unwrap();
-    // A change beside it, not yet seen by a wait.
     std::fs::write(desktop.join("doc.txt"), b"x").unwrap();
     let beside = event(&mut watching, 1);
     // SAFETY: a valid event of `watching`.
@@ -177,7 +161,6 @@ fn a_folder_replaced_under_its_name_is_watched_anew() {
     assert_eq!(watches(&mut watching, 0), there(&programs));
     assert_ne!(watches(&mut watching, 0), old);
     assert!(std::mem::take(&mut watching.got), "a change");
-    // The folder beside keeps its read, and the change it holds.
     let beside = event(&mut watching, 1);
     // SAFETY: as above; a zero timeout only tests it.
     assert_eq!(unsafe { WaitForSingleObject(beside, 0) }, WAIT_OBJECT_0);
@@ -189,7 +172,6 @@ fn a_folder_replaced_under_its_name_is_watched_anew() {
         "the new folder is the one watched"
     );
 
-    // Renamed away and not made anew: no longer watched.
     std::fs::rename(&programs, root.join("Programs.older")).unwrap();
     watching.look_again(&folders);
     assert!(watching.slots[0].live.is_none());
@@ -198,9 +180,6 @@ fn a_folder_replaced_under_its_name_is_watched_anew() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A read given up that Windows has yet to end holds up neither the
-/// other folders nor a later watch of its own folder; only replacing
-/// that folder a second time waits for it (issue #117).
 #[test]
 fn a_read_given_up_and_still_in_flight_holds_up_nothing_else() {
     let root = scratch("retired");
@@ -209,7 +188,6 @@ fn a_read_given_up_and_still_in_flight_holds_up_nothing_else() {
     std::fs::create_dir(&desktop).unwrap();
     let folders = [names(programs.clone()), names(desktop.clone())];
     let mut watching = Notifications::open(&folders);
-    // Its read will not seem to end: as a driver may leave it.
     watching.slots[0].live.as_mut().unwrap().request().held = true;
     let replace = |name: &str| {
         std::fs::rename(&programs, root.join(name)).unwrap();
@@ -223,18 +201,14 @@ fn a_read_given_up_and_still_in_flight_holds_up_nothing_else() {
     assert_eq!(watches(&mut watching, 0), second, "watched anew");
     while changed(&mut watching, Duration::ZERO) {}
 
-    // A change beside it is followed.
     std::fs::write(desktop.join("app.lnk"), b"x").unwrap();
     assert!(changed(&mut watching, Duration::from_secs(10)));
-    // So is one in the new folder.
     std::fs::write(programs.join("app.lnk"), b"x").unwrap();
     assert!(changed(&mut watching, Duration::from_secs(10)));
 
-    // Replaced again: the second read waits for the first to end.
     replace("Programs.older");
     watching.look_again(&folders);
     assert_eq!(watches(&mut watching, 0), second, "not replaced yet");
-    // Replacing the folder beside it still works meanwhile.
     std::fs::rename(&desktop, root.join("Desktop.old")).unwrap();
     std::fs::create_dir(&desktop).unwrap();
     watching.look_again(&folders);
@@ -244,7 +218,6 @@ fn a_read_given_up_and_still_in_flight_holds_up_nothing_else() {
         "the other folder rebinds"
     );
 
-    // Once the first read ends, the folder is watched anew.
     watching.slots[0].retired.as_mut().unwrap().request().held = false;
     watching.look_again(&folders);
     assert_eq!(watches(&mut watching, 0), there(&programs));
@@ -261,12 +234,10 @@ fn a_failed_wait_gives_up_the_failing_read_and_keeps_the_others() {
     std::fs::create_dir(&other).unwrap();
     let folders = [names(root.clone()), names(other)];
     let mut watching = Notifications::open(&folders);
-    // Without SYNCHRONIZE access, waiting on it fails.
     // SAFETY: no pointer arguments; closed below.
     let unwaitable =
         unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, std::process::id()) }
             .unwrap();
-    // The wait waits on it in place of the read's event.
     watching.slots[1].live.as_mut().unwrap().request().wait_on = Some(unwaitable);
     assert!(changed(&mut watching, Duration::ZERO), "a lost watch");
     assert!(
@@ -282,9 +253,6 @@ fn a_failed_wait_gives_up_the_failing_read_and_keeps_the_others() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A read that cannot be re-armed is given up even while its folder
-/// has a read given up before still in flight, since nothing of it is
-/// in flight: the folder is then watched anew, not left dormant.
 #[test]
 fn a_read_that_cannot_be_rearmed_is_replaced_whatever_is_still_in_flight() {
     let root = scratch("unarmable");
@@ -299,7 +267,6 @@ fn a_read_that_cannot_be_rearmed_is_replaced_whatever_is_still_in_flight() {
     assert!(watching.slots[0].retired.is_some());
     while changed(&mut watching, Duration::ZERO) {}
 
-    // The new read ends, and its re-arm fails.
     watching.slots[0].live.as_mut().unwrap().request().unarmable = true;
     std::fs::write(programs.join("app.lnk"), b"x").unwrap();
     assert!(changed(&mut watching, Duration::from_secs(10)));
@@ -318,9 +285,6 @@ fn a_read_that_cannot_be_rearmed_is_replaced_whatever_is_still_in_flight() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The check comes every `retry` even while changes never stop: a
-/// folder replaced under its name is not left unwatched by a busy
-/// sibling (issue #117).
 #[test]
 fn the_check_is_never_put_off_by_changes() {
     let timing = Timing {
@@ -340,7 +304,6 @@ fn the_check_is_never_put_off_by_changes() {
         }
         rebuilds += usize::from(due.rebuild);
         assert!(schedule.limit(now) <= timing.retry);
-        // A change every 50 ms, under the settling time.
         schedule.changed(now);
         now += Duration::from_millis(50);
     }
@@ -372,7 +335,6 @@ fn a_burst_then_quiet_asks_for_a_rebuild_and_the_second_one() {
         start + timing.retry - (settled + timing.again),
         "then only the check"
     );
-    // A late open: the catch-up comes `again` later.
     let mut late = Schedule::new(start, timing);
     late.opened_late(start);
     assert!(!late.due(start + timing.again / 2).rebuild);
@@ -380,10 +342,6 @@ fn a_burst_then_quiet_asks_for_a_rebuild_and_the_second_one() {
     assert!(!late.due(start + timing.again).rebuild, "once");
 }
 
-/// The catch-up after a late open comes on time even while changes
-/// never let a burst settle (a document saved on a desktop every
-/// second), since what was made before the open has no change of its
-/// own (issue #117).
 #[test]
 fn the_catch_up_after_a_late_open_is_never_put_off_by_changes() {
     let start = Instant::now();
@@ -415,8 +373,6 @@ fn a_watched_folder_deleted_or_back_asks_for_both_rebuilds() {
     };
     let changes = watcher(vec![names(folder.clone())], timing);
     let wait = Duration::from_secs(10);
-    // The receiver may run late: the times are the callbacks' own. A
-    // timed wait may end a timer tick early.
     let apart = timing.again - Duration::from_millis(50);
     std::fs::remove_dir(&folder).unwrap();
     let first = changes.recv_timeout(wait).expect("a rebuild once deleted");
@@ -426,7 +382,6 @@ fn a_watched_folder_deleted_or_back_asks_for_both_rebuilds() {
         changes.recv_timeout(Duration::from_millis(500)).is_err(),
         "and no third while it is missing"
     );
-    // Back with a shortcut already in it, found by the next look.
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("app.lnk"), b"x").unwrap();
     let third = changes.recv_timeout(wait).expect("a rebuild once back");
@@ -444,8 +399,6 @@ fn a_burst_of_changes_asks_for_a_rebuild_and_a_second_one_later() {
     ));
     let below = folder.join("Programs");
     std::fs::create_dir_all(&below).unwrap();
-    // Names only: a folder's write time, reported late or not at all,
-    // would make the count of rebuilds a matter of timing.
     let timing = Timing {
         settle: Duration::from_millis(300),
         again: Duration::from_millis(1500),
@@ -458,7 +411,6 @@ fn a_burst_of_changes_asks_for_a_rebuild_and_a_second_one_later() {
                 subtree: true,
                 writes: false,
             },
-            // Not there: left out, the rest is still watched.
             Watched {
                 folder: folder.join("missing"),
                 subtree: false,
@@ -473,15 +425,12 @@ fn a_burst_of_changes_asks_for_a_rebuild_and_a_second_one_later() {
     }
     let wait = Duration::from_secs(10);
     changes.recv_timeout(wait).expect("a rebuild was asked for");
-    // The burst was one change; the second rebuild comes `again` later.
     assert!(changes.recv_timeout(Duration::from_millis(800)).is_err());
     changes.recv_timeout(wait).expect("the second rebuild");
     assert!(
         changes.recv_timeout(Duration::from_millis(2500)).is_err(),
         "and no third"
     );
-    // A later change asks again; one before the second rebuild is
-    // still seen, and starts over.
     std::fs::remove_file(below.join("app 0.lnk")).unwrap();
     changes
         .recv_timeout(wait)
@@ -505,7 +454,6 @@ fn a_shortcut_edited_in_place_asks_for_a_rebuild_where_writes_are_watched() {
     std::fs::create_dir_all(&below).unwrap();
     let edited = below.join("app.lnk");
     std::fs::write(&edited, b"a target").unwrap();
-    // Outlast the late report of the folder's write time.
     thread::sleep(Duration::from_secs(3));
     let timing = Timing {
         settle: Duration::from_millis(300),
@@ -524,7 +472,6 @@ fn a_shortcut_edited_in_place_asks_for_a_rebuild_where_writes_are_watched() {
     let names_only = watching(false);
     thread::sleep(Duration::from_millis(500));
     assert!(with_writes.try_recv().is_err(), "nothing changed yet");
-    // Same name, new content: a new target or new arguments.
     std::fs::write(&edited, b"another target").unwrap();
     with_writes
         .recv_timeout(Duration::from_secs(10))

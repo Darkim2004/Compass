@@ -1,26 +1,3 @@
-# Install, check and remove the Compass setup program. Only on a disposable
-# machine (a CI runner, the test VM), from an elevated session: the setup
-# installs a LocalSystem service and changes the machine PATH.
-#
-#   scripts\setup-test.ps1 -Setup <Compass_<version>_x64-setup.exe> -Disposable
-#
-# The service indexes a fixture folder only: config.json is written before
-# the setup runs, and the setup keeps it. In order:
-# - a silent install: the service runs from %ProgramFiles%\Compass and starts
-#   automatically, the folder is on the machine PATH, the Installed apps entry
-#   and the all-users shortcut (AppUserModelID dev.compass.launcher) exist, the
-#   installed CLI finds a fixture file, and `compass service install` and
-#   `uninstall` refuse the setup's installation;
-# - the installed launcher, started by the installing account, writes its HKCU
-#   startup entry;
-# - the same setup again (an upgrade's steps): the running launcher is closed,
-#   the service resumes from its saved index, the startup entry is kept;
-# - the same setup with compass.exe held open: it exits with code 2, records
-#   no new version in the Installed apps entry and starts the service again;
-#   run again with the file free, it completes;
-# - a silent uninstall: the service, the files, the PATH entry, the Installed
-#   apps entry, the shortcut and the startup entry are gone, and
-#   %ProgramData%\Compass is kept.
 param(
     [Parameter(Mandatory = $true)][string]$Setup,
     [switch]$Disposable
@@ -31,8 +8,6 @@ $serviceName = 'CompassIndexService'
 $installDir = Join-Path $env:ProgramFiles 'Compass'
 $dataDir = Join-Path $env:ProgramData 'Compass'
 $log = Join-Path $dataDir 'logs\service.log'
-# The service's line for a start that resumed every volume it has
-# (`resumed 1 of 1 volumes from the saved index ...`).
 $resumedAll = 'resumed (\d+) of \1 volumes from the saved index'
 $cli = Join-Path $installDir 'compass.exe'
 $launcher = Join-Path $installDir 'compass-ui.exe'
@@ -54,7 +29,6 @@ if ((Get-Service $serviceName -ErrorAction SilentlyContinue) -or (Test-Path $ins
 
 function Step([string]$text) { Write-Output "-- $text" }
 
-# Polls $condition until it returns a true value; returns the seconds waited.
 function Wait-Until([string]$what, [int]$seconds, [scriptblock]$condition) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while (-not (& $condition)) {
@@ -73,12 +47,10 @@ function Invoke-Setup([string[]]$arguments, [int]$expected = 0) {
     Assert ($process.ExitCode -eq $expected) "the setup exited with code $($process.ExitCode), not $expected"
 }
 
-# A value of the Installed apps entry, or $null.
 function Get-EntryValue([string]$name) {
     (Get-ItemProperty -LiteralPath $uninstallKey -Name $name -ErrorAction SilentlyContinue).$name
 }
 
-# Waits for the service to run in a process other than $before.
 function Wait-Restarted([string]$what, $before) {
     Wait-Until $what 60 {
         $now = Get-CompassService
@@ -86,8 +58,6 @@ function Wait-Restarted([string]$what, $before) {
     }
 }
 
-# Runs the installed CLI; returns its exit code, its standard output and
-# everything it printed.
 function Invoke-Cli([string[]]$arguments) {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -119,18 +89,15 @@ function Get-StartupEntry {
     (Get-ItemProperty -LiteralPath $runKey -Name $startupValue -ErrorAction SilentlyContinue).$startupValue
 }
 
-# Callers wrap it in @(): a single process comes back as itself, and Windows
-# PowerShell 5.1 gives a CIM instance no Count.
+# Callers wrap it in @(): Windows PowerShell 5.1 gives a single CIM instance no Count.
 function Get-LauncherProcess {
     @(Get-CimInstance Win32_Process -Filter "Name='compass-ui.exe'" | Where-Object { $_.ExecutablePath -ieq $launcher })
 }
 
-# The service's log lines, or none before it has written one.
 function Get-ServiceLog {
     if (Test-Path -LiteralPath $log) { @(Get-Content -LiteralPath $log) } else { @() }
 }
 
-# Exit code 0: a match, and the index is complete.
 function Wait-Complete([string]$what) {
     Wait-Until $what 300 { (Invoke-Cli @('compass-setup-probe', '--json')).Code -eq 0 }
 }
@@ -204,9 +171,7 @@ try {
     Assert (@($lines | Where-Object { $_ -match $resumedAll }).Count -gt $resumed) "the service did not resume from its saved index: $(($lines | Where-Object { $_ -match 'not resuming' }) -join '; ')"
 
     Step 'Setup with a file it cannot replace'
-    # Another program holds compass.exe open without sharing writes, as a
-    # terminal running it or a scan can. The entry is set to an older
-    # version, which a setup that stops while copying must leave as it is.
+    # The entry is set to an older version, which a setup that stops while copying must leave as it is.
     Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayVersion -Value '0.0.0'
     Set-ItemProperty -LiteralPath $uninstallKey -Name CompassVersion -Value '0.0.0'
     $before = (Get-CompassService).ProcessId
@@ -229,9 +194,7 @@ try {
     $null = Wait-Complete 'the index to be complete after the setup'
 
     Step 'Silent uninstall'
-    # As the uninstaller does for itself: run a copy outside the folder, in
-    # place (`_?=`), so that the exit code is the uninstaller's and the copy
-    # can delete uninstall.exe.
+    # A copy run in place (`_?=`): its exit code is the uninstaller's, and it can delete uninstall.exe.
     $copy = Join-Path $fixture 'uninstall.exe'
     Copy-Item -LiteralPath (Join-Path $installDir 'uninstall.exe') $copy
     $process = Start-Process -FilePath $copy -ArgumentList @('/S', "_?=$installDir") -Wait -PassThru

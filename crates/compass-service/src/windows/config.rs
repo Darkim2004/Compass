@@ -1,11 +1,7 @@
-//! Data directory, `config.json`, and the foreground environment overrides.
-
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Resolve a configured path once against the current directory, so that
-/// exclusion and event filtering always compare absolute paths.
 fn absolute(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
@@ -32,9 +28,6 @@ struct ServiceConfig {
     roots: Vec<PathBuf>,
     #[serde(default)]
     exclusions: Vec<PathBuf>,
-    /// Whether the service creates a change journal on an indexed, fixed
-    /// NTFS volume that has none (issue #95). On unless the file says
-    /// otherwise.
     #[serde(default = "create_journals_by_default")]
     create_journals: bool,
 }
@@ -43,7 +36,6 @@ fn create_journals_by_default() -> bool {
     true
 }
 
-/// Without a `config.json`, what a file with no settings in it says.
 impl Default for ServiceConfig {
     fn default() -> Self {
         Self {
@@ -54,28 +46,19 @@ impl Default for ServiceConfig {
     }
 }
 
-/// What `config.json` (and the foreground overrides) configure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Settings {
     pub(super) roots: Roots,
     pub(super) exclusions: Vec<PathBuf>,
-    /// See `ServiceConfig::create_journals`.
     pub(super) create_journals: bool,
 }
 
-/// What is to be indexed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Roots {
-    /// These roots, whether their drives are connected or not.
     Listed(Vec<PathBuf>),
-    /// Every fixed drive, as drives are connected and removed (issue #94).
     FixedDrives,
 }
 
-/// The settings of `config.json` in `dir` (plus the environment overrides
-/// in foreground mode), with absolute roots and exclusions. Without
-/// configured roots, foreground mode indexes the current directory and the
-/// service every fixed drive.
 pub(super) fn configured_settings(dir: &Path, foreground: bool) -> Result<Settings> {
     let config = load_config(dir, foreground)?;
     let create_journals = config.create_journals;

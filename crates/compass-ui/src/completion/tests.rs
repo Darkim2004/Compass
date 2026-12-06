@@ -49,13 +49,11 @@ fn completed(text: &str) -> Option<String> {
 fn flag_names_in_the_tables_order() {
     assert_eq!(completed(":mo").as_deref(), Some("dified "));
     assert_eq!(completed("report --ty").as_deref(), Some("pe "));
-    // A prefix of several: the first in the table, the bar's name first.
     assert_eq!(completed(":c").as_deref(), Some("ase "));
     assert_eq!(completed(":").as_deref(), Some("type "));
     assert_eq!(completed(":e").as_deref(), Some("xact "));
     assert_eq!(completed(":un").as_deref(), Some("der "));
     assert_eq!(completed(":no").as_deref(), Some("-fuzzy "));
-    // A whole name, or no flag at all, has nothing to add.
     assert_eq!(completed(":type"), None);
     assert_eq!(completed(":)"), None);
     assert_eq!(completed("report"), None);
@@ -68,7 +66,6 @@ fn values_used_before_come_first() {
     sources.recent.insert("type", strings(&["pdf"]));
     assert_eq!(complete_with(":type p", &sources).as_deref(), Some("df"));
     assert_eq!(complete_with(":type ", &sources).as_deref(), Some("pdf"));
-    // The last of a list, skipping what it already holds.
     assert_eq!(
         complete_with(":type pdf,p", &sources).as_deref(),
         Some("ng")
@@ -80,7 +77,6 @@ fn values_used_before_come_first() {
     sources.recent.insert("kind", strings(&["folder", "bogus"]));
     assert_eq!(complete_with(":kind f", &sources).as_deref(), Some("older"));
     assert_eq!(complete_with(":kind b", &sources), None);
-    // Nothing to suggest for the other value flags.
     assert_eq!(completed(":size >1"), None);
 }
 
@@ -89,13 +85,10 @@ fn folders_under_the_typed_parent() {
     assert_eq!(completed(":in C:\\U").as_deref(), Some("sers"));
     assert_eq!(completed(":in c:\\pro").as_deref(), Some("jects"));
     assert_eq!(completed(":in ~\\Doc").as_deref(), Some("uments"));
-    // A space would end an unquoted value; inside quotes it is fine.
     assert_eq!(completed(":in C:\\Prog"), None);
     assert_eq!(completed(":in \"C:\\Prog").as_deref(), Some("ram Files"));
-    // A parent that does not exist, or is not listed in time.
     assert_eq!(completed(":in D:\\x"), None);
     assert_eq!(completed(":in "), None);
-    // Folders used before come first, expanded `~` included.
     let mut sources = fixed();
     sources
         .recent

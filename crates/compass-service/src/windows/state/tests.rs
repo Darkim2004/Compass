@@ -12,7 +12,6 @@ fn denied(path: &str) -> Condition {
     .with_path(path)
 }
 
-/// A full scan of a state that has no units, which found `conditions`.
 fn finished(complete: bool, conditions: Vec<Condition>) -> FullScan {
     FullScan {
         index: new_index_cell(SearchIndex::new(vec![entry("C:\\w\\a.txt")])),
@@ -30,7 +29,6 @@ fn finished(complete: bool, conditions: Vec<Condition>) -> FullScan {
     }
 }
 
-/// The state as though a complete scan had been published.
 fn scanned(state: &mut State) {
     state.scans.insert(
         String::new(),
@@ -41,7 +39,6 @@ fn scanned(state: &mut State) {
     );
 }
 
-/// A scan that covered everything but `unreadable`.
 fn denied_to(unreadable: Vec<Condition>) -> FullScan {
     FullScan {
         unreadable,
@@ -83,8 +80,6 @@ fn path_issues_clear_when_the_path_is_indexed_or_removed() {
 
 #[test]
 fn only_reading_a_denied_folder_again_settles_it() {
-    // Issue #51: a journal record about the folder reads its own
-    // metadata, not what is in it.
     let folder = Entry {
         is_dir: true,
         ..entry("C:\\w\\private")
@@ -100,8 +95,6 @@ fn only_reading_a_denied_folder_again_settles_it() {
     assert!(!state.complete());
     assert_eq!(state.recovery().len(), 2);
 
-    // Read again in full: everything under it is settled, and what is
-    // still wrong is reported again.
     let mut delta = Delta::default();
     delta.rescanned(Path::new("C:\\w\\private"));
     delta.upsert(folder);
@@ -123,14 +116,12 @@ fn a_resumed_index_gets_its_unreadable_paths_back() {
         Some(42),
         vec![
             denied("C:\\w\\private"),
-            // Not a path condition: dropped.
             Condition::warning(code::SCAN_ACCESS_DENIED, "no path"),
         ],
         &[String::new()],
     );
     state.set_issue(REPLAY_ISSUE, None);
     let response = state.query(&SearchRequest::default()).unwrap();
-    // As incomplete as it was saved, but not indexing, and resumable.
     assert!(!response.complete && !response.indexing);
     assert_eq!(response.conditions, [denied("C:\\w\\private")]);
     assert!(!state.needs_full_scan());
@@ -149,7 +140,6 @@ fn a_loading_state_answers_as_incomplete_until_the_cache_is_published() {
     state.publish_cached(SearchIndex::new(vec![entry("C:\\w\\a.txt")]));
     let response = state.query(&SearchRequest::default()).unwrap();
     assert_eq!(response.entries.len(), 1);
-    // Still incomplete: no scan has confirmed the cache yet.
     assert!(!response.complete);
     assert!(response.warnings.is_empty() && response.conditions.is_empty());
 }
@@ -168,7 +158,6 @@ fn replies_are_indexing_while_the_index_changes_on_its_own_and_not_for_a_lasting
     state.begin_full_scan();
     assert!(indexing(&state));
     state.finish_full_scan(denied_to(vec![denied("C:\\w\\private")]));
-    // A folder that cannot be read: incomplete, but nothing is under way.
     let response = state.query(&SearchRequest::default()).unwrap();
     assert!(!response.complete && !response.indexing);
     assert_eq!(codes(&response.conditions), [code::SCAN_ACCESS_DENIED]);
@@ -177,8 +166,6 @@ fn replies_are_indexing_while_the_index_changes_on_its_own_and_not_for_a_lasting
     assert!(indexing(&state));
 }
 
-/// `complete` is: not indexing, the last scan complete, and no
-/// condition of severity warning or above that is not the store's.
 #[test]
 fn completeness_is_derived_from_indexing_the_scan_and_the_conditions() {
     let path_issue = |state: &mut State| {
@@ -225,7 +212,6 @@ fn completeness_is_derived_from_indexing_the_scan_and_the_conditions() {
                         );
                         assert_eq!(response.indexing, indexing, "{case}");
                         assert_eq!(response.complete, !indexing && !with_path_issue, "{case}");
-                        // The relation, from the list itself.
                         let gap = response.conditions.iter().any(is_gap);
                         assert_eq!(response.complete, !indexing && !gap, "{case}");
                         assert_eq!(state.status().complete, response.complete, "{case}");
@@ -255,7 +241,6 @@ fn a_failing_store_is_reported_but_leaves_the_index_complete() {
         [code::STORE_WRITE_FAILED, code::STORE_CORRUPT]
     );
     assert!(!state.needs_full_scan());
-    // A full scan does not settle the store's conditions.
     state.finish_full_scan(finished(true, Vec::new()));
     assert_eq!(state.conditions().len(), 2);
 }
@@ -263,12 +248,10 @@ fn a_failing_store_is_reported_but_leaves_the_index_complete() {
 #[test]
 fn only_conditions_a_scan_can_settle_ask_for_reconciliation() {
     let mut state = State::new(vec![entry("C:\\w\\a.txt")]);
-    // No full scan has completed yet.
     assert!(state.needs_full_scan());
     scanned(&mut state);
     assert!(!state.needs_full_scan());
 
-    // The store is retried on its own, and a replay is under way.
     state.set_issue(
         PERSIST_ISSUE,
         Some(Condition::warning(
@@ -282,7 +265,6 @@ fn only_conditions_a_scan_can_settle_ask_for_reconciliation() {
     );
     assert!(!state.complete());
     assert!(!state.needs_full_scan());
-    // Notices describe policy, not a gap.
     state.set_issue(
         "non-unicode:c:",
         Some(Condition::info(code::SCAN_NON_UNICODE, "skipped 2 entries")),
@@ -313,9 +295,6 @@ fn only_conditions_a_scan_can_settle_ask_for_reconciliation() {
 
 #[test]
 fn denied_paths_leave_the_index_incomplete_but_resumable() {
-    // A scan that could read everything but folders it was denied:
-    // incomplete for searches, no reason to scan again, and the paths
-    // are its recovery state.
     let mut state = State::new(Vec::new());
     state.finish_full_scan(FullScan {
         unreadable: vec![denied("C:\\w\\private"), denied("C:\\w\\b\\locked")],
@@ -338,8 +317,6 @@ fn denied_paths_leave_the_index_incomplete_but_resumable() {
         ]
     );
 
-    // The same from a delta, after a complete scan; reading the path
-    // later settles it.
     let mut state = State::new(Vec::new());
     state.finish_full_scan(finished(true, Vec::new()));
     let mut delta = Delta::default();
@@ -351,7 +328,6 @@ fn denied_paths_leave_the_index_incomplete_but_resumable() {
     state.apply_delta(delta.finish());
     assert!(state.complete() && state.recovery().is_empty());
 
-    // Anything else outstanding asks for a scan as before.
     let mut delta = Delta::default();
     delta.issue(Path::new("C:\\w\\y"), denied("C:\\w\\y"));
     state.apply_delta(delta.finish());
@@ -374,13 +350,11 @@ fn denied_paths_leave_the_index_incomplete_but_resumable() {
     });
     assert!(state.needs_full_scan());
 
-    // An interrupted scan, or none yet, names no cause: due at once.
     let mut state = State::new(Vec::new());
     state.finish_full_scan(finished(false, Vec::new()));
     assert!(state.needs_full_scan());
 }
 
-/// Units `c:/` (root `C:\w`) and `e:/` (root `E:\`).
 fn two_units() -> Vec<Unit> {
     let unit = |key: &str, volume: &str, root: &str| Unit {
         key: key.into(),
@@ -390,7 +364,6 @@ fn two_units() -> Vec<Unit> {
     vec![unit("c:/", "C:\\", "C:\\w"), unit("e:/", "E:\\", "E:\\")]
 }
 
-/// A scan of the units `keys` only, which found `conditions` on each.
 fn scan_of(keys: &[&str], conditions: Vec<Condition>) -> FullScan {
     FullScan {
         scanned: keys
@@ -437,8 +410,6 @@ fn a_departed_unit_leaves_silently_and_a_missing_root_asks_for_no_scan() {
         Some(Condition::error(code::JOURNAL_READ_FAILED, "gone")),
     );
     assert_eq!(due_units(&state), ["e:/"]);
-    // Its files known by ID, with no journal to say which volume that
-    // is (one dropped before it left).
     let volume = {
         let mut index = write_index(&state.search);
         let volume = index.add_volume("E:\\", 5);
@@ -446,7 +417,6 @@ fn a_departed_unit_leaves_silently_and_a_missing_root_asks_for_no_scan() {
         volume
     };
 
-    // An automatic drive: gone without a trace, and nothing is due.
     assert_eq!(state.depart(&units[1], None, Vec::new()), 2);
     let paths: Vec<String> = state.index().active_entries().map(|e| e.path).collect();
     assert_eq!(paths, ["C:\\w\\a.txt"]);
@@ -454,8 +424,6 @@ fn a_departed_unit_leaves_silently_and_a_missing_root_asks_for_no_scan() {
     assert!(state.due().is_empty());
     assert!(state.complete(), "{:?}", state.conditions());
 
-    // A configured root: a warning that keeps the index incomplete and
-    // is not due, not even by a full scan's settling.
     state.arrive(units[1].clone());
     state.finish_full_scan(FullScan {
         whole: true,
@@ -472,18 +440,14 @@ fn a_departed_unit_leaves_silently_and_a_missing_root_asks_for_no_scan() {
     });
     let codes: Vec<String> = state.conditions().into_iter().map(|c| c.code).collect();
     assert_eq!(codes, [code::SCAN_DRIVE_MISSING]);
-    // With no unit left there is still nothing to scan.
     state.depart(&units[0], None, Vec::new());
     assert!(state.due().is_empty());
 
-    // Back: not missing any more, and to be scanned.
     state.arrive(units[1].clone());
     assert!(state.conditions().is_empty());
     assert_eq!(due_units(&state), ["e:/"]);
 }
 
-/// A unit whose drive changed while it was read is being indexed until
-/// it leaves or a scan of it is published (issue #94).
 #[test]
 fn a_unit_waiting_for_a_drive_probe_is_being_indexed() {
     let units = two_units();
@@ -496,7 +460,6 @@ fn a_unit_waiting_for_a_drive_probe_is_being_indexed() {
     assert!(state.complete() && !state.indexing());
     state.await_probe("e:/");
     assert!(!state.complete() && state.indexing());
-    // A scan that ended unconfirmed again leaves it waiting.
     state.finish_full_scan(FullScan {
         awaiting: vec!["e:/".into()],
         ..scan_of(&["e:/"], Vec::new())
@@ -513,7 +476,6 @@ fn a_unit_waiting_for_a_drive_probe_is_being_indexed() {
 fn what_is_due_and_what_a_scan_settles_go_unit_by_unit() {
     let mut state = State::new(Vec::new());
     state.set_units(two_units());
-    // Neither unit has been scanned.
     assert_eq!(due_units(&state), ["c:/", "e:/"]);
     state.finish_full_scan(FullScan {
         whole: true,
@@ -522,8 +484,6 @@ fn what_is_due_and_what_a_scan_settles_go_unit_by_unit() {
     assert!(state.due().is_empty() && state.complete());
     let full_scan = state.status().last_full_scan_unix;
 
-    // Each kind of gap belongs to its unit: by path, by journal key, by
-    // watched root.
     let mut delta = Delta::default();
     let busy = |path: &str| Condition::warning(code::SCAN_FAILED, "busy").with_path(path);
     delta.issue(Path::new("C:\\w\\busy"), busy("C:\\w\\busy"));
@@ -543,7 +503,6 @@ fn what_is_due_and_what_a_scan_settles_go_unit_by_unit() {
         format!("{JOURNAL_ISSUE}c:/"),
         Some(Condition::warning(code::JOURNAL_UNPLACEABLE, "3 unplaced")),
     );
-    // What belongs to no unit makes every unit due.
     state.set_issue(
         format!("{JOURNAL_ISSUE}f:/"),
         Some(Condition::warning(code::JOURNAL_UNPLACEABLE, "elsewhere")),
@@ -551,8 +510,6 @@ fn what_is_due_and_what_a_scan_settles_go_unit_by_unit() {
     assert!(state.due().all);
     state.set_issue(format!("{JOURNAL_ISSUE}f:/"), None);
 
-    // A scan of `e:/` settles what is on it and leaves `c:/` as it was;
-    // the watch is re-evaluated by the watcher, not by the scan.
     state.finish_full_scan(scan_of(&["e:/"], Vec::new()));
     assert_eq!(due_units(&state), ["c:/", "e:/"]);
     state.set_issue(format!("{WATCH_ISSUE}e:/"), None);
@@ -560,10 +517,8 @@ fn what_is_due_and_what_a_scan_settles_go_unit_by_unit() {
     assert_eq!(state.recovery(), []);
     let codes: Vec<String> = state.conditions().into_iter().map(|c| c.code).collect();
     assert_eq!(codes, [code::JOURNAL_UNPLACEABLE, code::SCAN_FAILED]);
-    // It is not a full scan.
     assert_eq!(state.status().last_full_scan_unix, full_scan);
 
-    // What a scan of a unit finds is that unit's until it is scanned again.
     state.finish_full_scan(scan_of(
         &["c:/"],
         vec![Condition::warning(
@@ -586,13 +541,11 @@ fn a_resumed_unit_is_complete_and_one_not_yet_scanned_is_not() {
     state.publish_cached(SearchIndex::new(vec![entry("C:\\w\\a.txt")]));
     state.resume(Some(42), vec![denied("C:\\w\\private")], &["c:/".into()]);
     state.set_issue(REPLAY_ISSUE, None);
-    // `e:/` is still to be scanned.
     assert_eq!(due_units(&state), ["e:/"]);
     assert!(!state.complete());
     state.begin_full_scan();
     state.finish_full_scan(scan_of(&["e:/"], Vec::new()));
     assert!(state.due().is_empty());
-    // The resumed unit's denied path is still there; only it is missing.
     assert_eq!(state.recovery(), [denied("C:\\w\\private")]);
     assert!(!state.complete() && !state.indexing());
     assert_eq!(state.status().last_full_scan_unix, Some(42));
@@ -667,14 +620,12 @@ fn many_conditions_of_one_code_become_a_few_paths_and_a_count() {
     assert_eq!(rest.severity, Severity::Warning);
     assert_eq!(rest.count as usize, 1000 - MAX_CONDITIONS_PER_CODE);
     assert_eq!(rest.path, None);
-    // Info comes after the warnings.
     assert_eq!(conditions.last().unwrap().code, code::SCAN_NON_UNICODE);
     assert!(!state.complete());
 }
 
 #[test]
 fn conditions_beyond_the_limit_are_counted_instead_of_listed() {
-    // Forty distinct codes: none aggregates, so the reply bound applies.
     let codes: Vec<String> = (0..40).map(|i| format!("test.code_{i}")).collect();
     let many: Vec<Condition> = codes
         .iter()
@@ -692,7 +643,6 @@ fn conditions_beyond_the_limit_are_counted_instead_of_listed() {
     let status = state.status();
     assert_eq!(status.conditions.len(), MAX_REPLY_CONDITIONS);
     assert_eq!(status.warnings.len(), MAX_REPLY_CONDITIONS);
-    // The warning comes first, whatever its source.
     assert_eq!(status.conditions[0].code, code::STORE_WRITE_FAILED);
     let truncated = status.conditions.last().unwrap();
     assert_eq!(truncated.code, code::CONDITIONS_TRUNCATED);

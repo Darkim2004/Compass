@@ -1,6 +1,3 @@
-// Writes the icon lookup (src/icons/manifest.json) and copies the SVGs it can
-// return (public/material-icons/) from the material-icon-theme package.
-// Both outputs are generated and ignored by git. Run: npm run gen-icons
 import { generateManifest } from 'material-icon-theme'
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -11,9 +8,8 @@ const packageDir = join(root, 'node_modules', 'material-icon-theme')
 const manifestFile = join(root, 'src', 'icons', 'manifest.json')
 const outDir = join(root, 'public', 'material-icons')
 
-// The theme maps most source and config extensions through VS Code language
-// ids instead of `fileExtensions`. This table gives the extension -> language
-// id step; the theme's own `fileExtensions` entries win over it.
+// The theme maps most source extensions through VS Code language ids, not its
+// `fileExtensions`; the theme's own `fileExtensions` entries win over this table.
 const EXTENSION_LANGUAGE: Record<string, string> = {
   bash: 'shellscript', zsh: 'shellscript', fish: 'shellscript', sh: 'shellscript',
   bat: 'bat', cmd: 'bat',
@@ -59,11 +55,11 @@ const manifest = generateManifest() as {
 const sorted = (table: IconTable): IconTable =>
   Object.fromEntries(Object.entries(table).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
 
-// Lower-cases the keys; when two keys fold together the one sorted first wins.
 function lowered(table: IconTable): IconTable {
   const out: IconTable = {}
   for (const key of Object.keys(table).sort()) {
     const folded = key.toLowerCase()
+    // When two keys fold together, the one sorted first wins.
     if (!(folded in out)) out[folded] = table[key]
   }
   return out

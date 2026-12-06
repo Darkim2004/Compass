@@ -1,9 +1,3 @@
-# For check-window.mjs (#44): posts WM_SYSCOMMAND with SC_KEYMENU, what a lone
-# Alt press and release makes DefWindowProc send, to the shown launcher window
-# that start.ps1 started, and prints one JSON line with its UI thread's
-# GetGUIThreadInfo flags before and after. GUI_INMENUMODE (0x4) after it means
-# the next key would be swallowed. A window message, not a keystroke: nothing
-# is typed. WM_CANCELMODE then ends any menu mode it entered.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 $launcherPid = [int](Get-Content -LiteralPath (Join-Path $root '.tools\ui-test\ui.pid'))

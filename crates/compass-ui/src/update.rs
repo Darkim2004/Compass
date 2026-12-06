@@ -1,22 +1,3 @@
-//! Updates (issue #88): the launcher looks for a newer release in the update
-//! feed (`compass_service::release::feed_url`), downloads and verifies its
-//! setup program in the background, and offers it from the tray. Installing
-//! waits for the user to choose it: the setup runs as an upgrade in passive
-//! mode (`/P /UPDATE /R`), Windows asks for administrator rights, and the
-//! launcher exits; the setup restarts it.
-//!
-//! Only a copy installed by the setup program (`installed_by_setup`) is
-//! updated in place. Another copy (from `compass service install`, or a
-//! build) is only told that a newer version exists, and the tray item opens
-//! its release page.
-//!
-//! The setup's updater signature is checked against the public key built
-//! into the launcher (`plugins.updater.pubkey` in `tauri.conf.json`) when it
-//! is downloaded and again before it runs, and the signature must name the
-//! version the feed announces (`requireSignedVersion`). A verified download
-//! waits in `%LOCALAPPDATA%\Compass\updates` (the release as the feed gave
-//! it, and the setup), so it survives a restart of the launcher.
-
 use crate::settings;
 use compass_core::condition::code;
 use compass_core::Severity;
@@ -28,34 +9,21 @@ use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
-/// The first automatic check waits this long after the launcher starts, so it
-/// does not compete with the rest of a login.
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
-/// Automatic checks: about once a day while the launcher runs.
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-/// How often the schedule looks at the clock. The wall clock, not a sleep of
-/// a day, so that time spent asleep or hibernated counts.
 const TICK: Duration = Duration::from_secs(60 * 60);
-/// The most a check or a download may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// The cached release (the feed's JSON) and its setup program.
 const RELEASE_FILE: &str = "release.json";
 const SETUP_FILE: &str = "setup.exe";
-/// `ShellExecuteW`'s code when the UAC prompt was declined (`SE_ERR_ACCESSDENIED`).
 const ACCESS_DENIED: i32 = 5;
-/// The folders under `%TEMP%` that started setups are written to.
 const TEMP_PREFIX: &str = "compass-update-";
 
-/// Where the update stands; the tray item shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Phase {
     Idle,
     Checking,
     Downloading(String),
-    /// Downloaded, verified and cached: the tray item installs it.
     Ready(String),
-    /// Newer, but this copy is not the setup's: the tray item opens its
-    /// release page.
     Available(String),
     Installing(String),
 }
@@ -72,12 +40,10 @@ impl Phase {
         }
     }
 
-    /// Whether choosing the item does something now.
     fn enabled(&self) -> bool {
         matches!(self, Phase::Idle | Phase::Ready(_) | Phase::Available(_))
     }
 
-    /// Whether a check, a download or an installation is under way.
     fn busy(&self) -> bool {
         matches!(
             self,
@@ -86,16 +52,12 @@ impl Phase {
     }
 }
 
-/// Who asked for a check: an automatic check that fails is only logged,
-/// while one asked for from the tray always answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Trigger {
     Automatic,
     Manual,
 }
 
-/// Whether an automatic check is due: never checked, a day since the last
-/// one, or a clock that went back.
 fn due(last: Option<SystemTime>, now: SystemTime) -> bool {
     match last {
         None => true,
@@ -105,25 +67,17 @@ fn due(last: Option<SystemTime>, now: SystemTime) -> bool {
     }
 }
 
-/// The launcher's updates, managed as Tauri state.
 pub struct Updates {
     phase: Mutex<Phase>,
     item: MenuItem<Wry>,
-    /// Installed by the setup program: updated in place.
     in_app: bool,
-    /// Checks without being asked (`updates` in the settings, and an
-    /// installed copy).
     automatic: bool,
-    /// `%LOCALAPPDATA%\Compass\updates`.
     cache: Option<PathBuf>,
     last_check: Mutex<Option<SystemTime>>,
-    /// The version last announced, so each is announced once per run.
     announced: Mutex<Option<String>>,
 }
 
 impl Updates {
-    /// The updates of this copy, shown by `item` (the tray menu's update
-    /// item). `automatic` is the `updates` setting.
     pub fn new(item: MenuItem<Wry>, automatic: bool) -> Self {
         let executable = std::env::current_exe().ok();
         let installed_in: Vec<PathBuf> = [
@@ -165,8 +119,6 @@ impl Updates {
         }
     }
 
-    /// Offer an update downloaded by an earlier run, and start the daily
-    /// checks.
     pub fn start(app: &AppHandle) {
         let app = app.clone();
         let spawned = std::thread::Builder::new()
@@ -192,7 +144,6 @@ impl Updates {
         }
     }
 
-    /// The tray item was chosen.
     pub fn choose(app: &AppHandle) {
         let phase = app.state::<Updates>().phase.lock().unwrap().clone();
         match phase {
@@ -217,7 +168,6 @@ impl Updates {
         }
     }
 
-    /// Run `work` off the UI thread: it waits on the network and the disk.
     fn in_background(app: &AppHandle, work: impl FnOnce(&AppHandle, &Updates) + Send + 'static) {
         let app = app.clone();
         let spawned = std::thread::Builder::new()
@@ -234,7 +184,6 @@ impl Updates {
         *self.phase.lock().unwrap() = phase;
     }
 
-    /// Enter `next` unless something is under way; the phase it replaced.
     fn begin(&self, next: Phase) -> Option<Phase> {
         let mut phase = self.phase.lock().unwrap();
         if phase.busy() {
@@ -252,9 +201,6 @@ impl Updates {
         let feed = feed
             .parse()
             .map_err(|error| anyhow::anyhow!("the update feed {feed} is not a URL: {error}"))?;
-        // In the setup's installation, also what its entry records: read at
-        // each check and again just before a setup is started, as another
-        // setup may have run meanwhile.
         let parse = |version: Option<String>| {
             version.and_then(|version| semver::Version::parse(version.trim()).ok())
         };
@@ -277,8 +223,6 @@ impl Updates {
             .build()?)
     }
 
-    /// Offer the update a previous run downloaded, if it is still newer and
-    /// still verifies; otherwise remove it.
     fn restore(&self, app: &AppHandle) {
         let Some(cache) = &self.cache else {
             return;
@@ -318,8 +262,6 @@ impl Updates {
         }
     }
 
-    /// Look for a newer version; download it when this copy is updated in
-    /// place.
     fn check(&self, app: &AppHandle, trigger: Trigger) {
         let Some(previous) = self.begin(Phase::Checking) else {
             return;
@@ -332,7 +274,6 @@ impl Updates {
             Ok(Some(update)) => update,
             Ok(None) => {
                 compass_log::info("updates: Compass is up to date");
-                // A cached update the feed no longer offers was withdrawn.
                 if matches!(previous, Phase::Ready(_)) {
                     self.clear_cache();
                 }
@@ -372,11 +313,9 @@ impl Updates {
             return;
         }
         self.set_phase(Phase::Downloading(version.clone()));
-        // Verified by the plugin before it returns.
         let setup = match tauri::async_runtime::block_on(update.download(|_, _| {}, || {})) {
             Ok(setup) => setup,
             Err(error) => {
-                // An update downloaded earlier stays offered.
                 self.set_phase(previous);
                 self.failed(
                     app,
@@ -405,8 +344,6 @@ impl Updates {
         self.announce(app, &version);
     }
 
-    /// Keep a verified download for the tray item and for the next run: the
-    /// setup first, then the release that names it.
     fn save(&self, update: &Update, setup: &[u8]) -> anyhow::Result<()> {
         let cache = self
             .cache
@@ -437,16 +374,6 @@ impl Updates {
         }
     }
 
-    /// Run the cached setup as an upgrade. On success the process exits here,
-    /// once the setup has started.
-    ///
-    /// The setup is started here, not by the plugin's `Update::install`:
-    /// that runs Tauri's `cleanup_before_exit` (which removes the tray icon
-    /// and clears the resource tables) before it starts the setup, so a
-    /// declined UAC prompt left a launcher with no tray icon still holding the
-    /// hotkey (seen on the VM, 2026-11-24). The plugin still verifies the
-    /// setup (`Update::verify`), and the arguments are the ones it passes in
-    /// passive mode.
     fn install(&self, app: &AppHandle, version: &str) {
         if self.begin(Phase::Installing(version.to_owned())).is_none() {
             return;
@@ -480,9 +407,7 @@ impl Updates {
                 return;
             }
         };
-        // The cached setup must still verify, just before it runs.
         if let Err(error) = update.verify(&setup) {
-            // Download it again later.
             self.clear_cache();
             self.set_phase(Phase::Idle);
             self.failed(
@@ -493,10 +418,10 @@ impl Updates {
             return;
         }
         compass_log::info(&format!("updates: installing Compass {version}"));
+        // Not `Update::install`: it runs `cleanup_before_exit` first, and a
+        // declined UAC prompt then left a launcher with no tray icon.
         match start_setup(version, &setup) {
             Ok(()) => {
-                // The setup ends the remaining launchers and starts the new
-                // one (`/R`).
                 app.cleanup_before_exit();
                 std::process::exit(0);
             }
@@ -515,7 +440,6 @@ impl Updates {
         }
     }
 
-    /// Tell the user about `version` once per run.
     fn announce(&self, app: &AppHandle, version: &str) {
         let mut announced = self.announced.lock().unwrap();
         if announced.as_deref() == Some(version) {
@@ -535,8 +459,6 @@ impl Updates {
         crate::shell::notify(app, Severity::Info, Some(code::UPDATE_AVAILABLE), &message);
     }
 
-    /// A check, a download or an installation failed: said to the user when
-    /// they asked for it, only logged otherwise.
     fn failed(&self, app: &AppHandle, trigger: Trigger, message: &str) {
         match trigger {
             Trigger::Manual => {
@@ -551,28 +473,12 @@ impl Updates {
     }
 }
 
-/// What the setup program's Installed apps entry records
-/// (`compass_service::SetupVersions`), as versions.
 #[derive(Clone, Debug, Default)]
 struct Recorded {
-    /// The version a setup last installed completely (`CompassVersion`).
     completed: Option<semver::Version>,
-    /// `DisplayVersion`, written before a setup has finished.
     displayed: Option<semver::Version>,
 }
 
-/// Whether `release` is offered to a launcher of version `running`.
-///
-/// - It must be newer than the installation: the lower of the launcher's
-///   version and the one a setup last completed. A setup that failed partway
-///   may have replaced the launcher but not the rest (seen on the VM,
-///   2026-11-24): the release it was installing is then no newer than the
-///   launcher, but newer than the installation, and is offered again to
-///   complete it.
-/// - It is never older than the running launcher, nor than `DisplayVersion`:
-///   the template refuses such a setup in passive mode (a downgrade) in
-///   `.onInit`, before any hook runs, so the launcher, which exits once the
-///   setup has started, would not be started again.
 fn offered(running: &semver::Version, recorded: &Recorded, release: &semver::Version) -> bool {
     let installed = recorded
         .completed
@@ -585,11 +491,6 @@ fn offered(running: &semver::Version, recorded: &Recorded, release: &semver::Ver
     release >= floor && release > installed
 }
 
-/// The setup's arguments: passive mode (a progress window, no questions; the
-/// setup can still ask for elevation, which `/S` cannot), an upgrade that
-/// keeps everything (`/UPDATE`), and the launcher started again when it is
-/// done (`/R`), hidden in the tray if this one was (`/ARGS --hidden`). These
-/// are what the plugin passes in passive mode.
 fn setup_parameters(hidden: bool) -> String {
     let mut parameters = String::from("/P /UPDATE /R");
     if hidden {
@@ -599,10 +500,6 @@ fn setup_parameters(hidden: bool) -> String {
     parameters
 }
 
-/// Write the verified setup to a folder of its own under `%TEMP%` and start
-/// it. Windows asks for elevation before it starts (the setup requires
-/// administrator rights), so a declined prompt is an error
-/// (`ACCESS_DENIED`), and nothing has started.
 fn start_setup(version: &str, setup: &[u8]) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -636,13 +533,10 @@ fn start_setup(version: &str, setup: &[u8]) -> std::io::Result<()> {
         return Ok(());
     }
     let _ = std::fs::remove_dir_all(&folder);
-    // ShellExecuteW's codes up to 32 share their values with the Win32
-    // errors they stand for (file not found, access denied, ...).
+    // ShellExecuteW's codes up to 32 share their values with the Win32 errors.
     Err(std::io::Error::from_raw_os_error(result as i32))
 }
 
-/// Remove the setups earlier runs started from `%TEMP%`. One still running
-/// is in use and stays.
 fn remove_started_setups() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;

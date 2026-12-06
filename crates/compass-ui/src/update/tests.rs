@@ -10,19 +10,13 @@ fn a_partly_installed_release_is_offered_again_and_nothing_older() {
             displayed: displayed.cloned(),
         };
     let complete = |at: &semver::Version| recorded(Some(at), Some(at));
-    // An ordinary update, with or without the setup's entry.
     assert!(offered(&v100, &complete(&v100), &v101));
     assert!(offered(&v100, &Recorded::default(), &v101));
     assert!(!offered(&v101, &complete(&v101), &v101));
     assert!(!offered(&v101, &Recorded::default(), &v101));
-    // A setup of 1.0.1 replaced the launcher, then failed while copying
-    // (both values still 1.0.0) or in its service step (DisplayVersion
-    // already 1.0.1): the same release completes it.
     assert!(offered(&v101, &complete(&v100), &v101));
     assert!(offered(&v101, &recorded(Some(&v100), Some(&v101)), &v101));
     assert!(offered(&v101, &complete(&v100), &v102));
-    // Never a downgrade of the launcher, nor below DisplayVersion, which
-    // the setup would refuse before any hook runs.
     assert!(!offered(&v102, &complete(&v100), &v101));
     assert!(!offered(&v101, &complete(&v101), &v100));
     assert!(!offered(&v100, &recorded(Some(&v100), Some(&v102)), &v101));
@@ -60,7 +54,6 @@ fn the_tray_item_says_what_choosing_it_does() {
     for (phase, label, enabled) in cases {
         assert_eq!(phase.label(), label);
         assert_eq!(phase.enabled(), enabled, "{phase:?}");
-        // Exactly the phases that cannot be chosen are under way.
         assert_eq!(phase.busy(), !enabled, "{phase:?}");
     }
 }
@@ -71,8 +64,6 @@ fn updater_config() -> serde_json::Value {
     config["plugins"]["updater"].clone()
 }
 
-/// A minisign key or signature as the updater stores it: base64 of the
-/// minisign text.
 fn decoded(base64_text: &str) -> String {
     use base64::Engine;
     String::from_utf8(
@@ -83,9 +74,6 @@ fn decoded(base64_text: &str) -> String {
     .unwrap()
 }
 
-/// The key every update after 1.0.0 must be signed with, and the version
-/// binding. The install mode is not the plugin's: `start_setup` passes
-/// the arguments.
 #[test]
 fn the_updater_is_configured_for_the_setup_program() {
     let updater = updater_config();
@@ -96,10 +84,6 @@ fn the_updater_is_configured_for_the_setup_program() {
     assert!(updater.get("allowDowngrades").is_none());
 }
 
-/// The release job's check (`release.yml`): the feed it publishes
-/// (`COMPASS_RELEASE_FEED`, a `latest.json`) signs the setup
-/// (`COMPASS_RELEASE_SETUP`) with the key built into the launcher, for
-/// the version the feed names, and names the setup's download URL.
 #[test]
 #[ignore = "needs a built release: COMPASS_RELEASE_FEED and COMPASS_RELEASE_SETUP"]
 fn the_release_feed_verifies_against_the_built_in_key() {
@@ -131,7 +115,6 @@ fn the_release_feed_verifies_against_the_built_in_key() {
             .unwrap();
     key.verify(&std::fs::read(&setup_path).unwrap(), &signature, false)
         .unwrap();
-    // Covered by the signature just verified.
     assert!(
         signature
             .trusted_comment()

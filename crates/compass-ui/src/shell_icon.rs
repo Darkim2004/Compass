@@ -1,41 +1,3 @@
-//! Windows shell icons for the result rows, served to the page through the
-//! `icon://` URI scheme (`http://icon.localhost/icon?path=..&size=..&v=..`).
-//!
-//! Icons must never delay the results, and one bad file must never break
-//! icons for the others. So:
-//!
-//! - `Icons::handle` never blocks. A cached icon (or a remembered failure)
-//!   is answered at once on the calling thread; anything else is queued and
-//!   answered later, from another thread.
-//! - The queue is bounded and deduplicated (a second request for an icon
-//!   already queued or being extracted waits for the same result). The
-//!   newest request goes first: the rows on screen now matter more than
-//!   those asked for earlier and probably scrolled away. When it is full, the
-//!   oldest request is dropped (503).
-//! - One worker thread at a time extracts icons. It is in a single-threaded
-//!   COM apartment and pumps messages while it waits for work, as the Shell
-//!   expects, and asks `IShellItemImageFactory` for the icon only
-//!   (`SIIGBF_ICONONLY`: no thumbnail, so no file contents are read).
-//! - A supervisor thread hands the worker one job at a time and waits for it
-//!   with a time limit. An extraction over the limit (a shell extension that
-//!   hangs, a dead network share) is given up: its requests get a 504, the
-//!   icon is remembered as failed, the worker is abandoned (it may never
-//!   return; if it does, it finds itself abandoned, discards its result and
-//!   exits) and a fresh one takes the next job. Abandoned workers still
-//!   alive are capped; at the cap every request that is not answered from
-//!   the caches is refused (503) until one of them returns.
-//! - Failures, slow or not, go to a bounded negative cache and are answered
-//!   404 at once afterwards.
-//!
-//! Applications, shortcuts, icon files and drive roots have icons of their
-//! own, so they are cached by path (case-folded) and modification time.
-//! Anything else looks like every other file of its type and is cached by
-//! extension: one `.txt` icon serves every `.txt`.
-//!
-//! The policy (`Service`) is generic over the extraction (`Extractor`) and
-//! answers through plain closures (`Sink`), so the tests drive it without
-//! the Shell; `Shell` and `shell_icon_png` are the real extraction.
-
 use crate::actions::Apartment;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
@@ -48,7 +10,6 @@ use std::time::Duration;
 use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::UriSchemeResponder;
 
-/// The bounds of the icon service.
 const LIMITS: Limits = Limits {
     time_limit: Duration::from_millis(1500),
     queue: 64,
@@ -57,14 +18,11 @@ const LIMITS: Limits = Limits {
     abandoned: 4,
 };
 
-/// The icon sizes served, in pixels.
 const SIZES: RangeInclusive<u32> = 16..=256;
 
-/// Extensions whose files have icons of their own (lower case).
 const OWN_ICON_EXTENSIONS: [&str; 8] =
     ["exe", "lnk", "url", "appref-ms", "ico", "msi", "cpl", "scr"];
 
-/// The icon service: cache, queue and workers.
 pub struct Icons {
     service: Service<Shell>,
 }
@@ -76,7 +34,6 @@ impl Icons {
         }
     }
 
-    /// Answer one `icon://` request, now or later, from any thread.
     pub fn handle(&self, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
         match parse(&request) {
             Ok(wanted) => self.service.submit(
@@ -88,14 +45,10 @@ impl Icons {
     }
 }
 
-/// What a request gets: the PNG, or the status of a failure.
 type Answer = Result<Arc<[u8]>, StatusCode>;
 
-/// Where an answer goes (the URI scheme's responder, or a test's channel).
 type Sink = Box<dyn FnOnce(Answer) + Send>;
 
-/// The HTTP response for an answer: 200 with the PNG, or a status with an
-/// empty body.
 fn response(answer: Answer) -> Response<Vec<u8>> {
     let builder = Response::builder().header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
     match answer {
@@ -108,38 +61,26 @@ fn response(answer: Answer) -> Response<Vec<u8>> {
     .expect("a status and fixed headers make a valid response")
 }
 
-/// The bounds of the service (constants in the app, small in the tests).
 #[derive(Clone, Copy, Debug)]
 struct Limits {
-    /// How long one extraction may take before it is given up.
     time_limit: Duration,
-    /// Requests waiting for a worker.
     queue: usize,
-    /// Icons kept.
     cache: usize,
-    /// Failures remembered.
     failed: usize,
-    /// Abandoned workers that may still be alive before requests are refused.
     abandoned: usize,
 }
 
-/// A valid request.
 #[derive(Debug)]
 struct Wanted {
-    /// The full path, with backslashes.
     path: String,
     size: u32,
     key: Key,
 }
 
-/// Read a request: `GET /icon?path=<full path>&size=<px>&v=<version>`. The
-/// failure is the status to answer at once.
 fn parse(request: &Request<Vec<u8>>) -> Result<Wanted, StatusCode> {
     if request.method() != Method::GET {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
-    // `http://icon.localhost/icon?..` on Windows (`icon://localhost/icon?..`
-    // elsewhere): only the path and the query matter.
     let url = tauri::Url::parse(&request.uri().to_string()).map_err(|_| StatusCode::BAD_REQUEST)?;
     if url.path() != "/icon" {
         return Err(StatusCode::NOT_FOUND);
@@ -159,7 +100,6 @@ fn parse(request: &Request<Vec<u8>>) -> Result<Wanted, StatusCode> {
     let path = path
         .filter(|path| !path.contains('\0'))
         .map(|path| path.replace('/', "\\"))
-        // A full path, or an app of the Shell's app list (issue #16).
         .filter(|path| Path::new(path).is_absolute() || crate::actions::is_app(path))
         .ok_or(StatusCode::BAD_REQUEST)?;
     let size = size
@@ -176,7 +116,6 @@ fn parse(request: &Request<Vec<u8>>) -> Result<Wanted, StatusCode> {
     Ok(Wanted { path, size, key })
 }
 
-/// What an icon is cached (and remembered as failed) under.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     subject: Subject,
@@ -185,27 +124,18 @@ struct Key {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Subject {
-    /// A file with an icon of its own, or a drive root: its case-folded path
-    /// and modification time.
     Item { path: String, version: i64 },
-    /// Any other file: its lower-cased extension.
     Extension(String),
-    /// A file without an extension.
     NoExtension,
-    /// A path ending in a separator.
     Folder,
 }
 
 impl Key {
-    /// The key for a full path with backslashes. Decided from the path
-    /// alone: `handle` must not touch the disk.
     fn for_path(path: &str, version: i64, size: u32) -> Self {
         let item = || Subject::Item {
             path: path.to_lowercase(),
             version,
         };
-        // An app from the Shell's app list (issue #16) has an icon of its
-        // own, whatever its launch name looks like.
         let subject = if is_drive_root(path) || crate::actions::is_app(path) {
             item()
         } else if path.ends_with('\\') {
@@ -228,24 +158,18 @@ impl Key {
         Self { subject, size }
     }
 
-    /// Whether the key stands for every file of a type rather than for one
-    /// item.
     fn is_type(&self) -> bool {
         matches!(self.subject, Subject::Extension(_) | Subject::NoExtension)
     }
 }
 
-/// `C:\` (the page's form of a drive root).
 fn is_drive_root(path: &str) -> bool {
     matches!(path.as_bytes(), [letter, b':', b'\\'] if letter.is_ascii_alphabetic())
 }
 
-/// A map bounded to a number of entries that forgets the least recently used.
 struct Lru<K, V> {
     capacity: usize,
-    /// Each entry's value and when it was last used.
     entries: HashMap<K, (V, u64)>,
-    /// The entries by last use, oldest first.
     order: BTreeMap<u64, K>,
     clock: u64,
 }
@@ -260,7 +184,6 @@ impl<K: Clone + Eq + Hash, V> Lru<K, V> {
         }
     }
 
-    /// The value, now the most recently used.
     fn get(&mut self, key: &K) -> Option<&V> {
         self.clock += 1;
         let (value, used) = self.entries.get_mut(key)?;
@@ -270,8 +193,6 @@ impl<K: Clone + Eq + Hash, V> Lru<K, V> {
         Some(value)
     }
 
-    /// Add or replace a value, forgetting the least recently used entry if
-    /// there is no room.
     fn insert(&mut self, key: K, value: V) {
         self.clock += 1;
         if let Some((_, used)) = self.entries.remove(&key) {
@@ -288,57 +209,42 @@ impl<K: Clone + Eq + Hash, V> Lru<K, V> {
     }
 }
 
-/// The extraction, as the service sees it. The real one is `Shell`.
 trait Extractor: Send + Sync + 'static {
-    /// How a worker waits for work.
     type Bell: Doorbell;
-    /// What a worker thread holds while it runs (its COM apartment).
     type Thread;
 
     fn bell(&self) -> Result<Self::Bell, String>;
-    /// Prepare the calling thread, a new worker, for extractions.
     fn enter(&self) -> Result<Self::Thread, String>;
-    /// The icon of a full path at a size, on a worker thread.
     fn extract(&self, path: &str, size: u32) -> Result<Icon, String>;
 }
 
-/// Wakes a waiting worker. A ring before the wait is not lost.
 trait Doorbell: Send + Sync + 'static {
     fn ring(&self);
-    /// Wait for a ring, on the worker thread.
     fn wait(&self);
 }
 
-/// An extracted icon.
 struct Icon {
     png: Vec<u8>,
-    /// The item was a folder, so the icon does not stand for its extension.
     is_dir: bool,
 }
 
-/// One extraction for a worker.
 struct Task {
     path: String,
     size: u32,
 }
 
-/// The requests waiting for one icon.
 struct Job {
     path: String,
     size: u32,
     waiters: Vec<Sink>,
-    /// Handed to a worker (no longer in the queue).
     running: bool,
 }
 
 struct State {
     cache: Lru<Key, Arc<[u8]>>,
     failed: Lru<Key, ()>,
-    /// Keys of waiting jobs, newest first.
     queue: VecDeque<Key>,
-    /// Waiting and running jobs.
     jobs: HashMap<Key, Job>,
-    /// Ids of abandoned workers still alive.
     abandoned: HashSet<u64>,
     stopping: bool,
 }
@@ -347,19 +253,16 @@ struct Shared<E> {
     extractor: E,
     limits: Limits,
     state: Mutex<State>,
-    /// Wakes the supervisor: a job was queued, or the service is stopping.
     wake: Condvar,
 }
 
 impl<E> Shared<E> {
     fn lock(&self) -> MutexGuard<'_, State> {
-        // The state stays consistent between statements, and a sink that
-        // panicked is called outside the lock: a poisoned lock is usable.
+        // A sink that panicked ran outside the lock, so a poisoned state is consistent.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// The policy: caches, queue, supervisor and workers.
 struct Service<E: Extractor> {
     shared: Arc<Shared<E>>,
 }
@@ -385,14 +288,11 @@ impl<E: Extractor> Service<E> {
             .spawn(move || supervise(supervisor));
         if let Err(error) = started {
             compass_log::warn(&format!("no shell icons: {error}"));
-            // Every request is then refused, and the page keeps its SVGs.
             shared.lock().stopping = true;
         }
         Self { shared }
     }
 
-    /// Answer a request from the caches at once, or queue it. Never blocks
-    /// for longer than the brief state lock.
     fn submit(&self, wanted: Wanted, sink: Sink) {
         let Wanted { path, size, key } = wanted;
         let mut dropped = Vec::new();
@@ -407,7 +307,6 @@ impl<E: Extractor> Service<E> {
                 Some((sink, Err(StatusCode::SERVICE_UNAVAILABLE)))
             } else if let Some(job) = state.jobs.get_mut(&key) {
                 job.waiters.push(sink);
-                // Asked for again, so on screen again: to the front.
                 if !job.running {
                     state.queue.retain(|queued| *queued != key);
                     state.queue.push_front(key);
@@ -451,7 +350,6 @@ impl<E: Extractor> Drop for Service<E> {
     }
 }
 
-/// The supervisor's end of a worker.
 struct Worker<B> {
     id: u64,
     tasks: mpsc::Sender<Task>,
@@ -460,25 +358,20 @@ struct Worker<B> {
 }
 
 impl<B: Doorbell> Worker<B> {
-    /// Let the worker go: it exits when it next looks for work. The channel
-    /// is closed before the ring, so the woken worker sees it closed.
     fn dismiss(self) {
         let Worker { tasks, bell, .. } = self;
+        // The channel closes before the ring, so the woken worker sees it closed.
         drop(tasks);
         bell.ring();
     }
 }
 
-/// How a job ended.
 enum Outcome {
     Done(Result<Icon, String>),
     TimedOut,
-    /// No worker could be started: not the icon's fault.
     Unavailable,
 }
 
-/// The supervisor: hand the newest job to the worker, wait for it within the
-/// time limit, answer its requests; replace a worker that takes too long.
 fn supervise<E: Extractor>(shared: Arc<Shared<E>>) {
     let mut worker: Option<Worker<E::Bell>> = None;
     let mut next_id = 0;
@@ -512,7 +405,6 @@ fn supervise<E: Extractor>(shared: Arc<Shared<E>>) {
                     abandon(&shared, current);
                     Outcome::TimedOut
                 }
-                // The worker died (a panic) on this item.
                 Err(RecvTimeoutError::Disconnected) => {
                     Outcome::Done(Err("the icon worker stopped".into()))
                 }
@@ -539,8 +431,6 @@ fn supervise<E: Extractor>(shared: Arc<Shared<E>>) {
     }
 }
 
-/// Wait for the newest queued job and mark it running; nothing once the
-/// service is stopping.
 fn next_job<E>(shared: &Shared<E>) -> Option<(Key, Task)> {
     let mut state = shared.lock();
     loop {
@@ -565,8 +455,6 @@ fn next_job<E>(shared: &Shared<E>) -> Option<(Key, Task)> {
     }
 }
 
-/// Give up on a worker stuck in an extraction. At the cap of abandoned
-/// workers, the queued requests are refused too: nothing will serve them.
 fn abandon<E: Extractor>(shared: &Shared<E>, worker: Worker<E::Bell>) {
     let refused: Vec<Sink> = {
         let mut state = shared.lock();
@@ -590,7 +478,6 @@ fn abandon<E: Extractor>(shared: &Shared<E>, worker: Worker<E::Bell>) {
     }
 }
 
-/// Record how a job ended and answer its requests.
 fn finish<E>(shared: &Shared<E>, key: Key, outcome: Outcome) {
     let (waiters, answer) = {
         let mut state = shared.lock();
@@ -602,8 +489,7 @@ fn finish<E>(shared: &Shared<E>, key: Key, outcome: Outcome) {
         let answer = match outcome {
             Outcome::Done(Ok(icon)) => {
                 let png: Arc<[u8]> = icon.png.into();
-                // A folder named like a file type must not give that type
-                // its icon: answered, not cached.
+                // A folder named like a file type must not give that type its icon.
                 if !(icon.is_dir && key.is_type()) {
                     state.cache.insert(key, Arc::clone(&png));
                 }
@@ -643,8 +529,6 @@ fn spawn_worker<E: Extractor>(shared: &Arc<Shared<E>>, id: u64) -> Result<Worker
     })
 }
 
-/// A worker thread: extract what it is given until its channel closes, or
-/// until it finds that it was abandoned.
 fn work<E: Extractor>(
     shared: &Shared<E>,
     id: u64,
@@ -652,8 +536,7 @@ fn work<E: Extractor>(
     outbox: &mpsc::Sender<Result<Icon, String>>,
     bell: &E::Bell,
 ) {
-    // Declared first so it runs last, after the apartment is left, even if
-    // an extraction panics.
+    // Declared first so it runs last, after the apartment is left, even on a panic.
     let _leaving = Leaving { shared, id };
     let prepared = shared.extractor.enter();
     loop {
@@ -663,8 +546,6 @@ fn work<E: Extractor>(
                     Ok(_) => shared.extractor.extract(&task.path, task.size),
                     Err(error) => Err(error.clone()),
                 };
-                // A closed channel or the abandoned mark: the supervisor gave
-                // up on this result.
                 if outbox.send(result).is_err() || shared.lock().abandoned.contains(&id) {
                     return;
                 }
@@ -675,7 +556,6 @@ fn work<E: Extractor>(
     }
 }
 
-/// Counts an abandoned worker out when its thread ends.
 struct Leaving<'a, E> {
     shared: &'a Shared<E>,
     id: u64,
@@ -689,11 +569,9 @@ impl<E> Drop for Leaving<'_, E> {
     }
 }
 
-/// Turn 32-bit premultiplied BGRA pixels into straight RGBA, in place. An
-/// image whose alpha is zero everywhere has no alpha channel at all (an old
-/// icon format): it is opaque.
 fn straighten(pixels: &mut [u8]) {
     let (pixels, _) = pixels.as_chunks_mut::<4>();
+    // No alpha anywhere: an old icon format, opaque.
     let no_alpha = pixels.iter().all(|pixel| pixel[3] == 0);
     for pixel in pixels {
         let [blue, green, red, alpha] = *pixel;
@@ -728,7 +606,6 @@ fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-/// The real extraction: the Shell's icon, on a COM worker thread.
 struct Shell;
 
 impl Extractor for Shell {
@@ -751,8 +628,6 @@ impl Extractor for Shell {
     }
 }
 
-/// The icon the Shell shows for a full path, `size` pixels square, as a
-/// PNG. The calling thread must be in a COM apartment.
 fn shell_icon_png(path: &str, size: u32) -> Result<Vec<u8>, String> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::SIZE;
@@ -778,13 +653,9 @@ fn shell_icon_png(path: &str, size: u32) -> Result<Vec<u8>, String> {
     encode_png(width, height, &pixels)
 }
 
-/// A bitmap from the Shell, deleted on drop.
 struct Bitmap(windows::Win32::Graphics::Gdi::HBITMAP);
 
 impl Bitmap {
-    /// Its width, height and pixels: 32-bit premultiplied BGRA, rows top
-    /// down whatever the bitmap's own orientation (GetDIBits converts to the
-    /// orientation asked for: a negative height is top down).
     fn pixels(&self) -> Result<(u32, u32, Vec<u8>), String> {
         use windows::Win32::Graphics::Gdi::{
             CreateCompatibleDC, DeleteDC, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
@@ -813,6 +684,7 @@ impl Bitmap {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width as i32,
+                // Negative: rows top down, whatever the bitmap's own orientation.
                 biHeight: -height,
                 biPlanes: 1,
                 biBitCount: 32,
@@ -858,11 +730,6 @@ impl Drop for Bitmap {
     }
 }
 
-/// A worker's doorbell: an auto-reset event, waited on while pumping the
-/// worker's messages, as a single-threaded apartment must.
-///
-/// Made with `windows-sys`, whose event functions the workspace already
-/// builds (the `windows` crate's need its `Win32_Security` feature).
 struct EventBell(windows_sys::Win32::Foundation::HANDLE);
 
 // SAFETY: an event handle may be set and waited on from any thread.
@@ -906,8 +773,7 @@ impl Doorbell for EventBell {
                 return;
             }
             if woke != WAIT_OBJECT_0 + 1 {
-                // The wait failed: the caller looks for work and waits
-                // again; the pause keeps a lasting failure from spinning.
+                // The wait failed: the pause keeps a lasting failure from spinning.
                 thread::sleep(Duration::from_millis(10));
                 return;
             }

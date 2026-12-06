@@ -16,7 +16,6 @@ fn armed(cell: &Arc<Cell>, generation: u64) -> Arc<Trouble> {
 }
 
 unsafe extern "system" fn refuse_to_unregister(_: HCMNOTIFICATION) -> CONFIGRET {
-    // CR_FAILURE
     13
 }
 
@@ -41,7 +40,6 @@ fn a_folder_of_its_own_volume_is_guarded_and_released_before_the_callback_return
         .find(|signal| matches!(signal, WatchSignal::Removal(..)));
     assert!(matches!(removal, Some(WatchSignal::Removal(_, 7))));
 
-    // Again, as when the removal goes on: nothing more to do.
     guard.act(CM_NOTIFY_ACTION_DEVICEREMOVEPENDING);
     assert_eq!(cell.phase(), Phase::Leaving);
     guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
@@ -70,9 +68,6 @@ fn a_failure_without_a_query_changes_nothing_and_a_pending_removal_releases() {
     open_alone(&root).expect("no handle left open");
 }
 
-/// A removal that comes while a watch is being opened waits for it: the
-/// watch, once open, is closed at once, and the callback returns only
-/// then.
 #[test]
 fn a_removal_during_an_open_waits_for_the_late_watch_to_close() {
     let temp = TempDir::new();
@@ -96,7 +91,6 @@ fn a_removal_during_an_open_waits_for_the_late_watch_to_close() {
     while cell.phase() == Phase::Active {
         std::thread::sleep(Duration::from_millis(5));
     }
-    // The open finishes after the removal began.
     let mut watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap();
     watcher.watch(&root, RecursiveMode::Recursive).unwrap();
     assert!(!cell.finish_arm(1, watcher, Arc::default()));
@@ -105,9 +99,6 @@ fn a_removal_during_an_open_waits_for_the_late_watch_to_close() {
     assert!(!cell.busy());
 }
 
-/// A close that cannot finish (notify's thread is stuck in an event)
-/// lets the callback return at its deadline, and fences every watch of
-/// the root until it is done.
 #[test]
 fn a_close_that_hangs_ends_the_wait_at_the_deadline_and_fences_new_watches() {
     let temp = TempDir::new();
@@ -142,7 +133,6 @@ fn a_close_that_hangs_ends_the_wait_at_the_deadline_and_fences_new_watches() {
     let took = started.elapsed();
     assert!(took >= Duration::from_millis(300) && took < Duration::from_secs(5));
     assert!(cell.busy(), "still closing");
-    // Another query meanwhile does nothing more.
     guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
     guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
     drop(guard);
@@ -161,8 +151,6 @@ fn a_close_that_hangs_ends_the_wait_at_the_deadline_and_fences_new_watches() {
     assert_eq!(cell.begin_arm(2), Arm::Ready);
 }
 
-/// A guard replaced by another is inert: what its callback is told
-/// later changes nothing of the root's new watch.
 #[test]
 fn a_replaced_guard_acts_on_nothing() {
     let temp = TempDir::new();
@@ -172,7 +160,6 @@ fn a_replaced_guard_acts_on_nothing() {
     let cell = Cell::new(&root, sender);
     let mut old = Guard::new(&cell, 1).unwrap();
     let context = old.context;
-    // As if its unregistration had failed: the context stays.
     old.unregister = refuse_to_unregister;
     let freed = Arc::clone(&old.context().freed);
     drop(old);
@@ -195,7 +182,6 @@ fn a_folder_that_leads_to_no_volume_of_its_own_is_not_guarded() {
     let (sender, _signals) = mpsc::channel();
     let missing = Cell::new(Path::new("C:\\no\\such\\folder\\here"), sender.clone());
     assert!(matches!(Guard::new(&missing, 1), Err(Unguarded::Open(_))));
-    // A share is on no lettered volume.
     let share = Cell::new(Path::new("\\\\localhost\\C$\\Windows"), sender);
     assert!(matches!(
         Guard::new(&share, 1),

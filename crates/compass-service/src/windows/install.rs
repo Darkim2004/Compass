@@ -1,5 +1,3 @@
-//! Service installation and SCM management commands.
-
 use super::config::data_dir;
 use super::path_env::{add_to_machine_path, remove_from_machine_path};
 use super::running::end_running;
@@ -70,23 +68,14 @@ pub(crate) fn manage_service(command: ServiceCommand) -> Result<Vec<String>> {
                 messages.extend(purge_directory(&dir, current.as_deref())?);
             }
             messages.extend(purge_launcher_data());
-            // A plain uninstall keeps the programs, so their PATH entry
-            // stays valid; a purge removes both.
             messages.extend(remove_path_entry(&install_dir));
             Ok(messages)
         }
     }
 }
 
-/// The install directory's ACL: SYSTEM and Administrators full control,
-/// Users read and execute.
 const INSTALL_DIR_ACL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 
-/// Whether the setup program owns the installation in `install_dir`: its
-/// entry in Settings > Apps > Installed apps, which Tauri's NSIS template
-/// writes under the product name in the 64-bit view, names that directory,
-/// and its uninstaller is there. An entry left behind by a setup whose files
-/// are gone does not count.
 fn setup_owns(install_dir: &Path) -> bool {
     let location = startup::read_string(HKEY_LOCAL_MACHINE, &setup_entry(), "InstallLocation")
         .ok()
@@ -95,10 +84,6 @@ fn setup_owns(install_dir: &Path) -> bool {
         && install_dir.join("uninstall.exe").is_file()
 }
 
-/// Whether `executable` is a program of the installation the setup program
-/// owns: it lies directly in `%ProgramFiles%\Compass`, and the setup owns
-/// that directory (`setup_owns`). Only such a copy can be upgraded by
-/// running a newer setup, which is what the launcher's updater does.
 pub fn installed_by_setup(executable: &Path) -> bool {
     let Ok(install_dir) = install_dir() else {
         return false;
@@ -109,27 +94,16 @@ pub fn installed_by_setup(executable: &Path) -> bool {
         && setup_owns(&install_dir)
 }
 
-/// The setup program's Installed apps entry, in the 64-bit view of `HKLM`.
 fn setup_entry() -> String {
     format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{SETUP_PRODUCT_NAME}")
 }
 
-/// The versions the setup program's entry records, for the launcher's
-/// updater.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SetupVersions {
-    /// The version a setup last installed completely: `CompassVersion`,
-    /// which the hooks write after `--installer-setup` succeeded. A setup
-    /// that failed partway leaves the earlier version there, and some
-    /// programs already replaced by newer ones.
     pub completed: Option<String>,
-    /// `DisplayVersion`, which the template writes once the files are
-    /// copied, before the hooks finish; a passive setup of an older version
-    /// refuses to run (a downgrade).
     pub displayed: Option<String>,
 }
 
-/// What the setup program's entry records.
 pub fn setup_versions() -> SetupVersions {
     let read = |name| {
         startup::read_string(HKEY_LOCAL_MACHINE, &setup_entry(), name)
@@ -142,18 +116,12 @@ pub fn setup_versions() -> SetupVersions {
     }
 }
 
-/// Whether an `InstallLocation` value (quoted by the template) names
-/// `install_dir`.
 fn names_install_dir(location: Option<&str>, install_dir: &Path) -> bool {
     location
         .map(|location| location.trim().trim_matches('"'))
         .is_some_and(|location| !location.is_empty() && path_eq(Path::new(location), install_dir))
 }
 
-/// Each installation has one owner: an installation made by the setup
-/// program is upgraded by a newer setup and removed from Installed apps,
-/// never by `compass service install` or `uninstall`, which would leave its
-/// entry stale. `start`, `stop` and the rest keep working.
 fn refuse_if_setup_owned(command: ServiceCommand, owned: bool) -> Result<()> {
     if !owned {
         return Ok(());
@@ -169,7 +137,6 @@ fn refuse_if_setup_owned(command: ServiceCommand, owned: bool) -> Result<()> {
     }
 }
 
-/// Stop and delete the service if it exists.
 fn remove_service(manager: &ServiceManager) -> Result<Vec<String>> {
     match installed(manager.open_service(
         SERVICE_NAME,
@@ -184,8 +151,6 @@ fn remove_service(manager: &ServiceManager) -> Result<Vec<String>> {
     }
 }
 
-/// Delete the current account's own launcher files; other users' are never
-/// touched. Failures are reported, not fatal.
 fn purge_launcher_data() -> Vec<String> {
     let mut messages = Vec::new();
     for dir in launcher_data_dirs() {
@@ -197,7 +162,6 @@ fn purge_launcher_data() -> Vec<String> {
     messages
 }
 
-/// Remove the install directory's `PATH` entry; a failure is reported.
 fn remove_path_entry(install_dir: &Path) -> Option<String> {
     match remove_from_machine_path(install_dir) {
         Ok(true) => Some(format!(
@@ -212,9 +176,6 @@ fn remove_path_entry(install_dir: &Path) -> Option<String> {
     }
 }
 
-/// Refuse `command` without administrator rights, which every management
-/// command needs, before it does anything: otherwise the first call to the
-/// Service Control Manager fails with a bare "Access is denied".
 fn require_administrator(command: ServiceCommand, administrator: bool) -> Result<()> {
     if administrator {
         return Ok(());
@@ -233,8 +194,6 @@ fn require_administrator(command: ServiceCommand, administrator: bool) -> Result
     )
 }
 
-/// The opened service, or `None` when it is not installed. Any other failure
-/// to open it is an error, never taken for "not installed".
 fn installed<S>(opened: std::result::Result<S, windows_service::Error>) -> Result<Option<S>> {
     match opened {
         Ok(service) => Ok(Some(service)),
@@ -247,10 +206,6 @@ fn installed<S>(opened: std::result::Result<S, windows_service::Error>) -> Resul
     }
 }
 
-/// Before the setup replaces the files: end the launchers running from
-/// `launcher` in every session, or fail, before anything else changes, if
-/// one cannot be ended (the setup's own check, which reaches only its
-/// session, would then abort after the service had been stopped).
 fn end_launchers(launcher: &Path) -> Result<()> {
     let ended = end_running(launcher).context("look for running launchers")?;
     if !ended.failures.is_empty() {
@@ -265,10 +220,6 @@ fn end_launchers(launcher: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Before the launcher's executable is deleted: end the launchers running
-/// from it, in every session, and remove its startup entry from every
-/// signed-in user's hive. Failures are reported, not fatal: the purge goes
-/// on, and an entry left behind starts a program that no longer exists.
 fn remove_launcher(launcher: &Path) -> Vec<String> {
     let mut messages = Vec::new();
     match end_running(launcher) {
@@ -304,9 +255,6 @@ fn remove_launcher(launcher: &Path) -> Vec<String> {
     messages
 }
 
-/// The current account's launcher files: settings (`%APPDATA%\Compass`),
-/// history and logs (`%LOCALAPPDATA%\Compass`) and WebView2's data
-/// (`%LOCALAPPDATA%\dev.compass.launcher`).
 fn launcher_data_dirs() -> Vec<PathBuf> {
     let under = |variable: &str, name: &str| {
         std::env::var_os(variable)
@@ -329,18 +277,6 @@ fn install_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(program_files).join("Compass"))
 }
 
-/// Delete `dir` and everything in it.
-///
-/// A running executable cannot be deleted, but it can be renamed. So when it
-/// lives directly in `dir` (the installed CLI purging its own installation),
-/// it is first moved to the temporary directory and scheduled for deletion
-/// at the next restart, and `dir` is removed now. Only if that move fails are
-/// the executable and `dir` scheduled in place, which a reinstall before the
-/// restart would lose.
-///
-/// When `dir` itself is a junction or a symbolic link, only the link is
-/// removed: an elevated purge must never delete what it points to, which may
-/// be another account's files.
 fn purge_directory(dir: &Path, current_exe: Option<&Path>) -> Result<Option<String>> {
     let Ok(metadata) = std::fs::symlink_metadata(dir) else {
         return Ok(None);
@@ -355,8 +291,6 @@ fn purge_directory(dir: &Path, current_exe: Option<&Path>) -> Result<Option<Stri
         )));
     }
     let running = current_exe.filter(|exe| exe.parent().is_some_and(|parent| path_eq(parent, dir)));
-    // The service process can hold its files for a moment after the SCM
-    // reports it stopped, so retry briefly before giving up.
     retry(|| remove_contents(dir, running))
         .with_context(|| format!("remove the contents of {}", dir.display()))?;
     let Some(exe) = running else {
@@ -391,7 +325,6 @@ fn purge_directory(dir: &Path, current_exe: Option<&Path>) -> Result<Option<Stri
     )))
 }
 
-/// Remove every entry of `dir` except `keep`, without following links.
 fn remove_contents(dir: &Path, keep: Option<&Path>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -463,8 +396,6 @@ fn stop_service(service: &Service) -> Result<()> {
     }
 }
 
-/// `current` when it is the executable `name`, otherwise the `name` next to
-/// it in the same distribution directory.
 fn distribution_executable(current: &Path, name: &str) -> Option<PathBuf> {
     if current
         .file_name()
@@ -498,8 +429,6 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
         std::fs::copy(&source_service, &service_exe)
             .with_context(|| format!("copy service to {}", service_exe.display()))?;
     }
-    // The CLI and the launcher are optional: a distribution may ship only
-    // the service.
     let source_cli = distribution_executable(&current, "compass.exe").filter(|cli| cli.is_file());
     if let Some(cli) = source_cli {
         let target = install_dir.join("compass.exe");
@@ -513,7 +442,6 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
     if let Some(launcher) = source_launcher {
         let target = install_dir.join(LAUNCHER_EXECUTABLE);
         if !path_eq(&launcher, &target) {
-            // Kept by a plain uninstall, an older launcher may still run.
             if let Ok(ended) = end_running(&target) {
                 if ended.ended > 0 {
                     messages.push(format!(
@@ -532,10 +460,6 @@ fn install_service(manager: &ServiceManager, start: bool) -> Result<Vec<String>>
     register_service(manager, &install_dir, service_exe, start, messages)
 }
 
-/// The setup program's step once it has copied the files into the install
-/// directory: protect it, register the service there (or update an existing
-/// registration: an upgrade, or a manual installation being adopted) and
-/// start it. The files are the setup program's, so nothing is copied.
 fn installer_setup(manager: &ServiceManager) -> Result<Vec<String>> {
     let install_dir = install_dir()?;
     let current = std::env::current_exe().context("find current executable")?;
@@ -554,9 +478,6 @@ fn installer_setup(manager: &ServiceManager) -> Result<Vec<String>> {
     register_service(manager, &install_dir, service_exe, true, Vec::new())
 }
 
-/// The setup program's uninstaller's step before it deletes the files:
-/// everything `uninstall --purge` does except deleting the install directory,
-/// which the uninstaller owns, and with the data kept unless `purge`.
 fn installer_remove(manager: &ServiceManager, purge: bool) -> Result<Vec<String>> {
     let mut messages = remove_service(manager)?;
     let install_dir = install_dir()?;
@@ -569,9 +490,6 @@ fn installer_remove(manager: &ServiceManager, purge: bool) -> Result<Vec<String>
     Ok(messages)
 }
 
-/// Register the service at `service_exe`, or update the registration that
-/// exists, set its recovery, prepare the data directory and the `PATH` entry,
-/// and start it unless `start` is false or it already runs.
 fn register_service(
     manager: &ServiceManager,
     install_dir: &Path,
@@ -630,7 +548,6 @@ fn register_service(
     let dir = data_dir(false)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     protect_directory(&dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
-    // The service works without it, so a failure is reported, not fatal.
     match add_to_machine_path(install_dir) {
         Ok(true) => messages.push(format!(
             "Added {} to the system PATH; `compass` works in terminals opened from now on.",

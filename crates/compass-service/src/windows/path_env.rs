@@ -1,11 +1,3 @@
-//! The machine-wide `PATH` entry that makes the installed CLI runnable from
-//! any new terminal.
-//!
-//! The value is read and written raw, so its type (normally `REG_EXPAND_SZ`)
-//! and unexpanded references such as `%SystemRoot%` are kept. Entries are
-//! compared after expanding environment references, ignoring case and
-//! trailing separators, so an existing `%ProgramFiles%\Compass` counts.
-
 use super::scope::path_eq;
 use super::wide;
 use anyhow::{bail, Result};
@@ -22,8 +14,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const ENVIRONMENT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 const PATH_VALUE: &str = "Path";
 
-/// Append `dir` to the machine `PATH` unless an entry already names it.
-/// Returns whether the value changed.
 pub(super) fn add_to_machine_path(dir: &Path) -> Result<bool> {
     let changed = update(HKEY_LOCAL_MACHINE, ENVIRONMENT_KEY, |path| {
         with_entry(path, dir)
@@ -34,8 +24,6 @@ pub(super) fn add_to_machine_path(dir: &Path) -> Result<bool> {
     Ok(changed)
 }
 
-/// Remove every machine `PATH` entry naming `dir`. Returns whether the
-/// value changed.
 pub(super) fn remove_from_machine_path(dir: &Path) -> Result<bool> {
     let changed = update(HKEY_LOCAL_MACHINE, ENVIRONMENT_KEY, |path| {
         without_entry(path, dir)
@@ -46,7 +34,6 @@ pub(super) fn remove_from_machine_path(dir: &Path) -> Result<bool> {
     Ok(changed)
 }
 
-/// `path` with `dir` appended, or `None` if an entry already names it.
 fn with_entry(path: &str, dir: &Path) -> Option<String> {
     if path.split(';').any(|entry| names(entry, dir)) {
         return None;
@@ -59,8 +46,6 @@ fn with_entry(path: &str, dir: &Path) -> Option<String> {
     Some(updated)
 }
 
-/// `path` without the entries naming `dir`, or `None` if there are none.
-/// Every other entry, empty ones included, is kept as it was.
 fn without_entry(path: &str, dir: &Path) -> Option<String> {
     let entries: Vec<&str> = path.split(';').collect();
     let kept: Vec<&str> = entries
@@ -77,8 +62,6 @@ fn names(entry: &str, dir: &Path) -> bool {
     !entry.is_empty() && path_eq(Path::new(entry), dir)
 }
 
-/// Expand `%NAME%` references from this process's environment, leaving
-/// unknown ones as they are.
 fn expand(value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
@@ -106,9 +89,6 @@ fn expand(value: &str) -> String {
     out
 }
 
-/// Read the `Path` value under `root\subkey`, let `change` compute a new
-/// one, and write it back with the same type. A missing value counts as
-/// empty and is created as `REG_EXPAND_SZ`.
 fn update(root: HKEY, subkey: &str, change: impl FnOnce(&str) -> Option<String>) -> Result<bool> {
     let key = Key::open(root, subkey)?;
     let (current, kind) = key.read(PATH_VALUE)?;
@@ -179,7 +159,6 @@ impl Key {
         }
         match String::from_utf16(&buffer) {
             Ok(value) => Ok((value, kind)),
-            // Rewriting it lossily would corrupt the other entries.
             Err(_) => bail!("the PATH value is not valid Unicode; leaving it unchanged"),
         }
     }
@@ -212,9 +191,6 @@ impl Drop for Key {
     }
 }
 
-/// Tell running programs (Explorer in particular) that the environment
-/// changed, so terminals opened from now on see the new `PATH`. Terminals
-/// that are already open keep their old one.
 fn announce_environment_change() {
     let area = wide("Environment");
     let mut result = 0usize;

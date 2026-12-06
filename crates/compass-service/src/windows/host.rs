@@ -1,5 +1,3 @@
-//! Host lifecycle: SCM or foreground startup, worker threads and shutdown.
-
 use super::client::connect_wakeup_pipe;
 use super::config::{configured_settings, data_dir, store_path, Roots, Settings};
 use super::persistence::Persistence;
@@ -39,13 +37,9 @@ pub(crate) fn run_service() -> Result<()> {
 define_windows_service!(ffi_service_main, service_main);
 
 fn service_main(_args: Vec<std::ffi::OsString>) {
-    // run_host logs failures and reports them to the SCM.
     let _ = run_host(Some(SERVICE_NAME), false);
 }
 
-/// Run the host until stopped. With an SCM status handle, the final
-/// status carries a service-specific exit code on failure, so Windows
-/// records it and applies the configured restart actions.
 fn run_host(service_name: Option<&str>, foreground: bool) -> Result<()> {
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let status_handle = if let Some(name) = service_name {
@@ -123,12 +117,6 @@ fn host(
         env!("CARGO_PKG_VERSION"),
         dir.display()
     ));
-    // The cached index is loaded by the scanner thread, after the pipe is
-    // up and the SCM has been told the service is running: loading a large
-    // index takes seconds, during which requests are answered (as
-    // incomplete) instead of failing to connect, and a slow disk cannot
-    // run into the SCM's start timeout. The cache is also never a reason
-    // not to start: see `Persistence`.
     let shared = Arc::new(RwLock::new(State::loading()));
     let (scan_tx, scan_rx) = mpsc::channel::<ScanTrigger>();
     let Settings {
@@ -147,7 +135,6 @@ fn host(
         "roots: {listed}; exclusions: {}; missing change journals {}",
         display_paths(&exclusions),
         match (foreground, create_journals) {
-            // The foreground host reads no journal (`ntfs_enabled`).
             (true, _) => "not created (foreground)",
             (false, true) => "created",
             (false, false) => "not created (create_journals is false)",
@@ -181,7 +168,6 @@ fn host(
             .spawn(move || {
                 let result = pipe_server(state, scan_tx, stop, pipe_name);
                 if result.is_err() {
-                    // Without IPC the host is useless: stop it with an error.
                     let _ = stop_tx.send(());
                 }
                 result
@@ -215,10 +201,7 @@ fn host(
         }
     };
     report_stopping(1);
-    // Scans and journal replay observe this flag and return promptly;
-    // client threads hold nothing the shutdown waits for.
     stop.store(true, Ordering::SeqCst);
-    // Wake ConnectNamedPipe so the listener can observe the stop flag.
     let _ = connect_wakeup_pipe(&pipe_name);
     let pipe_result = pipe_thread
         .join()
@@ -231,7 +214,6 @@ fn host(
         .context(HostFailure::Pipe)
 }
 
-/// The data directory, created, and protected for the installed service.
 fn data_directory(foreground: bool) -> Result<PathBuf> {
     let dir = data_dir(foreground)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
@@ -241,25 +223,16 @@ fn data_directory(foreground: bool) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Why the host stopped with an error: the code it logs (`FATAL`) and the
-/// service-specific exit code the SCM records, so the event log says why
-/// without the service log. Each is attached to the error as context where
-/// it arises; any other failure is `Other`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HostFailure {
     Other,
-    /// The data directory cannot be created or protected.
     DataDirectory,
-    /// `config.json` cannot be read or is invalid.
     Configuration,
-    /// The pipe cannot be served: the first instance cannot be created
-    /// (another process owns the name) or the listener failed.
     Pipe,
 }
 
 impl HostFailure {
     fn of(error: &anyhow::Error) -> Self {
-        // anyhow finds a context value at any depth of the chain.
         error
             .downcast_ref::<HostFailure>()
             .copied()
@@ -275,7 +248,6 @@ impl HostFailure {
         }
     }
 
-    /// Documented in the README; 1 is what every failure was before.
     fn exit_code(self) -> u32 {
         match self {
             HostFailure::Other => 1,

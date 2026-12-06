@@ -1,21 +1,9 @@
-//! What people type for a filter, in the CLI or the launcher, turned into
-//! what a [`SearchRequest`] holds (issue #34).
-//!
-//! Both clients resolve these values before they send a request, so a
-//! value means the same in each: kind aliases and categories, the
-//! intersection of a category with explicit extensions, relative dates and
-//! `~`. The service and the protocol never see these forms. Nothing here
-//! reads the clock or the environment: "today" and the profile folder are
-//! passed in, so the rules are tested without depending on either.
-
 use anyhow::{anyhow, bail, Result};
 use chrono::{Days, Months, NaiveDate};
 
 use crate::condition::code;
 use crate::{contains_glob_meta, fold_eq, rank, Condition, SearchRequest};
 
-/// A set of file types a kind can name. It means files only, with one of
-/// the category's extensions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Category {
     App,
@@ -38,7 +26,6 @@ impl Category {
         Category::Code,
     ];
 
-    /// The name a kind gives it.
     pub fn name(self) -> &'static str {
         match self {
             Category::App => "app",
@@ -51,7 +38,6 @@ impl Category {
         }
     }
 
-    /// Its extensions, lowercase and without their dot.
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
             Category::App => &rank::APPLICATIONS,
@@ -59,10 +45,9 @@ impl Category {
                 "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "heif", "avif",
                 "svg", "ico", "psd", "raw", "dng", "cr2", "nef", "arw",
             ],
-            // Not `ts`: that is TypeScript, in `code`.
             Category::Video => &[
                 "mp4", "mkv", "avi", "mov", "wmv", "webm", "m4v", "mpg", "mpeg", "flv", "3gp",
-                "m2ts",
+                "m2ts", // not `ts`: that is TypeScript, in `code`
             ],
             Category::Audio => &[
                 "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "aiff", "mid", "midi",
@@ -89,15 +74,12 @@ impl Category {
     }
 }
 
-/// A kind as typed: the request's `kind`, and the category it named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kind {
-    /// `file`, `dir` or `any`, as the request's `kind`.
     pub kind: &'static str,
     pub category: Option<Category>,
 }
 
-/// `file`, `dir` (or `folder`), `any`, or a category, in any case.
 pub fn parse_kind(value: &str) -> Result<Kind> {
     let value = value.trim();
     let kind = |kind| Kind {
@@ -125,26 +107,15 @@ pub fn parse_kind(value: &str) -> Result<Kind> {
     }
 }
 
-/// The extensions a request asks for, from a kind's category and the
-/// extensions given explicitly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Extensions {
-    /// The request's `extensions` (empty means any extension), and the
-    /// explicit ones the category left out.
     Filter {
         extensions: Vec<String>,
         excluded: Vec<String>,
     },
-    /// The category and the explicit extensions share none, so nothing can
-    /// match: no request is sent. It is never sent as `extensions: []`,
-    /// which the service reads as any extension.
     Disjoint,
 }
 
-/// The two filters intersect, like every other pair of filters (user
-/// decision): `image` with `png,pdf` asks for `png` and leaves `pdf` out.
-/// Without explicit extensions a category asks for all of its own; without
-/// a category the explicit ones pass through as they are.
 pub fn extensions(category: Option<Category>, explicit: &[String]) -> Extensions {
     let Some(category) = category else {
         return Extensions::Filter {
@@ -176,14 +147,11 @@ pub fn extensions(category: Option<Category>, explicit: &[String]) -> Extensions
     }
 }
 
-/// An extension as the core compares it: trimmed and without its dot.
 fn bare(extension: &str) -> &str {
     extension.trim().trim_start_matches('.')
 }
 
 impl Extensions {
-    /// What a client reports about the explicit extensions a category left
-    /// out, if any. Info: the result is exactly what was asked for.
     pub fn condition(&self, category: Option<Category>, explicit: &[String]) -> Option<Condition> {
         let category = category?.name();
         let list = |extensions: &[String]| {
@@ -216,11 +184,6 @@ impl Extensions {
     }
 }
 
-/// A date filter with its relative forms resolved, in local calendar days:
-/// `today` and `yesterday` are that whole day; `Nd` is the last N days,
-/// today included; `Nw` the last 7N days; `Nm` from the same day N months
-/// back, clamped to that month's last day. Anything else is returned as it
-/// is, for the core to validate.
 pub fn resolve_date(value: &str, today: NaiveDate) -> Result<String> {
     let typed = value.trim();
     let day = |date: NaiveDate| date.format("%Y-%m-%d").to_string();
@@ -257,9 +220,6 @@ pub fn resolve_date(value: &str, today: NaiveDate) -> Result<String> {
     Ok(format!(">={}", day(start)))
 }
 
-/// `path` with a leading `~` (alone, or before `\` or `/`) replaced by the
-/// profile folder `home`. Any other path is returned as it is: `~x` and a
-/// `~` later in the path are names.
 pub fn expand_home(path: &str, home: Option<&str>) -> Result<String> {
     let rest = match path.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with(['\\', '/']) => rest,
@@ -273,11 +233,6 @@ pub fn expand_home(path: &str, home: Option<&str>) -> Result<String> {
     Ok(format!("{base}{rest}"))
 }
 
-/// Whether fuzzy matching applies to `request` when it was neither asked
-/// for nor turned off: a ranked request with plain query text. It steps
-/// aside for a wildcard, an exact name or no query, where an explicit
-/// fuzzy request is refused. Unranked fuzzy matches typos only (it would
-/// lose names that merely contain the query), so it is never a default.
 pub fn fuzzy_by_default(request: &SearchRequest) -> bool {
     request.rank
         && !request.exact

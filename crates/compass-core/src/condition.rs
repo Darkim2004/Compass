@@ -1,35 +1,15 @@
-//! Conditions: one vocabulary for "something is wrong" (or worth knowing)
-//! shared by the service, the CLI and the launcher.
-//!
-//! A condition has a severity, defined by what the reader can do about it,
-//! and a stable code that clients branch on. The message is for people:
-//! no client parses it. Codes are listed, with their meaning, in the table
-//! in `docs/ARCHITECTURE.md` (§8.1); a new code is an addition, and a code
-//! is never reused for another meaning.
-
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// How bad a condition is for the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
-    /// Normal operation or a policy: nothing the user could expect to find
-    /// is missing.
     Info,
-    /// The component works and its results are right as far as they go,
-    /// but coverage or freshness has a gap that does not close by itself
-    /// soon.
     Warning,
-    /// One request or action failed, or a promise is broken; the component
-    /// carries on and the user can act.
     Error,
-    /// The component cannot do its job at all. The service never sends it
-    /// in a reply (it exits instead); clients derive it from the transport.
     Fatal,
 }
 
 impl Severity {
-    /// The label a log line carries.
     pub fn label(self) -> &'static str {
         match self {
             Severity::Info => "INFO",
@@ -41,8 +21,6 @@ impl Severity {
 }
 
 impl Severity {
-    /// The name on the wire and in the store: `info`, `warning`, `error`,
-    /// `fatal`.
     pub fn name(self) -> &'static str {
         match self {
             Severity::Info => "info",
@@ -52,8 +30,6 @@ impl Severity {
         }
     }
 
-    /// The severity `name` names. One a newer peer invented reads as a
-    /// warning, so that what carries it is not refused.
     pub fn from_name(name: &str) -> Self {
         match name {
             "info" => Severity::Info,
@@ -70,18 +46,13 @@ impl<'de> Deserialize<'de> for Severity {
     }
 }
 
-/// One condition, as the service reports it and the clients show it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Condition {
     pub severity: Severity,
-    /// Lowercase, dotted and stable: see [`code`].
     pub code: String,
     pub message: String,
-    /// The path the condition is about, when one path is its cause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// How many occurrences this condition stands for (an aggregate of a
-    /// code with many paths counts them all).
     #[serde(default = "one")]
     pub count: u32,
 }
@@ -123,90 +94,52 @@ impl Condition {
         self
     }
 
-    /// A warning from a peer that sent only text (one that predates
-    /// conditions).
     pub fn legacy(message: impl Into<String>) -> Self {
         Self::warning(code::LEGACY, message)
     }
 }
 
-/// The codes. Every one is listed in the table in `docs/ARCHITECTURE.md`
-/// (a test checks it).
 pub mod code {
-    // Full scans and the walks behind them.
-    /// A folder or file could not be read: access was denied.
     pub const SCAN_ACCESS_DENIED: &str = "scan.access_denied";
-    /// A folder or file could not be read for another reason.
     pub const SCAN_FAILED: &str = "scan.failed";
-    /// Entries skipped because their names are not valid Unicode (policy).
     pub const SCAN_NON_UNICODE: &str = "scan.non_unicode";
-    /// No root is configured or available to scan.
     pub const SCAN_NO_ROOTS: &str = "scan.no_roots";
-    /// A volume is scanned and followed without its change journal.
     pub const SCAN_JOURNAL_UNAVAILABLE: &str = "scan.journal_unavailable";
-    /// The service created a change journal on a volume that had none, and
-    /// follows the volume through it from then on (issue #95).
     pub const SCAN_JOURNAL_CREATED: &str = "scan.journal_created";
-    /// A configured root whose drive is not connected: it is not indexed
-    /// until the drive is back, and no scan is due for it meanwhile.
     pub const SCAN_DRIVE_MISSING: &str = "scan.drive_missing";
 
-    // The index's own progress.
-    /// The cached index is being read.
     pub const INDEX_LOADING: &str = "index.loading";
-    /// The changes made since the last run are being replayed.
     pub const INDEX_REPLAYING: &str = "index.replaying";
-    /// Names are searchable; their metadata is still being read.
     pub const INDEX_METADATA_PENDING: &str = "index.metadata_pending";
 
-    // Live updates.
-    /// A root cannot be watched for changes.
     pub const WATCH_UNAVAILABLE: &str = "watch.unavailable";
-    /// A root's watch lost changes or ended; the root is walked again.
     pub const WATCH_EVENTS_LOST: &str = "watch.events_lost";
-    /// Changed entries the journal reported could not be placed.
     pub const JOURNAL_UNPLACEABLE: &str = "journal.unplaceable";
-    /// A change journal could not be read; a full scan follows.
     pub const JOURNAL_READ_FAILED: &str = "journal.read_failed";
 
-    // The store (the index's cache on disk).
-    /// The index could not be saved; it is retried.
     pub const STORE_WRITE_FAILED: &str = "store.write_failed";
-    /// The store was unusable, set aside, and is being rebuilt.
     pub const STORE_CORRUPT: &str = "store.corrupt";
 
-    // The service host. Logged as it stops; never sent.
     pub const HOST_DATA_DIRECTORY: &str = "host.data_directory";
     pub const HOST_CONFIGURATION: &str = "host.configuration";
     pub const HOST_PIPE: &str = "host.pipe";
     pub const HOST_FAILED: &str = "host.failed";
 
-    // Reporting.
-    /// Stands for the conditions beyond the bound of a reply.
     pub const CONDITIONS_TRUNCATED: &str = "conditions.truncated";
-    /// A warning from a peer that sent only text.
     pub const LEGACY: &str = "legacy";
 
-    // Clients (the launcher), in the same shape.
     pub const SERVICE_NOT_RUNNING: &str = "service.not_running";
     pub const SERVICE_NOT_RESPONDING: &str = "service.not_responding";
     pub const SERVICE_REFUSED: &str = "service.refused";
     pub const SERVICE_ERROR: &str = "service.error";
     pub const QUERY_INVALID: &str = "query.invalid";
-    /// Explicit extensions outside the kind's category were left out (info).
     pub const QUERY_EXTENSIONS_EXCLUDED: &str = "query.extensions_excluded";
-    /// A flag typed in the launcher's bar more than once; the last one
-    /// counts (info).
     pub const QUERY_FLAG_REPEATED: &str = "query.flag_repeated";
     pub const ACTION_FAILED: &str = "action.failed";
 
-    // Updates (the launcher and the CLI).
-    /// A newer version of Compass is published (info).
     pub const UPDATE_AVAILABLE: &str = "update.available";
-    /// Checking for, downloading or installing an update failed.
     pub const UPDATE_FAILED: &str = "update.failed";
 
-    /// Every code, for the documentation check.
     pub const ALL: &[&str] = &[
         SCAN_ACCESS_DENIED,
         SCAN_FAILED,
@@ -243,8 +176,6 @@ pub mod code {
     ];
 }
 
-/// The conditions of a reply, or, from a peer that sent only text, one
-/// legacy warning per message.
 pub fn conditions_or_legacy(conditions: &[Condition], warnings: &[String]) -> Vec<Condition> {
     if conditions.is_empty() {
         warnings.iter().map(Condition::legacy).collect()

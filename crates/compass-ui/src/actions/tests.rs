@@ -1,7 +1,6 @@
 use super::*;
 use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
-/// A path in the temporary folder that does not exist.
 fn missing() -> String {
     std::env::temp_dir()
         .join(format!(
@@ -82,7 +81,6 @@ fn a_missing_association_is_recognised_either_way() {
 fn reasons_are_the_system_message_or_the_code() {
     let known = reason(&Error::from_hresult(HRESULT::from_win32(2)));
     assert!(!known.is_empty() && !known.ends_with('.'), "{known:?}");
-    // A customer-defined code the system has no message for.
     let unknown = reason(&Error::from_hresult(HRESULT(0x2000_1234)));
     assert_eq!(unknown, "error 0x20001234");
 }
@@ -95,7 +93,6 @@ fn the_apartment_is_left_as_it_was_found() {
             let inner = Apartment::enter().unwrap();
             assert!(outer.initialised && inner.initialised);
         }
-        // Left entirely: the thread can now join the other apartment.
         // SAFETY: balanced below on this thread.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
@@ -112,7 +109,6 @@ fn the_apartment_is_left_as_it_was_found() {
     .unwrap();
 }
 
-/// Writes to the real clipboard: run by hand only.
 #[test]
 #[ignore = "replaces what is on the clipboard"]
 fn copy_path_puts_the_text_on_the_clipboard() {

@@ -19,56 +19,65 @@ struct Args {
     query: Option<String>,
     #[arg(long)]
     path: Option<String>,
-    /// Only entries inside this folder; `~` is your profile folder.
-    #[arg(long, visible_alias = "in")]
+    #[arg(
+        long,
+        visible_alias = "in",
+        help = "Only entries inside this folder; `~` is your profile folder"
+    )]
     under: Option<String>,
     #[arg(long, conflicts_with = "fuzzy")]
     exact: bool,
     #[arg(long, visible_alias = "case")]
     case_sensitive: bool,
-    /// Tolerate typos. The default for ranked plain text, so needed only
-    /// with --no-rank.
-    #[arg(long, conflicts_with = "no_fuzzy")]
+    #[arg(
+        long,
+        conflicts_with = "no_fuzzy",
+        help = "Tolerate typos. The default for ranked plain text, so needed only with --no-rank"
+    )]
     fuzzy: bool,
-    /// Match only the typed text, without typos.
-    #[arg(long)]
+    #[arg(long, help = "Match only the typed text, without typos")]
     no_fuzzy: bool,
     #[arg(long, conflicts_with = "no_fuzzy", value_parser = clap::value_parser!(u8).range(0..=2))]
     max_edits: Option<u8>,
-    // Until 2026-11-14 `--type` took the kind (now `--kind`) and only `--ext`
-    // took extensions; `--ext` stays as an alias.
-    /// Extensions, comma-separated (pdf,docx; the dot is optional).
     #[arg(
         long = "type",
         visible_alias = "ext",
         value_delimiter = ',',
-        value_name = "EXTENSIONS"
+        value_name = "EXTENSIONS",
+        help = "Extensions, comma-separated (pdf,docx; the dot is optional)"
     )]
     extensions: Vec<String>,
     #[arg(long, allow_hyphen_values = true)]
     size: Option<String>,
-    /// A date comparison (>=2026-01-15), or today, yesterday, 7d, 2w, 3m.
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(
+        long,
+        allow_hyphen_values = true,
+        help = "A date comparison (>=2026-01-15), or today, yesterday, 7d, 2w, 3m"
+    )]
     created: Option<String>,
-    /// As --created.
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long, allow_hyphen_values = true, help = "As --created")]
     modified: Option<String>,
-    /// file, dir (or folder), any, or a category of files: app, image,
-    /// video, audio, document, archive, code.
-    #[arg(long, default_value = "file", value_parser = parse_kind)]
+    #[arg(
+        long,
+        default_value = "file",
+        value_parser = parse_kind,
+        help = "file, dir (or folder), any, or a category of files: app, image, video, audio, document, archive, code"
+    )]
     kind: Kind,
     #[arg(long = "attr", visible_alias = "attributes", value_delimiter = ',')]
     attributes: Vec<String>,
     #[arg(long)]
     limit: Option<usize>,
-    /// Best matches first (the default): exact names, then prefixes, word
-    /// starts and substrings, applications and shallow paths ahead of the
-    /// rest.
-    #[arg(long, conflicts_with = "no_rank")]
+    #[arg(
+        long,
+        conflicts_with = "no_rank",
+        help = "Best matches first (the default): exact names, then prefixes, word starts and substrings, applications and shallow paths ahead of the rest"
+    )]
     rank: bool,
-    /// Results in index order, stopping at --limit; also turns the default
-    /// fuzzy matching off.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Results in index order, stopping at --limit; also turns the default fuzzy matching off"
+    )]
     no_rank: bool,
     #[arg(long, conflicts_with = "print0")]
     json: bool,
@@ -104,7 +113,6 @@ fn run() -> Result<i32> {
             if raw.len() != 2 {
                 bail!("usage: compass status");
             }
-            // Read the update feed while the service answers.
             let update = update_check::start();
             let reply = compass_service::request(Request::Status)?;
             println!("{}", status_output(reply, update.finish())?);
@@ -145,8 +153,6 @@ fn run() -> Result<i32> {
             Reply::Error(e) => bail!("{e}"),
             _ => bail!("unexpected service response"),
         },
-        // The filters exclude each other: certainly no match, and nothing
-        // to ask the service.
         None => Response::new(Vec::new()),
     };
     let response = with_note(response, search.note);
@@ -160,21 +166,12 @@ fn run() -> Result<i32> {
     Ok(exit_code(&response))
 }
 
-/// A search as the arguments ask for it.
 #[derive(Debug)]
 struct Search {
-    /// Validated; `None` when the filters exclude each other, so that
-    /// nothing can match and no request is sent.
     request: Option<SearchRequest>,
-    /// What to report about the filters (`query.extensions_excluded`).
     note: Option<Condition>,
 }
 
-/// The request for `args`, with the values both clients share resolved
-/// (`compass_core::input`) and the CLI's defaults applied: ranked, and
-/// fuzzy where fuzzy applies. Validated as the service would, so a mistake
-/// is reported without contacting it. `today` and the profile folder `home`
-/// are passed in for the tests.
 fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Search> {
     check_extensions(&args.extensions)?;
     let resolve_date = |value: Option<String>| {
@@ -225,17 +222,10 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
     })
 }
 
-/// `response` with the CLI's own note added to its conditions and, for the
-/// stderr lines, its warnings.
-/// What `compass status` prints: the status object itself (README, "Checking
-/// index status"), not the reply that carries it, with the CLI's note about
-/// a newer version (`update.available`, info) among its conditions.
 fn status_output(reply: Reply, update: Option<Condition>) -> Result<String> {
     match reply {
         Reply::Status(mut status) => {
             if let Some(update) = update {
-                // Converted first, so the warnings of a service that
-                // predates conditions are kept as conditions.
                 status.conditions = compass_core::condition::conditions_or_legacy(
                     &status.conditions,
                     &status.warnings,
@@ -249,7 +239,6 @@ fn status_output(reply: Reply, update: Option<Condition>) -> Result<String> {
     }
 }
 
-/// What `compass index rebuild` prints once the service has accepted it.
 fn rebuild_output(reply: Reply) -> Result<&'static str> {
     match reply {
         Reply::Ack => Ok("Rebuild started; `compass status` shows its progress."),
@@ -260,8 +249,7 @@ fn rebuild_output(reply: Reply) -> Result<&'static str> {
 
 fn with_note(mut response: Response, note: Option<Condition>) -> Response {
     if let Some(note) = note {
-        // Converted first, so a reply from a service that predates
-        // conditions keeps its warnings as conditions.
+        // Converted first, so a service that predates conditions keeps its warnings as conditions.
         response.conditions = response.conditions();
         response.warnings.push(note.message.clone());
         response.conditions.push(note);
@@ -273,8 +261,6 @@ fn parse_kind(value: &str) -> Result<Kind, String> {
     input::parse_kind(value).map_err(|error| error.to_string())
 }
 
-/// The results on stdout: the whole reply as JSON (its `conditions`
-/// included), or one path per line.
 fn write_results(
     out: &mut impl Write,
     response: &Response,
@@ -304,7 +290,6 @@ fn write_results(
     out.flush()
 }
 
-/// Each warning as `compass: <message>` on stderr, as before conditions.
 fn write_warnings(err: &mut impl Write, response: &Response) -> io::Result<()> {
     for warning in &response.warnings {
         writeln!(err, "compass: {warning}")?;
@@ -312,7 +297,6 @@ fn write_warnings(err: &mut impl Write, response: &Response) -> io::Result<()> {
     Ok(())
 }
 
-/// See the README: 3 for an incomplete reply, 1 for no match, 0 otherwise.
 fn exit_code(response: &Response) -> i32 {
     if !response.complete {
         3
@@ -323,10 +307,6 @@ fn exit_code(response: &Response) -> i32 {
     }
 }
 
-/// Refuse a kind given where extensions now go: `--type` took `file`, `dir`
-/// or `any` until 2026-11-14, and silently searching for files with those
-/// extensions would hide the change. `--type .dir` still asks for the
-/// extension.
 fn check_extensions(extensions: &[String]) -> Result<()> {
     if !extensions.is_empty()
         && extensions

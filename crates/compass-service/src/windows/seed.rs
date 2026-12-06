@@ -1,5 +1,3 @@
-//! Full scans: seeding the index from NTFS enumeration or a filesystem walk.
-
 use super::drives::Fingerprint;
 use super::journal::VolumeJournal;
 use super::journal_creation::{make_journal, JournalMaker, Made};
@@ -23,30 +21,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// A scan in progress. Results go straight into the index that will be
-/// published, so no intermediate copy of every record is kept. The
-/// volumes' trees note their files in the same index, which is why it is
-/// shared from the start. A scan of some units starts from the others,
-/// copied as they are (`keep`).
 #[derive(Default)]
 struct Seed {
     index: IndexCell,
-    /// What the unit being scanned found so far. Warnings make it
-    /// incomplete (`incomplete` says so); info conditions do not.
     conditions: Vec<Condition>,
-    /// The paths the scan could not read because access was denied, each
-    /// with its path: recovery state, not a reason to rescan (issue #49).
     unreadable: Vec<Condition>,
     journals: Vec<VolumeJournal>,
     incomplete: bool,
-    /// What each unit scanned so far found, by the unit's key.
     scanned: Vec<(String, UnitScan)>,
-    /// The units not read when their turn came (`Rebuild::admitted`).
     skipped: BTreeSet<String>,
 }
 
 impl Seed {
-    /// The unit `key` is done: what was found since the last one is its.
     fn finish_unit(&mut self, key: &str) {
         let scan = UnitScan {
             complete: !std::mem::take(&mut self.incomplete),
@@ -56,53 +42,22 @@ impl Seed {
     }
 }
 
-/// What a scan is to do: scan the units in `scan`, and keep those in `keep`
-/// as they are. With nothing to keep it is a full scan.
 pub(super) struct Rebuild<'a> {
     pub(super) scan: &'a [Unit],
     pub(super) keep: &'a [Unit],
-    /// The journals of the units kept that are followed through one.
     pub(super) journals: Vec<VolumeJournal>,
-    /// The kept units' notes and recovery state, as the live state has
-    /// them: they are saved again with the scan.
     pub(super) kept_notes: UnitNotes,
     pub(super) kept_recovery: Vec<Condition>,
-    /// What is indexed on each unit to scan and how, by the unit's key
-    /// (`UnitNote::scope`).
     pub(super) scope_notes: BTreeMap<String, String>,
-    /// When the last full scan finished, which a scan of some units leaves
-    /// as it was.
     pub(super) last_full_scan_unix: Option<i64>,
-    /// Whether roots are listed whose drives are not connected: having no
-    /// root to scan is then no gap of its own (`scan.drive_missing` says
-    /// what is missing).
     pub(super) missing_roots: bool,
-    /// Whether a scanned unit's drive still holds the volume it held when
-    /// it was last probed: a unit whose drive changed during its scan may
-    /// hold one volume's journal position with another's entries, so it is
-    /// not saved as resumable (issue #94).
     pub(super) confirmed: &'a dyn Fn(&Unit) -> bool,
-    /// Who the volume a confirmed unit's scan read is (issue #39), saved
-    /// with its note (`Attached::fingerprint`).
     pub(super) fingerprint: &'a dyn Fn(&Unit) -> Option<Fingerprint>,
-    /// The `watch:` conditions of the walked roots whose watch reported
-    /// trouble since the walk began (`watch::Walk::disturbed`), asked as
-    /// the scan is published and published with it (issue #99).
     pub(super) disturbed: &'a dyn Fn() -> Vec<(String, Condition)>,
-    /// Whether a unit may be read now, asked just before its walk: not
-    /// while its drive is being removed (issue #104). A unit not admitted
-    /// is not read, published nor saved, like one whose drive changed
-    /// (`confirmed`), and what the store holds of it is kept.
     pub(super) admitted: &'a dyn Fn(&Unit) -> bool,
-    /// How a scanned unit's missing change journal is created (issue #95);
-    /// `None` when `config.json` turns it off.
     pub(super) journal_maker: Option<JournalMaker<'a>>,
 }
 
-/// Scan the units `rebuild.scan` into a new index that holds the others as
-/// they were, and publish it. Returns every unit's journal (the kept ones
-/// follow their volumes in the new index), or `None`, publishing nothing,
-/// when a stop request cancelled the scan.
 pub(super) fn scan_units(
     shared: &SharedState,
     persistence: &mut Persistence,
@@ -141,9 +96,6 @@ pub(super) fn scan_units(
     if ntfs_enabled {
         let make = |unit: &Unit| {
             let expected = (rebuild.fingerprint)(unit);
-            // Admitted again just before the volume is changed: a removal
-            // or a stop that came during the checks wins, and the unit is
-            // then not read, as one not admitted at its turn.
             let proceed = || !scope.cancelled() && (rebuild.admitted)(unit);
             make_journal(
                 rebuild.journal_maker.as_ref(),
@@ -163,7 +115,6 @@ pub(super) fn scan_units(
             &mut seed,
         );
     } else {
-        // Walk order is kept, so results list in a stable order.
         for unit in rebuild.scan {
             if (rebuild.admitted)(unit) {
                 seed_portable(&unit.roots, scope, &mut seed);
@@ -185,9 +136,6 @@ pub(super) fn scan_units(
         seed.incomplete = true;
         seed.finish_unit("");
     }
-    // A later start may resume a scanned unit if the scan left nothing out
-    // on it but the paths it was denied (saved with it) and it is followed
-    // through a journal from here on.
     let mut units = rebuild.kept_notes;
     let mut awaiting = Vec::new();
     for (key, scanned) in seed.scanned.iter_mut().filter(|(key, _)| !key.is_empty()) {
@@ -198,19 +146,13 @@ pub(super) fn scan_units(
         let skipped = seed.skipped.contains(key);
         let confirmed = !skipped && unit.is_some_and(|unit| (rebuild.confirmed)(unit));
         if let (Some(unit), true) = (unit, skipped) {
-            // Its drive is being removed (issue #104): what the store holds
-            // of it is kept through this save, to be parked if it leaves.
             let all: Vec<Unit> = rebuild.scan.iter().chain(rebuild.keep).cloned().collect();
             persistence.keep(unit, &all);
         }
         if confirmed {
-            // What the store kept of it while a probe had yet to tell
-            // (issue #39) is replaced by what was read.
             persistence.release(key);
         }
         if let (Some(unit), false) = (unit, confirmed) {
-            // What was read may be another volume's: none of it is
-            // published or saved, and the unit waits for a drive probe.
             withhold(&seed.index, &mut seed.journals, unit, skipped);
             seed.unreadable.retain(|condition| {
                 !condition
@@ -261,10 +203,6 @@ pub(super) fn scan_units(
     ))
 }
 
-/// Take out of `index` what a scan read of `unit`, whose drive did not
-/// hold its volume when the scan ended (issue #94), or was not read at all
-/// for its drive was being removed (`skipped`, issue #104): its records,
-/// and its journal with what the index knows by ID of its volume's files.
 fn withhold(index: &IndexCell, journals: &mut Vec<VolumeJournal>, unit: &Unit, skipped: bool) {
     let mut index = write_index(index);
     if let Some(at) = journals
@@ -291,13 +229,6 @@ fn withhold(index: &IndexCell, journals: &mut Vec<VolumeJournal>, unit: &Unit, s
     ));
 }
 
-/// Start the seed from the units kept as they are: their records, copied
-/// from the live index, and for each unit followed through a journal the
-/// names the journal follows it by, which the journal then follows in the
-/// seed's index. Nothing is read from the disk. The kept journals are not
-/// replayed during the scan (the scanner thread is busy with it), so their
-/// positions still describe what was copied. Returns false when a stop
-/// request ended it.
 fn keep(
     shared: &SharedState,
     seed: &mut Seed,
@@ -311,8 +242,6 @@ fn keep(
     };
     let mut copied = 0usize;
     let live = read_index(&live);
-    // What is staged of a unit kept stays hidden here (issue #39); a unit
-    // scanned is served as the scan reads it.
     let mut index = SearchIndex::default();
     for hidden in live.hidden() {
         if units.iter().any(|unit| {
@@ -344,8 +273,6 @@ fn keep(
     seed.index = new_index_cell(index);
     let naming = Instant::now();
     for journal in journals {
-        // Checked here too: a volume of fewer than 4,096 names is never
-        // asked while collecting them, and placing them is one step.
         if scope.cancelled() {
             return false;
         }
@@ -363,7 +290,6 @@ fn keep(
     true
 }
 
-/// Persist and publish a finished scan, returning its journals.
 #[allow(clippy::too_many_arguments)] // The scan and how to describe it.
 fn publish_seed(
     shared: &SharedState,
@@ -378,12 +304,11 @@ fn publish_seed(
     disturbed: &dyn Fn() -> Vec<(String, Condition)>,
 ) -> Vec<VolumeJournal> {
     let mut seed = seed;
-    // Built incrementally, the index has spare capacity to give back.
     write_index(&seed.index).shrink_to_fit();
     let persisting = Instant::now();
     let indexed = {
         let index = read_index(&seed.index);
-        // A failure is recorded by `replace_all` and reported below.
+        // A failure is recorded by `replace_all` and reported by `persistence.report` below.
         let _ = persistence.replace_all(&index, &mut seed.journals, notes);
         index.len()
     };
@@ -411,14 +336,11 @@ fn publish_seed(
     let mut lost = 0;
     if let Ok(mut state) = shared.write() {
         state.finish_full_scan(scan);
-        // In the same write: a watched root whose watch lost changes is not
-        // seen complete for a moment (issue #99).
+        // Same write as the swap: a root whose watch lost changes is never seen complete.
         for (key, condition) in disturbed() {
             lost += 1;
             state.set_issue(key, Some(condition));
         }
-        // Verified now, for the units scanned (issue #39); the kept ones'
-        // are what the state had.
         for (key, note) in notes.units {
             state.set_fingerprint(key, note.volume.clone());
         }
@@ -439,10 +361,6 @@ fn publish_seed(
     seed.journals
 }
 
-/// Scan `units` into the seed, each from its MFT and its journal, or walked
-/// when it has none. In a full scan (`whole`) each volume's names are made
-/// searchable as soon as they are enumerated; a scan of some units serves
-/// the index as it was until it is done, since it has to hold the others.
 fn seed_ntfs(
     shared: &SharedState,
     scope: &Scope,
@@ -452,7 +370,6 @@ fn seed_ntfs(
     make_journal: &dyn Fn(&Unit) -> Made,
     seed: &mut Seed,
 ) {
-    // One enumeration and one journal per volume, however many roots it has.
     for unit in units {
         if scope.cancelled() {
             return;
@@ -469,7 +386,6 @@ fn seed_ntfs(
     }
 }
 
-/// `seed_ntfs` for one unit. Returns false when cancelled.
 fn seed_ntfs_unit(
     shared: &SharedState,
     scope: &Scope,
@@ -481,7 +397,6 @@ fn seed_ntfs_unit(
     let volume = unit.volume.clone();
     let volume_roots = &unit.roots;
     if let Err(err) = volume_root(&volume) {
-        // Not on a local volume.
         for root in volume_roots {
             seed.conditions.push(journal_unavailable(
                 root,
@@ -495,9 +410,6 @@ fn seed_ntfs_unit(
         return true;
     }
     {
-        // A volume whose journal is not active, and only that, may have one
-        // created (issue #95); the cursor is then taken from it, before the
-        // enumeration, like any journaled volume's.
         let mut queried = query_usn_cursor(&volume);
         let mut not_created = String::new();
         if queried.as_ref().is_err_and(journal_not_active) {
@@ -508,8 +420,6 @@ fn seed_ntfs_unit(
                 }
                 Made::Existing => queried = query_usn_cursor(&volume),
                 Made::Not(why) => not_created = format!("; no journal was created: {why}"),
-                // Stopping, or its drive is being removed (issue #104): it
-                // is not read, like a unit not admitted at its turn.
                 Made::Withdrawn if scope.cancelled() => return false,
                 Made::Withdrawn => {
                     seed.skipped.insert(unit.key.clone());
@@ -551,10 +461,6 @@ fn seed_ntfs_unit(
         let records = snapshot.records.len();
         let root_id = snapshot.root_file_reference_number;
         let enumerated = enumeration.elapsed();
-        // The MFT names, as the names of files known by ID and as records
-        // for the ones in scope. In a full scan they are published before
-        // the separate metadata walk, so large NTFS volumes become
-        // searchable while metadata is collected.
         let (early, (enumerated_volume, skipped)) = if whole {
             let noted = publish_partial_volume(shared, volume_roots, |index| {
                 index_snapshot(index, snapshot, |path| scope.contains(path), true)
@@ -588,15 +494,9 @@ fn seed_ntfs_unit(
                 .with_count(u32::try_from(skipped).unwrap_or(u32::MAX)),
             );
         }
-        // The index being built gets its names from the walk, which sees
-        // every name inside the roots; the enumeration and the file layout
-        // fill in what the walk does not reach.
         let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), volume.clone(), root_id);
         let finished = std::thread::scope(|threads| {
-            // The other names of files with several, which the enumeration
-            // leaves out, are read alongside the walk. Not alongside the
-            // enumeration: the two passes over the MFT slow each other down,
-            // and names would be searchable later.
+            // Not during the enumeration: two passes over the MFT slow each other down.
             let linked = threads.spawn(|| read_linked_names(&volume, scope));
             seed_volume(
                 &early,
@@ -617,30 +517,6 @@ fn seed_ntfs_unit(
     true
 }
 
-/// Index one volume, whose MFT names are already noted in `early`, from the
-/// metadata walk. Returns false when cancelled.
-///
-/// The walk is authoritative for what it reaches, including the second
-/// names of hard links that MFT enumeration omits. A name the walk did not
-/// reach (in a directory it cannot list, say) keeps its MFT record, with
-/// its metadata read individually.
-///
-/// The walk reads directories, which give every entry's file ID along with
-/// its metadata. Each entry is indexed with its ID, in the index `tree`
-/// is in (the seed's), so the tree ends up knowing every name of a file
-/// with hard links, not just the one the enumeration reported, and journal
-/// records for the file refresh them all. Those files are then read
-/// individually (see `refresh_linked_files`).
-///
-/// `enumerated` is the volume in `early`, the index made from the MFT before
-/// the walk (published, in a full scan), which knows every name the
-/// enumeration reported: the ones the walk did
-/// not reach (outside the roots, excluded, not listable) are taken over
-/// from it, so that journal records about them can still be placed.
-/// `linked_names` gives every name of the volume's files with several,
-/// which the enumeration reports one of: without them, a file whose other
-/// names are all outside the roots would keep the size and times its
-/// listing shows (issue #37).
 #[allow(clippy::too_many_arguments)] // Each is a distinct input of one volume's scan.
 fn seed_volume(
     early: &IndexCell,
@@ -652,10 +528,6 @@ fn seed_volume(
     linked_names: impl FnOnce() -> Vec<NtfsRecord>,
     seed: &mut Seed,
 ) -> bool {
-    // The MFT pass supplies names and stable IDs. A separate metadata
-    // pass reads size and timestamps without opening file contents, and
-    // streams them into the new index. Its non-Unicode notices duplicate
-    // the count already reported.
     let mut linked: Vec<u64> = Vec::new();
     let walk = Instant::now();
     let walked = scope.walk_with_refs(volume_roots, |entry, file| {
@@ -665,8 +537,6 @@ fn seed_volume(
     });
     let metadata = match walked {
         Ok(result) => result,
-        // Every name then has its metadata read on its own, below; what
-        // cannot be read is what makes the scan incomplete.
         Err(err) => {
             seed.conditions.push(
                 Condition::info(
@@ -683,8 +553,6 @@ fn seed_volume(
     }
     let walked = walk.elapsed();
     if let Some(enumerated) = enumerated {
-        // A file the walk found under one name and the enumeration under
-        // another has several.
         linked.extend(tree.adopt_names(&read_index(early), enumerated));
     }
     linked.extend(tree.adopt_links(&linked_names()));
@@ -693,12 +561,8 @@ fn seed_volume(
         return false;
     };
     let read = reading.elapsed();
-    // A folder the walk could not list is not a gap by itself: the names
-    // the enumeration found in it are read one by one below, and those that
-    // cannot be read are the gap. Kept until then, to tell which.
     let unlisted = metadata.warnings;
 
-    // Under this volume's roots, the early index holds exactly its MFT names.
     let unwalked: Vec<Entry> = {
         let built = read_index(&seed.index);
         read_index(early)
@@ -718,8 +582,6 @@ fn seed_volume(
         read_index(&seed.index).len(),
         unwalked.len()
     ));
-    // Files whose metadata cannot be read: access denied (by path), and
-    // the rest (counted).
     let mut denied: Vec<Condition> = Vec::new();
     let mut failed = 0usize;
     for entry in unwalked {
@@ -728,7 +590,6 @@ fn seed_volume(
         }
         match entry_from_path(Path::new(&entry.path), &entry.name, 0) {
             Ok(enriched) => write_index(&seed.index).insert(enriched),
-            // Removed since the enumeration; the journal confirms it.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 if !entry.is_dir {
@@ -768,12 +629,6 @@ fn seed_volume(
     true
 }
 
-/// The paths to save as recovery state for files whose metadata was denied
-/// (`denied`), given the folders the walk could not list (`unlisted`): a
-/// denied file under such a folder is covered by the folder, which is what
-/// a retry reads again; any other is its own. Returns them, and the
-/// conditions of the other unlisted folders, as information: every name in
-/// those was read on its own, so nothing is missing there.
 fn unreadable_subtrees(
     unlisted: Vec<Condition>,
     denied: Vec<Condition>,
@@ -785,7 +640,6 @@ fn unreadable_subtrees(
             .filter(|(_, folder)| folder.code == code::SCAN_ACCESS_DENIED)
             .filter_map(|(index, folder)| Some((index, folder.path.as_deref()?)))
             .filter(|(_, folder)| path_is_under(Path::new(file), Path::new(folder)))
-            // The deepest such folder.
             .max_by_key(|(_, folder)| folder.len())
             .map(|(index, _)| index)
     };
@@ -811,10 +665,6 @@ fn unreadable_subtrees(
     (unreadable, listing)
 }
 
-/// Every name of the files with several on `volume` (see `seed_volume`).
-/// Without them the scan is what it was before they were read: a file
-/// whose other names are all outside the roots may list stale values, so a
-/// failure is logged, not reported.
 fn read_linked_names(volume: &Path, scope: &Scope) -> Vec<NtfsRecord> {
     let started = Instant::now();
     match enumerate_linked_names(volume, scope.cancel) {
@@ -838,24 +688,10 @@ fn read_linked_names(volume: &Path, scope: &Scope) -> Vec<NtfsRecord> {
     }
 }
 
-/// A volume or root scanned and followed without its change journal. Its
-/// results are right, and the watcher keeps them fresh: information.
 fn journal_unavailable(path: &Path, message: String) -> Condition {
     Condition::info(code::SCAN_JOURNAL_UNAVAILABLE, message).with_path(path.display().to_string())
 }
 
-/// Give every indexed name of each file in `linked` (files known under
-/// more than one name) the metadata of the file itself. Returns how many
-/// files had an indexed name and were read, or `None` when cancelled.
-///
-/// A directory listing reports the directory's own copy of a file's size
-/// and timestamps, and NTFS only refreshes the copy in the directory the
-/// file was opened through. A file changed through one name therefore
-/// lists stale values under its other names, including the name the
-/// enumeration reported. The file's record holds the truth, and reading it
-/// by ID costs one open per file rather than one per name. Almost all such
-/// files are system files with a second name in the component store, about
-/// a tenth of a Windows installation.
 fn refresh_linked_files(
     scope: &Scope,
     volume: &Path,
@@ -868,7 +704,6 @@ fn refresh_linked_files(
     if linked.is_empty() {
         return Some(0);
     }
-    // Without the reader the listed values stay, as for any other file.
     let Ok(reader) = FileIdReader::open(volume) else {
         return Some(0);
     };
@@ -877,9 +712,6 @@ fn refresh_linked_files(
         if scope.cancelled() {
             return None;
         }
-        // Only names the walk indexed: others are out of scope, and most
-        // files with several names have none in scope unless a whole drive
-        // is indexed.
         let indexed: Vec<(String, Box<str>)> = tree
             .links(id)
             .into_iter()
@@ -894,8 +726,6 @@ fn refresh_linked_files(
         if indexed.is_empty() {
             continue;
         }
-        // Gone since it was listed (its delete record follows), or not
-        // readable: the listed values stay.
         let Ok(stat) = reader.metadata(id) else {
             continue;
         };
@@ -919,12 +749,6 @@ fn refresh_linked_files(
     Some(read)
 }
 
-/// Make one volume's names searchable while keeping every other cached
-/// or already-seeded result: a new index of those results, to which
-/// `add_names` adds the volume's names, replaces the live one. It is built
-/// without holding the lock; only the scanner thread modifies the index,
-/// so the snapshot taken under the read lock is still current when it is
-/// swapped in.
 fn publish_partial_volume<T>(
     shared: &SharedState,
     volume_roots: &[PathBuf],
@@ -950,13 +774,10 @@ fn publish_partial_volume<T>(
     result
 }
 
-/// Walk `roots` (fallback for volumes without a journal) into the seed's
-/// index, recording warnings, notices and incomplete coverage.
 fn seed_portable(roots: &[PathBuf], scope: &Scope, seed: &mut Seed) {
     let mut index = write_index(&seed.index);
     match scope.walk_into(roots, |entry| index.insert(entry)) {
         Ok(result) => {
-            // What was denied is recovery state; anything else is a gap.
             for warning in result.warnings {
                 if warning.code == code::SCAN_ACCESS_DENIED && warning.path.is_some() {
                     seed.unreadable.push(warning);

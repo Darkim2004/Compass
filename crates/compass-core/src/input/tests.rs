@@ -39,7 +39,6 @@ fn categories_are_lowercase_bare_and_distinct() {
             }
         }
     }
-    // The app category is what ranks as an application.
     assert_eq!(Category::App.extensions(), rank::APPLICATIONS);
     assert!(Category::Code.contains("ts") && !Category::Video.contains("ts"));
 }
@@ -47,7 +46,6 @@ fn categories_are_lowercase_bare_and_distinct() {
 #[test]
 fn a_category_intersects_the_explicit_extensions() {
     let image = Some(Category::Image);
-    // Alone, a category asks for all of its extensions.
     let Extensions::Filter {
         extensions: all,
         excluded,
@@ -57,7 +55,6 @@ fn a_category_intersects_the_explicit_extensions() {
     };
     assert_eq!(all, Category::Image.extensions());
     assert!(excluded.is_empty());
-    // The overlap is kept as typed; the rest is left out with a note.
     let explicit = strings(&[".PNG", "pdf", "jpg"]);
     let result = extensions(image, &explicit);
     assert_eq!(
@@ -74,7 +71,6 @@ fn a_category_intersects_the_explicit_extensions() {
         note.message,
         "The type pdf is not in the image category and is left out."
     );
-    // Nothing in common: no request, never an empty extension list.
     let explicit = strings(&["pdf", ".md"]);
     assert_eq!(extensions(image, &explicit), Extensions::Disjoint);
     assert_eq!(
@@ -91,7 +87,6 @@ fn a_category_intersects_the_explicit_extensions() {
             .message,
         "The type pdf is not in the image category, so nothing can match."
     );
-    // Without a category, explicit extensions pass through untouched.
     let result = extensions(None, &explicit);
     assert_eq!(
         result,
@@ -113,17 +108,14 @@ fn relative_dates_become_local_calendar_days() {
     let resolve = |value| resolve_date(value, today).unwrap();
     assert_eq!(resolve("today"), "=2026-03-31");
     assert_eq!(resolve("Yesterday"), "=2026-03-30");
-    // N days, today included.
     assert_eq!(resolve("1d"), ">=2026-03-31");
     assert_eq!(resolve("7d"), ">=2026-03-25");
     assert_eq!(resolve("31d"), ">=2026-03-01");
     assert_eq!(resolve("2w"), ">=2026-03-18");
-    // Calendar months, clamped to the shorter month's last day.
     assert_eq!(resolve("1m"), ">=2026-02-28");
     assert_eq!(resolve("3M"), ">=2025-12-31");
     let leap = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
     assert_eq!(resolve_date("12m", leap).unwrap(), ">=2023-02-28");
-    // Every other form is left for the core to validate.
     for value in [
         "2026-01-15",
         ">=2026-01-15",
@@ -172,7 +164,6 @@ fn a_leading_tilde_is_the_profile_folder() {
     for path in ["~x", "C:\\a\\~", ".\\~", "", "D:\\Work"] {
         assert_eq!(expand(path), path, "{path:?}");
     }
-    // Without a known profile folder only a path that needs it fails.
     assert!(expand_home("~\\x", None).is_err());
     assert!(expand_home("~", Some("")).is_err());
     assert_eq!(expand_home("C:\\x", None).unwrap(), "C:\\x");
@@ -200,7 +191,6 @@ fn default_fuzzy_needs_ranked_plain_text() {
         ..ranked(Some("report"))
     };
     assert!(!fuzzy_by_default(&unranked));
-    // Whenever it applies, the core accepts the request.
     let index = crate::SearchIndex::new(Vec::new());
     for query in ["report", "ab", "a b", "caf\u{e9}", ":)"] {
         let mut request = ranked(Some(query));

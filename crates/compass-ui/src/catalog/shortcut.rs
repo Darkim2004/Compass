@@ -1,35 +1,20 @@
-//! Shortcuts: the Start Menu's, the taskbar's and Quick Launch's, and the
-//! desktops'. The Shell's app list merges shortcuts with the same target
-//! and does not say where they are, so they are read here. A shortcut whose
-//! target and arguments are an app's, or that records the app's AUMID, is
-//! a verified duplicate of that app's row.
-
-/// Shortcuts read at most.
 #[cfg(windows)]
 const MAX_SHORTCUTS: usize = 5000;
 
-/// A shortcut and what it starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shortcut {
     pub path: String,
-    /// With `%VARIABLE%`s expanded.
     pub target: String,
     pub arguments: String,
-    /// `System.AppUserModel.ID`, which applications such as Chrome record
-    /// in their shortcuts: the app it starts, whatever its arguments.
     pub aumid: Option<String>,
 }
 
-/// A folder of shortcuts and how many folder levels below it are read.
 #[cfg(windows)]
 pub struct Root {
     pub folder: std::path::PathBuf,
     pub depth: usize,
 }
 
-/// `text` with each `%NAME%` that `lookup` knows replaced (names compared
-/// as Windows does, without regard to case: `lookup` decides). Unknown
-/// names and a lone `%` stay as they are.
 pub fn expand_variables(text: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -60,12 +45,6 @@ pub fn expand_variables(text: &str, lookup: impl Fn(&str) -> Option<String>) -> 
     out
 }
 
-/// The app list the Shell would show if `shortcuts` were the whole Start
-/// menu: each shortcut to a program is a desktop app, named after the
-/// shortcut, with the program and arguments it starts, and launched by the
-/// program's path (`shell:AppsFolder\C:\...\app.exe`). For the fixture
-/// catalog of the window scripts (`discover::FIXTURE_VARIABLE`); unlike the
-/// Shell it does not merge shortcuts with the same target.
 pub fn as_apps(shortcuts: &[Shortcut]) -> Vec<super::ShellApp> {
     shortcuts
         .iter()
@@ -92,9 +71,6 @@ pub fn as_apps(shortcuts: &[Shortcut]) -> Vec<super::ShellApp> {
         .collect()
 }
 
-/// Every shortcut under `roots`, read without resolving it (no search for
-/// a moved target, no network). The calling thread must be in a COM
-/// apartment. A shortcut that cannot be read is noted and skipped.
 #[cfg(windows)]
 pub fn read_all(roots: &[Root], problems: &mut Vec<String>) -> Vec<Shortcut> {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -107,7 +83,7 @@ pub fn read_all(roots: &[Root], problems: &mut Vec<String>) -> Vec<Shortcut> {
     let mut found = Vec::new();
     for path in paths {
         // A fresh object for each shortcut: a reused one kept the previous
-        // shortcut's properties (its AUMID) when the next had none.
+        // shortcut's AUMID.
         // SAFETY: plain COM creation on a thread in an apartment.
         let link: IShellLinkW =
             match unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) } {
@@ -119,7 +95,6 @@ pub fn read_all(roots: &[Root], problems: &mut Vec<String>) -> Vec<Shortcut> {
             };
         match read(&link, &path) {
             Ok(Some(shortcut)) => found.push(shortcut),
-            // A shortcut to something that is not a file (a shell item).
             Ok(None) => {}
             Err(error) => problems.push(format!("shortcut {}: {error}", path.display())),
         }
@@ -127,8 +102,6 @@ pub fn read_all(roots: &[Root], problems: &mut Vec<String>) -> Vec<Shortcut> {
     found
 }
 
-/// The `.lnk` files in `folder` and `levels` levels below it, without
-/// following links to folders.
 #[cfg(windows)]
 fn collect(folder: &std::path::Path, levels: usize, paths: &mut Vec<std::path::PathBuf>) {
     if paths.len() >= MAX_SHORTCUTS {
@@ -157,7 +130,6 @@ fn collect(folder: &std::path::Path, levels: usize, paths: &mut Vec<std::path::P
     }
 }
 
-/// One shortcut's target and arguments, through `link` (reused).
 #[cfg(windows)]
 fn read(
     link: &windows::Win32::UI::Shell::IShellLinkW,
@@ -192,7 +164,6 @@ fn read(
     }))
 }
 
-/// The AUMID a loaded shortcut records, if any.
 #[cfg(windows)]
 fn aumid(link: &windows::Win32::UI::Shell::IShellLinkW) -> Option<String> {
     use windows::core::Interface;
@@ -213,7 +184,6 @@ fn aumid(link: &windows::Win32::UI::Shell::IShellLinkW) -> Option<String> {
     }
 }
 
-/// The text before the first NUL.
 #[cfg(windows)]
 fn from_wide(units: &[u16]) -> String {
     let end = units

@@ -8,7 +8,6 @@ fn a_program_running_from_the_executable_is_ended_and_others_are_kept() {
     let system = std::env::var_os("SystemRoot").unwrap();
     let ping = Path::new(&system).join(r"System32\PING.EXE");
     let exe = dir.join("Compass-Test-Ping.exe");
-    // The same file name in another folder is another executable.
     let namesake = other.join("compass-test-ping.exe");
     std::fs::copy(&ping, &exe).unwrap();
     std::fs::copy(&ping, &namesake).unwrap();

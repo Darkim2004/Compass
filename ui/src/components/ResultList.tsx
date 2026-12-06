@@ -7,38 +7,22 @@ import { ResultRow } from './ResultRow'
 interface ResultListProps {
   entries: readonly Entry[]
   selected: number
-  /** The muted row shown instead of entries ("No matches"). */
   message: string | null
-  /** The entries answer the last valid query, under an error (issue #21). */
   stale: boolean
-  /** The listbox's name: "Results", or which query stale rows answer. */
   label: string
   onHover: (index: number) => void
   onOpen: (index: number) => void
-  /** Receives the scrolling element (for scrolling and page sizes). */
   listRef: RefObject<HTMLDivElement | null>
 }
 
 export const LIST_ID = 'compass-results'
 
-// The list's padding above and below the rows; the thumb runs between them.
 const LIST_PADDING = 8
 const MIN_THUMB = 24
-// A row's height (`h-row`), and where its bar sits in it: 3 by 16 px,
-// centred, 2 px inside the row's highlight (which is 8 px from the list's edge).
+// `h-row`; the bar is 3 by 16 px, centred, 2 px inside the row's highlight.
 const ROW_HEIGHT = 40
 const BAR_TOP = 12
 
-/**
- * The selected row's bar (issue #69): one for the list, which travels to the
- * selected row while the row's tint changes at once, so that the eye follows
- * where the selection went. It jumps instead when the rows are replaced (a
- * new answer, or the same rows refreshed), and when the selected row is out
- * of view, because the list then scrolls to it at once (App's
- * `scrollIntoList`) and carries the bar with it: sliding after that scroll,
- * the bar went back by the distance scrolled first. It appears in place when
- * there was no selection.
- */
 function SelectionBar({ entries, selected, list }: { entries: readonly Entry[]; selected: number; list: RefObject<HTMLDivElement | null> }) {
   const previous = useRef(entries)
   // Read before App scrolls the list to the row (a layout effect of this commit).
@@ -62,7 +46,6 @@ function SelectionBar({ entries, selected, list }: { entries: readonly Entry[]; 
   )
 }
 
-/** The thumb's height and travel for the list as it is now, or null when it does not scroll. */
 function thumbGeometry(list: HTMLElement): { height: number; travel: number; range: number } | null {
   const range = list.scrollHeight - list.clientHeight
   if (range <= 0) return null
@@ -71,12 +54,6 @@ function thumbGeometry(list: HTMLElement): { height: number; travel: number; ran
   return { height, travel: track - height, range }
 }
 
-/**
- * A thumb drawn over the rows' right margin instead of the native scrollbar,
- * which would take its width from the rows and move their right column
- * whenever the list scrolls. Written to the DOM directly: scrolling renders
- * nothing.
- */
 function useOverlayThumb(list: RefObject<HTMLDivElement | null>, rowCount: number) {
   const thumb = useRef<HTMLDivElement>(null)
   const drag = useRef<{ pointer: number; startY: number; startTop: number } | null>(null)
@@ -96,7 +73,6 @@ function useOverlayThumb(list: RefObject<HTMLDivElement | null>, rowCount: numbe
     bar.style.transform = `translateY(${top}px)`
   }, [list])
 
-  // New rows, or a new window height.
   useLayoutEffect(() => {
     place()
     const element = list.current
@@ -122,7 +98,6 @@ function useOverlayThumb(list: RefObject<HTMLDivElement | null>, rowCount: numbe
   const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (drag.current?.pointer === event.pointerId) drag.current = null
   }
-  // The thumb is not inside the list, so the wheel over it is passed on.
   const onWheel = (event: WheelEvent<HTMLDivElement>) => {
     list.current?.scrollBy({ top: event.deltaY })
   }
@@ -138,7 +113,6 @@ function useOverlayThumb(list: RefObject<HTMLDivElement | null>, rowCount: numbe
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onWheel={onWheel}
-        // In the 8px right of the rows' highlight; the hit area is the whole margin.
         className="group absolute top-0 right-0 flex w-2 justify-center"
       >
         <div className="h-full w-1 rounded-full bg-(--scrollbar) group-hover:bg-(--scrollbar-hover)" />
@@ -151,7 +125,6 @@ export function ResultList({ entries, selected, message, stale, label, onHover, 
   const [visibility] = useState(createVisibility)
   const { place, thumb } = useOverlayThumb(listRef, entries.length)
 
-  // The observer needs the scrolling element as its root.
   const attach = useCallback(
     (element: HTMLDivElement | null) => {
       visibility.setRoot(element)
@@ -167,7 +140,6 @@ export function ResultList({ entries, selected, message, stale, label, onHover, 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {entries.length === 0 && message !== null && (
-        // Outside the listbox, which holds options only; App's live region announces it.
         <div className="mx-2 mt-2 flex h-row shrink-0 items-center px-3 text-[14px] text-muted">
           <span className="truncate">{message}</span>
         </div>

@@ -1,5 +1,3 @@
-//! File metadata as index entries.
-
 use compass_core::Entry;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};

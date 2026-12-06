@@ -7,7 +7,7 @@ use crate::windows::test_support::{start_test_server, stop_test_server, test_pip
 fn accept_reports_a_client_that_left_before_the_wait() {
     let name = test_pipe_name();
     let pipe = create_pipe(&name, true).unwrap();
-    connect_wakeup_pipe(&name).unwrap(); // connects, then closes immediately
+    connect_wakeup_pipe(&name).unwrap();
     assert!(!accept_client(&pipe).unwrap());
 }
 
@@ -45,10 +45,6 @@ fn concurrent_clients_wait_for_a_free_instance_instead_of_failing() {
 
 #[test]
 fn the_pipe_name_never_disappears_under_a_stream_of_short_requests() {
-    // A launcher sends a request per keystroke. With the next instance
-    // created only after the current one was handed off, a reply that
-    // closed its instance first left no instance at all, and a client
-    // then failed with "file not found" instead of waiting.
     let (name, stop, server) = start_test_server(vec![entry("C:\\a\\report.txt")]);
     let clients: Vec<_> = (0..8)
         .map(|_| {
@@ -56,7 +52,6 @@ fn the_pipe_name_never_disappears_under_a_stream_of_short_requests() {
             thread::spawn(move || {
                 for _ in 0..150 {
                     request_on(&name, Request::Status)?;
-                    // Some clients leave before being served.
                     let _ = connect_wakeup_pipe(&name);
                 }
                 anyhow::Ok(())

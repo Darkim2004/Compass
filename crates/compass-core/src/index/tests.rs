@@ -17,9 +17,6 @@ fn paths(index: &SearchIndex) -> Vec<String> {
     index.active_entries().map(|entry| entry.path).collect()
 }
 
-/// A hidden subtree (issue #39) is indexed and changed as any other but
-/// never returned, by any kind of query, so the ranking of what is
-/// returned is exact; revealed, it is returned at once.
 #[test]
 fn a_hidden_subtree_is_kept_but_never_returned_until_revealed() {
     let mut index = SearchIndex::new(vec![
@@ -28,7 +25,6 @@ fn a_hidden_subtree_is_kept_but_never_returned_until_revealed() {
         record("E:\\docs\\report2.txt"),
     ]);
     index.hide("e:\\");
-    // Added after it was hidden: hidden too.
     index.insert(record("E:\\docs\\new report.txt"));
     let found = |index: &SearchIndex, request: SearchRequest| -> Vec<String> {
         let mut paths: Vec<String> = index
@@ -64,7 +60,6 @@ fn a_hidden_subtree_is_kept_but_never_returned_until_revealed() {
     assert_eq!(found(&index, fuzzy.clone()), ["C:\\a\\report.txt"]);
     assert!(found(&index, under.clone()).is_empty());
     assert_eq!(found(&index, everything.clone()), ["C:\\a\\report.txt"]);
-    // Every other operation sees it.
     assert_eq!(index.len(), 4);
     assert!(index.contains_path("E:\\docs\\new report.txt"));
     assert_eq!(index.hidden(), ["e:"]);
@@ -95,7 +90,6 @@ fn paths_are_rebuilt_exactly_with_their_separators_and_roots() {
     let index = SearchIndex::new(inputs.clone());
     assert_eq!(index.active_entries().collect::<Vec<_>>(), inputs);
     assert_eq!(index.len(), 6);
-    // `/` is the ancestor of every absolute Unix path.
     let mut copy = SearchIndex::new(inputs);
     copy.delete_subtree("/");
     assert!(!paths(&copy).iter().any(|path| path.starts_with('/')));
@@ -110,10 +104,7 @@ fn identity_ignores_case_separators_and_trailing_separators() {
     assert!(!index.contains_path("C:\\Dir"));
     index.insert(record("c:/DIR/file.TXT"));
     assert_eq!(index.len(), 1);
-    // The record's own name takes the new spelling; its ancestors are
-    // known only as ancestors, so they do too. Separators stay.
     assert_eq!(paths(&index), vec!["c:\\DIR\\file.TXT"]);
-    // Greek final sigma folds like sigma, as in `path_identity_key`.
     index.insert(record("C:\\ΟΔΟΣ"));
     assert!(index.contains_path("c:\\οδοσ"));
     assert_eq!(
@@ -146,7 +137,6 @@ fn removals_prune_unused_directories_and_compaction_keeps_the_rest() {
     let removed: Vec<String> = (0..30).map(|d| format!("C:\\root\\d{d}")).collect();
     let before = index.memory_report().nodes;
     index.apply_changes(Vec::new(), &removed);
-    // 30 × 21 nodes went, so compaction ran and renumbered the rest.
     let report = index.memory_report();
     assert!(report.nodes < before, "{report:?}");
     assert_eq!((report.entries, report.slots), (200, 200));
@@ -160,7 +150,6 @@ fn removals_prune_unused_directories_and_compaction_keeps_the_rest() {
         .unwrap();
     assert_eq!(hits.len(), 10);
     assert!(hits.iter().all(|hit| hit.path.starts_with("C:\\root\\d3")));
-    // Removing a file and then its emptied directory in one batch.
     index.apply_changes(
         Vec::new(),
         &(0..20)
@@ -238,8 +227,6 @@ fn a_limit_stops_unranked_searches_early_with_the_same_results() {
     assert_eq!(names, vec!["file0.txt", "file1.txt", "file2.txt"]);
 }
 
-// Ranked search.
-
 fn ranked(index: &SearchIndex, query: &str, fuzzy: bool, limit: Option<usize>) -> Vec<String> {
     let request = SearchRequest {
         query: Some(query.into()),
@@ -275,7 +262,6 @@ fn ranking_puts_exact_names_before_prefixes_before_substrings() {
             "C:\\a\\undiscovered.txt",
         ]
     );
-    // Without ranking, results stay in insertion order.
     let unranked = SearchRequest {
         query: Some("disc".into()),
         ..Default::default()
@@ -317,7 +303,6 @@ fn a_start_menu_shortcut_beats_a_deep_cache_file_of_the_same_name() {
         results[1],
         "C:\\Users\\a\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe"
     );
-    // The shortcut among temporary files comes after the plain folder.
     let temporary = results
         .iter()
         .position(|path| path.contains("Temp"))
@@ -339,7 +324,6 @@ fn a_start_menu_shortcut_and_the_application_beat_a_recent_folder_of_the_same_na
         record(recent),
         Entry {
             is_dir: true,
-            // A folder's time changes with its contents: no recency.
             modified: Some(i64::MAX / 2),
             ..record(folder)
         },
@@ -379,7 +363,6 @@ fn hidden_and_system_records_rank_below_plain_ones() {
 
 #[test]
 fn a_ranked_search_with_a_limit_returns_the_best_not_the_first() {
-    // Many weak matches first, the best ones last.
     let mut records: Vec<Entry> = (0..500)
         .map(|i| record(&format!("C:\\deep\\x\\y\\z\\undiscord{i}.txt")))
         .collect();
@@ -392,8 +375,6 @@ fn a_ranked_search_with_a_limit_returns_the_best_not_the_first() {
     );
     let all = ranked(&index, "discord", false, None);
     assert_eq!(all.len(), 502);
-    // Ties are broken by the shorter name, then the depth, then the
-    // index order.
     assert_eq!(all[2], "C:\\deep\\x\\y\\z\\undiscord0.txt");
     assert_eq!(all[3], "C:\\deep\\x\\y\\z\\undiscord1.txt");
     assert_eq!(all[12], "C:\\deep\\x\\y\\z\\undiscord10.txt");
@@ -408,7 +389,6 @@ fn ranked_fuzzy_keeps_prefixes_and_adds_typos() {
         record("C:\\x\\disk.sys"),
         record("C:\\x\\unrelated.txt"),
     ]);
-    // `disc` is three edits from `Discord`: plain fuzzy loses it.
     let plain = SearchRequest {
         query: Some("disc".into()),
         fuzzy: true,
@@ -423,7 +403,6 @@ fn ranked_fuzzy_keeps_prefixes_and_adds_typos() {
         ranked(&index, "disc", true, None),
         vec!["C:\\x\\Discord.exe", "C:\\x\\disk.sys"]
     );
-    // A typo still finds the application, after the exact match.
     assert_eq!(
         ranked(&index, "dsicord", true, None),
         vec!["C:\\x\\dsicord.txt", "C:\\x\\Discord.exe"]
@@ -436,9 +415,6 @@ fn ranked_fuzzy_keeps_prefixes_and_adds_typos() {
 
 #[test]
 fn ranked_fuzzy_finds_typos_when_the_trigrams_narrow_the_candidates() {
-    // Nine trigrams and two edits: both candidate lists are computed
-    // (rather than every record checked), and only their union holds
-    // both names.
     let mut records: Vec<Entry> = (0..200)
         .map(|i| record(&format!("C:\\x\\other{i}.txt")))
         .collect();
@@ -453,8 +429,6 @@ fn ranked_fuzzy_finds_typos_when_the_trigrams_narrow_the_candidates() {
 
 #[test]
 fn a_start_menu_application_outranks_a_flood_of_shallower_equal_ones() {
-    // Before the walk the shallower copies score better; the Start Menu
-    // bonus, known only from the ancestors, must still count.
     let menu = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\setup.exe";
     let mut records: Vec<Entry> = (0..300)
         .map(|i| record(&format!("C:\\d{i}\\x\\setup.exe")))
@@ -477,7 +451,6 @@ fn a_flood_of_noisy_matches_does_not_hide_the_best_plain_one() {
 
 #[test]
 fn ties_go_to_the_shallower_path_then_the_index_order_not_the_path_text() {
-    // Beyond the depth penalty's cap, depth decides only ties.
     let deep = |levels: usize, top: &str| format!("C:\\{top}{}\\notes.txt", "\\d".repeat(levels));
     let index = SearchIndex::new(vec![
         record(&deep(30, "a")),
@@ -502,14 +475,11 @@ fn ranked_fuzzy_starts_at_three_characters() {
         record("C:\\x\\dig.txt"),
         record("C:\\x\\disc.iso"),
     ]);
-    // `do` is one edit from `di`, but two characters match as text.
     assert_eq!(
         ranked(&index, "di", true, None),
         vec!["C:\\x\\dig.txt", "C:\\x\\disc.iso"]
     );
-    // Three characters are fuzzy: `dsc` is one edit from `disc`.
     assert_eq!(ranked(&index, "dsc", true, None), vec!["C:\\x\\disc.iso"]);
-    // Plain fuzzy keeps its meaning for short queries.
     let plain = SearchRequest {
         query: Some("di".into()),
         fuzzy: true,
@@ -522,12 +492,10 @@ fn ranked_fuzzy_starts_at_three_characters() {
         .any(|entry| entry.name == "do.txt"));
 }
 
-/// A small deterministic generator for the differential test.
 struct Random(u64);
 
 impl Random {
     fn next(&mut self) -> u64 {
-        // xorshift64*
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -605,8 +573,6 @@ fn ranked_results_equal_a_full_score_and_sort_of_every_match() {
                 } else {
                     0
                 },
-                // Never recent by a second's difference: recency is
-                // either none or all (a future time counts as now).
                 modified: match flags / 5 % 3 {
                     0 => None,
                     1 => Some(0),
@@ -617,7 +583,6 @@ fn ranked_results_equal_a_full_score_and_sort_of_every_match() {
             });
         }
         let index = SearchIndex::new(records);
-        // The ancestor walk reads the path as its text does.
         for (id, slot) in index.slots.iter().enumerate() {
             if slot.node == NONE {
                 continue;
@@ -634,8 +599,6 @@ fn ranked_results_equal_a_full_score_and_sort_of_every_match() {
             "index", "setup", "disc", "discord", "dsicord", "notes", "in", "x", "s",
         ] {
             for fuzzy in [false, true] {
-                // A `Scorer` scores every result from its path as the
-                // search ranked it: the launcher merges by these scores.
                 let request = SearchRequest {
                     query: Some(query.into()),
                     fuzzy,
@@ -671,8 +634,6 @@ fn ranked_results_equal_a_full_score_and_sort_of_every_match() {
     }
 }
 
-// Files known by ID.
-
 fn named(index: &SearchIndex, volume: VolumeId, file: u64) -> Vec<(u64, String)> {
     index
         .names_of(volume, file)
@@ -689,7 +650,6 @@ fn saved_names(index: &SearchIndex, volume: VolumeId) -> Vec<(u64, u64, String)>
     names
 }
 
-/// `C:\` (5) holding `docs` (10) holding `a.txt` (11), each indexed.
 fn small_volume() -> (SearchIndex, VolumeId) {
     let mut index = SearchIndex::default();
     let volume = index.add_volume("C:\\", 5);
@@ -720,12 +680,9 @@ fn files_are_found_by_id_at_the_nodes_their_records_use() {
         "the spelling counts"
     );
     assert!(!index.has_name(volume, 11, 5, "a.txt"));
-    // The names and the records share their nodes: three components
-    // (`C:`, `docs`, `a.txt`), not six.
     assert_eq!(index.memory_report().nodes, 3);
     assert_eq!(index.file_count(volume), 3);
 
-    // A name already known is not news; a new spelling of it is.
     assert!(!index.add_name(volume, 11, 10, "a.txt", true));
     assert!(index.add_name(volume, 11, 10, "A.txt", true));
     assert_eq!(paths(&index), vec!["C:\\docs", "C:\\docs\\A.txt"]);
@@ -735,13 +692,11 @@ fn files_are_found_by_id_at_the_nodes_their_records_use() {
 #[test]
 fn a_forgotten_volume_keeps_its_records_until_they_are_removed() {
     let (mut index, volume) = small_volume();
-    // A file outside what is indexed, and a parent known only by ID.
     index.add_name(volume, 12, 10, "unindexed.txt", true);
     index.add_name(volume, 31, 30, "orphan.txt", true);
     let other = index.add_volume("D:\\", 5);
     index.add_name(other, 10, 5, "keep", true);
     index.insert(record("D:\\keep"));
-    // Found by its root, however that is spelled, without registering.
     assert_eq!(index.volume_at("c:/"), Some(volume));
     assert_eq!(index.volume_at("D:"), Some(other));
     assert_eq!(index.volume_at("E:\\"), None);
@@ -760,7 +715,6 @@ fn a_forgotten_volume_keeps_its_records_until_they_are_removed() {
     assert_eq!(paths(&index), vec!["D:\\keep"]);
     assert_eq!(index.file_path(other, 10).as_deref(), Ok("D:\\keep"));
     assert_eq!(index.file_count(other), 2);
-    // The volume can be followed again from scratch.
     assert_eq!(index.add_volume("C:\\", 5), volume);
     index.add_name(volume, 10, 5, "docs", true);
     assert_eq!(index.file_path(volume, 10).as_deref(), Ok("C:\\docs"));
@@ -791,8 +745,6 @@ fn a_renamed_directory_takes_its_names_and_records_along() {
     };
     assert_eq!(index.search(&request).unwrap().len(), 1);
 
-    // The records below a moved directory can be dropped on their own,
-    // to be indexed again from the disk; the names stay.
     index.clear_records_under(&[(volume, 10)]);
     assert!(index.is_empty());
     assert_eq!(
@@ -802,8 +754,6 @@ fn a_renamed_directory_takes_its_names_and_records_along() {
     index.insert(record("C:\\archive\\papers\\a.txt"));
     assert_eq!(index.memory_report().nodes, 4, "C:, archive, papers, a.txt");
 
-    // A directory cannot be moved below itself: where it is then has to
-    // be asked again.
     index.add_name(volume, 30, 10, "inner", true);
     assert!(index.set_name(volume, 10, 30, "papers", true));
     assert_eq!(index.file_path(volume, 10), Err(NoPath::Unknown(10)));
@@ -821,7 +771,6 @@ fn a_parent_named_before_it_is_known_is_placed_later() {
     assert!(!index.knows_file(volume, 10));
     assert_eq!(named(&index, volume, 11), vec![(10, "a.txt".to_owned())]);
 
-    // Its own name arrives.
     index.add_name(volume, 10, 5, "docs", true);
     assert!(index.knows_file(volume, 10));
     assert_eq!(
@@ -829,7 +778,6 @@ fn a_parent_named_before_it_is_known_is_placed_later() {
         Ok("C:\\docs\\b.txt")
     );
 
-    // Or the file system says where it is, with records already there.
     index.add_name(volume, 21, 20, "c.txt", true);
     index.insert(record("C:\\System\\hidden\\c.txt"));
     index.insert(record("C:\\System\\hidden\\d.txt"));
@@ -841,14 +789,11 @@ fn a_parent_named_before_it_is_known_is_placed_later() {
     assert_eq!(index.len(), 2);
     assert!(index.contains_path("C:\\System\\hidden\\c.txt"));
     assert!(index.contains_path("C:\\System\\hidden\\d.txt"));
-    // `System` is known by path only, so `hidden` has no name to save.
     assert!(named(&index, volume, 20).is_empty());
     assert!(saved_names(&index, volume)
         .iter()
         .all(|(file, _, _)| *file != 20));
 
-    // The last file known under a parent that never got a place takes
-    // the parent with it.
     index.add_name(volume, 41, 40, "lost.txt", true);
     let before = index.file_count(volume);
     index.remove_file(volume, 41);
@@ -870,7 +815,6 @@ fn a_file_keeps_every_name_until_each_is_removed() {
             (20, "c.txt".to_owned())
         ]
     );
-    // Saved in ID order, a file's names together.
     assert_eq!(
         saved_names(&index, volume),
         vec![
@@ -882,8 +826,6 @@ fn a_file_keeps_every_name_until_each_is_removed() {
         ]
     );
 
-    // The first name goes: the file is still found by the others, and
-    // the record indexed under that name is untouched until removed.
     assert!(index.remove_name(volume, 11, 10, "a.txt"));
     assert!(!index.remove_name(volume, 11, 10, "a.txt"));
     assert_eq!(
@@ -897,7 +839,6 @@ fn a_file_keeps_every_name_until_each_is_removed() {
     index.remove_file(volume, 11);
     assert_eq!(index.name_count(volume, 11), 0);
     assert_eq!(index.file_path(volume, 11), Err(NoPath::Unknown(11)));
-    // Nodes that neither name a file nor hold a record are gone.
     assert!(index.find_node("C:\\links\\b.txt").is_none());
     assert!(index.find_node("C:\\links").is_some());
     assert_eq!(paths(&index), vec!["C:\\docs"]);
@@ -922,8 +863,6 @@ fn a_record_inserted_with_its_file_id_names_the_file() {
         named(&index, volume, 11),
         vec![(10, "a.txt".to_owned()), (10, "b.txt".to_owned())]
     );
-    // What was placed under a file known only by its ID is found at the
-    // path the file turns out to have.
     index.add_name(volume, 31, 30, "deep.txt", true);
     index.insert_identified(
         Entry {
@@ -951,7 +890,6 @@ fn names_differing_only_in_case_go_to_the_file_noted_last() {
     );
     assert!(index.take_displaced().is_empty());
 
-    // A directory moved onto another's name takes over what is there.
     index.add_name(volume, 20, 5, "Docs2", true);
     index.add_name(volume, 21, 20, "A.txt", true);
     index.add_name(volume, 22, 20, "only-here.txt", true);
@@ -987,7 +925,6 @@ fn removing_records_keeps_the_files_known_by_id() {
         index.file_path(volume, 11).as_deref(),
         Ok("C:\\docs\\a.txt")
     );
-    // The node known by path only went with its record.
     assert!(index.find_node("C:\\docs\\by-path-only.txt").is_none());
     index.remove_file(volume, 11);
     index.remove_file(volume, 10);
@@ -1006,8 +943,6 @@ fn compaction_keeps_files_findable_by_id() {
         index.insert_identified(record(&path), volume, 1_000 + file);
     }
     index.add_name(volume, 1_000, 20, "second-name.txt", true);
-    // A directory moved below one created after it: its number is lower
-    // than its parent's from here on.
     index.add_name(volume, 30, 5, "z-new-parent", true);
     index.set_name(volume, 10, 30, "kept", true);
     let removed: Vec<String> = (10..2_000)
@@ -1065,8 +1000,6 @@ fn many_names_can_be_added_in_any_order() {
     assert!(index.file_path(volume, 20).is_err());
     assert!(index.file_path(volume, 21).is_err());
     assert_eq!(index.file_path(volume, 31), Err(NoPath::NonUnicode));
-    // The names found the nodes of the record's path: only `link.txt`,
-    // the orphan and its parent, the loop and the two odd names are new.
     assert_eq!(index.memory_report().nodes, nodes_before + 7);
     let mut saved = saved_names(&index, volume);
     saved.sort();
@@ -1075,7 +1008,6 @@ fn many_names_can_be_added_in_any_order() {
         .map(|&(file, parent, name, _)| (file, parent, name.to_owned()))
         .collect();
     expected.sort();
-    // One name of the loop cannot be placed, so it is not saved.
     saved.retain(|(file, _, _)| *file != 20 && *file != 21);
     expected.retain(|(file, _, _)| *file != 20 && *file != 21);
     assert_eq!(saved, expected);
