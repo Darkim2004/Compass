@@ -1,8 +1,26 @@
 # `compass-windows`: filesystem adapters
 
-Everything here is in `crates/compass-windows/src/lib.rs`. The public functions
-are portable signatures; the Win32 implementations live in an inner
-`cfg(windows)` module that declares its own FFI bindings.
+Everything here is in `crates/compass-windows/src/`; `lib.rs` only declares the
+modules and re-exports their public items. The public functions are portable
+signatures; each module keeps its Win32 implementation in a `cfg(windows)`
+child, `windows.rs`, beside the portable part and its non-Windows stub:
+
+- `walk.rs`: the portable directory walker (`scan*`, `ScanResult`, `FileRef`,
+  `unreadable`, exclusions, `entry_from_metadata`); `walk/windows.rs` is its
+  batched Win32 listing, `FileStat` and `FileIdReader`.
+- `volume.rs`: drives, mounts and volume identity (`logical_drives`,
+  `discover_roots`, `mount`, `volume_identity`, `volume_root`);
+  `volume/windows.rs` probes them.
+- `mft.rs`: NTFS enumeration and file IDs (`enumerate_*`, `NtfsRecord`,
+  `VolumeSnapshot`, `path_from_file_reference`, `file_reference_number`);
+  `mft/windows.rs` reads the MFT and the file layout and builds the subtree
+  entries.
+- `usn.rs`: the journal types, `usn_reason`, `volume_device`, and querying,
+  creating and replaying the journal; `usn/windows.rs` holds those calls and
+  the USN record parser that the MFT enumeration and the walker also use.
+- `ffi.rs` (Windows only): the kernel32 declarations, the `repr(C)` layouts,
+  the control codes and other constants, `OwnedHandle`, opening a volume or a
+  path, wide strings and the byte readers shared by the rest.
 
 ## The directory walker
 

@@ -49,3 +49,23 @@ fn only_a_journal_not_active_is_one_to_create() {
         "FSCTL_QUERY_USN_JOURNAL failed with Win32 error 1179"
     );
 }
+
+#[test]
+fn a_cursor_continues_only_within_the_records_its_journal_still_holds() {
+    use crate::{UsnCursor, UsnJournal};
+    let journal = UsnJournal {
+        journal_id: 7,
+        first_usn: 1_000,
+        next_usn: 5_000,
+    };
+    let at = |journal_id, next_usn| UsnCursor {
+        journal_id,
+        next_usn,
+    };
+    assert!(journal.continues(&at(7, 1_000)));
+    assert!(journal.continues(&at(7, 3_000)));
+    assert!(journal.continues(&at(7, 5_000)));
+    assert!(!journal.continues(&at(7, 999)));
+    assert!(!journal.continues(&at(8, 3_000)));
+    assert!(!journal.continues(&at(7, 5_001)));
+}

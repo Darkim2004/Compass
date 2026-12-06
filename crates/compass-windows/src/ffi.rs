@@ -1,0 +1,296 @@
+use crate::walk::strict_os_string;
+use anyhow::{anyhow, ensure, Context, Result};
+use std::ffi::c_void;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
+
+pub(crate) type Handle = *mut c_void;
+pub(crate) const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+pub(crate) const GENERIC_READ: u32 = 0x8000_0000;
+pub(crate) const SHARE_READ_WRITE: u32 = 3;
+pub(crate) const OPEN_EXISTING: u32 = 3;
+pub(crate) const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+pub(crate) const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+pub(crate) const DRIVE_UNKNOWN: u32 = 0;
+pub(crate) const DRIVE_REMOVABLE: u32 = 2;
+pub(crate) const DRIVE_FIXED: u32 = 3;
+
+pub(crate) const FILE_ID_TYPE: u32 = 0;
+
+const FILE_DEVICE_FILE_SYSTEM: u32 = 9;
+const METHOD_BUFFERED: u32 = 0;
+const METHOD_NEITHER: u32 = 3;
+// The method is part of each code and must match winioctl.h: NTFS rejects
+// another with ERROR_INVALID_FUNCTION.
+pub(crate) const FSCTL_ENUM_USN_DATA: u32 = ctl_code(44, METHOD_NEITHER);
+pub(crate) const FSCTL_READ_USN_JOURNAL: u32 = ctl_code(46, METHOD_NEITHER);
+pub(crate) const FSCTL_QUERY_USN_JOURNAL: u32 = ctl_code(61, METHOD_BUFFERED);
+pub(crate) const FSCTL_CREATE_USN_JOURNAL: u32 = ctl_code(57, METHOD_NEITHER);
+pub(crate) const FSCTL_READ_FILE_USN_DATA: u32 = ctl_code(58, METHOD_NEITHER);
+pub(crate) const FSCTL_QUERY_FILE_LAYOUT: u32 = ctl_code(157, METHOD_NEITHER);
+
+pub(crate) const BUFFER_SIZE: usize = 1024 * 1024;
+
+pub(crate) const SHARE_ALL: u32 = 7;
+pub(crate) const ERROR_INVALID_FUNCTION: i32 = 1;
+pub(crate) const ERROR_NOT_SUPPORTED: i32 = 50;
+
+const fn ctl_code(function: u32, method: u32) -> u32 {
+    (FILE_DEVICE_FILE_SYSTEM << 16) | (function << 2) | method
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub(crate) fn GetLogicalDrives() -> u32;
+    pub(crate) fn GetDriveTypeW(path: *const u16) -> u32;
+    pub(crate) fn GetVolumeNameForVolumeMountPointW(
+        mount_point: *const u16,
+        volume_name: *mut u16,
+        length: u32,
+    ) -> i32;
+    pub(crate) fn CreateFileW(
+        path: *const u16,
+        access: u32,
+        share: u32,
+        security: *mut c_void,
+        disposition: u32,
+        flags: u32,
+        template: Handle,
+    ) -> Handle;
+    pub(crate) fn DeviceIoControl(
+        device: Handle,
+        code: u32,
+        input: *mut c_void,
+        input_len: u32,
+        output: *mut c_void,
+        output_len: u32,
+        returned: *mut u32,
+        overlapped: *mut c_void,
+    ) -> i32;
+    pub(crate) fn CloseHandle(handle: Handle) -> i32;
+    pub(crate) fn GetLastError() -> u32;
+    pub(crate) fn GetFileInformationByHandle(handle: Handle, info: *mut FileInformation) -> i32;
+    pub(crate) fn OpenFileById(
+        volume_hint: Handle,
+        file_id: *const FileIdDescriptor,
+        access: u32,
+        share: u32,
+        security: *mut c_void,
+        flags: u32,
+    ) -> Handle;
+    pub(crate) fn GetFinalPathNameByHandleW(
+        handle: Handle,
+        path: *mut u16,
+        length: u32,
+        flags: u32,
+    ) -> u32;
+    #[allow(clippy::too_many_arguments)] // The Win32 signature.
+    pub(crate) fn GetVolumeInformationByHandleW(
+        handle: Handle,
+        label: *mut u16,
+        label_len: u32,
+        serial: *mut u32,
+        max_component: *mut u32,
+        flags: *mut u32,
+        file_system: *mut u16,
+        file_system_len: u32,
+    ) -> i32;
+}
+
+// FILE_ID_DESCRIPTOR: its union is 16 bytes (FILE_ID_128), the 64-bit
+// member leaves the rest in `_union_tail`.
+#[repr(C)]
+pub(crate) struct FileIdDescriptor {
+    pub(crate) size: u32,
+    pub(crate) kind: u32,
+    pub(crate) file_id: u64,
+    pub(crate) _union_tail: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct FileTime {
+    pub(crate) low: u32,
+    pub(crate) high: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct FileInformation {
+    pub(crate) attributes: u32,
+    pub(crate) creation: FileTime,
+    pub(crate) access: FileTime,
+    pub(crate) write: FileTime,
+    pub(crate) volume: u32,
+    pub(crate) size_high: u32,
+    pub(crate) size_low: u32,
+    pub(crate) links: u32,
+    pub(crate) index_high: u32,
+    pub(crate) index_low: u32,
+}
+
+pub(crate) struct OwnedHandle(pub(crate) Handle);
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[repr(C)]
+pub(crate) struct MftEnumData {
+    pub(crate) start: u64,
+    pub(crate) low: i64,
+    pub(crate) high: i64,
+}
+#[repr(C)]
+pub(crate) struct QueryFileLayoutInput {
+    pub(crate) filter_entry_count: u32,
+    pub(crate) flags: u32,
+    pub(crate) filter_type: u32,
+    pub(crate) reserved: u32,
+    pub(crate) filter: [u64; 2],
+}
+#[repr(C)]
+pub(crate) struct ReadJournalData {
+    pub(crate) start: i64,
+    pub(crate) reason_mask: u32,
+    pub(crate) return_only_on_close: u32,
+    pub(crate) timeout: u64,
+    pub(crate) bytes_to_wait: u64,
+    pub(crate) journal_id: u64,
+}
+
+#[repr(C)]
+pub(crate) struct CreateJournalData {
+    pub(crate) maximum_size: u64,
+    pub(crate) allocation_delta: u64,
+}
+
+impl FileInformation {
+    pub(crate) fn index(&self) -> u64 {
+        (u64::from(self.index_high) << 32) | u64::from(self.index_low)
+    }
+}
+
+pub(crate) fn information(handle: Handle) -> io::Result<FileInformation> {
+    let mut info = FileInformation::default();
+    // SAFETY: `info` is a writable `BY_HANDLE_FILE_INFORMATION`.
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+pub(crate) fn open_volume(root: &Path) -> Result<OwnedHandle> {
+    let letter = drive_letter(root)?;
+    open_handle(
+        &format!(r"\\.\{letter}:"),
+        GENERIC_READ,
+        FILE_ATTRIBUTE_NORMAL,
+    )
+    .with_context(|| format!("open volume for {}", root.display()))
+}
+pub(crate) fn open_path(path: &Path) -> Result<OwnedHandle> {
+    let path_text = strict_os_string(path.as_os_str())
+        .ok_or_else(|| anyhow!("path contains non-Unicode native text"))?;
+    open_handle(&path_text, 0, FILE_FLAG_BACKUP_SEMANTICS)
+        .with_context(|| format!("open {} to obtain its file reference", path.display()))
+}
+pub(crate) fn open_handle(path: &str, access: u32, flags: u32) -> Result<OwnedHandle> {
+    let wide = wide_null(path);
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            access,
+            SHARE_READ_WRITE,
+            null_mut(),
+            OPEN_EXISTING,
+            flags,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        Err(last_error("CreateFileW"))
+    } else {
+        Ok(OwnedHandle(handle))
+    }
+}
+
+pub(crate) fn file_reference(handle: Handle) -> Result<u64> {
+    file_reference_and_serial(handle).map(|(id, _)| id)
+}
+
+pub(crate) fn file_reference_and_serial(handle: Handle) -> Result<(u64, u32)> {
+    let info = information(handle).context("GetFileInformationByHandle")?;
+    Ok((info.index(), info.volume))
+}
+
+pub(crate) fn volume_root(root: &Path) -> Result<PathBuf> {
+    Ok(PathBuf::from(format!("{}:\\", drive_letter(root)?)))
+}
+fn drive_letter(root: &Path) -> Result<char> {
+    use std::os::windows::ffi::OsStrExt;
+    let prefix = root.as_os_str().encode_wide().take(2).collect::<Vec<_>>();
+    ensure!(
+        prefix.len() == 2 && prefix[1] == b':' as u16,
+        "{} is not on a local drive",
+        root.display()
+    );
+    ensure!(
+        prefix[0] <= 0x7f,
+        "{} has an invalid drive letter",
+        root.display()
+    );
+    Ok((prefix[0] as u8 as char).to_ascii_uppercase())
+}
+
+pub(crate) fn wide_null(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+pub(crate) fn last_error(operation: &str) -> anyhow::Error {
+    anyhow!("{operation} failed with Win32 error {}", unsafe {
+        GetLastError()
+    })
+}
+
+pub(crate) fn get_u16(bytes: &[u8], offset: usize) -> Result<u16> {
+    let value = bytes
+        .get(offset..offset + 2)
+        .ok_or_else(|| anyhow!("truncated USN field"))?;
+    Ok(u16::from_le_bytes([value[0], value[1]]))
+}
+pub(crate) fn get_u32(bytes: &[u8], offset: usize) -> Result<u32> {
+    let value = bytes
+        .get(offset..offset + 4)
+        .ok_or_else(|| anyhow!("truncated USN field"))?;
+    Ok(u32::from_le_bytes(value.try_into().unwrap()))
+}
+pub(crate) fn get_u64(bytes: &[u8], offset: usize) -> Result<u64> {
+    let value = bytes
+        .get(offset..offset + 8)
+        .ok_or_else(|| anyhow!("truncated USN field"))?;
+    Ok(u64::from_le_bytes(value.try_into().unwrap()))
+}
+pub(crate) fn get_i64(bytes: &[u8], offset: usize) -> Result<i64> {
+    Ok(get_u64(bytes, offset)? as i64)
+}
+
+pub(crate) fn record_name(bytes: &[u8]) -> (String, bool) {
+    let units = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect::<Vec<_>>();
+    match String::from_utf16(&units) {
+        Ok(name) => (name, true),
+        Err(_) => (String::from_utf16_lossy(&units), false),
+    }
+}
+
+#[cfg(test)]
+mod tests;
