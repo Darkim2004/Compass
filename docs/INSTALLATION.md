@@ -1,0 +1,209 @@
+# Installing and managing Compass
+
+## Setup program
+
+The setup program is named `Compass_<version>_x64-setup.exe`.
+[Build it from source](#building-from-source) or download it from
+[GitHub Releases](https://github.com/Darkim2004/Compass/releases) when available.
+
+It installs the service, the `compass` CLI and
+the [launcher](LAUNCHER.md) in `C:\Program Files\Compass` (the folder
+cannot be changed), adds that folder to the system `PATH`, starts the service
+(every fixed drive with a drive letter is indexed until you write
+[`config.json`](#configuration-and-management)), adds a Compass shortcut to
+everyone's Start menu and, if "Run Compass" stays ticked, starts the launcher
+for you. It needs administrator rights and runs on Windows 11 (x64); Windows
+10 is not supported. It installs the WebView2 runtime if it is missing. The
+setup is not signed yet, so Windows SmartScreen asks for confirmation before
+running it.
+
+- **Upgrade** by running a newer setup: the service, the index, the
+  configuration and every user's settings are kept. Running launchers are
+  closed (the setup asks first) and the new version is started.
+- **Updates** come through the launcher (see [Updates](LAUNCHER.md#updates)): it
+  downloads a new version in the background and installs it when you choose
+  it from its tray menu, which runs the new setup as an upgrade.
+- **Uninstall** from Settings > Apps > Installed apps (Compass). It removes
+  the service, the programs, the `PATH` entry, the shortcuts and the
+  launcher's start-at-login entry of every signed-in user, and keeps the
+  index, the configuration and the logs in `%ProgramData%\Compass` and the
+  users' launcher settings. Tick **Delete the application data** to also
+  delete `%ProgramData%\Compass` and your own launcher settings, history and
+  logs (other users' are never touched). A user who was signed out keeps a
+  start-at-login entry for a program that no longer exists: Windows skips it
+  silently at sign-in and lists it in Startup apps as "We couldn't find this
+  app"; reinstalling Compass makes it work again, unless that list has turned
+  it off in the meantime.
+- **Silently**, from an administrator terminal: `setup.exe /S` installs
+  (`/R` also starts the launcher, `/NS` skips the shortcuts), and
+  `"C:\Program Files\Compass\uninstall.exe" /S` uninstalls, keeping the data.
+- Running the setup over an installation made with `compass service install`
+  (below) takes it over, keeping its index and configuration.
+
+An installation made by the setup belongs to it: `compass service install`
+and `compass service uninstall` refuse to change it and say to run a newer
+setup or to uninstall from Installed apps (exit code 2), while
+`compass service start`, `stop` and `compass index rebuild` work as usual.
+
+### Install without the setup program
+
+1. [Build](#building-from-source) Compass, or obtain `compass.exe` and
+   `compass-service.exe` (keep both files in the same folder, with the
+   [launcher](LAUNCHER.md)'s `compass-ui.exe` if you want it).
+2. Open an **administrator** terminal in that folder and run:
+
+   ```powershell
+   .\compass.exe service install
+   ```
+
+   This copies the programs to `C:\Program Files\Compass`, registers the
+   `CompassIndexService` Windows service (automatic start, restarts on
+   failure) and starts it. By default every fixed drive with a drive letter is
+   indexed. To index only some folders, install with
+   `.\compass.exe service install --no-start`, write
+   [`config.json`](#configuration-and-management), then run
+   `compass service start`.
+
+   It also adds `C:\Program Files\Compass` to the system `PATH`, so `compass`
+   works in any terminal you open afterwards (terminals already open keep
+   their old `PATH`). Searching does not need administrator rights.
+3. Open a new terminal and run `compass status` to see indexing progress. While the first scan is
+   running you already get results, but they are flagged as incomplete
+   (exit code 3).
+
+> The installed service has been validated end to end on a test machine,
+> including a whole drive of about 400,000 files. See
+> [Validation and current limits](VALIDATION.md).
+
+## Configuration and management
+
+The service stores its database and configuration under
+`%ProgramData%\Compass`, writable only by administrators and SYSTEM. To choose
+which drives or folders are indexed, or to skip some subtrees, create
+`config.json` there:
+
+```json
+{
+  "roots": ["C:\\", "D:\\"],
+  "exclusions": ["C:\\BuildCache"]
+}
+```
+
+- `roots`: folders or drives to index. Without this file, every fixed drive
+  with a drive letter is indexed (network shares, removable drives and volumes
+  mounted without a letter are not). The service notices within a few seconds
+  when such a drive is connected or removed while it runs: a drive that is
+  connected is scanned, and one that is removed leaves the results, without a
+  warning. An NTFS drive with a change journal is kept on disk when it is
+  removed (in `%ProgramData%\Compass\parked`, for 30 days and 500 MiB at
+  most, oldest first), so when it comes back, on its letter or another
+  where the configured roots and exclusions are the same, it is brought up
+  to date from its journal instead of scanned again. A drive is told apart
+  by its volume GUID and serial, not its letter: another drive on a
+  letter, or the same drive formatted again, is scanned. After a restart, a
+  drive has results once it is brought up to date from its journal, or, when
+  it is scanned, once its scan has read its names (on NTFS, before their
+  sizes and dates are read); nothing older is shown meanwhile. A listed root
+  whose drive is not connected is left out with the warning
+  `scan.drive_missing`, so `compass` exits with 3 until the drive is back;
+  it is scanned as soon as it is. A drive the service watches (one without
+  a change journal, such as an exFAT stick) can be safely removed while the
+  service runs: the service lets go of it when Windows asks. A removal
+  that comes while the service is reading that drive (a scan of it) is
+  still refused; try again once the scan is done. The same goes for a
+  listed folder that is a link to another drive.
+- `exclusions`: subtrees that are never indexed.
+- `create_journals` (default `true`; `false` turns it off): when a fixed NTFS
+  drive has no change journal, the service creates one during that drive's
+  scan, so the drive is followed through it and resumed at the next start
+  instead of being scanned again at every start. It does so only for a fixed
+  NTFS drive that is not read-only, never for a removable drive, and not for
+  a drive with a configured root that is a junction or a mounted folder,
+  or lies under one. It asks for a journal of 32 MiB with an 8 MiB allocation
+  delta. Windows may make it smaller on a small drive: in our tests a 4 GB
+  drive got 2 MiB and a 12 GB one 4 MiB, while drives of 64 GB and more got
+  32 MiB. The sizes it gave are reported. An existing journal is never
+  changed. A journal
+  deleted while the service runs is created again at that drive's next scan,
+  which the deletion causes. A created journal is reported in `compass
+  status` as the info condition `scan.journal_created` until that drive is
+  scanned again. With `false`, such drives are walked and watched, and rescanned
+  at every start and every 15 minutes, as an exFAT drive is.
+
+Restart the service after editing the file. Management commands need an
+administrator terminal:
+
+| Command | Effect |
+| --- | --- |
+| `compass service install` | install, configure and start the service, and add `C:\Program Files\Compass` to the system `PATH`; the CLI and the [launcher](LAUNCHER.md) are installed too when they are beside it |
+| `compass service install --no-start` | install and configure, but do not start, so you can write `config.json` first (it still starts automatically at the next boot) |
+| `compass service start` / `stop` | start or stop the service |
+| `compass service uninstall` | remove the service; the programs in `C:\Program Files\Compass` (and their `PATH` entry) and the data in `%ProgramData%\Compass` (index, configuration, logs) are kept |
+| `compass service uninstall --purge` | remove the service, the programs, their `PATH` entry and all its data; close the running launchers and remove their start-at-login entry for every signed-in user; delete your own launcher settings, history and logs (other users' are kept) |
+| `compass index rebuild` | discard the current index and rescan everything; it prints ``Rebuild started; `compass status` shows its progress.`` once the service has accepted it |
+| `compass status` | show index status (no elevation needed) |
+
+Run from a terminal without administrator rights, a `compass service` command
+does nothing and says that administrator rights are required (exit code 2):
+open the terminal with "Run as administrator" and run it again. `start` and
+`stop` fail when the service is not installed; `uninstall` then succeeds and
+says the service is not installed (with `--purge`, it still removes the
+programs and data).
+
+If you run `uninstall --purge` with the installed `compass.exe` itself, that
+file is still running and cannot be deleted. It is moved to your temporary
+folder and Windows deletes it at the next restart.
+
+Security notes: the service listens only on a local named pipe; it serves
+searches, status and (for administrators) rebuilds, and nothing else. Names of
+files in restricted folders may appear in results, but no file contents are
+exposed. The CLI refuses to talk to a pipe not owned by SYSTEM or
+Administrators, so another program cannot pose as the service.
+
+The service logs to `%ProgramData%\Compass\logs\service.log` (readable by
+administrators; about 1 MB, with one older copy kept as `service.log.1`). A
+line is the time, a level (`INFO`, `WARN`, `ERROR` or `FATAL`), the code of the
+condition it reports when it reports one, and the message, so the log says
+what `compass status` says. Files whose names are not valid Unicode are
+skipped and mentioned in `compass status` conditions (severity `info`), but do
+not make results incomplete.
+
+If the service stops because it cannot start or serve, it logs a `FATAL` line
+and the Service Control Manager records a service-specific exit code, which
+Event Viewer shows without opening the log:
+
+| Exit code | Cause | Code in the log |
+| --- | --- | --- |
+| 1 | any other failure | `host.failed` |
+| 2 | the data directory `%ProgramData%\Compass` cannot be created or protected | `host.data_directory` |
+| 3 | `config.json` cannot be read or is invalid | `host.configuration` |
+| 4 | the pipe cannot be served, for example another process already owns its name | `host.pipe` |
+
+Windows restarts the service after a failure (after 5 s, then 30 s).
+
+## Building from source
+
+Install stable Rust with the Windows MSVC toolchain and Visual Studio C++ Build
+Tools, then:
+
+```powershell
+cargo build --workspace --release
+cargo test --workspace
+```
+
+Both executables are produced in `target\release`. The optional
+workspace-local GNU toolchain can be selected with `. .\scripts\dev-env.ps1` in
+a PowerShell session that permits local scripts.
+
+The setup program needs the MSVC toolchain and Node.js 24 as well. From the
+repository root:
+
+```powershell
+cd ui; npm ci; cd ..
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+It builds the three programs in release mode and writes
+`target\release\bundle\nsis\Compass_<version>_x64-setup.exe` (Tauri's CLI
+downloads NSIS the first time). `-TargetDir <folder>` builds elsewhere, for
+example while a launcher runs from `target\release`.

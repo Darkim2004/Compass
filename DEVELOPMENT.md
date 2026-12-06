@@ -9,7 +9,8 @@ Related documents:
 
 | Document | Read it for |
 | --- | --- |
-| [README.md](README.md) | What Compass does and how to use it (the user-facing contract). |
+| [README.md](README.md) | What Compass does and how to get started. |
+| [CLI reference](docs/CLI.md), [installation guide](docs/INSTALLATION.md), [launcher guide](docs/LAUNCHER.md) | The user-facing contract for search, service management and the launcher. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Issues, branches, commits and pull requests. |
 | [CODING_STANDARDS.md](docs/CODING_STANDARDS.md) | How code is written: Rust, TypeScript, tests, comments. |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | The overview of the design; each crate and service subsystem is described under `docs/architecture/`, with the invariants to keep. |
@@ -269,7 +270,7 @@ Notes:
   (`[System.Drawing.Icon]::ExtractAssociatedIcon`), and refresh the cache
   with `ie4uinit.exe -show`.
 - Settings are in `%APPDATA%\Compass\ui-settings.json` (see the
-  [README](README.md#launcher-preview)); the tray menu's "Open settings file"
+  [launcher guide](docs/LAUNCHER.md#settings)); the tray menu's "Open settings file"
   opens it, recreating it from the settings in effect if it was deleted. Changes apply at the next start. A copy run from `target` never
   registers itself for autostart.
 - Write `tauri.conf.json` without a BOM. PowerShell 5.1's
@@ -627,7 +628,7 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
    request.
 3. Cover parsing, matching, and the "unknown metadata never matches" rule with
    core tests.
-4. Document it in the README's filter section and option table.
+4. Document it in the [CLI reference](docs/CLI.md#filters) and its option table.
 
 **A new IPC request**
 
@@ -644,7 +645,7 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
    share it) and its tests.
 2. Implement it in `windows/install.rs`.
 3. Update the CLI's `after_help` text (a literal, so it does not pick up the
-   change automatically) and the README's management table.
+   change automatically) and the [management table](docs/INSTALLATION.md#configuration-and-management).
 
 **Changing the setup program or what it calls**
 
@@ -705,7 +706,7 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
 
 **Changing the `Status` or search JSON**
 
-These are printed to users and parsed by scripts. Update the README tables
+These are printed to users and parsed by scripts. Update the [CLI reference tables](docs/CLI.md#output-and-exit-codes)
 alongside the change. Missing optional fields deserialize as `None` (or a
 `#[serde(default)]` value, as `indexing` and `conditions` do), so additions are
 compatible.
@@ -780,9 +781,9 @@ Coding conventions (formatting, errors, `unsafe`, platform boundaries, lock
 order, tests, comments) are in
 [CODING_STANDARDS.md](docs/CODING_STANDARDS.md); the invariants of the index,
 the journal and the pipe are in [ARCHITECTURE.md](docs/ARCHITECTURE.md) and `docs/architecture/`. When
-behaviour or structure changes, update ARCHITECTURE.md or the crate document under `docs/architecture/`, the README (for
-anything user-visible) and, if a rule for agents changes,
-[AGENTS.md](AGENTS.md), in the same pull request.
+behaviour or structure changes, update ARCHITECTURE.md or the crate document
+under `docs/architecture/`, the affected [user documentation](README.md#documentation)
+and, if a rule for agents changes, [AGENTS.md](AGENTS.md) in the same pull request.
 
 ## 10. Troubleshooting
 

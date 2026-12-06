@@ -65,8 +65,8 @@ narrowest scope, with a comment saying why the lint is wrong there.
 - Fallible functions return `anyhow::Result`. Add context that names what was
   being attempted and on what (`.with_context(|| format!("opening {path}"))`),
   so the final message reads as a sentence.
-- Use `bail!` for refused input, and keep the CLI's documented exit codes
-  (see the [README](../README.md#output-and-exit-codes)).
+- Use `bail!` for refused input, and keep the CLI's documented
+  [exit codes](CLI.md#output-and-exit-codes).
 - Do not swallow errors. Either handle them (a vanished file during a scan is
   a silent removal by design) or report them through the state's conditions,
   the log, or the launcher's notification.
@@ -204,7 +204,7 @@ their context. The code explains itself; the documents explain the design.
   service), next to the module they concern and naming the items
   (`Type::method`) so a reader can find them.
 - **Keep documents true.** A change to behaviour or design updates the
-  [README](../README.md) (anything user-visible), ARCHITECTURE.md or the
+  affected [user documentation](../README.md#documentation), ARCHITECTURE.md or the
   crate's document (how it works) and, when a rule for agents changes,
   [AGENTS.md](../AGENTS.md), in the same pull request.
 - **No generated boilerplate** and no tool directives beyond the ones the

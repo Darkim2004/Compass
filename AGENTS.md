@@ -10,7 +10,8 @@ details live elsewhere, each in one place:
 
 | Document | Authoritative for |
 | --- | --- |
-| [README.md](README.md) | User-visible behaviour: CLI options, output, exit codes, launcher settings. |
+| [README.md](README.md) | Project overview and first steps. |
+| [CLI reference](docs/CLI.md), [installation guide](docs/INSTALLATION.md), [launcher guide](docs/LAUNCHER.md) | User-visible behaviour, including CLI options and exit codes, service configuration and launcher settings. |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The design overview: how the crates fit, lifecycles, conditions, threads, security, known limits. |
 | [docs/architecture/](docs/architecture/) | One document per crate, and per subsystem of the service: data structures, invariants, module responsibilities, the reasons behind the code. |
 | [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) | Coding conventions for Rust, TypeScript, tests and comments. |
@@ -52,8 +53,8 @@ service and the CLI.
   case sensitivity.
 - Unknown metadata is `None`, never zero, and fails metadata filters.
 - `SearchRequest`/`Response` are a contract shared by CLI and service; new
-  fields default to "no change". Keep the README's CLI behaviour and exit
-  codes.
+  fields default to "no change". Preserve the behaviour and exit codes
+  documented in the [CLI reference](docs/CLI.md).
 - What a typed value means (kind aliases and categories, relative dates,
   `~`, when fuzzy applies by default) is decided once, in
   `compass_core::input`, for the CLI and the launcher alike, never in one
@@ -305,9 +306,9 @@ User decisions (2026-11-24):
   comments, no restating the code, no issue numbers. Design, invariants and
   rationale go to the crate's document under `docs/architecture/`
   ([CODING_STANDARDS.md §5](docs/CODING_STANDARDS.md#5-comments-and-documentation)).
-- Update the README, ARCHITECTURE.md, the documents under
-  `docs/architecture/` and this file in the same change when the behaviour,
-  the design or a rule they describe changes.
+- Update the relevant user documentation, ARCHITECTURE.md, the documents
+  under `docs/architecture/` and this file in the same change when the
+  behaviour, the design or a rule they describe changes.
 
 Environment rules:
 
