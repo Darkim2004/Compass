@@ -1,5 +1,3 @@
-# For resize.mjs: the launcher window's rectangles, physical px, as JSON:
-# the window, DWM's visible frame, and the client area's origin and size.
 param([int]$ProcessId)
 Add-Type @'
 using System;

@@ -1,15 +1,3 @@
-//! Named-pipe client: connecting to the host and exchanging one request.
-//!
-//! Every read and write of a request has a deadline. Waiting for a free
-//! instance was always bounded, but a service that accepted a connection
-//! and then stopped replying used to hold the client in a blocking read for
-//! ever: the CLI hung, and a launcher sending one request at a time stopped
-//! searching altogether. The pipe is opened for overlapped I/O so a read or
-//! write that runs out of time is cancelled. `request` (the CLI) limits how
-//! long each operation may stall; `request_with_timeout` (the launcher) sets
-//! one total deadline that the wait for a free instance and every operation
-//! share (`Limit`).
-
 use super::security::verify_server_owner;
 use super::{pipe_name_from_env, wide, PIPE_NAME};
 use crate::protocol::{read_reply_frames, write_request, NoReply, Refused};
@@ -34,24 +22,13 @@ use windows_sys::Win32::System::IO::{
     CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED,
 };
 
-/// How long a client waits for a free pipe instance.
 const CLIENT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long `request` lets one read or write of the pipe make no progress.
-/// A reply is sent only once its search has run, so this bounds the slowest
-/// search too: listing all 510k entries of the test VM took about 1.5 s.
 pub(crate) const DEFAULT_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long a request may take.
 #[derive(Clone, Copy, Debug)]
 enum Limit {
-    /// Each read and write may make no progress for this long; the request
-    /// as a whole is not bounded (`request`, the CLI: a large listing may
-    /// take a while, and nobody is typing).
     Idle(Duration),
-    /// The whole request, from waiting for a free instance to the last
-    /// reply frame, ends by this time (`request_with_timeout`, the
-    /// launcher: an old request must not hold the newest back for long).
     Total { at: Instant, after: Duration },
 }
 
@@ -63,7 +40,6 @@ impl Limit {
         }
     }
 
-    /// How long the next wait may last, in milliseconds.
     fn wait_ms(self) -> u32 {
         let wait = match self {
             Limit::Idle(idle) => idle,
@@ -73,7 +49,6 @@ impl Limit {
         u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1)
     }
 
-    /// The time named in a timeout error.
     fn named(self) -> Duration {
         match self {
             Limit::Idle(idle) => idle,
@@ -98,7 +73,6 @@ pub(super) fn request_on(pipe_name: &str, request: Request) -> Result<Reply> {
     exchange(pipe_name, request, Limit::Idle(DEFAULT_REPLY_TIMEOUT))
 }
 
-/// `request_on` with one total deadline for the whole request.
 pub(super) fn request_on_with_timeout(
     pipe_name: &str,
     request: Request,
@@ -113,26 +87,19 @@ fn exchange(pipe_name: &str, request: Request, limit: Limit) -> Result<Reply> {
         Limit::Total { at, .. } => at.min(Instant::now() + CLIENT_BUSY_TIMEOUT),
     };
     let file = match open_pipe(pipe_name, FILE_FLAG_OVERLAPPED, busy_until) {
-        // Every instance stayed busy until the deadline.
         Err(error) if limit.expired() => return Err(not_replying(error, limit, true)),
         opened => opened?,
     };
-    // A foreground host (reached through a pipe-name override) runs as the
-    // user, so its pipe is owned by that user rather than by SYSTEM.
     verify_server_owner(
         file.as_raw_handle() as HANDLE,
         pipe_name != PIPE_NAME,
         pipe_name,
     )
     .context(Refused)?;
-    // Byte-mode pipes already use byte read mode. Changing handle state
-    // would require extra attribute-write rights that search clients do not need.
     let mut stream = TimedPipe::new(file.into(), limit)?;
     write_request(&mut stream, &request).map_err(|error| not_replying(error, limit, false))?;
     let reply =
         read_reply_frames(&mut stream).map_err(|error| not_replying(error, limit, false))?;
-    // Its last frame may have been read without waiting, already buffered,
-    // after the deadline: a total deadline is a promise to the caller.
     if limit.expired() {
         return Err(not_replying(
             anyhow::anyhow!("the reply was complete only after the deadline"),
@@ -143,8 +110,6 @@ fn exchange(pipe_name: &str, request: Request, limit: Limit) -> Result<Reply> {
     Ok(reply)
 }
 
-/// Name a timed-out exchange plainly (`timed_out` when the caller already
-/// knows it did); other errors pass through.
 fn not_replying(error: anyhow::Error, limit: Limit, timed_out: bool) -> anyhow::Error {
     let timed_out = timed_out
         || error.chain().any(|cause| {
@@ -159,15 +124,10 @@ fn not_replying(error: anyhow::Error, limit: Limit, timed_out: bool) -> anyhow::
     }
 }
 
-/// Open a client end of the pipe, waiting up to `CLIENT_BUSY_TIMEOUT`
-/// while every instance is serving another client. The connection is at
-/// identification level: the server may check who the caller is (for
-/// rebuild authorization) but cannot act as the caller.
 pub(super) fn open_pipe_client(pipe_name: &str) -> Result<std::fs::File> {
     open_pipe(pipe_name, 0, Instant::now() + CLIENT_BUSY_TIMEOUT)
 }
 
-/// Open the pipe, waiting while every instance is busy until `deadline`.
 fn open_pipe(pipe_name: &str, flags: u32, deadline: Instant) -> Result<std::fs::File> {
     let name = wide(pipe_name);
     loop {
@@ -198,19 +158,12 @@ fn open_pipe(pipe_name: &str, flags: u32, deadline: Instant) -> Result<std::fs::
     }
 }
 
-/// Connect and immediately disconnect, waking a listener blocked in
-/// `ConnectNamedPipe`.
 pub(super) fn connect_wakeup_pipe(pipe_name: &str) -> Result<()> {
     open_pipe_client(pipe_name).map(drop)
 }
 
-/// A pipe opened with `FILE_FLAG_OVERLAPPED` whose every read and write
-/// fails with `TimedOut` once `limit` runs out: after an idle wait, or at
-/// the request's total deadline.
 struct TimedPipe {
     pipe: OwnedHandle,
-    /// Signalled when an operation completes (manual reset; each
-    /// operation resets it as it starts).
     event: OwnedHandle,
     limit: Limit,
 }
@@ -228,11 +181,7 @@ impl TimedPipe {
         })
     }
 
-    /// One overlapped read (`buffer` is filled) or write (`buffer` is sent).
     fn transfer(&mut self, buffer: *mut u8, length: usize, read: bool) -> io::Result<usize> {
-        // Past a total deadline nothing more is started: with no time left
-        // the wait below is zero, but data already buffered would still be
-        // read at once, and a request could run on past its budget.
         if self.limit.expired() {
             return Err(timed_out());
         }
@@ -265,14 +214,10 @@ impl TimedPipe {
             return Ok(transferred as usize);
         }
         let error = unsafe { GetLastError() };
-        // With no time left (a total deadline reached) the wait is zero, and
-        // an unfinished operation reports ERROR_IO_INCOMPLETE instead.
         if error != WAIT_TIMEOUT && error != ERROR_IO_INCOMPLETE {
             return finished_with(error, read);
         }
-        // Cancel, then wait for the cancellation: the operation may still
-        // have completed in the meantime, and its buffer and OVERLAPPED
-        // must not be released before the system is done with them.
+        // Wait for the cancellation: the buffer and OVERLAPPED must outlive the operation.
         unsafe { CancelIoEx(pipe, &overlapped) };
         let done = unsafe { GetOverlappedResult(pipe, &overlapped, &mut transferred, 1) };
         if done != 0 {
@@ -285,7 +230,6 @@ impl TimedPipe {
     }
 }
 
-/// The error of an operation that ran out of time.
 fn timed_out() -> io::Error {
     io::Error::new(
         io::ErrorKind::TimedOut,
@@ -293,8 +237,6 @@ fn timed_out() -> io::Error {
     )
 }
 
-/// The result of an operation that failed with `error`: the server closing
-/// its end is the end of the data for a read.
 fn finished_with(error: u32, read: bool) -> io::Result<usize> {
     if read && error == ERROR_BROKEN_PIPE {
         Ok(0)
@@ -317,7 +259,6 @@ impl Write for TimedPipe {
         if buffer.is_empty() {
             return Ok(0);
         }
-        // WriteFile only reads from the buffer.
         self.transfer(buffer.as_ptr().cast_mut(), buffer.len(), false)
     }
 

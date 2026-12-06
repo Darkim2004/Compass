@@ -1,18 +1,3 @@
-//! What the launcher does with a result: open it as Explorer would on a
-//! double click, show it selected in its folder, or copy its path.
-//!
-//! The commands that call these run on Tauri's thread pool, never on the UI
-//! thread, and each function leaves its thread as it found it. The Shell
-//! wants a single-threaded COM apartment: `Apartment` enters one for the
-//! duration of the call and leaves it again, and a thread that is already
-//! in the multithreaded apartment is used as it is (the Shell copes, and
-//! changing the thread's apartment is not ours to do).
-//!
-//! Errors are sentences for the window's error row: what could not be done,
-//! the path, and the system's reason. A path that no longer exists is
-//! reported as such before the Shell is asked, since the index can be a
-//! moment behind the disk.
-
 use crate::search::APPS_FOLDER;
 use anyhow::{anyhow, bail, Result};
 use std::io;
@@ -39,14 +24,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-/// How often to try to open the clipboard, which another program may be
-/// holding for a moment, and how long to wait between the tries.
 const CLIPBOARD_ATTEMPTS: u32 = 10;
 const CLIPBOARD_RETRY: Duration = Duration::from_millis(10);
 
-/// Open the file or folder as Explorer would on a double click: the default
-/// verb, in the item's folder (applications expect to start there). A file
-/// with no associated application offers the "Open with" dialog instead.
 pub fn open(path: &str) -> Result<()> {
     if is_app(path) {
         return open_app(path);
@@ -59,9 +39,8 @@ pub fn open(path: &str) -> Result<()> {
         .as_ref()
         .map_or(PCWSTR::null(), |folder| PCWSTR(folder.as_ptr()));
     let _apartment = Apartment::enter().map_err(|error| because(&context, &error))?;
-    // NOASYNC: this thread has no message loop and may go away once the call
-    // returns. NO_UI: a failure must come back here, for the window to show,
-    // not as a system dialog.
+    // NOASYNC: this thread may end once the call returns. NO_UI: a failure must
+    // come back here for the error row, not as a system dialog.
     let result = match execute(
         &item,
         directory,
@@ -69,30 +48,22 @@ pub fn open(path: &str) -> Result<()> {
         SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
     ) {
         Err(failure) if failure.is_no_association() => {
-            // With UI this time: the dialog is what the user needs.
             execute(&item, directory, w!("openas"), SEE_MASK_NOASYNC)
         }
         other => other,
     };
     match result {
         Ok(()) => Ok(()),
-        // The user said no (to an elevation prompt, or in "Open with"):
-        // nothing went wrong that the window should report.
         Err(failure) if failure.error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(()),
         Err(failure) => Err(because(&context, &failure.error)),
     }
 }
 
-/// Whether `path` is an app row's (`shell:AppsFolder\<launch name>`, issue
-/// #16) rather than a file's.
 pub fn is_app(path: &str) -> bool {
     path.get(..APPS_FOLDER.len())
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(APPS_FOLDER))
 }
 
-/// Start an app from the Shell's app list, as the Start menu does: a
-/// packaged app has no file to open, and a desktop app keeps the shortcut's
-/// arguments and working folder.
 fn open_app(path: &str) -> Result<()> {
     let context = format!("Cannot start {}", &path[APPS_FOLDER.len()..]);
     if path.contains('\0') {
@@ -111,8 +82,6 @@ fn open_app(path: &str) -> Result<()> {
     }
 }
 
-/// Open the containing folder with the item selected. Works for files,
-/// folders and drive roots (shown selected in This PC).
 pub fn reveal(path: &str) -> Result<()> {
     let context = format!("Cannot show {path} in its folder");
     let item = full_path(path, &context)?;
@@ -126,14 +95,12 @@ pub fn reveal(path: &str) -> Result<()> {
         .map_err(|error| because(&context, &error))
 }
 
-/// Put the path on the clipboard as text, without quotes.
 pub fn copy_path(path: &str) -> Result<()> {
     let context = format!("Cannot copy {path} to the clipboard");
     let Some(text) = clipboard_text(path) else {
         bail!("{context}: the path contains a NUL character.");
     };
-    // Prepared before the clipboard is opened and emptied, so a failure here
-    // leaves what the user had on it.
+    // Built before the clipboard is emptied, so a failure keeps what the user had on it.
     let memory = GlobalText::new(&text).map_err(|error| because(&context, &error))?;
     let _clipboard = Clipboard::open().map_err(|error| {
         if error.code() == HRESULT::from_win32(ERROR_ACCESS_DENIED.0) {
@@ -149,17 +116,12 @@ pub fn copy_path(path: &str) -> Result<()> {
         .map_err(|error| because(&context, &error))
 }
 
-/// The thread's membership of a single-threaded COM apartment for as long
-/// as this lives. Not `Send`: COM initialisation belongs to one thread.
 pub(crate) struct Apartment {
-    /// Whether `enter` initialised COM, so `drop` must uninitialise it.
     initialised: bool,
     _thread_bound: PhantomData<*const ()>,
 }
 
 impl Apartment {
-    /// Join a single-threaded apartment, or keep the multithreaded one this
-    /// thread is already in (`RPC_E_CHANGED_MODE`), which is then left alone.
     pub(crate) fn enter() -> windows::core::Result<Self> {
         // SAFETY: no reserved pointer; every successful call is balanced by
         // `CoUninitialize` in `drop`, on this thread since the type is not
@@ -172,7 +134,6 @@ impl Apartment {
                 _thread_bound: PhantomData,
             });
         }
-        // S_OK and S_FALSE (already in this apartment) both need balancing.
         result.ok()?;
         Ok(Self {
             initialised: true,
@@ -191,23 +152,18 @@ impl Drop for Apartment {
     }
 }
 
-/// Why `ShellExecuteExW` failed: the thread's error, and the legacy code it
-/// also leaves in `hInstApp`.
 struct ExecuteFailure {
     error: Error,
     instance: usize,
 }
 
 impl ExecuteFailure {
-    /// No application is associated with the file's type.
     fn is_no_association(&self) -> bool {
         self.error.code() == HRESULT::from_win32(ERROR_NO_ASSOCIATION.0)
             || self.instance == SE_ERR_NOASSOC as usize
     }
 }
 
-/// Run a verb (null for the default one) on a file, from a folder (null for
-/// none). The strings are NUL-terminated UTF-16.
 fn execute(
     file: &[u16],
     directory: PCWSTR,
@@ -232,7 +188,6 @@ fn execute(
     })
 }
 
-/// An absolute item ID list from `SHParseDisplayName`, freed on drop.
 struct ItemList(*mut ITEMIDLIST);
 
 impl ItemList {
@@ -254,11 +209,9 @@ impl Drop for ItemList {
     }
 }
 
-/// The clipboard, opened by this thread, closed on drop.
 struct Clipboard;
 
 impl Clipboard {
-    /// Open it, retrying briefly while another program holds it.
     fn open() -> windows::core::Result<Self> {
         let mut attempt = 1;
         loop {
@@ -285,12 +238,9 @@ impl Drop for Clipboard {
     }
 }
 
-/// Text in a moveable global memory block, as the clipboard takes it. Freed
-/// on drop unless the clipboard took it.
 struct GlobalText(HGLOBAL);
 
 impl GlobalText {
-    /// Copy NUL-terminated UTF-16 text into a new block.
     fn new(text: &[u16]) -> windows::core::Result<Self> {
         // SAFETY: a plain allocation of the text's size in bytes.
         let memory = Self(unsafe { GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(text)) }?);
@@ -303,14 +253,11 @@ impl GlobalText {
                 return Err(Error::from_thread());
             }
             std::ptr::copy_nonoverlapping(text.as_ptr(), target, text.len());
-            // Zero, with no error, means unlocked: what is wanted.
             let _ = GlobalUnlock(memory.0);
         }
         Ok(memory)
     }
 
-    /// Hand the block to the clipboard, which this thread has open and has
-    /// emptied. The system owns it only if this succeeds; else it is freed.
     fn give_to_clipboard(self) -> windows::core::Result<()> {
         // SAFETY: the clipboard is open on this thread, and the block holds
         // NUL-terminated UTF-16 text and is not locked.
@@ -328,8 +275,6 @@ impl Drop for GlobalText {
     }
 }
 
-/// The path as NUL-terminated UTF-16 for the Shell, if it is a full path
-/// (a relative one would be resolved against the launcher's own folder).
 fn full_path(path: &str, context: &str) -> Result<Vec<u16>> {
     if path.contains('\0') {
         bail!("{context}: the path contains a NUL character.");
@@ -340,8 +285,6 @@ fn full_path(path: &str, context: &str) -> Result<Vec<u16>> {
     Ok(wide(path))
 }
 
-/// Refuse a path that no longer exists. Any other problem (access denied,
-/// say) is left for the Shell to report, since the item may still be there.
 fn ensure_exists(path: &str, context: &str) -> Result<()> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -351,13 +294,10 @@ fn ensure_exists(path: &str, context: &str) -> Result<()> {
     }
 }
 
-/// The folder an opened item starts in: its parent (none for a drive root).
 fn working_directory(path: &str) -> Option<&Path> {
     Path::new(path).parent()
 }
 
-/// The clipboard's text for a path: UTF-16 with a terminating NUL, or
-/// nothing if the path holds a NUL of its own (the text would end there).
 fn clipboard_text(path: &str) -> Option<Vec<u16>> {
     (!path.contains('\0')).then(|| wide(path))
 }
@@ -366,13 +306,10 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// A sentence: what could not be done, and the system's reason.
 fn because(context: &str, error: &Error) -> anyhow::Error {
     anyhow!("{context}: {}.", reason(error))
 }
 
-/// The system's message for an error, without its final full stop, or the
-/// code when the system has no message for it.
 fn reason(error: &Error) -> String {
     let message = error.message();
     let message = message.trim().trim_end_matches('.').trim_end();

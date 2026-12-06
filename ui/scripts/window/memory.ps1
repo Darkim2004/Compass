@@ -1,6 +1,4 @@
 param([string]$Label)
-# Working set and private bytes of the launcher and every process below it
-# (the WebView2 browser, renderer, GPU and utility processes).
 $root = [int](Get-Content (Join-Path $PSScriptRoot '..\..\..\.tools\ui-test\ui.pid'))
 $all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine
 $ids = New-Object System.Collections.Generic.List[int]

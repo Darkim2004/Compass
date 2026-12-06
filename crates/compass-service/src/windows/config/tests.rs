@@ -1,7 +1,5 @@
 use super::*;
 
-/// On by default: with no file, a file without the setting, or one
-/// that says so; off only when the file says so (issue #95).
 #[test]
 fn journals_are_created_unless_the_file_turns_it_off() {
     let temp = crate::windows::test_support::TempDir::new();

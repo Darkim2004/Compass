@@ -6,7 +6,6 @@ use compass_core::{attribute, path_identity_key};
 use std::sync::atomic::AtomicBool;
 
 const ROOT_ID: u64 = 1;
-/// A record index far beyond any real MFT, so lookups by ID fail.
 const BOGUS_ID: u64 = 0x0000_ffff_ffff_fff0;
 static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
 
@@ -33,16 +32,10 @@ fn change(id: u64, parent: u64, name: &str, reason: u32, directory: bool) -> Usn
     }
 }
 
-/// Apply records against `roots` with no exclusions, one stat cache per call.
 fn apply_all(journal: &mut VolumeJournal, roots: &[PathBuf], records: &[UsnChange]) -> Delta {
     apply_all_denied(journal, roots, records, &HashSet::new())
 }
 
-/// `apply_all` with `denied` the folders that could not be read.
-///
-/// Nothing is read by file ID, since most of these tests make IDs up,
-/// and a made-up ID may well be a real file on the volume (the
-/// `replay_*` helpers read by ID).
 fn apply_all_denied(
     journal: &mut VolumeJournal,
     roots: &[PathBuf],
@@ -58,8 +51,6 @@ fn apply_all_denied(
     apply_buffer(journal, records, &scope, denied, &mut unread).expect("not stopped")
 }
 
-/// Apply records as one buffer, reading by file ID on the volume of
-/// `journal` as replay does, with `exclusions`.
 fn replay_excluding(
     journal: &mut VolumeJournal,
     roots: &[PathBuf],
@@ -103,9 +94,6 @@ fn short_lived_and_renamed_directories_do_not_fail_replay() {
     std::fs::create_dir_all(root.join("final")).unwrap();
     std::fs::write(root.join("final").join("a.txt"), "a").unwrap();
     let mut journal = journal_at(&root);
-    // A directory is created, filled, and renamed before the poll reads the
-    // journal, so its original path no longer exists. Then a second
-    // directory is created, filled, and deleted entirely.
     let delta = apply_all(
         &mut journal,
         std::slice::from_ref(&root),
@@ -162,17 +150,12 @@ fn a_record_that_could_not_be_placed_is_settled_by_a_later_one() {
     std::fs::write(temp.0.join("found.txt"), "x").unwrap();
     let mut journal = journal_at(&temp.0);
     let roots = vec![temp.0.clone()];
-    // Two files in a directory nothing can place (it was deleted before
-    // its records were read, say).
     let lost = |id| file(id, BOGUS_ID, "lost.txt", usn_reason::FILE_CREATE);
     apply_all(&mut journal, &roots, &[lost(60), lost(61)]);
     assert_eq!(journal.unresolved.len(), 2);
-    // One is deleted: there is nothing left to place.
     let deleted = file(60, BOGUS_ID, "lost.txt", usn_reason::FILE_DELETE);
     apply_all(&mut journal, &roots, &[deleted]);
     assert_eq!(journal.unresolved.len(), 1);
-    // The other turns up somewhere known (a rename without its old
-    // name is a move from its one known name) and is indexed there.
     let parts = apply_all(
         &mut journal,
         &roots,
@@ -206,9 +189,6 @@ fn records_outside_the_roots_are_ignored() {
     ));
 }
 
-/// A temporary directory under the path the file system itself gives
-/// for it, which is what resolving a file ID returns (the `TEMP`
-/// variable may hold a short 8.3 spelling).
 fn real_temp() -> (TempDir, PathBuf) {
     let temp = TempDir::new();
     let real = std::fs::canonicalize(&temp.0).unwrap();
@@ -221,9 +201,6 @@ fn directory(id: u64, parent: u64, name: &str, reason: u32) -> UsnChange {
     change(id, parent, name, reason, true)
 }
 
-/// `parent\new\a.txt` on disk: `parent\old` was just renamed. Returns
-/// the root and the real file IDs of `parent` and the renamed
-/// directory.
 fn renamed_directory_fixture() -> (TempDir, PathBuf, u64, u64) {
     use compass_windows::file_reference_number;
     let (temp, root) = real_temp();
@@ -238,8 +215,6 @@ fn renamed_directory_fixture() -> (TempDir, PathBuf, u64, u64) {
 
 #[test]
 fn a_record_about_a_denied_folder_reads_it_again_in_full() {
-    // A permission change on a folder the service could not read: its
-    // own metadata settles nothing (issue #51); reading it again does.
     use compass_windows::file_reference_number;
     let (_temp, root) = real_temp();
     let parent = root.join("parent");
@@ -256,13 +231,11 @@ fn a_record_about_a_denied_folder_reads_it_again_in_full() {
         usn_reason::SECURITY_CHANGE | usn_reason::CLOSE,
     );
 
-    // Any other folder: its metadata only.
     let mut journal = journal_at(&root);
     let parts = apply_all(&mut journal, &roots, std::slice::from_ref(&record)).finish();
     assert_eq!(upserted(&parts), vec![key(&private)]);
     assert!(parts.rescanned.is_empty());
 
-    // A denied one: read again in full.
     let mut journal = journal_at(&root);
     let denied = HashSet::from([key(&private)]);
     let parts = apply_all_denied(&mut journal, &roots, &[record], &denied).finish();
@@ -279,10 +252,6 @@ fn a_record_about_a_denied_folder_reads_it_again_in_full() {
 
 #[test]
 fn a_directory_renamed_below_a_parent_the_tree_cannot_place_is_moved() {
-    // The tree knows the directory, but not its parent: the parent's
-    // path comes from the file system (an anchor). The directory's old
-    // path must come from the rename's old-name record, because the
-    // file system only knows where the directory is now.
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
     let mut journal = journal_at(&root);
     journal.tree.insert(moved_id, parent_id, "old", true);
@@ -320,9 +289,6 @@ fn a_directory_renamed_below_a_parent_the_tree_cannot_place_is_moved() {
     );
 }
 
-/// A batch that ends between the two records of a rename hands the
-/// rename over with its position, and one that ends it hands over none
-/// (issue #96).
 #[test]
 fn a_rename_under_way_goes_with_the_position() {
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
@@ -347,18 +313,11 @@ fn a_rename_under_way_goes_with_the_position() {
     assert!(journal.take_change().checkpoint.renames.is_empty());
 }
 
-/// A stop between the two records of a rename (issue #96): the old name
-/// is saved with the position, so the new-name record read after the
-/// restart renames exactly that name, though the tree never knew it.
-/// Without it, the file's one known name would have been taken for the
-/// one renamed, and removed though it still exists.
 #[test]
 fn a_rename_split_by_a_restart_renames_the_name_its_old_name_record_gave() {
     use crate::windows::persistence::{Notes, Persistence};
     use compass_core::Store;
 
-    // The tree knows only `one\a.txt`; `two\b.txt`, a second name the
-    // scan did not report, is renamed to `two\c.txt`.
     let (temp, mut journal) = linked_fixture();
     let a = temp.0.join("one").join("a.txt");
     let b = temp.0.join("two").join("b.txt");
@@ -373,7 +332,6 @@ fn a_rename_split_by_a_restart_renames_the_name_its_old_name_record_gave() {
     };
     let mut persistence = Persistence::new(Store::in_memory().unwrap());
 
-    // The buffer read before the stop ends with the old-name record.
     let delta = apply_all(
         &mut journal,
         &roots,
@@ -393,7 +351,6 @@ fn a_rename_split_by_a_restart_renames_the_name_its_old_name_record_gave() {
         )
         .unwrap();
 
-    // The next start resumes from what the store holds.
     let checkpoint = persistence.saved().unwrap().checkpoints[0].clone();
     assert_eq!(
         checkpoint.renames,
@@ -422,7 +379,6 @@ fn a_rename_split_by_a_restart_renames_the_name_its_old_name_record_gave() {
 
 #[test]
 fn a_renamed_directory_the_tree_never_knew_is_moved_by_its_rename_records() {
-    // Created and renamed before the enumeration reached it, say.
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
     let mut journal = journal_at(&root);
     let roots = vec![root.clone()];
@@ -448,10 +404,6 @@ fn a_renamed_directory_the_tree_never_knew_is_moved_by_its_rename_records() {
 
 #[test]
 fn a_renamed_directory_of_unknown_origin_still_has_its_contents_indexed() {
-    // Only the new-name record is seen (the old-name record preceded
-    // the cursor) and the tree does not know the directory, so there
-    // is no old path to remove. Its contents are indexed where it is
-    // now, once: the close record that follows repeats the new name.
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
     let mut journal = journal_at(&root);
     let roots = vec![root.clone()];
@@ -483,7 +435,6 @@ fn a_renamed_directory_of_unknown_origin_still_has_its_contents_indexed() {
     );
     assert!(journal.unresolved.is_empty());
 
-    // The close record finds the directory where the tree has it now.
     std::fs::remove_file(parent.join("new").join("a.txt")).unwrap();
     let mut delta = Delta::default();
     let closed = directory(
@@ -517,12 +468,9 @@ fn a_rename_from_a_parent_nothing_can_place_is_counted_as_unresolved() {
         ],
     )
     .finish();
-    // The destination is indexed; the origin is left for a full scan.
     assert!(parts.removals.is_empty(), "{:?}", parts.removals);
     assert_eq!(upserted(&parts).len(), 2);
     assert!(journal.has_unresolved());
-    // Later records for the directory do not settle it: the stale
-    // entries are at the old path, wherever that was.
     std::fs::remove_dir_all(root.join("parent").join("new")).unwrap();
     let deleted = directory(moved_id, parent_id, "new", usn_reason::FILE_DELETE);
     apply_all(&mut journal, &roots, &[deleted]);
@@ -535,9 +483,6 @@ fn files_awaiting_deletion_are_dropped_without_a_warning() {
     let holding = temp.0.join("$Extend").join("$Deleted");
     std::fs::create_dir_all(&holding).unwrap();
     std::fs::create_dir_all(temp.0.join("docs")).unwrap();
-    // A file deleted while open is renamed into the holding directory;
-    // there it cannot be opened, which used to raise a warning that
-    // stayed until the file was finally gone.
     std::fs::write(holding.join("00030000000012AB"), "x").unwrap();
     let mut journal = journal_at(&temp.0);
     journal.tree.insert(2, ROOT_ID, "docs", true);
@@ -564,10 +509,6 @@ fn files_awaiting_deletion_are_dropped_without_a_warning() {
 
 #[test]
 fn ntfs_files_under_extend_are_removed_and_never_indexed() {
-    // NTFS writes its transaction log at shutdown. No scan lists it, but
-    // replay can place it, and it was the one path a resumed index had
-    // that a rebuilt one lacked (issue #1). Unlike the real file, this
-    // one can be read, so only the path keeps it out.
     let temp = TempDir::new();
     let txf = temp.0.join("$Extend").join("$RmMetadata").join("$TxfLog");
     std::fs::create_dir_all(&txf).unwrap();
@@ -588,7 +529,6 @@ fn ntfs_files_under_extend_are_removed_and_never_indexed() {
     .finish();
     assert!(parts.upserts.is_empty(), "{:?}", parts.upserts);
     assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
-    // An entry an older version indexed there goes.
     let removals = removed(&parts);
     assert!(
         removals.contains(&key(&txf.join("$TxfLog.blf"))),
@@ -621,7 +561,6 @@ const ONE: u64 = 2;
 const TWO: u64 = 3;
 const FILE: u64 = 30;
 
-/// `one\a.txt` on disk and in the tree, plus an empty `two`.
 fn linked_fixture() -> (TempDir, VolumeJournal) {
     let temp = TempDir::new();
     std::fs::create_dir_all(temp.0.join("one")).unwrap();
@@ -696,7 +635,6 @@ fn a_volume_is_saved_and_restored_with_its_names_and_position() {
         full_scan_unix: Some(42),
         recovery: &[],
     };
-    // The index the journal's volume is known in.
     let index = journal.tree.index_cell();
     write_index(&index).insert(crate::test_support::entry("C:\\one\\a.txt"));
     persistence
@@ -724,7 +662,6 @@ fn a_volume_is_saved_and_restored_with_its_names_and_position() {
     );
     assert_eq!(restored.links(FILE).len(), 2);
 
-    // A scan that left something out on the volume: not to be resumed.
     let incomplete = unit_notes(&journal, false);
     persistence
         .replace_all(
@@ -737,15 +674,12 @@ fn a_volume_is_saved_and_restored_with_its_names_and_position() {
         )
         .unwrap();
     assert!(!persistence.saved().unwrap().units[&key].resumable);
-    // Saved without its journal, the volume has no position to resume
-    // from.
     persistence
         .replace_all(&read_index(&index), &mut [], &notes)
         .unwrap();
     assert!(persistence.saved().unwrap().checkpoints.is_empty());
 }
 
-/// The notes of `journal`'s volume as the one unit, resumable or not.
 fn unit_notes(journal: &VolumeJournal, resumable: bool) -> crate::windows::persistence::UnitNotes {
     let note = crate::windows::persistence::UnitNote {
         scope: "everything".into(),
@@ -778,8 +712,6 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
         let mut state = shared.write().unwrap();
         state.set_units(units.clone());
         state.finish_full_scan(crate::windows::state::FullScan {
-            // As after a scan: the state serves the index the journal
-            // follows its volume in.
             index: journal.tree.index_cell(),
             scanned: vec![(
                 key.clone(),
@@ -812,8 +744,6 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
     let resumable =
         |persistence: &mut Persistence| persistence.saved().unwrap().units[&key].resumable;
 
-    // A batch that adds a hard link: the entries, the file's names and
-    // the position are saved together.
     std::fs::hard_link(&a, &b).unwrap();
     let record = file(FILE, TWO, "b.txt", usn_reason::HARD_LINK_CHANGE);
     let delta = apply_all(&mut journal, &roots, &[record]);
@@ -832,7 +762,6 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
     assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 2_000);
     assert_eq!(saved_tree(&mut persistence, &journal).links(FILE).len(), 2);
 
-    // Nothing read, nothing changed: nothing to save.
     commit_delta(
         &shared,
         &mut persistence,
@@ -842,9 +771,6 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
     );
     assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 2_000);
 
-    // A batch that changes no entry still moves the position and the
-    // names: here the file's last name goes while its paths are
-    // already gone from the index.
     std::fs::remove_file(&a).unwrap();
     std::fs::remove_file(&b).unwrap();
     let delta = apply_all(
@@ -866,9 +792,6 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
         .is_empty());
     assert!(resumable(&mut persistence));
 
-    // A record that cannot be placed leaves the index possibly missing
-    // a change: the volume's saved state is no longer one to resume
-    // from.
     let lost = file(60, BOGUS_ID, "lost.txt", usn_reason::FILE_CREATE);
     let delta = apply_all(&mut journal, &roots, &[lost]);
     assert!(delta.is_empty() && journal.has_unresolved());
@@ -884,7 +807,6 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
     assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 4_000);
     assert_eq!(saved_tree(&mut persistence, &journal).links(60).len(), 1);
 
-    // Changes from no journal leave the mark alone.
     let mut watched = Delta::default();
     watched.upsert(crate::test_support::entry(
         &temp.0.join("w.txt").to_string_lossy(),
@@ -892,8 +814,6 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
     commit_delta(&shared, &mut persistence, watched, &mut [], &units);
     assert!(!resumable(&mut persistence));
 
-    // That file is deleted: nothing is outstanding on the volume any
-    // more, and it may be resumed again.
     let deleted = file(60, BOGUS_ID, "lost.txt", usn_reason::FILE_DELETE);
     let delta = apply_all(&mut journal, &roots, &[deleted]);
     journal.cursor.next_usn = 5_000;
@@ -924,8 +844,6 @@ fn adding_a_hard_link_keeps_the_existing_name() {
 
 #[test]
 fn a_record_naming_an_unknown_link_adds_it_instead_of_moving() {
-    // The enumeration reported only `one\a.txt`; a later write is
-    // journaled under the file's other name.
     let (temp, mut journal) = linked_fixture();
     let a = temp.0.join("one").join("a.txt");
     let b = temp.0.join("two").join("b.txt");
@@ -954,7 +872,6 @@ fn a_write_refreshes_the_metadata_of_every_name() {
 
 #[test]
 fn removing_a_link_is_detected_even_when_the_record_names_another() {
-    // NTFS may journal the removal under any of the file's names.
     let (temp, mut journal) = linked_fixture();
     let a = temp.0.join("one").join("a.txt");
     let b = temp.0.join("two").join("b.txt");
@@ -997,8 +914,6 @@ fn renaming_one_link_leaves_the_others() {
 
 #[test]
 fn renaming_a_link_the_tree_never_knew_removes_its_old_name() {
-    // The index holds `two\b.txt` from the metadata walk, but the tree
-    // only knows `one\a.txt`.
     let (temp, mut journal) = linked_fixture();
     let a = temp.0.join("one").join("a.txt");
     let b = temp.0.join("two").join("b.txt");
@@ -1025,7 +940,6 @@ fn a_single_name_file_is_still_moved_by_a_rename() {
     let moved = temp.0.join("two").join("moved.txt");
     std::fs::rename(&a, &moved).unwrap();
     let roots = vec![temp.0.clone()];
-    // Also without the old-name record (it preceded the cursor).
     let parts = apply_all(
         &mut journal,
         &roots,
@@ -1051,8 +965,6 @@ fn deleting_the_last_name_removes_every_name() {
     assert!(journal.tree.links(FILE).is_empty());
 }
 
-/// Replays the real journal through the hard-link sequence that broke
-/// live updates, checking the index against the disk after every step.
 #[test]
 #[ignore = "requires an administrator and a local NTFS temporary directory"]
 fn live_hard_links_survive_journal_replay() {
@@ -1078,7 +990,6 @@ fn live_hard_links_survive_journal_replay() {
     let one = temp.0.join("one");
     let two = temp.0.join("two");
 
-    // Drain the journal up to now, then compare indexed files with disk.
     let mut check = |step: &str, index: &mut SearchIndex| {
         let target = query_usn_cursor(&volume).unwrap().next_usn;
         for _ in 0..4096 {
@@ -1162,7 +1073,6 @@ fn repeated_records_in_one_buffer_read_metadata_once() {
         &mut buffer,
         &HashSet::new(),
     );
-    // If the second record re-read metadata, it would now see the file gone.
     std::fs::remove_file(&file).unwrap();
     apply_usn_change(
         &mut journal,
@@ -1176,7 +1086,6 @@ fn repeated_records_in_one_buffer_read_metadata_once() {
     assert_eq!(parts.upserts.len(), 1);
     assert!(parts.removals.is_empty());
 
-    // A new buffer reads metadata again.
     let parts = apply_all(&mut journal, &roots, &[write]).finish();
     assert!(parts.upserts.is_empty());
     assert_eq!(parts.removals.len(), 1);
@@ -1193,9 +1102,6 @@ fn the_records_of_a_moved_directory_follow_it_and_are_indexed_afresh() {
     const DIR: u64 = 20;
     const A: u64 = 21;
     const STALE: u64 = 22;
-    // Only `in` is indexed. `in\old`, already renamed to `in\new` on
-    // disk, holds `a.txt`; the index also has a record there for a
-    // file that is gone, which must not survive the move.
     let (_temp, root) = real_temp();
     let (inside, outside) = (root.join("in"), root.join("out"));
     std::fs::create_dir_all(inside.join("new")).unwrap();
@@ -1247,8 +1153,6 @@ fn the_records_of_a_moved_directory_follow_it_and_are_indexed_afresh() {
             directory(DIR, IN, "new", usn_reason::RENAME_NEW_NAME),
         ],
     );
-    // At once, before the batch is applied, the records are where the
-    // directory is.
     let new = inside.join("new");
     assert_eq!(
         indexed(),
@@ -1258,12 +1162,9 @@ fn the_records_of_a_moved_directory_follow_it_and_are_indexed_afresh() {
             key(&new.join("stale.txt"))
         ]
     );
-    // Applied, the index holds what the disk does.
     shared.write().unwrap().apply_delta(delta.finish());
     assert_eq!(indexed(), vec![key(&new), key(&new.join("a.txt"))]);
 
-    // Moved out of what is indexed: none of its records stay, though
-    // its files are still known where they are.
     rename_with_retry(&new, outside.join("new")).unwrap();
     let parts = apply_all(
         &mut journal,
@@ -1284,7 +1185,6 @@ fn the_records_of_a_moved_directory_follow_it_and_are_indexed_afresh() {
     shared.write().unwrap().apply_delta(parts);
     assert!(indexed().is_empty());
 
-    // And back in, under another name: indexed from the disk again.
     let back = inside.join("back");
     rename_with_retry(outside.join("new"), &back).unwrap();
     let delta = apply_all(
@@ -1314,7 +1214,6 @@ fn a_directory_moved_where_no_path_leads_loses_its_records() {
     let dir = root.join("dir");
     write_index(&index).insert(entry(&dir.join("a.txt").to_string_lossy()));
     let roots = vec![root.clone()];
-    // Its new parent is known to nothing, the file system included.
     let parts = apply_all(
         &mut journal,
         &roots,
@@ -1331,9 +1230,6 @@ fn a_directory_moved_where_no_path_leads_loses_its_records() {
     assert_eq!(journal.tree.links(21).len(), 1, "the file is still known");
 }
 
-/// `dir` with the file `dir\a.txt` under a fresh temporary root, as the
-/// file system names them. Returns the root, `dir` and its real ID, and
-/// a journal whose tree knows `dir`.
 fn parent_fixture() -> (TempDir, PathBuf, PathBuf, u64, VolumeJournal) {
     use compass_windows::file_reference_number;
     let (temp, root) = real_temp();
@@ -1355,8 +1251,6 @@ fn parent_fixture() -> (TempDir, PathBuf, PathBuf, u64, VolumeJournal) {
     (temp, root, dir, dir_id, journal)
 }
 
-/// Index a directory row at each of `paths`, as a scan would have: only
-/// a row the index holds is refreshed.
 fn seed_rows(journal: &VolumeJournal, paths: &[PathBuf]) {
     let index = journal.tree.index_cell();
     let mut index = write_index(&index);
@@ -1369,14 +1263,12 @@ fn seed_rows(journal: &VolumeJournal, paths: &[PathBuf]) {
     }
 }
 
-/// `linked_fixture` with rows for `one` and `two`.
 fn linked_rows() -> (TempDir, VolumeJournal) {
     let (temp, journal) = linked_fixture();
     seed_rows(&journal, &[temp.0.join("one"), temp.0.join("two")]);
     (temp, journal)
 }
 
-/// The entry `parts` upserts at `path`.
 fn upsert_at<'a>(parts: &'a crate::windows::delta::DeltaParts, path: &Path) -> Option<&'a Entry> {
     parts
         .upserts
@@ -1384,14 +1276,12 @@ fn upsert_at<'a>(parts: &'a crate::windows::delta::DeltaParts, path: &Path) -> O
         .find(|entry| path_eq(Path::new(&entry.path), path))
 }
 
-/// `path`'s modification time, read from the directory itself.
 fn modified(path: &Path) -> Option<i64> {
     crate::windows::metadata::entry_from_path(path, "", 0)
         .unwrap()
         .modified
 }
 
-/// Set a directory's modification time, `seconds` after the epoch.
 fn set_modified(path: &Path, seconds: u64) {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -1404,14 +1294,10 @@ fn set_modified(path: &Path, seconds: u64) {
         .unwrap();
 }
 
-/// NTFS journals only the entry when a directory's entries change, not
-/// the directory, yet the directory's times change (issue #110): the
-/// directory is read again, by its ID, after the buffer.
 #[test]
 fn a_directory_whose_entries_changed_is_read_again() {
     let (_temp, root, dir, dir_id, mut journal) = parent_fixture();
     let roots = vec![root.clone()];
-    // Not what a listing would say, so that only a read gives it.
     set_modified(&dir, 1_000_000_000);
     for reason in [usn_reason::FILE_CREATE, usn_reason::FILE_DELETE] {
         let parts = replay_all(&mut journal, &roots, &[file(40, dir_id, "b.txt", reason)]).finish();
@@ -1420,7 +1306,6 @@ fn a_directory_whose_entries_changed_is_read_again() {
         assert_eq!(entry.modified, Some(1_000_000_000));
         assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
     }
-    // A record that changes no name says nothing about the directory.
     let write = file(41, dir_id, "a.txt", usn_reason::DATA_EXTEND);
     let parts = replay_all(&mut journal, &roots, &[write]).finish();
     assert!(upsert_at(&parts, &dir).is_none());
@@ -1442,7 +1327,6 @@ fn a_rename_reads_the_directory_left_and_the_one_entered() {
         .add_link(FILE, Link::new(dir_id, "a.txt", true));
     rename_with_retry(dir.join("a.txt"), other.join("a.txt")).unwrap();
     let roots = vec![root.clone()];
-    // Each half of the rename in a buffer of its own.
     let old = file(FILE, dir_id, "a.txt", usn_reason::RENAME_OLD_NAME);
     let parts = replay_all(&mut journal, &roots, &[old]).finish();
     assert_eq!(upserted(&parts), vec![key(&dir)]);
@@ -1471,8 +1355,6 @@ fn an_excluded_entry_still_has_its_directory_read_again() {
     assert_eq!(upserted(&parts), vec![key(&dir)]);
 }
 
-/// Replay `records` as one buffer, recording which IDs are read and
-/// answering every read with a directory.
 fn replay_counting(
     journal: &mut VolumeJournal,
     roots: &[PathBuf],
@@ -1527,7 +1409,6 @@ fn a_directory_with_a_record_of_its_own_is_read_once() {
         ],
         directory_stat(5),
     );
-    // `one` was read from its path, for its own record.
     assert!(read.is_empty(), "{read:?}");
     let one = journal.volume.join("one");
     assert_ne!(upsert_at(&parts, &one).unwrap().modified, Some(5));
@@ -1538,7 +1419,6 @@ fn a_hard_link_change_reads_every_directory_holding_a_name() {
     let (temp, mut journal) = linked_rows();
     let roots = vec![temp.0.clone()];
     std::fs::hard_link(temp.0.join("one\\a.txt"), temp.0.join("two\\b.txt")).unwrap();
-    // The record names the file by its first name only.
     let added = file(FILE, ONE, "a.txt", usn_reason::HARD_LINK_CHANGE);
     journal.tree.add_link(FILE, Link::new(TWO, "b.txt", true));
     let (parts, mut read) = replay_counting(&mut journal, &roots, &[added], directory_stat(5));
@@ -1598,7 +1478,6 @@ fn what_is_no_longer_a_directory_or_cannot_be_read_is_left_alone() {
             vec![key(&journal.volume.join("one\\b.txt"))]
         );
     }
-    // Gone or unreadable: no removal, no condition.
     let scope = Scope {
         roots: &roots,
         exclusions: &[],
@@ -1621,10 +1500,6 @@ fn what_is_no_longer_a_directory_or_cannot_be_read_is_left_alone() {
     );
 }
 
-/// The directory's path in the tree is stale (it was renamed and the
-/// rename's records come later) and another directory has that path
-/// now: the row there gets the metadata of the directory renamed,
-/// which is the one the row belongs to, never the newcomer's.
 #[test]
 fn a_directory_is_read_by_its_id_not_by_its_path() {
     let (_temp, root, dir, dir_id, mut journal) = parent_fixture();
@@ -1642,8 +1517,6 @@ fn a_directory_is_read_by_its_id_not_by_its_path() {
     );
 }
 
-/// A directory gone from its path: removed by the buffer, and so is
-/// everything below it, which is not read again.
 #[test]
 fn a_directory_below_a_removed_path_is_not_read_again() {
     let (temp, mut journal) = linked_rows();
@@ -1666,9 +1539,6 @@ fn a_directory_below_a_removed_path_is_not_read_again() {
     assert!(removed(&parts).contains(&key(&temp.0.join("two"))));
 }
 
-/// The tree still names a directory whose row an earlier buffer removed
-/// (it was gone from its path; its rename records come later): a record
-/// about an entry of it does not bring the row back.
 #[test]
 fn a_directory_whose_row_is_gone_is_not_read_again() {
     let (temp, mut journal) = linked_rows();
@@ -1688,15 +1558,12 @@ fn a_directory_whose_row_is_gone_is_not_read_again() {
     assert_eq!(removed(&parts), vec![key(&temp.0.join("two"))]);
     let index = journal.tree.index_cell();
     write_index(&index).apply_changes(parts.upserts, &parts.removals);
-    // The next buffer: a file created in it before it moved.
     let created = file(40, TWO, "b.txt", usn_reason::FILE_CREATE);
     let (parts, read) = replay_counting(&mut journal, &roots, &[created], directory_stat(5));
     assert!(read.is_empty(), "{read:?}");
     assert!(parts.upserts.is_empty(), "{:?}", parts.upserts);
 }
 
-/// The record is the first the tree hears of the new name: both the
-/// directory it is in and the one of the name already known are read.
 #[test]
 fn a_hard_link_first_seen_in_its_record_reads_both_directories() {
     let (temp, mut journal) = linked_rows();
@@ -1717,9 +1584,6 @@ fn a_hard_link_first_seen_in_its_record_reads_both_directories() {
     );
 }
 
-/// A stop while a buffer is applied can cut short a walk it needs (the
-/// destination of a moved directory): the buffer is abandoned, nothing
-/// of it is returned to be committed.
 #[test]
 fn a_buffer_a_stop_cut_short_is_abandoned() {
     use std::sync::atomic::AtomicBool;

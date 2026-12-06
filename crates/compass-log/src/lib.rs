@@ -1,16 +1,3 @@
-//! Size-capped log file for Compass processes that have no console.
-//!
-//! The service writes `logs\service.log` under its data directory (which
-//! inherits that directory's SYSTEM/Administrators-only ACL); the launcher
-//! writes `compass-ui.log` under the user's local application data. At about
-//! 1 MiB the file is rotated to `<name>.1`, and one old copy is kept. A
-//! process may also mirror every line to stderr. Before `init`, or if the
-//! file cannot be written, lines go to stderr only.
-//!
-//! A line is `<local time> <LEVEL> <message>`; the level is the severity's
-//! label (`INFO`, `WARN`, `ERROR`, `FATAL`). A line about a condition has its
-//! code between the two, so the log says what a client is told.
-
 use compass_core::{Condition, Severity};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -23,12 +10,10 @@ pub struct Log {
     path: PathBuf,
     max_bytes: u64,
     mirror_stderr: bool,
-    /// The open file and the bytes it holds.
     file: Mutex<Option<(File, u64)>>,
 }
 
 impl Log {
-    /// Open (creating it and `dir` if needed) the log `file_name` in `dir`.
     pub fn open(
         dir: &Path,
         file_name: &str,
@@ -96,8 +81,6 @@ impl Log {
     }
 }
 
-/// A line without its time: the label padded to the longest one, then the
-/// code when there is one, then the message.
 fn body(severity: Severity, code: Option<&str>, message: &str) -> String {
     match code {
         Some(code) => format!("{:<5} {code} {message}", severity.label()),
@@ -107,7 +90,6 @@ fn body(severity: Severity, code: Option<&str>, message: &str) -> String {
 
 static LOG: OnceLock<Log> = OnceLock::new();
 
-/// Start logging to `file_name` in `dir`. Later calls keep the first log.
 pub fn init(dir: &Path, file_name: &str, mirror_stderr: bool) -> std::io::Result<()> {
     let log = Log::open(dir, file_name, MAX_LOG_BYTES, mirror_stderr)?;
     let _ = LOG.set(log);
@@ -133,12 +115,10 @@ pub fn error(message: &str) {
     write(Severity::Error, None, message);
 }
 
-/// The process cannot go on; `code` says why.
 pub fn fatal(code: &str, message: &str) {
     write(Severity::Fatal, Some(code), message);
 }
 
-/// Log a condition at its severity, with its code.
 pub fn condition(condition: &Condition) {
     write(
         condition.severity,

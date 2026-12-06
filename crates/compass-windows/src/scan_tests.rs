@@ -152,19 +152,12 @@ fn a_root_that_is_a_junction_is_walked_without_the_targets_file_reference() {
         |entry, file| seen.push((entry.name, file)),
     )
     .unwrap();
-    // The root's name is the junction's, so the target directory's ID
-    // would give that directory a second name; the entries in it are
-    // still listed in the target.
     assert_eq!(seen[0], ("junction".to_owned(), None));
     let target_id = file_reference_number(&target).unwrap();
     assert_eq!(seen[1].0, "a.txt");
     assert_eq!(seen[1].1.map(|file| file.parent), Some(target_id));
 }
 
-/// A walk started below a root (a watcher's change, a retry) reports a
-/// link at its start as one entry and does not enter it, as the walk of
-/// the root lists it; a configured root still follows its own link, and
-/// a plain directory is walked the same either way (issue #126).
 #[cfg(windows)]
 #[test]
 fn a_start_below_a_root_that_is_a_link_is_an_entry_not_walked() {
@@ -205,7 +198,6 @@ fn a_start_below_a_root_that_is_a_link_is_an_entry_not_walked() {
     assert!(below.warnings.is_empty(), "{:?}", below.warnings);
     assert!(!below.cancelled);
 
-    // A root that is a link is still followed.
     let root = scan_with_cancel(std::slice::from_ref(&junction), &[], &cancel).unwrap();
     assert!(root.entries.iter().any(|entry| entry.name == "a.txt"));
 
@@ -224,8 +216,6 @@ fn a_start_below_a_root_that_is_a_link_is_an_entry_not_walked() {
     assert_eq!(paths(&below), paths(&root));
 }
 
-/// The portable walk of `a_start_below_a_root_that_is_a_link_is_an_entry_not_walked`
-/// (issue #126).
 #[cfg(unix)]
 #[test]
 fn a_start_below_a_root_that_is_a_symlink_is_an_entry_not_walked() {
@@ -318,7 +308,6 @@ fn listed_entries_carry_file_references_and_the_metadata_of_the_files() {
     .unwrap();
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert_eq!(seen.len(), 5);
-    // A directory's entry comes before its contents.
     assert_eq!(order[0], "root");
     let at = |name: &str| order.iter().position(|seen| seen == name).unwrap();
     assert!(at("sub") < at("b.txt") && at("sub") < at("a-again.txt"));
@@ -326,8 +315,6 @@ fn listed_entries_carry_file_references_and_the_metadata_of_the_files() {
     let root_id = file_reference_number(&root).unwrap();
     let sub_id = file_reference_number(&sub).unwrap();
     let reference = |name: &str| seen[name].1.expect("a file reference");
-    // The root too, so that the names directly in it are recognized as
-    // the ones the walk indexed (issue #53).
     assert_eq!(
         reference("root"),
         FileRef {
@@ -344,7 +331,6 @@ fn listed_entries_carry_file_references_and_the_metadata_of_the_files() {
     );
     assert_eq!(reference("a.txt").parent, root_id);
     assert_eq!(reference("b.txt").parent, sub_id);
-    // Both names of the hard link are one file.
     assert_eq!(reference("a.txt").id, reference("a-again.txt").id);
     assert_eq!(
         reference("a.txt").id,
@@ -352,7 +338,6 @@ fn listed_entries_carry_file_references_and_the_metadata_of_the_files() {
     );
     assert_ne!(reference("a.txt").id, reference("b.txt").id);
 
-    // The listing agrees with a metadata read of each entry.
     for (name, path) in [
         ("a.txt", root.join("a.txt")),
         ("b.txt", sub.join("b.txt")),
@@ -367,7 +352,6 @@ fn listed_entries_carry_file_references_and_the_metadata_of_the_files() {
         assert_eq!(seen[name].0, expected, "{name}");
     }
 
-    // The file's own record, read by ID.
     let stat = FileIdReader::open(&root)
         .unwrap()
         .metadata(reference("a.txt").id)
@@ -382,8 +366,6 @@ fn listed_entries_carry_file_references_and_the_metadata_of_the_files() {
         .is_err());
 }
 
-/// Sibling directories: each one's entry comes before anything in it,
-/// though now after what is in an earlier sibling (issue #110).
 #[cfg(windows)]
 #[test]
 fn each_directory_entry_arrives_before_its_contents() {
@@ -417,8 +399,6 @@ fn each_directory_entry_arrives_before_its_contents() {
     }
 }
 
-/// Read by ID, a junction is a link, not a directory: its reparse tag
-/// says so.
 #[cfg(windows)]
 #[test]
 fn a_junction_read_by_id_is_not_a_directory() {
@@ -465,12 +445,10 @@ fn large_and_deep_directories_are_listed_completely() {
     let temp = TempTree::new();
     let root = temp.path().join("root");
     fs::create_dir_all(&root).unwrap();
-    // More names than one 64 KiB listing buffer holds.
     let long = "n".repeat(120);
     for file in 0..1_500 {
         fs::write(root.join(format!("{file:04}-{long}.txt")), "").unwrap();
     }
-    // Deeper than MAX_PATH.
     let mut deep = root.clone();
     for level in 0..12 {
         deep.push(format!("level-{level:02}-{}", "d".repeat(30)));
@@ -545,7 +523,6 @@ fn scan_skips_unpaired_utf16_names_with_a_notice() {
     }
 
     let result = scan(&[root], &[]).unwrap();
-    // A lossy conversion would have produced U+FFFD REPLACEMENT CHARACTER.
     assert!(result
         .entries
         .iter()
@@ -568,7 +545,6 @@ fn scan_skips_non_unicode_native_names_with_a_notice() {
     fs::write(root.join(std::ffi::OsString::from_vec(vec![0xff])), "file").unwrap();
 
     let result = scan(&[root], &[]).unwrap();
-    // A lossy conversion would have produced U+FFFD REPLACEMENT CHARACTER.
     assert!(result
         .entries
         .iter()

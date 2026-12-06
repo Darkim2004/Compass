@@ -1,28 +1,3 @@
-//! Flags typed in the search bar (issue #60): `report :type pdf :in ~\Work`.
-//!
-//! A flag is `:name` or, for CLI muscle memory, `--name`; the CLI's names and
-//! the bar's short names are aliases of each other. A value flag takes the
-//! next word or a quoted value (`:in "C:\My Files"`); a switch takes none.
-//! Everything else is the query. What a value means (kinds and categories,
-//! relative dates, `~`) is `compass_core::input`'s, as in the CLI; this
-//! module only reads the text.
-//!
-//! The rules, from the reviews recorded in #22:
-//! - a word is a flag only if its name is known. An unquoted word that is an
-//!   unfinished prefix of a known name (`:typ`, `--ty`, `:`) is a draft
-//!   flag; any other word is text (`C:\x`, `:)`). Quoting makes anything
-//!   text (`":type"`);
-//! - a quoted word right after a value flag is its value, anywhere else it is
-//!   text; backslashes are literal everywhere, with no escapes;
-//! - `:type` and `:attributes` given twice combine; for any other flag the
-//!   last one wins and a note says so;
-//! - `:exact` wins over fuzzy;
-//! - a draft (a name still being typed, a value flag without its value, or a
-//!   value not yet valid while it is the word being typed) is left out of the
-//!   request, so the search runs on the rest. It becomes an error once the
-//!   word is finished (white space follows it) or the text is `settled` (the
-//!   user paused). A value flag without a value stays a quiet draft.
-
 use crate::search::is_file_search;
 use chrono::NaiveDate;
 use compass_core::condition::code;
@@ -31,7 +6,6 @@ use compass_core::{Condition, SearchIndex, SearchRequest};
 use serde::Serialize;
 use std::ops::Range;
 
-/// What a flag sets in the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
     Type,
@@ -48,12 +22,9 @@ pub enum Field {
     Attributes,
 }
 
-/// A flag's names, the bar's first. Their order is the order flag names are
-/// completed in.
 pub struct FlagSpec {
     pub field: Field,
     pub names: &'static [&'static str],
-    /// A value flag; otherwise a switch.
     pub value: bool,
 }
 
@@ -128,60 +99,38 @@ impl Field {
             .expect("every field has a flag")
     }
 
-    /// The bar's name, `:type`.
     pub fn flag(self) -> String {
         format!(":{}", self.spec().names[0])
     }
 }
 
-/// What the parse needs from outside: passed in, so it reads neither the
-/// clock nor the environment.
 #[derive(Clone, Copy, Debug)]
 pub struct Context<'a> {
     pub today: NaiveDate,
-    /// The profile folder, for `~`.
     pub home: Option<&'a str>,
-    /// The `fuzzy` setting.
     pub fuzzy: bool,
     pub limit: usize,
 }
 
-/// What the typed text asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Plan {
-    /// Nothing to search for: no query and no filter.
     Nothing,
-    /// A request that passes the core's validation, and whether the
-    /// catalog's apps are merged into its rows (issue #64).
     Search {
         request: Box<SearchRequest>,
         apps: bool,
     },
-    /// The filters exclude each other: no rows, and no request (never
-    /// `extensions: []`, which means any extension). A note says why.
     NoMatch,
-    /// A value or a combination the core refuses: the message for the
-    /// muted row. Nothing is sent.
     Invalid(String),
 }
 
-/// A flag as typed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Flag {
-    /// `None` for a name still being typed (`:typ`).
     pub field: Option<Field>,
-    /// From the flag's name to the end of its value, in bytes of the text.
     pub span: Range<usize>,
-    /// The flag as a chip keeps it: the bar's name, and the value quoted
-    /// only where it must be. Parsed again it is the same flag.
     pub chip: String,
-    /// White space follows it: the user has typed past it.
     pub finished: bool,
-    /// Left out of the request (see the module's comment).
     pub draft: bool,
-    /// What is wrong with a draft, shown once it is finished or settled.
     pub problem: Option<String>,
-    /// The value as typed, without its quotes.
     pub value: Option<String>,
 }
 
@@ -189,26 +138,17 @@ pub struct Flag {
 pub struct Parsed {
     pub plan: Plan,
     pub flags: Vec<Flag>,
-    /// Info notes for the page: a repeated flag, or types a category left
-    /// out (`query.extensions_excluded`).
     pub notes: Vec<Condition>,
 }
 
-/// One word of the text.
 #[derive(Clone, Debug)]
 struct Token {
-    /// The word as typed, quotes included.
     span: Range<usize>,
-    /// The word without its quotes.
     content: Range<usize>,
     quoted: bool,
-    /// A quote still open: it runs to the end of the text.
     open: bool,
 }
 
-/// The words of `text`, split at white space. A word that starts with `"`
-/// runs to the next `"` (or to the end of the text while it is open) and
-/// ends there, whatever follows.
 fn tokenize(text: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut chars = text.char_indices().peekable();
@@ -250,16 +190,13 @@ fn tokenize(text: &str) -> Vec<Token> {
     tokens
 }
 
-/// What an unquoted word is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Word {
     Flag(Field),
-    /// An unfinished prefix of a known name.
     Draft,
     Text,
 }
 
-/// The name after `:` or `--`, if the word has either.
 pub fn flag_name(word: &str) -> Option<(&'static str, &str)> {
     word.strip_prefix("--")
         .map(|name| ("--", name))
@@ -291,8 +228,6 @@ pub fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
         && text[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
-/// `value` as a chip writes it: quoted when, bare, it would not read back as
-/// one value (white space, nothing at all, or a word that is a flag).
 fn quote_if_needed(value: &str) -> String {
     let bare = !value.is_empty()
         && !value.chars().any(char::is_whitespace)
@@ -305,7 +240,6 @@ fn quote_if_needed(value: &str) -> String {
     }
 }
 
-/// The values the flags set, the last one of each where only one counts.
 #[derive(Default)]
 struct Values {
     types: Vec<String>,
@@ -321,9 +255,6 @@ struct Values {
     attributes: Vec<String>,
 }
 
-/// A value flag's value checked on its own: what the request gets, or the
-/// message. The whole request is validated again afterwards, for what only
-/// a combination can get wrong.
 fn check(field: Field, value: &str, context: &Context) -> Result<String, String> {
     let flag = field.flag();
     let alone = |request: SearchRequest| {
@@ -389,9 +320,6 @@ fn check(field: Field, value: &str, context: &Context) -> Result<String, String>
     }
 }
 
-/// `path` if it names a folder from a root: a drive (`C:` alone is its
-/// root) or a share. The launcher has no working folder a relative path
-/// could mean, so that is refused rather than matching nothing.
 fn absolute_folder(path: &str) -> Option<String> {
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
@@ -400,12 +328,10 @@ fn absolute_folder(path: &str) -> Option<String> {
     }
     let rooted_drive = drive && matches!(bytes[2], b'\\' | b'/');
     let share = path.starts_with("\\\\") || path.starts_with("//");
-    // The profile folder outside Windows, for the tests that run there.
     let unix = cfg!(not(windows)) && path.starts_with('/');
     (rooted_drive || share || unix).then(|| path.to_owned())
 }
 
-/// Read the flags out of `text` and plan its search.
 pub fn parse(text: &str, context: &Context, settled: bool) -> Parsed {
     let tokens = tokenize(text);
     let mut flags = Vec::new();
@@ -413,13 +339,10 @@ pub fn parse(text: &str, context: &Context, settled: bool) -> Parsed {
     let mut seen: Vec<Field> = Vec::new();
     let mut repeated: Vec<Field> = Vec::new();
     let mut error: Option<String> = None;
-    // The query: the text words, joined by the white space typed between
-    // them, or by one space where a flag stood between.
     let mut query = String::new();
     let mut previous_was_text = false;
     let mut last_end = 0;
 
-    // White space follows the word ending at `end`, or the user paused.
     let finished = |end: usize| end < text.len() || (settled && end == text.len());
     let followed_by_space = |end: usize| end < text.len();
 
@@ -492,8 +415,6 @@ pub fn parse(text: &str, context: &Context, settled: bool) -> Parsed {
                     let value = &text[next.content.clone()];
                     let span = token.span.start..next.span.end;
                     let chip = format!("{} {}", field.flag(), quote_if_needed(value));
-                    // A quote still open runs to the end: never followed by
-                    // white space, so finished only when settled.
                     let done = finished(next.span.end);
                     let mut flag = Flag {
                         field: Some(field),
@@ -520,7 +441,6 @@ pub fn parse(text: &str, context: &Context, settled: bool) -> Parsed {
                     flags.push(flag);
                     index += 2;
                 } else {
-                    // No value yet: a quiet draft.
                     flags.push(Flag {
                         field: Some(field),
                         span: token.span.clone(),
@@ -556,10 +476,7 @@ pub fn parse(text: &str, context: &Context, settled: bool) -> Parsed {
     Parsed { plan, flags, notes }
 }
 
-/// Note a flag given again whose earlier value is replaced (list flags
-/// combine instead).
 fn note_repeat(field: Field, seen: &mut Vec<Field>, repeated: &mut Vec<Field>) {
-    // `:fuzzy` and `:no-fuzzy` set one thing.
     let slot = if field == Field::NoFuzzy {
         Field::Fuzzy
     } else {
@@ -599,9 +516,6 @@ fn set(field: Field, resolved: String, values: &mut Values) {
     }
 }
 
-/// The request for what the flags and the query set, with the launcher's
-/// defaults: ranked, files, folders and apps, fuzzy from the setting where
-/// fuzzy applies.
 fn plan(query: String, values: Values, context: &Context, notes: &mut Vec<Condition>) -> Plan {
     let query = query.trim();
     let query = (!query.is_empty()).then(|| query.to_owned());
@@ -632,7 +546,6 @@ fn plan(query: String, values: Values, context: &Context, notes: &mut Vec<Condit
         limit: Some(context.limit),
         rank: true,
     };
-    // `:exact` wins over fuzzy, typed or from the setting.
     request.fuzzy = !request.exact
         && values
             .fuzzy
@@ -640,8 +553,8 @@ fn plan(query: String, values: Values, context: &Context, notes: &mut Vec<Condit
     if request.query.is_none() && !has_filter(&request) {
         return Plan::Nothing;
     }
-    // Validated without `under`: an empty index answers a missing folder at
-    // once, before checking the rest.
+    // Without `under`: an empty index answers a missing folder before
+    // checking the rest.
     let check = SearchRequest {
         under: None,
         ..request.clone()
@@ -659,7 +572,6 @@ fn plan(query: String, values: Values, context: &Context, notes: &mut Vec<Condit
     }
 }
 
-/// Whether the request filters anything beyond its query.
 fn has_filter(request: &SearchRequest) -> bool {
     request.path.is_some()
         || request.under.is_some()
@@ -671,14 +583,6 @@ fn has_filter(request: &SearchRequest) -> bool {
         || !request.attributes.is_empty()
 }
 
-/// Whether the catalog's apps can answer the request (issue #64, user
-/// decisions of 2026-11-19). An app has no index path, size, dates or
-/// attributes, so `:in`, `:path`, `:size`, the dates and `:attributes` drop
-/// apps, and so does any `:type`. `:kind` keeps them for `file` and `any`,
-/// drops them for `dir` and every category but `app`, which shows them
-/// along with the files of its extensions. `:exact` and `:case` apply to app
-/// names through the scorer. Plain text that asks for files (a wildcard,
-/// `notepad.exe`) drops them, as before.
 fn shows_apps(request: &SearchRequest, category: Option<Category>, types_given: bool) -> bool {
     let metadata = request.under.is_some()
         || request.path.is_some()
@@ -693,9 +597,6 @@ fn shows_apps(request: &SearchRequest, category: Option<Category>, types_given: 
     !metadata && !types_given && kind && !request.query.as_deref().is_some_and(is_file_search)
 }
 
-/// The values a search used, for the history (issue #63): each extension
-/// of `:type`, the kind of `:kind` and the folder of `:in`, as they were
-/// applied. Nothing when the text plans no search.
 pub fn used_values(parsed: &Parsed) -> Vec<(&'static str, String)> {
     let Plan::Search { request, .. } = &parsed.plan else {
         return Vec::new();
@@ -714,7 +615,6 @@ pub fn used_values(parsed: &Parsed) -> Vec<(&'static str, String)> {
         .filter(|item| !item.is_empty())
         .map(|item| ("type", item))
         .collect();
-    // Only the last `:kind` counts, and `:in` as the request has it.
     if let Some((_, kind)) = applied().rfind(|(field, _)| *field == Field::Kind) {
         uses.push(("kind", kind.trim().to_ascii_lowercase()));
     }
@@ -724,10 +624,6 @@ pub fn used_values(parsed: &Parsed) -> Vec<(&'static str, String)> {
     uses
 }
 
-/// A parse as the page receives it (the `parse` command): the plan, the
-/// flags with their spans in UTF-16 code units of the text, the notes and
-/// the completion. The page chips flags and shows notes and invalid values
-/// from it, and searches only when `key` changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct View {
     #[serde(flatten)]
@@ -740,16 +636,10 @@ pub struct View {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ViewPlan {
-    /// `key` is the same for texts that send the same request (a draft
-    /// added or white space changed), so the page sends no new search.
-    Search {
-        key: String,
-    },
+    Search { key: String },
     Nothing,
     NoMatch,
-    Invalid {
-        message: String,
-    },
+    Invalid { message: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -794,13 +684,11 @@ impl View {
     }
 }
 
-/// What the end of the text is in the middle of, for completion (#62).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Completing<'a> {
-    /// A flag's name after `:` or `--`.
-    Name { prefix: &'a str },
-    /// A value flag's value: what is typed of it so far, and whether it is
-    /// in quotes.
+    Name {
+        prefix: &'a str,
+    },
     Value {
         field: Field,
         typed: &'a str,
@@ -808,12 +696,9 @@ pub enum Completing<'a> {
     },
 }
 
-/// What the last word of `text` is being typed as, if completion has
-/// anything to offer for it.
 pub fn completing(text: &str) -> Option<Completing<'_>> {
     let tokens = tokenize(text);
     let ends_in_space = text.ends_with(char::is_whitespace);
-    // Walk the words as the parse does, to know what the last one is.
     let mut index = 0;
     let mut last = None;
     while index < tokens.len() {
@@ -840,8 +725,6 @@ pub fn completing(text: &str) -> Option<Completing<'_>> {
                 match next {
                     Some(next) => {
                         index += 1;
-                        // A closed quote or a space ends the value; an open
-                        // quote runs on through spaces.
                         if next.open || (!next.quoted && !ends_in_space) {
                             last = Some(Completing::Value {
                                 field,
@@ -850,8 +733,6 @@ pub fn completing(text: &str) -> Option<Completing<'_>> {
                             });
                         }
                     }
-                    // Nothing after the name yet: values once a space
-                    // follows it.
                     None if ends_in_space => {
                         last = Some(Completing::Value {
                             field,

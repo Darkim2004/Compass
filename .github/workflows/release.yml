@@ -1,15 +1,4 @@
 name: Release
-# A version tag (`v1.0.0`) builds the setup program and publishes it as a
-# GitHub Release, with its updater signature and the update feed
-# (`latest.json`) that installed launchers read from the latest release.
-# The installer is unsigned for now: Windows SmartScreen warns before running
-# it. Build provenance is attested once the repository is public (GitHub
-# Artifact Attestations need a public repository on this plan).
-#
-# The updater's private key and its password are the secrets
-# TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, used only
-# by this job. Every installed copy checks updates against the public key
-# built into it (tauri.conf.json), so the key can never change.
 on:
   push:
     tags: ['v*']
@@ -32,14 +21,12 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - run: npm ci
         working-directory: ui
-      # The script refuses a tag that does not name the workspace's version.
       - name: Build and sign the installer
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: ./scripts/build-installer.ps1 -Version ('${{ github.ref_name }}'.TrimStart('v')) -UpdaterArtifacts
-      # Only a setup that installs and uninstalls on the runner is published.
       - name: Install, check and uninstall the setup program
         shell: pwsh
         run: ./scripts/setup-test.ps1 -Setup (Get-Item target/release/bundle/nsis/*-setup.exe).FullName -Disposable
@@ -49,7 +36,6 @@ jobs:
           $setup = Get-Item target/release/bundle/nsis/*-setup.exe
           $version = '${{ github.ref_name }}'.TrimStart('v')
           ./scripts/update-feed.ps1 -Setup $setup.FullName -Version $version -Notes "Compass $version" -Out target/release/bundle/nsis/latest.json
-      # Only a feed the installed launchers will accept is published.
       - name: Check the feed against the built-in public key
         shell: pwsh
         run: |
@@ -62,8 +48,6 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: target/release/bundle/nsis/*-setup.exe
-      # A pre-release (a version with a suffix, `1.1.0-beta.1`) is never the
-      # latest release, so installed copies are not offered it.
       - name: Publish the release
         shell: pwsh
         env:

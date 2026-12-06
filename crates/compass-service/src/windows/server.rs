@@ -1,5 +1,3 @@
-//! Named-pipe listener and per-client request handling.
-
 use super::scanner::{ScanSignal, ScanTrigger};
 use super::security::{client_is_administrator, security_descriptor};
 use super::state::SharedState;
@@ -24,9 +22,6 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 
-/// Wait for a client on `pipe`. `Ok(false)` means a client connected and
-/// closed before the wait began (ERROR_NO_DATA): the instance is unusable
-/// but the listener is healthy.
 fn accept_client(pipe: &Handle) -> std::io::Result<bool> {
     if unsafe { ConnectNamedPipe(pipe.0, null_mut()) } != 0 {
         return Ok(true);
@@ -38,25 +33,17 @@ fn accept_client(pipe: &Handle) -> std::io::Result<bool> {
     }
 }
 
-/// Serve clients until `stop`. The next pipe instance is always created
-/// before the current one is handed to its client or closed, so the pipe
-/// name never stops existing: a client arriving in between finds an
-/// instance (or waits for one) rather than "file not found", and no other
-/// process can take the name.
 pub(super) fn pipe_server(
     shared: SharedState,
     scan_tx: ScanSignal,
     stop: Arc<AtomicBool>,
     pipe_name: String,
 ) -> Result<()> {
-    // The first instance fails when another process owns the name;
-    // refusing to continue is the squatting protection.
     let mut waiting = Some(create_pipe(&pipe_name, true)?);
     let mut failures = 0u32;
     while !stop.load(Ordering::SeqCst) {
         let pipe = match waiting.take() {
             Some(pipe) => pipe,
-            // Only after a failure to create the next instance.
             None => match create_pipe(&pipe_name, false) {
                 Ok(pipe) => pipe,
                 Err(err) => {
@@ -69,7 +56,7 @@ pub(super) fn pipe_server(
         if stop.load(Ordering::SeqCst) {
             break;
         }
-        // The successor exists before `pipe` is handed over or dropped.
+        // The successor must exist before `pipe` is handed over or dropped.
         let next = create_pipe(&pipe_name, false);
         match accepted {
             Ok(true) => {
@@ -88,7 +75,6 @@ pub(super) fn pipe_server(
                     ),
                 }
             }
-            // The client left before the wait; the instance is unusable.
             Ok(false) => drop(pipe),
             Err(err) => {
                 drop(pipe);
@@ -106,8 +92,6 @@ pub(super) fn pipe_server(
     Ok(())
 }
 
-/// Transient listener failures must not stop IPC for the life of the
-/// process; back off (up to about 1.6 s) and keep serving.
 fn listener_backoff(failures: &mut u32, error: &anyhow::Error) {
     *failures = failures.saturating_add(1);
     log::warn(&format!(
@@ -117,13 +101,6 @@ fn listener_backoff(failures: &mut u32, error: &anyhow::Error) {
 }
 
 fn create_pipe(pipe_name: &str, first_instance: bool) -> Result<Handle> {
-    // Authenticated Users can query; client-token authorization below
-    // limits rebuild to elevated Administrators. Remote clients are also
-    // rejected by PIPE_REJECT_REMOTE_CLIENTS.
-    // Local authenticated users can read and write the pipe data only.
-    // Rebuild authorization is checked separately against the caller token.
-    // Foreground hosts must be able to create subsequent pipe instances
-    // as the object owner; clients receive data access without instance creation.
     let descriptor =
         security_descriptor("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x0012008b;;;AU)")
             .context("build named pipe ACL")?;
@@ -193,8 +170,6 @@ fn serve_client(pipe: Handle, shared: SharedState, scan_tx: ScanSignal) -> Resul
     write_reply(&mut stream, &reply)
 }
 
-// File::as_raw_handle is exposed through this helper to keep ownership in
-// the File while Windows APIs use the underlying named pipe handle.
 fn pipe_handle_from_file(file: &std::fs::File) -> HANDLE {
     file.as_raw_handle() as HANDLE
 }

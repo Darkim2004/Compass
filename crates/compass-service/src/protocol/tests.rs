@@ -47,7 +47,6 @@ fn large_search_round_trips_across_frames() {
     assert!(response.complete);
 }
 
-/// The payload of every frame in `bytes`.
 fn frames(mut bytes: &[u8]) -> Vec<&[u8]> {
     let mut frames = Vec::new();
     while !bytes.is_empty() {
@@ -60,8 +59,6 @@ fn frames(mut bytes: &[u8]) -> Vec<&[u8]> {
 
 #[test]
 fn chunk_frames_are_the_json_of_the_chunk_message() {
-    // Chunks are assembled by hand around entries serialized once, so
-    // they must be exactly what the message type serializes to.
     let entries = vec![entry("C:\\a\\one.txt"), entry("C:\\b\\\"two\".txt")];
     let mut bytes = Vec::new();
     write_search_chunks(&mut bytes, &entries).unwrap();
@@ -71,7 +68,6 @@ fn chunk_frames_are_the_json_of_the_chunk_message() {
     .unwrap();
     assert_eq!(frames(&bytes), vec![expected.as_slice()]);
 
-    // No entries, no chunk.
     let mut bytes = Vec::new();
     write_search_chunks(&mut bytes, &[]).unwrap();
     assert!(bytes.is_empty());
@@ -79,7 +75,6 @@ fn chunk_frames_are_the_json_of_the_chunk_message() {
 
 #[test]
 fn chunks_fill_frames_up_to_the_limit_and_never_beyond() {
-    // Entries of about 1 MiB: three fit a frame, the fourth does not.
     let big = |tag: usize| entry(&format!("C:\\{tag}\\{}", "x".repeat(1024 * 1024)));
     let entries: Vec<_> = (0..7).map(big).collect();
     let mut bytes = Vec::new();
@@ -89,7 +84,7 @@ fn chunks_fill_frames_up_to_the_limit_and_never_beyond() {
     )
     .unwrap();
     let frames = frames(&bytes);
-    // Start, three chunks (3 + 3 + 1 entries), end.
+    // Start, chunks of 3 + 3 + 1 entries (three of 1 MiB fit a frame), end.
     assert_eq!(frames.len(), 5);
     assert!(frames.iter().all(|frame| frame.len() <= MAX_MESSAGE));
     let Reply::Search(response) = read_reply_frames(&mut std::io::Cursor::new(bytes)).unwrap()
@@ -98,7 +93,6 @@ fn chunks_fill_frames_up_to_the_limit_and_never_beyond() {
     };
     assert_eq!(response.entries, entries);
 
-    // An entry that cannot fit any frame is an error, not a broken frame.
     let huge = entry(&"y".repeat(MAX_MESSAGE));
     assert!(write_search_chunks(&mut Vec::new(), std::slice::from_ref(&huge)).is_err());
     assert!(write_search_chunks(&mut Vec::new(), &[entry("C:\\ok"), huge]).is_err());
@@ -124,7 +118,6 @@ fn completeness_indexing_and_conditions_round_trip_and_an_older_start_frame_lack
     };
     assert_eq!(received, sent);
 
-    // A service from before issue #5 sends no `indexing`.
     let mut bytes = Vec::new();
     let start = br#"{"SearchStart":{"complete":false,"warnings":["denied"]}}"#;
     write_payload(&mut bytes, start).unwrap();
@@ -135,7 +128,6 @@ fn completeness_indexing_and_conditions_round_trip_and_an_older_start_frame_lack
     };
     assert!(!received.complete && !received.indexing);
     assert_eq!(received.warnings, ["denied"]);
-    // Nor `conditions`: a newer client reads its warnings as legacy ones.
     assert!(received.conditions.is_empty());
     assert_eq!(
         received.conditions(),
@@ -149,7 +141,6 @@ fn unreachable_services_are_told_apart_by_type_not_text() {
     let missing = anyhow::Error::from(Error::from(ErrorKind::NotFound))
         .context("connect to Compass service pipe");
     assert_eq!(unreachable(&missing), Some(Unreachable::NotRunning));
-    // Whatever the text and however deep the context.
     let silent = anyhow!("the reply was complete only after the deadline")
         .context(NoReply(std::time::Duration::from_secs(2)))
         .context("search");
@@ -186,6 +177,5 @@ fn requests_round_trip_and_unacceptable_ones_get_an_error_reply() {
     let rejected = read_request(&mut std::io::Cursor::new(garbage)).unwrap();
     assert!(matches!(rejected, Err(Reply::Error(message)) if message.starts_with("invalid")));
 
-    // A truncated stream is a transport failure, not a reply.
     assert!(read_request(&mut std::io::Cursor::new([1u8, 0])).is_err());
 }

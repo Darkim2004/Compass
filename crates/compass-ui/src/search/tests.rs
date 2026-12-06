@@ -10,7 +10,6 @@ fn context() -> Context<'static> {
     }
 }
 
-/// The ranked request plain `query` sends.
 fn build_request(query: &str) -> SearchRequest {
     match plan(query_syntax::parse(query, &context(), false)) {
         Ok((request, _, _)) => request,
@@ -30,7 +29,6 @@ fn what_is_not_sent_has_its_outcome() {
             ..
         }
     ));
-    // Filters that exclude each other: no rows, complete, and the note.
     let Outcome::Ok {
         entries,
         complete,
@@ -52,8 +50,6 @@ fn what_is_not_sent_has_its_outcome() {
     assert_eq!(notes[0].code, code::QUERY_FLAG_REPEATED);
 }
 
-/// The launcher's wildcard test is the core's: a fuzzy request is
-/// refused for exactly these characters.
 #[test]
 fn wildcards_are_the_cores() {
     let index = compass_core::SearchIndex::new(Vec::new());
@@ -67,7 +63,6 @@ fn wildcards_are_the_cores() {
     assert!(index.search(&build_request("a]b}c")).is_ok());
 }
 
-/// The code and severity of a failure.
 fn kind(outcome: &Outcome) -> (&'static str, Severity) {
     match outcome {
         Outcome::Invalid { code, severity, .. }
@@ -93,7 +88,6 @@ fn failures_are_told_apart_by_type_whatever_their_text() {
         kind(&failure(&stalled)),
         (code::SERVICE_NOT_RESPONDING, Severity::Fatal)
     );
-    // The words the client used to be recognised by mean nothing now.
     let worded = anyhow::anyhow!("the Compass service did not reply within 2 s");
     assert_eq!(
         kind(&failure(&worded)),
@@ -173,8 +167,6 @@ fn a_reply_is_one_flat_object_tagged_with_its_status() {
     );
 }
 
-// Merging the application catalog (issue #16).
-
 use crate::catalog::App;
 use compass_core::path_identity_key;
 
@@ -236,7 +228,6 @@ fn file(path: &str) -> Row {
     }
 }
 
-/// The rows as the service would rank them.
 fn service(query: &str, paths: &[&str]) -> Vec<Row> {
     let scorer = scorer(query);
     let mut rows: Vec<Row> = paths.iter().map(|path| file(path)).collect();
@@ -367,7 +358,6 @@ fn a_typo_in_one_word_of_an_app_name_finds_it() {
     assert_eq!(apps("chorme"), ["Google Chrome"]);
     assert_eq!(apps("gogle"), ["Google Chrome"]);
     assert_eq!(apps("blocco ntoe"), ["Blocco note"]);
-    // Short queries have no typos (ranked fuzzy starts at 3 characters).
     assert!(apps("hc").is_empty());
     assert!(apps("xyzzy").is_empty());
     let words_of = |name| words(name).collect::<Vec<_>>();
@@ -393,8 +383,6 @@ fn file_searches_are_told_from_app_names() {
     }
 }
 
-/// A worker that records what it starts and holds each job until
-/// released.
 struct Held {
     searcher: Searcher,
     starts: mpsc::Receiver<String>,
@@ -452,7 +440,6 @@ fn only_the_newest_waiting_request_is_run() {
     let held = held();
     held.searcher.submit(1, "d".into(), false);
     assert_eq!(held.starts.recv_timeout(WAIT).unwrap(), "d");
-    // Typed while the first is with the service: only the last waits.
     held.searcher.submit(2, "di".into(), false);
     held.searcher.submit(3, "dis".into(), false);
     held.release.send(()).unwrap();
@@ -463,7 +450,6 @@ fn only_the_newest_waiting_request_is_run() {
         search_seq(held.answers.recv_timeout(WAIT).unwrap()),
         (3, Outcome::invalid("dis".into()))
     );
-    // Nothing ran for the request that was overtaken.
     assert!(held.starts.try_recv().is_err());
     assert!(held.answers.try_recv().is_err());
 }
@@ -495,9 +481,6 @@ fn a_waiting_search_runs_before_a_waiting_probe() {
     let held = held();
     held.searcher.submit(1, "first".into(), false);
     assert_eq!(held.starts.recv_timeout(WAIT).unwrap(), "first");
-    // The probe came first, the search second: the search still goes
-    // first, then the probe, and a search and a probe do not replace
-    // each other.
     held.searcher.probe(2);
     held.searcher.submit(3, "second".into(), false);
     held.release.send(()).unwrap();
@@ -537,10 +520,7 @@ fn a_probe_tells_unreachable_from_answering_by_error_type() {
         code::SERVICE_NOT_RESPONDING,
         io(std::io::ErrorKind::TimedOut).context("the pipe has vanished"),
     );
-    // Any reply is an answer, an error reply too.
     assert_eq!(classify(&Ok(Reply::Error("busy".into()))), ServiceState::Ok);
-    // Not known to be unreachable, whatever the words: a search will
-    // report its own error.
     assert_eq!(
         classify(&Err(io(std::io::ErrorKind::PermissionDenied))),
         ServiceState::Ok

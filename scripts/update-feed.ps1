@@ -1,12 +1,3 @@
-# Write the launcher's update feed (latest.json) for a setup program built
-# with `build-installer.ps1 -UpdaterArtifacts`: the version, the setup's
-# download URL and its updater signature (`<setup>.sig`). The release job
-# attaches it to the GitHub Release, which makes it the file at
-# releases/latest/download/latest.json that installed copies read.
-#
-# -BaseUrl is where the release's files are downloaded from, followed by
-# /v<version>/<setup file name>: GitHub Releases by default, or a local server
-# for a test feed (read through COMPASS_UPDATE_FEED).
 param(
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Version,
@@ -28,7 +19,7 @@ $feed = [ordered]@{
         }
     }
 }
-# UTF-8 without a BOM, which a JSON parser may refuse.
+# A BOM makes some JSON parsers refuse the feed.
 [IO.File]::WriteAllText(
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out),
     ($feed | ConvertTo-Json -Depth 4),

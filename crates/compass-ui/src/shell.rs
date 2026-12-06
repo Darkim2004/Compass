@@ -1,7 +1,3 @@
-//! The window shell: one resident window, shown by a global hotkey over the
-//! monitor under the cursor and hidden on Esc, on focus loss and after an
-//! action; a tray icon; one instance; autostart at login.
-
 use crate::actions;
 use crate::catalog::discover::CatalogHandle;
 use crate::completion::{self, Sources};
@@ -34,41 +30,22 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use windows::core::Interface;
 
-/// Given by the autostart entry: start hidden, in the tray.
 const HIDDEN_ARGUMENT: &str = compass_service::startup::HIDDEN_ARGUMENT;
-/// Windows 11's first build; DWM Acrylic lags while resizing before it.
 const WINDOWS_11_BUILD: u32 = 22000;
-/// Set (to anything) to keep the window open when it loses focus, so that a
-/// test can drive the page from outside (WebView2's DevTools port) while
-/// another window has the keyboard.
 const STAY_OPEN_VARIABLE: &str = "COMPASS_UI_STAY_OPEN";
-/// Set to a port by the window scripts: open WebView2's DevTools on it. The
-/// launcher passes the port itself because WebView2 no longer honours
-/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` beside the arguments wry always
-/// gives it (issue #9).
 const DEVTOOLS_PORT_VARIABLE: &str = "COMPASS_UI_DEVTOOLS_PORT";
-/// The arguments wry gives WebView2 when it is given none, which an explicit
-/// list replaces: no mini menu, PDF menu or SmartScreen, and autoplay.
+// wry's default arguments, which an explicit list replaces.
 const WRY_BROWSER_ARGUMENTS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
      --autoplay-policy=no-user-gesture-required";
-/// Draw without the GPU: a bar and a short list are cheap to draw in
-/// software, and the GPU process held the largest share of the resident
-/// WebView2 tree (issue #4).
 const NO_GPU_ARGUMENTS: &str = "--disable-gpu";
 
-/// How the page should look, decided once at startup.
 #[derive(Clone, Copy, Serialize)]
 struct Appearance {
-    /// `light` or `dark` when the settings force one, else follow Windows.
     theme: Option<&'static str>,
-    /// Whether the window has an Acrylic backdrop (else the page paints a
-    /// solid surface).
     backdrop: bool,
 }
 
-/// What the window shows below the bar: nothing, the results, or the alert
-/// for an unreachable service (issue #21). The page names it in `set_view`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum WindowView {
@@ -77,8 +54,6 @@ enum WindowView {
     Alert,
 }
 
-/// The window's view, and how tall the results and the alert are on the
-/// monitor it was last placed on (logical px).
 struct Geometry {
     view: WindowView,
     expanded_height: f64,
@@ -95,16 +70,11 @@ impl Geometry {
     }
 }
 
-/// The settings file, and the settings in effect (read at startup), from
-/// which "Open settings file" recreates a deleted file.
 struct SettingsFile {
     path: std::path::PathBuf,
     settings: Settings,
 }
 
-/// Tell the user something: a Windows notification, since a release build
-/// has no console, and the launcher's log, each line at `severity` and with
-/// `code` when it is a known condition.
 pub(crate) fn notify(app: &AppHandle, severity: Severity, code: Option<&str>, message: &str) {
     for line in message.lines() {
         compass_log::write(severity, code, line);
@@ -117,11 +87,6 @@ pub(crate) fn notify(app: &AppHandle, severity: Severity, code: Option<&str>, me
         .show();
 }
 
-/// Start the launcher's log: `%LOCALAPPDATA%\Compass\logs\compass-ui.log`,
-/// local rather than roaming because it describes this machine. It is the
-/// user's own file; it records failures, notifications and the service's
-/// reachability, with paths, but never what is typed. A development build
-/// also mirrors it to stderr.
 fn start_log() {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return;
@@ -149,10 +114,9 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        // Used from Rust only (`update.rs`): the page keeps `core:default`.
         .plugin(tauri_plugin_updater::Builder::new().build())
-        // Asynchronous: on Windows a synchronous handler runs on the UI
-        // thread, where a slow shell extension would freeze typing.
+        // Asynchronous: a synchronous handler runs on the UI thread, where a slow
+        // shell extension would freeze typing.
         .register_asynchronous_uri_scheme_protocol("icon", move |_context, request, responder| {
             icons.handle(request, responder)
         })
@@ -170,7 +134,6 @@ pub fn run() {
         ])
         .on_window_event(move |window, event| match event {
             WindowEvent::Focused(false) if !stay_open => hide_window(window),
-            // Alt+F4 would destroy the resident window.
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 hide_window(window);
@@ -184,8 +147,6 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("the launcher could not start");
     app.run(|_app, event| {
-        // Stay resident when no window is open; only Quit (an explicit exit
-        // code) ends the process.
         if let RunEvent::ExitRequested { api, code, .. } = event {
             if code.is_none() {
                 api.prevent_exit();
@@ -219,9 +180,6 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     app.manage(Bar::start(options, settings.history, &mut notices));
 
     let window = create_window(app, &mut notices)?;
-    // The applications of the Start menu, built in the background (issue
-    // #16) and merged into the results. Without it the launcher searches
-    // files as before, so no notice.
     let catalog = match CatalogHandle::start() {
         Ok(catalog) => {
             app.manage(catalog.clone());
@@ -259,7 +217,6 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
             "the window's edges may still resize it, and Alt may swallow the next key: {error}"
         ));
     }
-    // Growing over a page laid out ahead needs the subclass (`holds_size`).
     resize::install(&window, subclassed.is_ok());
     let backdrop = windows_version::OsVersion::current().build >= WINDOWS_11_BUILD;
     if backdrop {
@@ -300,7 +257,6 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     sync_autostart(&settings, &mut notices);
     Updates::start(app);
 
-    // The launcher works, with something less than asked for.
     if !notices.is_empty() {
         notify(app, Severity::Warning, None, &notices.join("\n"));
     }
@@ -310,8 +266,6 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Create the main window from `tauri.conf.json` (`"create": false` there, so
-/// that the browser arguments can be chosen): see `browser_arguments`.
 fn create_window(app: &AppHandle, notices: &mut Vec<String>) -> tauri::Result<WebviewWindow> {
     let mut config = app
         .config()
@@ -333,9 +287,6 @@ fn create_window(app: &AppHandle, notices: &mut Vec<String>) -> tauri::Result<We
     tauri::WebviewWindowBuilder::from_config(app, &config)?.build()
 }
 
-/// The arguments WebView2 starts with: wry's own, no GPU, and DevTools on the
-/// port `devtools` names (`COMPASS_UI_DEVTOOLS_PORT`), with the problem to
-/// report when it names none.
 fn browser_arguments(devtools: Option<&str>) -> (String, Option<String>) {
     let mut arguments = format!("{WRY_BROWSER_ARGUMENTS} {NO_GPU_ARGUMENTS}");
     let mut problem = None;
@@ -354,8 +305,6 @@ fn browser_arguments(devtools: Option<&str>) -> (String, Option<String>) {
     (arguments, problem)
 }
 
-/// Register the first hotkey that works: the configured one, then the
-/// fallbacks. Returns it, and why the ones before it failed.
 fn register_hotkey(app: &AppHandle, configured: &str) -> (Option<String>, Vec<String>) {
     let mut failures = Vec::new();
     for candidate in settings::hotkey_candidates(configured) {
@@ -382,7 +331,6 @@ fn register_hotkey(app: &AppHandle, configured: &str) -> (Option<String>, Vec<St
 }
 
 fn tray(app: &AppHandle, hotkey: Option<&str>, settings: &Settings) -> tauri::Result<()> {
-    // Its text and state follow the update (`update.rs`).
     let update = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -441,10 +389,6 @@ fn tray(app: &AppHandle, hotkey: Option<&str>, settings: &Settings) -> tauri::Re
     Ok(())
 }
 
-/// The tray icon: the dial alone, edge to edge (`icons-tray-source.svg`), at
-/// the size Windows draws tray icons (its small-icon size: 16 px at 100 %
-/// scaling, 20 at 125 %, 24 at 150 %, 32 at 200 %), so it is not shrunk from
-/// the app icon with the app icon's margins.
 fn tray_icon() -> tauri::Result<tauri::image::Image<'static>> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
     const SIZES: [(i32, &[u8]); 4] = [
@@ -458,8 +402,6 @@ fn tray_icon() -> tauri::Result<tauri::image::Image<'static>> {
         size if size > 0 => size,
         _ => 16,
     };
-    // The smallest at least as large as wanted (Windows then shrinks it, if
-    // at all, slightly), else the largest.
     let bytes = SIZES
         .iter()
         .find(|(size, _)| *size >= wanted)
@@ -468,11 +410,6 @@ fn tray_icon() -> tauri::Result<tauri::image::Image<'static>> {
     tauri::image::Image::from_bytes(bytes)
 }
 
-/// Start at login when the settings say so, for this user only (an `HKCU`
-/// entry, even when the launcher runs elevated), and only for an installed
-/// copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`): a build run
-/// from `target` would otherwise register itself at every start. An entry
-/// the user switched off in Task Manager stays off.
 fn sync_autostart(settings: &Settings, notices: &mut Vec<String>) {
     let installed_in: Vec<std::path::PathBuf> = [
         std::env::var_os("ProgramFiles").map(std::path::PathBuf::from),
@@ -493,8 +430,6 @@ fn sync_autostart(settings: &Settings, notices: &mut Vec<String>) {
     }
 }
 
-/// Open the settings file in its default editor, recreating it from the
-/// settings in effect if it was deleted since startup.
 fn open_settings(app: &AppHandle) {
     let file = app.state::<SettingsFile>();
     if let Some(window) = app.get_webview_window("main") {
@@ -552,9 +487,6 @@ fn show(app: &AppHandle) {
     let _ = window.emit("compass://shown", ());
 }
 
-/// Hide the window and tell the page, which then stops retrying and drops
-/// what it was waiting to do. Takes the window as commands
-/// (`WebviewWindow`) and as window events (`Window`) give it.
 fn hide_window(window: &(impl Hide + Emitter<tauri::Wry> + Manager<tauri::Wry>)) {
     window.hide_it();
     if let Some(main) = window.get_webview_window("main") {
@@ -563,10 +495,6 @@ fn hide_window(window: &(impl Hide + Emitter<tauri::Wry> + Manager<tauri::Wry>))
     let _ = window.emit("compass://hidden", ());
 }
 
-/// Ask WebView2 to keep little memory while the window is hidden (issue #4):
-/// the page stays loaded and running, so showing stays instant. Best effort:
-/// a runtime without `ICoreWebView2_19` keeps its usual footprint, which is
-/// not worth a notification.
 fn set_memory_target(window: &WebviewWindow, level: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL) {
     let _ = window.with_webview(move |webview| {
         // SAFETY: COM calls on the UI thread, where `with_webview` runs.
@@ -599,12 +527,6 @@ impl Hide for tauri::Window {
     }
 }
 
-/// Put the window on the monitor under the cursor, centred horizontally.
-///
-/// It is positioned from the taller of its expanded and alert heights, the
-/// expanded one with as many rows as that monitor's work area allows, and
-/// sized for what it shows now (`WindowView`). So the bar is at the same
-/// place in every view, and no view pushes the window off the screen.
 fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     let cursor = app.cursor_position()?;
     let monitor = match app.monitor_from_point(cursor.x, cursor.y)? {
@@ -637,16 +559,10 @@ fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
         geometry.height()
     };
     window.set_position(PhysicalPosition::new(x, y))?;
-    // After the move, so the size follows the new monitor's scale; at once,
-    // stopping a growth that was under way when the window was hidden.
+    // After the move, so the size follows the new monitor's scale.
     resize::set_now(window, height, set_fixed_size)
 }
 
-/// Give the window this size and no other. It is `resizable` in
-/// tauri.conf.json because an undecorated window that is not keeps a
-/// dialog frame around the page (8 px, where the Acrylic showed through
-/// untinted); equal minimum and maximum sizes stop the edges from being
-/// dragged instead.
 fn set_fixed_size(window: &WebviewWindow, height: f64) -> tauri::Result<()> {
     let size = LogicalSize::new(WIDTH, height);
     window.set_min_size(None::<LogicalSize<f64>>)?;
@@ -657,24 +573,6 @@ fn set_fixed_size(window: &WebviewWindow, height: f64) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Make no edge of the window a resize handle. The window is `resizable`
-/// only to avoid the frame of a non-resizable undecorated window, and its
-/// size is fixed by equal minimum and maximum sizes; but a drag on an edge
-/// still started a native resize, which those limits fought, and the window
-/// shrank from the side being dragged. Two things offered the drag:
-///
-/// - the child window Tauri adds to resizable undecorated windows
-///   (`TAURI_DRAG_RESIZE_WINDOW`, tauri-runtime-wry's
-///   `undecorated_resizing`), a strip that answers "top border" to hit
-///   tests. It is destroyed here, as Tauri's own `detach_resize_handler`
-///   does;
-/// - the window's own sizing frame (left, right, bottom). Its hit test is
-///   filtered: every sizing answer becomes `HTBORDER`, an edge that does not
-///   size.
-///
-/// The same subclass keeps the window out of menu mode (`opens_menu`).
-///
-/// Must run on the thread that created the window (setup does).
 fn forbid_resizing(window: &WebviewWindow) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, FindWindowExW};
@@ -698,24 +596,13 @@ fn forbid_resizing(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-/// The id of `window_messages` among the window's subclasses.
-const WINDOW_SUBCLASS: usize = 0x436f_6d70; // "Comp"
+const WINDOW_SUBCLASS: usize = 0x436f_6d70;
 
-/// Whether a message would put the window in menu mode: `SC_KEYMENU`, which
-/// `DefWindowProc` sends when Alt is pressed and released alone in the window
-/// (or with a mnemonic key). The window has no menu, so menu mode only
-/// swallowed the next key: an Alt press that reached the shown window, during
-/// the Alt+Space hotkey for instance, lost the first character typed (#44).
-/// The low four bits of `wparam` are used by the system and ignored.
 fn opens_menu(message: u32, wparam: usize) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_SYSCOMMAND};
     message == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_KEYMENU as usize
 }
 
-/// Answer `HTBORDER` wherever the window would offer to be sized, drop what
-/// would enter menu mode, and hold back `WM_SIZE` from wry while the window
-/// changes height over a page laid out once (`resize`). This subclass is
-/// installed after wry's, so it sees each message first.
 unsafe extern "system" fn window_messages(
     hwnd: windows_sys::Win32::Foundation::HWND,
     message: u32,
@@ -728,30 +615,24 @@ unsafe extern "system" fn window_messages(
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         HTBORDER, HTBOTTOMRIGHT, HTLEFT, WM_NCHITTEST,
     };
-    // Handled: WM_SYSCOMMAND and WM_SIZE handlers return zero.
+    // Handled: the WM_SYSCOMMAND and WM_SIZE handlers return zero.
     if opens_menu(message, wparam) || resize::holds_size(message) {
         return 0;
     }
     // SAFETY: forwarding the message unchanged to the next handler.
     let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-    // HTLEFT (10) to HTBOTTOMRIGHT (17) are the sizing edges and corners.
     if message == WM_NCHITTEST && (HTLEFT as isize..=HTBOTTOMRIGHT as isize).contains(&result) {
         return HTBORDER as isize;
     }
     result
 }
 
-/// Draw no border around the window. Windows 11 otherwise draws one, in
-/// the accent colour while the window is active when the user shows the
-/// accent on title bars and borders. Only Windows 11 has the attribute.
 fn remove_border(window: &WebviewWindow) -> Result<(), String> {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE,
     };
     let hwnd = window.hwnd().map_err(|error| error.to_string())?;
     let colour: u32 = DWMWA_COLOR_NONE;
-    // The caption too: the one-pixel strip of frame kept above the page for
-    // the shadow is drawn in the caption colour, the accent again.
     for (attribute, name) in [
         (DWMWA_BORDER_COLOR, "border"),
         (DWMWA_CAPTION_COLOR, "caption"),
@@ -780,37 +661,22 @@ fn hide(window: WebviewWindow) {
     hide_window(&window);
 }
 
-/// Search for what was typed. The answer is the event `compass://results`
-/// carrying the same `seq`; a request overtaken by a newer one before it
-/// started is never answered.
 #[tauri::command]
 fn search(searcher: State<'_, Searcher>, text: String, seq: u64, settled: Option<bool>) {
     searcher.submit(seq, text, settled.unwrap_or(false));
 }
 
-/// Ask whether the service answers (issue #21). The answer is the event
-/// `compass://service` carrying the same `seq`: `{ seq, state: "ok" }`, or
-/// `{ seq, state: "down", severity, code, message }`. A probe overtaken by
-/// a newer one before it started is never answered, and a waiting search
-/// goes first.
 #[tauri::command]
 fn probe(searcher: State<'_, Searcher>, seq: u64) {
     searcher.probe(seq);
 }
 
-/// How long a parse waits for a parent folder's listing it does not have
-/// yet; past it the bar has no folder suggestion until the listing arrives.
 const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// What the bar's parse, completion and history need (issues #60, #62,
-/// #63).
 struct Bar {
     options: Options,
     home: Option<String>,
-    /// `None` when the `history` setting is off: nothing is read or
-    /// recorded.
     history: Option<Mutex<History>>,
-    /// `None` when its thread cannot start: no folder suggestions.
     folders: Option<Folders>,
 }
 
@@ -840,9 +706,6 @@ impl Bar {
         }
     }
 
-    /// Record the values a search used, once an action ran on one of its
-    /// results (issue #63). Nothing typed is logged, so neither is a failure
-    /// to save, beyond the fact.
     fn remember(&self, text: &str) {
         let Some(history) = &self.history else {
             return;
@@ -891,9 +754,6 @@ impl Sources for Bar {
     }
 }
 
-/// Read the flags out of what is typed (`query_syntax`), with the
-/// completion of its last word. Asynchronous: listing a folder for `:in`
-/// may wait up to `FOLDER_WAIT`, never on the UI thread.
 #[tauri::command]
 async fn parse(bar: State<'_, Bar>, text: String, settled: bool) -> Result<View, String> {
     let context = bar.options.context(bar.home.as_deref());
@@ -902,9 +762,6 @@ async fn parse(bar: State<'_, Bar>, text: String, settled: bool) -> Result<View,
     Ok(View::new(&text, parsed, completion))
 }
 
-/// Show the results or the alert below the bar, or the bar alone. The top
-/// stays where `place` put it, and the window grows or shrinks to the view
-/// (`resize`).
 #[tauri::command]
 fn set_view(
     window: WebviewWindow,
@@ -922,9 +779,6 @@ fn set_view(
     resize::set_height(&window, height, set_fixed_size).map_err(|error| error.to_string())
 }
 
-/// Run an action on a result: hide the window when it worked, else give
-/// the page the reason to show. The action runs on a blocking thread: the
-/// shell can be slow, and "Open with" is a dialog that stays open.
 async fn act(
     window: WebviewWindow,
     action: fn(&str) -> anyhow::Result<()>,
@@ -940,7 +794,6 @@ async fn act(
             message
         })?;
     hide_window(&window);
-    // The values the search used, for completion (issue #63).
     if let Some(query) = query {
         let app = window.app_handle().clone();
         tauri::async_runtime::spawn_blocking(move || app.state::<Bar>().remember(&query));
@@ -958,7 +811,7 @@ async fn reveal(window: WebviewWindow, path: String, query: Option<String>) -> R
     let path = match app_program(&window, &path) {
         AppProgram::NotAnApp => path,
         AppProgram::Program(program) => program,
-        AppProgram::None(name) => {
+        AppProgram::NoProgram(name) => {
             return Err(format!(
                 "{name} is an app from the Microsoft Store or Windows: it has no folder to show."
             ))
@@ -976,7 +829,6 @@ async fn copy_path(
     path: String,
     query: Option<String>,
 ) -> Result<(), String> {
-    // A packaged app's path is the one it is started by.
     let path = match app_program(&window, &path) {
         AppProgram::Program(program) => program,
         _ => path,
@@ -984,15 +836,10 @@ async fn copy_path(
     act(window, actions::copy_path, path, query).await
 }
 
-/// What an app row's "Open folder" and "Copy path" act on.
 enum AppProgram {
-    /// A file's row: its own path.
     NotAnApp,
-    /// A desktop app's program.
     Program(String),
-    /// A packaged app, by name: no file to show.
-    None(String),
-    /// Not in the catalog any more.
+    NoProgram(String),
     Unknown,
 }
 
@@ -1008,13 +855,12 @@ fn app_program(window: &WebviewWindow, path: &str) -> AppProgram {
     match catalog.by_launch_name(launch_name) {
         Some(app) => match app.program() {
             Some(program) => AppProgram::Program(program.to_owned()),
-            None => AppProgram::None(app.name.clone()),
+            None => AppProgram::NoProgram(app.name.clone()),
         },
         None => AppProgram::Unknown,
     }
 }
 
-/// The footer's gear: settings have no window of their own yet.
 #[tauri::command(rename = "open_settings")]
 fn open_settings_file(app: AppHandle) {
     open_settings(&app);

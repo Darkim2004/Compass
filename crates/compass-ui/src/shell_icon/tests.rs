@@ -2,7 +2,6 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-/// Long enough for any wait that must succeed.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 fn request(method: Method, uri: &str) -> Request<Vec<u8>> {
@@ -32,7 +31,6 @@ fn requests_are_read_or_refused() {
             version: 1_700_000_000
         }
     );
-    // The other form of the scheme's URLs; no `v` means version 0.
     let other = parse(&request(
         Method::GET,
         "icon://localhost/icon?size=16&path=D%3A%5C",
@@ -40,7 +38,6 @@ fn requests_are_read_or_refused() {
     .unwrap();
     assert_eq!(other.path, "D:\\");
     assert_eq!(other.size, 16);
-    // An app of the Shell's app list (issue #16).
     let app = get("path=shell%3AAppsFolder%5CMicrosoft.WindowsNotepad_8wekyb3d8bbwe!App&size=40")
         .unwrap();
     assert_eq!(
@@ -99,7 +96,6 @@ fn requests_are_read_or_refused() {
 
 #[test]
 fn encoded_and_non_ascii_paths_are_decoded() {
-    // encodeURIComponent("C:\\Users\\Andr\u{e9}\\caf\u{e9} & +1 #2.exe")
     let wanted =
         get("path=C%3A%5CUsers%5CAndr%C3%A9%5Ccaf%C3%A9%20%26%20%2B1%20%232.exe&size=32&v=-5")
             .unwrap();
@@ -113,7 +109,6 @@ fn encoded_and_non_ascii_paths_are_decoded() {
     );
     let greek = get("path=C%3A%5C%CE%91%CE%92.TXT&size=32").unwrap();
     assert_eq!(greek.path, "C:\\\u{391}\u{392}.TXT");
-    // Forward slashes are separators too.
     assert_eq!(
         get("path=C%3A%2Fx%2Fa.exe&size=32").unwrap().path,
         "C:\\x\\a.exe"
@@ -133,7 +128,6 @@ fn keys_follow_the_kind_of_item() {
     }
     assert_eq!(subject("C:\\"), item("c:\\"));
     assert_eq!(subject("d:\\"), item("d:\\"));
-    // Apps from the Shell's app list, with or without a dot in the name.
     for app in [
         "shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
         "shell:AppsFolder\\Chrome",
@@ -152,7 +146,6 @@ fn keys_follow_the_kind_of_item() {
     assert_eq!(subject("C:\\a.b\\LICENSE"), Subject::NoExtension);
     assert_eq!(subject("C:\\trailing."), Subject::NoExtension);
     assert_eq!(subject("C:\\Users\\"), Subject::Folder);
-    // Same file type, one key whatever the folder; sizes are apart.
     assert_eq!(
         Key::for_path("C:\\a\\x.txt", 1, 40),
         Key::for_path("D:\\b\\y.TXT", 2, 40)
@@ -161,7 +154,6 @@ fn keys_follow_the_kind_of_item() {
         Key::for_path("C:\\a\\x.txt", 1, 40),
         Key::for_path("C:\\a\\x.txt", 1, 20)
     );
-    // An application's key changes with the file.
     assert_ne!(
         Key::for_path("C:\\a.exe", 1, 40),
         Key::for_path("C:\\a.exe", 2, 40)
@@ -178,7 +170,6 @@ fn the_cache_forgets_the_least_recently_used() {
     assert_eq!(lru.get(&"b"), None);
     assert_eq!(lru.get(&"a"), Some(&1));
     assert_eq!(lru.get(&"c"), Some(&3));
-    // Replacing is a use, and does not evict.
     lru.insert("a", 10);
     lru.insert("d", 4);
     assert_eq!(lru.get(&"c"), None);
@@ -201,7 +192,6 @@ fn premultiplied_bgra_becomes_straight_rgba() {
         pixels,
         vec![0, 199, 100, 128, 30, 20, 10, 255, 0, 0, 0, 0, 255, 255, 255, 100]
     );
-    // No alpha anywhere: an opaque image.
     let mut opaque = vec![1, 2, 3, 0, 4, 5, 6, 0];
     straighten(&mut opaque);
     assert_eq!(opaque, vec![3, 2, 1, 255, 6, 5, 4, 255]);
@@ -219,7 +209,6 @@ fn responses_carry_the_png_or_only_a_status() {
     assert!(failed.body().is_empty());
 }
 
-/// A gate extractions can be held at.
 #[derive(Default)]
 struct Gate {
     open: Mutex<bool>,
@@ -240,7 +229,6 @@ impl Gate {
     }
 }
 
-/// A doorbell made of a flag and a condition variable.
 #[derive(Default)]
 struct TestBell {
     rung: Mutex<bool>,
@@ -262,9 +250,6 @@ impl Doorbell for TestBell {
     }
 }
 
-/// Extracts icons by rule: paths containing `slow` wait at the gate,
-/// paths containing `bad` fail, `folder` ones are folders; every
-/// extraction is reported on `started` and counted.
 struct Fake {
     gate: Arc<Gate>,
     started: Mutex<mpsc::Sender<String>>,
@@ -329,7 +314,6 @@ impl Harness {
         }
     }
 
-    /// Ask for the 40 px icon of a path; the answer arrives tagged.
     fn ask(&self, tag: &str, path: &str) {
         let sender = self.sender.clone();
         let tag = tag.to_owned();
@@ -350,7 +334,6 @@ impl Harness {
         );
     }
 
-    /// The answer already given, if any (for "answered at once").
     fn now(&self) -> Option<(String, u16)> {
         self.answers
             .try_recv()
@@ -387,7 +370,6 @@ fn icons_are_cached_and_failures_remembered() {
     assert_eq!(harness.next(), ("first".into(), 200));
     harness.ask("again", "C:\\a.exe");
     assert_eq!(harness.now(), Some(("again".into(), 200)));
-    // Another file of a type already seen.
     harness.ask("txt", "C:\\one.txt");
     assert_eq!(harness.next(), ("txt".into(), 200));
     harness.ask("other txt", "D:\\two.TXT");
@@ -406,7 +388,6 @@ fn a_folder_does_not_give_its_extension_an_icon() {
     let harness = Harness::new(ROOMY);
     harness.ask("folder", "C:\\folder.d");
     assert_eq!(harness.next(), ("folder".into(), 200));
-    // Extracted anew, not answered with the folder's icon.
     harness.ask("file", "C:\\file.d");
     let (_, status, body) = harness.answers.recv_timeout(PATIENCE).unwrap();
     assert_eq!((status, body), (200, b"C:\\file.d".to_vec()));
@@ -420,9 +401,7 @@ fn the_queue_is_deduplicated_and_newest_first() {
     harness.ask("a", "C:\\a.exe");
     harness.ask("b", "C:\\b.exe");
     harness.ask("c", "C:\\c.exe");
-    // Asked again: one extraction, and to the front.
     harness.ask("a2", "C:\\a.exe");
-    // Asked while running: attaches to it.
     harness.ask("slow2", "C:\\slow.exe");
     assert_eq!(harness.now(), None);
     harness.gate.open();
@@ -468,13 +447,11 @@ fn a_slow_extraction_is_given_up_and_not_retried() {
     harness.ask("slow", "C:\\slow.exe");
     assert_eq!(harness.started(), "C:\\slow.exe");
     harness.ask("next", "C:\\next.exe");
-    // The slow one times out; a fresh worker serves the next one.
     assert_eq!(harness.next(), ("slow".into(), 504));
     assert_eq!(harness.next(), ("next".into(), 200));
     assert_eq!(harness.abandoned(), 1);
     harness.ask("slow again", "C:\\slow.exe");
     assert_eq!(harness.now(), Some(("slow again".into(), 404)));
-    // The stuck worker returns, discards its result and exits.
     harness.gate.open();
     let deadline = Instant::now() + PATIENCE;
     while harness.abandoned() > 0 {
@@ -504,7 +481,6 @@ fn at_the_cap_of_abandoned_workers_requests_are_refused_until_one_returns() {
     assert_eq!(answered, [("queued".into(), 503), ("slow".into(), 504)]);
     harness.ask("refused", "C:\\other.exe");
     assert_eq!(harness.now(), Some(("refused".into(), 503)));
-    // The stuck extraction returns: icons work again.
     harness.gate.open();
     let deadline = Instant::now() + PATIENCE;
     while harness.abandoned() > 0 {
@@ -516,8 +492,6 @@ fn at_the_cap_of_abandoned_workers_requests_are_refused_until_one_returns() {
     }
     harness.ask("served", "C:\\other.exe");
     assert_eq!(harness.next(), ("served".into(), 200));
-    // Refused requests were not remembered as failures: the queued one
-    // can be served now.
     harness.ask("queued again", "C:\\queued.exe");
     assert_eq!(harness.next(), ("queued again".into(), 200));
 }

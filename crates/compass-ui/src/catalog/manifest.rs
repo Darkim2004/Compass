@@ -1,28 +1,17 @@
-//! Package manifests (`AppxManifest.xml`): each application's executable
-//! and execution aliases. A packaged app's display name is localized
-//! ("Blocco note"), so these are what `notepad` finds it by.
-
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
-/// One `<Application>` of a package.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PackageApplication {
-    /// `Id`: the part of the AUMID after `!`.
     pub id: String,
-    /// `Executable`, relative to the package's install folder.
     pub executable: Option<String>,
-    /// The `Alias` of each `ExecutionAlias` (`notepad.exe`), whatever its
-    /// namespace prefix (`uap3:`, `uap5:`, `desktop:`).
     pub aliases: Vec<String>,
 }
 
-/// The applications a manifest declares, in order.
 pub fn applications(xml: &str) -> Result<Vec<PackageApplication>, String> {
     let mut reader = Reader::from_str(xml);
     let mut applications = Vec::new();
     let mut depth = 0usize;
-    // The depth of the `<Application>` being read, if any.
     let mut inside: Option<usize> = None;
     loop {
         match reader.read_event() {
@@ -53,7 +42,6 @@ pub fn applications(xml: &str) -> Result<Vec<PackageApplication>, String> {
     }
 }
 
-/// Record what `element` says. Returns whether it opens an application.
 fn visit(
     element: &BytesStart<'_>,
     inside: bool,
@@ -80,7 +68,6 @@ fn visit(
     }
 }
 
-/// The value of the attribute whose local name is `name`.
 fn attribute(element: &BytesStart<'_>, name: &str) -> Result<Option<String>, String> {
     for attribute in element.attributes() {
         let attribute =

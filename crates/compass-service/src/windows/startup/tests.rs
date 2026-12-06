@@ -3,8 +3,6 @@ use windows_sys::Win32::System::Registry::RegDeleteTreeW;
 
 const EXE: &str = r"C:\Program Files\Compass\compass-ui.exe";
 
-/// Run `test` with a scratch key of the current user, deleted after; each
-/// test names its own, since tests run in parallel.
 fn with_scratch_key(name: &str, test: impl FnOnce(&str) + std::panic::UnwindSafe) {
     let scratch = format!(r"Software\CompassStartupTest-{name}-{}", std::process::id());
     let result = std::panic::catch_unwind(|| test(&scratch));
@@ -35,14 +33,12 @@ fn enabling_writes_the_entry_once_and_disabling_removes_it() {
             read_string(HKEY_CURRENT_USER, &run, VALUE_NAME).unwrap(),
             Some(command(exe))
         );
-        // Switched off in Task Manager: enabling keeps that choice.
         let approved = join(user, APPROVED_KEY);
         write_string(HKEY_CURRENT_USER, &approved, VALUE_NAME, "off").unwrap();
         assert!(!sync(HKEY_CURRENT_USER, user, exe, true).unwrap());
         assert!(read_string(HKEY_CURRENT_USER, &approved, VALUE_NAME)
             .unwrap()
             .is_some());
-        // A moved executable is followed.
         let moved = Path::new(r"C:\Users\a\AppData\Local\Programs\Compass\compass-ui.exe");
         assert!(sync(HKEY_CURRENT_USER, user, moved, true).unwrap());
         assert_eq!(
@@ -88,7 +84,6 @@ fn removal_takes_only_entries_that_start_the_removed_executable() {
         .unwrap();
         sync(HKEY_CURRENT_USER, &theirs, other, true).unwrap();
         sync(HKEY_CURRENT_USER, &classes, exe, true).unwrap();
-        // Another program's value in the same key stays.
         write_string(
             HKEY_CURRENT_USER,
             &join(&ours, RUN_KEY),

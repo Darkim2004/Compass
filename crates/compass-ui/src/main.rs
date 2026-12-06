@@ -1,9 +1,3 @@
-//! `compass-ui`: the launcher window. A resident, hidden window that a global
-//! hotkey shows over the current monitor; what is typed is searched through
-//! the Compass service, and a result can be opened, shown in its folder or
-//! copied as a path.
-
-// No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]

@@ -1,5 +1,3 @@
-//! Ordered index changes and subtree rescans that produce them.
-
 use super::scope::{identity, path_eq, remove_key_subtree, Scope};
 use compass_core::condition::code;
 use compass_core::{path_identity_key, Condition, Entry, Severity, VolumeId};
@@ -8,27 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::path::Path;
 
-/// Index changes accumulated in observation order.
-///
-/// The index and the store apply all removals before all upserts. A
-/// removal therefore discards pending upserts and conditions under the
-/// removed path, which makes that batched application equal to applying
-/// every operation in sequence (a file created and then deleted within one
-/// batch is not resurrected).
-///
-/// What settles a path condition is said explicitly (issue #51): a removal
-/// or a rescan settles every condition at and under its path, a file's
-/// upsert those of that file. A directory's upsert settles nothing: it
-/// reads the directory's own metadata, not what is in it, which is what
-/// its conditions are about.
 #[derive(Default)]
 pub(super) struct Delta {
     removals: Vec<String>,
-    /// Directories that moved, by volume and file ID. The index moved
-    /// their records along with them at once; they are dropped when the
-    /// delta is applied, before its upserts index the directory again.
     moved: Vec<(VolumeId, u64)>,
-    /// Paths whose contents were read again, in full (`rescan_into`).
     rescanned: Vec<String>,
     upserts: BTreeMap<String, Entry>,
     path_issues: BTreeMap<String, Condition>,
@@ -38,8 +19,6 @@ pub(super) struct Delta {
 pub(super) struct DeltaParts {
     pub(super) removals: Vec<String>,
     pub(super) moved: Vec<(VolumeId, u64)>,
-    /// Settle the conditions at and under them, after the removals and
-    /// before `path_issues` are added.
     pub(super) rescanned: Vec<String>,
     pub(super) upserts: Vec<Entry>,
     pub(super) path_issues: BTreeMap<String, Condition>,
@@ -56,18 +35,12 @@ impl Delta {
         self.removals.push(text);
     }
 
-    /// The directory `file` of `volume` moved: see `Delta::moved`. The
-    /// caller also removes the path it moved from, which is what the store
-    /// goes by.
     pub(super) fn moved(&mut self, volume: VolumeId, file: u64) {
         if !self.moved.contains(&(volume, file)) {
             self.moved.push((volume, file));
         }
     }
 
-    /// The contents of `path` are about to be read again in full: the
-    /// conditions at and under it are settled, and the rescan reports what
-    /// is still wrong.
     pub(super) fn rescanned(&mut self, path: &Path) {
         let text = path.to_string_lossy().into_owned();
         let key = path_identity_key(&text);
@@ -93,7 +66,6 @@ impl Delta {
         self.path_notices.insert(identity(path), condition);
     }
 
-    /// The paths this delta removes so far, to ask about many paths.
     pub(super) fn removed(&self) -> Removed {
         Removed(
             self.removals
@@ -124,11 +96,9 @@ impl Delta {
     }
 }
 
-/// The identity keys of the paths a delta removes (`Delta::removed`).
 pub(super) struct Removed(HashSet<String>);
 
 impl Removed {
-    /// Whether `path`, or a directory above it, is removed.
     pub(super) fn covers(&self, path: &Path) -> bool {
         if self.0.is_empty() {
             return false;
@@ -147,12 +117,6 @@ impl Removed {
     }
 }
 
-/// Settle `path` without reading it when the walk of its root would not
-/// reach it (issue #126): a link above it (that walk lists the link as an
-/// entry and enters nothing below it) or a folder above it gone makes it a
-/// removal, and a folder above it that cannot be read an issue. Returns
-/// whether `path` was settled so; if not, it is read as usual. Run before
-/// anything reads `path` itself, since that read would go through the link.
 pub(super) fn settle_unreached(path: &Path, scope: &Scope, delta: &mut Delta) -> bool {
     match scope.link_above(path) {
         Ok(None) => false,
@@ -178,27 +142,17 @@ pub(super) fn settle_unreached(path: &Path, scope: &Scope, delta: &mut Delta) ->
     }
 }
 
-/// Index the current contents of `path` (inclusive) into `delta`.
 pub(super) fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
     if settle_unreached(path, scope, delta) {
         return;
     }
-    // Gone before it could be read (a short-lived directory, usually): a
-    // removal like any other, not a gap in coverage. The walk would report
-    // a missing root as a warning.
     if std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound) {
         delta.remove(path);
         return;
     }
     match scope.walk_from(path) {
-        // Shutting down: the partial walk is discarded with the process.
         Ok(result) if result.cancelled => {}
         Ok(result) => {
-            // A start below a root that turned out not to be a directory (a
-            // link, which is not walked, or a file) has nothing below it:
-            // whatever the index still holds there goes, as a walk of the
-            // root would not list it (issue #126). A directory keeps what
-            // it holds that this walk did not reach, as before.
             if !scope.is_root(path)
                 && result
                     .entries
@@ -229,9 +183,6 @@ pub(super) fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
     }
 }
 
-/// One condition for everything a rescan of `path` reported: the first
-/// message, with a count of the others. Access denied only if all of them
-/// were, since that code is saved as recovery state and retried on its own.
 fn summarize(path: &Path, conditions: &[Condition]) -> Option<Condition> {
     let first = conditions.first()?;
     let code = if conditions

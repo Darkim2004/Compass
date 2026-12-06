@@ -1,7 +1,6 @@
 use super::*;
 use std::sync::mpsc;
 
-/// A build that sends when it starts, and builds an empty catalog.
 fn counted() -> (
     impl Fn() -> Catalog + Send + 'static,
     mpsc::Receiver<Instant>,
@@ -17,10 +16,8 @@ fn counted() -> (
 #[test]
 fn the_first_build_waits_for_the_watcher_to_be_open() {
     let (build, builds) = counted();
-    // A watcher started, whose notifications are not open yet.
     let handle = CatalogHandle::start_with(build, Duration::from_secs(60), |_| Ok(())).unwrap();
     assert!(builds.recv_timeout(Duration::from_millis(300)).is_err());
-    // Open: what the watcher does.
     assert!(!handle.opened(), "on time");
     builds
         .recv_timeout(Duration::from_secs(10))
@@ -76,8 +73,6 @@ fn a_change_made_while_the_first_build_reads_is_followed() {
     std::fs::create_dir_all(&folder).unwrap();
     let (sender, builds) = mpsc::channel();
     let shortcut = folder.join("app.lnk");
-    // The first build has read the folder when a shortcut comes. Once:
-    // a build after the test, the folder gone, writes nothing.
     let written = std::sync::atomic::AtomicBool::new(false);
     let build = move || {
         if !written.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -117,9 +112,6 @@ fn a_change_made_while_the_first_build_reads_is_followed() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-/// A catalog started with a real watcher of an empty folder of the
-/// test's own, opened after `open_after`; its builds report when they
-/// ran.
 fn watched_start(
     name: &str,
     first_wait: Duration,
@@ -161,11 +153,6 @@ fn watched_start(
     (handle, builds, folder)
 }
 
-/// A watcher open after the first build began (issue #117): a shortcut
-/// made just before the open left no notification, and the Shell may
-/// list it only after the build the open asks for. A catch-up rebuild
-/// follows, `again` after the open, whatever the timing of the two
-/// builds before it.
 #[test]
 fn a_late_watcher_open_is_followed_by_a_catch_up_rebuild() {
     let timing = watch::Timing {
@@ -183,7 +170,6 @@ fn a_late_watcher_open_is_followed_by_a_catch_up_rebuild() {
     builds.recv_timeout(wait).expect("the first build");
     let opened = builds.recv_timeout(wait).expect("a build at the open");
     let caught_up = builds.recv_timeout(wait).expect("the catch-up");
-    // A timed wait may end a timer tick early.
     assert!(caught_up - opened >= timing.again - Duration::from_millis(50));
     assert!(
         builds.recv_timeout(timing.again * 2).is_err(),
@@ -192,7 +178,6 @@ fn a_late_watcher_open_is_followed_by_a_catch_up_rebuild() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-/// An open on time is the first build's: no second rebuild follows it.
 #[test]
 fn an_open_on_time_asks_for_one_build() {
     let timing = watch::Timing {
@@ -250,8 +235,6 @@ fn a_missing_local_file_is_known_missing_and_a_share_is_not_known() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-/// The real catalog of this machine:
-/// `cargo test -p compass-ui live_catalog -- --ignored --nocapture`.
 #[test]
 #[ignore = "reads this machine's Start menu, packages and aliases"]
 fn live_results_on_this_machine() {

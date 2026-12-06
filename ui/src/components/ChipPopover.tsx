@@ -3,50 +3,27 @@ import type { FocusEvent, KeyboardEvent } from 'react'
 
 export interface HiddenChip {
   chip: string
-  /** Its index among all the chips, for removal. */
   index: number
 }
 
 interface ChipPopoverProps {
   id: string
-  /** The chips collapsed into "+N", oldest first. */
   items: readonly HiddenChip[]
-  /** Where it opens, from the bar's left edge (under the "+N" chip). */
   left: number
-  /** The "+N" chip's centre, from the popover's left edge: where it grows from. */
   originX: number
-  /** Opened from the keyboard: the focus moves into it. */
   focusFirst: boolean
-  /**
-   * Closed, and fading out (issue #69): inert, without its id, and deaf to
-   * clicks and keys, until SearchBar drops it.
-   */
   leaving: boolean
   onRemove: (index: number) => void
-  /**
-   * Where the focus goes: back to "+N" (`origin`), to the text (`input`, for
-   * Tab and typing), or nowhere (a click outside, the window left).
-   */
   onClose: (to: 'origin' | 'input' | null) => void
 }
 
-/** A chip's name (`:type`) and value (`pdf`), as the parser wrote it. */
 export function splitChip(chip: string): { name: string; value: string } {
   const space = chip.indexOf(' ')
   return space < 0 ? { name: chip, value: '' } : { name: chip.slice(0, space), value: chip.slice(space + 1) }
 }
 
-/**
- * The chips collapsed into "+N", listed under it (issue #69), each with its
- * ×. Opened by a click on "+N", or from the keyboard on "+N" (Enter, Space
- * or ↓), which moves the focus to the first ×: ↑ and ↓ move between them,
- * Delete, Backspace or Enter removes one, Esc or → goes back to "+N", Tab
- * or typing to the text. A click outside closes it. Taller than the window
- * allows, it scrolls.
- */
 export function ChipPopover({ id, items, left, originX, focusFirst, leaving, onRemove, onClose }: ChipPopoverProps) {
   const panel = useRef<HTMLDivElement>(null)
-  // The position to focus after a removal from the keyboard.
   const refocus = useRef<number | null>(focusFirst ? 0 : null)
 
   const buttons = () => [...(panel.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
@@ -59,7 +36,6 @@ export function ChipPopover({ id, items, left, originX, focusFirst, leaving, onR
     all[Math.min(at, all.length - 1)]?.focus()
   }, [items])
 
-  // A click anywhere else closes it; so does the window losing the focus.
   useEffect(() => {
     if (leaving) return
     const outside = (event: MouseEvent) => {
@@ -102,16 +78,13 @@ export function ChipPopover({ id, items, left, originX, focusFirst, leaving, onR
         onClose('input')
         break
       default:
-        // Typing goes back to the text, which takes the key.
         if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) onClose('input')
         return
     }
     event.preventDefault()
-    // The window's keys (Esc clears the text, the arrows move the rows) are not for here.
     event.stopPropagation()
   }
 
-  // The focus left for something outside (onClose has already moved it where it goes).
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
     if (!leaving && refocus.current === null && !event.currentTarget.contains(event.relatedTarget)) onClose(null)
   }
@@ -145,7 +118,6 @@ export function ChipPopover({ id, items, left, originX, focusFirst, leaving, onR
                 type="button"
                 tabIndex={-1}
                 aria-label={`Remove ${chip}`}
-                // A click keeps the focus where it was (the input).
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => onRemove(index)}
                 className="squircle grid size-6 shrink-0 place-items-center text-faint outline-(--selection-edge) [--r:5px] hover:bg-selection hover:text-text focus-visible:text-text focus-visible:outline-2"

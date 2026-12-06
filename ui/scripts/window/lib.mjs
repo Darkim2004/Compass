@@ -1,12 +1,8 @@
-// Helpers to drive the launcher's page through WebView2's DevTools port.
-// In-page only: no OS-level input (AGENTS.md: never inject keystrokes).
-// `start.ps1` starts the host and the launcher these scripts talk to.
 import { writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** The repository root, and the test folder `start.ps1` fills. */
 export const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 export const TEST = join(ROOT, '.tools', 'ui-test')
 export const FIXTURE = join(TEST, 'fixture')
@@ -59,7 +55,6 @@ export async function connect(port = PORT) {
       await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
     },
     type: (text) => send('Input.insertText', { text }),
-    /** Set the whole input text through the page's own change path and wait for the painted reply. */
     set: (text) => api.eval(`window.__compass.replay([${JSON.stringify(text)}]).then(() => window.__compass.state())`),
     async mouse(type, x, y, extra = {}) {
       await send('Input.dispatchMouseEvent', { type, x, y, button: 'none', ...extra })
@@ -77,7 +72,6 @@ export async function connect(port = PORT) {
         await sleep(50)
       }
     },
-    /** A second launch only shows the resident window. */
     show() {
       spawnSync(EXE, [], { stdio: 'ignore' })
     },
@@ -87,11 +81,6 @@ export async function connect(port = PORT) {
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/**
- * `get()` once `test` holds of it, or its last value after `timeout` ms. The
- * window takes 150 ms to change height (resize.rs), and the page sees its new
- * height only at the end: read a height through this.
- */
 export async function settled(get, test, timeout = 1000) {
   const start = Date.now()
   for (;;) {

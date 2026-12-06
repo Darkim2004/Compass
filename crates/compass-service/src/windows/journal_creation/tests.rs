@@ -29,27 +29,19 @@ fn expected() -> Fingerprint {
     Fingerprint::of(&identity_of(E, SERIAL)).unwrap()
 }
 
-/// The final path of each root as the probe says, the volume on `E:`,
-/// and every creation made (the creator, like `create_usn_journal`,
-/// asks the permit after its own query of the volume).
 struct Drives {
     on_letter: Option<VolumeIdentity>,
     leads: Vec<(&'static str, &'static str)>,
     answer: fn() -> anyhow::Result<JournalCreation>,
     asked: RefCell<Vec<(String, u32)>>,
-    /// Where the unit is withdrawn (its drive starts being removed, or
-    /// the service is asked to stop), if it is.
     withdraw: Option<Withdraw>,
     withdrawn: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Withdraw {
-    /// While a root is probed, which still answers.
     OnProbe,
-    /// While a root is probed, which then fails (the drive is going).
     OnFailedProbe,
-    /// While the creator queries the volume, before it creates.
     InCreator,
 }
 
@@ -142,9 +134,7 @@ fn a_journal_is_created_on_the_volume_the_polls_saw_named_by_its_guid() {
         "{}",
         condition.message
     );
-    // Named by the identity the polls saw, never by the letter.
     assert_eq!(*drives.asked.borrow(), [(E.to_string(), SERIAL)]);
-    // A folder of the volume as a root is the volume's own folder.
     let drives = Drives::new();
     assert!(matches!(
         drives.make(&unit(&["e:\\data\\"]), &[], true),
@@ -152,9 +142,6 @@ fn a_journal_is_created_on_the_volume_the_polls_saw_named_by_its_guid() {
     ));
 }
 
-/// The letter changed hands between the poll and the creation (issue
-/// #95 review): the volume now there is not touched, and neither is the
-/// one the polls saw, which the scan would not read.
 #[test]
 fn nothing_is_created_when_the_letter_does_not_hold_the_volume_the_polls_saw() {
     for on_letter in [
@@ -170,7 +157,6 @@ fn nothing_is_created_when_the_letter_does_not_hold_the_volume_the_polls_saw() {
         );
         assert!(drives.asked.borrow().is_empty(), "{on_letter:?}");
     }
-    // No GUID read for it: nothing to bind the creation to.
     let drives = Drives::new();
     let cancel = AtomicBool::new(false);
     let unit = unit(&["E:\\"]);
@@ -190,10 +176,6 @@ fn nothing_is_created_when_the_letter_does_not_hold_the_volume_the_polls_saw() {
     ));
 }
 
-/// A removal (issue #104) or a stop that comes while the roots are
-/// probed, or while the creator queries the volume, wins (issue #95
-/// review): the volume is not changed, and the unit is not read, not
-/// even walked when the probe failed because the drive is going.
 #[test]
 fn nothing_is_created_or_read_when_the_unit_is_withdrawn_during_the_checks() {
     for withdraw in [
@@ -210,8 +192,6 @@ fn nothing_is_created_or_read_when_the_unit_is_withdrawn_during_the_checks() {
         assert!(drives.asked.borrow().is_empty());
         assert!(drives.withdrawn.get());
     }
-    // A probe that fails with the unit still admitted is a refusal: the
-    // unit is walked.
     let mut drives = Drives::new();
     drives.leads.clear();
     assert!(matches!(
@@ -220,23 +200,17 @@ fn nothing_is_created_or_read_when_the_unit_is_withdrawn_during_the_checks() {
     ));
 }
 
-/// A root that leads elsewhere keeps the whole unit walked and watched
-/// (issue #95 review): a journal of this volume would record changes
-/// under the folder it leads to, not under the root.
 #[test]
 fn nothing_is_created_when_a_root_is_not_the_volumes_own_folder() {
     for (root, leads) in [
-        // A junction to another folder of the same volume.
         (
             "E:\\Alias",
             "\\\\?\\Volume{6c97f9a4-0000-0000-0000-100000000000}\\Data",
         ),
-        // Under a junction.
         (
             "E:\\Alias\\Sub",
             "\\\\?\\Volume{6c97f9a4-0000-0000-0000-100000000000}\\Data\\Sub",
         ),
-        // A mounted folder, or a junction to another volume.
         (
             "E:\\Mount",
             "\\\\?\\Volume{d5aa8c76-0000-0000-0000-010000000000}\\",
@@ -248,7 +222,6 @@ fn nothing_is_created_when_a_root_is_not_the_volumes_own_folder() {
         assert!(matches!(made, Made::Not(_)), "{root}: {made:?}");
         assert!(drives.asked.borrow().is_empty(), "{root}");
     }
-    // A root that cannot be opened says nothing of where it leads.
     let drives = Drives::new();
     assert!(matches!(
         drives.make(&unit(&["E:\\Data", "E:\\Gone"]), &[], true),
@@ -292,8 +265,6 @@ fn what_the_volume_answers_is_reported_as_it_is() {
         drives.make(&unit(&["E:\\"]), &[], true),
         Made::Not(_)
     ));
-    // Created, then deleted by someone before it was read back: still
-    // reported as created.
     drives.answer = || {
         Ok(JournalCreation::Created(Err(
             "FSCTL_QUERY_USN_JOURNAL failed with Win32 error 1178".into(),

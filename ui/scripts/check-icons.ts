@@ -1,5 +1,3 @@
-// Checks for the icon lookup and the type labels. Run after generation:
-//   npm run gen-icons && npm run check-icons
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -12,7 +10,6 @@ const icon = (name: string, isDir = false) => themeIcon(name, isDir)
 const file = (path: string) => ({ path, name: path.slice(path.lastIndexOf('\\') + 1), is_dir: false })
 const dir = (path: string) => ({ path, name: path.slice(path.lastIndexOf('\\') + 1), is_dir: true })
 
-// Every URL maps to a file that exists, whatever the name.
 const samples = [
   ['Cargo.toml', false], ['package.json', false], ['Dockerfile', false], ['main.rs', false], ['index.d.ts', false],
   ['a.ts', false], ['x.py', false], ['README.md', false], ['x.unknownext', false], ['noextension', false],
@@ -25,7 +22,6 @@ for (const [name, isDir] of samples) {
 }
 assert.ok(existsSync(join(publicDir, 'material-icons', 'LICENSE')), 'licence notice shipped')
 
-// Files: exact name, then extension (longest first), then the generic icon.
 const generic = icon('noextension')
 assert.equal(icon('x.unknownext'), generic)
 assert.equal(icon('a.ts'), '/material-icons/typescript.svg')
@@ -42,7 +38,6 @@ assert.notEqual(icon('Dockerfile'), generic)
 assert.notEqual(icon('Cargo.toml'), generic)
 assert.notEqual(icon('x.py'), generic)
 
-// Folders: by name, then the generic folder.
 const genericFolder = icon('some folder', true)
 assert.equal(icon('src', true), '/material-icons/folder-src.svg')
 assert.equal(icon('.git', true), '/material-icons/folder-git.svg')
@@ -51,7 +46,6 @@ assert.equal(icon('NODE_MODULES', true), icon('node_modules', true))
 assert.notEqual(genericFolder, icon('src', true))
 assert.equal(icon('x.ts', true), genericFolder, 'a folder is never looked up by extension')
 
-// Shell icons.
 assert.ok(wantsShellIcon(file('C:\\Windows\\notepad.exe')))
 assert.ok(wantsShellIcon(file('C:\\a\\B.LNK')))
 for (const extension of ['url', 'appref-ms', 'ico', 'msi', 'cpl', 'scr']) {
@@ -69,7 +63,6 @@ assert.equal(
 )
 assert.ok(shellIconUrl('C:\\x.exe', null, 40).endsWith('&v=0'))
 
-// Type labels.
 const labels: [string, string][] = [
   ['C:\\a\\x.exe', 'Application'], ['C:\\a\\x.appref-ms', 'Application'], ['C:\\a\\x.url', 'Shortcut'],
   ['C:\\a\\x.lnk', 'Shortcut'], ['C:\\a\\x.msi', 'Installer'], ['C:\\a\\x.bat', 'Script'],
@@ -90,7 +83,6 @@ assert.equal(typeLabel(dir('C:\\Users')), 'Folder')
 assert.equal(typeLabel(dir('C:\\')), 'Drive')
 assert.equal(typeLabel(dir('C:\\x.exe')), 'Folder')
 
-// Display names: applications and shortcuts without their extension.
 const shown: [string, string][] = [
   ['C:\\a\\Google Chrome.lnk', 'Google Chrome'], ['C:\\Windows\\NOTEPAD.EXE', 'NOTEPAD'], ['C:\\a\\x.url', 'x'],
   ['C:\\a\\App.appref-ms', 'App'], ['C:\\a\\Notepad++.lnk', 'Notepad++'], ['C:\\a\\v1.2.exe', 'v1.2'],
@@ -98,10 +90,8 @@ const shown: [string, string][] = [
 ]
 for (const [path, name] of shown) assert.equal(displayName(file(path)), name, path)
 assert.equal(displayName(dir('C:\\x.exe')), 'x.exe', 'a folder keeps its whole name')
-// Every hidden extension has a label that says what the file is.
 for (const extension of HIDDEN_EXTENSIONS) assert.notEqual(typeLabel(file(`C:\\a\\x.${extension}`)), 'File', extension)
 
-// One label per extension, and lower-case, so the table stays unambiguous.
 const seen = new Map<string, string>()
 for (const [label, extensions] of Object.entries(CATEGORY_EXTENSIONS)) {
   for (const extension of extensions) {

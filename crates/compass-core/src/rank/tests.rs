@@ -18,9 +18,7 @@ fn names_are_classified_from_exact_to_substring() {
     assert_eq!(class("BetterDiscord.zip", "disc"), MatchClass::WordStart);
     assert_eq!(class("(discord).png", "disc"), MatchClass::WordStart);
     assert_eq!(class("undiscovered.txt", "disc"), MatchClass::Substring);
-    // A lowercase name has no humps.
     assert_eq!(class("betterdiscord.zip", "disc"), MatchClass::Substring);
-    // Folding is `fold`'s: final sigma is sigma.
     assert_eq!(
         class(
             "\u{39f}\u{394}\u{39f}\u{3a3}",
@@ -75,7 +73,6 @@ fn an_application_whose_stem_ends_with_the_query_is_exact() {
             "{name}"
         );
     }
-    // Only applications, and only the end of the stem at a word start.
     assert_eq!(
         classify("Google Chrome.txt", "chrome", false).0,
         MatchClass::WordStart
@@ -92,7 +89,6 @@ fn an_application_whose_stem_ends_with_the_query_is_exact() {
         classify("windowsterminal.exe", "terminal", true).0,
         MatchClass::Substring
     );
-    // Case can count.
     let sensitive = |query| {
         super::classify("Google Chrome.lnk", query, true, true, None, 0, None)
             .unwrap()
@@ -100,7 +96,6 @@ fn an_application_whose_stem_ends_with_the_query_is_exact() {
     };
     assert_eq!(sensitive("Chrome"), MatchClass::Exact);
     assert_ne!(sensitive("chrome"), MatchClass::Exact);
-    // Given up on like any exact match.
     assert_eq!(
         super::classify(
             "Google Chrome.lnk",
@@ -125,7 +120,6 @@ fn fuzzy_matches_are_classified_by_their_distance() {
     };
     assert_eq!(classify("dsicord.exe", 1), MatchClass::Typo);
     assert_eq!(classify("dsicodr.exe", 2), MatchClass::FarTypo);
-    // Contained in the middle of a word, but also one edit away.
     assert_eq!(classify("xdiscord.txt", 0), MatchClass::Typo);
     assert_eq!(classify("undiscordant.txt", 0), MatchClass::Substring);
 }
@@ -153,7 +147,6 @@ fn classification_gives_up_once_only_weaker_classes_remain() {
 
 #[test]
 fn a_full_ranking_keeps_the_same_best_matches_as_an_unbounded_one() {
-    // Pruning must not change which matches are kept.
     let matcher = NameMatcher::Substring {
         query: "ab".into(),
         case_sensitive: false,
@@ -168,8 +161,6 @@ fn a_full_ranking_keeps_the_same_best_matches_as_an_unbounded_one() {
             _ => format!("xx-ab.{i}"),
         })
         .collect();
-    // Ancestors, nearest first: some deep, some noisy, some applications
-    // in a Start Menu (whose bonus is known only after the walk).
     let ancestors: Vec<Vec<&str>> = (0..300)
         .map(|i| match i % 7 {
             0 => vec!["Programs", "Start Menu", "C:"],
@@ -189,7 +180,6 @@ fn a_full_ranking_keeps_the_same_best_matches_as_an_unbounded_one() {
                     attributes: 0,
                     modified: None,
                     distance: 0,
-                    // Each match its own parent: nothing to reuse.
                     parent: slot as u32,
                 },
                 || ancestors[slot].iter().copied(),
@@ -219,8 +209,6 @@ fn recency_falls_with_age_and_stops_after_a_year() {
 
 #[test]
 fn ancestors_give_the_depth_the_start_menu_and_the_noise() {
-    // From the path text, as ranking used to read it, and from the
-    // ancestor names, nearest first.
     let walk = |path: &str| {
         let mut names: Vec<&str> = path.split(['/', '\\']).collect();
         names.pop();
@@ -241,7 +229,6 @@ fn ancestors_give_the_depth_the_start_menu_and_the_noise() {
         (false, true)
     );
     assert_eq!(walk("C:\\WINDOWS\\Temp\\x.log"), (false, true));
-    // Copies of real shortcuts and programs.
     let copies = [
         "C:\\Users\\Default\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\x.lnk",
         "C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\x.lnk",
@@ -253,8 +240,6 @@ fn ancestors_give_the_depth_the_start_menu_and_the_noise() {
         walk("C:\\Windows\\SoftwareDistribution\\Download\\x\\Taskmgr.exe"),
         (false, true)
     );
-    // 32-bit copies, the LocalSystem profile, recent-item and Win+X
-    // shortcuts.
     let copies = [
         "C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe",
         "C:\\Windows\\System32\\config\\systemprofile\\AppData\\Roaming\\x.lnk",
@@ -283,13 +268,10 @@ fn ancestors_give_the_depth_the_start_menu_and_the_noise() {
         walk("/home/a/project/node_modules/x/index.js"),
         (false, true)
     );
-    // Only ancestors count: a folder named like the noise is not noise.
     assert_eq!(walk("C:\\work\\node_modules"), (false, false));
     assert_eq!(walk("C:\\work\\targets\\a.txt"), (false, false));
     assert_eq!(walk("relative"), (false, false));
-    // Folding is `fold`'s.
     assert_eq!(walk("C:\\x\\.GIT\\config"), (false, true));
-    // A name may hold separators, as a root may.
     assert_eq!(
         path_terms(["WinSxS", "\\\\?\\C:\\Windows"].into_iter()),
         (3, false, true)

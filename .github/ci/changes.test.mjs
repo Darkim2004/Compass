@@ -1,5 +1,3 @@
-// Tests of the CI job selection (changes.mjs). Run: node --test .github/ci/
-
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -9,8 +7,6 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { changedPaths, classify, workspaceFrom } from './changes.mjs'
 
-// The workspace as it is today, so that the rules are tested apart from
-// changes to the crate graph (the last tests read the real one).
 const WORKSPACE = [
   { name: 'compass-core', dir: 'crates/compass-core', deps: [] },
   { name: 'compass-log', dir: 'crates/compass-log', deps: ['compass-core'] },
@@ -22,7 +18,6 @@ const WORKSPACE = [
 const ALL = WORKSPACE.map((c) => c.name).sort()
 const NOTHING = { full: false, crates: [], rust: false, core: false, smoke: false, page: false, installer: false, workflows: false }
 
-/** The selection for `paths`, without the derived `cargo` and `reason`. */
 function select(...paths) {
   const { cargo, reason, ...result } = classify(paths, WORKSPACE)
   return result
@@ -139,10 +134,8 @@ test('a pull request lists both sides of a rename, and deletions', () => {
     write('README.md', 'later on main\n')
     git('add', '.')
     git('commit', '-q', '-m', 'main moves on')
-    // What actions/checkout gives a pull request: the merge into the base.
     git('merge', '-q', '--no-ff', '-m', 'merge', 'topic')
     assert.deepEqual(changedPaths(repo).sort(), ['crates/compass-cli/src/moved.rs', 'crates/compass-core/src/gone.rs', 'ui/src/moved.rs'])
-    // Not a merge commit: the classification fails rather than guess.
     git('checkout', '-q', 'HEAD^2')
     assert.throws(() => changedPaths(repo))
   } finally {
@@ -150,7 +143,6 @@ test('a pull request lists both sides of a rename, and deletions', () => {
   }
 })
 
-// The real workspace, as cargo reports it.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const real = workspaceFrom(JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })))
 

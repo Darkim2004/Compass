@@ -27,10 +27,6 @@ fn rescanning_a_path_that_vanished_removes_it_without_an_issue() {
     );
 }
 
-/// A link below a root is one entry of that root's walk, so rescanning
-/// its path indexes the link and nothing of its target, and removes
-/// whatever was indexed below that path before (issue #126). Removals
-/// are applied before upserts, so the link stays.
 #[test]
 fn rescanning_a_junction_below_a_root_indexes_only_the_link() {
     use crate::windows::test_support::{junction, TempDir};
@@ -65,8 +61,6 @@ fn rescanning_a_junction_below_a_root_indexes_only_the_link() {
     assert!(!parts.upserts[0].is_dir);
 }
 
-/// A configured root follows its own link, as a full scan does, and its
-/// entries are named under the root's path (issue #126).
 #[test]
 fn rescanning_a_configured_root_that_is_a_junction_walks_its_target() {
     use crate::windows::test_support::{junction, TempDir};
@@ -101,10 +95,6 @@ fn rescanning_a_configured_root_that_is_a_junction_walks_its_target() {
     );
 }
 
-/// A path reached through a folder that has since become a link is not
-/// in what the root holds: it is removed with what the index and the
-/// delta know under it, and nothing is read through the link (issue
-/// #126).
 #[test]
 fn rescanning_a_path_below_a_folder_that_became_a_junction_removes_it() {
     use crate::windows::test_support::{junction, TempDir};
@@ -142,8 +132,6 @@ fn rescanning_a_path_below_a_folder_that_became_a_junction_removes_it() {
     assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
 }
 
-/// `link_above` names the first link between the deepest root and the
-/// path, and never the root's own path or the path itself (issue #126).
 #[test]
 fn the_link_above_a_path_stops_at_the_deepest_root() {
     use crate::windows::test_support::{junction, TempDir};
@@ -154,7 +142,6 @@ fn the_link_above_a_path_stops_at_the_deepest_root() {
     std::fs::create_dir_all(outside.join("inner").join("deep")).unwrap();
     let root = temp.0.join("root");
     std::fs::create_dir_all(root.join("plain").join("sub")).unwrap();
-    // A junction below the outer root, with a nested root below it.
     junction(&root.join("hop"), &outside);
     let nested = root.join("hop").join("inner");
     let roots = vec![root.clone(), nested.clone()];
@@ -165,22 +152,17 @@ fn the_link_above_a_path_stops_at_the_deepest_root() {
         cancel: &cancel,
     };
 
-    // A direct child of a root, and the root itself.
     assert_eq!(scope.link_above(&root.join("plain")).unwrap(), None);
     assert_eq!(scope.link_above(&root).unwrap(), None);
-    // A folder below plain folders.
     assert_eq!(
         scope
             .link_above(&root.join("plain").join("sub").join("f.txt"))
             .unwrap(),
         None
     );
-    // The link itself is not above itself.
     assert_eq!(scope.link_above(&root.join("hop")).unwrap(), None);
-    // The deepest root is the boundary: its own way there is not checked.
     assert_eq!(scope.link_above(&nested).unwrap(), None);
     assert_eq!(scope.link_above(&nested.join("deep")).unwrap(), None);
-    // Below a link of the outer root alone, the link is above.
     let only_outer = vec![root.clone()];
     let scope = Scope {
         roots: &only_outer,
@@ -191,7 +173,6 @@ fn the_link_above_a_path_stops_at_the_deepest_root() {
         scope.link_above(&nested.join("deep")).unwrap(),
         Some(root.join("hop"))
     );
-    // A path under no root.
     assert_eq!(scope.link_above(&outside).unwrap(), None);
 }
 
@@ -203,14 +184,11 @@ fn only_reading_a_folders_contents_settles_its_conditions() {
     delta.issue(Path::new("C:\\w\\private"), denied("C:\\w\\private"));
     delta.issue(Path::new("C:\\w\\a.txt"), denied("C:\\w\\a.txt"));
     delta.issue(Path::new("C:\\w\\b\\c"), denied("C:\\w\\b\\c"));
-    // The folder's own metadata (a journal record): its condition stays.
     delta.upsert(Entry {
         is_dir: true,
         ..entry("C:\\w\\private")
     });
-    // A file's metadata is all there is to read of it.
     delta.upsert(entry("C:\\w\\a.txt"));
-    // A rescan settles everything under it.
     delta.rescanned(Path::new("C:\\w\\b"));
     let parts = delta.finish();
     assert_eq!(
@@ -237,7 +215,6 @@ fn delta_batches_match_sequential_application() {
         .iter()
         .map(|entry| entry.path.as_str())
         .collect();
-    // a.txt was created then removed with its parent: it must not come back.
     assert_eq!(paths, vec!["C:\\w-old\\d.txt", "C:\\w\\c.txt"]);
     assert_eq!(parts.removals, vec!["C:\\W".to_string()]);
     assert!(parts.path_issues.is_empty());

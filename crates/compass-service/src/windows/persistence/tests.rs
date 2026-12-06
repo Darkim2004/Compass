@@ -15,12 +15,6 @@ fn notes() -> Notes<'static> {
     }
 }
 
-/// A unit whose volume could not be told, and that cannot be parked,
-/// stays in the store (issue #39): nothing says it is gone. It stays
-/// through every save of the whole index, a scan's or a retry's after a
-/// failed write, though the live index does not hold it, with its
-/// entries, checkpoint and note, until it departs, which forgets it as
-/// before.
 #[test]
 fn a_unit_that_cannot_be_parked_is_kept_unless_it_departed() {
     let note = UnitNote {
@@ -35,7 +29,6 @@ fn a_unit_that_cannot_be_parked_is_kept_unless_it_departed() {
         next_usn: 64,
         renames: Vec::new(),
     };
-    // In memory: there is no folder to park in.
     let mut persistence = Persistence::new(Store::in_memory().unwrap());
     let units = UnitNotes::from([("e:".to_owned(), note.clone())]);
     persistence.save_for_test(
@@ -63,7 +56,6 @@ fn a_unit_that_cannot_be_parked_is_kept_unless_it_departed() {
     };
     assert_eq!(as_saved(&mut persistence), ["E:\\a.txt"]);
 
-    // A scan of another volume saves the whole index, without it.
     let other = UnitNotes::from([(
         "c:".to_owned(),
         UnitNote {
@@ -85,14 +77,12 @@ fn a_unit_that_cannot_be_parked_is_kept_unless_it_departed() {
     assert_eq!(as_saved(&mut persistence), ["C:\\b.txt", "E:\\a.txt"]);
     assert!(persistence.saved().unwrap().units.contains_key("c:"));
 
-    // So does the retry after a failed write, from the live index.
     persistence.fail("cannot persist index updates; will retry: test".into());
     persistence.failing.as_mut().unwrap().retry_at = Instant::now();
     persistence.retry_snapshot(&loading(), &mut [], |_, _| UnitNotes::new());
     assert!(!persistence.dirty());
     assert_eq!(as_saved(&mut persistence), ["E:\\a.txt"]);
 
-    // Gone: forgotten, and the next save does not bring it back.
     assert!(!persistence.park_unit("e:", &roots, &note, 1_800_000_000));
     assert!(!persistence.is_kept("e:"));
     assert!(persistence.saved().unwrap().units.is_empty());
@@ -108,11 +98,6 @@ fn a_unit_that_cannot_be_parked_is_kept_unless_it_departed() {
         .is_empty());
 }
 
-/// A kept unit that a journal follows again (resumed from where it was
-/// parked) is the live state's (issue #39): the next save, a retry
-/// after a failed write included, writes its live entries, names and
-/// position instead of leaving what was kept, so the saved position never
-/// runs ahead of what the store holds.
 #[test]
 fn a_kept_unit_followed_by_a_journal_is_saved_live() {
     let note = UnitNote {
@@ -170,9 +155,6 @@ fn a_kept_unit_followed_by_a_journal_is_saved_live() {
     assert_eq!(paths, ["E:\\new.txt"]);
 }
 
-/// Notes saved before the volume's identity was kept (issue #39) read as
-/// "not known", so an upgrade needs no rebuild; one with it keeps it,
-/// and none is written for a volume that has none.
 #[test]
 fn a_unit_note_without_a_volume_identity_reads_as_unknown() {
     let old: UnitNotes =
@@ -198,9 +180,6 @@ fn a_unit_note_without_a_volume_identity_reads_as_unknown() {
     assert_eq!(back, known);
 }
 
-/// A volume parked when it goes away leaves the store for a file of its
-/// own, is found again by its unit and journal, and comes back whole,
-/// with its note, when it is unparked; the file is then gone.
 #[test]
 fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
     let temp = TempDir::new();
@@ -217,7 +196,6 @@ fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
         },
         names: &names,
     };
-    // Who the volume was goes with it (issue #39).
     let note = UnitNote {
         scope: "d".into(),
         resumable: true,
@@ -260,9 +238,6 @@ fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
         guid: "\\\\?\\Volume{0000000e-0000-0000-0000-000000000000}\\".into(),
         serial: 0xe,
     };
-    // Found by its fingerprint from any letter (issue #39); not by its
-    // letter and journal alone, which only a file parked before
-    // fingerprints were kept is found by.
     assert!(persistence.find_parked("d:", 2, None, now).is_none());
     assert!(persistence
         .find_parked("d:", 2, Some(&other), now)
@@ -276,7 +251,6 @@ fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
     assert_eq!(parked.checkpoint.next_usn, 64);
 
     persistence.unpark(&parked, &roots, "d:", &note).unwrap();
-    // Kept until the resume is accepted, which deletes it.
     assert!(parked.path.exists());
     parked::remove(&parked.path);
     assert_eq!(stored(&mut persistence), ["C:\\a.txt", "D:\\w\\b.txt"]);
@@ -292,8 +266,6 @@ fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
         .unwrap();
     assert_eq!(back, ["D:\\w\\b.txt"]);
 
-    // Parked again, then back on F: (issue #39): under F:'s paths and
-    // key, with the note given, in place of what F: held.
     assert!(persistence.park_unit("d:", &roots, &note, now));
     let parked = persistence.find_parked("f:", 9, fingerprint, now).unwrap();
     let on_f = UnitNote {
@@ -314,15 +286,12 @@ fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
         .collect();
     assert_eq!(volumes, ["c:", "f:"]);
 
-    // Two files of one volume (one left from when it was parked from
-    // D:, say) say nothing: neither is found.
     assert!(persistence.park_unit("f:", &[PathBuf::from("F:\\")], &on_f, now));
     let folder = persistence.parked_folder().unwrap();
     let first = persistence.find_parked("f:", 7, fingerprint, now).unwrap();
     let older = folder.join(parked::file_name("d:", 2));
     std::fs::copy(&first.path, &older).unwrap();
     assert!(persistence.find_parked("f:", 7, fingerprint, now).is_none());
-    // Parked anew, it replaces what was parked of it before.
     persistence
         .unpark(&first, &[PathBuf::from("F:\\")], "f:", &on_f)
         .unwrap();
@@ -331,7 +300,6 @@ fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
     assert_eq!(left.len(), 1);
     assert_ne!(left[0].path, older);
 
-    // A failing store parks nothing, but still forgets the unit.
     assert!(persistence
         .unpark(&left[0], &[PathBuf::from("F:\\")], "f:", &on_f)
         .is_ok());
@@ -341,11 +309,6 @@ fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
     assert!(persistence.find_parked("f:", 7, fingerprint, now).is_none());
 }
 
-/// A saved unit that is not indexed any more is not in the index the
-/// start publishes, and leaves the store, so no rebuild is needed to
-/// drop it (issue #97). Here it could not be parked: it may not be
-/// resumed. One sharing paths with a unit indexed now waits for the
-/// rebuild.
 #[test]
 fn a_unit_not_indexed_any_more_is_never_published() {
     let temp = TempDir::new();
@@ -416,7 +379,6 @@ fn a_unit_not_indexed_any_more_is_never_published() {
         ["c:"]
     );
 
-    // The next start loads it without them from the store.
     drop(persistence);
     let again = loading();
     assert!(Persistence::at(path.clone()).load_into(
@@ -428,8 +390,6 @@ fn a_unit_not_indexed_any_more_is_never_published() {
     ));
     assert_eq!(published(&again), ["C:\\a.txt", "C:\\mnt\\vol\\c.txt"]);
 
-    // Its drive changed while the cache was read: nothing of it, and it
-    // is not resumed (issue #39).
     let changed = loading();
     let mut asked = resuming.clone();
     assert!(Persistence::at(path.clone()).load_into(
@@ -442,7 +402,6 @@ fn a_unit_not_indexed_any_more_is_never_published() {
     assert_eq!(published(&changed), Vec::<String>::new());
     assert!(asked.is_empty());
 
-    // Indexed but not resumed: nothing of it either (issue #39).
     let scanned = loading();
     assert!(Persistence::at(path).load_into(
         &scanned,
@@ -454,9 +413,6 @@ fn a_unit_not_indexed_any_more_is_never_published() {
     assert_eq!(published(&scanned), Vec::<String>::new());
 }
 
-/// Nothing is published of a unit the start does not resume (user
-/// decision, 2026-11-28, issue #39), whatever the store holds of it: it
-/// waits for its scan, and the store keeps it until then.
 #[test]
 fn nothing_is_published_of_a_unit_that_is_not_resumed() {
     let temp = TempDir::new();
@@ -467,7 +423,6 @@ fn nothing_is_published_of_a_unit_that_is_not_resumed() {
     assert!(persistence.load_into(&shared, &drive().0, &mut BTreeSet::new(), |_| true, || true));
     let state = shared.read().unwrap();
     assert_eq!(read_index(&state.index_cell()).len(), 0);
-    // Not loading any more, though.
     assert!(state.status().conditions.is_empty());
     drop(state);
     assert_eq!(
@@ -476,12 +431,10 @@ fn nothing_is_published_of_a_unit_that_is_not_resumed() {
     );
 }
 
-/// The units `drive` gives, as resumed.
 fn resumed() -> BTreeSet<String> {
     BTreeSet::from(["c:/".to_owned()])
 }
 
-/// `C:\` as the one unit, and a note saying it may be resumed.
 fn drive() -> (Vec<Unit>, UnitNotes) {
     let unit = Unit {
         key: "c:/".into(),
@@ -508,7 +461,6 @@ fn persist_warnings(shared: &SharedState) -> Vec<String> {
     shared.read().unwrap().status().warnings
 }
 
-/// The codes of the store's conditions in `shared`.
 fn store_codes(shared: &SharedState) -> Vec<String> {
     shared
         .read()
@@ -531,7 +483,6 @@ fn retries_back_off_and_a_lasting_failure_becomes_an_error() {
         PERSIST_RETRY_MAX.min(PERSIST_RETRY_FIRST * 16)
     );
     assert_eq!(retry_delay(u32::MAX), PERSIST_RETRY_MAX);
-    // At least a handful of attempts before a failure becomes an error.
     let attempts_before_escalation = (1..)
         .scan(Duration::ZERO, |elapsed, attempt| {
             *elapsed += retry_delay(attempt);
@@ -563,7 +514,6 @@ fn retries_back_off_and_a_lasting_failure_becomes_an_error() {
     };
     assert_eq!(severity(&shared), Some(compass_core::Severity::Warning));
 
-    // Failing for longer than the escalation threshold: an error.
     let since = Instant::now()
         .checked_sub(PERSIST_ESCALATION + Duration::from_secs(1))
         .unwrap();
@@ -571,7 +521,6 @@ fn retries_back_off_and_a_lasting_failure_becomes_an_error() {
     persistence.report(&mut shared.write().unwrap());
     assert_eq!(severity(&shared), Some(compass_core::Severity::Error));
 
-    // A save that succeeds clears it.
     persistence
         .replace_all(&SearchIndex::default(), &mut [], &notes())
         .unwrap();
@@ -601,7 +550,6 @@ fn a_corrupt_cache_is_set_aside_and_rebuilt() {
     let path = dir.0.join("index.db");
     let bad = with_suffix(&path, ".bad");
     std::fs::write(&path, vec![0x5a; 8192]).unwrap();
-    // An earlier quarantined file is replaced, not accumulated.
     std::fs::write(&bad, b"older").unwrap();
     std::fs::write(with_suffix(&path, "-wal"), b"stale log").unwrap();
 
@@ -613,8 +561,6 @@ fn a_corrupt_cache_is_set_aside_and_rebuilt() {
     assert_eq!(store_codes(&shared), [code::STORE_CORRUPT]);
     assert_eq!(std::fs::read(&bad).unwrap(), vec![0x5a; 8192]);
 
-    // The new database works and is the one a later start loads. Once
-    // it holds the whole index, the database is rebuilt.
     persistence
         .replace_all(
             &SearchIndex::new(vec![entry("C:\\a\\fresh.txt")]),
@@ -641,7 +587,6 @@ fn a_cache_from_a_newer_version_is_set_aside_and_rebuilt() {
     let dir = TempDir::new();
     let path = dir.0.join("index.db");
     save(&path, &[entry("C:\\a\\from-the-future.txt")]);
-    // What a downgrade finds: a schema version this build does not know.
     mark_as_newer_schema(&path);
 
     let shared = loading();
@@ -660,12 +605,7 @@ fn a_cache_from_a_newer_version_is_set_aside_and_rebuilt() {
         .unwrap();
 }
 
-/// Raise the schema version in the database header (`PRAGMA
-/// user_version` is the big-endian integer at offset 60), as a newer
-/// Compass would have.
 fn mark_as_newer_schema(path: &Path) {
-    // Closing the last connection folds the write-ahead log into the
-    // file and removes it.
     drop(Store::open(path).unwrap());
     assert!(!with_suffix(path, "-wal").exists());
     let mut bytes = std::fs::read(path).unwrap();
@@ -677,8 +617,6 @@ fn mark_as_newer_schema(path: &Path) {
 #[test]
 fn a_cache_that_cannot_be_opened_for_other_reasons_is_left_alone_and_retried() {
     let dir = TempDir::new();
-    // A directory in the database's place: opening fails, but not
-    // because of anything a rebuild would fix.
     let path = dir.0.join("index.db");
     std::fs::create_dir(&path).unwrap();
     std::fs::write(path.join("keep.txt"), b"untouched").unwrap();
@@ -693,13 +631,11 @@ fn a_cache_that_cannot_be_opened_for_other_reasons_is_left_alone_and_retried() {
     assert!(!with_suffix(&path, ".bad").exists());
     assert!(persistence.dirty());
 
-    // The index works from memory meanwhile.
     let mut delta = Delta::default();
     delta.upsert(entry("C:\\a\\live.txt"));
     commit_delta(&shared, &mut persistence, delta, &mut [], &[]);
     assert_eq!(shared.read().unwrap().status().indexed_entries, 1);
 
-    // Once the obstacle is gone, the retry writes the whole index.
     std::fs::remove_dir_all(&path).unwrap();
     persistence.failing.as_mut().unwrap().retry_at = Instant::now();
     persistence.retry_snapshot(&shared, &mut [], |_, _| UnitNotes::new());
@@ -749,8 +685,6 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
         [denied("C:\\a\\private")]
     );
 
-    // A delta that is denied a path saves it, and does not mark the
-    // saved unit as not to be resumed from.
     let mut delta = Delta::default();
     delta.issue(Path::new("C:\\a\\locked"), denied("C:\\a\\locked"));
     commit_delta(&shared, &mut persistence, delta, &mut [], &units);
@@ -759,7 +693,6 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
         persistence.saved().unwrap().recovery,
         [denied("C:\\a\\locked"), denied("C:\\a\\private")]
     );
-    // Any other failure does.
     let mut delta = Delta::default();
     delta.issue(
         Path::new("C:\\a\\busy"),
@@ -767,7 +700,6 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
     );
     commit_delta(&shared, &mut persistence, delta, &mut [], &units);
     assert!(!resumable(&mut persistence));
-    // A path on no unit marks every unit.
     persistence
         .units
         .as_mut()
@@ -783,8 +715,6 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
     commit_delta(&shared, &mut persistence, delta, &mut [], &units);
     assert!(!resumable(&mut persistence));
 
-    // The folder's own metadata read again (a journal record about it):
-    // what is in it was not, so it stays, live and saved (issue #51).
     let folder = Entry {
         is_dir: true,
         ..entry("C:\\a\\locked")
@@ -798,8 +728,6 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
     );
     assert_eq!(shared.read().unwrap().recovery(), [denied("C:\\a\\locked")]);
 
-    // Read at last (as a retry would): the path leaves the recovery
-    // state, live and saved.
     let mut delta = Delta::default();
     delta.rescanned(Path::new("C:\\a\\locked"));
     delta.upsert(folder);
@@ -811,7 +739,6 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
     assert!(shared.read().unwrap().recovery().is_empty());
     drop(persistence);
 
-    // What a later start restores.
     let reloaded = loading();
     let mut persistence = Persistence::at(path);
     let mut resuming = units.iter().map(|unit| unit.key.clone()).collect();
@@ -873,7 +800,6 @@ fn a_stop_request_ends_the_load_without_publishing() {
             false
         }
     ));
-    // Stopped by the load itself, not only before publishing.
     assert_eq!(checks, 1);
     let status = shared.read().unwrap().status();
     assert_eq!(status.indexed_entries, 0);

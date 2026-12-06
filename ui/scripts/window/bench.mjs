@@ -1,7 +1,3 @@
-// Keystroke-to-paint in the real window: typing traces replayed through the
-// page's own change handler (`window.__compass.replay`); each sample ends
-// when the reply is painted. `node bench.mjs`, after `start.ps1 -Pipe <the
-// pipe of a host with a real index>` (docs/BENCHMARKS.md).
 import { connect, sleep } from './lib.mjs'
 
 const p = await connect()
@@ -25,7 +21,6 @@ for (let round = 0; round < REPEATS; round++) {
   for (const [name, texts] of Object.entries(traces)) {
     await p.eval(`window.__compass.replay([''])`)
     const result = await p.eval(`window.__compass.replay(${JSON.stringify(texts)})`)
-    // The first round warms the file cache and the icon cache.
     if (round > 0) for (const sample of result) samples.push({ trace: name, ...sample })
   }
 }
@@ -49,7 +44,6 @@ const statuses = {}
 for (const s of samples) statuses[s.status] = (statuses[s.status] ?? 0) + 1
 console.log('statuses', JSON.stringify(statuses))
 
-// Typing faster than the replies: 7 keystrokes 15 ms apart, latest wins.
 const bursts = []
 for (let round = 0; round < 6; round++) {
   await p.eval(`window.__compass.replay([''])`)

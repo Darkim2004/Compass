@@ -50,7 +50,6 @@ fn lines_carry_the_level_and_any_code() {
     let text = std::fs::read_to_string(dir.0.join("compass-ui.log")).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 3);
-    // `2026-11-16 10:00:01.123 ` is 24 characters.
     assert_eq!(&lines[0][24..], "INFO  started");
     assert_eq!(&lines[1][24..], "FATAL host.pipe cannot create the pipe");
     assert_eq!(

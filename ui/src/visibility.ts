@@ -1,17 +1,9 @@
-// Tells elements inside a scrolling container when they first become visible
-// in it, so rows start native icon loads only once they can be seen.
-
 import { createContext } from 'react'
 
 export interface Visibility {
-  /** Calls `onVisible` once, when `element` first intersects the root. The result stops watching. */
   watch(element: Element, onVisible: () => void): () => void
 }
 
-/**
- * A watcher whose root is set later (from the container's ref callback);
- * elements watched before that wait for it.
- */
 export function createVisibility(): Visibility & { setRoot(root: Element | null): void } {
   const callbacks = new Map<Element, () => void>()
   let observer: IntersectionObserver | null = null
@@ -47,5 +39,4 @@ export function createVisibility(): Visibility & { setRoot(root: Element | null)
   }
 }
 
-/** The watcher of the list the component is in; null outside a list. */
 export const VisibilityContext = createContext<Visibility | null>(null)

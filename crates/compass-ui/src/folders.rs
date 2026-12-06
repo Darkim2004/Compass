@@ -1,26 +1,11 @@
-//! The subfolders of a folder, for completing `:in` (issue #62).
-//!
-//! Listing a folder touches the file system, and a network drive can hang
-//! for tens of seconds, so the caller never does it: one worker thread lists,
-//! and `subfolders` waits only as long as it is told. A listing that is late
-//! keeps running and is cached when done, so the next keystroke finds it.
-//!
-//! The worker lists one folder at a time. While it is busy only the newest
-//! request is kept, as `search::Searcher` does for searches: a person typing
-//! ahead of a slow folder costs one listing, not one per keystroke.
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// The most names returned for one folder.
 const MAX_NAMES: usize = 500;
-/// How long a listing is reused.
 const TTL: Duration = Duration::from_secs(10);
-/// How many folders are remembered; the oldest listing goes first.
 const CACHE_SIZE: usize = 32;
 
-/// A folder's listing, or `None` when it could not be read.
 type Listing = Option<Vec<String>>;
 
 struct Cached {
@@ -31,19 +16,14 @@ struct Cached {
 
 #[derive(Default)]
 struct State {
-    /// The newest folder asked for and not yet started.
     waiting: Option<String>,
-    /// The folder the worker is listing now.
     running: Option<String>,
-    /// Oldest first.
     cache: VecDeque<Cached>,
 }
 
 struct Shared {
     state: Mutex<State>,
-    /// A folder is waiting for the worker.
     requested: Condvar,
-    /// A listing was added to the cache.
     listed: Condvar,
     ttl: Duration,
     list: Box<dyn Fn(&str) -> Listing + Send + Sync>,
@@ -55,8 +35,6 @@ impl Shared {
     }
 }
 
-/// Lists subfolders on one background thread, with a small cache. Cloning
-/// gives another handle to the same worker and cache.
 #[derive(Clone)]
 pub struct Folders {
     shared: Arc<Shared>,
@@ -79,7 +57,6 @@ impl Folders {
             list: Box::new(list),
         });
         let worker = Arc::clone(&shared);
-        // The worker lives as long as the process, like the window.
         std::thread::Builder::new()
             .name("folders".into())
             .spawn(move || loop {
@@ -115,14 +92,6 @@ impl Folders {
         Ok(Self { shared })
     }
 
-    /// The names of the subfolders of `parent` (an absolute folder path,
-    /// with or without a trailing separator), sorted without regard to case,
-    /// at most 500.
-    ///
-    /// Waits at most `wait` for a listing that is not cached. `None` when it
-    /// is not ready in time (it keeps running and is cached when done), when
-    /// the folder cannot be read, or when the worker is busy with another
-    /// folder and this request is replaced by a newer one.
     pub fn subfolders(&self, parent: &str, wait: Duration) -> Option<Vec<String>> {
         let parent = folder_path(parent);
         let deadline = Instant::now().checked_add(wait);
@@ -159,9 +128,6 @@ impl Folders {
     }
 }
 
-/// `parent` as the folder to list: without a trailing separator, which would
-/// make `C:\a` and `C:\a\` two cache entries, except for a root (`C:\`,
-/// `/`), where it names the folder.
 fn folder_path(parent: &str) -> String {
     let trimmed = parent.trim_end_matches(['/', '\\']);
     if trimmed.is_empty() || trimmed.ends_with(':') {
@@ -171,9 +137,6 @@ fn folder_path(parent: &str) -> String {
     }
 }
 
-/// The names of the folders in `parent`, or `None` if it cannot be read. An
-/// entry that cannot be read is left out; a link counts as a folder when it
-/// leads to one.
 fn list_subfolders(parent: &str) -> Listing {
     let mut names: Vec<String> = std::fs::read_dir(parent)
         .ok()?

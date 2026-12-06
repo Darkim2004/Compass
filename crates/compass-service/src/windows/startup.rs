@@ -1,18 +1,3 @@
-//! The launcher's start-at-login entry: one value in a user's
-//! `Software\Microsoft\Windows\CurrentVersion\Run`.
-//!
-//! The launcher writes it for its own user only, never under `HKLM`, so
-//! there is no machine-wide autostart and each user keeps their own choice.
-//! The value is named after the launcher's identifier, so another program's
-//! entry is never taken for it, and its command quotes the executable's
-//! path. Switching the entry off in Task Manager or Settings > Apps > Startup
-//! writes `StartupApproved\Run`, which enabling leaves alone: the user's
-//! choice there wins over the settings file.
-//!
-//! When the programs are removed, the entry is removed from every user hive
-//! Windows has loaded (signed-in users) where it starts the executable being
-//! removed. Profiles that are not loaded are never opened.
-
 use super::scope::path_eq;
 use super::wide;
 use anyhow::{bail, Result};
@@ -24,26 +9,18 @@ use windows_sys::Win32::System::Registry::{
     REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
 };
 
-/// The launcher's identifier (`identifier` in its `tauri.conf.json`), also
-/// its AppUserModelID and the name of its WebView2 data folder.
 pub const LAUNCHER_ID: &str = "dev.compass.launcher";
-/// Name of the entry's value: the launcher's identifier.
 pub const VALUE_NAME: &str = LAUNCHER_ID;
-/// Argument the entry passes, so the launcher starts hidden in the tray.
 pub const HIDDEN_ARGUMENT: &str = "--hidden";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-/// The launcher's executable, in the install directory.
 pub const LAUNCHER_EXECUTABLE: &str = "compass-ui.exe";
 
-/// The entry's command for `exe`.
 fn command(exe: &Path) -> String {
     format!("\"{}\" {HIDDEN_ARGUMENT}", exe.display())
 }
 
-/// The executable an entry's command starts: the quoted first token, or the
-/// whole command without a trailing `--hidden` when it is not quoted.
 fn target(command: &str) -> &str {
     let command = command.trim();
     match command.strip_prefix('"') {
@@ -54,30 +31,20 @@ fn target(command: &str) -> &str {
     }
 }
 
-/// Make the current user's entry start `exe` when `enabled`, or remove it
-/// (and Task Manager's record of it) when not. Returns whether anything
-/// changed.
 pub fn sync_current_user(exe: &Path, enabled: bool) -> Result<bool> {
     sync(HKEY_CURRENT_USER, "", exe, enabled)
 }
 
-/// What `remove_for_loaded_users` did.
 #[derive(Debug, Default)]
 pub struct Removal {
-    /// Hives the entry was removed from.
     pub removed: usize,
-    /// Hives that could not be read or changed, each with the reason.
     pub failures: Vec<String>,
 }
 
-/// Remove the entry from every user hive Windows has loaded (signed-in
-/// users, and accounts whose profile a service holds) where it starts `exe`.
-/// An entry that starts anything else is kept.
 pub fn remove_for_loaded_users(exe: &Path) -> Result<Removal> {
     remove_under(HKEY_USERS, "", exe)
 }
 
-/// `sync` on the user hive at `root\base` (the current user: `HKCU`, "").
 fn sync(root: HKEY, base: &str, exe: &Path, enabled: bool) -> Result<bool> {
     let run = join(base, RUN_KEY);
     let current = read_string(root, &run, VALUE_NAME)?;
@@ -94,12 +61,9 @@ fn sync(root: HKEY, base: &str, exe: &Path, enabled: bool) -> Result<bool> {
     Ok(removed || forgotten)
 }
 
-/// `remove_for_loaded_users` over the hives that are subkeys of
-/// `root\base` (`HKEY_USERS` in use; a scratch key in the tests).
 fn remove_under(root: HKEY, base: &str, exe: &Path) -> Result<Removal> {
     let mut removal = Removal::default();
     for hive in subkeys(root, base)? {
-        // `<SID>_Classes` is the user's class registration, not a profile.
         if hive.ends_with("_Classes") {
             continue;
         }
@@ -134,8 +98,6 @@ fn os_error(status: u32) -> std::io::Error {
     std::io::Error::from_raw_os_error(status as i32)
 }
 
-/// The string value `name` of `root\key`, or `None` when the key or the
-/// value is missing.
 pub(super) fn read_string(root: HKEY, key: &str, name: &str) -> Result<Option<String>> {
     let (key_wide, name_wide) = (wide(key), wide(name));
     let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
@@ -175,7 +137,6 @@ pub(super) fn read_string(root: HKEY, key: &str, name: &str) -> Result<Option<St
     Ok(Some(String::from_utf16_lossy(&buffer)))
 }
 
-/// Set the string value `name` of `root\key`, creating the key if needed.
 fn write_string(root: HKEY, key: &str, name: &str, value: &str) -> Result<()> {
     let mut opened: HKEY = std::ptr::null_mut();
     let status = unsafe {
@@ -212,7 +173,6 @@ fn write_string(root: HKEY, key: &str, name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Delete the value `name` of `root\key`. Returns whether it existed.
 fn delete_value(root: HKEY, key: &str, name: &str) -> Result<bool> {
     let status = unsafe { RegDeleteKeyValueW(root, wide(key).as_ptr(), wide(name).as_ptr()) };
     match status {
@@ -222,7 +182,6 @@ fn delete_value(root: HKEY, key: &str, name: &str) -> Result<bool> {
     }
 }
 
-/// The names of the subkeys of `root\key` (`root` itself when `key` is "").
 fn subkeys(root: HKEY, key: &str) -> Result<Vec<String>> {
     let mut opened: HKEY = std::ptr::null_mut();
     let status = unsafe {
@@ -238,7 +197,6 @@ fn subkeys(root: HKEY, key: &str) -> Result<Vec<String>> {
         bail!("open {key}: {}", os_error(status));
     }
     let mut names = Vec::new();
-    // A registry key name is at most 255 characters.
     let mut buffer = [0u16; 256];
     let mut index = 0;
     let result = loop {

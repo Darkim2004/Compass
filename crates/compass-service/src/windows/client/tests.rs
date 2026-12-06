@@ -7,8 +7,6 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 
-/// A pipe server that accepts one client, reads nothing and never
-/// replies, holding the connection until `release` is dropped.
 fn silent_server(name: &str) -> std::sync::mpsc::Sender<()> {
     let wide_name = wide(name);
     let pipe = unsafe {
@@ -78,8 +76,6 @@ fn the_idle_limit_also_ends_a_request_to_a_silent_service() {
 
 #[test]
 fn a_total_deadline_includes_the_wait_for_a_free_instance() {
-    // The only instance is held by another client, so every attempt
-    // finds the pipe busy; without a total deadline this waits 5 s.
     let name = test_pipe_name();
     let release = silent_server(&name);
     let holder = open_pipe_client(&name).unwrap();
@@ -114,7 +110,6 @@ fn a_timed_request_still_gets_a_prompt_reply() {
     stop_test_server(&name, &stop, server);
 }
 
-/// A total limit whose deadline has passed.
 fn expired() -> Limit {
     Limit::Total {
         at: Instant::now() - Duration::from_millis(1),
@@ -138,14 +133,12 @@ fn past_the_deadline_nothing_is_read_or_written_even_when_it_could_be() {
         .unwrap()
     };
 
-    // A write the pipe would accept at once.
     let mut stream = open();
     stream.limit = expired();
     let error = write_request(&mut stream, &Request::Status).unwrap_err();
     assert!(format!("{error:#}").contains("in time"), "{error:#}");
     drop(stream);
 
-    // A reply already waiting in the pipe.
     let mut stream = open();
     write_request(&mut stream, &Request::Status).unwrap();
     std::thread::sleep(Duration::from_millis(300));

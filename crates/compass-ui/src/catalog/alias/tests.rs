@@ -1,6 +1,5 @@
 use super::*;
 
-/// A reparse buffer as `FSCTL_GET_REPARSE_POINT` returns it.
 fn buffer(tag: u32, version: u32, strings: &[&str]) -> Vec<u8> {
     let mut data = version.to_le_bytes().to_vec();
     for text in strings {

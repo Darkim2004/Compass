@@ -15,7 +15,6 @@ fn parsed(text: &str) -> Parsed {
     parse(text, &context(), false)
 }
 
-/// The request `text` sends, or a panic saying what it planned instead.
 fn request(text: &str) -> SearchRequest {
     match parsed(text).plan {
         Plan::Search { request, .. } => *request,
@@ -50,7 +49,6 @@ fn plain_text_is_a_ranked_fuzzy_request_for_everything() {
         panic!();
     };
     assert!(!request.fuzzy && apps);
-    // A wildcard steps fuzzy aside, as in the CLI.
     assert!(!request_of("*.rs").fuzzy);
     assert_eq!(parsed("").plan, Plan::Nothing);
     assert_eq!(parsed("  \t ").plan, Plan::Nothing);
@@ -120,16 +118,13 @@ fn flags_take_both_forms_and_every_alias() {
 fn the_query_is_what_is_left() {
     assert_eq!(query("report :type pdf final"), Some("report final".into()));
     assert_eq!(query(":type pdf  report"), Some("report".into()));
-    // Quoted text is literal, flags included.
     assert_eq!(query("\":type\""), Some(":type".into()));
     assert_eq!(query("\"my file\" :type pdf"), Some("my file".into()));
     assert_eq!(query("\"a\"b"), Some("ab".into()));
-    // Unknown names stay text.
     assert_eq!(query("C:\\x"), Some("C:\\x".into()));
     assert_eq!(query(":)"), Some(":)".into()));
     assert_eq!(query("-v"), Some("-v".into()));
     assert_eq!(query("a :: b"), Some("a :: b".into()));
-    // A filter alone searches.
     let only = request(":type pdf");
     assert_eq!((only.query, only.fuzzy), (None, false));
 }
@@ -141,11 +136,9 @@ fn quoted_values_and_literal_backslashes() {
         Some("C:\\My Files")
     );
     assert_eq!(request(":path \":type\" x").path.as_deref(), Some(":type"));
-    // `:type` is a flag, so it is not `:in`'s value without quotes.
     let flags = parsed(":in :type pdf").flags;
     assert!(flags[0].draft && flags[0].problem.is_none());
     assert_eq!(request(":path \"a\\b\"").path.as_deref(), Some("a\\b"));
-    // A quote still open is a value being typed.
     assert_eq!(
         request(":in \"C:\\My Fi").under.as_deref(),
         Some("C:\\My Fi")
@@ -181,7 +174,6 @@ fn chips_read_back_as_the_same_flag() {
 
 #[test]
 fn switches_and_fuzzy() {
-    // `:exact` turns fuzzy off, whatever asked for it.
     assert!(!request("report :exact").fuzzy);
     assert!(!request("report :exact :fuzzy").fuzzy);
     let off = Context {
@@ -196,7 +188,6 @@ fn switches_and_fuzzy() {
     assert!(!fuzzy("report :no-fuzzy", &context()));
     assert!(fuzzy("report", &context()));
     assert!(!fuzzy("report", &off));
-    // An explicit fuzzy is refused where the core refuses it.
     assert!(matches!(parsed("*.rs :fuzzy").plan, Plan::Invalid(_)));
 }
 
@@ -227,7 +218,6 @@ fn repeated_flags() {
         .iter()
         .all(|note| note.code == code::QUERY_FLAG_REPEATED
             && note.severity == compass_core::Severity::Info));
-    // List flags combine, without a note.
     let lists = parsed(":type pdf :type docx,md :attr hidden :attr !system");
     let Plan::Search {
         request: listed, ..
@@ -238,8 +228,6 @@ fn repeated_flags() {
     assert_eq!(listed.extensions, ["pdf", "docx", "md"]);
     assert_eq!(listed.attributes, ["hidden", "!system"]);
     assert!(lists.notes.is_empty());
-    // A repeated `:kind` resolves to its last value before the category
-    // gives extensions.
     assert_eq!(
         request(":kind dir :kind image").extensions,
         Category::Image.extensions()
@@ -264,7 +252,6 @@ fn a_category_and_types_intersect_and_an_empty_one_sends_nothing() {
         none.notes[0].message,
         "The type pdf is not in the image category, so nothing can match."
     );
-    // Never `extensions: []` for that: it would mean any extension.
     assert_eq!(parsed(":type pdf :kind image").plan, Plan::NoMatch);
 }
 
@@ -291,9 +278,7 @@ fn drafts_are_left_out_until_finished() {
             "{text}"
         );
     }
-    // A quoted prefix is text.
     assert_eq!(query("\":typ\""), Some(":typ".into()));
-    // A value flag without its value is quiet, finished or not.
     for text in ["report :type", "report :type ", "report :in  "] {
         let result = parsed(text);
         assert_eq!(
@@ -306,7 +291,6 @@ fn drafts_are_left_out_until_finished() {
         );
         assert_eq!(result.flags[0].problem, None);
     }
-    // A value not yet valid, while it is the word being typed.
     let typing = parsed("report :modified >=2026-");
     assert_eq!(
         typing.plan,
@@ -321,7 +305,6 @@ fn drafts_are_left_out_until_finished() {
         .as_deref()
         .unwrap()
         .starts_with(":modified >=2026-:"));
-    // Finished by a space, or settled by a pause: now an error.
     assert!(matches!(
         parsed("report :modified >=2026- ").plan,
         Plan::Invalid(_)
@@ -335,7 +318,6 @@ fn drafts_are_left_out_until_finished() {
         parse("report :typ", &context(), true).plan,
         Plan::Invalid(_)
     ));
-    // A draft alone leaves nothing to search for.
     assert_eq!(parsed(":typ").plan, Plan::Nothing);
 }
 
@@ -357,7 +339,6 @@ fn invalid_values_are_refused_with_the_cores_message() {
         ":in takes a full folder path, such as C:\\Work or ~\\Work"
     );
     assert!(invalid("x :type , y").contains("needs a value"));
-    // The first problem is the one shown.
     assert!(invalid("x :size >1XB :kind pdf y").starts_with(":size"));
     let homeless = Context {
         home: None,
@@ -417,7 +398,6 @@ fn which_filters_keep_the_apps() {
     assert_eq!(request(":kind app").extensions, Category::App.extensions());
 }
 
-/// Whatever is typed, a planned request passes the core's validation.
 #[test]
 fn every_built_request_passes_the_core_validation() {
     let index = SearchIndex::new(Vec::new());
@@ -529,14 +509,12 @@ fn the_end_of_the_text_is_completed_as_a_name_or_a_value() {
 #[test]
 fn the_page_gets_utf16_spans_and_a_key_per_request() {
     let view = |text: &str| View::new(text, parsed(text), None);
-    // `é` is one UTF-16 unit and two bytes; `😀` two units, four bytes.
     let text = "caf\u{e9} \u{1f600} :type pdf";
     let shown = view(text);
     assert_eq!((shown.flags[0].start, shown.flags[0].end), (8, 17));
     let ViewPlan::Search { key } = shown.plan else {
         panic!();
     };
-    // A draft or white space sends the same request: the same key.
     for same in [
         "caf\u{e9} \u{1f600} :type pdf ",
         "caf\u{e9} \u{1f600} :type pdf :typ",

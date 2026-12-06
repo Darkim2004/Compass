@@ -1,38 +1,19 @@
-//! The launcher's settings: `%APPDATA%\Compass\ui-settings.json`, in the
-//! user's profile and written by the launcher itself (never by the service).
-//! A missing file is created with the defaults, so "Open settings file" has
-//! something to open; a missing or invalid field takes its default, and an
-//! unreadable file leaves every default in place and says why.
-
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Hotkeys tried, in order, after the configured one cannot be registered.
 pub const FALLBACK_HOTKEYS: [&str; 2] = ["Win+Alt+Space", "Ctrl+Alt+Space"];
 
-/// The most results the launcher asks for. The list is plain DOM, not
-/// virtualized, so a larger reply would only make it slow.
 pub const MAX_LIMIT: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    /// The shortcut that shows the window, as `Alt+Space` or `Ctrl+Shift+K`.
     pub hotkey: String,
-    /// `system`, `light` or `dark`.
     pub theme: Theme,
-    /// Results asked of the service per search, 1 to `MAX_LIMIT` (200).
     pub limit: usize,
-    /// Start the launcher at login (an installed copy only).
     pub autostart: bool,
-    /// Tolerate typos in plain query text of 3 characters or more.
     pub fuzzy: bool,
-    /// Remember the flag values used, to offer them first. Off, nothing is
-    /// recorded or read; the history file is left alone.
     pub history: bool,
-    /// Check for a new version at startup and daily (an installed copy
-    /// only), download it and offer it from the tray. Off, only the tray's
-    /// "Check for updates" looks.
     pub updates: bool,
 }
 
@@ -60,7 +41,6 @@ pub enum Theme {
 }
 
 impl Theme {
-    /// The theme to force, or `None` to follow Windows.
     pub fn forced(self) -> Option<&'static str> {
         match self {
             Theme::System => None,
@@ -70,12 +50,10 @@ impl Theme {
     }
 }
 
-/// Where the settings live: `<APPDATA>\Compass\ui-settings.json`.
 pub fn path(app_data: &Path) -> PathBuf {
     app_data.join("Compass").join("ui-settings.json")
 }
 
-/// The settings, and a problem to report if they could not all be read.
 pub fn load(path: &Path) -> (Settings, Option<String>) {
     match std::fs::read_to_string(path) {
         Ok(text) => parse(&text).unwrap_or_else(|problem| {
@@ -98,8 +76,6 @@ pub fn load(path: &Path) -> (Settings, Option<String>) {
     }
 }
 
-/// Parse a settings file. A field with an invalid value takes its default
-/// and is reported; a file that is not a JSON object is an error.
 fn parse(text: &str) -> Result<(Settings, Option<String>), String> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
     let serde_json::Value::Object(fields) = value else {
@@ -145,8 +121,6 @@ pub fn write(path: &Path, settings: &Settings) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A hotkey in the form the global-shortcut parser takes: `Win` (and
-/// `Windows`, `Meta`) become `Super`, spaces around `+` are dropped.
 pub fn hotkey_for_parser(hotkey: &str) -> String {
     hotkey
         .split('+')
@@ -161,7 +135,6 @@ pub fn hotkey_for_parser(hotkey: &str) -> String {
         .join("+")
 }
 
-/// The configured hotkey, then the fallbacks, without repeats.
 pub fn hotkey_candidates(configured: &str) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     for hotkey in std::iter::once(configured).chain(FALLBACK_HOTKEYS) {
@@ -176,8 +149,6 @@ pub fn hotkey_candidates(configured: &str) -> Vec<String> {
     candidates
 }
 
-/// Whether `executable` lies under one of `installed_in` (compared without
-/// regard to ASCII case, as Windows paths are).
 pub fn is_installed(executable: &Path, installed_in: &[PathBuf]) -> bool {
     let folded = |path: &Path| {
         path.components()

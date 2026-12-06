@@ -4,12 +4,9 @@
   --text: #1a1a1a;
   --text-muted: rgba(26, 26, 26, 0.72);
   --text-faint: rgba(26, 26, 26, 0.64);
-  /* Translucent tint laid over the DWM Acrylic backdrop. */
   --surface-tint: rgba(255, 255, 255, 0.55);
-  /* Used instead of the tint when there is no backdrop (Windows 10). */
   --surface-solid: #f3f3f3;
   --selection: rgba(0, 0, 0, 0.07);
-  /* The selected row's bar: the faintest that keeps 3:1 against the row and its tint. */
   --selection-edge: rgba(26, 26, 26, 0.55);
   --chip: rgba(0, 0, 0, 0.06);
   --border: rgba(0, 0, 0, 0.1);
@@ -20,12 +17,10 @@
   --error-surface: rgba(176, 38, 28, 0.06);
   --error-border: rgba(176, 38, 28, 0.22);
   --alert-badge: rgba(0, 0, 0, 0.06);
-  /* The footer's slight vertical gradient, laid over the window surface. */
   --footer-top: rgba(0, 0, 0, 0.015);
   --footer-bottom: rgba(0, 0, 0, 0.045);
   --scrollbar: rgba(0, 0, 0, 0.18);
   --scrollbar-hover: rgba(0, 0, 0, 0.32);
-  /* The inside of the bar's compass: the dark bar's colour, so the icon looks as it does there (issue #76). */
   --compass-dial: #202020;
 }
 
@@ -55,7 +50,6 @@
   }
 }
 
-/* An explicit theme (set from the settings file) wins over the media query. */
 :root[data-theme="light"] {
   --text: #1a1a1a;
   --text-muted: rgba(26, 26, 26, 0.72);
@@ -104,7 +98,6 @@
   --compass-dial: none;
 }
 
-/* Tokens are referenced with var() so the theme overrides above take effect at runtime. */
 @theme inline {
   --color-text: var(--text);
   --color-muted: var(--text-muted);
@@ -121,14 +114,13 @@
   --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
 
-  /* Layout numbers of the Rust <-> page contract (Rust sizes the window from the same ones). */
+  /* Shared with layout.rs, which sizes the window from the same numbers. */
   --spacing-bar: 56px;
   --spacing-row: 40px;
   --spacing-footer: 40px;
   --spacing-window: 680px;
-  /* A flag chip in the bar (issue #61); inside the bar, so the window's sizes do not change. */
   --spacing-chip: 28px;
-  /* The fatal screen below the bar (issue #21): `ALERT_BODY_HEIGHT` in layout.rs. */
+  /* ALERT_BODY_HEIGHT in layout.rs. */
   --spacing-alert: 216px;
 }
 
@@ -137,10 +129,9 @@ body,
 #root {
   margin: 0;
   height: 100%;
-  background: transparent; /* the Acrylic backdrop shows through */
+  background: transparent;
 }
 
-/* No backdrop available: paint a solid surface instead. */
 html.no-backdrop,
 html.no-backdrop body,
 html.no-backdrop #root {
@@ -156,11 +147,6 @@ body {
 }
 
 @layer components {
-  /*
-   * Inner elements only (row highlight, gear button, keycaps); the window's
-   * corner is the native one. `--r` is the plain radius; a squircle needs a
-   * larger one to look as round.
-   */
   .squircle {
     border-radius: var(--r, 8px);
   }
@@ -172,7 +158,7 @@ body {
     }
   }
 
-  /* A CSS fill wins over the SVG's own `fill="none"`. */
+  /* A CSS fill wins over the SVG's own fill="none". */
   .compass-dial {
     fill: var(--compass-dial);
   }
@@ -181,18 +167,10 @@ body {
     background-image: linear-gradient(to bottom, var(--footer-top), var(--footer-bottom));
   }
 
-  /*
-   * No native scrollbar: it would take its width from the rows and move their
-   * right column. ResultList draws a thumb over the rows' margin instead.
-   */
   .results-scroll {
     scrollbar-width: none;
   }
 
-  /*
-   * The chip popover scrolls when it holds more than the window's height:
-   * a thin thumb, no arrows, so its hidden end has a visible cue.
-   */
   .popover-scroll {
     overscroll-behavior: contain;
   }
@@ -210,20 +188,10 @@ body {
     display: none;
   }
 
-  /*
-   * The selected row's bar at its leading edge (issue #69): the tint alone is
-   * 1.2-1.3:1 against the other rows. High contrast mode drops backgrounds,
-   * the tint included, so there the bar takes the system's Highlight.
-   */
   .selection-bar {
     background: var(--selection-edge);
   }
 
-  /*
-   * One bar for the list, which travels to the selected row (ResultList);
-   * the row's tint changes at once. It jumps instead (`data-jump`) when the
-   * rows are replaced or a selection appears.
-   */
   .selection-slide {
     transition: translate 150ms cubic-bezier(0.2, 0, 0, 1);
   }
@@ -239,12 +207,6 @@ body {
     }
   }
 
-  /*
-   * Past their share of the bar the older chips collapse into "+N"
-   * (SearchBar); shown in full, the chips scroll sideways without a
-   * scrollbar, and an edge with chips past it fades out (`--fade-start`,
-   * `--fade-end`), so they are not hidden without a cue.
-   */
   .chip-row {
     scrollbar-width: none;
     mask-image: linear-gradient(
@@ -256,12 +218,6 @@ body {
     );
   }
 
-  /*
-   * The window grows over the page in 150 ms (resize.rs) and the content
-   * below the bar fades and drops in from it: the results as long as the
-   * window, so that neither finishes first; the rarer fatal screen, calmer,
-   * in 200 ms.
-   */
   .expand-in {
     animation: expand-in 150ms ease-out;
   }
@@ -270,11 +226,6 @@ body {
     animation: alert-in 200ms ease-out;
   }
 
-  /*
-   * Collapsing, the window's edge sweeps up over what it showed in 150 ms
-   * (resize.rs) while that fades out (App.tsx); typing again first brings
-   * the live view back from wherever the fade had got to.
-   */
   .collapse-out {
     opacity: 0;
     transition: opacity 150ms ease-out;
@@ -284,11 +235,6 @@ body {
     transition: opacity 150ms ease-out;
   }
 
-  /*
-   * The chip popover grows from its "+N" chip (`transform-origin` inline)
-   * and fades out, shorter, without shrinking (SearchBar keeps it, inert,
-   * until it has).
-   */
   .popover-out {
     opacity: 0;
     transition: opacity 100ms ease-out;
@@ -307,7 +253,6 @@ body {
     }
   }
 
-  /* A button that stays on screen after a click (Retry) gives way under it. */
   .press {
     transition: scale 150ms ease-out;
   }
@@ -316,10 +261,6 @@ body {
     scale: 0.96;
   }
 
-  /*
-   * A row's Windows icon fades in over its placeholder when it arrives after
-   * the row (RowIcon); the placeholder fades out under it.
-   */
   .icon-swap {
     transition: opacity 150ms ease-out;
   }
@@ -330,7 +271,6 @@ body {
     }
   }
 
-  /* Without animations, only fades: nothing moves or scales. */
   @media (prefers-reduced-motion: reduce) {
     .expand-in,
     .alert-in {

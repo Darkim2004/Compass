@@ -1,5 +1,3 @@
-//! Stand-ins for platforms without a Compass host yet.
-
 use crate::{Reply, Request, ServiceCommand};
 use anyhow::{anyhow, Result};
 

@@ -1,10 +1,3 @@
-//! IPC messages and their wire framing.
-//!
-//! Every frame is a four-byte little-endian payload length followed by JSON,
-//! at most `MAX_MESSAGE` bytes. Search replies are split into start, chunk
-//! and end frames, so the limit applies per frame rather than per result set.
-//! The framing does not depend on the transport; so far only the Windows
-//! named-pipe host uses it.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -33,40 +26,25 @@ pub enum Reply {
 pub struct Status {
     pub indexed_entries: usize,
     pub complete: bool,
-    /// When the last full scan finished (Unix seconds), whatever its coverage.
     pub last_full_scan_unix: Option<i64>,
-    /// When the index last changed: a full scan, an early NTFS name publish,
-    /// or an incremental journal/watcher update (Unix seconds).
     pub last_update_unix: Option<i64>,
     pub scan_in_progress: bool,
-    /// The messages of `conditions`, for clients that predate them.
     pub warnings: Vec<String>,
-    /// Why the most recent recovery rescan ran. The rescan itself resolves the
-    /// condition, so this is informational and does not affect `complete`.
     #[serde(default)]
     pub last_rescan_reason: Option<String>,
-    /// As in a search reply. Absent from older services.
     #[serde(default)]
     pub indexing: bool,
-    /// As in a search reply. Absent from older services.
     #[serde(default)]
     pub conditions: Vec<Condition>,
 }
 
-/// Why a request reached no service that answers, for clients that must
-/// tell these apart (the launcher) without reading the error's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unreachable {
-    /// The pipe does not exist: the service is not running.
     NotRunning,
-    /// The service did not answer within the deadline.
     NotResponding,
-    /// Something holds the pipe that is not the Compass service.
     Refused,
 }
 
-/// What `error`, from `request` or `request_with_timeout`, says about the
-/// service, if it is one of the `Unreachable` cases.
 pub fn unreachable(error: &anyhow::Error) -> Option<Unreachable> {
     let io_kind = |kind: std::io::ErrorKind| {
         error.chain().any(|cause| {
@@ -75,7 +53,6 @@ pub fn unreachable(error: &anyhow::Error) -> Option<Unreachable> {
                 .is_some_and(|error| error.kind() == kind)
         })
     };
-    // anyhow finds a context value at any depth of the chain.
     if error.downcast_ref::<NoReply>().is_some() || io_kind(std::io::ErrorKind::TimedOut) {
         Some(Unreachable::NotResponding)
     } else if error.downcast_ref::<Refused>().is_some() {
@@ -87,7 +64,6 @@ pub fn unreachable(error: &anyhow::Error) -> Option<Unreachable> {
     }
 }
 
-/// The context a client gives an exchange whose deadline ran out.
 #[derive(Debug)]
 pub(crate) struct NoReply(pub(crate) std::time::Duration);
 
@@ -101,7 +77,6 @@ impl std::fmt::Display for NoReply {
     }
 }
 
-/// The context a client gives a pipe whose owner it does not accept.
 #[derive(Debug)]
 pub(crate) struct Refused;
 
@@ -117,10 +92,8 @@ enum WireReply {
     SearchStart {
         complete: bool,
         warnings: Vec<String>,
-        /// Absent from older services.
         #[serde(default)]
         indexing: bool,
-        /// Absent from older services.
         #[serde(default)]
         conditions: Vec<Condition>,
     },
@@ -130,7 +103,6 @@ enum WireReply {
     SearchEnd,
 }
 
-/// Client side: send one request.
 pub(crate) fn write_request(stream: &mut impl Write, request: &Request) -> Result<()> {
     let payload = serde_json::to_vec(request).context("serialize service request")?;
     if payload.len() > MAX_MESSAGE {
@@ -139,8 +111,6 @@ pub(crate) fn write_request(stream: &mut impl Write, request: &Request) -> Resul
     write_payload(stream, &payload).context("write service request")
 }
 
-/// Server side: read one request. A request the server cannot accept
-/// yields the error reply to send instead.
 pub(crate) fn read_request(stream: &mut impl Read) -> Result<std::result::Result<Request, Reply>> {
     let size = read_size(stream).context("read request size")?;
     if size > MAX_MESSAGE {
@@ -172,13 +142,9 @@ pub(crate) fn write_reply(stream: &mut impl Write, reply: &Reply) -> Result<()> 
     }
 }
 
-/// The JSON of a `WireReply::SearchChunk` around its entries.
 const CHUNK_PREFIX: &[u8] = br#"{"SearchChunk":{"entries":["#;
 const CHUNK_SUFFIX: &[u8] = b"]}}";
 
-/// Send `entries` as chunk frames. Each entry is serialized once,
-/// straight into the frame being filled; one that would push the frame
-/// past the limit is moved to the start of the next frame instead.
 fn write_search_chunks(stream: &mut impl Write, entries: &[Entry]) -> Result<()> {
     let mut frame = Vec::with_capacity(64 * 1024);
     frame.extend_from_slice(CHUNK_PREFIX);
@@ -199,8 +165,8 @@ fn write_search_chunks(stream: &mut impl Write, entries: &[Entry]) -> Result<()>
         frame.extend_from_slice(CHUNK_SUFFIX);
         write_payload(stream, &frame)?;
         frame.truncate(CHUNK_PREFIX.len());
-        // Without the comma that joined it to the previous entry.
-        frame.extend_from_slice(&moved[1..]);
+        let moved_without_comma = &moved[1..];
+        frame.extend_from_slice(moved_without_comma);
         if frame.len() + CHUNK_SUFFIX.len() > MAX_MESSAGE {
             bail!("a search entry exceeds the IPC frame limit");
         }
@@ -222,7 +188,6 @@ fn write_frame(stream: &mut impl Write, frame: &WireReply) -> Result<()> {
 }
 
 pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
-    // The reply being assembled, from its start frame on.
     let mut search: Option<compass_core::Response> = None;
     loop {
         let size = read_size(stream).context("read service reply size")?;
@@ -265,8 +230,8 @@ pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
     }
 }
 
-/// Callers check `payload` against `MAX_MESSAGE` first.
 fn write_payload(stream: &mut impl Write, payload: &[u8]) -> std::io::Result<()> {
+    // Callers have checked `payload` against `MAX_MESSAGE`, so the length fits a u32.
     stream.write_all(&(payload.len() as u32).to_le_bytes())?;
     stream.write_all(payload)
 }

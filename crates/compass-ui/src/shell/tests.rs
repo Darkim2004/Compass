@@ -22,13 +22,10 @@ fn only_the_key_menu_command_is_dropped() {
         SC_CLOSE, SC_KEYMENU, SC_MOVE, WM_KEYUP, WM_SYSCOMMAND, WM_SYSKEYUP,
     };
     let key_menu = SC_KEYMENU as usize;
-    // The system's low bits, as in a real lone Alt tap, change nothing.
     assert!(opens_menu(WM_SYSCOMMAND, key_menu));
     assert!(opens_menu(WM_SYSCOMMAND, key_menu | 0x2));
-    // Alt+F4 and the other commands keep working.
     assert!(!opens_menu(WM_SYSCOMMAND, SC_CLOSE as usize));
     assert!(!opens_menu(WM_SYSCOMMAND, SC_MOVE as usize | 0x2));
-    // The keys themselves still reach the page.
     assert!(!opens_menu(WM_SYSKEYUP, key_menu));
     assert!(!opens_menu(WM_KEYUP, key_menu));
 }
@@ -42,13 +39,9 @@ fn a_devtools_port_must_be_a_port() {
     }
 }
 
-/// The service removes the launcher's startup entry, executable and
-/// WebView2 data by these names, the installer's shortcut carries the
-/// identifier as the AppUserModelID that notifications are attributed to,
-/// and the CLI finds the setup program's Installed apps entry by the
-/// product name.
 #[test]
 fn the_shared_names_are_the_launchers() {
+    // The service, the installer's shortcut and the CLI find the launcher by these names.
     let config: serde_json::Value =
         serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
     assert_eq!(

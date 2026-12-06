@@ -11,7 +11,6 @@ fn denied_files_are_saved_as_the_unlisted_folder_that_holds_them() {
     let unlisted = vec![
         condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private"),
         condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\deeper"),
-        // Every name in it was read on its own: information only.
         condition(code::SCAN_ACCESS_DENIED, "C:\\w\\listable-by-name"),
         condition(code::SCAN_FAILED, "C:\\w\\busy"),
     ];
@@ -19,7 +18,6 @@ fn denied_files_are_saved_as_the_unlisted_folder_that_holds_them() {
         condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\a.txt"),
         condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\deeper\\b.txt"),
         condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\c.txt"),
-        // Under no unlisted folder: saved as itself.
         condition(code::SCAN_ACCESS_DENIED, "C:\\w\\locked.txt"),
     ];
     let (unreadable, listing) = unreadable_subtrees(unlisted, denied);
@@ -57,7 +55,6 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
     std::fs::write(a.join("new.txt"), "n").unwrap();
-    // On the disk but not indexed: the kept unit is not read.
     std::fs::write(b.join("unread.txt"), "u").unwrap();
     let path = |dir: &Path, name: &str| dir.join(name).to_string_lossy().into_owned();
     let unit = |key: &str, root: &Path| Unit {
@@ -71,7 +68,6 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
     let shared = Arc::new(RwLock::new(State::new(vec![
         entry(&path(&a, "stale.txt")),
         entry(&path(&b, "cached.txt")),
-        // On a unit that is not indexed any more.
         entry("Z:\\gone.txt"),
     ])));
     {
@@ -99,8 +95,6 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
         });
     }
     let full_scan = shared.read().unwrap().status().last_full_scan_unix;
-    // Both staged (issue #39): the one scanned is served as it is read,
-    // the one kept stays hidden.
     {
         let index = shared.read().unwrap().index_cell();
         let mut index = write_index(&index);
@@ -165,14 +159,12 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
             path(&b, "cached.txt")
         ]
     );
-    // The kept unit keeps its denied path; the scan is not a full one.
     assert_eq!(state.recovery(), std::slice::from_ref(&denied));
     assert_eq!(state.status().last_full_scan_unix, full_scan);
     drop(state);
     let saved = persistence.saved().unwrap();
     assert_eq!(saved.units["b"], kept_note);
     assert_eq!(saved.units["a"].scope, "a");
-    // Walked, not followed through a journal.
     assert!(!saved.units["a"].resumable);
     assert_eq!(saved.recovery, [denied]);
     assert_eq!(saved.full_scan_unix, Some(7));
@@ -217,8 +209,6 @@ fn a_volume_is_indexed_from_its_walk_and_drops_names_that_vanished() {
         is_dir: false,
         attributes: 0,
     };
-    // The MFT knew a.txt and a file deleted since; b.txt is a second
-    // name (hard link) that only the walk reports.
     let named = vec![named_only("a.txt"), named_only("gone.txt")];
     let shared = Arc::new(RwLock::new(State::new(vec![entry("D:\\other.txt")])));
     let cancel = AtomicBool::new(false);
@@ -269,11 +259,8 @@ fn hard_links_found_by_the_walk_are_registered_and_read_from_the_file() {
     std::fs::write(&a, "x").unwrap();
     std::fs::hard_link(&a, &b).unwrap();
     std::fs::write(one.join("single.txt"), "single").unwrap();
-    // Written through `a`: the copy of the size that the directory
-    // `two` keeps for `b` is not refreshed.
     std::fs::write(&a, "now eleven!").unwrap();
 
-    // The enumeration reported the file under one name only.
     let root_id = file_reference_number(&root).unwrap();
     let one_id = file_reference_number(&one).unwrap();
     let two_id = file_reference_number(&two).unwrap();
@@ -321,8 +308,6 @@ fn hard_links_found_by_the_walk_are_registered_and_read_from_the_file() {
         6,
         "three directories and three files"
     );
-    // The tree now knows both names, so journal records for the file
-    // refresh both; other files gained their one name.
     assert!(tree.has_several_names(file_id));
     assert_eq!(tree.links(file_id).len(), 2);
     let single = file_reference_number(&one.join("single.txt")).unwrap();
@@ -332,9 +317,6 @@ fn hard_links_found_by_the_walk_are_registered_and_read_from_the_file() {
 
 #[test]
 fn a_file_whose_other_name_is_outside_the_roots_is_read_from_the_file() {
-    // Issue #37: the enumeration reports the file under its name inside
-    // the roots, the walk sees only that name, and the file was last
-    // written through its other one, so the inside listing is stale.
     use crate::windows::test_support::TempDir;
     use compass_windows::{file_reference_number, NtfsRecord};
     use std::sync::atomic::AtomicBool;
@@ -350,7 +332,6 @@ fn a_file_whose_other_name_is_outside_the_roots_is_read_from_the_file() {
     let id = |path: &Path| file_reference_number(path).unwrap();
     let (volume_id, root_id, sub_id, out_id) = (id(&temp.0), id(&root), id(&sub), id(&out));
     let file_id = id(&outside);
-    // Last, since opening a name refreshes its directory's copy.
     std::fs::write(&outside, "now eleven!").unwrap();
 
     let mut seed = Seed::default();
@@ -392,16 +373,12 @@ fn a_file_whose_other_name_is_outside_the_roots_is_read_from_the_file() {
         .map(|entry| (entry.name, entry.size))
         .collect();
     assert_eq!(sizes, vec![("a.txt".into(), Some(11))]);
-    // Journal records about the outside name now refresh the inside one.
     assert_eq!(tree.links(file_id).len(), 2);
     assert!(!seed.incomplete && seed.conditions.is_empty());
 }
 
 #[test]
 fn names_directly_in_a_root_are_not_taken_for_second_names() {
-    // Issue #53: the walk reported the root without its file ID, so the
-    // enumeration's names of the files directly in it looked like other
-    // names of those files, which were then read again by ID.
     use crate::windows::test_support::TempDir;
     use compass_windows::{file_reference_number, NtfsRecord, VolumeSnapshot};
     use std::sync::atomic::AtomicBool;
@@ -421,7 +398,6 @@ fn names_directly_in_a_root_are_not_taken_for_second_names() {
         name_is_unicode: true,
         attributes,
     };
-    // What the enumeration reports: one name per file.
     let snapshot = VolumeSnapshot {
         volume_root: temp.0.clone(),
         root_file_reference_number: volume_id,
@@ -442,7 +418,6 @@ fn names_directly_in_a_root_are_not_taken_for_second_names() {
     let mut early = SearchIndex::default();
     let (enumerated, _) = index_snapshot(&mut early, snapshot, |path| scope.contains(path), true);
 
-    // What `seed_volume` does before reading files with several names.
     let seed = Seed::default();
     let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), temp.0.clone(), volume_id);
     let mut linked = Vec::new();
@@ -453,14 +428,8 @@ fn names_directly_in_a_root_are_not_taken_for_second_names() {
             }
         })
         .unwrap();
-    // The walk alone names the root by its ID. Without that, whether
-    // the file below was taken for a hard link depended on the order
-    // of the IDs, in which the enumeration's names are taken over.
     assert_eq!(tree.known_path(root_id).as_ref(), Some(&root));
     linked.extend(tree.adopt_names(&early, enumerated));
-    // The file in the root is not reported. The root itself may be:
-    // the walk did not reach its parent, whose name can be taken over
-    // after the root's, and a directory is then read once and skipped.
     assert!(!linked.contains(&file_id), "{linked:?}");
     assert!(linked.iter().all(|&id| id == root_id), "{linked:?}");
     for (id, path) in [(file_id, &file), (root_id, &root), (mid_id, &mid)] {
@@ -469,7 +438,6 @@ fn names_directly_in_a_root_are_not_taken_for_second_names() {
     }
 }
 
-/// What `seed_ntfs` does with one volume after enumerating it.
 fn run_volume_pipeline(
     shared: &SharedState,
     persistence: &mut Persistence,
@@ -510,15 +478,6 @@ fn run_volume_pipeline(
     );
 }
 
-/// Peak heap of the full-scan pipeline after MFT enumeration (partial
-/// publish, metadata walk, merge, persist, final index), on a real tree
-/// and without administrator rights. The names the MFT would report are
-/// taken from a first walk, and the cached index of a previous scan is
-/// live, as after a service restart:
-///
-/// `cargo test -p compass-service --release scan_pipeline_memory_peak -- --ignored --nocapture --test-threads=1`
-///
-/// `COMPASS_MEASURE_ROOT` selects the tree (default `C:\Windows`).
 #[test]
 #[ignore = "walks a real directory tree twice"]
 fn scan_pipeline_memory_peak() {
@@ -570,7 +529,6 @@ fn scan_pipeline_memory_peak() {
         mib(after - start - (before - start - cached)),
     );
     print_index_report(&shared.read().unwrap().index().memory_report(), count);
-    // The tree can change between the two walks.
     let indexed = shared.read().unwrap().status().indexed_entries;
     assert!(
         indexed.abs_diff(count) < count / 100 + 10,
@@ -578,7 +536,6 @@ fn scan_pipeline_memory_peak() {
     );
 }
 
-/// Private bytes of this process, as Task Manager's "commit size".
 fn private_bytes() -> usize {
     #[repr(C)]
     #[derive(Default)]
@@ -606,13 +563,6 @@ fn private_bytes() -> usize {
     counters.private_usage
 }
 
-/// Where the service's memory goes on a real volume, structure by
-/// structure, following the NTFS full-scan pipeline. Run it alone so the
-/// counting allocator sees nothing else:
-///
-/// `cargo test -p compass-service --release live_memory_breakdown -- --ignored --nocapture --test-threads=1`
-///
-/// `COMPASS_MEASURE_VOLUME` selects the volume (default `C:\`).
 #[test]
 #[ignore = "requires an administrator; reads a whole NTFS volume"]
 fn live_memory_breakdown() {
@@ -649,14 +599,11 @@ fn live_memory_breakdown() {
     let records = snapshot.records.len();
     step("MFT snapshot (transient)");
     let root_id = snapshot.root_file_reference_number;
-    // What a full scan publishes first: every name the enumeration
-    // reported, as files known by ID, and a record for each in scope.
     let mut early = SearchIndex::default();
     let (enumerated, _) = index_snapshot(&mut early, snapshot, |path| scope.contains(path), true);
     early.shrink_to_fit();
     let named_count = early.len();
     step("early index: names by ID + name-only records");
-    // Then the index that stays, built by the walk.
     let index = crate::windows::state::new_index_cell(SearchIndex::default());
     let mut tree = VolumeTree::in_index(Arc::clone(&index), volume.clone(), root_id);
     let (mut path_bytes, mut name_bytes) = (0usize, 0usize);

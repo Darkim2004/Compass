@@ -1,8 +1,5 @@
 use super::{parse_records, FileStat, ListedDirectory, UNIX_EPOCH_FILETIME, V2_HEADER};
 
-/// A subdirectory's entry takes the times and attributes of the
-/// directory its handle opened only when that is the directory
-/// listed: the same file ID on the volume of the root (issue #110).
 #[test]
 fn a_directory_entry_takes_its_own_metadata_only_from_the_directory_listed() {
     const LISTED: i64 = UNIX_EPOCH_FILETIME + 10 * 10_000_000;
@@ -27,12 +24,9 @@ fn a_directory_entry_takes_its_own_metadata_only_from_the_directory_listed() {
     assert_eq!(file, Some(crate::FileRef { id: 9, parent: 7 }));
     assert!(entry.is_dir && entry.size.is_none() && entry.name == "sub");
     for (own, root_serial) in [
-        // Another directory has its name now.
         (Some((8, 1, own)), Some(1)),
-        // On another volume (a mount point), or the root's unknown.
         (Some((9, 2, own)), Some(1)),
         (Some((9, 1, own)), None),
-        // Its metadata could not be read.
         (None, Some(1)),
     ] {
         let (entry, _) = listed().entry("C:\\r\\sub", 9, own, root_serial);
@@ -78,11 +72,8 @@ fn rejects_a_filename_past_the_record() {
     assert!(parse_records(&bytes).is_err());
 }
 
-/// One name in a file layout: its flags, its parent's ID and itself.
 type LayoutName<'a> = (u32, u64, &'a str);
 
-/// A `FSCTL_QUERY_FILE_LAYOUT` output buffer describing `files`,
-/// each an ID and its names.
 fn layout(files: &[(u64, &[LayoutName])]) -> Vec<u8> {
     let mut bytes = vec![0u8; 16];
     bytes[0..4].copy_from_slice(&(files.len() as u32).to_le_bytes());
@@ -126,14 +117,11 @@ fn file_layout_names_only_files_with_several_and_never_their_dos_aliases() {
     const PRIMARY: u32 = 1;
     const DOS: u32 = 2;
     let bytes = layout(&[
-        // One name and its 8.3 alias: a single name.
         (
             5,
             &[(PRIMARY, 1, "Long name.txt"), (DOS, 1, "LONGNA~1.TXT")],
         ),
-        // A name that is its own 8.3 form.
         (6, &[(PRIMARY | DOS, 1, "a.txt")]),
-        // A hard link: a second name in another directory.
         (
             7,
             &[
@@ -163,7 +151,6 @@ fn file_layout_names_only_files_with_several_and_never_their_dos_aliases() {
 fn rejects_a_file_layout_name_past_the_buffer() {
     use super::parse_layout;
     let mut bytes = layout(&[(7, &[(1, 1, "a.txt"), (0, 2, "b.txt")])]);
-    // The first name's length, made larger than the buffer.
     bytes[16 + 40 + 16..16 + 40 + 20].copy_from_slice(&4096u32.to_le_bytes());
     assert!(parse_layout(&bytes, &mut Vec::new()).is_err());
     let mut bytes = layout(&[(7, &[(1, 1, "a.txt")])]);
@@ -174,7 +161,6 @@ fn rejects_a_file_layout_name_past_the_buffer() {
 #[test]
 fn keeps_a_record_with_an_unpaired_surrogate_name() {
     let mut bytes = sample();
-    // Replace the first UTF-16 unit of "a.txt" with a lone surrogate.
     bytes[V2_HEADER..V2_HEADER + 2].copy_from_slice(&0xD800u16.to_le_bytes());
     let records = parse_records(&bytes).unwrap();
     assert_eq!(records.len(), 1);
@@ -219,13 +205,9 @@ fn a_cursor_continues_only_within_the_records_its_journal_still_holds() {
     };
     assert!(journal.continues(&at(7, 1_000)));
     assert!(journal.continues(&at(7, 3_000)));
-    // Nothing new since: still a valid place to wait.
     assert!(journal.continues(&at(7, 5_000)));
-    // Records after the cursor were discarded.
     assert!(!journal.continues(&at(7, 999)));
-    // The journal was deleted and recreated.
     assert!(!journal.continues(&at(8, 3_000)));
-    // A cursor from the future: this journal started over.
     assert!(!journal.continues(&at(7, 5_001)));
 }
 
@@ -312,7 +294,6 @@ fn the_identity_of_an_unassigned_letter_is_an_error() {
         .expect("a free drive letter");
     let root = std::path::PathBuf::from(format!("{letter}:\\"));
     assert!(crate::volume_identity(&root, false).is_err());
-    // Nothing is there, which is evidence, not a failed probe.
     assert_eq!(crate::mount(&root, false), crate::Mount::Absent);
     assert_eq!(super::mount_error_state(&root, 21), crate::Mount::Absent);
     assert!(matches!(
@@ -327,7 +308,6 @@ fn journal_failures_are_absent_only_when_they_say_there_is_no_journal() {
     for code in [1, 50, 1178, 1179] {
         assert_eq!(super::journal_error_state(code), Absent, "{code}");
     }
-    // ERROR_ACCESS_DENIED: not elevated.
     assert!(matches!(super::journal_error_state(5), Unknown(_)));
 }
 
@@ -346,15 +326,8 @@ fn journal_sizes_are_read_after_the_id_and_the_usns() {
     assert!(super::parse_sizes(&data[..48]).is_err());
 }
 
-/// The label the VM harness gives the disposable volume of
-/// `a_missing_journal_is_created_on_the_volume_named_only`.
 const DISPOSABLE_LABEL: &str = "COMPASS-J95";
 
-/// Run on the test VM against a freshly formatted NTFS volume
-/// labelled `COMPASS-J95`, named by its GUID path in
-/// `COMPASS_TEST_JOURNAL_VOLUME` (a letter is refused). It deletes
-/// no journal: it refuses to run unless the volume has none, and
-/// leaves the one it creates.
 #[test]
 #[ignore = "requires an administrator and a fresh disposable NTFS volume (see the doc)"]
 fn a_missing_journal_is_created_on_the_volume_named_only() {
@@ -375,7 +348,6 @@ fn a_missing_journal_is_created_on_the_volume_named_only() {
         "the disposable volume must start without a journal"
     );
     const MIB: u64 = 1 << 20;
-    // Another volume's serial: nothing is done.
     let other = facts.serial ^ 1;
     let go = || true;
     assert!(matches!(
@@ -383,8 +355,6 @@ fn a_missing_journal_is_created_on_the_volume_named_only() {
         Refused(_)
     ));
     assert!(absent());
-    // Withdrawn by the caller after the volume's own query said
-    // there is none: nothing is done.
     let asked = std::cell::Cell::new(false);
     let withdraw = || {
         asked.set(true);
@@ -401,7 +371,6 @@ fn a_missing_journal_is_created_on_the_volume_named_only() {
         panic!("{created:?}");
     };
     assert!(sizes.maximum > 0 && sizes.allocation_delta > 0, "{sizes:?}");
-    // An active journal is left as it is, whatever is asked.
     assert_eq!(
         crate::create_usn_journal(&guid, facts.serial, 16 * MIB, 4 * MIB, &go).unwrap(),
         Existing
@@ -433,7 +402,6 @@ fn live_ntfs_layout_names_every_hard_link() {
     let (one, two) = (root.join("one"), root.join("two"));
     std::fs::create_dir_all(&one).unwrap();
     std::fs::create_dir_all(&two).unwrap();
-    // A long name, which gets an 8.3 alias where those are made.
     let first = one.join(format!("first name {nonce}.txt"));
     let linked = two.join(format!("second name {nonce}.txt"));
     let single = one.join(format!("single {nonce}.txt"));
@@ -473,10 +441,6 @@ fn file_name(path: &std::path::Path) -> String {
     path.file_name().unwrap().to_string_lossy().into_owned()
 }
 
-/// A buffer of journal records ends wherever the records fill it,
-/// so it can end between the two records of a rename (issue #96).
-/// Renames with long names fill some twenty buffers; a boundary
-/// falls after an old-name record about once in three.
 #[test]
 #[ignore = "requires an administrator and a local NTFS temporary directory"]
 fn live_journal_buffer_can_end_inside_a_rename() {

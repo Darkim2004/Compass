@@ -1,14 +1,9 @@
-// `window.__compass`: the hook the keystroke-to-paint benchmark and outside
-// tests drive the page with.
-
 import { emptyMessage, ghost, isStale, listedEntries, notices, retryDelay, viewOf, type SearchState } from './search'
 import { changeText, getState, subscribe } from './store'
 
 interface Sample {
   text: string
-  /** From the change of the text to the paint of its reply. */
   ms: number
-  /** The reply's status, `empty` for a collapse, `superseded` if another query took over. */
   status: string
   rows: number
 }
@@ -22,7 +17,6 @@ declare global {
   }
 }
 
-// A hidden window paints no frame; fail instead of timing nothing.
 const PAINT_TIMEOUT_MS = 5000
 
 function afterPaint(): Promise<void> {
@@ -48,7 +42,6 @@ function measure(text: string): Promise<Sample> {
   return new Promise((resolve, reject) => {
     const start = performance.now()
     changeText(text)
-    // The text is parsed first (issue #60); its revision is known after.
     const typed = getState().full
 
     const outcome = (): { status: string; rows: number } | null => {
@@ -84,7 +77,6 @@ async function replay(texts: string[]): Promise<Sample[]> {
   return samples
 }
 
-/** How the current revision was answered: a failure's status, `ok`, or null while unanswered. */
 function currentStatus(state: SearchState): string | null {
   if (state.failure !== null && state.failure.revision === state.revision) return state.failure.status
   return state.shown !== null && state.shown.revision === state.revision ? 'ok' : null
@@ -96,26 +88,21 @@ function snapshot(): unknown {
   return {
     text: state.text,
     chips: state.chips,
-    /** The chips and the input as searched, trimmed. */
     query: state.full.trim(),
     ghost: ghost(state),
     parsing: state.parsing !== null,
     revision: state.revision,
     session: state.session,
     visible: state.visible,
-    /** `bar`, `results` or `alert` (the fatal screen). */
     view,
     expanded: view !== 'bar',
     pending: state.awaiting !== null || state.parsing !== null,
     rowsRevision: state.shown?.revision ?? null,
     status: currentStatus(state),
-    /** The rows listed: the current ones, or the stale ones under an error. */
     rows: listedEntries(state).map((entry) => entry.path),
     stale: isStale(state),
     selected: state.selected,
-    /** The muted "No matches" row. */
     emptyRow: emptyMessage(state),
-    /** The error and info rows above the results. */
     notices: notices(state),
     service: state.service,
     fatalCode: state.fatal?.code ?? null,

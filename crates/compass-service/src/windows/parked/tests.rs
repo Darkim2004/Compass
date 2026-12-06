@@ -4,10 +4,6 @@ use crate::windows::test_support::TempDir;
 const DAY: i64 = 24 * 60 * 60;
 const MIB: u64 = 1024 * 1024;
 
-/// A scope moved to another letter names that letter's paths and
-/// nothing else changes: an exclusion configured under the old letter
-/// then reads as one under the new letter, which the configuration does
-/// not have, so the notes differ and the volume is scanned.
 #[test]
 fn a_scope_moves_to_another_letter_path_by_path() {
     let scope = "format 3\nntfs true\nroots\ne:\nexclusions\ne:/tmp\nee:/x";
@@ -15,7 +11,6 @@ fn a_scope_moves_to_another_letter_path_by_path() {
         scope_on(scope, "e:", "f:"),
         "format 3\nntfs true\nroots\nf:\nexclusions\nf:/tmp\nee:/x"
     );
-    // An empty last list keeps its line.
     assert_eq!(
         scope_on("roots\ne:\nexclusions\n", "e:", "f:"),
         "roots\nf:\nexclusions\n"
@@ -45,7 +40,6 @@ fn a_parked_volume_is_kept_for_less_than_thirty_days() {
 #[test]
 fn past_the_budget_the_oldest_departures_go_first() {
     let now = 1_800_000_000;
-    // 650 MiB in all: the two oldest go, not the largest.
     let volumes = [
         (now - 3 * DAY, 350 * MIB),
         (now - 10 * DAY, 100 * MIB),
@@ -56,12 +50,10 @@ fn past_the_budget_the_oldest_departures_go_first() {
         expiry(&volumes, now, MAX_AGE_SECS, BUDGET_BYTES).delete,
         [1, 3]
     );
-    // Exactly the budget is within it.
     let fits = [(now - DAY, 250 * MIB), (now - 2 * DAY, 250 * MIB)];
     assert!(expiry(&fits, now, MAX_AGE_SECS, BUDGET_BYTES)
         .delete
         .is_empty());
-    // One volume larger than the budget is not kept either.
     let huge = [(now, 501 * MIB)];
     assert_eq!(expiry(&huge, now, MAX_AGE_SECS, BUDGET_BYTES).delete, [0]);
 }
@@ -78,15 +70,12 @@ fn a_departure_in_the_future_counts_as_now() {
             restamp: vec![0]
         }
     );
-    // Restamped as now, it goes 30 days later like any other.
     assert_eq!(
         expiry(&[(now, MIB)], now + 30 * DAY, MAX_AGE_SECS, BUDGET_BYTES).delete,
         [0]
     );
 }
 
-/// Parked files on disk: listed, found by unit and journal, aged out,
-/// restamped, and anything else in the folder deleted.
 #[test]
 fn parked_files_are_found_restamped_and_pruned() {
     let temp = TempDir::new();
@@ -147,7 +136,6 @@ fn parked_files_are_found_restamped_and_pruned() {
     left.sort();
     assert_eq!(left, [("f:".into(), now), ("g:".into(), now - DAY)]);
     assert!(!folder.join("leftover.tmp").exists());
-    // A budget of nothing leaves nothing.
     assert_eq!(prune_with(&folder, now, MAX_AGE_SECS, 0), 2);
     assert!(list(&folder).is_empty());
 }

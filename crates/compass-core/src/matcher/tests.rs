@@ -4,7 +4,6 @@ fn fuzzy(query: &str, max_edits: usize, case_sensitive: bool) -> FuzzyMatcher {
     FuzzyMatcher::new(query, max_edits, case_sensitive)
 }
 
-/// A small deterministic generator, so failures reproduce.
 struct Random(u64);
 
 impl Random {
@@ -26,7 +25,6 @@ impl Random {
 #[test]
 fn the_bit_parallel_distance_equals_the_table_distance() {
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
-    // Few distinct characters make matches, swaps and repeats common.
     let alphabets: [&[char]; 3] = [
         &['a', 'b'],
         &['a', 'b', 'c', 'd', '.'],
@@ -55,15 +53,14 @@ fn fuzzy_distances_cover_each_kind_of_edit_and_the_budget() {
     let matcher = fuzzy("notepad", 2, false);
     assert_eq!(matcher.distance("notepad.exe"), Some(0));
     assert_eq!(matcher.distance("NOTEPAD.EXE"), Some(0));
-    assert_eq!(matcher.distance("notpad.exe"), Some(1)); // deletion
-    assert_eq!(matcher.distance("notepadd.exe"), Some(1)); // insertion
-    assert_eq!(matcher.distance("notepid.exe"), Some(1)); // substitution
-    assert_eq!(matcher.distance("ntoepad.exe"), Some(1)); // swap
+    assert_eq!(matcher.distance("notpad.exe"), Some(1));
+    assert_eq!(matcher.distance("notepadd.exe"), Some(1));
+    assert_eq!(matcher.distance("notepid.exe"), Some(1));
+    assert_eq!(matcher.distance("ntoepad.exe"), Some(1));
     assert_eq!(matcher.distance("ntoepda"), Some(2));
     assert_eq!(matcher.distance("ntoepdaa"), None);
     assert_eq!(matcher.distance("note"), None);
     assert_eq!(matcher.distance("notepad-plus-plus.exe"), None);
-    // The stem is compared, unless the query itself has a dot.
     assert_eq!(matcher.distance("notepad.tar.gz"), None);
     assert_eq!(
         fuzzy("notepad.exe", 1, false).distance("notepad.exe"),
@@ -73,7 +70,6 @@ fn fuzzy_distances_cover_each_kind_of_edit_and_the_budget() {
         fuzzy("notepad.exe", 1, false).distance("notepad.ex"),
         Some(1)
     );
-    // Case counts when asked to.
     assert_eq!(fuzzy("Notepad", 0, true).distance("notepad.exe"), None);
     assert_eq!(fuzzy("Notepad", 1, true).distance("notepad.exe"), Some(1));
 }
@@ -84,7 +80,6 @@ fn fuzzy_folds_other_scripts_and_handles_patterns_longer_than_a_word() {
     assert_eq!(matcher.distance("\u{e5}ngstr\u{d6}m.txt"), Some(0));
     assert_eq!(matcher.distance("angstr\u{f6}m.txt"), Some(1));
     assert_eq!(matcher.distance("angstrom.txt"), None);
-    // Final sigma folds like sigma.
     assert_eq!(
         fuzzy("\u{39f}\u{394}\u{39f}\u{3a3}", 0, false).distance("\u{3bf}\u{3b4}\u{3bf}\u{3c2}"),
         Some(0)
@@ -99,7 +94,6 @@ fn fuzzy_folds_other_scripts_and_handles_patterns_longer_than_a_word() {
     assert_eq!(matcher.distance(&changed), Some(2));
     changed.push('y');
     assert_eq!(matcher.distance(&changed), None);
-    // Exactly one word long.
     let word = "abcdefgh".repeat(8);
     let matcher = fuzzy(&word, 1, true);
     assert_eq!(matcher.distance(&word), Some(0));
@@ -146,7 +140,6 @@ fn folded_substrings_match_without_regard_to_case() {
         "str\u{f6}",
         &mut scratch
     ));
-    // Sigma and final sigma are one letter, as in the trigram index.
     assert!(contains_folded(
         "\u{39f}\u{394}\u{39f}\u{3a3}",
         "\u{3b4}\u{3bf}\u{3c3}",
@@ -176,7 +169,6 @@ fn wildcard_patterns_require_their_literal_runs() {
         expected.sort_unstable();
         expected
     });
-    // Runs shorter than a trigram require nothing.
     assert!(glob_requirements("a*b?c[d]ef").is_unconstrained());
     assert!(glob_requirements("*").is_unconstrained());
     assert!(glob_requirements("**").is_unconstrained());
@@ -187,10 +179,8 @@ fn alternatives_require_one_branch_each() {
     let required = glob_requirements("report*.{pdf,docx}");
     assert_eq!(required.grams, grams("report"));
     assert_eq!(required.any_of, vec![vec![literal("pdf"), literal("docx")]]);
-    // A branch too short to require anything frees the whole group.
     assert!(glob_requirements("*.{c,cpp}").is_unconstrained());
     assert!(glob_requirements("{abc,}").is_unconstrained());
-    // Nested groups.
     let nested = glob_requirements("{abc{def,ghi},jkl}");
     assert_eq!(nested.any_of.len(), 1);
     assert_eq!(nested.any_of[0].len(), 2);
@@ -200,7 +190,6 @@ fn alternatives_require_one_branch_each() {
         vec![vec![literal("def"), literal("ghi")]]
     );
     assert_eq!(nested.any_of[0][1], literal("jkl"));
-    // A comma outside braces is an ordinary character.
     assert_eq!(glob_requirements("a,bc*"), literal("a,bc"));
 }
 

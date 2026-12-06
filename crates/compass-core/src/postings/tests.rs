@@ -14,7 +14,6 @@ fn ids_round_trip_across_every_delta_width() {
     let postings = list(&ids);
     assert_eq!(postings.iter().collect::<Vec<_>>(), ids);
     assert_eq!(postings.len(), ids.len());
-    // Small gaps take one byte each.
     assert_eq!(list(&[5, 6, 7, 8]).bytes.len(), 4);
 }
 
@@ -46,12 +45,10 @@ fn intersection_keeps_ids_present_in_every_list() {
     assert_eq!(Postings::intersect(&mut [&a, &b, &c], 0), vec![3, 5, 200]);
     assert!(Postings::intersect(&mut [&a, &list(&[2])], 0).is_empty());
     assert!(Postings::intersect(&mut [], 0).is_empty());
-    // Long lists are intersected by seeking.
     let evens = list(&(0..10_000).map(|i| i * 2).collect::<Vec<_>>());
     let threes = list(&(0..7_000).map(|i| i * 3).collect::<Vec<_>>());
     let expected: Vec<u32> = (0..3_334).map(|i| i * 6).collect();
     assert_eq!(Postings::intersect(&mut [&evens, &threes], 0), expected);
-    // With enough candidates already, later lists are skipped.
     assert_eq!(
         Postings::intersect(&mut [&a, &b], 10),
         vec![3, 4, 5, 200, 300]

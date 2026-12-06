@@ -4,7 +4,6 @@ use std::sync::mpsc;
 
 const LONG: Duration = Duration::from_secs(10);
 
-/// A folder under the system's temporary one, removed when dropped.
 struct Temp(std::path::PathBuf);
 
 impl Temp {
@@ -41,7 +40,6 @@ fn only_folders_are_listed_sorted_without_regard_to_case() {
     let folders = Folders::start().unwrap();
     let expected = ["Alpha", "beta", "Delta", "gamma"];
     assert_eq!(folders.subfolders(temp.path(), LONG).unwrap(), expected);
-    // With a trailing separator it is the same folder.
     let with_separator = format!("{}{}", temp.path(), std::path::MAIN_SEPARATOR);
     assert_eq!(folders.subfolders(&with_separator, LONG).unwrap(), expected);
 }
@@ -88,7 +86,6 @@ fn at_most_500_names_are_returned() {
     assert_eq!(names[MAX_NAMES - 1], format!("d{:04}", MAX_NAMES - 1));
 }
 
-/// A lister that counts its calls and waits for a go-ahead per call.
 fn gated() -> (
     Folders,
     mpsc::Sender<()>,
@@ -118,8 +115,6 @@ fn a_cached_listing_is_returned_without_waiting_or_listing_again() {
     let first = folders.subfolders("/a", LONG).unwrap();
     assert_eq!(first, ["in /a"]);
     assert_eq!(starts.recv_timeout(LONG).unwrap(), "/a");
-    // No go-ahead is left: a second listing would block, and a zero wait
-    // would then give None.
     assert_eq!(
         folders.subfolders("/a", Duration::ZERO),
         Some(first.clone())
@@ -133,8 +128,6 @@ fn a_late_listing_is_cached_for_the_next_call() {
     let (folders, go, starts, _) = gated();
     assert_eq!(folders.subfolders("/slow", Duration::ZERO), None);
     assert_eq!(starts.recv_timeout(LONG).unwrap(), "/slow");
-    // Still running: a short wait gives nothing and does not start a
-    // second listing.
     assert_eq!(folders.subfolders("/slow", Duration::from_millis(20)), None);
     go.send(()).unwrap();
     let mut listing = None;
@@ -153,8 +146,6 @@ fn a_zero_wait_on_a_real_folder_is_none_and_a_later_call_gets_it() {
     let temp = Temp::new();
     std::fs::create_dir(temp.0.join("sub")).unwrap();
     let folders = Folders::start().unwrap();
-    // Whether the worker is quicker than this call is not the point:
-    // either way the listing is there soon.
     let _ = folders.subfolders(temp.path(), Duration::ZERO);
     let mut listing = None;
     for _ in 0..200 {
@@ -171,7 +162,6 @@ fn only_the_newest_request_waits_while_the_worker_is_busy() {
     let (folders, go, starts, calls) = gated();
     assert_eq!(folders.subfolders("/one", Duration::ZERO), None);
     assert_eq!(starts.recv_timeout(LONG).unwrap(), "/one");
-    // Typed ahead while "/one" is being listed: only the last is kept.
     assert_eq!(folders.subfolders("/two", Duration::ZERO), None);
     assert_eq!(folders.subfolders("/three", Duration::ZERO), None);
     go.send(()).unwrap();
@@ -200,7 +190,6 @@ fn a_listing_expires_and_the_cache_forgets_the_oldest_folders() {
     .unwrap();
     assert!(folders.subfolders("/a", LONG).is_some());
     std::thread::sleep(Duration::from_millis(600));
-    // Expired: listed again.
     assert!(folders.subfolders("/a", LONG).is_some());
     assert_eq!(calls.load(SeqCst), 2);
 
@@ -215,7 +204,6 @@ fn a_listing_expires_and_the_cache_forgets_the_oldest_folders() {
         assert!(folders.subfolders(&format!("/d{number}"), LONG).is_some());
     }
     assert_eq!(calls.load(SeqCst), CACHE_SIZE + 1);
-    // The newest is still cached; the oldest was dropped.
     assert!(folders
         .subfolders(&format!("/d{CACHE_SIZE}"), Duration::ZERO)
         .is_some());

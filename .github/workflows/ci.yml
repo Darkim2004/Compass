@@ -1,13 +1,4 @@
 name: CI
-# A branch is checked through its pull request (on the result of merging it);
-# a push is checked only on main, so a pushed branch is not run twice.
-#
-# Every run starts the workflow (no `paths` filters, which leave required
-# checks pending); `changes` then selects the jobs the change needs
-# (.github/ci/changes.mjs), and `ci-gate` is the one required check. Pushes
-# to main, the weekly run and manual runs check everything: they keep the
-# cache warm (GitHub evicts it after 7 days unused) and catch a new stable
-# toolchain's lints.
 on:
   push:
     branches: [main]
@@ -19,13 +10,8 @@ permissions:
   contents: read
 env:
   CARGO_TERM_COLOR: always
-  # Compiling, not running, is nearly all of the time (the tests take seconds):
-  # line tables keep test backtraces readable and cost far less than full
-  # debug information, in compile and link time and in cache size.
+  # Keeps backtraces readable at far less compile, link and cache cost than full debug information.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
-# Every job has a timeout a little above its slowest run with a cold cache,
-# so a hung test fails the run instead of using up the Actions minutes
-# (GitHub's default is 6 h, billed twice on Windows; issue #109).
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -41,8 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # A pull request's merge commit and its parents: the diff against
-          # the base is what the change brings.
+          # The merge commit and its parents, for the diff against the base.
           fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
@@ -65,43 +50,27 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
-    # 12 min at most with the cache.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      # Dependencies (Tauri's tree above all) come from the cache. Only main
-      # saves it, and pull requests restore main's, so branches neither evict
-      # it nor fill the repository's quota.
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The selected crates and their dependents, or --workspace.
       - run: cargo clippy ${{ needs.changes.outputs.cargo }} --all-targets -- -D warnings
       - run: cargo test ${{ needs.changes.outputs.cargo }}
-      # A pull request smoke-tests debug binaries, built from the dependencies
-      # the tests already compiled; the release binaries are smoke-tested by
-      # the installer job.
       - name: Build debug binaries
         if: github.event_name == 'pull_request' && needs.changes.outputs.smoke == 'true'
         run: cargo build -p compass-cli -p compass-service
       - name: Smoke test (debug)
         if: github.event_name == 'pull_request' && needs.changes.outputs.smoke == 'true'
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target/debug
-  # The setup program as a release builds it: the only build of the launcher
-  # with its page embedded (`tauri build`), and the check that the Tauri CLI
-  # and crate still agree. Then the smoke test on its release binaries, and
-  # the setup installed, run over itself and uninstalled on the runner, which
-  # is disposable and elevated. The release build (thin LTO, one codegen
-  # unit) is uncached, in its own target directory, so that the cache holds
-  # only what pull requests use.
   installer:
     needs: changes
     if: needs.changes.outputs.installer == 'true'
     runs-on: windows-latest
-    # 20 min at most; uncached.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -115,6 +84,7 @@ jobs:
         working-directory: ui
       - name: Build the setup program
         shell: pwsh
+        # Its own target directory, and no cache: the cache holds only what pull requests use.
         run: ./scripts/build-installer.ps1 -TargetDir target-release
       - name: Smoke test (release)
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target-release/release
@@ -137,12 +107,9 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
       - run: npm ci
-      # Generates the icon lookup, type-checks and bundles.
       - run: npm run build
       - run: node scripts/check-search.ts
       - run: npm run check-icons
-      # The committed tray icons regenerate from their source; the app icons
-      # are what Tauri's build accepts.
       - run: npm run check-artwork
   portable-core:
     needs: changes
@@ -156,8 +123,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p compass-core
-  # A pinned actionlint, checked against its published SHA-256. It also runs
-  # shellcheck on the bash steps when the runner image has it.
   actionlint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
@@ -175,8 +140,7 @@ jobs:
           echo "$SHA256  $archive" | sha256sum -c -
           tar -xzf "$archive" actionlint
       - run: ./actionlint -color
-  # The one required check. A job skipped by its `if:` counts as passed for
-  # GitHub, even when `changes` failed; this job does not.
+  # A job skipped by its `if:` counts as passed for GitHub even when `changes` failed; this one does not.
   ci-gate:
     if: always()
     needs: [changes, rustfmt, windows, installer, launcher-page, portable-core, actionlint]

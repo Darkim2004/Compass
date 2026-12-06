@@ -1,6 +1,3 @@
-//! Windows file discovery and USN change journal support for Compass.
-//! The scan path is portable; volume discovery and USN APIs are Windows-only.
-
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,19 +12,14 @@ use compass_core::{Condition, Entry};
 #[cfg(not(windows))]
 use walkdir::WalkDir;
 
-/// A recursive scan result. Per-entry failures are retained as warnings;
-/// entries deliberately skipped (non-Unicode names) are reported as notices,
-/// which describe a policy rather than a coverage failure.
 #[derive(Debug, Default)]
 pub struct ScanResult {
     pub entries: Vec<Entry>,
     pub warnings: Vec<Condition>,
     pub notices: Vec<Condition>,
-    /// The walk stopped early because cancellation was requested.
     pub cancelled: bool,
 }
 
-/// Find mounted fixed disks on Windows; returns no roots on other platforms.
 pub fn discover_roots() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -39,15 +31,10 @@ pub fn discover_roots() -> Vec<PathBuf> {
     }
 }
 
-/// Recursively scan roots without following symlinks and prune excluded paths.
-/// The walker reads directory entries and metadata only; it never opens file
-/// contents, so indexing does not request hydration of placeholder file data.
 pub fn scan(roots: &[PathBuf], exclusions: &[PathBuf]) -> Result<ScanResult> {
     scan_with_cancel(roots, exclusions, &AtomicBool::new(false))
 }
 
-/// [`scan`] that checks `cancel` between entries and returns early, with
-/// `cancelled` set and a partial result, once it is raised.
 pub fn scan_with_cancel(
     roots: &[PathBuf],
     exclusions: &[PathBuf],
@@ -59,9 +46,6 @@ pub fn scan_with_cancel(
     Ok(result)
 }
 
-/// [`scan_with_cancel`] that hands each entry to `sink` as soon as it is
-/// read instead of collecting them, so a caller building an index never
-/// holds the whole walk at once. The returned `entries` is empty.
 pub fn scan_each(
     roots: &[PathBuf],
     exclusions: &[PathBuf],
@@ -71,37 +55,12 @@ pub fn scan_each(
     scan_each_with_refs(roots, exclusions, cancel, |entry, _| sink(entry))
 }
 
-/// Where a walked entry lives on its volume: its file ID and the ID of
-/// the directory listing it. On NTFS these are the file reference numbers
-/// that MFT enumeration and the USN journal use, so a file found under a
-/// second name (a hard link) is recognizable as the same file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileRef {
     pub id: u64,
     pub parent: u64,
 }
 
-/// [`scan_each`] that also reports each entry's [`FileRef`] when the file
-/// system provides one: on Windows for everything below a root, wherever
-/// directories can be listed with file IDs.
-///
-/// On Windows a directory is read in batches
-/// (`GetFileInformationByHandleEx` with `FileIdBothDirectoryInfo`): one
-/// call returns the names, sizes, timestamps, attributes and file IDs of
-/// as many entries as fit a 64 KiB buffer, and no entry is opened. That
-/// metadata is the directory's copy. NTFS refreshes it when a file is
-/// closed, and for a file with several names only in the directory the
-/// file was changed through, so a caller that needs the current values of
-/// such files must read them from the file itself. A subdirectory's times
-/// and attributes come from its own record instead, read on the handle
-/// that opens it for listing: the copy lags whenever an entry was added to
-/// or removed from it since it was last opened (issue #110).
-///
-/// Entries are reported directory by directory: the files and links in a
-/// directory, then each of its subdirectories in turn, the subdirectory's
-/// own entry first and then its contents. A directory's entry therefore
-/// always arrives before anything in it, but a sibling's entry may arrive
-/// after it.
 pub fn scan_each_with_refs(
     roots: &[PathBuf],
     exclusions: &[PathBuf],
@@ -111,11 +70,6 @@ pub fn scan_each_with_refs(
     scan_starts(roots, true, exclusions, cancel, sink)
 }
 
-/// [`scan_with_cancel`] of a path below a root, as a walk of that root
-/// reaches it (issue #126): a `start` that is a link (a junction or a
-/// symbolic link) is reported as an entry and not followed, as the walk
-/// lists every link below a root. Anything else is walked as a root is.
-/// The caller checks that nothing between the root and `start` is a link.
 pub fn scan_below_root(
     start: &Path,
     exclusions: &[PathBuf],
@@ -133,8 +87,6 @@ pub fn scan_below_root(
     Ok(result)
 }
 
-/// Walk each of `starts`, following one that is a link to a directory
-/// only when `follow_start_links` (a root's own link).
 fn scan_starts(
     starts: &[PathBuf],
     follow_start_links: bool,
@@ -178,8 +130,6 @@ fn scan_starts(
     Ok(result)
 }
 
-/// Walk one root with the portable directory iterator, one metadata read
-/// per entry. Returns false when cancelled.
 #[cfg(not(windows))]
 fn walk_root(
     root: &Path,
@@ -200,9 +150,6 @@ fn walk_root(
         }
         let entry = match item {
             Ok(entry) => entry,
-            // A descendant removed during the walk is a normal race, not a
-            // coverage gap: the path no longer exists to be indexed. A
-            // missing root is still reported.
             Err(error) if error.depth() > 0 && is_not_found(error.io_error()) => continue,
             Err(error) => {
                 let message = match error.path() {
@@ -220,7 +167,6 @@ fn walk_root(
             strict_os_string(path.as_os_str()),
             strict_os_string(entry.file_name()),
         ) else {
-            // Every descendant shares the unrepresentable component.
             if entry.file_type().is_dir() {
                 walker.skip_current_dir();
             }
@@ -256,9 +202,6 @@ fn non_unicode_notice(is_dir: bool, parent: &Path) -> Condition {
     Condition::info(code::SCAN_NON_UNICODE, message).with_path(parent.display().to_string())
 }
 
-/// A path that could not be read, as a warning. Access denied has a code
-/// of its own: unlike most other failures it lasts until someone changes
-/// the permissions, so the service saves it and retries just that path.
 pub fn unreadable(
     message: String,
     path: Option<&Path>,
@@ -392,14 +335,12 @@ fn system_time_seconds(time: SystemTime) -> Option<i64> {
 #[cfg(windows)]
 pub use windows::{FileIdReader, FileStat};
 
-/// USN journal position; a changed journal ID requires a fresh enumeration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UsnCursor {
     pub journal_id: u64,
     pub next_usn: i64,
 }
 
-/// A file-system change returned by USN journal replay.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UsnChange {
     pub file_reference_number: u64,
@@ -407,13 +348,10 @@ pub struct UsnChange {
     pub usn: i64,
     pub reason: u32,
     pub file_attributes: u32,
-    /// The file name, with unpaired UTF-16 surrogates replaced by U+FFFD.
     pub name: String,
-    /// False when `name` was lossily converted and cannot name the file.
     pub name_is_unicode: bool,
 }
 
-/// An NTFS seed entry paired with its stable file reference numbers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NtfsEntry {
     pub entry: Entry,
@@ -421,20 +359,15 @@ pub struct NtfsEntry {
     pub parent_file_reference_number: u64,
 }
 
-/// One MFT record from a whole-volume enumeration: a name and its parent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NtfsRecord {
     pub file_reference_number: u64,
     pub parent_file_reference_number: u64,
-    /// The file name, with unpaired UTF-16 surrogates replaced by U+FFFD.
     pub name: String,
-    /// False when `name` was lossily converted and cannot name the file.
     pub name_is_unicode: bool,
     pub attributes: u32,
 }
 
-/// Every named record on an NTFS volume plus the file reference number of
-/// the volume's root directory, from which all reachable paths descend.
 #[derive(Clone, Debug, Default)]
 pub struct VolumeSnapshot {
     pub volume_root: PathBuf,
@@ -442,7 +375,6 @@ pub struct VolumeSnapshot {
     pub records: Vec<NtfsRecord>,
 }
 
-/// The drive-letter root (`C:\`) of a local path.
 pub fn volume_root(path: &Path) -> Result<PathBuf> {
     #[cfg(windows)]
     {
@@ -455,8 +387,6 @@ pub fn volume_root(path: &Path) -> Result<PathBuf> {
     }
 }
 
-/// Enumerate every named record of the NTFS volume containing `path`.
-/// Fails early with an error once `cancel` is raised.
 pub fn enumerate_volume(path: &Path, cancel: &AtomicBool) -> Result<VolumeSnapshot> {
     #[cfg(windows)]
     {
@@ -469,13 +399,6 @@ pub fn enumerate_volume(path: &Path, cancel: &AtomicBool) -> Result<VolumeSnapsh
     }
 }
 
-/// Every name of each file that has more than one (hard links) on the NTFS
-/// volume containing `path`, read from the volume's file layout
-/// (`FSCTL_QUERY_FILE_LAYOUT`). `enumerate_volume` reports one name per
-/// file, so without this a file whose other names lie where no directory
-/// walk reaches is not known to have them. DOS 8.3 aliases are not names of
-/// their own and are left out. Fails early with an error once `cancel` is
-/// raised.
 pub fn enumerate_linked_names(path: &Path, cancel: &AtomicBool) -> Result<Vec<NtfsRecord>> {
     #[cfg(windows)]
     {
@@ -488,8 +411,6 @@ pub fn enumerate_linked_names(path: &Path, cancel: &AtomicBool) -> Result<Vec<Nt
     }
 }
 
-/// Resolve the current DOS path of a file reference on the volume containing
-/// `volume_path` by opening it by ID (no content access is requested).
 pub fn path_from_file_reference(volume_path: &Path, file_reference_number: u64) -> Result<PathBuf> {
     #[cfg(windows)]
     {
@@ -502,8 +423,6 @@ pub fn path_from_file_reference(volume_path: &Path, file_reference_number: u64) 
     }
 }
 
-/// The file reference number (NTFS file ID) of an existing file or directory.
-/// Opens it without requesting any access to its contents.
 pub fn file_reference_number(path: &Path) -> Result<u64> {
     #[cfg(windows)]
     {
@@ -516,33 +435,20 @@ pub fn file_reference_number(path: &Path) -> Result<u64> {
     }
 }
 
-/// What Windows reports a drive letter to be (`GetDriveTypeW`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveKind {
-    /// A local disk that stays: `DRIVE_FIXED`.
     Fixed,
-    /// A drive whose medium or whole device can be taken away:
-    /// `DRIVE_REMOVABLE`, which includes USB disks.
     Removable,
-    /// Anything else: network, optical, RAM disk.
     Other,
-    /// Its type could not be told (`DRIVE_UNKNOWN`): no evidence of what
-    /// it is. (A letter with no root directory, `DRIVE_NO_ROOT_DIR`, is
-    /// `Other`: nothing is mounted there.)
     Unknown,
 }
 
-/// A drive letter that is assigned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Drive {
-    /// The drive's root, such as `E:\`.
     pub root: PathBuf,
     pub kind: DriveKind,
 }
 
-/// The drive letters assigned now, in letter order. An error, not an empty
-/// list, when `GetLogicalDrives` fails (it returns 0 then): a failed probe
-/// must never read as "every drive is gone".
 pub fn logical_drives() -> Result<Vec<Drive>> {
     #[cfg(windows)]
     {
@@ -554,43 +460,21 @@ pub fn logical_drives() -> Result<Vec<Drive>> {
     }
 }
 
-/// Whether a volume has an active change journal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JournalState {
-    /// The journal's ID.
     Active(u64),
-    /// Known to have none: the journal is not active or is being deleted, or
-    /// the file system has no journals (exFAT, FAT).
     Absent,
-    /// The query failed for another reason (access denied when not elevated,
-    /// the volume could not be opened, ...): no evidence either way.
     Unknown(String),
 }
 
-/// Who a mounted volume is, to tell a volume that stays from one that took
-/// its letter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VolumeIdentity {
-    /// The volume's `\\?\Volume{...}\` name. `None` when it has none (a
-    /// SUBST drive, say) or the call fails.
     pub guid: Option<String>,
-    /// The volume's serial number, which a format writes anew (the 32 bits
-    /// `GetFileInformationByHandle` reports). Read with `root_id`, so never
-    /// one without the other.
     pub serial: u32,
-    /// The file ID of the root directory, as `file_reference_number` gives
-    /// it.
     pub root_id: u64,
-    /// Only queried when asked for; otherwise
-    /// `JournalState::Unknown("not queried")`.
     pub journal: JournalState,
 }
 
-/// The identity of the volume mounted at `root` (a drive root like `E:\`).
-/// An error when its root cannot be opened (the drive is gone or not ready).
-/// With `with_journal` the change journal is queried too, which opens the
-/// volume itself and so needs administrator rights; without them the state is
-/// `Unknown`, not `Absent`.
 pub fn volume_identity(root: &Path, with_journal: bool) -> Result<VolumeIdentity> {
     match mount(root, with_journal) {
         Mount::Mounted(identity) => Ok(identity),
@@ -599,19 +483,13 @@ pub fn volume_identity(root: &Path, with_journal: bool) -> Result<VolumeIdentity
     }
 }
 
-/// What is mounted at a drive root, as far as a probe can tell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mount {
     Mounted(VolumeIdentity),
-    /// Known to hold no usable volume: the root is not there, or not ready
-    /// (no medium), or holds no file system Windows recognizes.
     Absent,
-    /// The root could not be read for another reason (access denied, a
-    /// volume locked for a check, ...): no evidence either way.
     Unknown(String),
 }
 
-/// What is mounted at the drive root `root` (`E:\`); see `volume_identity`.
 pub fn mount(root: &Path, with_journal: bool) -> Mount {
     #[cfg(windows)]
     {
@@ -624,7 +502,6 @@ pub fn mount(root: &Path, with_journal: bool) -> Mount {
     }
 }
 
-/// USN reason bits carried by UsnChange::reason.
 pub mod usn_reason {
     pub const DATA_OVERWRITE: u32 = 0x0000_0001;
     pub const DATA_EXTEND: u32 = 0x0000_0002;
@@ -651,7 +528,6 @@ pub mod usn_reason {
     pub const CLOSE: u32 = 0x8000_0000;
 }
 
-/// Enumerate an NTFS subtree using the NTFS change journal.
 pub fn enumerate_ntfs(root: &Path) -> Result<Vec<Entry>> {
     #[cfg(windows)]
     {
@@ -665,8 +541,6 @@ pub fn enumerate_ntfs(root: &Path) -> Result<Vec<Entry>> {
     }
 }
 
-/// Enumerate an NTFS subtree and return each entry's file reference numbers.
-/// The IDs let callers resolve journal replay records back to seeded paths.
 pub fn enumerate_ntfs_with_ids(root: &Path) -> Result<Vec<NtfsEntry>> {
     #[cfg(windows)]
     {
@@ -679,7 +553,6 @@ pub fn enumerate_ntfs_with_ids(root: &Path) -> Result<Vec<NtfsEntry>> {
     }
 }
 
-/// Query the active journal ID and next USN for the root's volume.
 pub fn query_usn_cursor(root: &Path) -> Result<UsnCursor> {
     query_usn_journal(root).map(|journal| UsnCursor {
         journal_id: journal.journal_id,
@@ -687,20 +560,14 @@ pub fn query_usn_cursor(root: &Path) -> Result<UsnCursor> {
     })
 }
 
-/// The records a volume's change journal currently holds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UsnJournal {
     pub journal_id: u64,
-    /// The oldest record still in the journal; older ones were discarded.
     pub first_usn: i64,
-    /// Where the next record will be written.
     pub next_usn: i64,
 }
 
 impl UsnJournal {
-    /// Whether reading can continue from `cursor` without missing a
-    /// record: it is this journal, and nothing from the cursor on has been
-    /// discarded (or written by a journal that started over).
     pub fn continues(&self, cursor: &UsnCursor) -> bool {
         cursor.journal_id == self.journal_id
             && cursor.next_usn >= self.first_usn
@@ -708,7 +575,6 @@ impl UsnJournal {
     }
 }
 
-/// Query the state of the change journal on the root's volume.
 pub fn query_usn_journal(root: &Path) -> Result<UsnJournal> {
     #[cfg(windows)]
     {
@@ -721,9 +587,6 @@ pub fn query_usn_journal(root: &Path) -> Result<UsnJournal> {
     }
 }
 
-/// Why `FSCTL_QUERY_USN_JOURNAL` failed: the Win32 code it returned. The
-/// error `query_usn_journal` and `query_usn_cursor` return carries it when
-/// the query itself failed (not the opening of the volume).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UsnQueryError {
     pub code: u32,
@@ -741,55 +604,29 @@ impl std::fmt::Display for UsnQueryError {
 
 impl std::error::Error for UsnQueryError {}
 
-/// `ERROR_JOURNAL_NOT_ACTIVE`: the volume has no change journal, and none
-/// is being deleted.
 pub const ERROR_JOURNAL_NOT_ACTIVE: u32 = 1179;
 
-/// Whether `error`, from `query_usn_journal` or `query_usn_cursor`, says
-/// exactly that the volume has no active journal (`ERROR_JOURNAL_NOT_ACTIVE`).
-/// A journal being deleted, access denied or a volume that could not be
-/// opened is not that.
 pub fn journal_not_active(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<UsnQueryError>()
         .is_some_and(|query| query.code == ERROR_JOURNAL_NOT_ACTIVE)
 }
 
-/// The sizes of a change journal, as `FSCTL_QUERY_USN_JOURNAL` reports them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JournalSizes {
-    /// The size NTFS trims the journal back to.
     pub maximum: u64,
-    /// How much it adds and trims at a time.
     pub allocation_delta: u64,
 }
 
-/// What `create_usn_journal` did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JournalCreation {
-    /// The volume is not a fixed, writable NTFS volume with the expected
-    /// serial: nothing was done. Says why.
     Refused(String),
-    /// A journal was active when queried: it was left as it is.
     Existing,
-    /// The query failed with another code than `ERROR_JOURNAL_NOT_ACTIVE`
-    /// (a journal being deleted, say): nothing was done.
     NotAbsent(u32),
-    /// The journal was created. The sizes read back after it, or why they
-    /// could not be (another program may have started deleting it): the
-    /// creation happened either way.
     Created(std::result::Result<JournalSizes, String>),
-    /// The caller's `proceed` said no, asked after the last query and just
-    /// before the creation: nothing was done.
     Withdrawn,
 }
 
-/// The device path (`\\?\Volume{GUID}`) and root (`\\?\Volume{GUID}\`) of
-/// the volume named by `guid`, which must be a volume GUID path as
-/// `GetVolumeNameForVolumeMountPointW` gives it (`\\?\Volume{GUID}\`, in
-/// any case). Anything else, a drive letter or a folder above all, is
-/// refused: a volume to be changed is named by its identity, never by a
-/// letter that another volume may hold by now.
 pub fn volume_device(guid: &str) -> Result<(String, String)> {
     let refused = || anyhow::anyhow!("{guid} is not a volume GUID path");
     let prefix = guid.get(..11).ok_or_else(refused)?;
@@ -807,22 +644,6 @@ pub fn volume_device(guid: &str) -> Result<(String, String)> {
     Ok((device, root))
 }
 
-/// Create a change journal on the volume `guid` (a volume GUID path, see
-/// `volume_device`) if it has none, asking for `maximum` bytes and an
-/// allocation delta of `delta`.
-///
-/// Everything is done on one handle to that volume, opened by its GUID,
-/// never through a drive letter: it must be a fixed drive, NTFS, writable
-/// and have the serial `serial`, or the call is `Refused`; the journal is
-/// queried on the handle, and only when the answer is exactly
-/// `ERROR_JOURNAL_NOT_ACTIVE` is it created and queried again. An active
-/// journal is never changed (creating one over it would set its sizes).
-/// Another program may still create one between the query and the
-/// creation; nothing can rule that out. `proceed` is asked once that query
-/// has said there is none, just before the creation: when it says no (the
-/// caller is stopping, or the volume is being removed), nothing is done and
-/// the call is `Withdrawn`. An error when the volume cannot be opened or
-/// read, or the creation fails.
 pub fn create_usn_journal(
     guid: &str,
     serial: u32,
@@ -841,9 +662,6 @@ pub fn create_usn_journal(
     }
 }
 
-/// Return the next buffer of journal records after `cursor` and advance it.
-/// One call returns at most one buffer (1 MiB); call again while the cursor
-/// keeps advancing to drain the journal.
 pub fn replay_usn_journal(root: &Path, cursor: &mut UsnCursor) -> Result<Vec<UsnChange>> {
     #[cfg(windows)]
     {
@@ -883,17 +701,16 @@ mod windows {
     const DRIVE_UNKNOWN: u32 = 0;
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
-    // Win32 error codes that say a volume has no change journal (with
-    // `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`, defined below).
     const ERROR_JOURNAL_DELETE_IN_PROGRESS: i32 = 1178;
     const ERROR_JOURNAL_NOT_ACTIVE: i32 = 1179;
-    /// Characters of a volume name (`\\?\Volume{GUID}\`) and its terminator.
+    const ERROR_HANDLE_EOF: u32 = 38;
+    const FILE_ID_TYPE: u32 = 0;
     const VOLUME_NAME_CHARS: usize = 50;
     const FILE_DEVICE_FILE_SYSTEM: u32 = 9;
     const METHOD_BUFFERED: u32 = 0;
     const METHOD_NEITHER: u32 = 3;
-    // The transfer method is part of each code and must match the SDK
-    // (winioctl.h); NTFS rejects any other value with ERROR_INVALID_FUNCTION.
+    // The method is part of each code and must match winioctl.h: NTFS rejects
+    // another with ERROR_INVALID_FUNCTION.
     const FSCTL_ENUM_USN_DATA: u32 = ctl_code(44, METHOD_NEITHER);
     const FSCTL_READ_USN_JOURNAL: u32 = ctl_code(46, METHOD_NEITHER);
     const FSCTL_QUERY_USN_JOURNAL: u32 = ctl_code(61, METHOD_BUFFERED);
@@ -902,8 +719,6 @@ mod windows {
     const FSCTL_QUERY_FILE_LAYOUT: u32 = ctl_code(157, METHOD_NEITHER);
     const QUERY_FILE_LAYOUT_RESTART: u32 = 0x1;
     const QUERY_FILE_LAYOUT_INCLUDE_NAMES: u32 = 0x2;
-    /// A name in the DOS namespace only: the 8.3 alias of another name of
-    /// the same file in the same directory.
     const FILE_LAYOUT_NAME_ENTRY_DOS: u32 = 0x2;
     const V2_HEADER: usize = 60;
     const BUFFER_SIZE: usize = 1024 * 1024;
@@ -970,8 +785,8 @@ mod windows {
         ) -> i32;
     }
 
-    /// FILE_ID_DESCRIPTOR with the 64-bit `FileIdType` member of its union.
-    /// The union is 16 bytes (FILE_ID_128), hence the trailing padding.
+    // FILE_ID_DESCRIPTOR: its union is 16 bytes (FILE_ID_128), the 64-bit
+    // member leaves the rest in `_union_tail`.
     #[repr(C)]
     struct FileIdDescriptor {
         size: u32,
@@ -1101,9 +916,6 @@ mod windows {
         })
     }
 
-    /// What a failure to open a drive root says: the codes of a root that is
-    /// not there, not ready or without a recognized file system are
-    /// `Absent`; any other is no evidence either way.
     fn mount_error_state(root: &Path, code: u32) -> Mount {
         const ERROR_FILE_NOT_FOUND: u32 = 2;
         const ERROR_PATH_NOT_FOUND: u32 = 3;
@@ -1123,8 +935,6 @@ mod windows {
         }
     }
 
-    /// The `\\?\Volume{...}\` name of the volume mounted at the drive root
-    /// `root`, if it has one.
     fn volume_guid(root: &Path) -> Option<String> {
         let wide = wide_null(root.to_str()?);
         let mut name = [0u16; VOLUME_NAME_CHARS];
@@ -1139,9 +949,6 @@ mod windows {
         String::from_utf16(&name[..len]).ok()
     }
 
-    /// Whether the volume at `root` has a change journal. Opening the volume
-    /// needs administrator rights, and a failure to do so says nothing about
-    /// journals.
     fn journal_state(root: &Path) -> JournalState {
         let volume = match open_volume(root) {
             Ok(volume) => volume,
@@ -1156,9 +963,6 @@ mod windows {
         }
     }
 
-    /// What a failed `FSCTL_QUERY_USN_JOURNAL` says: the codes of a journal
-    /// that is not there are `Absent`; any other, such as access denied, is
-    /// no evidence either way.
     fn journal_error_state(code: u32) -> JournalState {
         match code as i32 {
             ERROR_JOURNAL_NOT_ACTIVE
@@ -1230,9 +1034,9 @@ mod windows {
             };
             if ok == 0 {
                 let error = unsafe { GetLastError() };
-                if error == 38 {
+                if error == ERROR_HANDLE_EOF {
                     break;
-                } // ERROR_HANDLE_EOF
+                }
                 bail!(
                     "FSCTL_ENUM_USN_DATA failed for {} (Win32 error {error})",
                     volume_path.display()
@@ -1290,15 +1094,14 @@ mod windows {
             };
             if ok == 0 {
                 let error = unsafe { GetLastError() };
-                if error == 38 {
+                if error == ERROR_HANDLE_EOF {
                     break;
-                } // ERROR_HANDLE_EOF
+                }
                 bail!(
                     "FSCTL_QUERY_FILE_LAYOUT failed for {} (Win32 error {error})",
                     volume_path.display()
                 );
             }
-            // Later calls continue where the previous one stopped.
             flags &= !QUERY_FILE_LAYOUT_RESTART;
             let returned = buffer.get(..returned as usize).unwrap_or(&buffer);
             let files = parse_layout(returned, &mut names).with_context(|| {
@@ -1311,16 +1114,13 @@ mod windows {
         Ok(names)
     }
 
-    /// Append to `names` every name of each file in one
-    /// `FSCTL_QUERY_FILE_LAYOUT` output buffer that has more than one, DOS
-    /// aliases left out. Returns how many files the buffer described.
     fn parse_layout(bytes: &[u8], names: &mut Vec<super::NtfsRecord>) -> Result<usize> {
-        // QUERY_FILE_LAYOUT_OUTPUT: FileEntryCount, FirstFileOffset, ...
+        // Offsets of QUERY_FILE_LAYOUT_OUTPUT, FILE_LAYOUT_ENTRY and
+        // FILE_LAYOUT_NAME_ENTRY; the next entry or name is relative to itself.
         let files = get_u32(bytes, 0)? as usize;
         let mut offset = get_u32(bytes, 4)? as usize;
         let mut own: Vec<(u64, &[u8])> = Vec::new();
         for _ in 0..files {
-            // FILE_LAYOUT_ENTRY; its offsets are relative to itself.
             let entry = bytes
                 .get(offset..)
                 .ok_or_else(|| anyhow!("file layout entry outside the buffer"))?;
@@ -1330,7 +1130,6 @@ mod windows {
             let mut at = get_u32(entry, 24)? as usize;
             own.clear();
             while at != 0 {
-                // FILE_LAYOUT_NAME_ENTRY; the next one is relative to it.
                 let name = entry
                     .get(at..)
                     .ok_or_else(|| anyhow!("file layout name outside the buffer"))?;
@@ -1367,10 +1166,6 @@ mod windows {
         Ok(files)
     }
 
-    /// A record's UTF-16 file name, and whether it is valid Unicode. One
-    /// unrepresentable name must not fail a whole buffer: the record is kept
-    /// (its ID and parent still matter for path resolution) with a lossy
-    /// name, and callers skip indexing it.
     fn record_name(bytes: &[u8]) -> (String, bool) {
         let units = bytes
             .chunks_exact(2)
@@ -1417,8 +1212,6 @@ mod windows {
                         path: super::strict_os_string(path.as_os_str())
                             .ok_or_else(|| anyhow!("NTFS path contains non-Unicode native text"))?,
                         name: record.name.clone(),
-                        // USN timestamps describe journal events, not file
-                        // modification times. Enrich these fields separately.
                         size: None,
                         created: None,
                         modified: None,
@@ -1453,7 +1246,6 @@ mod windows {
         }
         let record = records.get(&id)?;
         if !record.name_is_unicode {
-            // Neither this record nor its descendants have a Unicode path.
             cache.insert(id, None);
             return None;
         }
@@ -1470,7 +1262,6 @@ mod windows {
         parse_journal(&data)
     }
 
-    /// See `crate::create_usn_journal`.
     pub fn create_usn_journal(
         guid: &str,
         serial: u32,
@@ -1508,8 +1299,6 @@ mod windows {
             Err(code) if code as i32 == ERROR_JOURNAL_NOT_ACTIVE => {}
             Err(code) => return Ok(NotAbsent(code)),
         }
-        // Opening and reading the volume takes time: what the caller learnt
-        // meanwhile (a stop, a removal) wins over the change.
         if !proceed() {
             return Ok(Withdrawn);
         }
@@ -1541,16 +1330,13 @@ mod windows {
         Ok(Created(sizes))
     }
 
-    /// CREATE_USN_JOURNAL_DATA.
     #[repr(C)]
     struct CreateJournalData {
         maximum_size: u64,
         allocation_delta: u64,
     }
 
-    /// What `GetVolumeInformationByHandleW` says of the volume of `handle`.
     struct VolumeFacts {
-        /// Read by the test that needs its disposable volume to say so.
         #[cfg_attr(not(test), allow(dead_code))]
         label: String,
         serial: u32,
@@ -1596,9 +1382,8 @@ mod windows {
         })
     }
 
-    /// The sizes in a USN_JOURNAL_DATA (V0 and later): MaximumSize and
-    /// AllocationDelta follow the ID and four USNs.
     fn parse_sizes(data: &[u8]) -> Result<super::JournalSizes> {
+        // MaximumSize and AllocationDelta follow the ID and four USNs.
         ensure!(data.len() >= 56, "USN query returned a truncated buffer");
         Ok(super::JournalSizes {
             maximum: get_u64(data, 40)?,
@@ -1606,9 +1391,6 @@ mod windows {
         })
     }
 
-    /// The USN_JOURNAL_DATA of the volume behind `volume`, trimmed to what the
-    /// call returned. The error is the raw Win32 code, read right after the
-    /// failing call, so callers can tell "no journal" from other failures.
     fn query_journal_data(volume: Handle) -> std::result::Result<Vec<u8>, u32> {
         let mut output = [0u8; 80];
         let mut returned = 0u32;
@@ -1635,7 +1417,6 @@ mod windows {
 
     fn parse_journal(data: &[u8]) -> Result<super::UsnJournal> {
         ensure!(data.len() >= 24, "USN query returned a truncated buffer");
-        // USN_JOURNAL_DATA: UsnJournalID, FirstUsn, NextUsn, ...
         Ok(super::UsnJournal {
             journal_id: get_u64(data, 0)?,
             first_usn: get_i64(data, 8)?,
@@ -1699,8 +1480,6 @@ mod windows {
         low: i64,
         high: i64,
     }
-    /// QUERY_FILE_LAYOUT_INPUT without a filter (`FilterType` NONE). The
-    /// filter union is 16 bytes (a CLUSTER_RANGE).
     #[repr(C)]
     struct QueryFileLayoutInput {
         filter_entry_count: u32,
@@ -1795,7 +1574,7 @@ mod windows {
         let hint = open_path(&volume_root(volume_path)?)?;
         let descriptor = FileIdDescriptor {
             size: size_of::<FileIdDescriptor>() as u32,
-            kind: 0, // FileIdType
+            kind: FILE_ID_TYPE,
             file_id: id,
             _union_tail: 0,
         };
@@ -1804,7 +1583,7 @@ mod windows {
                 hint.0,
                 &descriptor,
                 0,
-                SHARE_READ_WRITE | 4, // read, write and delete sharing
+                SHARE_ALL,
                 null_mut(),
                 FILE_FLAG_BACKUP_SEMANTICS,
             )
@@ -1825,7 +1604,7 @@ mod windows {
                 buffer.truncate(length);
                 break;
             }
-            // On truncation the return value is the required size, including NUL.
+            // Too small: the return value is the size needed, with the NUL.
             buffer.resize(length, 0);
         }
         let text = String::from_utf16(&buffer)
@@ -1841,19 +1620,11 @@ mod windows {
         file_reference_and_serial(handle).map(|(id, _)| id)
     }
 
-    /// The file ID of the file behind `handle` and the serial number of the
-    /// volume holding it, from one call.
     fn file_reference_and_serial(handle: Handle) -> Result<(u64, u32)> {
         let info = information(handle).context("GetFileInformationByHandle")?;
         Ok((info.index(), info.volume))
     }
-    /// The file ID of the file behind `handle` and of the directory that
-    /// holds the name it was opened by, from the file's USN record
-    /// (`FSCTL_READ_FILE_USN_DATA`), without opening anything else. `None`
-    /// where the file system keeps no such record in version 2 (anything
-    /// but NTFS).
     fn own_file_ref(handle: Handle) -> Option<FileRef> {
-        // A record's header and a name of the longest length fit.
         let mut buffer = vec![0u8; 1024];
         let mut returned = 0u32;
         // SAFETY: `handle` is open, `buffer` outlives the synchronous call
@@ -1938,15 +1709,9 @@ mod windows {
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    /// Reparse tags with this bit stand in for another name (symbolic
-    /// links and junctions); the standard library calls exactly these
-    /// symlinks.
     const NAME_SURROGATE: u32 = 0x2000_0000;
-    /// `FileAttributeTagInfo`, a `FILE_INFO_BY_HANDLE_CLASS`.
     const FILE_ATTRIBUTE_TAG_INFO: u32 = 9;
-    /// `FileIdBothDirectoryInfo`, a `FILE_INFO_BY_HANDLE_CLASS`.
     const FILE_ID_BOTH_DIRECTORY_INFO: u32 = 10;
-    /// Bytes before the name in a `FILE_ID_BOTH_DIR_INFO` record.
     const LISTED_HEADER: usize = 104;
     const LISTING_BUFFER: usize = 64 * 1024;
     const ERROR_INVALID_FUNCTION: i32 = 1;
@@ -1954,7 +1719,6 @@ mod windows {
     const ERROR_NO_MORE_FILES: i32 = 18;
     const ERROR_NOT_SUPPORTED: i32 = 50;
     const ERROR_INVALID_PARAMETER: i32 = 87;
-    /// 1970-01-01 in `FILETIME` units (100 ns since 1601-01-01).
     const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
 
     #[link(name = "kernel32")]
@@ -1967,45 +1731,27 @@ mod windows {
         ) -> i32;
     }
 
-    /// Whole seconds since the Unix epoch, rounded toward it, as the
-    /// standard library's `SystemTime` conversion gives.
     fn unix_seconds(filetime: i64) -> i64 {
         (filetime - UNIX_EPOCH_FILETIME) / 10_000_000
     }
 
-    /// A directory waiting to be listed.
     struct Directory {
         path: String,
-        /// Its file ID when the listing of its parent gave one.
         id: Option<u64>,
         depth: usize,
-        /// Some exclusion lies below it, so its entries must be checked.
         guarded: bool,
-        /// What the listing of its parent said about it, when that listing
-        /// gave its file ID: it is reported once the directory is opened.
         listed: Option<ListedDirectory>,
     }
 
-    /// A directory's entry as its parent's listing gave it. Its times there
-    /// are the parent's copy, which NTFS refreshes only when the directory
-    /// itself is opened and closed: an entry added to or removed from it
-    /// changes its own times but not, until then, that copy (issue #110).
     struct ListedDirectory {
         name: String,
         created: i64,
         modified: i64,
         attributes: u32,
-        /// The file ID of the directory listing it.
         parent: Option<u64>,
     }
 
     impl ListedDirectory {
-        /// Its entry at `path`, with `own` the metadata of the directory
-        /// behind the handle it was opened by, when that was read: its
-        /// file ID and volume serial, and what its record holds. That is
-        /// used only when it is the directory listed, the same file ID on
-        /// the volume of the walk's root (`root_serial`); otherwise the
-        /// listed copy stays.
         fn entry(
             self,
             path: &str,
@@ -2036,12 +1782,9 @@ mod windows {
         }
     }
 
-    /// One record of a directory listing, borrowed from the buffer.
     struct Listed<'a> {
-        /// UTF-16, little-endian.
         name: &'a [u8],
         attributes: u32,
-        /// Only meaningful with `FILE_ATTRIBUTE_REPARSE_POINT`.
         reparse_tag: u32,
         size: u64,
         created: i64,
@@ -2050,16 +1793,12 @@ mod windows {
     }
 
     enum ListError {
-        /// The file system cannot list directories with file IDs.
         Unsupported,
         Io(io::Error),
     }
 
     fn open_directory(path: &str) -> io::Result<fs::File> {
         use std::os::windows::fs::OpenOptionsExt;
-        // Through the standard library, which also takes care of paths
-        // beyond MAX_PATH. Backup semantics is what lets CreateFile open a
-        // directory at all.
         fs::OpenOptions::new()
             .access_mode(FILE_LIST_DIRECTORY)
             .share_mode(SHARE_ALL)
@@ -2067,8 +1806,6 @@ mod windows {
             .open(path)
     }
 
-    /// Hand every record of the directory behind `handle` to `each` until
-    /// it returns false. Returns whether the listing ran to its end.
     fn list_directory(
         handle: &fs::File,
         buffer: &mut [u64],
@@ -2099,8 +1836,6 @@ mod windows {
                 };
             }
             first = false;
-            // The call filled the buffer with records, each giving the
-            // offset of the next.
             let bytes: &[u8] =
                 unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size) };
             let mut offset = 0usize;
@@ -2141,7 +1876,6 @@ mod windows {
         }
     }
 
-    /// The name, unless it is not valid UTF-16.
     fn utf16_name(bytes: &[u8]) -> Option<String> {
         let units = bytes
             .chunks_exact(2)
@@ -2163,9 +1897,6 @@ mod windows {
         path
     }
 
-    /// Whether some exclusion (lowercase) lies below `directory`. Only
-    /// then can one of its entries be excluded, so most directories skip
-    /// the check altogether.
     fn guards(directory: &str, exclusions: &[String]) -> bool {
         if exclusions.is_empty() {
             return false;
@@ -2179,10 +1910,6 @@ mod windows {
             .any(|excluded| excluded.starts_with(&prefix))
     }
 
-    /// Walk one root, reading directories in batches, following the root
-    /// when it is a link to a directory only if `follow_link`. Returns
-    /// false when cancelled. See `scan_each_with_refs` for what is
-    /// reported.
     pub(super) fn walk_root(
         root: &Path,
         follow_link: bool,
@@ -2217,18 +1944,11 @@ mod windows {
             ));
             return true;
         };
-        // A root that is a link to a directory is followed; links found
-        // below a root never are, even where a walk starts (issue #126).
         let listable = metadata.is_dir()
             || (follow_link
                 && metadata.file_type().is_symlink()
                 && fs::metadata(root).is_ok_and(|target| target.is_dir()));
         let entry = super::entry_from_metadata(root_text.clone(), name, &metadata);
-        // A directory root is reported once it is open, with its file ID,
-        // like every entry below it (issue #53). A root that is a link is
-        // not: the handle is the target's, and the target's ID is not the
-        // ID of the name the root has. Nor is a volume's root, which has no
-        // parent and which callers know by its ID already.
         let mut unopened_root = if metadata.is_dir() && root.parent().is_some() {
             Some(entry)
         } else {
@@ -2253,15 +1973,12 @@ mod windows {
             depth: 0,
             listed: None,
         }];
-        // The serial number of the volume the root's handle is on.
         let mut root_serial = None;
         while let Some(mut directory) = pending.pop() {
             if cancel.load(Ordering::Relaxed) {
                 return false;
             }
             let report = |error: io::Error, result: &mut ScanResult| {
-                // A directory removed during the walk is a normal race,
-                // not a coverage gap. A missing root is still reported.
                 if directory.depth == 0 || error.kind() != io::ErrorKind::NotFound {
                     result.warnings.push(super::unreadable(
                         format!("cannot scan {}: {error}", directory.path),
@@ -2289,9 +2006,6 @@ mod windows {
             if let Some(entry) = unopened_root.take() {
                 sink(entry, own_file_ref(raw));
             }
-            // What the directory's own record holds: unlike its parent's
-            // copy, current (issue #110). A failed read is no evidence of
-            // anything; the listed copy stays.
             let own = information(raw).ok();
             if directory.depth == 0 {
                 root_serial = own.as_ref().map(|info| info.volume);
@@ -2317,8 +2031,6 @@ mod windows {
                     }
                     let is_dir = is_walked_directory(listed.attributes, listed.reparse_tag);
                     let Some(name) = utf16_name(listed.name) else {
-                        // Every descendant shares the unrepresentable
-                        // component, so the directory is not entered.
                         result.notices.push(super::non_unicode_notice(
                             is_dir,
                             Path::new(&directory.path),
@@ -2330,7 +2042,6 @@ mod windows {
                         return true;
                     }
                     if is_dir {
-                        // Reported once it is opened, with its own times.
                         subdirectories.push(Directory {
                             guarded: directory.guarded && guards(&path, &lowered),
                             path,
@@ -2392,9 +2103,6 @@ mod windows {
         true
     }
 
-    /// List one directory on a file system without file-ID listings: the
-    /// standard iterator and one metadata read per entry, as the portable
-    /// walk does. Returns false when cancelled.
     fn list_with_metadata_reads(
         directory: &Directory,
         exclusions: &[PathBuf],
@@ -2443,7 +2151,6 @@ mod windows {
                             path: path_text.clone(),
                             id: None,
                             depth: directory.depth + 1,
-                            // Read from the directory itself just now.
                             listed: None,
                         });
                     }
@@ -2460,34 +2167,23 @@ mod windows {
         Ok(true)
     }
 
-    /// Whether an entry with these attributes and reparse tag is a
-    /// directory the walk enters: a directory that is not a link (a
-    /// name-surrogate reparse point such as a junction or a symbolic link).
     fn is_walked_directory(attributes: u32, reparse_tag: u32) -> bool {
         let is_link =
             attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && reparse_tag & NAME_SURROGATE != 0;
         attributes & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_link
     }
 
-    /// What a file's own record says about it, as opposed to the copy a
-    /// directory listing gives.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct FileStat {
         pub attributes: u32,
-        /// Only meaningful with the reparse-point attribute; 0 otherwise.
         pub reparse_tag: u32,
         pub size: u64,
-        /// Unix seconds.
         pub created: i64,
-        /// Unix seconds.
         pub modified: i64,
-        /// Number of names (hard links) the file has.
         pub links: u32,
     }
 
     impl FileStat {
-        /// Whether the file is a directory that a walk lists as one, not
-        /// a link to one.
         pub fn is_directory(&self) -> bool {
             is_walked_directory(self.attributes, self.reparse_tag)
         }
@@ -2498,7 +2194,6 @@ mod windows {
             (u64::from(self.index_high) << 32) | u64::from(self.index_low)
         }
 
-        /// The file's metadata, without its reparse tag.
         fn stat(&self) -> FileStat {
             let filetime = |time: &FileTime| (i64::from(time.high) << 32) | i64::from(time.low);
             FileStat {
@@ -2512,7 +2207,6 @@ mod windows {
         }
     }
 
-    /// `GetFileInformationByHandle` on `handle`.
     fn information(handle: Handle) -> io::Result<FileInformation> {
         let mut info = FileInformation::default();
         // SAFETY: `info` is a writable `BY_HANDLE_FILE_INFORMATION`.
@@ -2522,9 +2216,7 @@ mod windows {
         Ok(info)
     }
 
-    /// The reparse tag of the reparse point behind `handle`.
     fn reparse_tag(handle: Handle) -> io::Result<u32> {
-        // `FILE_ATTRIBUTE_TAG_INFO`: the attributes, then the tag.
         let mut info = [0u32; 2];
         // SAFETY: `info` is a writable `FILE_ATTRIBUTE_TAG_INFO` of the
         // size passed.
@@ -2542,27 +2234,21 @@ mod windows {
         Ok(info[1])
     }
 
-    /// Reads file metadata by file ID on one volume, without resolving a
-    /// path for each file.
     pub struct FileIdReader {
         hint: OwnedHandle,
     }
 
     impl FileIdReader {
-        /// A reader for the volume containing `volume_path`.
         pub fn open(volume_path: &Path) -> Result<Self> {
             Ok(Self {
                 hint: open_path(&volume_root(volume_path)?)?,
             })
         }
 
-        /// The current metadata of the file with this ID. A link is not
-        /// followed, and no access to the file's contents is requested. A
-        /// reparse point whose tag cannot be read is an error.
         pub fn metadata(&self, id: u64) -> io::Result<FileStat> {
             let descriptor = FileIdDescriptor {
                 size: size_of::<FileIdDescriptor>() as u32,
-                kind: 0, // FileIdType
+                kind: FILE_ID_TYPE,
                 file_id: id,
                 _union_tail: 0,
             };

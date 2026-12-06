@@ -1,6 +1,3 @@
-// The type label shown on a result row. One editable
-// table: label -> extensions, lower-case and without the dot. The same table
-// can drive `:kind image`-style filters later.
 export const CATEGORY_EXTENSIONS: Record<string, readonly string[]> = {
   Application: ['exe', 'appref-ms'],
   Shortcut: ['lnk', 'url'],
@@ -32,9 +29,6 @@ export const CATEGORY_EXTENSIONS: Record<string, readonly string[]> = {
   'System file': ['sys', 'drv', 'cpl', 'scr', 'mui', 'cat'],
 }
 
-// Extensions a row does not show (issue #6): the type label and the icon
-// already say what the file is, and Explorer and the Start menu hide them
-// for shortcuts. Searching still matches the real name.
 export const HIDDEN_EXTENSIONS: readonly string[] = ['exe', 'appref-ms', 'lnk', 'url']
 
 const BY_EXTENSION = new Map<string, string>()
@@ -45,7 +39,6 @@ for (const [label, extensions] of Object.entries(CATEGORY_EXTENSIONS)) {
 const IS_DRIVE_ROOT = /^[a-z]:\\?$/i
 const IN_START_MENU = /\\start menu\\programs\\/i
 
-/** The type label of a row: Folder, Drive, Application, Shortcut, PDF, ..., File. */
 export function typeLabel(entry: { path: string; name: string; is_dir: boolean; app?: boolean }): string {
   if (entry.app === true) return 'Application'
   if (entry.is_dir) return IS_DRIVE_ROOT.test(entry.path) ? 'Drive' : 'Folder'
@@ -56,9 +49,7 @@ export function typeLabel(entry: { path: string; name: string; is_dir: boolean; 
   return BY_EXTENSION.get(extension) ?? 'File'
 }
 
-/** The name a row shows: without the extension for applications and shortcuts (`Google Chrome`). */
 export function displayName(entry: { name: string; is_dir: boolean; app?: boolean }): string {
-  // An app's name is a display name, not a file name (`Python 3.14`).
   if (entry.is_dir || entry.app === true) return entry.name
   const dot = entry.name.lastIndexOf('.')
   // A leading dot starts the name, not an extension (`.lnk` stays).

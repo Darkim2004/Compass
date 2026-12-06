@@ -10,7 +10,6 @@ fn a_volume_to_change_is_named_only_by_its_guid_path() {
             guid.to_string()
         )
     );
-    // As `Fingerprint` keeps it, in lower case.
     assert_eq!(
         volume_device(&guid.to_lowercase()).unwrap().1,
         "\\\\?\\Volume{6c97f9a4-0000-0000-0000-100000000000}\\"
@@ -39,11 +38,9 @@ fn only_a_journal_not_active_is_one_to_create() {
     assert!(journal_not_active(
         &query(1179).context("query the journal of E:\\")
     ));
-    // Being deleted, access denied, not supported.
     for code in [1178, 5, 1, 50] {
         assert!(!journal_not_active(&query(code)), "{code}");
     }
-    // The volume could not be opened: no query was made.
     assert!(!journal_not_active(&anyhow::anyhow!(
         "open volume for E:\\: Win32 error 1179"
     )));

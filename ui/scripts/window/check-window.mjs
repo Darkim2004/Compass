@@ -1,6 +1,3 @@
-// The window's behaviour against the fixture host: sizes, keys, mouse, the
-// states of the results area, failed actions, Esc, reopening.
-// `node check-window.mjs [screenshot.png]`, after `start.ps1`.
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,7 +22,6 @@ const metrics = () =>
 const rowBox = (index) =>
   p.eval(`(() => { const r = document.getElementById('compass-row-${index}').getBoundingClientRect(); const l = document.getElementById('compass-results').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, x: r.left + 200, y: r.top + r.height / 2, listTop: l.top, listBottom: l.bottom } })()`)
 
-// Start from a shown, empty window.
 p.show()
 await sleep(300)
 await p.set('')
@@ -34,8 +30,6 @@ let m = await settled(metrics, (x) => x.h === 56)
 check(!s.expanded && m.h === 56 && s.rows.length === 0, 'empty query: collapsed, bar only (56 px)', { s, m })
 check(m.focus === 'compass-input', 'the input has the focus')
 
-// A lone Alt press in the window does not enter menu mode, which swallowed the
-// next key (#44). `keymenu.ps1` posts the command it produces; no key is typed.
 const menu = JSON.parse(
   spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(SCRIPTS, 'keymenu.ps1')], { encoding: 'utf8' })
     .stdout.trim()
@@ -44,16 +38,12 @@ const menu = JSON.parse(
 )
 check(menu.visible && (menu.after & 0x4) === 0, 'SC_KEYMENU (a lone Alt press) does not enter menu mode', menu)
 
-// Typing.
 await p.type('note')
 s = await p.until((x) => !x.pending && x.rowsRevision === x.revision, 'results for note')
 m = await settled(metrics, (x) => x.h === 432)
 check(s.status === 'ok' && s.rows.length > 8 && s.selected === 0, 'typed query: rows, first selected', s.rows.length)
 check(m.h === 432, 'expanded window is 432 px (bar, 8 rows, footer)', m.h)
 check(m.clientHeight === 336, 'the list shows 8 rows (336 px)', m.clientHeight)
-// The catalog is the fixture's Start Menu alone (start.ps1): its shortcut is
-// the app "Notepad Copy", which takes the place of the shortcut's and the
-// program's own rows.
 const app = `shell:AppsFolder\\${FIXTURE}\\Projects\\alpha\\notepad-copy.exe`
 check(s.rows[0] === app, 'the fixture app ranks first', s.rows[0])
 check(
@@ -65,7 +55,6 @@ const shownName = await p.eval(`document.querySelector('#compass-row-0 span').te
 check(shownName === 'Notepad Copy', 'the app is shown by its name', shownName)
 check(m.selectedRows.join() === 'compass-row-0' && m.active === 'compass-row-0', 'aria-selected and aria-activedescendant follow')
 
-// Selection keys.
 await p.key('ArrowDown')
 await p.key('ArrowDown')
 s = await p.state()
@@ -90,13 +79,11 @@ await p.key('Tab')
 m = await metrics()
 check(m.focus === 'compass-input', 'Tab keeps the focus in the input')
 
-// A new query resets the selection and the scroll.
 await p.type('s')
 s = await p.until((x) => !x.pending && x.rowsRevision === x.revision && x.query === 'notes', 'results for notes')
 m = await metrics()
 check(s.selected === 0 && m.scrollTop === 0, 'a new query selects the first row and scrolls to the top', [s.selected, m.scrollTop])
 
-// Mouse: a move selects, a still pointer does not.
 p.show()
 await sleep(300)
 s = await p.set('note')
@@ -115,12 +102,10 @@ check(s.selected === 4, 'a pointer that did not move does not take the selection
 m = await metrics()
 check(m.focus === 'compass-input', 'the input keeps the focus after mouse use')
 
-// No matches, hidden files.
 s = await p.set('zzzzqqqq')
 m = await metrics()
 check(s.status === 'ok' && s.rows.length === 0 && m.empty === 'No matches' && m.status === 'No matches', 'no results: a muted "No matches" row, announced', m)
 s = await p.set('hidden-notes')
-// The muted text colour, resolved the same way as the name's.
 const dim = await p.eval(`(() => {
   const muted = document.createElement('span')
   muted.className = 'text-muted'
@@ -133,13 +118,11 @@ check(s.rows.length === 1 && dim.name === dim.expected, 'a hidden file shows its
 const kind = await p.eval(`document.querySelector('#compass-row-0 > span:last-child').textContent`)
 check(kind.endsWith(' · Hidden'), 'and says so in its type label, not by colour alone', kind)
 
-// Wildcards go through with fuzzy off.
 s = await p.set('*.pdf')
 check(s.status === 'ok' && s.rows.length === 1 && s.rows[0].endsWith('report.pdf'), 'a wildcard query works', s)
 s = await p.set('nots')
 check(s.status === 'ok' && s.rows.some((r) => r.endsWith('notes.txt')), 'a typo still finds notes.txt (fuzzy on)', s.rows.slice(0, 3))
 
-// A failed action shows an error row and keeps the window open.
 const missing = join(FIXTURE, 'Documents', 'gone.txt')
 s = await p.set('note-60')
 check(s.rows[0].endsWith('note-60.txt'), 'note-60 first', s.rows[0])
@@ -159,7 +142,6 @@ await p.type('x')
 s = await p.until((x) => !x.pending, 'reply')
 check(s.actionError === null, 'the error row goes with the next query change', s.actionError)
 
-// Escape: clear, then hide; a second launch shows again.
 await p.set('note')
 await p.key('Escape')
 s = await p.state()
@@ -173,7 +155,6 @@ p.show()
 s = await p.until((x) => x.visible, 'shown')
 check(s.session === session + 1, 'showing starts a new session', [session, s.session])
 
-// Reopening with a query: expanded at once, rerun, selection kept by path.
 await p.set('note')
 await p.key('ArrowDown')
 await p.key('ArrowDown')
@@ -190,8 +171,6 @@ check(m.h === 432 && s.rows.length > 8, 'reopened with its query: expanded with 
 check(s.rows[s.selected] === kept, 'the refresh keeps the selected entry', [kept, s.rows[s.selected]])
 check(selection[0] === 0 && selection[1] === selection[2] && m.focus === 'compass-input', 'the previous query is selected in the input', selection)
 
-// Inline flags (#60 to #64). The launcher shares this profile's history file,
-// so nothing here depends on it, and no action runs (none is recorded).
 await p.key('Escape')
 await p.until((x) => x.text === '' && !x.expanded, 'cleared')
 const chipTexts = () =>
@@ -211,8 +190,6 @@ check(s.text === ':type pdf report ', 'Backspace at the start turns the chip bac
 await p.key('Escape')
 await p.until((x) => x.text === '' && x.chips.length === 0, 'cleared')
 
-// Many chips: the older ones collapse into "+N", the newest stays in reach and
-// the text keeps its room (issue #69).
 await p.set(':kind file :type txt :type pdf :size >1KB :modified >2026-01-01 notes')
 s = await p.until((x) => !x.parsing && x.chips.length === 5, 'five chips')
 const chipBar = await p.eval(`(() => ({
@@ -230,7 +207,6 @@ const popover = () =>
     items: [...list.querySelectorAll('li')].map((item) => item.textContent),
     focus: document.activeElement?.id || document.activeElement?.getAttribute('aria-label') || null,
   } })()`)
-// By mouse: a click lists the collapsed chips; Esc closes the list, not the query.
 await p.eval(`document.querySelector('.chip-row > button').click()`)
 await sleep(100)
 let list = await popover()
@@ -239,8 +215,6 @@ await p.key('Escape')
 await sleep(100)
 s = await p.state()
 check((await popover()) === null && s.chips.length === 5, 'Esc closes the list and keeps the query', s.chips)
-// By keyboard: ← from the start of the text walks the chips (the newest first,
-// then "+N"), Enter on "+N" opens its list, Delete removes, Esc goes back.
 const focused = () => p.eval(`document.activeElement?.id || document.activeElement?.getAttribute('aria-label') || null`)
 await p.eval(`document.getElementById('compass-input').setSelectionRange(0, 0)`)
 await p.key('ArrowLeft')
@@ -269,7 +243,6 @@ s = await p.until((x) => !x.parsing && x.chips.length === 3, 'the newest chip re
 check(!s.chips.includes(':modified >2026-01-01') && (await focused()) === 'compass-input', 'Delete on the newest chip removes it and returns to the text', { chips: s.chips, focus: await focused() })
 await p.key('Escape')
 await p.until((x) => x.text === '' && x.chips.length === 0, 'cleared')
-// A list taller than the window scrolls inside it (issue #69).
 await p.set(['txt', 'pdf', 'png', 'jpg', 'zip', 'docx', 'xlsx', 'pptx', 'csv', 'md', 'rs', 'ts', 'json', 'toml'].map((t) => `:type ${t}`).join(' ') + ' notes')
 await p.until((x) => !x.parsing && x.chips.length === 14, 'fourteen chips')
 await p.eval(`document.querySelector('.chip-row > button').click()`)

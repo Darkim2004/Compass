@@ -1,5 +1,3 @@
-//! Access control: pipe-owner checks, client authorization and directory ACLs.
-
 use super::{wide, Handle};
 use anyhow::{bail, Context, Result};
 use std::ffi::c_void;
@@ -21,7 +19,6 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 const SECURITY_MAX_SID_SIZE: usize = 68;
 
-/// Memory the system allocated with `LocalAlloc` on our behalf, freed on drop.
 pub(super) struct LocalMemory<T>(*mut T);
 
 impl<T> LocalMemory<T> {
@@ -38,7 +35,6 @@ impl<T> Drop for LocalMemory<T> {
     }
 }
 
-/// Parse an SDDL string into a self-relative security descriptor.
 pub(super) fn security_descriptor(sddl: &str) -> std::io::Result<LocalMemory<c_void>> {
     let sddl = wide(sddl);
     let mut descriptor = null_mut();
@@ -56,8 +52,6 @@ pub(super) fn security_descriptor(sddl: &str) -> std::io::Result<LocalMemory<c_v
     Ok(LocalMemory(descriptor))
 }
 
-/// The owner of a kernel object. `sid` points into `_descriptor`, which
-/// keeps it valid.
 struct ObjectOwner {
     _descriptor: LocalMemory<c_void>,
     sid: PSID,
@@ -88,7 +82,6 @@ impl ObjectOwner {
         })
     }
 
-    /// SYSTEM or Administrators.
     fn is_privileged(&self) -> bool {
         unsafe {
             IsWellKnownSid(self.sid, WinLocalSystemSid) != 0
@@ -97,8 +90,6 @@ impl ObjectOwner {
     }
 }
 
-/// Refuse a server whose pipe is not owned by SYSTEM or Administrators
-/// (or, when `allow_current_user`, by the calling user).
 pub(super) fn verify_server_owner(
     pipe: HANDLE,
     allow_current_user: bool,
@@ -152,8 +143,6 @@ fn sid_string(sid: PSID) -> String {
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text.as_ptr(), length) })
 }
 
-/// Check the client's token for Administrators membership. Clients connect
-/// at identification level, which is sufficient for this check.
 pub(super) fn client_is_administrator(pipe: HANDLE) -> Result<bool> {
     if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
         return Err(std::io::Error::last_os_error()).context("identify pipe client");
@@ -163,10 +152,6 @@ pub(super) fn client_is_administrator(pipe: HANDLE) -> Result<bool> {
     result
 }
 
-/// Whether the calling thread's token (the one it impersonates, otherwise
-/// the process's) is in Administrators. An administrator's filtered UAC token,
-/// as in a terminal not run as administrator, holds the group only to deny
-/// access, so it is not counted.
 pub(super) fn is_administrator() -> Result<bool> {
     let mut sid = [0u8; SECURITY_MAX_SID_SIZE];
     let mut sid_len = sid.len() as u32;

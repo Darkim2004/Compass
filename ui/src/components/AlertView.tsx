@@ -1,14 +1,11 @@
 import { Keycap } from './Keycap'
 
 interface AlertViewProps {
-  /** The fatal condition's code (§8.1), which picks the sentence; never its message. */
   code: string | null
-  /** The service's own words, for the tooltip. */
   message: string | null
   onRetry: () => void
 }
 
-/** What went wrong and what to do about it, by code (issue #69). */
 function sentence(code: string | null): string {
   switch (code) {
     case 'service.not_running':
@@ -22,9 +19,6 @@ function sentence(code: string | null): string {
   }
 }
 
-// A plug pulled out of its socket, drawn rather than taken from an icon
-// font: drawn upright (socket and cable above, plug and cable below, a gap
-// between) and turned 45° about the centre, which keeps it centred in the box.
 function UnplugIcon() {
   return (
     <svg
@@ -49,11 +43,6 @@ function UnplugIcon() {
   )
 }
 
-/**
- * The fatal screen (issue #21): the service cannot be reached, whatever is
- * typed. It replaces the results and the footer; Enter or the button
- * retries at once, and the page keeps retrying every second meanwhile.
- */
 export function AlertView({ code, message, onRetry }: AlertViewProps) {
   return (
     <div role="alert" className="flex h-alert shrink-0 flex-col items-center justify-center px-6 text-center">
@@ -64,7 +53,6 @@ export function AlertView({ code, message, onRetry }: AlertViewProps) {
         <UnplugIcon />
       </div>
       <div className="mt-3 text-[15px] font-semibold text-text">Search unavailable</div>
-      {/* Up to two lines rather than cut, and selectable to copy the command. */}
       <div className="mt-1 max-w-[460px] text-[13px] text-balance text-muted select-text" title={message ?? undefined}>
         {sentence(code)}
       </div>
