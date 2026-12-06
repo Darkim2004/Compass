@@ -1,13 +1,21 @@
 # `compass-core`: records, search and storage
 
-The data model, query validation, path identity and the SQLite store are in
-`crates/compass-core/src/lib.rs`; the index is in `index.rs` (the tree, its
-maintenance and compaction), `index/search.rs` (the search and its candidate
-selection) and `index/files.rs` (the files known by ID), the compiled
-query in `matcher.rs`, the posting lists in `postings.rs` and the ranked
-search (opt-in in the request, `SearchRequest::rank`) in `rank.rs`. What
-people type for a filter in either client is resolved in `input.rs` ([filters](#filters))
-before a request exists.
+`crates/compass-core/src/lib.rs` only declares the modules and re-exports the
+public items. The data model (`Entry`, `SearchRequest`, `Response`, `attribute`)
+is in `model.rs`, query validation and the path filter in `query.rs`, path
+identity and case folding in `path.rs`, the size, date and attribute filters in
+`filter.rs`, and the SQLite store in `store.rs` (the types and the small
+operations) with `store/load.rs` (reading entries into the index),
+`store/save.rs` (whole and per-batch saves), `store/sync.rs` (the differential
+save: entries, names, volumes and notes), `store/volume.rs` (export and import
+of a volume) and `store/rows.rs` (the statements the others share). The
+index is in `index.rs` (the tree, its maintenance and compaction),
+`index/search.rs` (the search and its candidate selection) and
+`index/files.rs` (the files known by ID), the compiled query in `matcher.rs`,
+the posting lists in `postings.rs` and the ranked search (opt-in in the
+request, `SearchRequest::rank`) in `rank.rs`. What people type for a filter in
+either client is resolved in `input.rs` ([filters](#filters)) before a request
+exists.
 
 ## The data model
 
