@@ -1,0 +1,325 @@
+# `compass-service`: index state
+
+None of these four call Windows APIs; they model the index and its health.
+
+**`state.rs`: `State`**, shared as `SharedState = Arc<RwLock<State>>`, holds:
+
+- `search`: the `SearchIndex`, as an `IndexCell` (`Arc<RwLock<SearchIndex>>`).
+  `State::index()` returns a read guard and `State::index_cell()` a clone of
+  the cell, for whoever follows a volume's files in it (the journals'
+  `VolumeTree`s). Helpers `new_index_cell`, `read_index` and `write_index`
+  make a cell and lock it (a poisoned lock is not fatal: every change to the
+  index is complete when its call returns). The index has a lock of its own
+  because replaying a journal record changes what is known of a volume, and
+  that must not wait for the state ([§6](../../ARCHITECTURE.md#6-threads-and-locking)).
+  The lock order is the state, then the index, never the reverse;
+- `units`, what is indexed volume by volume (`set_units`, [indexing](indexing.md)), and `scans`,
+  the outcome of the last scan of each unit by its key (`UnitScan`: whether
+  it was complete, and its conditions; the empty key holds what a full scan
+  found that belongs to no unit, `scan.no_roots`). A resumed unit counts as
+  scanned (`resume`). `scan_in_progress`, `last_full_scan_unix` (a scan of
+  every unit) and `last_rescan_reason`;
+- `last_update_unix`, the time of the last change of any kind (a scan, a
+  partial NTFS publish, or an incremental delta);
+- three more maps of `Condition`s, which with the scans decide completeness
+  ([§5](../../ARCHITECTURE.md#5-completeness-when-results-are-trustworthy)): `path_issues` and `path_notices` keyed by path identity (from the
+  incremental scans: a path that could not be read, a name skipped by
+  policy), and `issues` keyed by category and of any severity:
+  `watch:<root>`, `journal:<unit>`, `journal-read:<unit>`, `persist`,
+  `store-corrupt`, `cache`, `replay`, `metadata-pending` and
+  `non-unicode:<unit>`. A condition belongs to the unit holding its path,
+  or the unit its key names (`unit_of_key`, `issue_owner`); the store's,
+  the cache's and the replay's belong to none, and so does one of a unit
+  that is not indexed any more. A path condition under one rescan can be a
+  warning and an info for the same path, which is why `path_notices` is
+  apart from `path_issues`;
+- `fingerprints`, who the volume of each unit was when what the index holds
+  of it was verified (`State::fingerprint`, `set_fingerprint`; issue #39): by
+  a resume that found the saved identity on its letter, or by a scan whose
+  drive positively held it. It is saved with the unit's note, never taken
+  from whatever is on the letter now ([drives](drives.md));
+
+The fields are private: every change goes through a method that owns that
+transition (`loading`, `publish_cached`, `resume`, `begin_full_scan`,
+`publish_partial`, `finish_full_scan`, `apply_delta`, `set_issue`,
+`replace_watch_issues`, `depart`, `arrive`, `set_missing`). `depart(unit,
+volume, missing)` is a unit whose drive went away (issue #94), in one step
+so no search sees part of it: its records leave the index, and so does what
+the index knows by ID of its volume's files (`SearchIndex::forget_volume`,
+given the journal's `VolumeId`, or found by the volume's root,
+`volume_at`, when no journal follows it any more), its last scan and every
+condition that belongs to it. Otherwise a volume parked in its place would
+get its names. `await_probe` marks a unit whose drive changed while it was
+read: until it departs or a scan of it is published, the index is still
+indexing (`awaiting`; a `FullScan`'s `awaiting` are the units whose scan
+ended so). `missing` is empty for a drive found automatically, which
+thus leaves silently; for roots listed in `config.json` it is one
+`scan.drive_missing` warning per root, filed under `missing:<root>`
+(`set_missing` files them at start). `arrive` takes a unit in again and
+clears those warnings. `finish_full_scan` takes a `FullScan`
+whose `index` is the cell the scan built, which its journals already refer
+to (it holds the units the scan kept as they were), and the outcome of each
+unit it scanned, and logs the scan's conditions as they are aggregated for
+replies, each at its severity and with its code. It settles the path and
+category conditions of the units it scanned and leaves the others' alone;
+a full one (`whole`) settles everything but the watch and store conditions
+and sets `last_full_scan_unix`. Its `unreadable` are the paths the scan
+was denied, each a warning with its path: they become path conditions
+(`path_issues`). A unit's `complete` means its scan covered everything but
+them, and `State::complete()` still counts them, so such an index answers
+`complete = false` without being due for another scan. `publish_cached` and `publish_partial`
+put a new cell in place; `publish_partial` makes one volume's names
+searchable during a full scan before their metadata is known, with the
+`metadata-pending` info condition. A full scan's conditions are those of
+the units it scanned: the watch conditions are re-evaluated by the watch
+sync (`replace_watch_issues` drops the conditions of roots no longer
+watched and keeps those filed under `kept`), the store's by
+`Persistence::report`, and a missing drive is not something a scan settles.
+A unit whose scan ended unconfirmed waits for a probe again.
+`apply_delta` first drops the records under the directories the delta lists
+as moved, then applies removals and upserts to the index. A host starts in `State::loading()`:
+no results yet and a `cache` condition (`index.loading`) saying that the
+cached index is still being read, which `publish_cached` clears.
+
+`set_issue(key, Option<Condition>)` sets or clears the condition under a key
+and logs only real changes: the condition, at its severity and with its code,
+when it appears or changes, and `resolved: <key>` when it clears. (It
+replaced `set_issue` and `set_notice`: a notice is now an info condition.)
+
+What the state derives from the conditions (the rules are in [§5](../../ARCHITECTURE.md#5-completeness-when-results-are-trustworthy)):
+
+- `complete` is not indexing, the last scan of every unit complete, and no
+  condition of severity warning or above whose code does not start with
+  `store.`. Info never counts, and the store's conditions never do: a store
+  that cannot be written leaves the index right, only unsaved (user
+  decision, issue #20).
+- `indexing` is a scan running, a unit waiting for a drive probe
+  (`awaiting`), or the `cache` or `replay` condition present: whether the
+  index is still changing on its own. What stays incomplete once none of
+  these runs is a lasting gap, which clients need not keep asking about
+  (issue #5).
+- `due()` (a `Due`: some units, or all) is what makes the scanner scan a
+  unit ([§4.3](../../ARCHITECTURE.md#43-live-updates)), what keeps a unit's saved state from being resumed, and what
+  `Persistence` checks before lifting that mark: the unit's last scan did
+  not complete its coverage (or there was none), or a path condition other
+  than an unreadable one, or a category condition of severity warning or
+  above that is not the store's, belongs to it. A gap that belongs to no
+  unit makes every unit due. A missing drive (`scan.drive_missing`) is not
+  a reason: no scan can read it, and with every listed root missing nothing
+  is due at all. An unreadable path (`scan.access_denied` with a
+  path) is not a reason: a scan cannot read it until someone changes the
+  permissions, so it is recovery state instead. Resume safety is thus apart
+  from search completeness: an index whose only gaps are denied paths is
+  incomplete and resumable.
+- `recovery()` is those unreadable path conditions, saved with the index
+  ([the store](../compass-core.md#store-the-sqlite-cache), [index state](#) `Persistence`), and `unreadable_paths()` their (identity key,
+  path) pairs, which the scanner retries ([§4.3](../../ARCHITECTURE.md#43-live-updates)). `resume(last_full_scan,
+  recovery, units)` marks the resumed units scanned, restores their saved
+  paths as path conditions and logs `restored N unreadable paths from the
+  saved index` and the conditions ([§4.1](../../ARCHITECTURE.md#41-startup)).
+
+The conditions in a reply are ordered most severe first, then in the order of
+their sources. Each code at each severity is listed at most 8 times; one more
+condition of that code and severity stands in for the rest, with their
+`count` and the message "N more of this kind omitted" (the stand-in takes
+the place of the first of them, and what each code says about completeness is
+kept), so thousands of unreadable folders become a few paths and a number. A reply holds at most 32
+conditions: past that, the last is `conditions.truncated`, whose `count` is
+the number of occurrences it stands for, whose severity is the worst of the
+conditions it replaces, and whose message reads "N additional warnings
+omitted". Within a severity the order of the sources is kept. `warnings`
+holds the messages of the same list, for clients that predate conditions.
+
+**`delta.rs`: `Delta`** accumulates removals, upserts, and per-path issues and
+notices in the order they were observed. The index and the store apply *all
+removals before all upserts*, so `Delta::remove` drops any earlier pending
+upsert beneath the removed path. That makes the batch equal to sequential
+application: a file created and deleted within one batch is not resurrected.
+A removal discards the pending conditions under its path too.
+It also has a `moved` list of directories (volume and file ID) that moved:
+the index moved their nodes, and their records with them, when the journal
+record was replayed, so that those records now sit at the new location
+though nothing has indexed them there. `apply_delta` drops them
+(`clear_records_under`) before the removals and upserts, and the rescan of
+the destination, which is among the upserts, indexes the directory afresh
+from the disk; stale records never outlive it. The store knows nothing of
+this: it is still updated by path, the old path's range deleted and the
+rescanned entries upserted. A delta says explicitly what settles a path
+condition (issue #51): a removal or a rescan (its `rescanned` list) settles
+the conditions at and under its path, and a file's upsert those of that
+file. A directory's upsert settles nothing, since it reads the directory's
+own metadata, not what is in it, which is what its conditions are about.
+`apply_delta` logs `<path> can be read again` (or `<path> no longer exists`)
+for each denied path it settles. `finish` converts it into `DeltaParts` for
+application. `rescan_into(path)` reads a path that a watch reported, that a
+journal record moved, or whose denial is retried. It reads the path as a walk of its
+root would reach it (issue #126). `settle_unreached` first reads every folder
+between the deepest root the path is under and the path, by
+`Scope::link_above`. A link among them means the root's walk lists that link
+and stops there, so the path is removed. A folder that is gone also removes
+it, and one that cannot be read is an issue for the path; in each case
+nothing is walked. `watched_delta` runs the same check before it reads the
+reported path itself, which would go through the link. Otherwise
+`rescan_into` marks the path rescanned (its conditions are settled, and the
+rescan reports what is still wrong), then
+walks the subtree with `Scope::walk_from` (a configured root follows its own
+link; any other start that is a link is upserted as an entry, not walked,
+with whatever the index held below it removed first, since the retry of a
+denied path does not remove before reading; removals are applied before
+upserts, so the link itself stays; a directory keeps what it holds that the
+walk did not reach) and upserts everything in it,
+recording what it could not read
+as one summarized path issue: a condition for the path with the first
+message and a count of the others, `scan.access_denied` only when every one
+was denied (that code is saved as recovery state and retried on its own, [§4.3](../../ARCHITECTURE.md#43-live-updates))
+and `scan.failed` otherwise. A path gone before it could be read (usually a
+short-lived directory) is a removal like any other, not a gap in coverage,
+though a walk would report a missing root as a warning. A stop request
+discards the partial walk.
+
+**`scope.rs`**: `Scope` is a borrowed view of what is indexed (roots,
+exclusions) plus the stop flag.
+
+- `contains(path)` is the in-scope test; `walk(roots)` is the scoped,
+  cancellable directory walk, `walk_into` the same walk handing each entry to
+  a callback, and `walk_with_refs` that walk reporting file references.
+  `walk_from(start)` walks one path at or below a root: a configured root
+  follows its own link, and any other start goes through `scan_below_root`.
+  `link_above(path)` gives the first link between the deepest root `path`
+  is under and `path` (issue #126), its parent included and neither the
+  root's own path (a root follows its own link) nor `path` itself, and
+  `None` for a path under no root; a component that cannot be read is an
+  error. Links above a walk's start are the caller's to rule out with it. A
+  link put there after that check, or
+  at the start between its check and the walk's open, is still followed:
+  that is the walker's race (#120).
+- `OwnedScope` is the worker's owned copy that lends out `Scope`s.
+- The path helpers `identity`, `path_eq`, `path_is_under` and
+  `remove_key_subtree` all compare by identity key, so they agree with the
+  index and the store.
+
+**`persistence.rs`: `Persistence`** wraps the `Store`, a record of a failing
+store (`failing`: since when, how many attempts, why, when to try again; the
+store is "dirty" while it is set) and, after an unusable database was set
+aside, why (`corrupt`). The store is opened lazily, by the scanner thread, so no failure of the cache can
+keep the host from starting ([§4.4](../../ARCHITECTURE.md#44-persistence-failures)).
+The cache only saves a start from serving nothing until the first scan
+finishes, so no failure here stops the host. A database file that is itself
+unusable (corrupt, or written by a newer Compass) is set aside by `open_store`
+and `quarantine` as `index.db.bad`, replacing an earlier one (a new database
+is worth more than a kept copy, so a failure to rename does not stop it), with
+its write-ahead log and rollback journal, which describe the old file,
+removed; a failure of the environment (a locked file, an access check, a full
+disk, a directory in the database's place) leaves the file alone and is
+retried, the index served from memory meanwhile. Besides the entries the store
+holds what a later start needs to carry on instead of scanning again: each
+volume's names and journal position, saved in the same transaction as the
+entries they describe, and the `Notes`. A `UnitNote` has the unit's scope
+(what `Scanner::scope_note` says; a start with another scope cannot resume
+it), whether it is resumable (followed through a journal, nothing outstanding
+that only a scan settles, `State::due`) and the volume's fingerprint as last
+verified. The fingerprint is `None` in a note saved before it was kept, which
+keeps the checks of that time (letter, journal ID, root ID), and for a volume
+without a GUID. An index saved before notes were kept by unit has none and is
+not resumed.
+
+- `load_into` opens the database and publishes what it holds of the units
+  the start resumes, and nothing else (`State::publish_cached`, [§4.1](../../ARCHITECTURE.md#41-startup)),
+  checking the stop flag as it reads; then it forgets in the store the
+  saved units that are not indexed any more (`forget_unit`, one transaction
+  per unit, so a stop between two leaves the others for the next start).
+  `still` is asked of each unit resumed once its entries are loaded, right
+  before they are published: one whose letter no longer holds its volume
+  leaves `resuming`, with any unit resumed under it, nothing of them is
+  published, and the store keeps what it holds of it (`keep`) until a probe
+  tells what happened. What the cache holds of a unit scanned at this start
+  is not read: no journal says what changed while no host ran (user decision,
+  2026-11-28, issue #39). Entries of a volume mounted in a folder of a unit
+  resumed are that volume's (`owner_of`). What is published is staged (hidden
+  from search with `SearchIndex::hide`) until `Scanner::reveal_staged`. Any
+  failure publishes an empty index and is recorded as a persistence
+  issue, retried; `load_into` returns false when `keep_going` ended the load
+  (a stop request).
+- `replace_all(index, journals, notes)` saves a finished scan with
+  `Store::save_index`: the store is brought to `index`, every journal's volume
+  (its names, taken from the same index, and its position) and the `Notes`:
+  for every unit (`UnitNote`) its *scope* (its roots, the exclusions that
+  matter to it, the backend and a format number) and whether it is
+  *resumable*, when the last full scan finished, and the *recovery* state
+  (`State::recovery`, saved with `Store::save_index_with_recovery`). A scan
+  of some units passes the kept units' notes and recovery state as the live
+  state has them, so the save keeps them.
+  Only what differs from the store is written ([the store](../compass-core.md#store-the-sqlite-cache)). If the database turns out to be
+  unusable it is set aside and the save is repeated against a new one.
+  The units `keep` holds (whose fate no probe has told yet, [§4.2](../../ARCHITECTURE.md#42-full-scans)) are left
+  as the store holds them, with their saved notes in place of whatever
+  `notes` says (`Store::save_index_keeping`), until `release` (a confirmed
+  scan of the unit is about to be saved, or its parked state was resumed),
+  `park_unit` or `forget_unit`; a unit one of the given journals follows is
+  released by any save and by `commit_delta`, since the live state is its
+  own then, and a new database after a faulty one holds nothing to keep
+  (`replace_faulty_store`). `commit_delta` never marks a kept unit's note.
+- `saved` and `load_tree` read that state back for a resuming start ([§4.1](../../ARCHITECTURE.md#41-startup)).
+  `load_tree` is given the live index cell, which already holds the cached
+  records, and `VolumeTree::restore` adds the volume's saved names to it.
+- `commit_delta` writes a delta to the store and then applies it to the live
+  index. With the journals the delta was read from, the same transaction
+  also saves the names those records changed and the position reached. A
+  delta that leaves something outstanding on a unit (a path that failed to
+  be read for a reason other than denied access, a record that could not be
+  placed) marks that unit not resumable in that same transaction; one whose
+  unit cannot be told marks them all. The paths the
+  delta was denied are saved as recovery state in it
+  (`apply_checkpointed_with_recovery`) and do not mark it; reading one again
+  later (a rescan) removes its row, with the live condition. When nothing is
+  outstanding on a unit any more (`State::due`) the mark is lifted by a
+  later, separate write, after a delta from the unit's journal, so an
+  interruption in between only costs the next start a scan of that unit. If the store write fails, the live index is still updated,
+  the store is marked failing, and `report` raises `store.write_failed` (key `persist`). While
+  failing, incremental writes are skipped (the store no longer mirrors
+  memory). Instead, `retry_snapshot` brings the whole store up to date with
+  the live index and the journals' names (through `replace_all`, so only what
+  differs is written, with the recovery state and every unit's notes
+  recomputed from the live state) on a back-off, until it succeeds ([§4.4](../../ARCHITECTURE.md#44-persistence-failures)).
+  The first retry comes 15 s after a failure and the delay doubles up to
+  5 min (`retry_delay`). The snapshot is written under the state's read lock
+  rather than from a copy: searches still run, and only the scanner thread,
+  which is the one calling, ever takes the write lock. A new database cannot
+  take a delta, so after a replacement the whole index is saved at once,
+  without waiting for the back-off; the replacement's `store.corrupt` clears
+  once it holds the whole index, and a database set aside and rebuilt
+  within one save is recorded only by that condition.
+- `forget_unit(key, roots)` removes a unit that left (issue #94): its
+  entries and denied paths under `roots`, its volume's names and journal
+  position, and its note, in one write; it stops keeping the unit. A failing
+  store is left alone, since it is rewritten from the live index, which no
+  longer holds the unit, once it works again. `park_unit` first exports what
+  the store holds of the unit to a file of its own in `parked_folder` (with
+  the note and `departed_unix`; written under another name and renamed, so a
+  parked file is either complete or not there; what was parked of the volume
+  before, from another letter or with another journal, goes) and then forgets
+  it; nothing
+  is parked while the store is failing, since it does not hold what the live
+  index does, or when the volume has no saved journal position, and the
+  unit has left the store either way. `park_unit_keeping` is it for a unit
+  whose volume could not be told at start: when it cannot be parked, the unit
+  stays in the store unserved (`keep_roots`, with the units indexed now whose
+  roots under its own are saved as usual) instead of being forgotten.
+  `find_parked` gives the file parked for the volume now mounted for a unit:
+  the one with the same fingerprint, from whatever letter, or else one parked
+  from this letter with this journal before fingerprints were kept; one gone
+  for 30 days or more at `now_unix` is not found and is deleted. `unpark`
+  copies it back into the store in place of whatever the store holds under
+  the unit's roots, with the unit's note, in one write; a volume parked from
+  another letter has every path moved to the new one as it is read, and its
+  note's scope with them. The file stays until the caller accepts the resume
+  (`parked::remove`), since until then a later try resumes from it. Nothing
+  is moved while the store is failing, and a failure leaves the file and the
+  store as they were and is not taken for a fault of `index.db`, since it may
+  be the parked file's: the unit is then scanned. `prune_parked` deletes the
+  parked files that are too old or past the budget (`parked::prune`).
+- `report(&mut State)` publishes the store's two conditions: `store.write_failed`
+  (a warning at the first failed write, an error once it has kept failing for
+  10 minutes) and `store.corrupt`. Neither makes the index incomplete ([§5](../../ARCHITECTURE.md#5-completeness-when-results-are-trustworthy)).
+
+Part of [compass-service](README.md); back to the overview: [ARCHITECTURE.md](../../ARCHITECTURE.md)

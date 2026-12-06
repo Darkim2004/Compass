@@ -415,7 +415,7 @@ capture cannot be told from one capture method.
 Same machine and benchmark, before and after the query work (trigram
 candidates for wildcards, the compiled matcher, the bit-parallel edit
 distance and the stored stem signatures; see
-[ARCHITECTURE.md §3.3](ARCHITECTURE.md#33-searchindex-indexrs-postingsrs)):
+[compass-core.md](architecture/compass-core.md#searchindex-indexrs-postingsrs)):
 
 | Search | Total hits | p95 before | p95 after |
 | --- | ---: | ---: | ---: |
@@ -811,7 +811,7 @@ Administrators only).
 
 Two changes, measured together: the `VolumeTree` no longer keeps names of its
 own, because the search index holds each volume's files by ID
-([ARCHITECTURE.md §3.3](ARCHITECTURE.md#33-searchindex-indexrs-postingsrs)),
+([compass-core.md](architecture/compass-core.md#searchindex-indexrs-postingsrs)),
 and a full scan writes to the store only what differs from it
 (`Store::save_index`). Same VM, about 510,000 entries. "Before" is the
 previous build (the code as committed in `0594dae`, the "With resume" column
@@ -1039,7 +1039,7 @@ rebuilt one, apart from the test's own files and one folder date (below):
 **Folder dates.** One folder's modified date (`F:\churn`, emptied while
 stopped) differed by 78 s between the scan after the resume and the rebuild a
 minute later: dates come from directory listings, which NTFS refreshes
-lazily (ARCHITECTURE.md §12).
+lazily (ARCHITECTURE.md §9).
 
 **Defects found.**
 

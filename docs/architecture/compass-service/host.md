@@ -1,0 +1,272 @@
+# `compass-service`: host lifecycle
+
+**`host.rs`** owns process start to process exit.
+
+- `run_service` hands control to the SCM dispatcher, which calls
+  `service_main` on a new thread. `run_foreground` skips the SCM.
+- `run_host` registers the stop source: an SCM control handler (Stop/Shutdown)
+  or a Ctrl+C handler. It reports `StartPending`, runs `host`, and finally
+  reports `Stopped` with exit code 0, or a *service-specific* code on failure,
+  so that Windows applies the configured restart actions. The code says why
+  (`HostFailure`, attached to the error as context where the failure arises,
+  and found at any depth of the chain), so the SCM and the event log show the
+  cause without the service log:
+
+  | Exit code | Cause | Logged as |
+  | --- | --- | --- |
+  | 1 | any other failure | `FATAL host.failed` |
+  | 2 | the data directory cannot be created or protected | `FATAL host.data_directory` |
+  | 3 | `config.json` cannot be read or is invalid | `FATAL host.configuration` |
+  | 4 | the pipe cannot be served, for example the first instance is owned by another process, or the listener failed | `FATAL host.pipe` |
+
+  The failure is logged before the status is reported, with the `FATAL`
+  level; the service never sends a fatal condition in a reply ([§5.1](../../ARCHITECTURE.md#51-conditions)).
+- `host` performs the startup sequence in [§4.1](../../ARCHITECTURE.md#41-startup), waits for a stop, and shuts
+  down cleanly ([§4.5](../../ARCHITECTURE.md#45-shutdown)).
+
+**`config.rs`** decides where data lives and what gets indexed.
+
+- `data_dir`: `%ProgramData%\Compass` for the service; in the foreground,
+  `COMPASS_DATA_DIR` or `.\.compass-dev`.
+- `configured_settings` reads `config.json` (`roots`, `exclusions`,
+  `create_journals`). `create_journals` is a boolean, true when the file or
+  the key is missing: whether the service creates the change journal of an
+  NTFS volume that has none ([indexing](indexing.md), issue #95). In the
+  foreground it also applies `COMPASS_ROOTS` (replaces the roots) and
+  `COMPASS_EXCLUSIONS` (adds to them); both are `;`-separated. Every path is
+  made absolute once, so later comparisons are simple. It returns `Settings`
+  (`roots`, `exclusions`, `create_journals`), where `roots` is a `Roots`:
+  `Listed` (the configured roots; with none, the foreground's current
+  directory) or, for the service with no configured roots, `FixedDrives`,
+  which the scanner resolves to the fixed drives mounted now and follows as
+  drives come and go ([indexing](indexing.md)).
+- The host always adds its own data directory to the exclusions, so it never
+  indexes its own database and log.
+
+**`install.rs`** implements `manage_service(ServiceCommand)`, which returns
+messages for the caller to print.
+
+- **Every command** first checks that the process's token is in
+  Administrators (`is_administrator`), before it connects to the Service
+  Control Manager or touches a file. Without the rights it fails with one
+  sentence naming the command and "Run as administrator", instead of the
+  Service Control Manager's bare "Access is denied". A filtered UAC token, as
+  in a terminal not run as administrator, does not count.
+- **Opening the service** (`installed`) tells "not installed"
+  (`ERROR_SERVICE_DOES_NOT_EXIST`) apart from any other failure, which is
+  reported with its detail and never taken for "not installed". Start and
+  stop fail with a message when the service is not installed.
+- **Install** requires that the service does not exist yet. It creates
+  `C:\Program Files\Compass` with an ACL (SYSTEM and Administrators full
+  control; Users read and execute), and copies `compass-service.exe` and,
+  when present, `compass.exe` and the launcher's `compass-ui.exe` next to it
+  (`distribution_executable` finds them). A launcher still running from an
+  earlier copy (a plain uninstall keeps the programs) is ended first
+  (`running.rs`), since its executable cannot be overwritten while it runs.
+  It then registers an auto-start LocalSystem service launched with
+  `--service`, and configures recovery (restart after 5 s, then after 30 s,
+  failure count reset daily, also on non-crash failures). It creates and
+  protects the data directory, and adds the install directory to the
+  machine `PATH` (`path_env.rs`, below). Finally it starts the service, unless
+  `--no-start` was given. In that case it returns a message naming
+  `config.json`, so the roots can be set before anything is indexed. An
+  existing `config.json` is left alone.
+- **Stop** sends a stop and polls for up to 30 s. Start and stop fail with
+  `NotInstalled` when there is no service, and `compass-service.exe` then
+  exits with `EXIT_NOT_INSTALLED` (2) instead of 1, which the setup program
+  relies on (below).
+- **`InstallerPrepare`** runs before the setup replaces the files: it ends
+  the launchers running from the install directory in every session
+  (`end_launchers`, `running.rs`), failing before anything else changes if
+  one cannot be ended, then stops the service, with `NotInstalled` (exit 2)
+  when there is none.
+- **Uninstall** stops and deletes the service if it exists, keeping the
+  install and data directories. When the service is already gone it still
+  succeeds, and says that it is not installed.
+- **Uninstall `--purge`** first removes the launcher (`remove_launcher`):
+  it ends every launcher running from the install directory, in every
+  session, and removes its startup entry from every loaded user hive where
+  the entry starts that executable (`startup.rs`). It then deletes both
+  directories (`purge_directory`), the current account's own launcher files
+  (`%APPDATA%\Compass`, `%LOCALAPPDATA%\Compass` and the WebView2 folder
+  `%LOCALAPPDATA%\dev.compass.launcher`; other users' are never touched) and
+  the `PATH` entry. A plain uninstall keeps the programs, so it keeps the
+  `PATH` entry and the users' startup entries, which stay valid. A failure to
+  end a launcher or to remove an entry is reported as a message and does not
+  stop the purge.
+- **One owner per installation** (user decision, 2026-11-22). The setup
+  program owns the installation when its Installed apps entry
+  (`HKLM\...\Uninstall\Compass`, named after `SETUP_PRODUCT_NAME`, which a
+  launcher test ties to `productName`) has an `InstallLocation` naming
+  `%ProgramFiles%\Compass` and its `uninstall.exe` is there (`setup_owns`).
+  Then `install` and `uninstall [--purge]` refuse before doing anything
+  (`refuse_if_setup_owned`), pointing to a newer setup or to Installed apps,
+  since either would leave that entry stale; `start`, `stop` and `rebuild`
+  work. An installation made by `compass service install` keeps every
+  command. The entry is read in the 64-bit view of `HKLM`; one left behind by
+  a setup whose files are gone does not count. `installed_by_setup(exe)`
+  says whether `exe` lies directly in `%ProgramFiles%\Compass` while the
+  setup owns it: only such a copy can be upgraded by running a newer setup,
+  which is what the launcher's updater does. `setup_versions` returns the
+  entry's two versions: `completed`, `CompassVersion`, which the hooks write
+  once `--installer-setup` succeeded (a setup that failed partway leaves the
+  earlier version there, with some programs already replaced), and
+  `displayed`, `DisplayVersion`, which the template writes once the files are
+  copied; a passive setup of an older version refuses to run (a downgrade).
+- **`InstallerSetup`** runs from the install directory (it refuses anywhere
+  else) after the setup has copied the files. It protects the directory,
+  then `register_service`, shared with `install`, creates the service or
+  updates an existing registration with `change_config` (an upgrade, or a
+  CLI installation being adopted), sets recovery, prepares the data
+  directory and the `PATH` entry, and starts the service unless it runs. It
+  copies nothing: the files are the setup's.
+- **`InstallerRemove`** is what the setup's uninstaller runs before it
+  deletes the files: the service is stopped and deleted, the launchers are
+  ended and their startup entries removed (`remove_launcher`), and the `PATH`
+  entry is removed; with `purge`, the data directory and the current
+  account's launcher files are deleted too. The install directory is left to
+  the uninstaller.
+
+**The setup program** is Tauri's NSIS bundle of the launcher, configured by
+`crates/compass-ui/tauri.installer.conf.json` (merged over `tauri.conf.json`
+only by `scripts/build-installer.ps1`, so ordinary builds never need its
+files): per-machine, the CLI and the service as `externalBin`, WebView2's
+download bootstrapper, and `installer/hooks.nsh`. Tauri's template copies the
+files, writes the Installed apps entry, creates the all-users Start menu
+shortcut with the AppUserModelID `dev.compass.launcher` (so notifications are
+attributed to Compass), ends running launchers through the Restart Manager
+(asking first in the GUI) and offers "Run Compass" on its finish page, which
+starts the launcher with the shell's unelevated token (`RunAsUser`). The hooks
+add the rest, all through `compass-service.exe`:
+
+- the install directory is fixed at `%ProgramFiles%\Compass` (user decision,
+  2026-11-22): `.onVerifyInstDir` keeps Next disabled for any other folder,
+  the directory page says why, and the install section refuses another one
+  (a silent `/D`). A folder Users can write to would let them replace the
+  LocalSystem service before its ACL is set;
+- before the files are copied, `compass-service.exe --installer-prepare`
+  from the installed copy (`CompassPrepareUpgrade`), since the running
+  service and launchers hold their executables. The template's own check
+  that follows uses the Restart Manager, which reaches only the setup's
+  session: a launcher of another session made it abort after the service had
+  been stopped, leaving the old version with its service stopped (seen on
+  the VM, 2026-11-24, with a silent setup exiting 0). Exit code 0 or 2 (no
+  service) goes on. Exit code 1 is an installed copy built before the flag
+  existed, which refuses it as an unknown argument: the hook stops its
+  service with `--stop`, as setups did before, and leaves its launchers to
+  the template's check. That `--stop` exits with 1 both without a service
+  and after a failed stop, so a non-zero code is settled with `sc.exe query
+  CompassIndexService`: 1060 (no such service) goes on, anything else stops
+  the setup. A failure of the flag itself is 3
+  (`EXIT_PREPARE_FAILED`), and that or any other code stops the setup with a
+  message before a file is replaced. The upgrade branch of the uninstall
+  hook does the same. An update through the launcher (`/UPDATE`) never runs
+  the old uninstaller. Launchers of other users are ended and not
+  restarted: `/R` restarts only the updating user's;
+- a file that cannot be replaced, which another program holds open (a
+  terminal running `compass.exe`, a scan), stops the installation
+  (`AllowSkipFiles off`, for every file the template copies). NSIS's default
+  offered Ignore and chose it in a silent setup: the old file stayed, the
+  setup exited 0 and the entry recorded the new version (#91, VM
+  2026-11-24). Now the question is Retry or Cancel, a silent setup cancels
+  and exits with code 2, and the new version is recorded in neither
+  `DisplayVersion` nor `CompassVersion` (which keeps the earlier version, or
+  what PREINSTALL seeded);
+- if the installation fails after that (`.onInstFailed`), the service is
+  started again, and in an update started by the launcher (`/UPDATE`), which
+  has exited, so is the launcher. It is started through `explorer.exe`, so it
+  runs as the desktop user and not elevated, and shows its window, since no
+  argument can be passed that way: the template's `RunAsUser` cannot be
+  called from the hooks, which are included before its plugins are
+  registered. NSIS has no rollback: the files copied before the failure stay,
+  and the entry's `CompassVersion` keeps the earlier version (the launcher
+  then offers the update again, [the launcher's Rust modules](../compass-ui.md#rust-modules));
+- after, `--installer-setup`; on failure the setup stops with a message.
+  Once it succeeded, the hook writes `CompassVersion` with the setup's
+  version into the Installed apps entry: the version installed completely.
+  The template's `DisplayVersion` is written earlier, once the files are
+  copied, so it says nothing about the service step. An existing
+  installation without the marker (one made before it, or by `compass
+  service install`) gets it in PREINSTALL, before any file is copied: its
+  `DisplayVersion`, or `0.0.0`; a first installation gets none until it
+  succeeds;
+- before uninstalling, `--installer-remove`, with `--purge` when "Delete the
+  application data" is ticked; on failure nothing is uninstalled. When a
+  newer setup's reinstall page runs the installed uninstaller ("Uninstall
+  before installing"), the setup has set `COMPASS_SETUP_UPGRADE` in its
+  environment (`MUI_CUSTOMFUNCTION_GUIINIT`), which the uninstaller
+  inherits, and the hook only stops the service: the registration, the data,
+  the `PATH` entry and the users' startup entries stay for the new version.
+  Tauri's own `/UPDATE` mode is treated the same way.
+
+The three programs share the workspace's version
+(`[workspace.package]`), which `tauri.conf.json` takes from Cargo. The
+`Release` workflow builds the setup on a `v*` tag, checks that the tag names
+that version, and publishes it, unsigned, as a GitHub Release; build
+provenance is attested once the repository is public. The setup is also
+signed for the launcher's updater (`build-installer.ps1 -UpdaterArtifacts`,
+which merges `tauri.updater.conf.json`, with the release job's secrets
+`TAURI_SIGNING_PRIVATE_KEY` and `_PASSWORD`); `update-feed.ps1` writes
+`latest.json` (version, notes, date, and for `windows-x86_64` the
+signature and the release's download URL); an ignored test of `update.rs`
+checks that feed against the public key in `tauri.conf.json` before
+anything is published; and the release carries the setup, its `.sig` and
+`latest.json`. A version with a suffix (`1.1.0-beta.1`) is published as a
+pre-release, which `releases/latest` never names, so installed copies are
+not offered it. The updater is the normal upgrade path from 1.0.0 on, so
+the `--installer-*` flags of each released version must keep
+working with every later setup.
+  Deletion never follows junctions or symlinks out of them (a purged
+  directory that is itself one loses only the link), and retries for
+  about 3 s while the stopping service still holds its files. A running
+  executable cannot be deleted, so when the CLI doing the purge is the
+  installed copy, it is renamed into `%TEMP%` (renaming a running image is
+  allowed) and scheduled for deletion at the next restart with
+  `MoveFileExW(MOVEFILE_DELAY_UNTIL_REBOOT)`. The install directory is then
+  removed at once, so an immediate reinstall is unaffected. Only if that
+  rename fails are the executable and directory scheduled in place.
+
+**`path_env.rs`** edits the machine `PATH` value under
+`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`. It
+reads and writes the raw value, keeping its type (`REG_EXPAND_SZ`) and
+unexpanded entries such as `%SystemRoot%`; refuses to rewrite a value that is
+not valid Unicode; and compares entries after expanding `%NAME%` references,
+ignoring case, quotes and trailing separators, so an existing
+`%ProgramFiles%\Compass` counts and nothing is added twice. Removal keeps every
+other entry, empty ones included. A change is announced with a
+`WM_SETTINGCHANGE` broadcast, so Explorer, and terminals started from it
+afterwards, pick it up. Terminals already open, and services (including an
+SSH server and its sessions), keep the environment they started with, until
+they restart or the machine reboots. A failure to edit `PATH` is reported as a
+message and does not fail the install or purge.
+
+**`startup.rs`** owns the launcher's start-at-login entry, and is public
+(`compass_service::startup`) because the launcher writes it. The entry is one
+value, named after the launcher's identifier `dev.compass.launcher` (never
+another program's "Compass"), in a user's
+`Software\Microsoft\Windows\CurrentVersion\Run`, with the quoted executable
+and `--hidden`. `sync_current_user` writes it under `HKCU` only, even for an
+elevated launcher, so there is never a machine-wide autostart and each user
+keeps their own choice; it rewrites the value only when it differs (a moved
+executable), and never touches `StartupApproved\Run`, where Task Manager and
+Settings record that the user switched the entry off. Turning `autostart` off
+removes both values. `remove_for_loaded_users` walks the hives under
+`HKEY_USERS` (signed-in users, and accounts a service holds loaded), skipping
+the `_Classes` hives, and removes the entry only where its command starts the
+executable being removed (compared as path identities). Profiles that are not
+loaded are never loaded or edited (user decision, 2026-11-22): their entry is
+left pointing at a missing program. `tauri-plugin-autostart` was replaced by
+this module because its `Dynamic` mode writes `HKLM` whenever the launcher
+runs elevated, writes the path unquoted, and re-enables an entry switched off
+in Task Manager at every start.
+
+**`running.rs`** ends the processes whose image is a given executable
+(`end_running`): a process snapshot gives the candidates by file name, the
+full image path (`QueryFullProcessImageNameW`) confirms each one, and it is
+terminated and waited for (5 s). Ending another user's process needs
+administrator rights, which every management command has. The processes are
+ended rather than asked to close: the Restart Manager's polite shutdown took
+about 30 s for a console program before it gave up, and the launcher keeps
+nothing in memory that a removal or an upgrade needs.
+
+Part of [compass-service](README.md); back to the overview: [ARCHITECTURE.md](../../ARCHITECTURE.md)

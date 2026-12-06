@@ -1,0 +1,592 @@
+# `compass-core`: records, search and storage
+
+The data model, query validation, path identity and the SQLite store are in
+`crates/compass-core/src/lib.rs`; the index is in `index.rs`, the compiled
+query in `matcher.rs`, the posting lists in `postings.rs` and the ranked
+search (opt-in in the request, `SearchRequest::rank`) in `rank.rs`. What
+people type for a filter in either client is resolved in `input.rs` ([filters](#filters))
+before a request exists.
+
+## The data model
+
+**`Entry`** is one file or directory:
+
+| Field | Meaning |
+| --- | --- |
+| `path`, `name` | Full path and final component, as Unicode `String`s. |
+| `size` | `Option<u64>`; `None` for directories and whenever it is unknown. |
+| `created`, `modified` | `Option<i64>` Unix seconds; `None` when unknown. |
+| `is_dir` | Directory or not. |
+| `attributes` | Windows attribute bits (`attribute::HIDDEN`, `READONLY`, `SYSTEM`, `DIRECTORY`, `ARCHIVE`, `REPARSE_POINT`). |
+
+*Unknown is not zero.* A filter such as `--size '>0'` never matches an entry
+whose size is `None`. This matters during an NTFS scan, where names are known
+before metadata (see [§4.2](../ARCHITECTURE.md#42-full-scans)).
+
+**`SearchRequest`** mirrors the CLI flags: an optional filename `query`, plus
+`path`, `under`, `exact`, `case_sensitive`, `fuzzy`, `max_edits`,
+`extensions`, `size`, `created`, `modified`, `kind`, `attributes`, `limit` and
+`rank`. (`rank` was added later; the struct is `#[serde(default)]`, so older
+clients and services interoperate, and an older service ignores it.)
+Filters are carried as *strings* (`">10MiB"`, `">=2026-01-01"`) and parsed by
+the index, so the CLI and service always agree on their meaning.
+
+A plain query is a case-insensitive filename substring; fuzzy matching and
+ranking are opt-in. `SearchRequest` and `Response` are shared by the CLI and
+the service, so they are a compatibility contract: the CLI behaviour and exit
+codes the README documents are kept.
+
+**`Response`** is `entries` plus `complete`, `warnings` and `indexing`: true
+while the index is still changing on its own (a full scan, the cached index
+loading, the replay after a restart), so an incomplete reply that is not
+indexing has a lasting gap that asking again will not fill (issue #5;
+`#[serde(default)]`, absent from older replies), and `conditions`: what the
+service knows to be wrong or worth knowing, each a `Condition` with a
+severity and a stable code ([§5.1](../ARCHITECTURE.md#51-conditions); `#[serde(default)]`, absent from older
+replies). `warnings` stays, holding the conditions' messages, for clients that
+predate conditions; `Response::conditions()` returns the conditions, or one
+legacy warning (code `legacy`) per message when a reply has only `warnings`
+(`conditions_or_legacy`).
+
+**`condition.rs`** defines the vocabulary of [§5.1](../ARCHITECTURE.md#51-conditions): `Severity` (info, warning,
+error, fatal, ordered; a severity a newer peer invents deserializes as
+warning, so its frame is not refused), `Condition` (`severity`, `code`,
+`message`, an optional `path`, and a `count`, 1 by default, for a condition
+that stands for several occurrences), and the `code` module, whose constants
+are the codes (`code::ALL` lists them, and a test checks that each is in the
+table of [§5.1](../ARCHITECTURE.md#51-conditions)).
+
+## Path identity
+
+Two spellings of the same path must map to the same record.
+`path_identity_key` produces that key: backslashes become `/`, trailing
+separators are dropped, and the result is case-folded (Unicode lowercase, one
+character at a time, with final sigma `ς` treated as `σ`, so that a single
+component can be folded on its own). `C:\Work\` and `c:/work` are therefore
+one record. The index applies the same rule component by component.
+
+The key is also what makes subtree operations cheap in the store.
+`descendant_key_range(key)` returns the half-open range `[key + "/", key +
+"0")`. Since `0` is the code point right after `/`, every descendant key
+(`c:/work/a`, `c:/work/b/c`) sorts inside the range and nothing else does. Note
+that a sibling like `c:/work-old` sorts *between* `c:/work` and `c:/work/`,
+which is why the root itself is looked up separately. SQLite deletes a subtree
+as a primary-key range this way; the in-memory index uses its tree instead.
+
+> Identity folds case unconditionally, even for `--case-sensitive` searches
+> (that flag changes matching, not identity). This is fine on Windows, but must
+> change before supporting case-sensitive filesystems such as Linux.
+
+## `SearchIndex` (`index.rs`, `postings.rs`)
+
+The index stores records the way a file system stores names: as a tree of
+path components, so each directory name is stored once however many entries
+it holds, and full paths are rebuilt only for the records a search returns.
+This is the design Everything uses. It replaced an earlier layout that kept
+every full path twice (once as text, once as a folded `BTreeMap` key), every
+name twice more, and uncompressed postings: about 850 bytes per entry, against
+about 180 now, with each volume's namespace included.
+
+The same tree also serves as the namespace of each NTFS volume, so that the
+service does not keep a second copy of every file name to follow the change
+journal (see "Files known by ID" below).
+
+| Field | Purpose |
+| --- | --- |
+| `nodes: Vec<Node>` | One per path component: parent node, name (offset and length in `names`), the record slot ending there (if any), live child count, the next node of the same file (`next_name`), flags (separator before it, trailing separator, directory, pruned, non-Unicode name, unplaced) and the ID of the file the component names (0 for none). 32 bytes (a compile-time assertion pins it; it was 24 before file IDs). A parent does not always have a lower number than its children: a moved directory keeps its number. |
+| `volumes: Vec<Volume>` | One per volume registered with `add_volume`: its root node and root text, and a table (`HashTable<u32>`) from file ID to one node of that file. Empty unless a service registers a volume. |
+| `names: String` | Every component name, end to end. |
+| `slots: Vec<Slot>` | One per record: its node, size, created, modified and attributes, with sentinels for unknown values. 32 bytes. A slot's position (a `u32`) is the record's ID and gives insertion order. |
+| `signatures: Vec<u32>` | One per slot: the length of the name's folded stem (6 bits) and which of 26 character classes occur in it. A fuzzy search rejects most records on these four bytes without reading their names (see Search below). |
+| `odd_names` | The few record names that differ from their last path component, such as a scan root `C:\` (named `C:\` by the walker). A node flag marks those records, so every other name is read without a map lookup. |
+| `children: HashTable<u32>` | Finds a node from its parent and folded name, so a path resolves with one hash lookup per component (hashbrown's `HashTable`, a 4-byte bucket per node). |
+| `trigrams: HashMap<trigram, Postings>` | Every distinct 3-character window of each folded name, packed into a `u64` (21 bits per character), mapped to the slots containing it. |
+| `parent_cache` | The parent text and node of the last insertion. Scans insert directory by directory, so most insertions resolve only their last component. |
+
+`Postings` stores increasing slot IDs as variable-length deltas, about 1.5
+bytes per ID instead of 4, with a skip point every 64 IDs (byte offset and the
+preceding ID) so an intersection can seek through a long list instead of
+decoding it. IDs are only appended, in increasing order (removed slots stay
+listed until compaction rebuilds every list, and readers skip them), and a
+cursor's `seek` targets must not decrease between calls. The intersection stops
+consulting lists once at most `enough` candidates are left, so its result is
+then a superset, which callers that verify each candidate save work on.
+
+A directory that is only an ancestor of records (not a record itself) is a
+node without a slot. Such a node takes the spelling of the latest path naming
+it; a record's own name takes the spelling of its latest upsert. Returned paths
+use the separators of the first insertion. A path's trailing separator (`/`,
+`C:\`) is recorded in flags and trimmed before resolving, so the record's path
+is rebuilt as given; `/` itself becomes the empty top-level component, the
+parent of every absolute Unix path. A component longer than 65,535 bytes
+(`MAX_NAME`; no file system has names near it) is cut at a character boundary.
+
+**Updates.** `apply_changes(upserts, removed_paths)` first removes each path
+and its descendants, then inserts upserts. Removing a node without children
+frees its slot and prunes it, and then each ancestor left with neither a slot,
+nor children, nor a file ID (see the pruning rule below). Removing nodes with
+children (directories) is batched: one pass over the nodes works out, for
+each, whether it lies at or below a removed directory (a node's answer is its
+parent's, so each parent chain is walked once; the pass cannot rely on parents
+being numbered before their children). Upserting an existing record whose folded name is unchanged
+(a metadata refresh, the common journal case) overwrites its slot in place;
+otherwise the old slot is freed and a new one appended. Freed slots stay listed
+in the postings and are skipped at query time. When the garbage (freed slots
+plus pruned nodes) is at least 256 and at least the number of live records,
+or when the name text that renames left behind (`name_garbage`) is at least
+1 MiB (`MIN_NAME_GARBAGE`) and half of all name text, `maybe_compact`
+renumbers the live nodes and slots in place and rebuilds the lookups,
+without copying records out as `Entry` values. Every live node is numbered
+before any is rewritten, because a node can precede its parent. The file-ID
+tables are rewritten to the new numbers without rehashing, since a file's hash
+does not depend on its node.
+
+A scan ends by trimming the index to size (`shrink_to_fit`). A vector that is
+full then grows by an eighth rather than doubling, so the first insertion
+after a scan does not reserve as much spare memory as the records themselves
+(about 40 MiB of private bytes for half a million entries). `reserve` makes
+room ahead of a bulk load of known size, with a margin for directories that are
+only ancestors, which need nodes and names too. `memory_report` breaks the heap
+down by part from capacities and hash-table buckets; it leaves out allocator
+overhead, so it is for analysis, not a process total.
+
+`active_entries` builds each record (`Entry`) on demand; `Store::save_entries`
+accepts that iterator directly, `Store::save_index` compares the stored rows
+with the index in place, and `Store::load_index` streams rows into an index,
+so neither saving nor loading needs a second copy of every record.
+
+### Files known by ID
+
+On a volume registered with `add_volume(root, root_file)` (registering a root
+again returns the same volume; roots are told apart as paths are), a node can
+carry the ID of the file its component names (an NTFS file reference number),
+and the volume's table finds that node again from the ID. `NO_FILE` (0) means
+none: NTFS IDs carry a sequence number that starts at one, and a Unix inode is
+never zero. A volume registered with a root that has no ID takes "no file" to
+mean its root. The tree of components thus doubles as the volume's namespace: a
+change journal that reports changes by file ID and parent ID is followed in the
+nodes that searches rebuild paths from, instead of in a second copy of every
+name. Journal replay runs on these operations, so changing one changes replay.
+The operations are methods of `SearchIndex`:
+
+- `add_name` notes one more name of a file (a hard link, or the first name);
+  it returns false when the file was already known under exactly that name.
+  `set_name` gives a file exactly one name, which is what a directory (which
+  cannot have hard links) is renamed or moved by: the node itself moves, and
+  everything below it, records included, follows at once, and a node already
+  at the new place is merged into (children merged in turn, the record and file
+  ID of the moved node kept where the other has none). `remove_name` and
+  `remove_file` forget one name or all of them; `names_of` (first known name
+  first; a name whose directory is known only by path is left out),
+  `has_name`, `name_count`, `knows_file` (a name, not merely being another
+  file's parent) and `file_count` ask;
+- a file with hard links has one node per name, linked in a ring through
+  `next_name`; the volume's table holds one of them;
+- `file_path` rebuilds a file's path from its first name. When there is none
+  it says why (`NoPath`): an ancestor is known only by its ID
+  (`Unknown(id)`), a component is not valid Unicode, or the chain is broken
+  or deeper than 1,024;
+- a directory can be named as a parent before anything else is known about
+  it. It is then a node without a name or a parent (the `UNPLACED` flag), not
+  in the `children` table, under which its children are placed, until its own
+  name arrives (`add_name`, `set_name`) or `place_file` gives its path as the
+  file system reports it (for a file `file_path` reports as `Unknown`);
+- `insert_identified` inserts a record and notes its path as a name of a file
+  in one step, which is how the metadata walk of a full scan builds the
+  namespace; it returns true when that made the path one more name of a file
+  already known under another (a hard link), and if the file was known only by
+  its ID, what was placed under it is merged into the record's node.
+  `add_names` notes many names in any order, placing each directory before
+  what it holds so that nothing is moved afterwards, which is how a saved
+  volume is restored; a parent that is itself waiting closes a cycle the rows
+  cannot resolve, and stays unknown. `for_each_name` hands every name over (the
+  file's ID, its directory's, the name, whether it is valid Unicode; the root
+  has none) in file-ID order taken as a signed integer, a file's names one
+  after another, which is the order `Store::save_index` wants;
+- `clear_records_under` removes the records at and below some files while
+  keeping the files themselves known, for directories that moved: their
+  records moved with them and are indexed again from the disk;
+- `forget_volume` forgets every file a volume knows by ID, for a volume
+  that went away: the nodes that only named files go, with the ancestors
+  nothing else needs; nodes holding records stay (without their IDs) until the
+  records are removed (`delete_subtree` of the root), and the volume stays
+  registered, knowing nothing, so registering its root again finds it.
+  `volume_at` finds a registered volume by its root without registering one,
+  for a volume that left after its journal was dropped.
+
+**The pruning rule.** A node that names a file stays for as long as the file
+is known, whether or not a record is indexed at its path (`is_spare`,
+`prune`, `remove_under`). Removing a path's records therefore no longer
+removes such nodes, and files outside the indexed scope cost one node each
+and nothing else. A node known only by its ID is kept just for the children
+placed under it.
+
+**Displacement.** Names are identified as paths are, without regard to case.
+If two files of one directory have names that differ only in case, the one
+noted last has the name, and the other is reported by `take_displaced`, so
+that the tree saves that file's names again. This replaces nothing in the
+limits of path identity ([path identity](#path-identity)): it was already case-folded.
+
+**Records need a path.** When a directory is moved under a parent known only
+by ID, or gets a name that is not valid Unicode, the records below it cannot
+be reached by any path, so they are dropped at once (`move_node`,
+`has_path`). A move that would put a directory below itself is treated the
+same way: the directory becomes known only by its ID again (`unplace`), and
+where it is has to be asked of the file system.
+
+### Search
+
+**Staged subtrees.** `hide(path)` keeps the subtree at `path`, and whatever is
+added under it later, out of `search` until `reveal(path)` (`hidden` lists the
+paths as identity keys). What is staged there, such as a volume read back
+before it is verified, is indexed and changed as any other record, and every
+other operation sees it; only `search` skips it. It does so by node, so a
+candidate under one is never a result and the ranking of the rest stays exact.
+
+**Search** (`SearchIndex::search`) runs in four phases:
+
+1. **Validate and parse.** `validate_query` rejects contradictory options
+   (fuzzy without a query, fuzzy with wildcards or `--exact`, and so on). Size,
+   date, kind, attribute, extension and path filters are parsed once. A
+   case-insensitive `--under` is resolved to its node once (no node means no
+   results).
+2. **Pick candidates** (a superset of the answer):
+   - *substring* and *exact* queries: intersect the postings of every query
+     trigram, shortest list first (any missing trigram means no results),
+     stopping once at most 32 candidates are left, because phase 3 checks
+     each anyway. Queries shorter than three characters have no trigrams
+     and fall back to all slots;
+   - *fuzzy* queries: count, per slot, how many query trigrams it shares
+     (one byte per slot, filled by reading each posting list once). An edit
+     can destroy at most four distinct trigrams, so a slot sharing fewer
+     than `grams - 4 × max_edits` cannot be within the edit limit and is
+     skipped. When that bound is zero (queries of up to ten characters at
+     two edits), every slot is a candidate, and the stored stem signatures
+     do the pruning instead (below). A counter that saturates still passes, so
+     the filter stays complete;
+   - *wildcard* queries: the literal text the pattern requires
+     (`matcher::glob_requirements`, after Cox's trigram index for regular
+     expressions). A run of literal characters must appear in the name as
+     written, so every run of three or more contributes its trigrams; `*`,
+     `?` and `[...]` end a run, and `{a,b}` requires one of its branches, so
+     its candidates are the union of the branches'. `*.dll` intersects the
+     postings of `.dl` and `dll`; `*.{c,h}` and `a*b` require nothing and
+     fall back to all slots;
+   - *ranked fuzzy* queries (`rank` and `fuzzy`, matcher `Tolerant`): the
+     union of the substring candidates (postings of the query's trigrams
+     intersected) and the fuzzy ones above. When the fuzzy query is too short
+     to have candidates, every record is checked;
+   - no usable query text but a `--type` filter: the trigrams of `.ext` for
+     each extension of at least two characters, united;
+   - otherwise all slots.
+3. **Verify** each live candidate, cheapest test first: the metadata in the
+   slot (type, size, created, modified), `--under` (walking up from the
+   record's node), attributes, extensions (OR), then the name against the
+   compiled query (`matcher::NameMatcher`: substring, exact, glob via
+   `globset`, or OSA edit distance, which counts insertions, deletions,
+   substitutions and adjacent swaps), and last `--path` (glob or substring
+   on the rebuilt path) and a case-sensitive `--under`, the only ones that
+   need the path text. All different filters are ANDed. Candidate selection
+   only prunes; correctness always comes from this phase.
+4. **Order and limit.** Non-fuzzy results keep slot order (insertion order),
+   and matching stops once `limit` results are found. Fuzzy results are ranked
+   by edit distance, then name, then path, and then truncated. Paths are built
+   only for the returned records.
+
+   **Ranked search** (`rank.rs`, only when `request.rank`) does not stop at
+   `limit`. Each verified match is offered to a `Ranking`, which scores it from
+   its name, its slot and the names of its ancestors, and keeps the best
+   `limit` in a bounded heap. No path text is built for this:
+   `SearchIndex::ancestor_names` yields the names of a node's ancestors,
+   nearest first, and the one walk gives the depth, detects the Start Menu
+   (`start menu` then `programs`) and the noisy folders by comparing
+   consecutive folded ancestor names. So a kept match has its final score, the
+   heap holds exactly `limit`, and paths are rebuilt only for the entries
+   returned. Once the heap is full, a match is classified only as far as it
+   could still beat the worst one kept, and its ancestors are not walked at
+   all if it could not beat it even with the Start Menu bonus (which only
+   applications can earn). The pruning is exact: the result equals scoring and
+   sorting every match. The result of a walk is reused for the next match with
+   the same parent (one cached parent), because siblings are mostly found one
+   after another. A test-only reference (`path_terms_from_text` in
+   `rank.rs`) reads the same facts from the path text, as ranking did before
+   the walk, and tests check that the walk agrees with it. A name that holds
+   a separator itself (a scan root such as `C:\`) counts as the components it
+   separates, as it would in the path; the depth counts names.
+
+   The score is a match class (1000 points each; best first: exact name or
+   stem, or for an application a stem ending with the query at a word
+   start; prefix, word start, one fuzzy edit, substring, two or more edits)
+   plus adjustments that together stay below one class (a const assert).
+   A word start is after a character that is not a letter or digit, or at a
+   camelCase hump (a lowercase letter followed by an uppercase one).
+   Bonuses: an exact whole name over an exact stem (`disc` before
+   `disc.iso`; files only), applications (`.exe`, `.lnk`, `.appref-ms`, files
+   only), a `Start Menu\Programs` folder, where an application's entry point
+   lives, and recent modification (files only; most for a file modified now,
+   none from a year on, falling with the logarithm of the age; a time in the
+   future counts as now). Penalties: depth (per component, capped), hidden or
+   system attributes and noisy ancestors (`WinSxS`, `SysWOW64`, `Installer`,
+   `Temp`, `Windows\ServiceProfiles`, `System32\config\systemprofile`,
+   `Windows\SoftwareDistribution`, `Users\Default`, `Microsoft\Windows\Recent`
+   and `WinX`, `$Recycle.Bin`, `node_modules`, `.git`, `target`; ancestors
+   only, not the record's own name). The Windows entries of that list hold
+   copies of real shortcuts and programs (seen on a whole C: drive on
+   2026-11-14, [BENCHMARKS.md](../BENCHMARKS.md)); `Recent` holds shortcuts to
+   documents, not applications. Ties go to
+   the shorter name, then the shallower path (fewer components), then the
+   lower slot (index order); all three are known without a path. A query that
+   is not literal text (none, wildcard) puts all matches in one class.
+   Comparisons fold with `fold`. All weights are constants at the top of
+   `rank.rs`.
+
+   Some of these choices are user decisions, recorded so they are not
+   undone by accident: exact name and exact stem are one tier; an
+   application stem that ends with the query at a word start
+   (`Google Chrome.lnk` for `chrome`) joins that tier (2026-11-15); the tie
+   order above. Folders get no exact-name or recency bonus because a
+   folder's name has no extension to tell it from a stem and its time follows
+   its contents (issue #6: folders outranked the application they hold). A
+   differential test compares ranked results with a full score-and-sort of
+   every match; keep it passing.
+
+   `Scorer` scores one path at a time on the same scale, from the path's
+   text (the name is its last component, the others the ancestors), for
+   results that come from elsewhere and are merged with an index's: the
+   launcher's application catalog (issue #16). `Scorer::score` gives `None`
+   when the name does not match the query.
+
+Fuzzy matching compares the filename *stem* unless the query contains a dot,
+and defaults to 1 edit for queries of up to five characters, otherwise 2.
+
+**The compiled query** (`matcher.rs`). The query is prepared once per search,
+so that checking a candidate allocates nothing:
+
+- *One folding rule.* Case-insensitive matching of every kind folds with
+  `fold`, the per-character folding behind path identity and the trigram
+  index (Unicode lowercase, final sigma as sigma). Substring and exact
+  queries are folded once and compared with ASCII names in place; other names
+  are folded into a buffer the search reuses. A case-insensitive wildcard is
+  folded too and compiled case-sensitively, then matched against the folded
+  name, rather than left to the pattern compiler's own case folding. This is
+  what makes the candidate filter complete: a name the matcher accepts always
+  contains the trigrams the filter asked for. (The pattern compiler would
+  also match the long s, U+017F, against `s`, which the index files under
+  different trigrams.) Folding can break a pattern only through a character
+  class whose bounds fold out of order (`[Z-a]`); that pattern keeps the
+  pattern compiler's own case folding and has no trigram filter (every
+  record is a candidate). A pattern invalid as written is rejected either way.
+- *Trigrams a query requires* (`Required`). `glob_requirements` understands
+  what `build_glob` accepts; a pattern with a backslash, nesting deeper than
+  any real pattern, or anything it does not follow requires nothing, which is
+  always safe because every candidate is verified by the compiled pattern. A
+  `]` directly after `[` (or its negation mark) is a member of the class, not
+  its end. A list of extensions requires the trigrams of `.ext`, except that
+  an extension of one character has none, so a list holding one requires
+  nothing.
+- *Fuzzy distance.* For queries of up to 64 characters the distance is
+  computed with Hyyro's bit-vector algorithm (2003): a column of the
+  dynamic-programming table is kept as a few machine words, updated with a
+  handful of word operations per character of the name, from one mask per
+  query character built once. Longer queries use the table (`strsim`). Both
+  paths first give up when the name's length (counted in characters, bounded
+  from above by its UTF-8 bytes) is outside the query's by more than the
+  budget.
+- *Stem signatures.* Before a name is read at all, a case-insensitive fuzzy
+  query on stems checks the record's stored signature: the stem's length must
+  be within the edit budget of the query's, and at most `max_edits` of the
+  query's character classes may be missing from it (each missing character
+  costs an edit wherever it stands in the query; a swap removes none). A
+  short fuzzy query over a million records then takes 2.6 ms instead of 45.
+  A signature holds the stem's length in characters (up to 63; the longest
+  recorded means that or more, so the lower bound never exceeds it) and which
+  of 26 classes of character occur in it (one per ASCII letter, a hashed one
+  for every other character). The signature describes folded stems, so it
+  does not apply to a case-sensitive query or to one compared with whole
+  names. Every name it admits is still checked by the matcher.
+- *Tolerant matching.* With `rank` and `fuzzy` the matcher is
+  `NameMatcher::Tolerant`: a name matches if it contains the query (folded
+  unless the search is case-sensitive) or its stem is within the edit budget.
+  Unranked fuzzy (`fuzzy` without `rank`, the CLI's `--no-rank --fuzzy`)
+  compares whole stems, so `disc` would miss `Discord` (three edits away).
+  The stored stem signature still screens the fuzzy part. Unranked fuzzy
+  keeps its meaning and its order (distance, name, path), and is never a
+  client's default (`input::fuzzy_by_default`).
+  A ranked query is fuzzy only from three characters on
+  (`RANKED_FUZZY_MIN_CHARS` in `matcher.rs`); a shorter one compiles to a
+  plain substring matcher, since one edit from one or two characters is
+  nearly every short name. Unranked fuzzy has no minimum. Once the ranking
+  heap is full and its worst score is above the best a one-edit match could
+  reach (`BEST_TYPO_SCORE`), `Ranking::typos_can_enter` turns false and
+  `NameMatcher::distance_with` no longer computes edit distances for names
+  that do not contain the query; the results do not change.
+
+## Filters
+
+- **Sizes**: an optional operator (`<`, `<=`, `=`, `!=`, `>=`, `>`) and a number
+  with units `B`, `KB`/`MB`/... (decimal) or `KiB`/`MiB`/... (binary).
+- **Dates**: an ISO calendar date means that day in *local* time (so
+  `=2026-01-01` matches the whole day, from local midnight to the next), or an
+  RFC 3339 timestamp for an exact instant.
+- **Attributes**: `hidden`, `system`, `readonly`, `archive`, `reparse`, `dir`
+  (with short forms such as `h` and `ro`), negated with a `!` or `-` prefix.
+  `hidden` also matches names starting with a dot.
+- **Kind**: `file` (the default), `dir` or `any`.
+
+**Values typed by people (`input.rs`).** The CLI and the launcher share the
+forms people type that the request does not know, and resolve them before a
+request exists, so a value means the same in both and the service and the
+protocol never see them (issue #34):
+
+- a kind: `folder` is `dir`; a category (`app`, `image`, `video`, `audio`,
+  `document`, `archive`, `code`) is `file` plus the category's extensions.
+  `app` is `rank.rs`'s `APPLICATIONS`, so what that kind finds is what ranks
+  as an application;
+- a category with explicit extensions intersects (user decision): the
+  explicit extensions outside the category are left out with an info
+  condition, `query.extensions_excluded`. When none is left the result is
+  `Extensions::Disjoint`, and the client sends no request; it is never sent
+  as `extensions: []`, which means any extension;
+- relative dates become the date forms above, in local calendar days:
+  `today` and `yesterday` are that whole day, `Nd` the last N days (today
+  included), `Nw` the last 7N days, `Nm` from the same day N months back,
+  clamped to that month's last day. Any other value is passed on for the core
+  to validate;
+- a leading `~` in a folder (alone, or before `\` or `/`) is the profile
+  folder; `~x` and a `~` later in the path are names. Without a known profile
+  folder only a path that needs it fails;
+- explicit extensions are compared trimmed and without their dot. The `video`
+  category leaves out `ts` (TypeScript, in `code`);
+- `fuzzy_by_default`: fuzzy applies unasked only to a ranked request with
+  plain query text, and steps aside for a wildcard, an exact name or no
+  query, where an explicit fuzzy request is refused.
+
+"Today" and the profile folder are arguments, so nothing in the module reads
+the clock or the environment.
+
+## `Store`: the SQLite cache
+
+`Store` wraps a bundled SQLite database (`rusqlite`) with six `WITHOUT
+ROWID` tables:
+
+| Table | Holds |
+| --- | --- |
+| `entries` | The indexed records, keyed by the identity key from [path identity](#path-identity). |
+| `volumes` | Per volume, a `Checkpoint`: the root directory's file ID, the change journal's ID and the first journal record not yet applied. |
+| `renames` | Per volume, the rest of its `Checkpoint`: the renames under way at that record (file ID and the `FileName` it is renamed from, keyed by volume and file ID), written with it (issue #96). Only the old-name record says which name a file is renamed from, and it is not read again after a restart, so the name is saved. |
+| `names` | Per volume, every name of every file (`FileName`: parent file ID, name, whether it is valid Unicode), keyed by volume, file ID and position. These are the names the search index knows by file ID ([the search index](#searchindex-indexrs-postingsrs)). |
+| `meta` | Notes about the saved state: for each unit (each volume, [indexing](compass-service/indexing.md)) what was indexed on it and whether a later start may resume it (`units`, a JSON object), and when the last full scan finished ([§4.1](../ARCHITECTURE.md#41-startup)). |
+| `recovery` | The recovery state: the paths the saved index could not cover (a folder or file the service was denied), each as its condition (`path`, `severity`, `code`, `message`), keyed by the path's identity key. A start that resumes restores them ([§4.1](../ARCHITECTURE.md#41-startup)). |
+
+The core knows nothing about NTFS here: file IDs are opaque 64-bit numbers
+(stored as SQLite's signed integers) and a volume is named by whatever text
+the caller chooses.
+
+- **It is a cache, not the source of truth.** On startup the host loads it
+  so searches work immediately; it then either carries on from the saved
+  state or rebuilds everything with a full scan ([§4.1](../ARCHITECTURE.md#41-startup)). The schema version is
+  stored in `PRAGMA user_version` (currently 5; version 4 had no `renames`
+  table, version 3 no `recovery` table). An older version is dropped and
+  recreated empty instead of migrated; a
+  newer one is refused with an error that `store_fault` classifies, like
+  corruption (SQLite reports the file as corrupt or not a database, or a row
+  holds a value of the wrong type), as a fault of the file itself
+  (`StoreFault`), which the service answers by setting the file aside and
+  rebuilding ([§4.4](../ARCHITECTURE.md#44-persistence-failures)). A failure
+  of the environment (a locked file, a full disk, an access check) is not a
+  fault: it may pass, and the file is kept.
+- `save_index(index, volumes, meta)` brings the whole store to the index in
+  one transaction (used after full scans, and to rewrite a store that fell
+  behind). A full scan usually finds almost what the store already holds, and
+  deleting and writing every row through the log costs far more than
+  comparing them. The `entries` table is read once in key order and each row
+  is compared with the index's record at that path: rows whose path is no
+  longer indexed (or whose key no longer matches the path's identity) are
+  deleted, rows that differ are rewritten, records the table lacks are
+  inserted, and everything else is left alone. If more than 100,000 stored
+  rows are stale (`MAX_DOOMED_KEYS`), it stops comparing and rewrites the
+  table, so the list of keys to delete stays bounded. For each volume, the
+  checkpoint is written and the names (handed over by a callback, in file-ID
+  order, so the tree is never copied) are merge-joined with the stored ones:
+  only files whose names differ are rewritten, and a callback that is not in
+  order makes the save fail with the store left as it was. Volumes and
+  names no longer given are removed, and so are notes no longer given. The
+  entry count and name bytes are noted for the next load.
+  `save_index_with_recovery(index, volumes, meta, recovery)` also makes the
+  `recovery` table exactly the given conditions (those without a path are not
+  recovery state and are skipped); plain `save_index` saves none.
+  `save_index_keeping(..., kept)` leaves `kept` (`Kept`: subtrees, minus
+  folders inside them saved as usual, such as another volume mounted in a
+  folder of a kept one, and volumes) as stored: their rows and
+  recovery paths are neither compared nor written, whatever the index holds
+  there, and their checkpoints and names are neither removed nor written,
+  on the compared path and on the rewrite alike (issue #39).
+- `save_snapshot` is the full rewrite: it deletes everything and inserts the
+  given entries, each volume's checkpoint and names, and the notes, and
+  clears the recovery state (`delete_subtree` clears the paths at and under
+  the one it deletes). It and
+  `save_entries` (the same with no volumes, which leaves nothing to resume
+  from) remain for tests and `clear`.
+- `apply_checkpointed` applies one batch of journal records in one
+  transaction: subtree deletes and upserts of entries, the new names of each
+  file whose names changed (none means the file is gone), and each volume's
+  checkpoint moved past the batch, with the renames under way there in
+  place of those saved before. So whatever interrupts the host, the store
+  holds entries, names, journal position and renames under way that belong
+  together.
+  `apply_changes` is the same for changes that come from no journal.
+  Subtree deletes are one statement by primary key and one by primary-key
+  range from `descendant_key_range` on `entries`, and one on `recovery`. Each
+  costs in proportion to the subtree size, not the table size.
+  `apply_checkpointed_with_recovery(…, Recovery { add, rescanned })` also
+  keeps the recovery state in step with the live index's path conditions: a
+  removed path and a rescanned one delete the recovery paths at and under
+  it, an upserted file its own recovery path (a directory's entry is its own
+  metadata, not what is in it, so it deletes nothing; issue #51), and then
+  `add` is added (replacing any for the same path). `apply_checkpointed` is
+  it with nothing to add or settle.
+- `forget_volume(volume, roots, meta)` drops a volume that is no longer
+  indexed, in one transaction: the entries and recovery paths at and under
+  its roots, its checkpoint and names, and sets the given notes.
+- `export_volume(volume, roots, meta, path)` copies what is saved of one
+  volume (the same rows `forget_volume` drops) and some notes into a new
+  database at `path`, a store of its own with the same schema and no
+  write-ahead log, in one transaction through `ATTACH`; the store itself is
+  not changed; it fails when nothing is saved of the volume, and `path` must
+  not exist. `import_volume(path, roots, meta)` copies such a file back in one
+  transaction and sets notes (the file's own notes are not taken over). What
+  the store holds at and under `roots` and of the volume's names goes first,
+  so nothing of another volume stays beside it. A file holding a row of the
+  wrong type (SQLite stores whatever it is given, and such a row would make
+  the store look corrupt when read later) is refused before anything moves.
+  `import_volume_as(…, letter)` imports a volume exported from another drive
+  letter: every path, key and volume name it holds (they all start with the
+  drive letter) is rewritten to start with `letter` as it is copied in, and
+  what the store holds of the volume on `letter` goes first. File IDs and
+  names are the volume's own, wherever it is mounted.
+  `exported_volume(path)` reads its checkpoint and notes without changing
+  it and fails for a file that is not an export of this schema, and
+  `note_exported` sets one of its notes. These keep a volume that
+  went away ([indexing](compass-service/indexing.md), `parked.rs`). `for_each_entry_under(roots, visit)`
+  streams the entries under some roots, by key range.
+- `checkpoints`, `for_each_name`, `meta` and `recovery` read the saved state
+  back. `recovery()` returns the saved conditions in key order, each with
+  its path; `Severity::name` and `from_name` are the text a severity is
+  stored as (an unknown name reads as a warning, as on the wire).
+- The database runs in write-ahead-log mode with `synchronous = NORMAL`: a
+  commit appends to `index.db-wal` (with its `index.db-shm` index) and only
+  checkpoints wait for the disk. After a power failure the latest commits can
+  be missing but the database stays consistent: an earlier state, with the
+  journal position that goes with it, which is all that resuming needs. The log is truncated to 16 MiB once
+  checkpointed (`journal_size_limit`). A file system without shared memory
+  keeps the rollback journal, which also works, so the mode reply is not
+  checked. A full-table rewrite goes
+  through the log and is then copied into the database, so WAL makes the
+  small journal commits cheap; the differential `save_index` keeps a full
+  scan's save small by not rewriting rows that did not change.
+- `load_index_while` streams the rows into an index and asks a callback
+  every 4,096 rows whether to go on, so a stop request is not held up by a
+  long load. The index is sized beforehand from counts the last full save
+  left in `meta`, so it is not grown piece by piece.
+
+Back to the overview: [ARCHITECTURE.md](../ARCHITECTURE.md)

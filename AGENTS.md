@@ -11,7 +11,8 @@ details live elsewhere, each in one place:
 | Document | Authoritative for |
 | --- | --- |
 | [README.md](README.md) | User-visible behaviour: CLI options, output, exit codes, launcher settings. |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design, data structures, invariants, module responsibilities. |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The design overview: how the crates fit, lifecycles, conditions, threads, security, known limits. |
+| [docs/architecture/](docs/architecture/) | One document per crate, and per subsystem of the service: data structures, invariants, module responsibilities, the reasons behind the code. |
 | [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) | Coding conventions for Rust, TypeScript, tests and comments. |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Toolchain, builds, tests, CI, change checklists, troubleshooting. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Issues, branches, commits, pull requests. |
@@ -20,8 +21,9 @@ details live elsewhere, each in one place:
 
 ## Before changing code
 
-- Read the code you will change and the ARCHITECTURE.md section for it. Do
-  not assume a planned feature exists; check the code and the issue.
+- Read the code you will change and the document for it under
+  `docs/architecture/` (the code carries almost no comments; the reasons are
+  there). Do not assume a planned feature exists; check the code and the issue.
 - Look for an existing pattern, helper or module that already does the job,
   and follow it ([coding standards](docs/CODING_STANDARDS.md)).
 - For work on an issue, read the issue and its comments; it may record
@@ -32,8 +34,8 @@ details live elsewhere, each in one place:
 
 ## Invariants to preserve
 
-Each has a fuller explanation in ARCHITECTURE.md; read it before changing
-the area.
+Each has a fuller explanation in ARCHITECTURE.md or the crate's document
+under `docs/architecture/`; read it before changing the area.
 
 **Crate boundaries.** `compass-core` has no Windows API and builds and tests
 on Linux. Windows code is `cfg(windows)` with non-Windows stubs. Tauri
@@ -42,8 +44,8 @@ WebKitGTK. The launcher's application catalog is unknown to the index, the
 service and the CLI.
 
 **Search matching and path identity**
-([§3.2](docs/ARCHITECTURE.md#32-path-identity),
-[§3.3](docs/ARCHITECTURE.md#33-searchindex-indexrs-postingsrs)).
+([path identity](docs/architecture/compass-core.md#path-identity),
+[the search index](docs/architecture/compass-core.md#searchindex-indexrs-postingsrs)).
 - Every case-insensitive match folds with `fold`, the folding behind the
   trigram index, wildcards included; candidates are always verified.
 - Path identity replaces `\` with `/` and folds case, whatever the search's
@@ -67,13 +69,14 @@ service and the CLI.
   characters. Keep the differential ranking test passing.
 
 **The index as each volume's namespace**
-([§3.3](docs/ARCHITECTURE.md#33-searchindex-indexrs-postingsrs)). Read the
-comment on the "Files known by ID" block in `index.rs` before changing it.
+([the search index](docs/architecture/compass-core.md#searchindex-indexrs-postingsrs)). Read
+[Files known by ID](docs/architecture/compass-core.md#files-known-by-id)
+before changing that block of `index.rs`.
 Its operations are what journal replay runs on, so changing them changes
 replay.
 
 **Indexing and journal replay**
-([§7](docs/ARCHITECTURE.md#7-lifecycles)).
+([§4](docs/ARCHITECTURE.md#4-lifecycles)).
 - Nothing rescans a healthy index, so replay must be right. After any change
   to replay, persistence or the file-ID operations, compare a resumed index
   with a rebuilt one on a real volume
@@ -159,9 +162,9 @@ replay.
   `unwatch` is trusted to close (its CancelIo-failure leak is a known
   limit).
 
-**Conditions** ([§8.1](docs/ARCHITECTURE.md#81-conditions)).
+**Conditions** ([§5.1](docs/ARCHITECTURE.md#51-conditions)).
 - Everything the service, CLI or launcher reports as wrong or worth knowing
-  is a `Condition`: a severity and a stable code from the table in §8.1. No
+  is a `Condition`: a severity and a stable code from the table in §5.1. No
   client parses message text; it branches on severity, code, `complete` and
   `indexing`. The service never sends `fatal`.
 - A new code is an addition, with its row in that table; a code is never
@@ -179,19 +182,19 @@ replay.
   it, its removal, or a file's metadata. A directory's own entry settles
   nothing; a journal record about a denied directory has it rescanned.
 
-**Persistence** ([§3.5](docs/ARCHITECTURE.md#35-store-the-sqlite-cache)). The
+**Persistence** ([the store](docs/architecture/compass-core.md#store-the-sqlite-cache)). The
 store is a cache: old schemas are rebuilt, never migrated. A journal batch
 commits entries, names, position and the renames under way there together
 (issue #96). Raise `SCHEMA_VERSION` for a
 schema change and `RESUME_FORMAT` (`scanner.rs`) when a saved index becomes
 unfit to resume from.
 
-**Concurrency** ([§9](docs/ARCHITECTURE.md#9-threads-and-locking)). Lock
+**Concurrency** ([§6](docs/ARCHITECTURE.md#6-threads-and-locking)). Lock
 `State`, then the index (`IndexCell`), never the reverse. Build large
 structures outside locks; never touch the file system while holding the
 index lock. Long work checks the stop flag.
 
-**IPC and privileges** ([§10](docs/ARCHITECTURE.md#10-security-model)).
+**IPC and privileges** ([§7](docs/ARCHITECTURE.md#7-security-model)).
 - Every local account may search all indexed names and metadata (user
   decision). Rebuild and installation need administrator rights.
 - **Never add content-read or command-execution operations to the pipe**,
@@ -202,7 +205,7 @@ index lock. Long work checks the stop flag.
 - Every client request has a deadline; `request_with_timeout` is one total
   budget, and nothing is read or accepted past it.
 
-**Installation** ([§5.2](docs/ARCHITECTURE.md#52-host-lifecycle-hostrs-configrs-installrs-path_envrs-the-setup-program)).
+**Installation** ([host lifecycle](docs/architecture/compass-service/host.md)).
 User decisions (2026-11-22):
 - Two routes, one owner each: the setup program (Tauri's NSIS bundle,
   `tauri.installer.conf.json`, `installer/hooks.nsh`) and
@@ -223,7 +226,7 @@ User decisions (2026-11-22):
 - Unsigned for now; one workspace version; a `v<version>` tag publishes the
   setup (attestations once the repository is public). MSVC builds only.
 
-**Updates** ([§13.1](docs/ARCHITECTURE.md#131-rust-modules), `update.rs`).
+**Updates** ([the launcher's Rust modules](docs/architecture/compass-ui.md#rust-modules), `update.rs`).
 User decisions (2026-11-24):
 - The launcher updates itself through `tauri-plugin-updater`, from Rust
   only (the page keeps `core:default`). It checks a minute after start and
@@ -247,7 +250,7 @@ User decisions (2026-11-24):
   copy too old to know the flag: the hook falls back to `--stop`). Keep the
   flag and these codes across versions.
 
-**Launcher** ([§13](docs/ARCHITECTURE.md#13-compass-ui-and-ui-the-launcher)).
+**Launcher** ([the launcher](docs/architecture/compass-ui.md)).
 - `ui/src/search.ts` is a pure state machine with no React, Tauri or DOM
   import; `store.ts` runs its effects. Behaviour changes go there, with a
   scenario in `ui/scripts/check-search.ts`.
@@ -279,7 +282,7 @@ User decisions (2026-11-24):
   (`resize.rs`, `App.tsx`; user decisions 2026-11-22, measured in
   BENCHMARKS.md). It holds `WM_SIZE` back from wry, so after a change there
   or a Tauri or wry upgrade, check it with `ui/scripts/window/resize.mjs`.
-  Motion is CSS with exact values (ARCHITECTURE.md §13.2): what is seen most
+  Motion is CSS with exact values (docs/architecture/ui.md): what is seen most
   often moves least, and reduced motion keeps only fades.
 
 ## Implementing, testing and validating
@@ -295,8 +298,16 @@ User decisions (2026-11-24):
   that the change touches; all of them before declaring Rust work done, and
   the page checks for `ui/`. A documentation-only change needs no build.
 - Performance work is measured before and after, back to back.
-- Update the README, ARCHITECTURE.md and this file in the same change when
-  the behaviour or a rule they describe changes.
+- Code explains itself through names and small functions; comments are
+  only `// SAFETY:` on `unsafe`, the reason beside an `#[allow(...)]`, and,
+  rarely, one short line of why where the code would otherwise look wrong
+  (a workaround, an order that matters, an error ignored on purpose). No doc
+  comments, no restating the code, no issue numbers. Design, invariants and
+  rationale go to the crate's document under `docs/architecture/`
+  ([CODING_STANDARDS.md §5](docs/CODING_STANDARDS.md#5-comments-and-documentation)).
+- Update the README, ARCHITECTURE.md, the documents under
+  `docs/architecture/` and this file in the same change when the behaviour,
+  the design or a rule they describe changes.
 
 Environment rules:
 

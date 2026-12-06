@@ -1,0 +1,42 @@
+# `compass-cli`: the `compass` command
+
+`crates/compass-cli/src/main.rs` handles a few reserved first words before
+Clap parsing:
+
+| Command | Action |
+| --- | --- |
+| `compass service install [--no-start]\|start\|stop\|uninstall [--purge]` | `parse_service_command`, then `compass_service::manage_service`, printing any messages it returns (needs an administrator terminal). |
+| `compass status` | `Request::Status`; the `Status` itself is printed as pretty JSON (not the `Reply` that carries it), with `indexing` and `conditions` ([§5.1](../ARCHITECTURE.md#51-conditions)). Meanwhile `update_check.rs` reads the update feed (`compass_service::release::feed_url`, with `ureq` and the Windows certificate store) on a thread, for at most 2 s in all; a newer, non-pre-release version adds an `update.available` info condition (user decision, 2026-11-24: the CLI tells, the launcher installs). A failed or late check adds nothing, and `COMPASS_NO_UPDATE_CHECK` skips it. |
+| `compass index rebuild` | `Request::Rebuild` (the service checks for administrator rights); on `Ack`, one line saying the rebuild started. |
+| `compass search <query> …` | Search for a name that collides with a reserved word, such as `status`. |
+| anything else | A search. |
+
+Output is one path per line, with `\n`, `\r` and ESC escaped so a hostile
+filename cannot inject terminal control sequences. With `--print0`, paths are
+NUL-separated and unescaped; with `--json`, the whole `Response` is printed,
+its `conditions` (severity, code, message, path, count) included, which is how
+a script reads them without parsing a message. A closed stdout (for example
+`| Select-Object -First 5`) is not an error. Warning messages go to stderr as
+`compass: <message>`, one per entry of `warnings`, whatever the severity of the
+condition behind them. The exit code is `3` whenever the response is
+incomplete, even if there are matches, because the results may be missing
+entries; text output and exit codes did not change with conditions.
+
+`--type` takes extensions (`--ext` is an alias) and `--kind` takes
+`file|dir|any`, `folder` or a category. They were renamed on 2026-11-14
+(`--ext` became `--type`, `--type` became `--kind`); the wire fields
+`extensions` and `kind` did not change, and an old kind value given to
+`--type` is refused with a hint.
+
+Since 2026-11-19 (issue #34) the CLI's defaults are the launcher's: ranked,
+and fuzzy where `input::fuzzy_by_default` says it applies. `--no-rank` and
+`--no-fuzzy` turn them off; `--rank` and `--fuzzy` are still accepted, and a
+switch with its opposite is refused, as clap refuses any option given twice.
+The request's own defaults (`rank` and `fuzzy` false) did not change, so the
+protocol did not. `search_request` builds and validates the request with
+the shared values resolved. When `--kind`'s category and `--type` share no
+extension, it sends nothing: the CLI prints an empty, complete reply with the
+`query.extensions_excluded` condition and exits 1. The launcher's names
+`--in`, `--case` and `--attributes` are aliases.
+
+Back to the overview: [ARCHITECTURE.md](../ARCHITECTURE.md)
