@@ -1,7 +1,9 @@
 # `compass-core`: records, search and storage
 
 The data model, query validation, path identity and the SQLite store are in
-`crates/compass-core/src/lib.rs`; the index is in `index.rs`, the compiled
+`crates/compass-core/src/lib.rs`; the index is in `index.rs` (the tree, its
+maintenance and compaction), `index/search.rs` (the search and its candidate
+selection) and `index/files.rs` (the files known by ID), the compiled
 query in `matcher.rs`, the posting lists in `postings.rs` and the ranked
 search (opt-in in the request, `SearchRequest::rank`) in `rank.rs`. What
 people type for a filter in either client is resolved in `input.rs` ([filters](#filters))
@@ -77,7 +79,7 @@ as a primary-key range this way; the in-memory index uses its tree instead.
 > (that flag changes matching, not identity). This is fine on Windows, but must
 > change before supporting case-sensitive filesystems such as Linux.
 
-## `SearchIndex` (`index.rs`, `postings.rs`)
+## `SearchIndex` (`index.rs`, `index/search.rs`, `index/files.rs`, `postings.rs`)
 
 The index stores records the way a file system stores names: as a tree of
 path components, so each directory name is stored once however many entries
@@ -167,7 +169,7 @@ mean its root. The tree of components thus doubles as the volume's namespace: a
 change journal that reports changes by file ID and parent ID is followed in the
 nodes that searches rebuild paths from, instead of in a second copy of every
 name. Journal replay runs on these operations, so changing one changes replay.
-The operations are methods of `SearchIndex`:
+The operations are methods of `SearchIndex`, all in `index/files.rs`:
 
 - `add_name` notes one more name of a file (a hard link, or the first name);
   it returns false when the file was already known under exactly that name.
