@@ -1,0 +1,154 @@
+# `compass-service`: the host
+
+This crate is the largest and most stateful. Its source tree:
+
+```
+src/
+├── lib.rs            public facade: re-exports + request/manage_service/run_*
+├── main.rs           compass-service.exe: parse args, dispatch
+├── launch.rs         Launch modes and argument parsing          (portable)
+├── protocol.rs       Request/Reply/Status + wire framing         (portable)
+├── unsupported.rs    non-Windows stubs                           (portable)
+├── test_support.rs   shared test fixtures
+└── windows/
+    ├── mod.rs        module list, constants, Handle, wide()
+    │   host lifecycle ─ host.rs  config.rs  install.rs  path_env.rs
+    │                    startup.rs  running.rs
+    │   IPC ──────────── client.rs  server.rs  security.rs
+    │   index state ──── state.rs  delta.rs  scope.rs  persistence.rs
+    │   indexing ─────── scanner.rs  seed.rs  journal.rs  volume.rs
+    │                    journal_creation.rs  watch.rs  removal.rs
+    │                    metadata.rs
+    └── test_support.rs  temp dirs, test pipe server
+```
+
+## Crate root and portable modules
+
+- **`lib.rs`** exposes the whole public API: `Request`, `Reply`, `Status`,
+  `Launch`, `ServiceCommand`, `parse_launch_args`, `parse_service_command`,
+  `service_launch_arguments`, `SERVICE_LAUNCH_ARGUMENT`, `request`,
+  `manage_service`, `run_foreground` and `run_service`. It picks the platform
+  implementation with `use self::windows as platform` (or `unsupported`
+  elsewhere), and each public function forwards to it.
+  - `request` sends one request to the local pipe and decodes one reply;
+    each read or write may stall up to 30 s and a free pipe instance is
+    awaited up to 5 s, with no bound on the whole. `request_with_timeout` is
+    one total budget instead: waiting for an instance, sending and reading
+    the whole reply all happen within `timeout` of the call, or it fails with
+    "the Compass service did not reply within N s". Nothing is read or
+    written once the budget is spent, and a reply completed after it is
+    rejected. A client that needs a deadline, such as the launcher, uses it
+    ([IPC](ipc.md)).
+  - `manage_service` returns the messages for the user, such as the next step
+    after `install --no-start`. `run_foreground` runs the host as an ordinary
+    process, for diagnostics, with no Service Control Manager.
+  - Windows only: `startup` (the launcher's start-at-login entry, which the
+    launcher writes and the installation removes), `installed_by_setup` and
+    `setup_versions`/`SetupVersions` (whether an executable belongs to the
+    setup program's installation, which only a newer setup may upgrade, and
+    the versions its Installed apps entry records: [host lifecycle](host.md)).
+    `SETUP_PRODUCT_NAME` is the setup's product name (`productName` in the
+    launcher's `tauri.conf.json`), after which that entry is named.
+  - `release` holds where releases are published: the repository, the update
+    feed (`latest.json` of the newest release that is not a pre-release,
+    which `release.yml` writes: the version, the setup's URL and its updater
+    signature) and `release_page(version)`. The feed's URL is built into
+    every installed copy, so it can never move. `COMPASS_UPDATE_FEED` reads
+    another feed (`feed_url`), to test an upgrade against test builds; only
+    where the feed is read changes, and the setup it names must still carry
+    an updater signature made with the key built into the launcher, for a
+    version newer than the running one.
+- **`main.rs`** parses the arguments, then runs the service, runs in the
+  foreground, or runs a management command and prints its messages.
+- **`launch.rs`** owns both argument grammars:
+  - `parse_launch_args` for `compass-service.exe`: `--service` or no arguments
+    mean SCM mode (the installer registers `--service`, and a unit test ties
+    the two together); `--foreground` runs the foreground host; `--install`,
+    `--start`, `--stop` and `--uninstall` (with their options) manage the
+    service. `--installer-prepare`, `--installer-setup` and
+    `--installer-remove [--purge]` (`ServiceCommand::InstallerPrepare`,
+    `InstallerSetup`, `InstallerRemove { purge }`) are the setup program's
+    contract ([host lifecycle](host.md)), left out of the usage text and never accepted by
+    `compass service`. A newer setup calls `--installer-prepare` on the
+    installed, older binary (setups before 1.0.0 called `--stop`), so it and
+    its exit codes must keep working.
+  - `parse_service_command` turns `install [--no-start]`, `start`, `stop` or
+    `uninstall [--purge]` into a `ServiceCommand`
+    (`Install { start }`, `Start`, `Stop`, `Uninstall { purge }`). The CLI's
+    `compass service ...` and the service binary's `--<action>` flags share
+    it, and an option given to the wrong action is rejected.
+- **`protocol.rs`** defines the messages and the framing both sides use:
+  - `Request` is `Search(Box<SearchRequest>)`, `Status` or `Rebuild`.
+  - `Reply` is `Search(Response)`, `Status(Status)`, `Ack` or `Error(String)`.
+    `Status` carries the same `indexing` and `conditions` as a search reply
+    (both `#[serde(default)]`, so a status from an older service still
+    parses), and so does `last_rescan_reason`. `warnings` repeats the messages
+    of `conditions` for clients that predate them.
+    `last_full_scan_unix` is when the last full scan finished, whatever its
+    coverage; `last_update_unix` is when the index last changed (a full scan,
+    an early NTFS name publish, or a journal or watcher update); the
+    root README's status table is the user-facing statement.
+  - Every frame is a 4-byte little-endian length followed by JSON, at most
+    `MAX_MESSAGE` (4 MiB) per frame. Search replies are sent as one
+    `SearchStart` frame (completeness, warnings, `indexing` and `conditions`), as many `SearchChunk`
+    frames as needed (each entry serialized once, straight into the frame being
+    filled, which is closed just under the limit), then `SearchEnd`; any
+    other reply is one `Single` frame. `read_reply_frames` rejects
+    out-of-order frames.
+  - `Unreachable` (`NotRunning`: the pipe does not exist; `NotResponding`:
+    no answer within the deadline; `Refused`: something that is not the
+    Compass service holds the pipe) tells clients why a request reached no
+    service, without reading the error's text. `unreachable(&error)` finds
+    the marker types `NoReply` and `Refused`, or an `io::Error` of kind
+    `TimedOut` or `NotFound`, at any depth of the error's context chain.
+  - `read_request` turns an oversized or malformed request into the error
+    reply to send back, and returns `Err` only for a broken stream.
+  - Nothing here is pipe-specific, so a future Unix-socket transport can reuse
+    it. Its tests run on Linux.
+- **The log** is the `compass-log` crate (below); the service uses it as
+  `log` and writes `<data dir>\logs\service.log`.
+- **`unsupported.rs`** makes every entry point return "supported only on
+  Windows", so the crate still compiles (and its portable tests run) on Linux.
+- **`test_support.rs`** (tests only) installs a counting allocator, the system
+  allocator plus live and peak bytes and blocks, for two atomic updates per
+  allocation, so the memory tests measure exactly what a structure holds.
+- **`examples/typing_bench.rs`** replays 20 typing traces (typos included)
+  keystroke by keystroke, each prefix one search as the launcher sends it
+  (`rank`, `fuzzy`, `kind: any`, limit 50), after one uncounted round, and
+  reports percentiles by query length and overall, the slowest queries and the
+  best results of each full query. Run it with
+  `cargo run --release -p compass-service --example typing_bench -- [--db PATH] [--pipe] [--rounds N] [--limit N]`:
+  `--db PATH` loads a saved index in process and times `SearchIndex::search`
+  alone (use a *copy* of the service's `index.db`: opening a store may write
+  to it); `--pipe` times the whole round trip to the running service (the
+  default pipe, or `COMPASS_PIPE_NAME`), one connection per search. Results:
+  [BENCHMARKS.md](../../BENCHMARKS.md).
+
+**`compass-log`** (`crates/compass-log`, portable) is the log writer the
+service and the launcher share. `init(dir, file_name, mirror_stderr)` opens
+`<dir>\<file_name>` (the service passes `<data dir>\logs` and `service.log`,
+which inherits the data directory's SYSTEM and Administrators ACL; the
+launcher writes `compass-ui.log` in `%LOCALAPPDATA%\Compass\logs`) and rotates it to
+`<file_name>.1` at about 1 MiB, keeping one old copy. Foreground hosts also
+mirror to stderr. Before `init`, or if the file cannot be written, lines go to
+stderr.
+
+A line is `<local time> <LEVEL> <code> <message>`, without the code for a
+bare message: the level is the severity's label (`INFO`, `WARN`, `ERROR`,
+`FATAL`, padded to five characters) and a line about a condition carries its
+code, so the log says what a client is told, for example
+`WARN  scan.access_denied cannot read C:\x: Access is denied`. `info`,
+`warn` and `error` write a bare message; `condition` logs a `Condition` at its
+severity with its code; `fatal(code, message)` is for the process that cannot
+go on. The state logs a condition once, when it appears or changes, and
+`resolved: <key>` when it clears ([index state](state.md)).
+
+## Subsystems
+
+- [Host lifecycle](host.md): `host.rs`, `config.rs`, `install.rs`, `path_env.rs`, `startup.rs`, `running.rs`, the setup program.
+- [IPC](ipc.md): `client.rs`, `server.rs`, `security.rs`.
+- [Index state](state.md): `state.rs`, `delta.rs`, `scope.rs`, `persistence.rs`.
+- [Indexing](indexing.md): `units.rs`, `scanner.rs`, `seed.rs`, `journal_creation.rs`, `volume.rs`, `journal.rs`, `metadata.rs`.
+- [Drives and watched roots](drives.md): `drives.rs`, `parked.rs`, `watch.rs`, `removal.rs`.
+
+Back to the overview: [ARCHITECTURE.md](../../ARCHITECTURE.md)

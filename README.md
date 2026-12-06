@@ -497,7 +497,7 @@ Conditions are listed most severe first; the service bounds the list (at most
 eight of one code and severity, then one that says how many more, and 32 in
 all). An `info` condition is shown but never makes the index incomplete, and
 neither does a problem saving the index to disk. The codes and what raises
-them are in [ARCHITECTURE.md §8.1](docs/ARCHITECTURE.md#81-conditions).
+them are in [ARCHITECTURE.md §5.1](docs/ARCHITECTURE.md#51-conditions).
 
 Exit codes, useful in scripts:
 
@@ -522,7 +522,7 @@ fields, so a script can read `(compass status | ConvertFrom-Json).complete`:
 | `scan_in_progress` | `true` while a scan is running, of every drive or of some |
 | `indexing` | `true` while the index is still changing on its own (as in search results) |
 | `warnings` | the messages of `conditions` |
-| `conditions` | open problems and notes, e.g. inaccessible folders or skipped names, each with a `severity`, a `code`, a `message`, and sometimes a `path` and a `count` (as in search results, see [ARCHITECTURE.md §8.1](docs/ARCHITECTURE.md#81-conditions)) |
+| `conditions` | open problems and notes, e.g. inaccessible folders or skipped names, each with a `severity`, a `code`, a `message`, and sometimes a `path` and a `count` (as in search results, see [ARCHITECTURE.md §5.1](docs/ARCHITECTURE.md#51-conditions)) |
 | `last_rescan_reason` | why the most recent recovery rescan happened, if any (informational) |
 
 `compass status` also reads the version of the latest release from GitHub

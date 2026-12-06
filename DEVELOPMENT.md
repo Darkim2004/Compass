@@ -12,7 +12,7 @@ Related documents:
 | [README.md](README.md) | What Compass does and how to use it (the user-facing contract). |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Issues, branches, commits and pull requests. |
 | [CODING_STANDARDS.md](docs/CODING_STANDARDS.md) | How code is written: Rust, TypeScript, tests, comments. |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works, crate by crate and module by module, and the invariants to keep. |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | The overview of the design; each crate and service subsystem is described under `docs/architecture/`, with the invariants to keep. |
 | [BENCHMARKS.md](docs/BENCHMARKS.md) | The search benchmark, and measurements of scans, searches, restarts and memory on a real drive. |
 | [AGENTS.md](AGENTS.md) | Instructions for AI coding agents. |
 
@@ -76,7 +76,7 @@ scripts/
 `compass.exe`, `compass-service.exe` and `compass-ui.exe` are always built,
 shipped and installed together, with the workspace's one version; mixing
 versions is not supported.
-[ARCHITECTURE.md §5](docs/ARCHITECTURE.md#5-compass-service-the-host) maps every
+[docs/architecture/compass-service/README.md](docs/architecture/compass-service/README.md) maps every
 module of the service crate.
 
 ## 3. The everyday loop
@@ -368,9 +368,10 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   collapsing as it reaches the screen and measures each transition from the
   frames: how long it is on screen, refreshes that showed nothing new, and
   rows of window with no page in them (`resize.rs` exists to keep that at
-  zero; ARCHITECTURE.md §13.1). It needs FFmpeg with the `ddagrab` source
+  zero; docs/architecture/compass-ui.md). It needs FFmpeg with the `ddagrab` source
   (`winget install Gyan.FFmpeg`; on PATH or in `FFMPEG`) and the monitor's
-  refresh rate in `RESIZE_RATE` when it is not 75 Hz. A green window
+  refresh rate in `RESIZE_RATE` when it is not 75 Hz;
+  `RESIZE_ANALYZE_ONLY=1` analyses the capture already in the folder again. A green window
   (`backdrop.ps1`) sits behind the launcher while it runs, so leave that part
   of the screen alone; it writes `summary.json`, frame-by-frame contact
   sheets and a ten times slower video under `.tools\ui-test\resize\`. Run it
@@ -501,7 +502,15 @@ Notes:
 
 Build it with `scripts\build-installer.ps1` (add `-TargetDir target-installer`
 while a launcher runs from `target\release`, whose executable cannot be
-replaced then), copy `Compass_<version>_x64-setup.exe` to the VM, and run it
+replaced then). It needs the MSVC toolchain (a GNU build would need
+`WebView2Loader.dll` beside the launcher) and the page's dependencies
+(`npm ci` in `ui\`); Tauri's CLI downloads NSIS on first use. `-Version <x>`
+checks that a release tag names the workspace's version;
+`-UpdaterArtifacts` also signs the setup for the updater (`<setup>.sig`, from
+which `scripts\update-feed.ps1` writes `latest.json`) with the key in
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`;
+`-Config <file>` merges more Tauri configuration last (another updater key, a
+local feed). Copy `Compass_<version>_x64-setup.exe` to the VM, and run it
 there; never on the development machine. For an upgrade, build a second setup
 with a higher `version` in `[workspace.package]` and do not commit that
 change.
@@ -704,9 +713,9 @@ compatible.
 **A new condition (something the service, CLI or launcher reports)**
 
 1. Give it a severity by what the reader can do about it (ARCHITECTURE.md
-   §8.1) and a new lowercase dotted code in `compass_core::condition::code`,
+   §5.1) and a new lowercase dotted code in `compass_core::condition::code`,
    added to `code::ALL`. Never reuse a code for another meaning.
-2. Add its row to the table in ARCHITECTURE.md §8.1 (a test fails until every
+2. Add its row to the table in ARCHITECTURE.md §5.1 (a test fails until every
    code is there).
 3. Decide whether it makes the index incomplete: warning and above do, except
    the store's (`store.` codes); info never does. Decide how it clears.
@@ -725,8 +734,8 @@ migration is needed, but cover the replacement in a test.
 A healthy volume is never rescanned, so a replay error would stay unnoticed.
 The file-ID operations of `SearchIndex` (`add_name`, `set_name`,
 `remove_name`, `place_file`, `insert_identified`, `add_names`,
-`clear_records_under` and the rest of the "Files known by ID" block in
-`index.rs`) are the namespace journal replay runs on, so a change to them is a
+`clear_records_under` and the rest of
+[Files known by ID](docs/architecture/compass-core.md#files-known-by-id)) are the namespace journal replay runs on, so a change to them is a
 change to replay.
 
 1. After a change to journal replay, persistence or those operations, compare a resumed index
@@ -770,8 +779,8 @@ which silently pushed the service onto its slower fallback.
 Coding conventions (formatting, errors, `unsafe`, platform boundaries, lock
 order, tests, comments) are in
 [CODING_STANDARDS.md](docs/CODING_STANDARDS.md); the invariants of the index,
-the journal and the pipe are in [ARCHITECTURE.md](docs/ARCHITECTURE.md). When
-behaviour or structure changes, update ARCHITECTURE.md, the README (for
+the journal and the pipe are in [ARCHITECTURE.md](docs/ARCHITECTURE.md) and `docs/architecture/`. When
+behaviour or structure changes, update ARCHITECTURE.md or the crate document under `docs/architecture/`, the README (for
 anything user-visible) and, if a rule for agents changes,
 [AGENTS.md](AGENTS.md), in the same pull request.
 
@@ -783,7 +792,7 @@ anything user-visible) and, if a rule for agents changes,
 | Win32 error **5** opening `\\.\C:`, or "administrator rights are required" managing the service | The terminal is not elevated. Raw volume access and SCM changes need a real administrator token. `fsutil usn queryjournal C:` working does not prove the raw handle can be opened. |
 | Win32 error **1** from an `FSCTL_*` call | NTFS did not recognize the control code; check it against the SDK (§8). |
 | `64-bit mode not compiled in` / `Invalid bfd target` | A 32-bit MinGW is first on `PATH`; put `.tools\mingw64\bin` first. |
-| CLI exit code **3** | Not an error: the index is incomplete (scan in progress, or an unresolved warning), so results may be missing entries. `compass status` lists why, each condition with a severity and a code ([ARCHITECTURE.md §8.1](docs/ARCHITECTURE.md#81-conditions)). |
+| CLI exit code **3** | Not an error: the index is incomplete (scan in progress, or an unresolved warning), so results may be missing entries. `compass status` lists why, each condition with a severity and a code ([ARCHITECTURE.md §5.1](docs/ARCHITECTURE.md#51-conditions)). |
 | The service stops with a service-specific exit code **1** to **4** | Its last `FATAL` line in `service.log` has the cause: 1 `host.failed` (any other), 2 `host.data_directory` (the data directory cannot be created or protected), 3 `host.configuration` (`config.json` unreadable or invalid), 4 `host.pipe` (the pipe cannot be served, for example another process owns the name). |
 | `compass status` warns about the cached index, or searches return nothing right after a start | The pipe answers before the cache is loaded; results are flagged incomplete (exit code 3) until the load finishes and, after a restart, the journal replay catches up. |
 | CLI cannot connect to a foreground host | The CLI and the host must use the same `COMPASS_PIPE_NAME`. |

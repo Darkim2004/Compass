@@ -78,13 +78,13 @@ fn a_reply_from_before_conditions_still_reads_and_new_replies_keep_warnings() {
 fn every_code_is_in_the_table_of_the_architecture_document() {
     let document = include_str!("../../../../docs/ARCHITECTURE.md");
     let section = document
-        .split("### 8.1 Conditions")
+        .split("### 5.1 Conditions")
         .nth(1)
-        .expect("ARCHITECTURE.md has a section 8.1 Conditions");
+        .expect("ARCHITECTURE.md has a section 5.1 Conditions");
     for code in code::ALL {
         assert!(
             section.contains(&format!("| `{code}` |")),
-            "{code} is missing from the table of ARCHITECTURE.md §8.1"
+            "{code} is missing from the table of ARCHITECTURE.md §5.1"
         );
     }
 }

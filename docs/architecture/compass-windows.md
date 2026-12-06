@@ -1,0 +1,153 @@
+# `compass-windows`: filesystem adapters
+
+Everything here is in `crates/compass-windows/src/lib.rs`. The public functions
+are portable signatures; the Win32 implementations live in an inner
+`cfg(windows)` module that declares its own FFI bindings.
+
+## The directory walker
+
+`scan_with_cancel(roots, exclusions, cancel) -> ScanResult` walks each root;
+`scan_each` hands every entry to a callback instead of collecting them, and
+`scan_each_with_refs` adds each entry's `FileRef` (its file ID and its
+directory's) where the file system gives one. A root that is a directory
+has one too, read from its USN record (`FSCTL_READ_FILE_USN_DATA`) on the
+handle the walk lists it through, so the names directly in it are known as
+the walk's own when the enumeration's are taken over ([§4.2](../ARCHITECTURE.md#42-full-scans), issue #53).
+Two roots have none: a volume's root, which the index registers by its ID
+anyway, and a root that is a link, because its handle is the target's and
+the target's ID is not that of the root's name. In a linked root, the
+entries directly in it are therefore still taken for second names of their
+files and read again by ID.
+
+On Windows a directory is read in batches: `GetFileInformationByHandleEx`
+with `FileIdBothDirectoryInfo` returns the names, sizes, timestamps,
+attributes and file IDs of as many entries as fit a 64 KiB buffer, and no
+entry is opened. (The previous walker opened every entry to read its
+metadata: about half a million opens on a Windows volume.) Entries are
+reported directory by directory: the files and links in a directory, then
+each subdirectory in turn, its own entry just before its contents. A
+directory's entry therefore always comes before anything in it, though not
+necessarily before what is in an earlier sibling. A file system that cannot
+list with file IDs falls back, per directory, to the standard iterator and
+one metadata read per entry, which is also what other platforms use
+(`walkdir`).
+
+The listed metadata is the directory's own copy. NTFS refreshes it when a
+file is closed, and for a file with several names only in the directory the
+file was changed through. So a file that stays open while it grows lists its
+size as of its last close, and a hard link changed through another name lists
+stale values; `FileIdReader::metadata` reads the file's own record by ID
+(`OpenFileById`), and the NTFS seed uses it for files with several names
+([§4.2](../ARCHITECTURE.md#42-full-scans)). A subdirectory's copy lags too: adding, removing or renaming an
+entry in it changes its own times, but its parent's copy only when something
+next opens and closes it (seen on a test volume; on the system volumes tried
+the copy was current, so the walk cannot rely on either). So a
+subdirectory's entry takes its times and attributes from its own record,
+read (`GetFileInformationByHandle`) on the handle the walk opens it by to
+list it, when that read succeeds and names the directory listed: the file
+ID the listing gave, on the volume of the root. Otherwise the listed copy
+stays. The open itself, what it lists and the fallback are as before (issue
+#110); between the listing and the open the name can be made to resolve
+elsewhere, which the walk does not detect (#120).
+
+- **It does not follow symlinks or junctions** below a root (a root that is
+  itself a link to a directory is followed). A walk that starts below a
+  root, `scan_below_root`, keeps that rule: when its start is a link, the
+  start is reported as an entry and nothing below it is walked, as a walk of the
+  root lists it (issue #126). Excluded subtrees are pruned
+  before being entered (exclusions are compared as lexically absolute paths,
+  ignoring case; only directories with an exclusion below them check their
+  entries at all).
+- **It reads metadata only**, never file contents, so it does not trigger
+  downloads of cloud placeholder files.
+- **Files that disappear mid-walk are silently skipped** (a normal race). A
+  missing *root* is reported as a warning.
+- **Names that are not valid Unicode are skipped** (a whole directory when the
+  directory name is bad) and reported as `scan.non_unicode` conditions, which
+  are info (see [§5.1](../ARCHITECTURE.md#51-conditions)).
+- **It checks the cancel flag between entries** and returns early with
+  `cancelled = true`.
+
+`ScanResult` carries `entries`, `warnings` (coverage gaps), `notices` (policy
+skips) and `cancelled`; the last two lists hold `Condition`s. A path that could
+not be read is a warning made by `unreadable(message, path, io_error)`, whose
+code is `scan.access_denied` when the error is `PermissionDenied` and
+`scan.failed` otherwise: access denied lasts until someone changes the
+permissions, so it is saved as recovery state and retried path by path, not by
+full scans ([§4.3](../ARCHITECTURE.md#43-live-updates)).
+`discover_roots()` returns the fixed drives that have drive letters, from
+`logical_drives()` (every assigned letter with its `DriveKind`; an error, not
+an empty list, when `GetLogicalDrives` fails). `volume_identity(root,
+with_journal)` says which volume is mounted at a drive root: its volume GUID,
+its root directory's file ID and, when asked (it needs administrator rights),
+its `JournalState` (`Active(id)`, `Absent` when the file system says there is
+none, `Unknown` when the query failed). It fails when the root cannot be
+opened. The service polls both to follow drives that come and go ([indexing](compass-service/indexing.md)).
+
+Probes tell "nothing there" from "cannot tell", and the service acts only on
+the first. `DriveKind` is `Fixed` (`DRIVE_FIXED`), `Removable`
+(`DRIVE_REMOVABLE`, USB disks included), `Other` (network, optical, RAM disk,
+and a letter with no root directory, where nothing is mounted) or `Unknown`
+(`DRIVE_UNKNOWN`: no evidence). `mount(root, with_journal)` returns
+`Mount::Mounted(VolumeIdentity)`, `Absent` (`mount_error_state`: the root is
+not found, not ready or holds no recognized file system) or `Unknown(why)`
+(access denied, a volume locked for a check, ...); `volume_identity` is the
+same call with `Absent` and `Unknown` turned into errors. In a
+`VolumeIdentity` the serial number and the root's file ID come from one call,
+so never one without the other; `guid` is `None` for a drive without a volume
+name (a SUBST drive) or when the lookup fails; `journal` is
+`Unknown("not queried")` unless asked for. `JournalState::Absent` is only a
+journal that is not active or is being deleted, or a file system without
+journals (`journal_error_state`); every other failure, access denied when not
+elevated included, is `Unknown`.
+
+`scan_each` and its variants return an empty `entries`, so a caller building
+an index never holds the whole walk. `scan_below_root(start, ...)` expects
+its caller to have checked that nothing between the root and `start` is a
+link. Times are Unix seconds, rounded toward the epoch like the standard
+library's `SystemTime`.
+
+## The NTFS backend
+
+These need a raw volume handle, which in practice means running as SYSTEM or
+an elevated administrator:
+
+| Function | Win32 mechanism | Used for |
+| --- | --- | --- |
+| `volume_root(path)` | Drive-letter parsing | Grouping roots by volume (`C:\`). |
+| `enumerate_volume(path, cancel)` | `FSCTL_ENUM_USN_DATA` over the volume, in 1 MiB buffers | Reading every MFT record: `(file reference number, parent reference, name, attributes)` for the whole volume in seconds. Returned as a `VolumeSnapshot`. It reports one name per file, the first: never a hard link's others. |
+| `enumerate_linked_names(path, cancel)` | `FSCTL_QUERY_FILE_LAYOUT` with `QUERY_FILE_LAYOUT_INCLUDE_NAMES`, in 1 MiB buffers | Every name of each file that has more than one, as `NtfsRecord`s; DOS 8.3 aliases (names in the DOS namespace only) are not names of their own and are left out. About as fast as `enumerate_volume` (0.94 s against 0.79 s for 476,000 files). |
+| `query_usn_cursor(path)` | `FSCTL_QUERY_USN_JOURNAL` | The journal's ID and next USN: a "you are here" bookmark. |
+| `query_usn_journal(path)` | `FSCTL_QUERY_USN_JOURNAL` | The same query with the oldest record still held as well (`UsnJournal`). `UsnJournal::continues(cursor)` says whether reading can go on from a saved cursor without missing a record: same journal ID, cursor not older than the first record and not beyond the next. Resuming at start ([§4.1](../ARCHITECTURE.md#41-startup)) relies on it. |
+| `journal_not_active(error)` | The typed `UsnQueryError { code }` that `query_usn_cursor` and `query_usn_journal` errors carry | True only for exactly `ERROR_JOURNAL_NOT_ACTIVE` (1179): a missing journal. A journal being deleted (1178), access denied and every other failure are not. It is what lets the service create a journal (issue #95). |
+| `volume_device(guid)` | Pure string handling | The `\\?\Volume{GUID}` path of a volume, for opening it by identity. It refuses anything that is not a volume GUID path, so a drive letter can never reach `create_usn_journal`. |
+| `create_usn_journal(guid, serial, maximum, delta, proceed)` | One handle on `volume_device(guid)`: `GetDriveTypeW`, `GetVolumeInformationByHandleW`, `FSCTL_QUERY_USN_JOURNAL`, `FSCTL_CREATE_USN_JOURNAL` | Creating the journal of a fixed NTFS volume that has none. Everything is done on the one handle: the volume must be `DRIVE_FIXED`, NTFS, of the expected serial and not read-only, else `JournalCreation::Refused(why)`. It then queries the journal: active gives `Existing` (left untouched, since creating over a journal would change sizes other programs may rely on); an error other than 1179 gives `NotAbsent(code)`; on 1179 it asks the caller's `proceed` (a stop or a removal learnt meanwhile gives `Withdrawn`, with nothing done), then creates it (the control code works on a `GENERIC_READ` volume handle) and queries again, giving `Created(Ok(JournalSizes))` with the sizes NTFS gave, or `Created(Err(why))` when only the readback failed. The API has no create-only flag, so another program creating a journal between the query and the creation cannot be ruled out. |
+| `file_reference_number(path)` | `GetFileInformationByHandle` on the path | A file's ID; used to check that a volume's root directory is still the one that was indexed. |
+| `replay_usn_journal(path, &mut cursor)` | `FSCTL_READ_USN_JOURNAL` | One buffer of change records after the cursor, and the advanced cursor. Fails if the journal ID changed (the journal was deleted or recreated), which forces a rescan. |
+| `path_from_file_reference(volume, id)` | `OpenFileById` + `GetFinalPathNameByHandleW` | Resolving a directory the in-memory tree does not know. |
+| `FileIdReader::metadata(id)` | `OpenFileById` + `GetFileInformationByHandle` | The current size, timestamps, attributes and link count of a file, from its own record. |
+
+`replay_usn_journal` returns at most one 1 MiB buffer per call; callers call
+again while the cursor keeps advancing. `FileIdReader::metadata` follows no
+link, asks for no access to contents, and fails for a reparse point whose tag
+cannot be read. `enumerate_ntfs_with_ids` returns each entry with its file ID
+and its parent's, so journal records resolve back to seeded paths; a record
+whose name, or a parent's, is not Unicode gets no path.
+
+USN record and file layout parsing (`parse_records`, `parse_layout`)
+bounds-checks every offset, and keeps names that are not valid UTF-16 as a
+lossy string with `name_is_unicode = false`. One such name must not fail a
+whole buffer, and their IDs still help resolve paths, even
+though the names themselves are never indexed. A USN record's timestamp is
+the time of the journal event, not a file time, and is never stored as one:
+file times always come from the file's own metadata.
+
+Some exports (`scan`, `enumerate_ntfs`, `enumerate_ntfs_with_ids`) are only
+used by this crate's own tests. The service uses `scan_with_cancel`,
+`scan_each`, `scan_each_with_refs`, `enumerate_volume`,
+`enumerate_linked_names`, `FileIdReader`, the journal functions (including
+`create_usn_journal`) and `file_reference_number`. This crate watches
+nothing: the service's watched roots use `notify` directly (`WatchSet` in
+`watch.rs`, [indexing](compass-service/indexing.md)).
+
+Back to the overview: [ARCHITECTURE.md](../ARCHITECTURE.md)

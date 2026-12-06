@@ -16,7 +16,8 @@ requests).
 ## 1. General principles
 
 - **Readable first.** Prefer the simplest code that is correct and fast
-  enough. Clever code needs a measured reason and a comment.
+  enough. Clever code needs a measured reason, recorded in the crate's
+  document.
 - **One responsibility per module.** The service's `windows/` modules show the
   shape: one file per concern (`journal`, `scope`, `persistence`, ...). Put new
   code where its responsibility already lives; create a module when no
@@ -179,17 +180,35 @@ narrowest scope, with a comment saying why the lint is wrong there.
 
 ## 5. Comments and documentation
 
-- **Comment the why.** Explain reasons, invariants, trade-offs and the bug a
-  piece of code prevents; the code already says what it does.
-- **Document invariants where they are enforced**, such as the comment on the
-  index's "Files known by ID" block, and the safety assumptions of `unsafe`
-  code.
-- **Keep documents true.** A change to behaviour updates the
-  [README](../README.md) (anything user-visible),
-  [ARCHITECTURE.md](ARCHITECTURE.md) (how it works) and, when a rule for agents
-  changes, [AGENTS.md](../AGENTS.md), in the same pull request.
-- **No noise.** No commented-out code, no restating the signature, no
-  generated boilerplate, no change logs in comments (git has the history).
+Most of the code is read and written by agents, and every comment fills
+their context. The code explains itself; the documents explain the design.
+
+- **Names and structure first.** Say what a value or a step is with a name:
+  a variable, a constant, a small function, a type. Reach for a comment only
+  when no name can carry it.
+- **Comments are the exception.** Only three kinds stay in the code:
+  - `// SAFETY:` on every `unsafe` block, stating why its preconditions hold;
+  - the short reason beside an `#[allow(...)]`;
+  - rarely, one line (two at most) of why, where the code would otherwise
+    look wrong or removable: a workaround for an OS or library quirk, an
+    order that matters, an error ignored on purpose, a value that must match
+    something outside the code.
+  No doc comments (`///`, `//!`, `/** */`), no restating what the code does,
+  no issue numbers or section references, no commented-out code, no change
+  logs (git has the history).
+- **The why goes to the documents.** Design, data structures, invariants,
+  trade-offs, user decisions and the bugs a piece of code prevents are
+  described once, in [ARCHITECTURE.md](ARCHITECTURE.md) (the overview and the
+  cross-crate parts) or the crate's document under
+  [`architecture/`](architecture/) (one per crate, and per subsystem of the
+  service), next to the module they concern and naming the items
+  (`Type::method`) so a reader can find them.
+- **Keep documents true.** A change to behaviour or design updates the
+  [README](../README.md) (anything user-visible), ARCHITECTURE.md or the
+  crate's document (how it works) and, when a rule for agents changes,
+  [AGENTS.md](../AGENTS.md), in the same pull request.
+- **No generated boilerplate** and no tool directives beyond the ones the
+  tools need (`/// <reference ...>`, `@ts-expect-error` with its reason).
 - **Encoding.** Source files are UTF-8 without a BOM. Write non-ASCII
   characters in Rust literals as `\u{...}` escapes; files have been damaged by
   re-encoding before (look for `Ã`, `Â`, `â€` after editing).
