@@ -227,7 +227,12 @@ TypeScript and Tailwind v4, in the system's WebView2.
   path holding a NUL, and leaves what the user had on the clipboard when
   building the text fails.
 - `shell_icon.rs` serves Windows shell icons to the page through the
-  asynchronous `icon://` URI scheme ([shell icons](#shell-icons)).
+  asynchronous `icon://` URI scheme ([shell icons](#shell-icons)). It holds
+  the request (`parse`, `Key`, `Icons::handle`, the response) and the LRU
+  caches; `shell_icon/workers.rs` the queue, the supervisor and the abandoned
+  workers (generic over `Extractor` and `Doorbell`); `shell_icon/extract.rs`
+  the Win32 side (`Shell`, `shell_icon_png`, `Bitmap`, `EventBell`, `straighten`,
+  `encode_png`).
 - `catalog/` is the per-user application catalog (issue #16), merged into
   the results by `search.rs` ([the search flow](ui.md#the-search-flow)). The index, the service and the CLI do
   not know about it. It lists the Start menu's "All apps"
@@ -579,8 +584,9 @@ and `capabilities/default.json` still grants `core:default` only.
 ## Shell icons
 
 Icons must never delay results and one bad file must not break the others, so
-`shell_icon.rs` is built around isolation (the policy is generic over the
-extraction, and its tests drive it with a fake one, without the Shell):
+`shell_icon.rs` and its `workers.rs` and `extract.rs` are built around
+isolation (the policy, in `workers.rs`, is generic over the extraction, in
+`extract.rs`, and its tests drive it with a fake one, without the Shell):
 
 - The handler is the *asynchronous* URI-scheme handler. A synchronous one runs
   on the UI thread on Windows, where a slow shell extension would freeze
