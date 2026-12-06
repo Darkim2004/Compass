@@ -87,7 +87,7 @@ as a primary-key range this way; the in-memory index uses its tree instead.
 > (that flag changes matching, not identity). This is fine on Windows, but must
 > change before supporting case-sensitive filesystems such as Linux.
 
-## `SearchIndex` (`index.rs`, `index/search.rs`, `index/files.rs`, `postings.rs`)
+## `SearchIndex` (`index.rs`, `postings.rs`)
 
 The index stores records the way a file system stores names: as a tree of
 path components, so each directory name is stored once however many entries
