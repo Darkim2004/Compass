@@ -66,7 +66,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   window resized step by step would re-lay out the page at each step, and
   the page lagged the window: measured, most frames of every expansion showed
   window with no page in it (docs/BENCHMARKS.md). So, while the window
-  changes height, `shell.rs`'s subclass, installed after wry's and so called
+  changes height, `shell/window.rs`'s subclass, installed after wry's and so called
   first, swallows `WM_SIZE` (`holds_size`). Growing, WebView2's controller
   and wry's container window are first given the final height
   (`size_webview`, the controller kept at setup), and the window waits one
@@ -185,7 +185,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   missing file is an empty history, a corrupt or unknown one (`VERSION`) an
   empty history and a notification, and the bad file stays where it is until
   the next save replaces it. A value is recorded when an action runs on a row of a
-  search that used it (`shell.rs`), never per keystroke. `frecency.rs` is its
+  search that used it (`shell/commands.rs`), never per keystroke. `frecency.rs` is its
   own unit so that the history of opened items (#65) reuses it; the two
   histories keep separate files (decision of 2026-11-19).
 - `search.rs` runs a search ([the search flow](ui.md#the-search-flow)). `run` parses the text
@@ -362,7 +362,12 @@ TypeScript and Tailwind v4, in the system's WebView2.
   item is skipped and noted in `problems`. On the development machine:
   170 apps, about 1 s in a debug build, about 2 MB of private bytes in the
   launcher process.
-- `shell.rs` builds the application and owns its behaviour:
+- `shell.rs` builds the application and owns its behaviour. `shell.rs` itself
+  holds the start (`run`, `setup`, the log, `notify`, the startup
+  `Appearance`); `shell/window.rs` the window (creation, placement, the
+  Win32 subclass, show, hide, `set_view`); `shell/tray.rs` the hotkey, the
+  tray, autostart and the settings file's opening; `shell/commands.rs` the
+  page's commands and `Bar`:
   - the launcher's log (issue #20), started first: `compass-log` writing
     `%LOCALAPPDATA%\Compass\logs\compass-ui.log` (1 MiB, one rotated copy;
     local, not roaming, because it describes one machine), mirrored to stderr
@@ -547,7 +552,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
 
 ## Between page and Rust
 
-The payload types are `ui/src/types.ts` on the page and `shell.rs` and
+The payload types are `ui/src/types.ts` on the page and `shell.rs`, `shell/window.rs` and
 `search.rs` in Rust (the replies are serialized to exactly that shape; a test
 pins it). Commands report a failure by rejecting with a plain string.
 
