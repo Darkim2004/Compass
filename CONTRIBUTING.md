@@ -118,9 +118,9 @@ A pull request is ready to merge when:
   it runs and what to run locally);
 - the code follows the [coding standards](docs/CODING_STANDARDS.md), and new
   behaviour or a fixed bug is covered by tests;
-- the documentation affected by the change is updated in the same pull
-  request: the README for anything user-visible,
-  [ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it works;
+- the same pull request updates the affected user documentation linked from
+  the [README](README.md#documentation) and the affected design documentation
+  linked from [ARCHITECTURE.md](docs/ARCHITECTURE.md);
 - changes to journal replay, persistence or the index's file-ID operations
   include the resume-against-rebuild comparison described in
   [DEVELOPMENT.md](DEVELOPMENT.md#8-checklists-for-common-changes).
