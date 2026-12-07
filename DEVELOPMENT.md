@@ -129,7 +129,7 @@ rename counting as both of its paths.
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
 | `portable-core` | Ubuntu | `compass-core` is selected | `cargo test -p compass-core` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-icons`, `check-artwork` |
-| `installer` | Windows | packaging changed (`build-installer.ps1`, `setup-test.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `startup.rs`) | `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/setup-test.ps1` on the setup |
+| `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-test.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/setup-test.ps1` on the setup |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
 | `ci-gate` | Ubuntu | always | fails when `changes` failed or a selected job failed or was cancelled |
 
@@ -672,11 +672,13 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
 1. Raise `version` in `[workspace.package]` (the root `Cargo.toml`); the
    launcher's `tauri.conf.json` takes it from there.
 2. Merge, then tag `main` with `v<version>` and push the tag. The `Release`
-   workflow refuses a tag that names another version, builds the setup,
-   signs it for the updater, writes `latest.json`, checks it against the
-   public key built into the launcher, and publishes the three as a GitHub
-   Release. A version with a suffix (`1.1.0-beta.1`) becomes a pre-release,
-   which installed copies are never offered.
+   workflow refuses a tag that is not `v` followed by a semantic version
+   without build metadata, or that names a version other than `Cargo.toml`'s,
+   before anything is built or signed. The workflow writes `latest.json`,
+   checks it against the public key built into the launcher, and publishes
+   the setup, signature and feed as a GitHub Release. A version with a
+   prerelease identifier (`1.1.0-beta.1`) becomes a pre-release, which installed
+   copies are never offered.
 3. Installed copies find the release through
    `releases/latest/download/latest.json`, so the repository has to be
    public, and the release must not be deleted or turned into a draft while

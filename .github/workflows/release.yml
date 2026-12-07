@@ -13,6 +13,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Validate the release tag
+        shell: pwsh
+        run: ./scripts/release-tag.ps1
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
@@ -26,7 +29,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: ./scripts/build-installer.ps1 -Version ('${{ github.ref_name }}'.TrimStart('v')) -UpdaterArtifacts
+        run: ./scripts/build-installer.ps1 -Version $env:COMPASS_RELEASE_VERSION -UpdaterArtifacts
       - name: Install, check and uninstall the setup program
         shell: pwsh
         run: ./scripts/setup-test.ps1 -Setup (Get-Item target/release/bundle/nsis/*-setup.exe).FullName -Disposable
@@ -34,7 +37,7 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-Item target/release/bundle/nsis/*-setup.exe
-          $version = '${{ github.ref_name }}'.TrimStart('v')
+          $version = $env:COMPASS_RELEASE_VERSION
           ./scripts/update-feed.ps1 -Setup $setup.FullName -Version $version -Notes "Compass $version" -Out target/release/bundle/nsis/latest.json
       - name: Check the feed against the built-in public key
         shell: pwsh
@@ -54,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $setup = Get-Item target/release/bundle/nsis/*-setup.exe
-          $version = '${{ github.ref_name }}'.TrimStart('v')
+          $version = $env:COMPASS_RELEASE_VERSION
           $flags = @()
-          if ($version.Contains('-')) { $flags += '--prerelease' }
-          gh release create '${{ github.ref_name }}' $setup.FullName "$($setup.FullName).sig" target/release/bundle/nsis/latest.json --verify-tag --title "Compass $version" @flags --notes "Setup program for Windows 11 (x64): installs the Compass service, the compass CLI and the launcher, or upgrades an earlier version. It is not signed yet, so Windows SmartScreen asks for confirmation before running it. latest.json and the .sig file are the launcher's update feed."
+          if ($env:COMPASS_RELEASE_PRERELEASE -eq '1') { $flags += '--prerelease' }
+          gh release create $env:COMPASS_RELEASE_TAG $setup.FullName "$($setup.FullName).sig" target/release/bundle/nsis/latest.json --verify-tag --title "Compass $version" @flags --notes "Setup program for Windows 11 (x64): installs the Compass service, the compass CLI and the launcher, or upgrades an earlier version. It is not signed yet, so Windows SmartScreen asks for confirmation before running it. latest.json and the .sig file are the launcher's update feed."

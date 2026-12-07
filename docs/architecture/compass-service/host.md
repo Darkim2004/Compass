@@ -202,7 +202,14 @@ add the rest, all through `compass-service.exe`:
 The three programs share the workspace's version
 (`[workspace.package]`), which `tauri.conf.json` takes from Cargo. The
 `Release` workflow builds the setup on a `v*` tag, checks that the tag names
-that version, and publishes it, unsigned, as a GitHub Release; build
+that version, and publishes it, unsigned, as a GitHub Release. Anyone who
+can push a tag chooses its name, and a ref name may hold quotes and `;`, so
+no step pastes `github.ref_name` into a script: `release-tag.ps1` reads
+`GITHUB_REF_NAME` in its own step, before the secrets are in reach, accepts
+only `v` and a semantic version without build metadata (nothing uses it, and
+SemVer gives two versions differing only in it the same precedence), and passes the tag, the
+version and whether it is a pre-release on through `GITHUB_ENV`; its
+pattern admits no line break, so it cannot add other variables. Build
 provenance is attested once the repository is public. The setup is also
 signed for the launcher's updater (`build-installer.ps1 -UpdaterArtifacts`,
 which merges `tauri.updater.conf.json`, with the release job's secrets

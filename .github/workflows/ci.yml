@@ -74,6 +74,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Check release tags
+        shell: pwsh
+        run: ./scripts/release-tag-test.ps1
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
