@@ -94,6 +94,15 @@ messages for the caller to print.
   `PATH` entry and the users' startup entries, which stay valid. A failure to
   end a launcher or to remove an entry is reported as a message and does not
   stop the purge.
+  Deletion never follows junctions or symlinks out of them (a purged
+  directory that is itself one loses only the link), and retries for
+  about 3 s while the stopping service still holds its files. A running
+  executable cannot be deleted, so when the CLI doing the purge is the
+  installed copy, it is renamed into `%TEMP%` (renaming a running image is
+  allowed) and scheduled for deletion at the next restart with
+  `MoveFileExW(MOVEFILE_DELAY_UNTIL_REBOOT)`. The install directory is then
+  removed at once, so an immediate reinstall is unaffected. Only if that
+  rename fails are the executable and directory scheduled in place.
 - **One owner per installation** (user decision, 2026-11-22). The setup
   program owns the installation when its Installed apps entry
   (`HKLM\...\Uninstall\Compass`, named after `SETUP_PRODUCT_NAME`, which a
@@ -223,15 +232,6 @@ pre-release, which `releases/latest` never names, so installed copies are
 not offered it. The updater is the normal upgrade path from 1.0.0 on, so
 the `--installer-*` flags of each released version must keep
 working with every later setup.
-  Deletion never follows junctions or symlinks out of them (a purged
-  directory that is itself one loses only the link), and retries for
-  about 3 s while the stopping service still holds its files. A running
-  executable cannot be deleted, so when the CLI doing the purge is the
-  installed copy, it is renamed into `%TEMP%` (renaming a running image is
-  allowed) and scheduled for deletion at the next restart with
-  `MoveFileExW(MOVEFILE_DELAY_UNTIL_REBOOT)`. The install directory is then
-  removed at once, so an immediate reinstall is unaffected. Only if that
-  rename fails are the executable and directory scheduled in place.
 
 **`path_env.rs`** edits the machine `PATH` value under
 `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`. It
