@@ -14,16 +14,12 @@ try {
     if ($host_triple -notlike '*-pc-windows-msvc') {
         throw "the installer is built with the MSVC toolchain, not $host_triple"
     }
-    if ($Version) {
-        $manifest = Get-Content -Raw (Join-Path $workspace 'Cargo.toml')
-        $declared = [regex]::Match($manifest, '\[workspace\.package\]\s+version = "([^"]+)"').Groups[1].Value
-        if ($declared -ne $Version) {
-            throw "the version to release is $Version, but Cargo.toml declares $declared"
-        }
-    }
-    # Cargo does not rebuild a crate whose version alone changed, and would bundle the old CLI and service.
     $manifest = Get-Content -Raw (Join-Path $workspace 'Cargo.toml')
     $workspaceVersion = [regex]::Match($manifest, '\[workspace\.package\]\s+version = "([^"]+)"').Groups[1].Value
+    if ($Version -and $workspaceVersion -cne $Version) {
+        throw "the version to release is $Version, but Cargo.toml declares $workspaceVersion"
+    }
+    # Cargo does not rebuild a crate whose version alone changed, and would bundle the old CLI and service.
     $stamp = Join-Path $env:CARGO_TARGET_DIR 'release\.compass-version'
     $built = if (Test-Path $stamp) { (Get-Content -Raw $stamp).Trim() } else { '' }
     if ($built -ne $workspaceVersion) {
