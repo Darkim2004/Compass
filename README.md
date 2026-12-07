@@ -48,7 +48,7 @@ You can search during the first scan. Run `compass status` to check its progress
 ```powershell
 compass report                        # Best matches for "report"
 compass repotr                        # Finds names like "report.docx"
-compass '*.pdf' --under 'C:\Work'      # PDFs anywhere below C:\Work
+compass '*.pdf' --under 'C:\Work'     # PDFs anywhere below C:\Work
 compass invoice --modified 7d         # Invoices modified in the last seven days
 ```
 
