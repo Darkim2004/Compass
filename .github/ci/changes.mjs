@@ -15,7 +15,7 @@ export const RULES = [
   { match: /^scripts\/smoke-test\.ps1$/, crates: ['compass-cli'] },
   { match: /^scripts\/(build-installer|previous-release|release-tag|release-tag-test|setup-common|setup-test|update-feed|upgrade-test)\.ps1$/, installer: true },
   {
-    match: /^crates\/compass-service\/src\/(launch\.rs|main\.rs|windows\/(install|path_env|startup)\.rs)$/,
+    match: /^crates\/compass-service\/src\/(launch\.rs|main\.rs|windows\/(install|path_env|running|startup)\.rs)$/,
     crates: 'own',
     installer: true,
   },

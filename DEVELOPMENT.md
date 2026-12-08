@@ -132,7 +132,7 @@ rename counting as both of its paths.
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
 | `portable-core` | Ubuntu | `compass-core` is selected | `cargo test -p compass-core` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-icons`, `check-artwork` |
-| `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
+| `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
 | `ci-gate` | Ubuntu | always | fails when `changes` failed or a selected job failed or was cancelled |
 
@@ -541,23 +541,33 @@ Before it, CI and the release workflow upgrade the latest published release
 with the setup just built: `scripts\previous-release.ps1 -Out <folder>`
 downloads the setup of the latest release that is not a pre-release (with
 `gh`, which needs `GH_TOKEN` in a workflow) and fetches its tag, then
-`scripts\upgrade-test.ps1 -Setup <setup.exe> -Previous <older setup.exe>
--Disposable` runs on a clean machine, twice: once with the new setup run
-silently (`/S`) by a SYSTEM scheduled task, in session 0, so the launcher it
-must end runs in another session, and once in the test's own session as the
-updater runs it (`/P /UPDATE /R`). Each round installs the older version
-silently, lets it index a fixture folder, starts its launcher and leaves a
-file in `%APPDATA%\Compass` and `%LOCALAPPDATA%\Compass`, upgrades, and
-checks the versions of the Installed apps entry (`DisplayVersion` and
-`CompassVersion`), `compass.exe --version`, `compass-ui.exe`'s file version
-and the service's (its `service.log` start line), a search through the CLI,
-that the service resumed from the saved index, that the older launcher was
-ended (and, with `/R`, the new one started, when a desktop shell runs in the
-session), the `HKCU` Run value and every file the launcher's folders held.
-The resume is not checked when `RESUME_FORMAT` (`scanner.rs`) or
-`SCHEMA_VERSION` (`store.rs`) differs between the release's tag and the
-working tree, which then must rebuild; the script reads both with `git
-show`. Each round ends with a silent uninstall and deletes
+`scripts\upgrade-test.ps1 -Setup <setup.exe> -Candidate <build dir>
+-Previous <older setup.exe> -Disposable` runs on a clean machine, twice: once
+with the new setup run silently (`/S`) by a SYSTEM scheduled task, in session
+0, so the launcher it must end runs in another session, and once in the
+test's own session as the updater runs it (`/P /UPDATE /R`). Each round
+installs the older version silently, lets it index a fixture folder, starts
+its launcher, switches its startup entry off as Task Manager does (the
+`StartupApproved\Run` value, which a restarted launcher never writes back) and
+leaves a file with unique contents in `%APPDATA%\Compass` and
+`%LOCALAPPDATA%\Compass`, upgrades, and checks: the versions of the Installed
+apps entry (`DisplayVersion` and `CompassVersion`), `compass.exe --version`,
+`compass-ui.exe`'s file version and the service's (its `service.log` start
+line); that the three installed programs are byte for byte the candidate's
+(the `<build dir>` the setup was built from, except that Tauri packs a copy of
+`compass-ui.exe` whose bundle type, `__TAURI_BUNDLE_TYPE_VAR_UNK` in the
+build, reads `NSS`; CI builds the same version as
+the latest release until a version is raised, and versions alone cannot tell
+a reinstall of the release's files from the upgrade); a search through the
+CLI; that the service resumed from the saved index; that the older launcher
+was ended (and, with `/R`, the new one started, when a desktop shell runs in
+the session); the `HKCU` Run value and its switched-off state; and every file
+the launcher's folders held, the two files' contents included. The resume is
+not checked when `RESUME_FORMAT` (`scanner.rs`) or `SCHEMA_VERSION`
+(`store.rs`) differs between the release's tag and the working tree, which
+then must rebuild; the script reads both with `git show`. A setup that has
+not finished after 300 s (a question in passive mode) is ended and fails the
+test. Each round ends with a silent uninstall and deletes
 `%ProgramData%\Compass`, so `setup-test.ps1` can run next. The updater's own
 steps (check, download, signature, tray item, UAC) stay manual (below). A
 launcher cannot run in session 0 to test the opposite case: WebView2 fails
@@ -709,6 +719,10 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
    without build metadata, or that names a version other than `Cargo.toml`'s,
    before anything is built or signed. It runs `upgrade-test.ps1` from the
    latest published release and `setup-test.ps1` on the new setup, writes `latest.json`,
+   checks before publishing that the release it upgraded is still the latest
+   (release runs are serialized, so a tag pushed during another release's run
+   waits for it; a third one pushed meanwhile cancels the waiting one, which
+   is then run again by hand),
    checks it against the public key built into the launcher, and publishes
    the setup, signature and feed as a GitHub Release. A version with a
    prerelease identifier (`1.1.0-beta.1`) becomes a pre-release, which installed

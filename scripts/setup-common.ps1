@@ -38,12 +38,17 @@ function Assert([bool]$condition, [string]$message) {
     if (-not $condition) { throw $message }
 }
 
+$setupTimeout = 300
+
 # Not Start-Process -Wait, which also waits for the launcher that /R starts.
 function Invoke-Setup([string]$path, [string[]]$arguments, [int]$expected = 0) {
     $process = Start-Process -FilePath $path -ArgumentList $arguments -PassThru
     # Reading the handle before the exit keeps the exit code readable afterwards.
     $null = $process.Handle
-    $process.WaitForExit()
+    if (-not $process.WaitForExit($setupTimeout * 1000)) {
+        $process.Kill()
+        throw "the setup ($($arguments -join ' ')) did not finish in $setupTimeout s; it may be waiting on a question"
+    }
     Assert ($process.ExitCode -eq $expected) "the setup exited with code $($process.ExitCode), not $expected"
 }
 
