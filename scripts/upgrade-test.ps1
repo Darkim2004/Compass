@@ -16,7 +16,8 @@ $payload = @('compass.exe', 'compass-service.exe', 'compass-ui.exe')
 $launcherDirs = @((Join-Path $env:APPDATA 'Compass'), (Join-Path $env:LOCALAPPDATA 'Compass'))
 $sentinelName = 'upgrade-test.txt'
 $expectedEntry = "`"$launcher`" --hidden"
-$approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+$approvedSubKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+$approvedKey = "HKCU:\$approvedSubKey"
 
 function Get-SetupVersion([string]$path) {
     $version = (Get-Item -LiteralPath $path).VersionInfo.ProductVersion
@@ -112,7 +113,7 @@ function Get-StartupApproval {
 
 # What Task Manager writes when the entry is switched off; the launcher never writes it, so a restarted launcher cannot restore it.
 function Set-StartupSwitchedOff {
-    if (-not (Test-Path -LiteralPath $approvedKey)) { New-Item -Path $approvedKey | Out-Null }
+    [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($approvedSubKey).Dispose()
     $disabled = [byte[]](@(3, 0, 0, 0) + [BitConverter]::GetBytes([DateTime]::UtcNow.ToFileTimeUtc()))
     New-ItemProperty -LiteralPath $approvedKey -Name $startupValue -PropertyType Binary -Value $disabled -Force | Out-Null
     Get-StartupApproval
