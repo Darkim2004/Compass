@@ -105,11 +105,11 @@ class Driver {
   }
 
   reply(seq: number, body: Body): Effect[] {
-    return this.send({ type: 'reply', reply: { seq, ...body } as SearchReply })
+    return this.send({ type: 'reply', reply: { seq, ...body } as Reply })
   }
 
-  ok(seq: number, paths: string[], complete = true, warnings: string[] = [], indexing?: boolean): Effect[] {
-    return this.reply(seq, { status: 'ok', entries: paths.map((p) => entry(p)), complete, warnings, indexing })
+  ok(seq: number, paths: string[], complete = true, warnings: string[] = [], indexing = false): Effect[] {
+    return this.reply(seq, { status: 'ok', entries: paths.map((p) => entry(p)), complete, warnings, indexing, conditions: [] })
   }
 
   retry(): number {
@@ -283,7 +283,7 @@ scenario('selection moves without wrapping; PgUp/PgDn clamp', () => {
 scenario('an empty answer shows the muted "No matches" row', () => {
   const d = new Driver()
   d.type('a')
-  d.reply(d.seq, { status: 'ok', entries: [], complete: true, warnings: [] })
+  d.reply(d.seq, { status: 'ok', entries: [], complete: true, warnings: [], indexing: false, conditions: [] })
   assert.equal(emptyMessage(d.state), NO_MATCHES)
   assert.deepEqual(notices(d.state), [])
 })
@@ -365,8 +365,8 @@ scenario('a valid query again drops the error and the stale rows give way to its
 
 scenario('retry is wanted for incomplete or unreachable replies only, while visible', () => {
   const wanted: Array<[Body, boolean]> = [
-    [{ status: 'ok', entries: [entry(A[0])], complete: false, warnings: ['scan running'] }, true],
-    [{ status: 'ok', entries: [entry(A[0])], complete: true, warnings: [] }, false],
+    [{ status: 'ok', entries: [entry(A[0])], complete: false, warnings: ['scan running'], indexing: false, conditions: [] }, true],
+    [{ status: 'ok', entries: [entry(A[0])], complete: true, warnings: [], indexing: false, conditions: [] }, false],
     [FAILED.not_running, true],
     [FAILED.not_responding, true],
     [FAILED.failed, true],
