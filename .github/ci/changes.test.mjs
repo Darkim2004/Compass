@@ -82,7 +82,7 @@ test('packaging builds the setup', () => {
 
 test("the service's installation code also builds and runs the setup", () => {
   const service = { crates: ['compass-cli', 'compass-service', 'compass-ui'], rust: true, smoke: true }
-  for (const path of ['launch.rs', 'main.rs', 'windows/install.rs', 'windows/path_env.rs', 'windows/startup.rs']) {
+  for (const path of ['launch.rs', 'main.rs', 'windows/install.rs', 'windows/path_env.rs', 'windows/running.rs', 'windows/startup.rs']) {
     assert.deepEqual(select(`crates/compass-service/src/${path}`), expect({ ...service, installer: true }), path)
   }
   assert.deepEqual(select('crates/compass-service/src/windows/host.rs'), expect(service))

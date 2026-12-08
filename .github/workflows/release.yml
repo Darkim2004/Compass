@@ -8,6 +8,10 @@ permissions:
   attestations: write
 env:
   CARGO_TERM_COLOR: always
+# One release at a time, so each is tested as an upgrade of the one published before it.
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
   installer:
     runs-on: windows-latest
@@ -36,7 +40,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $previous = ./scripts/previous-release.ps1 -Out previous-release
-          ./scripts/upgrade-test.ps1 -Setup (Get-Item target/release/bundle/nsis/*-setup.exe).FullName -Previous $previous -Disposable
+          ./scripts/upgrade-test.ps1 -Setup (Get-Item target/release/bundle/nsis/*-setup.exe).FullName -Candidate target/release -Previous $previous -Disposable
       - name: Install, check and uninstall the setup program
         shell: pwsh
         run: ./scripts/setup-test.ps1 -Setup (Get-Item target/release/bundle/nsis/*-setup.exe).FullName -Disposable
@@ -63,6 +67,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $latest = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($latest -ne $env:COMPASS_UPGRADED_RELEASE) {
+            throw "the latest release is now $latest, not $env:COMPASS_UPGRADED_RELEASE, which this setup was tested to upgrade; run the workflow again"
+          }
           $setup = Get-Item target/release/bundle/nsis/*-setup.exe
           $version = $env:COMPASS_RELEASE_VERSION
           $flags = @()
