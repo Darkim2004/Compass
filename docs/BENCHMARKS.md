@@ -1341,3 +1341,45 @@ found. With the permit also asked inside `create_usn_journal`, the ignored
 test (now with a withdrawn call that must leave the journal absent) passed
 again on a fresh T:, and an M: attached while running got its 2 MiB journal
 the same way.
+
+## Watched-only units left out of the store (2026-12-08)
+
+Issue #106, on the test VM: C: (NTFS with a journal, about 511,000 entries)
+and X:, a 4 GB expandable VHDX formatted exFAT holding 200,000 empty files in
+200 folders (200,203 entries). Release builds of `main` (4581a39, "old") and
+of the change (1d52ef8, "new"), each installed with `compass service install`,
+no `config.json`, measured back to back.
+
+| | Old | New |
+| --- | --- | --- |
+| fresh `index.db` | 207.2 MB, 50,576 pages; 710,896 rows (C: 510,693, X: 200,203) | 192.7 MB, 47,050 pages; 511,001 rows, all C: |
+| first scan: `index written to the store` | 2.2 s (scan 10.6 s) | 2.2 s (scan 11.5 s) |
+| X: disconnected: its 200,204 entries leave the index | 86 to 97 ms, of which the store 73 to 85 ms | 12 to 17 ms, of which the store 0.1 ms |
+| X: connected (3 times): copy of C:, store write, whole scan | 1.1 s, 1.1 s, 3.1 s | 1.1 s, 0.9 to 1.1 s, 3.0 to 3.2 s |
+| 5,000 files made on X:, then deleted: the service's write bytes | 1.19 MB, then 99 KB | 0.70 MB, then 21 KB |
+
+An arrival still costs about the same: its save compares the whole index,
+and C:'s 511,000 rows dominate it (#103). What the change saves is the
+200,000 rows a watched drive no longer adds to the file and to every
+whole-store comparison, and the store's part of a departure. The writes left
+during the churn on X: are not the store's X: rows (none are kept); C:'s own
+journal batches and the log write during that time, and this run does not
+separate them.
+
+**An old store, started by the new build.** The old build's file (710,911
+rows, 207.5 MB, 93 free pages) was resumed for C: (510,707 entries loaded in
+1.6 s, replay caught up) while X: was scanned; that first save, which also
+deleted X:'s 200,204 rows by key range, took 968 ms (`scan of X:\ finished in
+2.2s`). Afterwards the file held 510,712 rows, all C:, and 3,667 free pages
+(14.3 MB): SQLite reuses them but does not shrink the file without a vacuum,
+so a store written by an older build keeps its size.
+
+**Resumed against rebuilt.** With the new build stopped, 300 files were made
+in 10 folders on C: (15 of them 1.3 MB), two folders renamed, 50 files
+deleted, a file renamed, a hard link made, folders moved within C:, and on
+X: 50 files made, a folder deleted, another renamed and 2 files deleted. The
+start resumed C: from the store (`resumed 1 of 2 volumes ... in 241ms`) and
+scanned X:; the index then matched one rebuilt with `compass index rebuild`
+(every path, files over 1 MiB, files modified this month, and X: with sizes,
+dates and attributes: no difference). A plain restart did the same and
+settled complete.
