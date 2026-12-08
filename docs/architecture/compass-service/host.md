@@ -231,7 +231,9 @@ anything is published; and the release carries the setup, its `.sig` and
 pre-release, which `releases/latest` never names, so installed copies are
 not offered it. The updater is the normal upgrade path from 1.0.0 on, so
 the `--installer-*` flags of each released version must keep
-working with every later setup.
+working with every later setup. CI and the `Release` workflow check that
+against the latest published release before a setup is published
+(`upgrade-test.ps1`, [DEVELOPMENT.md](../../../DEVELOPMENT.md#testing-the-setup-program)).
 
 **`path_env.rs`** edits the machine `PATH` value under
 `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`. It

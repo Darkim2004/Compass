@@ -820,12 +820,14 @@ Ubuntu, and the page's checks. A pull request runs only the jobs its changed
 paths need, for the crates they touch and their dependents
 (`.github/ci/changes.mjs`), and smoke-tests debug binaries. A push to `main`
 runs everything and builds the setup program, smoke-tests its release
-binaries, then installs the setup silently on the runner, runs it again over
-the installation and uninstalls it (`scripts/setup-test.ps1`;
+binaries, upgrades the latest published release with it, silently and as the
+launcher's updater runs it (`scripts/upgrade-test.ps1`), then installs the
+setup silently on the runner, runs it again over the installation and
+uninstalls it (`scripts/setup-test.ps1`;
 [DEVELOPMENT.md [compass-core](architecture/compass-core.md)](../DEVELOPMENT.md#what-ci-runs)).
 
 The rest of the installed service (NTFS journal replay, crash recovery,
-rebuild, purge, the setup's pages and an upgrade between versions) is checked
+rebuild, purge, the setup's pages and the updater's own steps) is checked
 by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](architecture/compass-cli.md)](../DEVELOPMENT.md#6-testing-the-installed-service).
 
 ---
