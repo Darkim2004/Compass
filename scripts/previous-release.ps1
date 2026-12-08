@@ -8,7 +8,6 @@ if ($env:GITHUB_REPOSITORY) { $repository = @('--repo', $env:GITHUB_REPOSITORY) 
 $tag = gh release view @repository --json tagName --jq .tagName
 if ($LASTEXITCODE -or -not $tag) { throw "gh could not name the latest release ($LASTEXITCODE)" }
 if ($tag -isnot [string] -or $tag -notmatch '^v[0-9A-Za-z.+-]+\z') { throw "the latest release's tag is '$tag'" }
-# The release workflow checks before publishing that this is still the latest release.
 if ($env:GITHUB_ENV) { Add-Content -LiteralPath $env:GITHUB_ENV -Value "COMPASS_UPGRADED_RELEASE=$tag" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 gh release download $tag @repository --pattern '*-setup.exe' --dir $Out --clobber
