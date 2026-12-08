@@ -15,6 +15,12 @@ fn main() -> Result<()> {
         bail!("usage: walk_save NEW_DB ROOT...");
     };
     ensure!(!roots.is_empty(), "usage: walk_save NEW_DB ROOT...");
+    for root in roots {
+        ensure!(
+            std::fs::read_dir(root).is_ok(),
+            "{root} is not a readable folder"
+        );
+    }
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
