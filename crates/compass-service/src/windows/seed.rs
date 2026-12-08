@@ -189,11 +189,13 @@ pub(super) fn scan_units(
         },
         recovery: &recovery,
     };
+    let indexed: Vec<Unit> = rebuild.scan.iter().chain(rebuild.keep).cloned().collect();
     Some(publish_seed(
         shared,
         persistence,
         seed,
         &notes,
+        &indexed,
         whole,
         &what,
         rescan_reason,
@@ -296,6 +298,7 @@ fn publish_seed(
     persistence: &mut Persistence,
     seed: Seed,
     notes: &Notes<'_>,
+    units: &[Unit],
     whole: bool,
     what: &str,
     rescan_reason: Option<String>,
@@ -309,7 +312,7 @@ fn publish_seed(
     let indexed = {
         let index = read_index(&seed.index);
         // A failure is recorded by `replace_all` and reported by `persistence.report` below.
-        let _ = persistence.replace_all(&index, &mut seed.journals, notes);
+        let _ = persistence.replace_all(&index, &mut seed.journals, notes, units);
         index.len()
     };
     log::info(&format!(

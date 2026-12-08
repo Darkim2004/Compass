@@ -530,7 +530,18 @@ the caller chooses.
   folder of a kept one, and volumes) as stored: their rows and
   recovery paths are neither compared nor written, whatever the index holds
   there, and their checkpoints and names are neither removed nor written,
-  on the compared path and on the rewrite alike (issue #39).
+  on the compared path and on the rewrite alike (issue #39). Its
+  `left_out` (`LeftOut`: subtrees) is the opposite: nothing at or under
+  those roots is stored, entries or recovery paths, whatever the index holds
+  there (issue #106). Their rows are deleted by key range first, in the same
+  transaction, so the stale rows of a subtree left out for the first time
+  never count toward `MAX_DOOMED_KEYS` and never set off the rewrite of the
+  rest; the index's records there are then skipped as the table is compared.
+  Kept and left-out subtrees must be disjoint (compared by identity key, so
+  case and a trailing separator change nothing): a save given overlapping
+  ones fails before it writes anything. The noted entry count and name bytes
+  leave out the records left out, so they are allocation hints for what the
+  live index saved; kept rows absent from the index are not counted.
 - `save_snapshot` is the full rewrite: it deletes everything and inserts the
   given entries, each volume's checkpoint and names, and the notes, and
   clears the recovery state (`delete_subtree` clears the paths at and under

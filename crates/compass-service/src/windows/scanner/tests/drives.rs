@@ -27,7 +27,7 @@ fn a_unit_leaves_with_its_drive_and_is_scanned_when_it_is_back() {
             .unwrap()
             .len()
     };
-    assert!(stored(&mut scanner) > 0);
+    assert_eq!(stored(&mut scanner), 0, "a watched unit stores no entries");
 
     let mut journals = Vec::new();
     scanner.depart(&volume, &mut journals);
@@ -50,7 +50,7 @@ fn a_unit_leaves_with_its_drive_and_is_scanned_when_it_is_back() {
     assert_eq!(scanner.units.len(), 1);
     scanner.rebuild(plan, journals, None).unwrap();
     assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
-    assert!(stored(&mut scanner) > 0);
+    assert_eq!(stored(&mut scanner), 0, "a watched unit stores no entries");
 }
 
 #[test]
@@ -199,6 +199,7 @@ fn a_unit_changed_while_its_cache_was_read_is_parked_when_it_moved() {
                 full_scan_unix: None,
                 recovery: &[],
             },
+            &[],
         )
         .unwrap();
     let saved = scanner.persistence.saved().unwrap();

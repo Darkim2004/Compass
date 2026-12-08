@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::rows::{ENTRY_COUNT, NAME_BYTES};
 use crate::store::tests::{
     checkpoint, expected_names, file, live_entries, names_of, rows_changed, saved_names,
     stored_entries,
@@ -307,6 +308,7 @@ fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
                     inside: &["E:\\mnt".to_owned()],
                     volumes: &["e:".to_owned()],
                 },
+                &LeftOut::default(),
                 doomed_limit,
             )
             .unwrap();
@@ -338,6 +340,169 @@ fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
         );
         assert_eq!(saved_names(&store, "e:").len(), 1);
     }
+}
+
+fn denied(path: &str) -> Condition {
+    Condition::warning(condition::code::SCAN_ACCESS_DENIED, "denied").with_path(path)
+}
+
+fn stored_paths(store: &Store) -> Vec<String> {
+    stored_entries(store)
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect()
+}
+
+fn recovery_paths(store: &Store) -> Vec<String> {
+    store
+        .recovery()
+        .unwrap()
+        .into_iter()
+        .map(|condition| condition.path.unwrap())
+        .collect()
+}
+
+#[test]
+fn nothing_is_stored_under_a_left_out_root() {
+    let mut store = Store::in_memory().unwrap();
+    store
+        .save_index_with_recovery(
+            &SearchIndex::new(vec![
+                entry("C:/a.txt", "a.txt", Some(1), false, 0),
+                entry("E:/one.txt", "one.txt", Some(1), false, 0),
+                entry("E:/two.txt", "two.txt", Some(1), false, 0),
+            ]),
+            &[],
+            &[],
+            &[denied("C:/locked"), denied("E:/locked")],
+        )
+        .unwrap();
+
+    let index = SearchIndex::new(vec![
+        entry("C:/a.txt", "a.txt", Some(1), false, 0),
+        entry("C:/bb.txt", "bb.txt", Some(1), false, 0),
+        entry("E:/one.txt", "one.txt", Some(1), false, 0),
+        entry("E:/three.txt", "three.txt", Some(1), false, 0),
+    ]);
+    let left_out = ["e:/".to_owned()];
+    store
+        .save_index_keeping(
+            &index,
+            &[],
+            &[],
+            &[denied("C:/locked"), denied("E:/locked"), denied("E:/new")],
+            &Kept::default(),
+            &LeftOut { roots: &left_out },
+        )
+        .unwrap();
+
+    assert_eq!(stored_paths(&store), ["C:/a.txt", "C:/bb.txt"]);
+    assert_eq!(recovery_paths(&store), ["C:/locked"]);
+    assert_eq!(store.meta(ENTRY_COUNT).unwrap().as_deref(), Some("2"));
+    assert_eq!(store.meta(NAME_BYTES).unwrap().as_deref(), Some("11"));
+    assert_eq!(store.load_index().unwrap().len(), 2);
+
+    let before = rows_changed(&store);
+    store
+        .save_index_keeping(
+            &index,
+            &[],
+            &[],
+            &[denied("C:/locked")],
+            &Kept::default(),
+            &LeftOut { roots: &left_out },
+        )
+        .unwrap();
+    assert_eq!(rows_changed(&store) - before, 2, "recovery rewritten only");
+}
+
+#[test]
+fn rows_left_out_are_deleted_without_rewriting_the_rest() {
+    let stored: Vec<Entry> = (0..20)
+        .map(|n| entry(&format!("C:/f{n}"), &format!("f{n}"), Some(1), false, 0))
+        .chain((0..30).map(|n| entry(&format!("E:/w{n}"), &format!("w{n}"), Some(1), false, 0)))
+        .collect();
+    let mut store = Store::in_memory().unwrap();
+    store
+        .save_index(&SearchIndex::new(stored.clone()), &[], &[])
+        .unwrap();
+
+    let before = rows_changed(&store);
+    store
+        .save_index_limited(
+            &SearchIndex::new(stored),
+            &[],
+            &[],
+            &[],
+            &Kept::default(),
+            &LeftOut {
+                roots: &["E:\\".to_owned()],
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(rows_changed(&store) - before, 30 + 2);
+    assert_eq!(stored_paths(&store).len(), 20);
+    assert!(stored_paths(&store)
+        .iter()
+        .all(|path| path.starts_with("C:")));
+}
+
+#[test]
+fn a_path_both_kept_and_left_out_is_refused_and_changes_nothing() {
+    let names = names_of(&[(10, 5, "a.txt")]);
+    let mut store = Store::in_memory().unwrap();
+    store
+        .save_index_with_recovery(
+            &SearchIndex::new(vec![
+                entry("E:/Pending/a.txt", "a.txt", Some(1), false, 0),
+                entry("D:/d.txt", "d.txt", Some(1), false, 0),
+            ]),
+            &[VolumeImage {
+                checkpoint: checkpoint("e:", 7),
+                names: &names,
+            }],
+            &[],
+            &[denied("E:/Pending/locked")],
+        )
+        .unwrap();
+    let kept = Kept {
+        roots: &["E:\\Pending".to_owned()],
+        inside: &[],
+        volumes: &["e:".to_owned()],
+    };
+    for left_out in ["e:/", "E:\\PENDING\\", "e:/pending/deeper"] {
+        let refused = store.save_index_keeping(
+            &SearchIndex::default(),
+            &[],
+            &[],
+            &[],
+            &kept,
+            &LeftOut {
+                roots: &[left_out.to_owned()],
+            },
+        );
+        assert!(refused.is_err(), "{left_out}");
+        assert_eq!(stored_paths(&store), ["D:/d.txt", "E:/Pending/a.txt"]);
+        assert_eq!(recovery_paths(&store), ["E:/Pending/locked"]);
+        assert_eq!(store.checkpoints().unwrap(), vec![checkpoint("e:", 7)]);
+    }
+
+    store
+        .save_index_keeping(
+            &SearchIndex::default(),
+            &[],
+            &[],
+            &[],
+            &kept,
+            &LeftOut {
+                roots: &["D:\\".to_owned(), "E:\\Pendingx".to_owned()],
+            },
+        )
+        .unwrap();
+    assert_eq!(stored_paths(&store), ["E:/Pending/a.txt"]);
+    assert_eq!(recovery_paths(&store), ["E:/Pending/locked"]);
+    assert_eq!(store.checkpoints().unwrap(), vec![checkpoint("e:", 7)]);
 }
 
 #[test]
@@ -481,7 +646,15 @@ fn too_many_stale_keys_fall_back_to_rewriting_the_table() {
     store.save_index(&first, &[], &[]).unwrap();
     let before = rows_changed(&store);
     store
-        .save_index_limited(&second, &[], &[], &[], &Kept::default(), 2)
+        .save_index_limited(
+            &second,
+            &[],
+            &[],
+            &[],
+            &Kept::default(),
+            &LeftOut::default(),
+            2,
+        )
         .unwrap();
     assert!(rows_changed(&store) - before >= 20 + 17);
     assert_eq!(stored_entries(&store), live_entries(&second));
@@ -490,7 +663,15 @@ fn too_many_stale_keys_fall_back_to_rewriting_the_table() {
     store.save_index(&first, &[], &[]).unwrap();
     let before = rows_changed(&store);
     store
-        .save_index_limited(&second, &[], &[], &[], &Kept::default(), 3)
+        .save_index_limited(
+            &second,
+            &[],
+            &[],
+            &[],
+            &Kept::default(),
+            &LeftOut::default(),
+            3,
+        )
         .unwrap();
     assert!(rows_changed(&store) - before <= 3 + 1 + 2);
     assert_eq!(stored_entries(&store), live_entries(&second));

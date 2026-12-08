@@ -165,8 +165,16 @@ fn a_unit_whose_drive_leaves_before_its_walk_is_not_read_and_its_store_is_kept()
     let (mut scanner, shared, _volume) = scanned_root(&temp);
     let key = scanner.units[0].key.clone();
     let root = scanner.units[0].roots[0].clone();
+    scanner
+        .persistence
+        .store()
+        .unwrap()
+        .upsert_entries(&[crate::test_support::entry(
+            &root.join("stored.txt").to_string_lossy(),
+        )])
+        .unwrap();
     let before = stored_entries(&mut scanner);
-    assert!(before > 0);
+    assert_eq!(before, 1);
     let armed = Arc::new(Mutex::new(false));
     let arm = Arc::clone(&armed);
     let leaving = root.clone();

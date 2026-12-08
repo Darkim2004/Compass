@@ -53,15 +53,16 @@ pub struct Kept<'a> {
     pub volumes: &'a [String],
 }
 
-struct KeptKeys {
-    roots: Vec<(String, String, String)>,
-    inside: Vec<(String, String, String)>,
-    volumes: Vec<String>,
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LeftOut<'a> {
+    pub roots: &'a [String],
 }
 
-impl KeptKeys {
-    fn of(kept: &Kept<'_>) -> Self {
-        let ranges = |paths: &[String]| {
+struct KeyRanges(Vec<(String, String, String)>);
+
+impl KeyRanges {
+    fn of(paths: &[String]) -> Self {
+        Self(
             paths
                 .iter()
                 .map(|path| {
@@ -69,11 +70,37 @@ impl KeptKeys {
                     let (lower, upper) = descendant_key_range(&key);
                     (key, lower, upper)
                 })
-                .collect()
-        };
+                .collect(),
+        )
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        self.0.iter().any(|(root, lower, upper)| {
+            key == root || (key >= lower.as_str() && key < upper.as_str())
+        })
+    }
+
+    fn overlaps(&self, other: &KeyRanges) -> bool {
+        self.0.iter().any(|(key, _, _)| other.holds(key))
+            || other.0.iter().any(|(key, _, _)| self.holds(key))
+    }
+}
+
+struct KeptKeys {
+    roots: KeyRanges,
+    inside: KeyRanges,
+    volumes: Vec<String>,
+}
+
+impl KeptKeys {
+    fn of(kept: &Kept<'_>) -> Self {
         Self {
-            roots: ranges(kept.roots),
-            inside: ranges(kept.inside),
+            roots: KeyRanges::of(kept.roots),
+            inside: KeyRanges::of(kept.inside),
             volumes: kept.volumes.to_vec(),
         }
     }
@@ -83,12 +110,7 @@ impl KeptKeys {
     }
 
     fn holds(&self, key: &str) -> bool {
-        let within = |ranges: &[(String, String, String)]| {
-            ranges.iter().any(|(root, lower, upper)| {
-                key == root || (key >= lower.as_str() && key < upper.as_str())
-            })
-        };
-        within(&self.roots) && !within(&self.inside)
+        self.roots.holds(key) && !self.inside.holds(key)
     }
 }
 
@@ -261,6 +283,14 @@ impl Store {
 
     pub fn checkpoints(&self) -> Result<Vec<Checkpoint>> {
         read_checkpoints(&self.connection)
+    }
+
+    pub fn volume_keys(&self) -> Result<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT volume FROM volumes ORDER BY volume")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn for_each_name(

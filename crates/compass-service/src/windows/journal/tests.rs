@@ -348,6 +348,7 @@ fn a_rename_split_by_a_restart_renames_the_name_its_old_name_record_gave() {
             &read_index(&index),
             std::slice::from_mut(&mut journal),
             &notes,
+            &[],
         )
         .unwrap();
 
@@ -642,6 +643,7 @@ fn a_volume_is_saved_and_restored_with_its_names_and_position() {
             &read_index(&index),
             std::slice::from_mut(&mut journal),
             &notes,
+            &[],
         )
         .unwrap();
     assert!(!journal.unsaved());
@@ -671,11 +673,12 @@ fn a_volume_is_saved_and_restored_with_its_names_and_position() {
                 units: &incomplete,
                 ..notes
             },
+            &[],
         )
         .unwrap();
     assert!(!persistence.saved().unwrap().units[&key].resumable);
     persistence
-        .replace_all(&read_index(&index), &mut [], &notes)
+        .replace_all(&read_index(&index), &mut [], &notes, &[])
         .unwrap();
     assert!(persistence.saved().unwrap().checkpoints.is_empty());
 }
@@ -739,6 +742,7 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
             &read_index(&index),
             std::slice::from_mut(&mut journal),
             &notes,
+            &[],
         )
         .unwrap();
     let resumable =

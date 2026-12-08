@@ -222,8 +222,7 @@ fn scans_keep_what_the_store_holds_of_a_unit_not_told_yet() {
     assert_eq!(saved.units.get(&elsewhere.key), Some(&note));
     assert!(saved.checkpoints.contains(&checkpoint));
     let paths = stored(&mut scanner);
-    assert!(paths.contains(&"Z:\\kept.txt".to_owned()), "{paths:?}");
-    assert!(paths.iter().any(|path| path.ends_with("later.txt")));
+    assert_eq!(paths, ["Z:\\kept.txt"], "a watched unit stores no entries");
     assert!(scanner.persistence.is_kept(&elsewhere.key));
 
     let own = scanner.units[0].clone();

@@ -385,11 +385,12 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
             &scanner.coverage.exclusions,
             scanner.ntfs_enabled,
         );
-        scanner
-            .persistence
-            .retry_snapshot(&scanner.shared, &mut journals, |state, journals| {
-                unit_notes(units, exclusions, ntfs_enabled, state, journals)
-            });
+        scanner.persistence.retry_snapshot(
+            &scanner.shared,
+            &mut journals,
+            units,
+            |state, journals| unit_notes(units, exclusions, ntfs_enabled, state, journals),
+        );
     }
 }
 
