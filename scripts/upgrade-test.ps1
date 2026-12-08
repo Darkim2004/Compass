@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Setup,
     [Parameter(Mandatory = $true)][string]$Candidate,
     [Parameter(Mandatory = $true)][string]$Previous,
+    [switch]$RequireNewer,
     [switch]$Disposable
 )
 $ErrorActionPreference = 'Stop'
@@ -23,6 +24,19 @@ function Get-SetupVersion([string]$path) {
     $version.Trim()
 }
 
+function Test-Newer([string]$candidate, [string]$latest) {
+    $pattern = '^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?\z'
+    $new = [regex]::Match($candidate, $pattern)
+    $old = [regex]::Match($latest, $pattern)
+    Assert ($new.Success -and $old.Success) "'$candidate' or '$latest' is not a semantic version without build metadata"
+    Assert (-not $old.Groups[4].Success) "the latest release, $latest, is a pre-release"
+    for ($part = 1; $part -le 3; $part++) {
+        $difference = [decimal]$new.Groups[$part].Value - [decimal]$old.Groups[$part].Value
+        if ($difference) { return $difference -gt 0 }
+    }
+    $false
+}
+
 function Get-Source([string]$ref, [string]$file) {
     if (-not $ref) { return Get-Content -Raw -LiteralPath (Join-Path $workspace $file) }
     $previous = $ErrorActionPreference
@@ -34,7 +48,6 @@ function Get-Source([string]$ref, [string]$file) {
     $text
 }
 
-# What a saved index needs to be resumed by another version.
 function Get-SavedIndexFormat([string]$ref) {
     $constants = [ordered]@{
         'crates/compass-service/src/windows/scanner.rs' = 'const RESUME_FORMAT: u32 = (\d+);'
@@ -219,6 +232,9 @@ function Test-Upgrade([string]$route, [string[]]$arguments, [switch]$inSessionZe
 
 $oldVersion = Get-SetupVersion $previousPath
 $newVersion = Get-SetupVersion $setupPath
+if ($RequireNewer) {
+    Assert (Test-Newer $newVersion $oldVersion) "$newVersion is not newer than the latest release, ${oldVersion}: its setup would reinstall or downgrade what installed copies have"
+}
 $candidateHashes = Get-CandidateHash
 $oldFormat = Get-SavedIndexFormat "v$oldVersion"
 $newFormat = Get-SavedIndexFormat ''

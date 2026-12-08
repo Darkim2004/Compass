@@ -542,7 +542,10 @@ with the setup just built: `scripts\previous-release.ps1 -Out <folder>`
 downloads the setup of the latest release that is not a pre-release (with
 `gh`, which needs `GH_TOKEN` in a workflow) and fetches its tag, then
 `scripts\upgrade-test.ps1 -Setup <setup.exe> -Candidate <build dir>
--Previous <older setup.exe> -Disposable` runs on a clean machine, twice: once
+-Previous <older setup.exe> [-RequireNewer] -Disposable` (the release workflow
+adds `-RequireNewer`, which refuses a version not higher than the older one;
+CI on `main` builds the release's own version until it is raised, a
+reinstall the hashes below still tell apart) runs on a clean machine, twice: once
 with the new setup run silently (`/S`) by a SYSTEM scheduled task, in session
 0, so the launcher it must end runs in another session, and once in the
 test's own session as the updater runs it (`/P /UPDATE /R`). Each round
@@ -717,14 +720,17 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
 2. Merge, then tag `main` with `v<version>` and push the tag. The `Release`
    workflow refuses a tag that is not `v` followed by a semantic version
    without build metadata, or that names a version other than `Cargo.toml`'s,
-   before anything is built or signed. It runs `upgrade-test.ps1` from the
-   latest published release and `setup-test.ps1` on the new setup, writes `latest.json`,
-   checks before publishing that the release it upgraded is still the latest
-   (release runs are serialized, so a tag pushed during another release's run
-   waits for it; a third one pushed meanwhile cancels the waiting one, which
-   is then run again by hand),
-   checks it against the public key built into the launcher, and publishes
-   the setup, signature and feed as a GitHub Release. A version with a
+   before anything is built or signed. It runs `upgrade-test.ps1 -RequireNewer`
+   from the latest published release, which refuses a version that is not
+   higher than that release's (the setup would downgrade, and installed copies
+   would be offered nothing), and `setup-test.ps1` on the new setup. It writes
+   `latest.json`, checks it against the public key built into the launcher,
+   checks that the release it upgraded is still the latest, and publishes the
+   setup, signature and feed as a GitHub Release. Release runs are serialized:
+   a tag pushed during another release's run waits for it, and a third one
+   pushed meanwhile cancels the waiting one. Run a cancelled one again only if
+   its version is still higher than the latest release; otherwise release a
+   higher version instead. A version with a
    prerelease identifier (`1.1.0-beta.1`) becomes a pre-release, which installed
    copies are never offered.
 3. Installed copies find the release through
