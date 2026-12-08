@@ -69,7 +69,7 @@ struct Pass<'i, 'q> {
 }
 
 impl Pass<'_, '_> {
-    fn walk(&mut self, ids: impl Iterator<Item = u32>, settled: Option<&Settled>) {
+    fn walk(&mut self, ids: impl Iterator<Item = u32>) {
         for id in ids {
             if self
                 .stop_at
@@ -77,10 +77,27 @@ impl Pass<'_, '_> {
             {
                 break;
             }
-            if let (Some(settled), Some(ranking)) = (settled, &self.ranking) {
-                if settled.holds(ranking) {
-                    break;
-                }
+            self.visit(id);
+        }
+    }
+
+    fn walk_rest(
+        &mut self,
+        ids: impl Iterator<Item = u32>,
+        settled: &Settled,
+        stems: Option<&StemFilter>,
+    ) {
+        for id in ids {
+            if self
+                .ranking
+                .as_ref()
+                .is_some_and(|ranking| settled.holds(ranking))
+            {
+                break;
+            }
+            let signature = || self.index.signatures[id as usize];
+            if stems.is_some_and(|filter| !filter.admits(signature())) {
+                continue;
             }
             self.visit(id);
         }
@@ -109,10 +126,14 @@ impl SearchIndex {
 
     pub(crate) fn search_at(&self, request: &SearchRequest, now: i64) -> Result<Vec<Entry>> {
         validate_query(request)?;
-        let Some(mut filters) = self.filters(request)? else {
-            return Ok(Vec::new());
-        };
+        let mut filters = self.filters(request)?;
         let (matcher, required) = NameMatcher::compile(request)?;
+        if let Some(root) = request.under.as_deref().filter(|_| !request.case_sensitive) {
+            let Some(node) = self.find_node(root) else {
+                return Ok(Vec::new());
+            };
+            filters.under_node = Some(node);
+        }
         filters.stems = matcher.as_fuzzy().and_then(|fuzzy| fuzzy.stem_filter());
 
         let near = matcher
@@ -165,8 +186,8 @@ impl SearchIndex {
         };
         match (tiers, &candidates) {
             (Some(tiers), _) => self.walk_tiers(&mut pass, tiers),
-            (None, Some(list)) => pass.walk(list.iter().copied(), None),
-            (None, None) => pass.walk(0..self.slots.len() as u32, None),
+            (None, Some(list)) => pass.walk(list.iter().copied()),
+            (None, None) => pass.walk(0..self.slots.len() as u32),
         }
 
         let Pass {
@@ -206,7 +227,7 @@ impl SearchIndex {
         Ok(results)
     }
 
-    fn filters<'r>(&self, request: &'r SearchRequest) -> Result<Option<Filters<'r>>> {
+    fn filters<'r>(&self, request: &'r SearchRequest) -> Result<Filters<'r>> {
         let date = |value: &Option<String>| value.as_deref().map(parse_date_filter).transpose();
         let path = request
             .path
@@ -226,14 +247,7 @@ impl SearchIndex {
             })
             .transpose()?;
         let under = request.under.as_deref();
-        let under_node = match under {
-            Some(root) if !request.case_sensitive => match self.find_node(root) {
-                Some(node) => Some(node),
-                None => return Ok(None),
-            },
-            _ => None,
-        };
-        Ok(Some(Filters {
+        Ok(Filters {
             case_sensitive: request.case_sensitive,
             kind: parse_kind(&request.kind)?,
             size: request.size.as_deref().map(parse_size_filter).transpose()?,
@@ -246,7 +260,7 @@ impl SearchIndex {
                 .collect::<Result<Vec<_>>>()?,
             extensions: normalize_extensions(&request.extensions, request.case_sensitive),
             path,
-            under_node,
+            under_node: None,
             under_text: under.filter(|_| request.case_sensitive),
             hidden: self
                 .hidden
@@ -254,7 +268,7 @@ impl SearchIndex {
                 .filter_map(|path| self.find_node(path))
                 .collect(),
             stems: None,
-        }))
+        })
     }
 
     // Called once per record: as a call, it made a full pass about 7 % slower.
@@ -414,19 +428,17 @@ impl SearchIndex {
     }
 
     fn walk_tiers(&self, pass: &mut Pass<'_, '_>, tiers: Tiers<'_>) {
-        pass.walk(tiers.first.iter().copied(), None);
+        pass.walk(tiers.first.iter().copied());
         let first = &tiers.first;
         let stems = tiers.rest_stems.as_ref();
-        let admitted =
-            |id: &u32| stems.is_none_or(|filter| filter.admits(self.signatures[*id as usize]));
-        match &tiers.rest {
-            Some(rest) => pass.walk(
-                without(rest.iter().copied(), first).filter(admitted),
-                Some(&tiers.settled),
-            ),
-            None => pass.walk(
-                without(0..self.slots.len() as u32, first).filter(admitted),
-                Some(&tiers.settled),
+        match tiers.rest {
+            Some(rest) => {
+                pass.walk_rest(without(rest.iter().copied(), first), &tiers.settled, stems)
+            }
+            None => pass.walk_rest(
+                without(0..self.slots.len() as u32, first),
+                &tiers.settled,
+                stems,
             ),
         }
     }

@@ -126,8 +126,9 @@ src/
   writes every result of every query, to compare two builds run back to back
   (the recency bonus moves with the clock). Results:
   [BENCHMARKS.md](../../BENCHMARKS.md).
-- **`examples/walk_save.rs`** `DB ROOT...` walks the roots with `std::fs` and
-  saves what it finds as entries of a new store, for a large `--db` on a
+- **`examples/walk_save.rs`** `NEW_DB ROOT...` walks the roots with `std::fs` and
+  saves what it finds as entries of a new store (it refuses a file that exists,
+  since saving entries replaces a store's contents), for a large `--db` on a
   machine without the installed service (a foreground host stores no
   entries).
 
