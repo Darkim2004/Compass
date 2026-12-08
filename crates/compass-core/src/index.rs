@@ -1,6 +1,7 @@
 use crate::matcher::stem_signature;
 use crate::postings::Postings;
-use crate::{fold, fold_chars, fold_eq, trigram_keys, Entry};
+use crate::query::name_keys;
+use crate::{fold, fold_chars, fold_eq, Entry};
 use hashbrown::hash_map::DefaultHashBuilder;
 use hashbrown::HashTable;
 use std::collections::HashMap;
@@ -217,7 +218,7 @@ impl SearchIndex {
         if let Some(odd) = odd {
             self.odd_names.insert(id, odd);
         }
-        for gram in trigram_keys(&folded) {
+        for gram in name_keys(&folded) {
             self.trigrams.entry(gram).or_default().push(id);
         }
         node
@@ -724,7 +725,7 @@ impl SearchIndex {
         }
         self.trigrams = HashMap::new();
         for id in 0..self.slots.len() as u32 {
-            for gram in trigram_keys(&fold(self.entry_name(id))) {
+            for gram in name_keys(&fold(self.entry_name(id))) {
                 self.trigrams.entry(gram).or_default().push(id);
             }
         }

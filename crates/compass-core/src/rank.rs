@@ -26,8 +26,7 @@ const _: () = assert!(
         < CLASS_STEP
 );
 
-const BEST_TYPO_SCORE: i32 =
-    MatchClass::Typo as i32 * CLASS_STEP + RECENCY_BONUS + APPLICATION_BONUS + START_MENU_BONUS;
+const BEST_TYPO_SCORE: i32 = best_score(MatchClass::Typo, true);
 
 pub(crate) const APPLICATIONS: [&str; 3] = ["exe", "lnk", "appref-ms"];
 
@@ -62,9 +61,29 @@ pub(crate) enum MatchClass {
 }
 
 impl MatchClass {
-    fn weight(self) -> i32 {
+    const fn weight(self) -> i32 {
         self as i32 * CLASS_STEP
     }
+}
+
+pub(crate) fn is_application_name(name: &str) -> bool {
+    APPLICATIONS
+        .iter()
+        .any(|extension| fold_eq(extension_of(name), extension))
+}
+
+pub(crate) const fn best_score(class: MatchClass, application: bool) -> i32 {
+    let exact = if matches!(class, MatchClass::Exact) {
+        EXACT_NAME_BONUS
+    } else {
+        0
+    };
+    let application = if application {
+        APPLICATION_BONUS + START_MENU_BONUS
+    } else {
+        0
+    };
+    class.weight() + exact + RECENCY_BONUS + application
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +147,10 @@ impl<'q> Ranking<'q> {
             .flatten()
     }
 
+    pub(crate) fn settled_above(&self, bound: i32) -> bool {
+        self.floor().is_some_and(|floor| floor > bound)
+    }
+
     pub(crate) fn typos_can_enter(&self) -> bool {
         self.tolerance.is_some()
             && self.capacity > 0
@@ -141,10 +164,7 @@ impl<'q> Ranking<'q> {
         if self.capacity == 0 {
             return;
         }
-        let application = !found.is_dir
-            && APPLICATIONS
-                .iter()
-                .any(|extension| fold_eq(extension_of(found.name), extension));
+        let application = !found.is_dir && is_application_name(found.name);
         let mut adjustment = if found.is_dir {
             0
         } else {

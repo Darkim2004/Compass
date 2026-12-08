@@ -157,8 +157,8 @@ fn literal(text: &str) -> Required {
 
 #[test]
 fn wildcard_patterns_require_their_literal_runs() {
-    assert_eq!(glob_requirements("*.dll"), literal(".dll"));
-    assert_eq!(glob_requirements("*.DLL"), literal(".dll"));
+    assert_eq!(glob_requirements("*.dll").grams, grams(".dll"));
+    assert_eq!(glob_requirements("*.DLL").grams, grams(".dll"));
     let mut both = grams("foo");
     both.extend(grams("bar.rs"));
     both.sort_unstable();
@@ -169,7 +169,7 @@ fn wildcard_patterns_require_their_literal_runs() {
         expected.sort_unstable();
         expected
     });
-    assert!(glob_requirements("a*b?c[d]ef").is_unconstrained());
+    assert!(glob_requirements("a*b?c[d]ef").grams.is_empty());
     assert!(glob_requirements("*").is_unconstrained());
     assert!(glob_requirements("**").is_unconstrained());
 }
@@ -190,7 +190,7 @@ fn alternatives_require_one_branch_each() {
         vec![vec![literal("def"), literal("ghi")]]
     );
     assert_eq!(nested.any_of[0][1], literal("jkl"));
-    assert_eq!(glob_requirements("a,bc*"), literal("a,bc"));
+    assert_eq!(glob_requirements("a,bc*").grams, grams("a,bc"));
 }
 
 #[test]
@@ -199,6 +199,32 @@ fn patterns_this_cannot_read_require_nothing() {
     assert!(glob_requirements("abc[def").is_unconstrained());
     assert!(glob_requirements("abc{def").is_unconstrained());
     assert!(glob_requirements("abc}def").grams == grams("abc}def"));
+}
+
+#[test]
+fn a_pattern_anchors_only_the_literal_characters_it_starts_or_ends_with() {
+    let anchors = |pattern: &str| glob_requirements(pattern).anchors;
+    assert_eq!(anchors("*.p"), vec![last_key('p')]);
+    assert_eq!(anchors("*."), vec![last_key('.')]);
+    assert_eq!(anchors("r*"), vec![first_key('r')]);
+    assert_eq!(anchors("Rep*.PDF"), vec![first_key('r'), last_key('f')]);
+    assert_eq!(anchors("a"), vec![first_key('a'), last_key('a')]);
+    for pattern in [
+        "*", "**", "?a?", "*[ab]", "[ab]*", "*.{c,h}", "{a,b}*", "**/", "*:/", "/*", "*]", "}*",
+        "*,", "a\\*",
+    ] {
+        assert!(anchors(pattern).is_empty(), "{pattern}");
+    }
+    assert_eq!(
+        anchors("*\u{130}"),
+        vec![last_key('\u{307}')],
+        "the last scalar of the folded character"
+    );
+    assert_eq!(anchors("\u{130}*"), vec![first_key('i')]);
+    assert_eq!(anchors("x{a,b}y"), vec![first_key('x'), last_key('y')]);
+    assert!(glob_requirements("{abc,cde}x").any_of[0]
+        .iter()
+        .all(|branch| branch.anchors.is_empty()));
 }
 
 #[test]

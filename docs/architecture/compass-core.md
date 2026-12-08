@@ -110,7 +110,7 @@ journal (see "Files known by ID" below).
 | `signatures: Vec<u32>` | One per slot: the length of the name's folded stem (6 bits) and which of 26 character classes occur in it. A fuzzy search rejects most records on these four bytes without reading their names (see Search below). |
 | `odd_names` | The few record names that differ from their last path component, such as a scan root `C:\` (named `C:\` by the walker). A node flag marks those records, so every other name is read without a map lookup. |
 | `children: HashTable<u32>` | Finds a node from its parent and folded name, so a path resolves with one hash lookup per component (hashbrown's `HashTable`, a 4-byte bucket per node). |
-| `trigrams: HashMap<trigram, Postings>` | Every distinct 3-character window of each folded name, packed into a `u64` (21 bits per character), mapped to the slots containing it. |
+| `trigrams: HashMap<key, Postings>` | Every distinct 3-character window of each folded name, packed into a `u64` (21 bits per character), mapped to the slots containing it; and, under keys with bit 63 set (`query::name_keys`), the first and the last character of each folded name and whether its extension is an application's (`.exe`, `.lnk`, `.appref-ms`, the name alone, directories included). |
 | `parent_cache` | The parent text and node of the last insertion. Scans insert directory by directory, so most insertions resolve only their last component. |
 
 `Postings` stores increasing slot IDs as variable-length deltas, about 1.5
@@ -253,7 +253,8 @@ before it is verified, is indexed and changed as any other record, and every
 other operation sees it; only `search` skips it. It does so by node, so a
 candidate under one is never a result and the ranking of the rest stays exact.
 
-**Search** (`SearchIndex::search`) runs in four phases:
+**Search** (`SearchIndex::search`, which is `search_at` with the current
+time; tests pass their own) runs in four phases:
 
 1. **Validate and parse.** `validate_query` rejects contradictory options
    (fuzzy without a query, fuzzy with wildcards or `--exact`, and so on). Size,
@@ -280,12 +281,21 @@ candidate under one is never a result and the ranking of the rest stays exact.
      written, so every run of three or more contributes its trigrams; `*`,
      `?` and `[...]` end a run, and `{a,b}` requires one of its branches, so
      its candidates are the union of the branches'. `*.dll` intersects the
-     postings of `.dl` and `dll`; `*.{c,h}` and `a*b` require nothing and
-     fall back to all slots;
+     postings of `.dl` and `dll`; `*.{c,h}` requires nothing and falls back
+     to all slots. A pattern that starts or ends with a literal character
+     also requires the name to start or end with it (*anchors*): `*.p` takes
+     the postings of names ending in `p`, `a*b` those starting with `a` and
+     ending with `b`. Only a top-level literal anchors, never one inside
+     `[...]` or `{...}`, and never `]`, `}`, `,`, `/` or `\`, which can end a
+     class or a branch or are separators globset treats specially (`**/`, a
+     drive root `C:\`). The key is the first scalar of the folded character
+     at the start and the last one at the end (a case-sensitive `*İ` ends
+     in U+0307), as for names;
    - *ranked fuzzy* queries (`rank` and `fuzzy`, matcher `Tolerant`): the
      union of the substring candidates (postings of the query's trigrams
      intersected) and the fuzzy ones above. When the fuzzy query is too short
-     to have candidates, every record is checked;
+     to have candidates, the substring candidates are a tier and every other
+     record a candidate for typos only (see *tiers* below);
    - no usable query text but a `--type` filter: the trigrams of `.ext` for
      each extension of at least two characters, united;
    - otherwise all slots.
@@ -323,6 +333,39 @@ candidate under one is never a result and the ranking of the rest stays exact.
    the walk, and tests check that the walk agrees with it. A name that holds
    a separator itself (a scan root such as `C:\`) counts as the components it
    separates, as it would in the path; the depth counts names.
+
+   **Tiers.** A ranked search does not always visit every candidate. Because
+   the match class dominates (all adjustments stay below one class), some
+   candidates can be known to hold every match that could score above a
+   bound. Those are walked first (the *tier*), and the rest only while the
+   heap is not full or its worst score is not strictly above the best any
+   other record could reach (`rank::best_score`, `Ranking::settled_above`):
+   - a literal query with no trigram (one or two folded characters; not the
+     empty query): the tier is the names starting with its first folded
+     character (every exact name or stem and every prefix match) and the
+     applications (every application stem ending with the query at a word
+     start), merged so that each is offered once. Nothing else can beat a
+     word start without the application bonus. With `kind dir` the
+     applications are left out, since folders never earn that bonus;
+   - a query that is not literal text (a wildcard, or none with filters):
+     all matches share one class, so the tier is the applications among the
+     candidates, and the rest cannot beat a substring match plus the
+     recency bonus. A folders-only search has no tier;
+   - ranked fuzzy without fuzzy candidates: the tier is the substring
+     candidates, which hold every name containing the query; the others can
+     only match by a typo, so they are walked only while
+     `typos_can_enter`, and their stored stem signature is checked before
+     the record is read.
+
+   The tier and the rest never share a slot (the rest skips the tier's IDs in
+   one merge walk), each slot is offered at most once, and the heap's order is
+   total, so the result does not depend on the order of offers: it is the
+   same as scoring every match. The keys are the folded name's, independent of
+   case, so a respelled name that keeps its slot stays in the right tier
+   (word starts depend on case, which is why there is no word-start tier). A
+   test compares every combination of query form, case, kind, extension and
+   limit with an exhaustive walk of every live record
+   (`results_equal_an_exhaustive_walk_of_every_record`).
 
    The score is a match class (1000 points each; best first: exact name or
    stem, or for an application a stem ending with the query at a word

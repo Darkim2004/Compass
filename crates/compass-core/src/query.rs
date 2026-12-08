@@ -50,6 +50,29 @@ pub(crate) fn validate_query(request: &SearchRequest) -> Result<()> {
     Ok(())
 }
 
+const ANCHOR: u64 = 1 << 63;
+const FIRST: u64 = ANCHOR | 1 << 21;
+const LAST: u64 = ANCHOR | 2 << 21;
+pub(crate) const APPLICATION_KEY: u64 = ANCHOR | 3 << 21;
+
+pub(crate) fn first_key(folded: char) -> u64 {
+    FIRST | folded as u64
+}
+
+pub(crate) fn last_key(folded: char) -> u64 {
+    LAST | folded as u64
+}
+
+pub(crate) fn name_keys(folded: &str) -> Vec<u64> {
+    let mut keys = trigram_keys(folded);
+    keys.extend(folded.chars().next().map(first_key));
+    keys.extend(folded.chars().next_back().map(last_key));
+    if crate::rank::is_application_name(folded) {
+        keys.push(APPLICATION_KEY);
+    }
+    keys
+}
+
 pub(crate) fn trigram_keys(folded: &str) -> Vec<u64> {
     let chars: Vec<char> = folded.chars().collect();
     let mut grams: Vec<u64> = chars

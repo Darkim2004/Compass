@@ -648,15 +648,18 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
 ## Known limits
 
 - Searches have no server-side cancellation: an old query that the service is
-  still running delays the newest by up to one search (about 20 ms at the
-  median on the VM's 510k entries, 47 ms through the pipe on the 1.17M-entry
-  index below; at most the 2 s deadline when the service misbehaves).
-- A one- or two-character query, or a wildcard, is slow because of the search
-  itself, so the 100 ms p95 target holds from 3 characters on (#3; measured in
-  the window on a 1.17M-entry index: p50 62 ms and p95 125 ms over all
-  keystrokes, 63 to 64 ms p95 from 3 characters on, 212 ms p95 for one or two;
-  [BENCHMARKS.md](../BENCHMARKS.md#launcher-window-keystroke-to-paint-and-memory-2026-11-15)).
-  The window adds about 15 ms to the pipe's own time.
+  still running delays the newest by up to one search (3 ms at the median
+  through the pipe on a 1.36M-entry index, about 40 ms for a search that must
+  visit every record, below; at most the 2 s deadline when the service
+  misbehaves).
+- The 100 ms p95 target holds at every query length: on a 1.36M-entry index,
+  keystroke to paint is p50 14 ms and p95 27 ms over all keystrokes, 28 ms
+  p95 for one or two characters, 15 ms for the `*.pdf` trace (#3,
+  [BENCHMARKS.md](../BENCHMARKS.md#short-queries-and-wildcards-on-136m-entries-2026-12-08)).
+  A ranked search that cannot stop early still visits every record (a rare
+  pair of characters such as `qz`, or a filter that leaves fewer matches
+  than the limit among the names that could rank highest): about 15 to 60 ms
+  in the core on that index.
 - Memory is dominated by WebView2: about 115 MB private for the whole
   process tree shown and 112 MB hidden for 30 s (53 to 59 MB working set
   hidden), of which the launcher process is about 10 MB (issue #4,

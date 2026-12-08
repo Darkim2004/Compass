@@ -1383,3 +1383,84 @@ scanned X:; the index then matched one rebuilt with `compass index rebuild`
 (every path, files over 1 MiB, files modified this month, and X: with sizes,
 dates and attributes: no difference). A plain restart did the same and
 settled complete.
+
+## Short queries and wildcards on 1.36M entries (2026-12-08)
+
+Issue #3: one- and two-character queries and wildcards visited every record.
+Ranked searches now walk a *tier* first (the names that could rank highest:
+those starting with the query's first character and the applications for a
+short query, the applications for a wildcard, the names containing the query
+for ranked fuzzy) and stop once nothing else can enter the top `limit`
+([compass-core](architecture/compass-core.md), *Tiers*). Results are
+unchanged by construction.
+
+**Corpus.** The development machine (not the VM), release builds of `main`
+(fee7d96) and the branch, back to back. 1,360,636 entries: the user profile,
+both program folders, `ProgramData` and `Windows`, saved to a store by
+`examples/walk_save.rs` (a foreground host keeps no entries since #106) and
+loaded by `typing_bench --db`. The pipe and window figures use a foreground
+host scanning the same folders (1,362,037 entries).
+
+**Core** (`typing_bench --db`, the launcher's requests: `rank`, `kind any`,
+limit 50, fuzzy as `input::fuzzy_by_default`, 23 traces including `*.pdf`,
+`*.docx` and `report*`; 10 rounds, 1,970 searches):
+
+| Query | p50 before | p50 after | p95 before | p95 after |
+| --- | ---: | ---: | ---: | ---: |
+| 1 character | 64.3 ms | 8.5 ms | 73.4 ms | 16.0 ms |
+| 2 characters | 48.0 ms | 5.5 ms | 57.1 ms | 7.6 ms |
+| 3 to 5 | 42.5 to 43.9 ms | 0.6 to 1.6 ms | 49.7 to 51.8 ms | 3.6 to 8.7 ms |
+| 6 to 10 | 38.7 to 41.8 ms | 1.1 to 2.8 ms | 45.0 to 48.3 ms | 8.0 to 16.6 ms |
+| 11 and more | 7.4 ms | 6.3 ms | 13.0 ms | 12.1 ms |
+| wildcards | 0.7 ms | 0.1 ms | 161.7 ms | 5.9 ms |
+| all | 42.8 ms | 2.5 ms | 68.3 ms | 12.2 ms |
+
+- The slowest medians were `*` (161 ms), `*.`, `*.p` and `*.d` (117 ms) and
+  one-letter queries (63 to 72 ms); now `microsoft` and its prefixes (13 to
+  17 ms, thousands of names contain it) and `r` (16 ms).
+- `typing_bench --dump` wrote every result of every query, from builds run
+  back to back: identical (172 queries, 7,476 rows). Runs a minute or more
+  apart differ even for one build, because the recency bonus moves with the
+  clock.
+
+**Searches that cannot stop early** (median of 9, `kind any` unless said):
+
+| Query | Before | After |
+| --- | ---: | ---: |
+| `qz` (rare pair) | 36.7 ms | 36.0 ms |
+| `a` under a folder with 12 matches | 14.5 ms | 15.0 ms |
+| `*` with `kind dir` (no tier) | 58.4 ms | 58.6 ms |
+| `q` with `kind dir` | 11.3 ms | 0.1 ms |
+| `zqxj` fuzzy, no match | 36.3 ms | 2.2 ms |
+
+A tier that cannot settle costs its own walk, about 1 to 3 ms here; the
+per-record check is inlined into the walk, without which a full pass was
+about 7 % slower. A tier is not built from a list holding more than a
+quarter of the records: on the synthetic million below, where every name
+contains `doc`, ranked fuzzy `docum` took 85 ms with it and 64.5 ms without
+(66 ms before).
+
+**Pipe** (`typing_bench --pipe`, one connection per search): all searches p50
+44.6 → 2.9 ms, p95 73.1 → 13.5 ms; one character p95 75.3 → 18.1 ms;
+wildcards p95 163.7 → 6.2 ms.
+
+**Window** (`bench.mjs`, 244 keystrokes, release launcher on the host's
+pipe, this machine's catalog, 100 % scaling):
+
+| | Before | After |
+| --- | --- | --- |
+| All keystrokes | p50 54.1, p95 109.1 ms | p50 13.8, p95 27.4 ms |
+| 1 or 2 characters | p50 74.0, p95 175.3 ms | p50 24.8, p95 27.6 ms |
+| 3 to 5 characters | p95 90.3 ms | p95 26.6 ms |
+| 6 and more | p95 60.6 ms | p95 15.7 ms |
+| `*.pdf` trace | p50 122.7, p95 176.4 ms | p50 12.4, p95 15.1 ms |
+| Burst of 7, last keystroke to paint | 75 to 81 ms | 5 to 8 ms |
+
+**Memory and load.** `memory_report` 192.0 → 195.2 MB (+3.1 MB, 1.6 %): 2.7
+million more postings (first and last character, applications). Loading the
+store: 2.43 → 2.54 s.
+
+**Synthetic million** (`benchmark_one_million_entries`): unchanged within
+noise (exact 28 → 31 µs, substring 23 → 25 µs, wildcard 77 → 87 µs, fuzzy
+short 1.41 → 1.35 ms, ranked `d` 57 → 56 ms; payload 114.4 → 116.5 MiB). Its
+names nearly all start with `d` and contain `doc`, so no tier applies.
