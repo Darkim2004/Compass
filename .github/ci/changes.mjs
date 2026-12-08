@@ -13,7 +13,7 @@ export const RULES = [
   { match: /^(\.gitignore|scripts\/dev-env\.ps1|ui\/scripts\/window\/.*)$/ },
   { match: /^Cargo\.(toml|lock)$/, crates: 'all', installer: true },
   { match: /^scripts\/smoke-test\.ps1$/, crates: ['compass-cli'] },
-  { match: /^scripts\/(build-installer|release-tag|release-tag-test|setup-test|update-feed)\.ps1$/, installer: true },
+  { match: /^scripts\/(build-installer|previous-release|release-tag|release-tag-test|setup-common|setup-test|update-feed|upgrade-test)\.ps1$/, installer: true },
   {
     match: /^crates\/compass-service\/src\/(launch\.rs|main\.rs|windows\/(install|path_env|startup)\.rs)$/,
     crates: 'own',

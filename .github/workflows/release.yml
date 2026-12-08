@@ -30,6 +30,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: ./scripts/build-installer.ps1 -Version $env:COMPASS_RELEASE_VERSION -UpdaterArtifacts
+      - name: Upgrade the latest release with the setup program
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $previous = ./scripts/previous-release.ps1 -Out previous-release
+          ./scripts/upgrade-test.ps1 -Setup (Get-Item target/release/bundle/nsis/*-setup.exe).FullName -Previous $previous -Disposable
       - name: Install, check and uninstall the setup program
         shell: pwsh
         run: ./scripts/setup-test.ps1 -Setup (Get-Item target/release/bundle/nsis/*-setup.exe).FullName -Disposable

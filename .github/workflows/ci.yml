@@ -91,6 +91,13 @@ jobs:
         run: ./scripts/build-installer.ps1 -TargetDir target-release
       - name: Smoke test (release)
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target-release/release
+      - name: Upgrade the latest release with the setup program
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $previous = ./scripts/previous-release.ps1 -Out previous-release
+          ./scripts/upgrade-test.ps1 -Setup (Get-Item target-release/release/bundle/nsis/*-setup.exe).FullName -Previous $previous -Disposable
       - name: Install, check and uninstall the setup program
         shell: pwsh
         run: ./scripts/setup-test.ps1 -Setup (Get-Item target-release/release/bundle/nsis/*-setup.exe).FullName -Disposable

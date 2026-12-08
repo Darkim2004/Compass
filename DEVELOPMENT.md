@@ -70,6 +70,9 @@ scripts/
   smoke-test.ps1        end-to-end test of a foreground host through the real CLI
   build-installer.ps1   build the setup program (NSIS) with the three programs
   setup-test.ps1        install, check and uninstall the setup (CI runner or VM only, §6)
+  upgrade-test.ps1      upgrade the latest release with the setup (CI runner or VM only, §6)
+  previous-release.ps1  download the latest release's setup and fetch its tag, for upgrade-test.ps1
+  setup-common.ps1      what both setup tests share
 .github/workflows/      ci.yml (checks), release.yml (the setup, on a version tag)
 .github/ci/             changes.mjs: which CI jobs a change needs, with its tests
 ```
@@ -129,7 +132,7 @@ rename counting as both of its paths.
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
 | `portable-core` | Ubuntu | `compass-core` is selected | `cargo test -p compass-core` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-icons`, `check-artwork` |
-| `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-test.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/setup-test.ps1` on the setup |
+| `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
 | `ci-gate` | Ubuntu | always | fails when `changes` failed or a selected job failed or was cancelled |
 
@@ -531,15 +534,43 @@ open, which must exit with code 2, leave the Installed apps entry's
 `DisplayVersion` and `CompassVersion` as they were, and start the service
 again; a run with the file free then completes. Last it uninstalls silently
 and checks that everything is gone but `%ProgramData%\Compass`. It does not
-cover the pages, "Run Compass", an upgrade from another version, a purge or
-the Retry and Cancel question a file in use raises in passive or graphical
-mode, which stay manual.
-On the VM, run it in the console session, from an elevated scheduled task
-(`/IT /RL HIGHEST`, below), with its output redirected to a file: from an SSH
+cover the pages, "Run Compass", a purge or the Retry and Cancel question a
+file in use raises in passive or graphical mode, which stay manual.
+
+Before it, CI and the release workflow upgrade the latest published release
+with the setup just built: `scripts\previous-release.ps1 -Out <folder>`
+downloads the setup of the latest release that is not a pre-release (with
+`gh`, which needs `GH_TOKEN` in a workflow) and fetches its tag, then
+`scripts\upgrade-test.ps1 -Setup <setup.exe> -Previous <older setup.exe>
+-Disposable` runs on a clean machine, twice: once with the new setup run
+silently (`/S`) by a SYSTEM scheduled task, in session 0, so the launcher it
+must end runs in another session, and once in the test's own session as the
+updater runs it (`/P /UPDATE /R`). Each round installs the older version
+silently, lets it index a fixture folder, starts its launcher and leaves a
+file in `%APPDATA%\Compass` and `%LOCALAPPDATA%\Compass`, upgrades, and
+checks the versions of the Installed apps entry (`DisplayVersion` and
+`CompassVersion`), `compass.exe --version`, `compass-ui.exe`'s file version
+and the service's (its `service.log` start line), a search through the CLI,
+that the service resumed from the saved index, that the older launcher was
+ended (and, with `/R`, the new one started, when a desktop shell runs in the
+session), the `HKCU` Run value and every file the launcher's folders held.
+The resume is not checked when `RESUME_FORMAT` (`scanner.rs`) or
+`SCHEMA_VERSION` (`store.rs`) differs between the release's tag and the
+working tree, which then must rebuild; the script reads both with `git
+show`. Each round ends with a silent uninstall and deletes
+`%ProgramData%\Compass`, so `setup-test.ps1` can run next. The updater's own
+steps (check, download, signature, tray item, UAC) stay manual (below). A
+launcher cannot run in session 0 to test the opposite case: WebView2 fails
+there ("Invalid window handle", 2026-12-08), from an S4U task and from SSH
+alike.
+
+On the VM, run both in the console session, from an elevated scheduled task
+(`/IT /RL HIGHEST`, below), with their output redirected to a file: from an SSH
 session the launcher has no desktop and never writes its Run value
-(2026-11-25). It runs in Windows PowerShell 5.1 as well as in `pwsh`, which
-CI uses. It leaves `%ProgramData%\Compass` behind, which a second run
-refuses.
+(2026-11-25). `upgrade-test.ps1` needs a git checkout holding the release's
+tag. They run in Windows PowerShell 5.1 as well as in `pwsh`, which
+CI uses. `setup-test.ps1` leaves `%ProgramData%\Compass` behind, which a
+second run refuses.
 
 - **Silently**, from an elevated SSH session or a scheduled task:
   `setup.exe /S` (`/R` starts the launcher afterwards, `/NS` skips the
@@ -659,8 +690,10 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
    an installed copy older than the flag, and the hook falls back to `--stop`).
 2. Build the setup with `scripts\build-installer.ps1` and check it on the VM
    ([§6](#testing-the-setup-program)): at least a silent install, an upgrade
-   from the previous setup (build a second one with a higher version), and an
-   uninstall with and without "Delete the application data".
+   from the previous setup (build a second one with a higher version; CI's
+   `upgrade-test.ps1` covers the latest release, silently and as the updater
+   runs the setup, but not the pages), and an uninstall with and without
+   "Delete the application data".
 3. A Tauri upgrade can change the NSIS template the hooks rely on (the
    variables `$UpdateMode` and `$DeleteAppDataCheckboxState`, the reinstall
    page, `RunAsUser`, the shortcut's AppUserModelID): read the new template
@@ -674,7 +707,8 @@ CARGO_TARGET_DIR=target/linux cargo test -p compass-service
 2. Merge, then tag `main` with `v<version>` and push the tag. The `Release`
    workflow refuses a tag that is not `v` followed by a semantic version
    without build metadata, or that names a version other than `Cargo.toml`'s,
-   before anything is built or signed. The workflow writes `latest.json`,
+   before anything is built or signed. It runs `upgrade-test.ps1` from the
+   latest published release and `setup-test.ps1` on the new setup, writes `latest.json`,
    checks it against the public key built into the launcher, and publishes
    the setup, signature and feed as a GitHub Release. A version with a
    prerelease identifier (`1.1.0-beta.1`) becomes a pre-release, which installed
