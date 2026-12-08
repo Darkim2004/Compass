@@ -87,3 +87,12 @@ Fuzzy filename search (`--fuzzy`) measures the optimal string alignment
 Heikki Hyyrö, from
 [Bit-parallel approximate string matching algorithms with transposition](https://researchportal.tuni.fi/en/publications/bit-parallel-approximate-string-matching-algorithms-with-transpos/).
 Many thanks to the author for such elegant work.
+
+Ranked searches walk first the names that could rank highest, an idea from the tiered indexes of Knut Magne Risvik, Yngve Aasheim
+and Mathias Lidal,
+[Multi-tier architecture for Web search engines](https://doi.org/10.1109/laweb.2003.1250291)
+(LA-WEB 2003), and stop once nothing unseen can enter the top results, the
+stopping rule of the threshold algorithm of Ronald Fagin, Amnon Lotem and
+Moni Naor,
+[Optimal aggregation algorithms for middleware](https://arxiv.org/abs/cs/0204046)
+(JCSS 2003).
