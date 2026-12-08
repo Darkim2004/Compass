@@ -1,3 +1,4 @@
+use crate::query::{first_key, last_key};
 use crate::{build_glob, contains_glob_meta, default_max_edits, fold, fold_chars, trigram_keys};
 use crate::{fold_eq, SearchRequest};
 use anyhow::Result;
@@ -451,6 +452,7 @@ impl FuzzyMatcher {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Required {
     pub(crate) grams: Vec<u64>,
+    pub(crate) anchors: Vec<u64>,
     pub(crate) any_of: Vec<Vec<Required>>,
 }
 
@@ -458,8 +460,12 @@ impl Required {
     pub(crate) fn literal(text: &str) -> Self {
         Self {
             grams: trigram_keys(&fold(text)),
-            any_of: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &u64> {
+        self.grams.iter().chain(&self.anchors)
     }
 
     pub(crate) fn extensions(extensions: &[String]) -> Self {
@@ -475,7 +481,7 @@ impl Required {
     }
 
     pub(crate) fn is_unconstrained(&self) -> bool {
-        self.grams.is_empty() && self.any_of.is_empty()
+        self.grams.is_empty() && self.anchors.is_empty() && self.any_of.is_empty()
     }
 
     fn normalized(mut self) -> Self {
@@ -508,6 +514,7 @@ fn glob_sequence(characters: &mut Characters<'_>, depth: usize) -> Option<Requir
         return None;
     }
     let mut required = Required::default();
+    let leading = characters.peek().copied();
     let mut run = String::new();
     let end_run = |run: &mut String, required: &mut Required| {
         required.grams.extend(trigram_keys(&fold(run)));
@@ -545,8 +552,34 @@ fn glob_sequence(characters: &mut Characters<'_>, depth: usize) -> Option<Requir
             }
         }
     }
+    if depth == 0 {
+        required.anchors = anchor_keys(leading, run.chars().next_back());
+    }
     end_run(&mut run, &mut required);
     Some(required.normalized())
+}
+
+fn anchor_keys(first: Option<char>, last: Option<char>) -> Vec<u64> {
+    let literal = |character: &char| {
+        !matches!(
+            character,
+            '*' | '?' | '[' | ']' | '{' | '}' | ',' | '/' | '\\'
+        )
+    };
+    let folded = |character: char| fold(character.encode_utf8(&mut [0; 4]));
+    let mut keys = Vec::new();
+    keys.extend(
+        first
+            .filter(literal)
+            .and_then(|character| folded(character).chars().next())
+            .map(first_key),
+    );
+    keys.extend(
+        last.filter(literal)
+            .and_then(|character| folded(character).chars().next_back())
+            .map(last_key),
+    );
+    keys
 }
 
 fn skip_class(characters: &mut Characters<'_>) -> Option<()> {

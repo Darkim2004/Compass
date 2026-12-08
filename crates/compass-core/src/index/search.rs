@@ -1,223 +1,188 @@
 use super::{SearchIndex, DIRECTORY, NONE, UNKNOWN_SIZE, UNKNOWN_TIME};
-use crate::matcher::{extension_of, NameMatcher, Required};
+use crate::filter::{AttributeFilter, DateFilter, NumericFilter};
+use crate::matcher::{extension_of, NameMatcher, Required, StemFilter};
 use crate::postings::Postings;
-use crate::rank::{unix_now, Match, Ranking};
+use crate::query::{first_key, APPLICATION_KEY};
+use crate::rank::{best_score, unix_now, Match, MatchClass, Ranking};
 use crate::{
-    build_glob, compare_names, contains_glob_meta, fold, fold_eq, is_under, normalize_extensions,
-    normalize_path, parse_attribute_filter, parse_date_filter, parse_kind, parse_size_filter,
-    trigram_keys, validate_query, Entry, EntryKind, PathFilter, SearchRequest,
+    build_glob, compare_names, contains_glob_meta, fold, fold_chars, fold_eq, is_under,
+    normalize_extensions, normalize_path, parse_attribute_filter, parse_date_filter, parse_kind,
+    parse_size_filter, trigram_keys, validate_query, Entry, EntryKind, PathFilter, SearchRequest,
 };
 use anyhow::Result;
 
 const ENOUGH_CANDIDATES: usize = 32;
 
+const MAX_TIER_SHARE: usize = 4;
+
+struct Filters<'r> {
+    case_sensitive: bool,
+    kind: Option<EntryKind>,
+    size: Option<NumericFilter>,
+    created: Option<DateFilter>,
+    modified: Option<DateFilter>,
+    attributes: Vec<AttributeFilter>,
+    extensions: Vec<String>,
+    path: Option<PathFilter>,
+    under_node: Option<u32>,
+    under_text: Option<&'r str>,
+    hidden: Vec<u32>,
+    stems: Option<StemFilter>,
+}
+
+#[derive(Default)]
+struct Scratch {
+    path: String,
+    text: String,
+    chain: Vec<u32>,
+}
+
+enum Settled {
+    Above(i32),
+    Typos,
+}
+
+impl Settled {
+    fn holds(&self, ranking: &Ranking<'_>) -> bool {
+        match self {
+            Self::Above(bound) => ranking.settled_above(*bound),
+            Self::Typos => !ranking.typos_can_enter(),
+        }
+    }
+}
+
+struct Tiers<'c> {
+    first: Vec<u32>,
+    rest: Option<&'c [u32]>,
+    settled: Settled,
+    rest_stems: Option<StemFilter>,
+}
+
+struct Pass<'i, 'q> {
+    index: &'i SearchIndex,
+    filters: &'q Filters<'q>,
+    matcher: &'q NameMatcher,
+    ranking: Option<Ranking<'q>>,
+    matched: Vec<(u32, usize)>,
+    stop_at: Option<usize>,
+    scratch: Scratch,
+}
+
+impl Pass<'_, '_> {
+    fn walk(&mut self, ids: impl Iterator<Item = u32>, settled: Option<&Settled>) {
+        for id in ids {
+            if self
+                .stop_at
+                .is_some_and(|limit| self.matched.len() >= limit)
+            {
+                break;
+            }
+            if let (Some(settled), Some(ranking)) = (settled, &self.ranking) {
+                if settled.holds(ranking) {
+                    break;
+                }
+            }
+            self.visit(id);
+        }
+    }
+
+    #[inline(always)]
+    fn visit(&mut self, id: u32) {
+        let index = self.index;
+        let typos = self.ranking.as_ref().is_none_or(Ranking::typos_can_enter);
+        let Some((found, node)) =
+            index.verify(id, self.filters, self.matcher, typos, &mut self.scratch)
+        else {
+            return;
+        };
+        match &mut self.ranking {
+            Some(ranking) => ranking.offer(found, || index.ancestor_names(node)),
+            None => self.matched.push((id, found.distance)),
+        }
+    }
+}
+
 impl SearchIndex {
     pub fn search(&self, request: &SearchRequest) -> Result<Vec<Entry>> {
+        self.search_at(request, unix_now())
+    }
+
+    pub(crate) fn search_at(&self, request: &SearchRequest, now: i64) -> Result<Vec<Entry>> {
         validate_query(request)?;
-        let kind = parse_kind(&request.kind)?;
-        let size = request.size.as_deref().map(parse_size_filter).transpose()?;
-        let created = request
-            .created
-            .as_deref()
-            .map(parse_date_filter)
-            .transpose()?;
-        let modified = request
-            .modified
-            .as_deref()
-            .map(parse_date_filter)
-            .transpose()?;
-        let attribute_filters = request
-            .attributes
-            .iter()
-            .map(|value| parse_attribute_filter(value))
-            .collect::<Result<Vec<_>>>()?;
-        let extensions = normalize_extensions(&request.extensions, request.case_sensitive);
-        let path_filter = request
-            .path
-            .as_deref()
-            .map(|pattern| -> Result<PathFilter> {
-                let pattern = normalize_path(pattern);
-                if contains_glob_meta(&pattern) {
-                    Ok(PathFilter::Glob(build_glob(
-                        &pattern,
-                        request.case_sensitive,
-                    )?))
-                } else {
-                    let pattern = if request.case_sensitive {
-                        pattern
-                    } else {
-                        fold(&pattern)
-                    };
-                    Ok(PathFilter::Substring(pattern))
-                }
-            })
-            .transpose()?;
-        let under = request.under.as_deref();
-        let hidden: Vec<u32> = self
-            .hidden
-            .iter()
-            .filter_map(|path| self.find_node(path))
-            .collect();
-        let under_node = match under {
-            Some(root) if !request.case_sensitive => match self.find_node(root) {
-                Some(node) => Some(node),
-                None => return Ok(Vec::new()),
-            },
-            _ => None,
+        let Some(mut filters) = self.filters(request)? else {
+            return Ok(Vec::new());
         };
-        let under_text = under.filter(|_| request.case_sensitive);
-
         let (matcher, required) = NameMatcher::compile(request)?;
-        let admitted = matcher.as_fuzzy().and_then(|fuzzy| fuzzy.stem_filter());
+        filters.stems = matcher.as_fuzzy().and_then(|fuzzy| fuzzy.stem_filter());
 
-        let candidates = if let Some(fuzzy) = matcher.as_fuzzy() {
-            self.fuzzy_candidates(&fuzzy.folded_query(), fuzzy.max_edits())
-        } else if let Some(fuzzy) = matcher.tolerance() {
-            self.fuzzy_candidates(&fuzzy.folded_query(), fuzzy.max_edits())
-                .and_then(|near| {
-                    let contained = self.required_candidates(&required)?;
-                    Some(merge_sorted(&contained, &near))
-                })
+        let near = matcher
+            .as_fuzzy()
+            .or_else(|| matcher.tolerance())
+            .and_then(|fuzzy| self.fuzzy_candidates(&fuzzy.folded_query(), fuzzy.max_edits()));
+        let narrowed = near.is_some();
+        let candidates = if matcher.as_fuzzy().is_some() {
+            near
+        } else if matcher.tolerance().is_some() {
+            near.and_then(|near| {
+                let contained = self.required_candidates(&required)?;
+                Some(merge_sorted(&contained, &near))
+            })
         } else {
             self.required_candidates(&required)
         };
         let candidates = match candidates {
-            None if !extensions.is_empty() => {
-                self.required_candidates(&Required::extensions(&extensions))
+            None if !filters.extensions.is_empty() => {
+                self.required_candidates(&Required::extensions(&filters.extensions))
             }
             other => other,
         };
-        let mut listed;
-        let mut every;
-        let candidates: &mut dyn Iterator<Item = u32> = match &candidates {
-            Some(list) => {
-                listed = list.iter().copied();
-                &mut listed
-            }
-            None => {
-                every = 0..self.slots.len() as u32;
-                &mut every
-            }
-        };
 
-        let stop_at = if request.fuzzy || request.rank {
-            None
-        } else {
-            request.limit
-        };
-        let mut ranking = request
-            .rank
-            .then(|| Ranking::new(&matcher, request.limit, unix_now()));
-        let mut path = String::new();
-        let mut scratch = String::new();
-        let mut chain = Vec::new();
-        let mut matched: Vec<(u32, usize)> = Vec::new();
-        for id in candidates {
-            if stop_at.is_some_and(|limit| matched.len() >= limit) {
-                break;
-            }
-            if let Some(filter) = &admitted {
-                if !filter.admits(self.signatures[id as usize]) {
-                    continue;
-                }
-            }
-            let slot = self.slots[id as usize];
-            if slot.node == NONE {
-                continue;
-            }
-            if hidden.iter().any(|&root| self.is_within(slot.node, root)) {
-                continue;
-            }
-            let is_dir = self.nodes[slot.node as usize].flags & DIRECTORY != 0;
-            if let Some(kind) = kind {
-                if (kind == EntryKind::Directory) != is_dir {
-                    continue;
-                }
-            }
-            if let Some(filter) = size {
-                if slot.size == UNKNOWN_SIZE || !filter.matches(slot.size as f64) {
-                    continue;
-                }
-            }
-            if let Some(filter) = created {
-                if slot.created == UNKNOWN_TIME || !filter.matches(slot.created) {
-                    continue;
-                }
-            }
-            if let Some(filter) = modified {
-                if slot.modified == UNKNOWN_TIME || !filter.matches(slot.modified) {
-                    continue;
-                }
-            }
-            if let Some(root) = under_node {
-                if !self.is_within(slot.node, root) {
-                    continue;
-                }
-            }
-            let name = self.entry_name(id);
-            if !attribute_filters
-                .iter()
-                .all(|filter| filter.matches(slot.attributes, is_dir, name))
-            {
-                continue;
-            }
-            if !extensions.is_empty() {
-                let extension = extension_of(name);
-                let allowed = |allowed: &String| {
-                    if request.case_sensitive {
-                        allowed == extension
-                    } else {
-                        fold_eq(allowed, extension)
-                    }
-                };
-                if !extensions.iter().any(allowed) {
-                    continue;
-                }
-            }
-            let signature = self.signatures[id as usize];
-            let typos = ranking.as_ref().is_none_or(Ranking::typos_can_enter);
-            let Some(distance) = matcher.distance_with(name, Some(signature), typos, &mut scratch)
-            else {
-                continue;
-            };
-            if path_filter.is_some() || under_text.is_some() {
-                self.write_path(slot.node, &mut path, &mut chain);
-                if let Some(filter) = &path_filter {
-                    if !filter.matches(&path, request.case_sensitive, &mut scratch) {
-                        continue;
-                    }
-                }
-                if let Some(root) = under_text {
-                    if !is_under(&path, root, true) {
-                        continue;
-                    }
-                }
-            }
-            if let Some(ranking) = &mut ranking {
-                ranking.offer(
-                    Match {
-                        slot: id,
-                        name,
-                        is_dir,
-                        attributes: slot.attributes,
-                        modified: (slot.modified != UNKNOWN_TIME).then_some(slot.modified),
-                        distance,
-                        parent: self.nodes[slot.node as usize].parent,
-                    },
-                    || self.ancestor_names(slot.node),
-                );
+        let mut pass = Pass {
+            index: self,
+            filters: &filters,
+            matcher: &matcher,
+            ranking: request
+                .rank
+                .then(|| Ranking::new(&matcher, request.limit, now)),
+            matched: Vec::new(),
+            stop_at: if request.fuzzy || request.rank {
+                None
             } else {
-                matched.push((id, distance));
-            }
+                request.limit
+            },
+            scratch: Scratch::default(),
+        };
+        let tiers = if request.rank {
+            self.tiers(
+                &matcher,
+                &required,
+                candidates.as_deref(),
+                narrowed,
+                filters.kind == Some(EntryKind::Directory),
+            )
+        } else {
+            None
+        };
+        match (tiers, &candidates) {
+            (Some(tiers), _) => self.walk_tiers(&mut pass, tiers),
+            (None, Some(list)) => pass.walk(list.iter().copied(), None),
+            (None, None) => pass.walk(0..self.slots.len() as u32, None),
         }
 
+        let Pass {
+            ranking,
+            matched,
+            mut scratch,
+            ..
+        } = pass;
+        let chain = &mut scratch.chain;
         if let Some(ranking) = ranking {
-            return Ok(ranking.finish(|id| self.entry(id, &mut chain)));
+            return Ok(ranking.finish(|id| self.entry(id, chain)));
         }
         let mut results: Vec<Entry> = if request.fuzzy {
             let mut ranked: Vec<_> = matched
                 .into_iter()
-                .map(|(id, distance)| (distance, id, self.entry(id, &mut chain)))
+                .map(|(id, distance)| (distance, id, self.entry(id, chain)))
                 .collect();
             ranked.sort_by(
                 |(left_distance, left_id, left), (right_distance, right_id, right)| {
@@ -232,7 +197,7 @@ impl SearchIndex {
         } else {
             matched
                 .into_iter()
-                .map(|(id, _)| self.entry(id, &mut chain))
+                .map(|(id, _)| self.entry(id, chain))
                 .collect()
         };
         if let Some(limit) = request.limit {
@@ -241,13 +206,253 @@ impl SearchIndex {
         Ok(results)
     }
 
+    fn filters<'r>(&self, request: &'r SearchRequest) -> Result<Option<Filters<'r>>> {
+        let date = |value: &Option<String>| value.as_deref().map(parse_date_filter).transpose();
+        let path = request
+            .path
+            .as_deref()
+            .map(|pattern| -> Result<PathFilter> {
+                let pattern = normalize_path(pattern);
+                if contains_glob_meta(&pattern) {
+                    Ok(PathFilter::Glob(build_glob(
+                        &pattern,
+                        request.case_sensitive,
+                    )?))
+                } else if request.case_sensitive {
+                    Ok(PathFilter::Substring(pattern))
+                } else {
+                    Ok(PathFilter::Substring(fold(&pattern)))
+                }
+            })
+            .transpose()?;
+        let under = request.under.as_deref();
+        let under_node = match under {
+            Some(root) if !request.case_sensitive => match self.find_node(root) {
+                Some(node) => Some(node),
+                None => return Ok(None),
+            },
+            _ => None,
+        };
+        Ok(Some(Filters {
+            case_sensitive: request.case_sensitive,
+            kind: parse_kind(&request.kind)?,
+            size: request.size.as_deref().map(parse_size_filter).transpose()?,
+            created: date(&request.created)?,
+            modified: date(&request.modified)?,
+            attributes: request
+                .attributes
+                .iter()
+                .map(|value| parse_attribute_filter(value))
+                .collect::<Result<Vec<_>>>()?,
+            extensions: normalize_extensions(&request.extensions, request.case_sensitive),
+            path,
+            under_node,
+            under_text: under.filter(|_| request.case_sensitive),
+            hidden: self
+                .hidden
+                .iter()
+                .filter_map(|path| self.find_node(path))
+                .collect(),
+            stems: None,
+        }))
+    }
+
+    // Called once per record: as a call, it made a full pass about 7 % slower.
+    #[inline(always)]
+    fn verify<'i>(
+        &'i self,
+        id: u32,
+        filters: &Filters<'_>,
+        matcher: &NameMatcher,
+        typos: bool,
+        scratch: &mut Scratch,
+    ) -> Option<(Match<'i>, u32)> {
+        if filters
+            .stems
+            .as_ref()
+            .is_some_and(|filter| !filter.admits(self.signatures[id as usize]))
+        {
+            return None;
+        }
+        let slot = self.slots[id as usize];
+        if slot.node == NONE
+            || filters
+                .hidden
+                .iter()
+                .any(|&root| self.is_within(slot.node, root))
+        {
+            return None;
+        }
+        let is_dir = self.nodes[slot.node as usize].flags & DIRECTORY != 0;
+        if filters
+            .kind
+            .is_some_and(|kind| (kind == EntryKind::Directory) != is_dir)
+        {
+            return None;
+        }
+        if filters
+            .size
+            .is_some_and(|filter| slot.size == UNKNOWN_SIZE || !filter.matches(slot.size as f64))
+        {
+            return None;
+        }
+        let outside = |filter: Option<DateFilter>, time: i64| {
+            filter.is_some_and(|filter| time == UNKNOWN_TIME || !filter.matches(time))
+        };
+        if outside(filters.created, slot.created) || outside(filters.modified, slot.modified) {
+            return None;
+        }
+        if filters
+            .under_node
+            .is_some_and(|root| !self.is_within(slot.node, root))
+        {
+            return None;
+        }
+        let name = self.entry_name(id);
+        if !filters
+            .attributes
+            .iter()
+            .all(|filter| filter.matches(slot.attributes, is_dir, name))
+        {
+            return None;
+        }
+        if !filters.extensions.is_empty() {
+            let extension = extension_of(name);
+            let allowed = |allowed: &String| {
+                if filters.case_sensitive {
+                    allowed == extension
+                } else {
+                    fold_eq(allowed, extension)
+                }
+            };
+            if !filters.extensions.iter().any(allowed) {
+                return None;
+            }
+        }
+        let signature = self.signatures[id as usize];
+        let distance = matcher.distance_with(name, Some(signature), typos, &mut scratch.text)?;
+        if filters.path.is_some() || filters.under_text.is_some() {
+            self.write_path(slot.node, &mut scratch.path, &mut scratch.chain);
+            if let Some(filter) = &filters.path {
+                if !filter.matches(&scratch.path, filters.case_sensitive, &mut scratch.text) {
+                    return None;
+                }
+            }
+            if let Some(root) = filters.under_text {
+                if !is_under(&scratch.path, root, true) {
+                    return None;
+                }
+            }
+        }
+        let found = Match {
+            slot: id,
+            name,
+            is_dir,
+            attributes: slot.attributes,
+            modified: (slot.modified != UNKNOWN_TIME).then_some(slot.modified),
+            distance,
+            parent: self.nodes[slot.node as usize].parent,
+        };
+        Some((found, slot.node))
+    }
+
+    fn tiers<'c>(
+        &self,
+        matcher: &NameMatcher,
+        required: &Required,
+        candidates: Option<&'c [u32]>,
+        near: bool,
+        folders: bool,
+    ) -> Option<Tiers<'c>> {
+        if let Some(fuzzy) = matcher.tolerance() {
+            let rarest = required
+                .grams
+                .iter()
+                .map(|gram| self.listed_len(*gram))
+                .min();
+            if near || !self.worth_a_tier(rarest?) {
+                return None;
+            }
+            return Some(Tiers {
+                first: self.required_candidates(required)?,
+                rest: candidates,
+                settled: Settled::Typos,
+                rest_stems: fuzzy.stem_filter(),
+            });
+        }
+        let (first, settled) = match matcher.literal() {
+            Some((query, _)) if required.grams.is_empty() => {
+                let key = first_key(fold_chars(query).next()?);
+                if !self.worth_a_tier(self.listed_len(key)) {
+                    return None;
+                }
+                let initial = self.listed(key);
+                let first = if folders {
+                    initial
+                } else {
+                    merge_sorted(&initial, &self.listed(APPLICATION_KEY))
+                };
+                (first, best_score(MatchClass::WordStart, false))
+            }
+            Some(_) => return None,
+            None if matcher.as_fuzzy().is_none() && !folders => (
+                self.listed(APPLICATION_KEY),
+                best_score(MatchClass::Substring, false),
+            ),
+            None => return None,
+        };
+        let first = match candidates {
+            Some(list) => intersect_sorted(list, &first),
+            None => first,
+        };
+        Some(Tiers {
+            first,
+            rest: candidates,
+            settled: Settled::Above(settled),
+            rest_stems: None,
+        })
+    }
+
+    fn walk_tiers(&self, pass: &mut Pass<'_, '_>, tiers: Tiers<'_>) {
+        pass.walk(tiers.first.iter().copied(), None);
+        let first = &tiers.first;
+        let stems = tiers.rest_stems.as_ref();
+        let admitted =
+            |id: &u32| stems.is_none_or(|filter| filter.admits(self.signatures[*id as usize]));
+        match &tiers.rest {
+            Some(rest) => pass.walk(
+                without(rest.iter().copied(), first).filter(admitted),
+                Some(&tiers.settled),
+            ),
+            None => pass.walk(
+                without(0..self.slots.len() as u32, first).filter(admitted),
+                Some(&tiers.settled),
+            ),
+        }
+    }
+
+    fn worth_a_tier(&self, length: usize) -> bool {
+        length.saturating_mul(MAX_TIER_SHARE) <= self.slots.len()
+    }
+
+    fn listed_len(&self, key: u64) -> usize {
+        self.trigrams.get(&key).map_or(0, Postings::len)
+    }
+
+    fn listed(&self, key: u64) -> Vec<u32> {
+        self.trigrams
+            .get(&key)
+            .map_or_else(Vec::new, |list| list.iter().collect())
+    }
+
     fn required_candidates(&self, required: &Required) -> Option<Vec<u32>> {
-        let mut candidates = if required.grams.is_empty() {
+        let keys = required.keys().count();
+        let mut candidates = if keys == 0 {
             None
         } else {
-            let mut lists = Vec::with_capacity(required.grams.len());
-            for gram in &required.grams {
-                match self.trigrams.get(gram) {
+            let mut lists = Vec::with_capacity(keys);
+            for key in required.keys() {
+                match self.trigrams.get(key) {
                     Some(list) => lists.push(list),
                     None => return Some(Vec::new()),
                 }
@@ -308,6 +513,19 @@ impl SearchIndex {
                 .collect(),
         )
     }
+}
+
+fn without<'a>(
+    ids: impl Iterator<Item = u32> + 'a,
+    skipped: &'a [u32],
+) -> impl Iterator<Item = u32> + 'a {
+    let mut next = 0;
+    ids.filter(move |&id| {
+        while skipped.get(next).is_some_and(|&skip| skip < id) {
+            next += 1;
+        }
+        skipped.get(next) != Some(&id)
+    })
 }
 
 fn merge_sorted(left: &[u32], right: &[u32]) -> Vec<u32> {

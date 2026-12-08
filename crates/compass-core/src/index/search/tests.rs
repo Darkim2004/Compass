@@ -456,3 +456,292 @@ fn ranked_results_equal_a_full_score_and_sort_of_every_match() {
         }
     }
 }
+
+const NOW: i64 = 1_800_000_000;
+
+fn every_match(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
+    let (matcher, _) = crate::matcher::NameMatcher::compile(request).unwrap();
+    let kind = crate::parse_kind(&request.kind).unwrap();
+    let hidden: Vec<u32> = index
+        .hidden
+        .iter()
+        .filter_map(|path| index.find_node(path))
+        .collect();
+    let mut ranking = crate::rank::Ranking::new(&matcher, None, NOW);
+    let mut listed = Vec::new();
+    let mut scratch = String::new();
+    for (id, slot) in index.slots.iter().enumerate() {
+        if slot.node == NONE || hidden.iter().any(|&root| index.is_within(slot.node, root)) {
+            continue;
+        }
+        let id = id as u32;
+        let is_dir = index.nodes[slot.node as usize].flags & crate::index::DIRECTORY != 0;
+        if kind.is_some_and(|kind| (kind == crate::EntryKind::Directory) != is_dir) {
+            continue;
+        }
+        let name = index.entry_name(id);
+        let extension = crate::matcher::extension_of(name);
+        if !request.extensions.is_empty()
+            && !request.extensions.iter().any(|allowed| {
+                if request.case_sensitive {
+                    allowed == extension
+                } else {
+                    crate::fold_eq(allowed, extension)
+                }
+            })
+        {
+            continue;
+        }
+        let Some(distance) = matcher.distance_with(name, None, true, &mut scratch) else {
+            continue;
+        };
+        listed.push(id);
+        ranking.offer(
+            crate::rank::Match {
+                slot: id,
+                name,
+                is_dir,
+                attributes: slot.attributes,
+                modified: (slot.modified != crate::index::UNKNOWN_TIME).then_some(slot.modified),
+                distance,
+                parent: index.nodes[slot.node as usize].parent,
+            },
+            || index.ancestor_names(slot.node),
+        );
+    }
+    let mut found: Vec<String> = if request.rank {
+        ranking
+            .finish(|id| index.entry(id, &mut Vec::new()))
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect()
+    } else {
+        listed
+            .into_iter()
+            .map(|id| index.entry(id, &mut Vec::new()).path)
+            .collect()
+    };
+    if let Some(limit) = request.limit {
+        found.truncate(limit);
+    }
+    found
+}
+
+fn searched(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
+    index
+        .search_at(request, NOW)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect()
+}
+
+#[test]
+fn a_match_in_two_tiers_is_offered_once() {
+    let index = SearchIndex::new(vec![
+        record("C:\\a.exe"),
+        record("C:\\a.txt"),
+        record("C:\\x\\ba.txt"),
+    ]);
+    let request = SearchRequest {
+        query: Some("a".into()),
+        rank: true,
+        limit: Some(2),
+        ..Default::default()
+    };
+    assert_eq!(searched(&index, &request), ["C:\\a.exe", "C:\\a.txt"]);
+}
+
+fn random_index(seed: u64) -> SearchIndex {
+    const FOLDERS: [&str; 12] = [
+        "Windows",
+        "WinSxS",
+        "Start Menu",
+        "Programs",
+        "AppData",
+        "node_modules",
+        "Docs",
+        "x",
+        "Ab",
+        "İnfo",
+        "ς",
+        "Temp",
+    ];
+    const NAMES: [&str; 34] = [
+        "a.exe",
+        "A.txt",
+        "Alpha.lnk",
+        "alpha",
+        "beta",
+        "ab.c",
+        "Ab.H",
+        "x\u{130}",
+        "\u{130}x",
+        "fooBar.txt",
+        "Foo E.exe",
+        "e",
+        "E.lnk",
+        "report.pdf",
+        "Report Q3.docx",
+        "x.p",
+        "notes.",
+        "\u{3c2}.txt",
+        "qz",
+        "1.log",
+        "setup.exe",
+        "Setup.lnk",
+        "reprot.txt",
+        "alpah.exe",
+        "beat.lnk",
+        "data",
+        "zeta.p",
+        "x]",
+        "a,b",
+        "b}",
+        "Notes.txt",
+        "my app.appref-ms",
+        "dir.exe",
+        "Q",
+    ];
+    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let mut seen = std::collections::HashSet::new();
+    let mut records = vec![Entry {
+        is_dir: true,
+        ..record("C:\\")
+    }];
+    records[0].name = "C:\\".into();
+    seen.insert(fold("C:\\"));
+    while records.len() < 900 {
+        let mut path = String::from("C:");
+        for _ in 0..random.next() % 6 {
+            path.push('\\');
+            path.push_str(random.pick(&FOLDERS));
+        }
+        path.push('\\');
+        path.push_str(random.pick(&NAMES));
+        if random.next().is_multiple_of(2) {
+            path.push_str(&format!("{}", random.next() % 9));
+        }
+        if !seen.insert(fold(&path)) {
+            continue;
+        }
+        let flags = random.next();
+        records.push(Entry {
+            attributes: if flags.is_multiple_of(7) {
+                crate::attribute::HIDDEN
+            } else {
+                0
+            },
+            modified: match flags / 7 % 4 {
+                0 => None,
+                1 => Some(NOW - 3 * 86_400),
+                2 => Some(NOW - 400 * 86_400),
+                _ => Some(NOW + 1_000),
+            },
+            is_dir: (flags / 28).is_multiple_of(5),
+            ..record(&path)
+        });
+    }
+    let mut index = SearchIndex::new(records.clone());
+    let doomed: Vec<String> = records
+        .iter()
+        .skip(1)
+        .filter(|_| random.next().is_multiple_of(3))
+        .map(|entry| entry.path.clone())
+        .collect();
+    index.apply_changes(Vec::new(), &doomed);
+    let mut respelled = Vec::new();
+    for entry in records.iter().skip(1) {
+        let choice = random.next();
+        if !choice.is_multiple_of(4) {
+            continue;
+        }
+        let path = if (choice / 4).is_multiple_of(2) {
+            entry.path.to_uppercase()
+        } else {
+            entry.path.to_lowercase()
+        };
+        respelled.push(Entry {
+            name: path.rsplit('\\').next().unwrap().to_owned(),
+            path,
+            ..entry.clone()
+        });
+    }
+    index.apply_changes(respelled, &[]);
+    if seed.is_multiple_of(2) {
+        index.hide("C:\\x");
+    }
+    index
+}
+
+#[test]
+fn results_equal_an_exhaustive_walk_of_every_record() {
+    let literals = [
+        "a", "e", "x", "q", "1", "\u{130}", "ab", "qz", "AB", "", "alpha", "alpah", "report",
+        "repotr", "notes", "beta", "setup", "fooBar", "foo e",
+    ];
+    let globs = [
+        "*",
+        "*.p",
+        "*.",
+        "a*",
+        "*[ab]",
+        "*.{c,h}",
+        "**/",
+        "*:/",
+        "*\u{130}",
+        "x*",
+        "*.exe",
+        "*e",
+        "*]",
+        "a,b*",
+        "C*",
+        "*.{exe,lnk}",
+        "?",
+    ];
+    for seed in 1..=4u64 {
+        let index = random_index(seed);
+        let mut checked = 0;
+        for (query, glob) in literals
+            .iter()
+            .map(|query| (*query, false))
+            .chain(globs.iter().map(|query| (*query, true)))
+        {
+            for case_sensitive in [false, true] {
+                for (fuzzy, rank) in [(false, true), (true, true), (false, false)] {
+                    if fuzzy && (glob || query.is_empty()) {
+                        continue;
+                    }
+                    for kind in ["any", "file", "dir"] {
+                        for extensions in [vec![], vec!["exe".to_owned()]] {
+                            let mut request = SearchRequest {
+                                query: Some(query.into()),
+                                case_sensitive,
+                                fuzzy,
+                                rank,
+                                kind: kind.into(),
+                                extensions,
+                                limit: None,
+                                ..Default::default()
+                            };
+                            let all = every_match(&index, &request);
+                            for limit in
+                                [Some(0), Some(1), Some(2), Some(3), Some(10), Some(50), None]
+                            {
+                                request.limit = limit;
+                                let expected = &all[..limit.unwrap_or(all.len()).min(all.len())];
+                                assert_eq!(
+                                    searched(&index, &request),
+                                    expected,
+                                    "seed {seed}, {request:?}"
+                                );
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 1000);
+    }
+}
