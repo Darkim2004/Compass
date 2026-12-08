@@ -1,0 +1,40 @@
+use crate::query_syntax::{FlagView, View};
+use crate::search::{Row, SearchReply, ServiceReply};
+use crate::settings::ForcedTheme;
+use compass_core::{Condition, Severity};
+use ts_rs::{Config, TS};
+
+pub const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ui/src/bindings.ts");
+pub const UPDATE_VARIABLE: &str = "UPDATE_BINDINGS";
+
+const HEADER: &str = "\
+// Generated from the launcher's Rust payload types by the compass-ui test `bindings`: do not edit.
+// To regenerate, on Windows: $env:UPDATE_BINDINGS = \"1\"; cargo test -p compass-ui bindings; Remove-Item Env:UPDATE_BINDINGS
+";
+
+pub fn render() -> String {
+    let config = Config::new().with_large_int("number");
+    let [appearance, window_view] = crate::shell::payload_declarations(&config);
+    let declarations = [
+        Severity::decl(&config),
+        Condition::decl(&config),
+        Row::decl(&config),
+        SearchReply::decl(&config),
+        ServiceReply::decl(&config),
+        FlagView::decl(&config),
+        View::decl(&config),
+        ForcedTheme::decl(&config),
+        appearance,
+        window_view,
+    ];
+    let mut text = HEADER.to_owned();
+    for declaration in declarations {
+        text.push_str("\nexport ");
+        text.push_str(&declaration);
+        text.push('\n');
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests;

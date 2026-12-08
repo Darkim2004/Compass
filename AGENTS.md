@@ -252,6 +252,9 @@ User decisions (2026-11-24):
   flag and these codes across versions.
 
 **Launcher** ([the launcher](docs/architecture/compass-ui.md)).
+- The payload types between Rust and the page are declared in Rust only and
+  generated into `ui/src/bindings.ts`, which a Windows test checks; never
+  edit it by hand (regenerate: DEVELOPMENT.md §8). ts-rs stays test-only.
 - `ui/src/search.ts` is a pure state machine with no React, Tauri or DOM
   import; `store.ts` runs its effects. Behaviour changes go there, with a
   scenario in `ui/scripts/check-search.ts`.

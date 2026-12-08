@@ -21,10 +21,11 @@ import {
   wantsProbe,
   wantsRetry,
   type Effect,
+  type Reply,
   type SearchEvent,
   type SearchState,
 } from '../src/search.ts'
-import type { Entry, FlagView, ParseView, SearchReply } from '../src/types.ts'
+import type { Entry, FlagView, ParseView } from '../src/types.ts'
 import { parentPath, splitForEllipsis } from '../src/paths.ts'
 
 const entry = (path: string, attributes = 0): Entry => ({
@@ -35,7 +36,15 @@ const entry = (path: string, attributes = 0): Entry => ({
   modified: null,
 })
 
-type Body = SearchReply extends infer R ? (R extends unknown ? Omit<R, 'seq'> : never) : never
+type Body = Reply extends infer R ? (R extends unknown ? Omit<R, 'seq'> : never) : never
+
+const FAILED = {
+  invalid: { status: 'invalid', message: 'x', severity: 'error', code: 'query.invalid' },
+  not_running: { status: 'not_running', message: 'x', severity: 'fatal', code: 'service.not_running' },
+  not_responding: { status: 'not_responding', message: 'x', severity: 'fatal', code: 'service.not_responding' },
+  failed: { status: 'failed', message: 'x', severity: 'error', code: 'service.error' },
+} as const satisfies Record<string, Body>
+const HOST_FAILED: Body = { status: 'failed', message: 'x' }
 
 function plainParse(full: string): ParseView {
   const key = full.trim()
@@ -358,10 +367,11 @@ scenario('retry is wanted for incomplete or unreachable replies only, while visi
   const wanted: Array<[Body, boolean]> = [
     [{ status: 'ok', entries: [entry(A[0])], complete: false, warnings: ['scan running'] }, true],
     [{ status: 'ok', entries: [entry(A[0])], complete: true, warnings: [] }, false],
-    [{ status: 'not_running', message: 'x' }, true],
-    [{ status: 'not_responding', message: 'x' }, true],
-    [{ status: 'failed', message: 'x' }, true],
-    [{ status: 'invalid', message: 'x' }, false],
+    [FAILED.not_running, true],
+    [FAILED.not_responding, true],
+    [FAILED.failed, true],
+    [HOST_FAILED, true],
+    [FAILED.invalid, false],
   ]
   for (const [body, expected] of wanted) {
     const d = new Driver()
@@ -460,10 +470,10 @@ scenario('indexing and an unreachable service keep the one-second retry', () => 
 
   for (const status of ['not_running', 'not_responding', 'failed'] as const) {
     d.retry()
-    d.reply(d.seq, { status, message: 'x' })
+    d.reply(d.seq, FAILED[status])
     assert.equal(retryDelay(d.state), RETRY_MIN_MS, status)
     d.retry()
-    d.reply(d.seq, { status, message: 'x' })
+    d.reply(d.seq, FAILED[status])
     assert.equal(retryDelay(d.state), RETRY_MIN_MS, `${status}, again`)
   }
   d.retry()
@@ -601,11 +611,12 @@ scenario('a fatal failure is told by its severity: refused is fatal, a service e
   d.reply(d.seq, { status: 'failed', message: 'oops', severity: 'error', code: 'service.error' })
   assert.equal(viewOf(d.state), 'results', 'the service answered')
   assert.deepEqual(notices(d.state), [{ kind: 'error', message: 'oops' }])
-  const old = new Driver()
-  old.send({ type: 'gate', session: old.state.session })
-  old.type('a')
-  old.reply(old.seq, { status: 'not_responding', message: 'late' })
-  assert.equal(old.state.service, 'down', 'a reply without severity: by its status')
+  const host = new Driver()
+  host.send({ type: 'gate', session: host.state.session })
+  host.type('a')
+  host.reply(host.seq, HOST_FAILED)
+  assert.equal(viewOf(host.state), 'results', 'a search the host could not take has no severity')
+  assert.equal(host.state.fatal, null)
 })
 
 scenario('down with a query that sends nothing: the probe keeps checking', () => {
@@ -756,10 +767,11 @@ scenario('a deferred Enter is dropped by each of its five causes', () => {
   assert.deepEqual(opens(d.ok(d.seq, AB)), [])
 
   const failures: Body[] = [
-    { status: 'invalid', message: 'x' },
-    { status: 'not_running', message: 'x' },
-    { status: 'not_responding', message: 'x' },
-    { status: 'failed', message: 'x' },
+    FAILED.invalid,
+    FAILED.not_running,
+    FAILED.not_responding,
+    FAILED.failed,
+    HOST_FAILED,
   ]
   for (const body of failures) {
     d = pending()

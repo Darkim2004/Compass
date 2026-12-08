@@ -141,6 +141,9 @@ Some paths select nothing: the root documents and `docs/` (but
 conditions table), the issue and pull request templates, `.gitignore`,
 `scripts/dev-env.ps1` and the manual window scripts (`ui/scripts/window/`). A
 documentation-only change runs `changes` and the gate only.
+`ui/src/bindings.ts`, generated from the launcher's Rust types, selects
+`compass-ui` as well as the page, so a change to it runs the test that checks
+it.
 
 Everything runs on a push to `main`, on the weekly scheduled run, on a manual
 run (Actions, CI, "Run workflow", on any branch), and when a pull request
@@ -305,7 +308,9 @@ npm run check-artwork             # the tray icons match their source; the app i
 `src/search.ts` and the row path helpers: stale replies, the deferred Enter,
 the selection rules, the retry. `check-icons.ts` needs the generated files
 (`npm run gen-icons`). The Rust side has its own unit tests in `compass-ui`
-(`cargo test -p compass-ui`). They never open programs, Explorer windows or
+(`cargo test -p compass-ui`); one of them checks that `src/bindings.ts`, the
+payload types generated from Rust, is up to date
+([checklist](#8-checklists-for-common-changes)). They never open programs, Explorer windows or
 the clipboard: the clipboard round trip is ignored because it would overwrite
 the clipboard, and two catalog tests are ignored because they read this
 machine's Start menu (`cargo test -p compass-ui live_ -- --ignored
@@ -766,6 +771,28 @@ These are printed to users and parsed by scripts. Update the [CLI reference tabl
 alongside the change. Missing optional fields deserialize as `None` (or a
 `#[serde(default)]` value, as `indexing` and `conditions` do), so additions are
 compatible.
+
+**Changing what the launcher's Rust sends to its page, or reads from it**
+
+The payload types are generated into `ui/src/bindings.ts` from the Rust types
+([between page and Rust](docs/architecture/compass-ui.md#between-page-and-rust)).
+
+1. Change the Rust type, then regenerate the file on Windows and commit it:
+
+   ```powershell
+   $env:UPDATE_BINDINGS = "1"; cargo test -p compass-ui bindings; Remove-Item Env:UPDATE_BINDINGS
+   ```
+
+   Without the variable, `cargo test -p compass-ui` fails while the committed
+   file differs. The test is Windows-only (the shell's types are), so on
+   Linux the filter passes with no test run.
+2. A new payload type goes into `bindings.rs`'s list (the shell's into
+   `shell::payload_declarations`), with `#[cfg_attr(test, derive(ts_rs::TS))]`.
+3. A field Serde omits needs `#[serde(default)]` beside its
+   `skip_serializing_if` (or `#[ts(optional)]` on an `Option`), and a custom
+   serializer or a `#[ts(...)]` override needs a test of its JSON in the
+   module's tests: the generator only reads the Serde attributes it knows.
+4. Run the page's checks (`npm run build`, `node scripts/check-search.ts`).
 
 **A new condition (something the service, CLI or launcher reports)**
 

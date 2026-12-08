@@ -22,7 +22,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   Windows GUI subsystem (no console). `layout`, `search`, `settings` and the
   catalog's pure parts have no Tauri or Windows types and compile everywhere,
   so their tests also run on Linux; `actions`, `shell`, `shell_icon`, `update` and
-  `catalog::discover` are `cfg(windows)`.
+  `catalog::discover` are `cfg(windows)`, and `bindings` (the page's payload
+  types, [between page and Rust](#between-page-and-rust)) is a Windows test
+  module.
 - `settings.rs` reads `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`,
   `limit`, `autostart`, `fuzzy`, `history`, `updates`), creates it with defaults when missing, takes
   the default for a missing or invalid field and returns a problem text for the
@@ -557,9 +559,26 @@ TypeScript and Tailwind v4, in the system's WebView2.
 
 ## Between page and Rust
 
-The payload types are `ui/src/types.ts` on the page and `shell.rs`, `shell/window.rs` and
-`search.rs` in Rust (the replies are serialized to exactly that shape; a test
-pins it). Commands report a failure by rejecting with a plain string.
+The payload types are declared once, in Rust (`search.rs`, `query_syntax.rs`,
+`settings.rs`, `shell.rs`, `shell/window.rs`, and `Condition` and `Severity`
+in `compass-core`), and generated into `ui/src/bindings.ts`, which the page
+reads through `types.ts`. The generation is a test: the types derive
+`ts_rs::TS` in test builds only (`compass-core` behind its `ts` feature, which
+only the launcher's dev-dependency turns on, so no product build compiles
+ts-rs), and `bindings.rs` renders them in a fixed order with an explicit
+`ts_rs::Config` (64-bit integers as `number`). Its test fails while the
+committed file differs, and writes it when `UPDATE_BINDINGS` is set (the
+command is in [DEVELOPMENT.md](../../DEVELOPMENT.md#8-checklists-for-common-changes)).
+The file is committed so that the page builds without Cargo, and CI runs the
+launcher's tests when it changes. ts-rs reads only the Serde attributes it
+knows: a field Serde omits has `#[serde(default)]` beside its
+`skip_serializing_if` so that it generates as optional, and the tests of
+`search.rs`, `query_syntax.rs` and `compass-core`'s conditions still check
+the actual JSON. Command and event names, and the commands' argument names,
+are plain strings on both sides (`api.ts`), checked by nothing. Commands
+report a failure by rejecting with a plain string; when a `search` call
+itself fails, the page makes its own `failed` reply without severity or
+code (`HostFailure` in `search.ts`), which is not fatal.
 
 | Name | Direction | Payload and meaning |
 | --- | --- | --- |

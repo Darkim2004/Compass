@@ -3,9 +3,12 @@
 The page keeps its logic out of the components: a pure state machine decides,
 a small store runs what it asks for, and the components only draw.
 
-- `types.ts` holds the payload types of the contract with Rust (`Appearance`,
-  `Entry`, `SearchReply`, `ServiceProbe`) and imports nothing, so the Node check scripts can
-  use it. An `Entry` has the full `path` with backslashes (a drive root is
+- `bindings.ts` holds the payload types of the contract with Rust
+  (`Appearance`, `Entry`, `SearchReply`, `ServiceProbe`, `ParseView`,
+  `WindowView`, ...), generated from the Rust types and never edited by hand
+  ([between page and Rust](compass-ui.md#between-page-and-rust)); `types.ts`
+  re-exports them and imports types only, so the Node check scripts can load
+  it. An `Entry` has the full `path` with backslashes (a drive root is
   `C:\`, its `name` `C:`), the Windows `attributes` bits (0x2 hidden, 0x4
   system) and `modified` in Unix seconds. `api.ts` wraps the commands and
   events with those types. Outside Tauri (plain `npm run dev` in a browser)

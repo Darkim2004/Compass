@@ -43,6 +43,11 @@ webview2-com = "0.39.1"
 # PNG encoding of the shell icons: the version Tauri's build uses.
 png = "0.18.1"
 
+[dev-dependencies]
+# The payload types the page reads, checked against ui/src/bindings.ts.
+compass-core = { path = "../compass-core", features = ["ts"] }
+ts-rs = "12"
+
 [target.'cfg(windows)'.dev-dependencies]
 # Signature checks of the update tests: the versions the updater builds.
 minisign-verify = "0.3"

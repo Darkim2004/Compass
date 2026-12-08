@@ -15,13 +15,14 @@ const START_MENU: &str = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Progr
 const REPLY_DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "Entry"))]
 pub struct Row {
     pub path: String,
     pub name: String,
     pub is_dir: bool,
     pub attributes: u32,
     pub modified: Option<i64>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub app: bool,
 }
 
@@ -149,6 +150,7 @@ pub fn merge(rows: Vec<Row>, catalog: &Catalog, scorer: &Scorer, limit: usize) -
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
     Ok {
@@ -224,6 +226,7 @@ impl Outcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SearchReply {
     pub seq: u64,
     #[serde(flatten)]
@@ -363,6 +366,7 @@ impl ServiceLog {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ServiceState {
     Ok,
@@ -374,6 +378,7 @@ pub enum ServiceState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ServiceProbe"))]
 pub struct ServiceReply {
     pub seq: u64,
     #[serde(flatten)]

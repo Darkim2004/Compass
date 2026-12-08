@@ -18,6 +18,7 @@ const WRY_BROWSER_ARGUMENTS: &str =
 const NO_GPU_ARGUMENTS: &str = "--disable-gpu";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub(super) enum WindowView {
     Bar,

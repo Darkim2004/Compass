@@ -625,6 +625,7 @@ pub fn used_values(parsed: &Parsed) -> Vec<(&'static str, String)> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ParseView"))]
 pub struct View {
     #[serde(flatten)]
     pub plan: ViewPlan,
@@ -634,6 +635,7 @@ pub struct View {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ViewPlan {
     Search { key: String },
@@ -643,6 +645,7 @@ pub enum ViewPlan {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FlagView {
     pub start: usize,
     pub end: usize,
