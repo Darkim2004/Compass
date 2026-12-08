@@ -441,7 +441,7 @@ fn live_resume_replays_what_changed_while_nothing_was_running() {
             recovery: &[],
         };
         Persistence::at(store_path.clone())
-            .replace_all(&read_index(&index), &mut journals, &notes)
+            .replace_all(&read_index(&index), &mut journals, &notes, &[])
             .unwrap();
     }
 
@@ -615,7 +615,7 @@ fn live_a_failed_journal_keeps_what_the_others_committed() {
             recovery: &[],
         };
         Persistence::at(store_path.clone())
-            .replace_all(&read_index(&index), &mut journals, &notes)
+            .replace_all(&read_index(&index), &mut journals, &notes, &[])
             .unwrap();
     }
     std::fs::write(root.join("after.txt"), "a").unwrap();

@@ -9,10 +9,11 @@ use crate::log;
 use anyhow::{anyhow, bail, Context, Result};
 use compass_core::condition::code;
 use compass_core::{
-    store_fault, Checkpoint, Condition, Entry, Kept, NameVisitor, Recovery, SearchIndex, Store,
-    VolumeChange, VolumeImage,
+    store_fault, Checkpoint, Condition, Entry, Kept, LeftOut, NameVisitor, Recovery, SearchIndex,
+    Store, VolumeChange, VolumeImage,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -317,9 +318,19 @@ impl Persistence {
         index: &SearchIndex,
         journals: &mut [VolumeJournal],
         notes: &Notes<'_>,
+        units: &[Unit],
     ) -> Result<()> {
         let corrupt_before = self.corrupt.is_some();
         self.release_followed(journals);
+        let followed: BTreeSet<String> = journals
+            .iter()
+            .map(|journal| VolumeJournal::volume_key(journal.volume()))
+            .collect();
+        let left_out_beside = |kept: &BTreeMap<String, KeptUnit>| {
+            left_out_roots(units, |key| {
+                followed.contains(key) || kept.contains_key(key)
+            })
+        };
         let names: Vec<_> = journals
             .iter()
             .map(|journal| move |visit: &mut NameVisitor<'_>| journal.names_in(index, visit))
@@ -333,13 +344,20 @@ impl Persistence {
             })
             .collect();
         let full_scan = notes.full_scan_unix.map(|time| time.to_string());
-        let save = |store: &mut Store, units: &UnitNotes, kept: &Kept<'_>| {
+        let save = |store: &mut Store, units: &UnitNotes, kept: &Kept<'_>, left_out: &[String]| {
             let units = encode_units(units);
             let mut meta = vec![(UNITS, units.as_str())];
             if let Some(full_scan) = &full_scan {
                 meta.push((FULL_SCAN, full_scan.as_str()));
             }
-            store.save_index_keeping(index, &volumes, &meta, notes.recovery, kept)
+            store.save_index_keeping(
+                index,
+                &volumes,
+                &meta,
+                notes.recovery,
+                kept,
+                &LeftOut { roots: left_out },
+            )
         };
         let mut merged = notes.units.clone();
         for key in self.kept.keys() {
@@ -361,14 +379,18 @@ impl Persistence {
             inside: &kept_inside,
             volumes: &kept_volumes,
         };
-        let mut result = self.store().and_then(|store| save(store, &merged, &kept));
+        let left_out = left_out_beside(&self.kept);
+        let mut result = self
+            .store()
+            .and_then(|store| save(store, &merged, &kept, &left_out));
         if let Err(error) = &result {
             if store_fault(error).is_some() {
                 merged = notes.units.clone();
-                result = self
-                    .replace_faulty_store(error)
-                    .and_then(|()| self.store())
-                    .and_then(|store| save(store, &merged, &Kept::default()));
+                result = self.replace_faulty_store(error).and_then(|()| {
+                    let left_out = left_out_beside(&self.kept);
+                    self.store()
+                        .and_then(|store| save(store, &merged, &Kept::default(), &left_out))
+                });
             }
         }
         match &result {
@@ -420,6 +442,22 @@ impl Persistence {
                 "cannot remove {key} from the store; will retry: {error:#}"
             )),
         }
+    }
+
+    fn left_out_units<'a>(&mut self, units: &'a [Unit], volumes: &[VolumeChange]) -> Vec<&'a Unit> {
+        let Ok(followed) = self.store().and_then(|store| store.volume_keys()) else {
+            return Vec::new();
+        };
+        units
+            .iter()
+            .filter(|unit| {
+                !followed.contains(&unit.key)
+                    && !volumes
+                        .iter()
+                        .any(|volume| volume.checkpoint.volume == unit.key)
+                    && !self.kept.contains_key(&unit.key)
+            })
+            .collect()
     }
 
     pub(super) fn parked_folder(&self) -> Option<PathBuf> {
@@ -662,7 +700,8 @@ impl Persistence {
         &mut self,
         shared: &SharedState,
         journals: &mut [VolumeJournal],
-        units: impl FnOnce(&State, &[VolumeJournal]) -> UnitNotes,
+        units: &[Unit],
+        notes_of: impl FnOnce(&State, &[VolumeJournal]) -> UnitNotes,
     ) {
         match &self.failing {
             Some(failing) if Instant::now() >= failing.retry_at => {}
@@ -671,14 +710,14 @@ impl Persistence {
         match shared.read() {
             Ok(state) => {
                 let recovery = state.recovery();
-                let units = units(&state, journals);
+                let unit_notes = notes_of(&state, journals);
                 let notes = Notes {
-                    units: &units,
+                    units: &unit_notes,
                     full_scan_unix: state.status().last_full_scan_unix,
                     recovery: &recovery,
                 };
                 let index = state.index();
-                let _ = self.replace_all(&index, journals, &notes);
+                let _ = self.replace_all(&index, journals, &notes, units);
             }
             Err(_) => return,
         }
@@ -803,18 +842,57 @@ pub(super) fn commit_delta(
             .iter_mut()
             .map(VolumeJournal::take_change)
             .collect();
-        let applied = persistence.store().and_then(|store| {
-            store.apply_checkpointed_with_recovery(
-                &delta.upserts,
-                &delta.removals,
-                &volumes,
-                meta,
-                &Recovery {
-                    add: &recovery,
-                    rescanned: &delta.rescanned,
-                },
+        let left_out = persistence.left_out_units(units, &volumes);
+        let stored = |path: &str| !left_out.iter().any(|unit| unit.contains(Path::new(path)));
+        let paths_stored = |paths: &[String]| -> Vec<String> {
+            paths.iter().filter(|path| stored(path)).cloned().collect()
+        };
+        let (upserts, removals, rescanned, recovery) = if left_out.is_empty() {
+            (
+                Cow::Borrowed(delta.upserts.as_slice()),
+                Cow::Borrowed(delta.removals.as_slice()),
+                Cow::Borrowed(delta.rescanned.as_slice()),
+                recovery,
             )
-        });
+        } else {
+            let mut recovery = recovery;
+            recovery.retain(|condition| condition.path.as_deref().is_none_or(stored));
+            (
+                Cow::Owned(
+                    delta
+                        .upserts
+                        .iter()
+                        .filter(|entry| stored(&entry.path))
+                        .cloned()
+                        .collect(),
+                ),
+                Cow::Owned(paths_stored(&delta.removals)),
+                Cow::Owned(paths_stored(&delta.rescanned)),
+                recovery,
+            )
+        };
+        let nothing_to_store = upserts.is_empty()
+            && removals.is_empty()
+            && rescanned.is_empty()
+            && recovery.is_empty()
+            && volumes.is_empty()
+            && meta.is_empty();
+        let applied = if nothing_to_store {
+            Ok(())
+        } else {
+            persistence.store().and_then(|store| {
+                store.apply_checkpointed_with_recovery(
+                    &upserts,
+                    &removals,
+                    &volumes,
+                    meta,
+                    &Recovery {
+                        add: &recovery,
+                        rescanned: &rescanned,
+                    },
+                )
+            })
+        };
         if applied.is_ok() && changed {
             persistence.units = Some(marked);
         }
@@ -860,6 +938,15 @@ pub(super) fn commit_delta(
     {
         persistence.units = Some(lifted);
     }
+}
+
+fn left_out_roots(units: &[Unit], stored: impl Fn(&str) -> bool) -> Vec<String> {
+    units
+        .iter()
+        .filter(|unit| !stored(&unit.key))
+        .flat_map(|unit| &unit.roots)
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn encode_units(units: &UnitNotes) -> String {

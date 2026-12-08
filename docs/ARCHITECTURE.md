@@ -198,6 +198,18 @@ own. Reading the journal from that position replays everything that
 changed since, whether the host was running or not, exactly as live replay
 does, so a start need not enumerate the MFT or list a single directory.
 
+**Only what a start can resume from is stored** (issue #106). A start resumes
+only a unit with a saved journal position, and parks only such a unit, so
+the store keeps entries and denied paths only of units it holds a journal
+position for (with something outstanding or not), and of the units it keeps
+as stored until a probe tells what became of them (`Persistence::keep`). A
+unit followed by a watcher alone (exFAT and FAT drives, NTFS volumes without
+a journal, every unit of the foreground host) is left out: only its note is
+saved, so its scans and changes write nothing else to `index.db`, and a store
+written before this loses its rows at the first whole save that leaves the
+unit out. Units are grouped by drive letter, so a stored unit and a left-out
+one never nest.
+
 **Only what is resumed is served** (user decision, 2026-11-28, issue #39).
 What the cache holds of a unit that is scanned at this start may be stale
 whatever its volume, since no journal says what changed while no host ran,

@@ -186,7 +186,9 @@ replay.
 **Persistence** ([the store](docs/architecture/compass-core.md#store-the-sqlite-cache)). The
 store is a cache: old schemas are rebuilt, never migrated. A journal batch
 commits entries, names, position and the renames under way there together
-(issue #96). Raise `SCHEMA_VERSION` for a
+(issue #96). Entries and denied paths are stored only for units with a saved
+journal position or kept as stored; watched-only units keep just their note
+(issue #106). Raise `SCHEMA_VERSION` for a
 schema change and `RESUME_FORMAT` (`scanner.rs`) when a saved index becomes
 unfit to resume from.
 

@@ -19,7 +19,7 @@ pub use model::{attribute, Entry, Response, SearchRequest};
 pub use path::{descendant_key_range, path_identity_key};
 pub use rank::Scorer;
 pub use store::{
-    store_fault, Checkpoint, ExportedVolume, FileName, Kept, NameVisitor, Recovery, Store,
+    store_fault, Checkpoint, ExportedVolume, FileName, Kept, LeftOut, NameVisitor, Recovery, Store,
     StoreFault, VolumeChange, VolumeImage, SCHEMA_VERSION,
 };
 

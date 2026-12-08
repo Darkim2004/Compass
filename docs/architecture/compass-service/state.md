@@ -223,6 +223,20 @@ keeps the checks of that time (letter, journal ID, root ID), and for a volume
 without a GUID. An index saved before notes were kept by unit has none and is
 not resumed.
 
+Entries and denied paths are stored only for a *stored* unit: one with a
+journal position in the store once the write in question commits (the
+journals a whole save is given, or the store's volumes plus those of the
+delta), or one `keep` holds. Every other unit indexed now is *left out*
+(`left_out_roots`, `left_out_units`, issue #106): a watched unit never
+resumes or parks, so its rows would be written on every change and never
+read. Its note is still saved. A journal position is what makes a unit
+stored, not its note being resumable: a journaled unit with something
+outstanding stays stored, since it can become resumable. Units are grouped
+by drive letter, so a stored unit and a left-out one never nest, and a
+path is left out when it is under a left-out unit's root, for whole saves
+and deltas alike. Physical mounted folders leading to another volume are
+part of their drive letter's unit and are not told apart here.
+
 - `load_into` opens the database and publishes what it holds of the units
   the start resumes, and nothing else (`State::publish_cached`, [§4.1](../../ARCHITECTURE.md#41-startup)),
   checking the stop flag as it reads; then it forgets in the store the
@@ -240,8 +254,10 @@ not resumed.
   failure publishes an empty index and is recorded as a persistence
   issue, retried; `load_into` returns false when `keep_going` ended the load
   (a stop request).
-- `replace_all(index, journals, notes)` saves a finished scan with
-  `Store::save_index`: the store is brought to `index`, every journal's volume
+- `replace_all(index, journals, notes, units)` saves a finished scan with
+  `Store::save_index`: the store is brought to `index`, less what is under
+  the roots of the given `units` that are neither followed by one of
+  `journals` nor kept (`LeftOut`), every journal's volume
   (its names, taken from the same index, and its position) and the `Notes`:
   for every unit (`UnitNote`) its *scope* (its roots, the exclusions that
   matter to it, the backend and a format number) and whether it is
@@ -259,11 +275,18 @@ not resumed.
   released by any save and by `commit_delta`, since the live state is its
   own then, and a new database after a faulty one holds nothing to keep
   (`replace_faulty_store`). `commit_delta` never marks a kept unit's note.
+  The units left out are worked out again for the retry against a new
+  database, with nothing kept: a unit kept with live entries and no journal
+  (an unconfirmed batch that a scan of another unit copied) is left out of
+  the new database rather than saved without a position.
 - `saved` and `load_tree` read that state back for a resuming start ([§4.1](../../ARCHITECTURE.md#41-startup)).
   `load_tree` is given the live index cell, which already holds the cached
   records, and `VolumeTree::restore` adds the volume's saved names to it.
 - `commit_delta` writes a delta to the store and then applies it to the live
-  index. With the journals the delta was read from, the same transaction
+  index. The store gets only what is not under a left-out unit's root
+  (upserts, removals, rescanned paths and denied paths; the live index gets
+  the whole delta), and when nothing is left for it, no transaction runs, so
+  a watcher's change writes nothing to `index.db`. With the journals the delta was read from, the same transaction
   also saves the names those records changed and the position reached. A
   delta that leaves something outstanding on a unit (a path that failed to
   be read for a reason other than denied access, a record that could not be

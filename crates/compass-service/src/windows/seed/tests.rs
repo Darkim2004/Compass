@@ -166,7 +166,10 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
     assert_eq!(saved.units["b"], kept_note);
     assert_eq!(saved.units["a"].scope, "a");
     assert!(!saved.units["a"].resumable);
-    assert_eq!(saved.recovery, [denied]);
+    assert!(
+        saved.recovery.is_empty(),
+        "a watched unit's denied paths are not stored"
+    );
     assert_eq!(saved.full_scan_unix, Some(7));
 }
 
@@ -469,6 +472,7 @@ fn run_volume_pipeline(
         persistence,
         seed,
         &notes,
+        &[],
         true,
         "full scan",
         None,

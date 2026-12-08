@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Transaction};
 
@@ -6,14 +8,21 @@ use crate::model::Entry;
 use crate::path::path_identity_key;
 
 use super::rows::{insert_entries, write_checkpoint, write_meta, INSERT_NAME};
-use super::{FileName, KeptKeys, VolumeImage};
+use super::{FileName, KeptKeys, KeyRanges, VolumeImage};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Unstored {
+    pub(super) entries: usize,
+    pub(super) name_bytes: usize,
+}
 
 pub(super) fn sync_entries(
     transaction: &Transaction<'_>,
     index: &SearchIndex,
     kept: &KeptKeys,
+    left_out: &KeyRanges,
     doomed_limit: usize,
-) -> Result<()> {
+) -> Result<Unstored> {
     let mut seen = vec![false; index.slot_count()];
     let mut doomed: Vec<String> = Vec::new();
     let mut rewrite: Vec<u32> = Vec::new();
@@ -65,10 +74,21 @@ pub(super) fn sync_entries(
             }
         }
     }
+    let unstored = Cell::new(Unstored::default());
     let live = |slot: u32| {
-        index
-            .entry_at(slot)
-            .filter(|entry| kept.roots.is_empty() || !kept.holds(&path_identity_key(&entry.path)))
+        let entry = index.entry_at(slot)?;
+        if kept.roots.is_empty() && left_out.is_empty() {
+            return Some(entry);
+        }
+        let key = path_identity_key(&entry.path);
+        if left_out.holds(&key) {
+            let mut counted = unstored.get();
+            counted.entries += 1;
+            counted.name_bytes += entry.name.len();
+            unstored.set(counted);
+            return None;
+        }
+        (!kept.holds(&key)).then_some(entry)
     };
     if overflow {
         if kept.roots.is_empty() {
@@ -77,7 +97,7 @@ pub(super) fn sync_entries(
             delete_entries_but_kept(transaction, kept)?;
         }
         insert_entries(transaction, (0..seen.len() as u32).filter_map(live))?;
-        return Ok(());
+        return Ok(unstored.get());
     }
     {
         let mut delete = transaction.prepare_cached("DELETE FROM entries WHERE key = ?1")?;
@@ -90,13 +110,14 @@ pub(super) fn sync_entries(
     }
     let missing = (0..seen.len() as u32).filter(|&slot| !seen[slot as usize]);
     insert_entries(transaction, missing.filter_map(live))?;
-    Ok(())
+    Ok(unstored.get())
 }
 
 fn delete_entries_but_kept(transaction: &Transaction<'_>, kept: &KeptKeys) -> Result<()> {
-    let held = vec!["(key = ? OR (key >= ? AND key < ?))"; kept.roots.len()].join(" OR ");
+    let held = vec!["(key = ? OR (key >= ? AND key < ?))"; kept.roots.0.len()].join(" OR ");
     let values = kept
         .roots
+        .0
         .iter()
         .flat_map(|(root, lower, upper)| [root, lower, upper]);
     transaction.execute(
@@ -106,7 +127,7 @@ fn delete_entries_but_kept(transaction: &Transaction<'_>, kept: &KeptKeys) -> Re
     let mut exact = transaction.prepare_cached("DELETE FROM entries WHERE key = ?1")?;
     let mut range =
         transaction.prepare_cached("DELETE FROM entries WHERE key >= ?1 AND key < ?2")?;
-    for (root, lower, upper) in &kept.inside {
+    for (root, lower, upper) in &kept.inside.0 {
         exact.execute([root])?;
         range.execute([lower, upper])?;
     }

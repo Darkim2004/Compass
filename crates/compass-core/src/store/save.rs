@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use rusqlite::params;
 
 use crate::condition::Condition;
@@ -13,7 +13,7 @@ use super::rows::{
     write_meta, ENTRY_COUNT, INSERT_NAME, NAME_BYTES,
 };
 use super::sync::{sync_entries, sync_meta, sync_volumes};
-use super::{Kept, KeptKeys, Recovery, Store, VolumeChange, VolumeImage};
+use super::{Kept, KeptKeys, KeyRanges, LeftOut, Recovery, Store, VolumeChange, VolumeImage};
 
 const MAX_DOOMED_KEYS: usize = 100_000;
 
@@ -81,7 +81,15 @@ impl Store {
         volumes: &[VolumeImage<'_>],
         meta: &[(&str, &str)],
     ) -> Result<()> {
-        self.save_index_limited(index, volumes, meta, &[], &Kept::default(), MAX_DOOMED_KEYS)
+        self.save_index_limited(
+            index,
+            volumes,
+            meta,
+            &[],
+            &Kept::default(),
+            &LeftOut::default(),
+            MAX_DOOMED_KEYS,
+        )
     }
 
     pub fn save_index_with_recovery(
@@ -97,6 +105,7 @@ impl Store {
             meta,
             recovery,
             &Kept::default(),
+            &LeftOut::default(),
             MAX_DOOMED_KEYS,
         )
     }
@@ -108,10 +117,20 @@ impl Store {
         meta: &[(&str, &str)],
         recovery: &[Condition],
         kept: &Kept<'_>,
+        left_out: &LeftOut<'_>,
     ) -> Result<()> {
-        self.save_index_limited(index, volumes, meta, recovery, kept, MAX_DOOMED_KEYS)
+        self.save_index_limited(
+            index,
+            volumes,
+            meta,
+            recovery,
+            kept,
+            left_out,
+            MAX_DOOMED_KEYS,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)] // The whole save and what it leaves alone.
     fn save_index_limited(
         &mut self,
         index: &SearchIndex,
@@ -119,12 +138,37 @@ impl Store {
         meta: &[(&str, &str)],
         recovery: &[Condition],
         kept: &Kept<'_>,
+        left_out: &LeftOut<'_>,
         doomed_limit: usize,
     ) -> Result<()> {
         let kept = KeptKeys::of(kept);
+        let left_out = KeyRanges::of(left_out.roots);
+        ensure!(
+            !left_out.overlaps(&kept.roots),
+            "a path cannot be both kept as stored and left out of the store"
+        );
         let transaction = self.connection.transaction()?;
-        sync_entries(&transaction, index, &kept, doomed_limit)?;
+        for (root, _, _) in &left_out.0 {
+            delete_subtree_in(&transaction, root)?;
+        }
+        let unstored = sync_entries(&transaction, index, &kept, &left_out, doomed_limit)?;
         sync_volumes(&transaction, volumes, &kept)?;
+        let stored_recovery: Vec<Condition>;
+        let recovery = if left_out.is_empty() {
+            recovery
+        } else {
+            stored_recovery = recovery
+                .iter()
+                .filter(|condition| {
+                    !condition
+                        .path
+                        .as_deref()
+                        .is_some_and(|path| left_out.holds(&path_identity_key(path)))
+                })
+                .cloned()
+                .collect();
+            &stored_recovery
+        };
         if kept.is_empty() {
             transaction.execute("DELETE FROM recovery", [])?;
             insert_recovery(&transaction, recovery)?;
@@ -151,8 +195,17 @@ impl Store {
             insert_recovery(&transaction, &recovery)?;
         }
         let mut wanted: Vec<(&str, String)> = vec![
-            (ENTRY_COUNT, index.len().to_string()),
-            (NAME_BYTES, index.name_bytes().to_string()),
+            (
+                ENTRY_COUNT,
+                index.len().saturating_sub(unstored.entries).to_string(),
+            ),
+            (
+                NAME_BYTES,
+                index
+                    .name_bytes()
+                    .saturating_sub(unstored.name_bytes)
+                    .to_string(),
+            ),
         ];
         wanted.extend(meta.iter().map(|&(key, value)| (key, value.to_owned())));
         sync_meta(&transaction, &wanted)?;
