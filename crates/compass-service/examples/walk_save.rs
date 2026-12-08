@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{bail, ensure, Context, Result};
 use compass_core::{Entry, Store};
 use std::time::UNIX_EPOCH;
 
@@ -10,12 +10,19 @@ fn seconds(time: std::io::Result<std::time::SystemTime>) -> Option<i64> {
 }
 
 fn main() -> Result<()> {
-    let mut arguments = std::env::args().skip(1);
-    let db = arguments.next().expect("walk_save DB ROOT...");
-    let roots: Vec<String> = arguments.collect();
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let [db, roots @ ..] = arguments.as_slice() else {
+        bail!("usage: walk_save NEW_DB ROOT...");
+    };
+    ensure!(!roots.is_empty(), "usage: walk_save NEW_DB ROOT...");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(db)
+        .with_context(|| format!("{db} must be a new file"))?;
     let mut entries = Vec::new();
     let mut stack: Vec<std::path::PathBuf> = roots.iter().map(Into::into).collect();
-    for root in &roots {
+    for root in roots {
         entries.push(Entry {
             path: root.clone(),
             name: root.clone(),
@@ -60,7 +67,7 @@ fn main() -> Result<()> {
         }
     }
     println!("{} entries", entries.len());
-    let mut store = Store::open(&db)?;
+    let mut store = Store::open(db)?;
     store.save_entries(&entries)?;
     Ok(())
 }

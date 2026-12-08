@@ -538,11 +538,13 @@ fn searched(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
 
 #[test]
 fn a_match_in_two_tiers_is_offered_once() {
-    let index = SearchIndex::new(vec![
+    let mut records = vec![
         record("C:\\a.exe"),
         record("C:\\a.txt"),
         record("C:\\x\\ba.txt"),
-    ]);
+    ];
+    records.extend((0..9).map(|i| record(&format!("C:\\x\\zz{i}.txt"))));
+    let index = SearchIndex::new(records);
     let request = SearchRequest {
         query: Some("a".into()),
         rank: true,
@@ -550,6 +552,18 @@ fn a_match_in_two_tiers_is_offered_once() {
         ..Default::default()
     };
     assert_eq!(searched(&index, &request), ["C:\\a.exe", "C:\\a.txt"]);
+}
+
+#[test]
+fn an_invalid_filter_is_an_error_even_under_a_missing_folder() {
+    let index = SearchIndex::new(vec![record("C:\\Work\\a.rs")]);
+    let request = |size: &str| SearchRequest {
+        under: Some("C:\\missing".into()),
+        size: Some(size.into()),
+        ..Default::default()
+    };
+    assert!(index.search(&request(">10XB")).is_err());
+    assert!(index.search(&request(">10KB")).unwrap().is_empty());
 }
 
 fn random_index(seed: u64) -> SearchIndex {
