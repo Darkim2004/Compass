@@ -429,6 +429,13 @@ impl SearchIndex {
 
     fn walk_tiers(&self, pass: &mut Pass<'_, '_>, tiers: Tiers<'_>) {
         pass.walk(tiers.first.iter().copied());
+        if pass
+            .ranking
+            .as_ref()
+            .is_some_and(|ranking| tiers.settled.holds(ranking))
+        {
+            return;
+        }
         let first = &tiers.first;
         let stems = tiers.rest_stems.as_ref();
         match tiers.rest {
