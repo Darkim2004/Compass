@@ -112,17 +112,24 @@ src/
 - **`test_support.rs`** (tests only) installs a counting allocator, the system
   allocator plus live and peak bytes and blocks, for two atomic updates per
   allocation, so the memory tests measure exactly what a structure holds.
-- **`examples/typing_bench.rs`** replays 20 typing traces (typos included)
-  keystroke by keystroke, each prefix one search as the launcher sends it
-  (`rank`, `fuzzy`, `kind: any`, limit 50), after one uncounted round, and
-  reports percentiles by query length and overall, the slowest queries and the
-  best results of each full query. Run it with
-  `cargo run --release -p compass-service --example typing_bench -- [--db PATH] [--pipe] [--rounds N] [--limit N]`:
+- **`examples/typing_bench.rs`** replays 23 typing traces (typos and three
+  wildcards included) keystroke by keystroke, each prefix one search as the
+  launcher sends it (`rank`, `kind: any`, limit 50, and fuzzy as
+  `input::fuzzy_by_default` decides), after one uncounted round, and reports
+  percentiles by query length (wildcards in a row of their own) and overall,
+  the slowest queries and the best results of each full query. Run it with
+  `cargo run --release -p compass-service --example typing_bench -- [--db PATH] [--pipe] [--rounds N] [--limit N] [--dump FILE]`:
   `--db PATH` loads a saved index in process and times `SearchIndex::search`
   alone (use a *copy* of the service's `index.db`: opening a store may write
   to it); `--pipe` times the whole round trip to the running service (the
-  default pipe, or `COMPASS_PIPE_NAME`), one connection per search. Results:
+  default pipe, or `COMPASS_PIPE_NAME`), one connection per search; `--dump`
+  writes every result of every query, to compare two builds run back to back
+  (the recency bonus moves with the clock). Results:
   [BENCHMARKS.md](../../BENCHMARKS.md).
+- **`examples/walk_save.rs`** `DB ROOT...` walks the roots with `std::fs` and
+  saves what it finds as entries of a new store, for a large `--db` on a
+  machine without the installed service (a foreground host stores no
+  entries).
 
 **`compass-log`** (`crates/compass-log`, portable) is the log writer the
 service and the launcher share. `init(dir, file_name, mirror_stderr)` opens

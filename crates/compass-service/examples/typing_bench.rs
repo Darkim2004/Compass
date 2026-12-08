@@ -25,6 +25,9 @@ const TRACES: &[&str] = &[
     "explroer",
     "setings",
     "dsicord",
+    "*.pdf",
+    "*.docx",
+    "report*",
 ];
 
 const BUCKETS: &[(usize, usize, &str)] = &[
@@ -43,6 +46,7 @@ struct Options {
     pipe: bool,
     rounds: usize,
     limit: usize,
+    dump: Option<String>,
 }
 
 fn options() -> Result<Options> {
@@ -51,6 +55,7 @@ fn options() -> Result<Options> {
         pipe: false,
         rounds: 10,
         limit: 50,
+        dump: None,
     };
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -59,6 +64,7 @@ fn options() -> Result<Options> {
             "--pipe" => options.pipe = true,
             "--rounds" => options.rounds = arguments.next().context("--rounds needs N")?.parse()?,
             "--limit" => options.limit = arguments.next().context("--limit needs N")?.parse()?,
+            "--dump" => options.dump = Some(arguments.next().context("--dump needs a path")?),
             other => bail!("unknown argument {other:?}"),
         }
     }
@@ -69,14 +75,15 @@ fn options() -> Result<Options> {
 }
 
 fn search_request(query: &str, limit: usize) -> SearchRequest {
-    SearchRequest {
+    let mut request = SearchRequest {
         query: Some(query.to_owned()),
-        fuzzy: true,
         rank: true,
         kind: "any".into(),
         limit: Some(limit),
         ..Default::default()
-    }
+    };
+    request.fuzzy = compass_core::input::fuzzy_by_default(&request);
+    request
 }
 
 fn keystrokes() -> Vec<String> {
@@ -155,11 +162,21 @@ fn report(label: &str, options: &Options, samples: &Samples) {
         "length", "searches", "p50 ms", "p95 ms", "p99 ms", "max ms"
     );
     let mut all: Vec<Duration> = Vec::new();
-    for &(low, high, name) in BUCKETS {
+    let wildcard = |query: &str| query.contains(['*', '?', '[', '{']);
+    let rows = BUCKETS
+        .iter()
+        .map(|&(low, high, name)| (Some((low, high)), name))
+        .chain([(None, "glob")]);
+    for (lengths, name) in rows {
         let mut times: Vec<Duration> = samples
             .times
             .iter()
-            .filter(|(query, _)| (low..=high).contains(&query.chars().count()))
+            .filter(|(query, _)| match lengths {
+                Some((low, high)) => {
+                    !wildcard(query) && (low..=high).contains(&query.chars().count())
+                }
+                None => wildcard(query),
+            })
             .flat_map(|(_, times)| times.iter().copied())
             .collect();
         if times.is_empty() {
@@ -220,6 +237,18 @@ fn show_results(samples: &Samples) {
     }
 }
 
+fn dump(path: &str, samples: &Samples) -> Result<()> {
+    let mut text = String::new();
+    for (query, entries) in &samples.results {
+        text.push_str(&format!("== {query:?}\n"));
+        for entry in entries {
+            text.push_str(&entry.path);
+            text.push('\n');
+        }
+    }
+    std::fs::write(path, text).with_context(|| format!("cannot write {path}"))
+}
+
 fn main() -> Result<()> {
     let options = options()?;
     let mut shown = None;
@@ -255,6 +284,9 @@ fn main() -> Result<()> {
     }
     if let Some(samples) = shown {
         show_results(&samples);
+        if let Some(path) = &options.dump {
+            dump(path, &samples)?;
+        }
     }
     Ok(())
 }
