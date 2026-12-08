@@ -444,11 +444,13 @@ impl Persistence {
         }
     }
 
-    fn left_out_units<'a>(&mut self, units: &'a [Unit], volumes: &[VolumeChange]) -> Vec<&'a Unit> {
-        let Ok(followed) = self.store().and_then(|store| store.volume_keys()) else {
-            return Vec::new();
-        };
-        units
+    fn left_out_units<'a>(
+        &mut self,
+        units: &'a [Unit],
+        volumes: &[VolumeChange],
+    ) -> Result<Vec<&'a Unit>> {
+        let followed = self.store()?.volume_keys()?;
+        Ok(units
             .iter()
             .filter(|unit| {
                 !followed.contains(&unit.key)
@@ -457,7 +459,7 @@ impl Persistence {
                         .any(|volume| volume.checkpoint.volume == unit.key)
                     && !self.kept.contains_key(&unit.key)
             })
-            .collect()
+            .collect())
     }
 
     pub(super) fn parked_folder(&self) -> Option<PathBuf> {
@@ -842,46 +844,27 @@ pub(super) fn commit_delta(
             .iter_mut()
             .map(VolumeJournal::take_change)
             .collect();
-        let left_out = persistence.left_out_units(units, &volumes);
-        let stored = |path: &str| !left_out.iter().any(|unit| unit.contains(Path::new(path)));
-        let paths_stored = |paths: &[String]| -> Vec<String> {
-            paths.iter().filter(|path| stored(path)).cloned().collect()
-        };
-        let (upserts, removals, rescanned, recovery) = if left_out.is_empty() {
-            (
-                Cow::Borrowed(delta.upserts.as_slice()),
-                Cow::Borrowed(delta.removals.as_slice()),
-                Cow::Borrowed(delta.rescanned.as_slice()),
-                recovery,
-            )
-        } else {
-            let mut recovery = recovery;
-            recovery.retain(|condition| condition.path.as_deref().is_none_or(stored));
-            (
-                Cow::Owned(
-                    delta
-                        .upserts
-                        .iter()
-                        .filter(|entry| stored(&entry.path))
-                        .cloned()
-                        .collect(),
-                ),
-                Cow::Owned(paths_stored(&delta.removals)),
-                Cow::Owned(paths_stored(&delta.rescanned)),
-                recovery,
-            )
-        };
-        let nothing_to_store = upserts.is_empty()
-            && removals.is_empty()
-            && rescanned.is_empty()
-            && recovery.is_empty()
-            && volumes.is_empty()
-            && meta.is_empty();
-        let applied = if nothing_to_store {
-            Ok(())
-        } else {
-            persistence.store().and_then(|store| {
-                store.apply_checkpointed_with_recovery(
+        let applied = persistence
+            .left_out_units(units, &volumes)
+            .and_then(|left_out| {
+                let stored =
+                    |path: &str| !left_out.iter().any(|unit| unit.contains(Path::new(path)));
+                let upserts = retained(&delta.upserts, |entry| stored(&entry.path));
+                let removals = retained(&delta.removals, |path| stored(path));
+                let rescanned = retained(&delta.rescanned, |path| stored(path));
+                let recovery = retained(&recovery, |condition| {
+                    condition.path.as_deref().is_none_or(stored)
+                });
+                let nothing_to_store = upserts.is_empty()
+                    && removals.is_empty()
+                    && rescanned.is_empty()
+                    && recovery.is_empty()
+                    && volumes.is_empty()
+                    && meta.is_empty();
+                if nothing_to_store {
+                    return Ok(());
+                }
+                persistence.store()?.apply_checkpointed_with_recovery(
                     &upserts,
                     &removals,
                     &volumes,
@@ -891,8 +874,7 @@ pub(super) fn commit_delta(
                         rescanned: &rescanned,
                     },
                 )
-            })
-        };
+            });
         if applied.is_ok() && changed {
             persistence.units = Some(marked);
         }
@@ -937,6 +919,14 @@ pub(super) fn commit_delta(
             .is_ok()
     {
         persistence.units = Some(lifted);
+    }
+}
+
+fn retained<T: Clone>(items: &[T], keep: impl Fn(&T) -> bool) -> Cow<'_, [T]> {
+    if items.iter().all(&keep) {
+        Cow::Borrowed(items)
+    } else {
+        Cow::Owned(items.iter().filter(|item| keep(item)).cloned().collect())
     }
 }
 

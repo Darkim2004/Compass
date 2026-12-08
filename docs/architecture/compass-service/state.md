@@ -286,7 +286,11 @@ part of their drive letter's unit and are not told apart here.
   index. The store gets only what is not under a left-out unit's root
   (upserts, removals, rescanned paths and denied paths; the live index gets
   the whole delta), and when nothing is left for it, no transaction runs, so
-  a watcher's change writes nothing to `index.db`. With the journals the delta was read from, the same transaction
+  a watcher's change writes nothing to `index.db`. Which units are left out
+  is read from the store's journal positions; a failure to read them is a
+  failed write like any other (and a faulty database is set aside), never
+  taken for "none left out". Entries and paths are copied only when some
+  are left out. With the journals the delta was read from, the same transaction
   also saves the names those records changed and the position reached. A
   delta that leaves something outstanding on a unit (a path that failed to
   be read for a reason other than denied access, a record that could not be

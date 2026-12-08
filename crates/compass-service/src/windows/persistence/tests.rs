@@ -1023,3 +1023,49 @@ fn changes_of_a_unit_no_journal_follows_are_not_stored() {
     );
     assert_eq!(stored_volumes(&mut persistence), ["c:", "e:"]);
 }
+
+#[test]
+fn a_store_whose_journal_positions_cannot_be_read_takes_no_change_and_is_replaced() {
+    const VOLUMES_PAGE: usize = 3;
+    const PAGE: usize = 4096;
+    let dir = TempDir::new();
+    let path = dir.0.join("index.db");
+    let units = [letter_unit('C'), letter_unit('E')];
+    let unit_notes = notes_of(&units);
+    {
+        let mut persistence = Persistence::at(path.clone());
+        persistence
+            .replace_all(
+                &SearchIndex::new(vec![entry("C:\\a.txt")]),
+                &mut [journal_on("C:\\")],
+                &Notes {
+                    units: &unit_notes,
+                    ..notes()
+                },
+                &units,
+            )
+            .unwrap();
+    }
+    assert!(!with_suffix(&path, "-wal").exists());
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[(VOLUMES_PAGE - 1) * PAGE..VOLUMES_PAGE * PAGE].fill(0x5a);
+    std::fs::write(&path, bytes).unwrap();
+
+    let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
+    let mut persistence = Persistence::at(path.clone());
+    let mut delta = Delta::default();
+    delta.upsert(entry("E:\\watched.txt"));
+    commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+
+    assert!(
+        with_suffix(&path, ".bad").exists(),
+        "the store was set aside"
+    );
+    assert!(persistence.dirty());
+    assert!(stored_paths(&mut persistence).is_empty());
+    let live: Vec<String> = read_index(&shared.read().unwrap().index_cell())
+        .active_entries()
+        .map(|entry| entry.path)
+        .collect();
+    assert_eq!(live, ["E:\\watched.txt"]);
+}
