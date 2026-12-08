@@ -40,12 +40,20 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum ForcedTheme {
+    Light,
+    Dark,
+}
+
 impl Theme {
-    pub fn forced(self) -> Option<&'static str> {
+    pub fn forced(self) -> Option<ForcedTheme> {
         match self {
             Theme::System => None,
-            Theme::Light => Some("light"),
-            Theme::Dark => Some("dark"),
+            Theme::Light => Some(ForcedTheme::Light),
+            Theme::Dark => Some(ForcedTheme::Dark),
         }
     }
 }

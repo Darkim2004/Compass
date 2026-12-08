@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { Appearance, ParseView, SearchReply, ServiceProbe } from './types'
+import type { Appearance, ParseView, SearchReply, ServiceProbe, WindowView } from './types'
 
 export type { Appearance, Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe } from './types'
 
@@ -55,7 +55,7 @@ export function probe(seq: number): Promise<void> {
   return call<void>('probe', { seq })
 }
 
-export function setView(view: 'bar' | 'results' | 'alert'): void {
+export function setView(view: WindowView): void {
   send('set_view', { view })
 }
 

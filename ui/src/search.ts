@@ -1,4 +1,4 @@
-import type { Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe } from './types'
+import type { Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe, WindowView } from './types'
 
 export interface Shown {
   readonly revision: number
@@ -19,7 +19,9 @@ export interface Failure {
 
 export type ServiceState = 'unknown' | 'ok' | 'down'
 
-export type WindowView = 'bar' | 'results' | 'alert'
+export type HostFailure = { seq: number; status: 'failed'; message: string; severity?: undefined; code?: undefined }
+
+export type Reply = SearchReply | HostFailure
 
 export interface Notice {
   readonly kind: 'error' | 'info'
@@ -66,7 +68,7 @@ export type SearchEvent =
   | { type: 'input'; text: string; caret?: number | null }
   | { type: 'parsed'; seq: number; view: ParseView }
   | { type: 'settle' }
-  | { type: 'reply'; reply: SearchReply }
+  | { type: 'reply'; reply: Reply }
   | { type: 'retry' }
   | { type: 'shown' }
   | { type: 'hidden' }
@@ -513,7 +515,7 @@ function shown(state: SearchState): Step {
   return { state: ask.state, effects: [gate, ...ask.effects] }
 }
 
-function reply(state: SearchState, message: SearchReply): Step {
+function reply(state: SearchState, message: Reply): Step {
   const awaiting = state.awaiting
   if (awaiting === null || message.seq !== awaiting.seq) return just(state)
   const revision = awaiting.revision
@@ -584,9 +586,8 @@ function reply(state: SearchState, message: SearchReply): Step {
   return just(next)
 }
 
-function isFatal(message: Exclude<SearchReply, { status: 'ok' | 'empty' }>): boolean {
-  if (message.severity !== undefined) return message.severity === 'fatal'
-  return message.status === 'not_running' || message.status === 'not_responding'
+function isFatal(message: Exclude<Reply, { status: 'ok' | 'empty' }>): boolean {
+  return message.severity === 'fatal'
 }
 
 function move(state: SearchState, delta: number): Step {

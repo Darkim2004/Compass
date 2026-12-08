@@ -25,6 +25,7 @@ export const RULES = [
   { match: /^crates\/compass-ui\/(tauri\.(installer|updater)\.conf\.json|installer\/.*)$/, installer: true },
   { match: /^crates\//, crates: 'own' },
   { match: /^ui\/package(-lock)?\.json$/, page: true, installer: true },
+  { match: /^ui\/src\/bindings\.ts$/, crates: ['compass-ui'], page: true },
   { match: /^ui\//, page: true },
 ]
 

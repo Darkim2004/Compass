@@ -127,8 +127,10 @@ narrowest scope, with a comment saying why the lint is wrong there.
 ## 3. TypeScript and React (`ui/`)
 
 - **Strict types.** `tsconfig.json` is `strict`; keep it so. Do not use `any`;
-  use `unknown` and narrow, or describe the shape in `types.ts`. Types that
-  mirror Rust wire types match them field for field.
+  use `unknown` and narrow, or describe the shape in a type. The types of
+  what Rust sends to the page are generated from Rust into
+  `src/bindings.ts`; change the Rust type and regenerate, never the file
+  ([DEVELOPMENT.md §8](../DEVELOPMENT.md#8-checklists-for-common-changes)).
 - **State transitions are pure.** The page's behaviour is `src/search.ts`, a
   function from (state, event) to (state, effects), with no React, Tauri or
   DOM import. `store.ts` runs the effects; components read the store with

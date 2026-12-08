@@ -28,9 +28,16 @@ const WINDOWS_11_BUILD: u32 = 22000;
 const STAY_OPEN_VARIABLE: &str = "COMPASS_UI_STAY_OPEN";
 
 #[derive(Clone, Copy, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 struct Appearance {
-    theme: Option<&'static str>,
+    theme: Option<settings::ForcedTheme>,
     backdrop: bool,
+}
+
+#[cfg(test)]
+pub(crate) fn payload_declarations(config: &ts_rs::Config) -> [String; 2] {
+    use ts_rs::TS;
+    [Appearance::decl(config), WindowView::decl(config)]
 }
 
 struct SettingsFile {

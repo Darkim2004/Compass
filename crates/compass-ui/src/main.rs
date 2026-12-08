@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod actions;
+#[cfg(all(test, windows))]
+mod bindings;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod catalog;
 #[cfg_attr(not(windows), allow(dead_code))]
