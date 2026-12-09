@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {
+  actionTarget,
   ALERT_DELAY_MS,
   announcement,
   emptyMessage,
@@ -685,6 +686,47 @@ scenario('Enter, Ctrl+Enter and Ctrl+Shift+C are ignored on stale rows', () => {
   d.send({ type: 'move', delta: 1 })
   assert.deepEqual(d.send({ type: 'reveal' }), [{ type: 'reveal', path: AB[1], epoch: d.state.actionEpoch, query: 'ab' }])
   assert.deepEqual(d.send({ type: 'copyPath' }), [{ type: 'copyPath', path: AB[1], epoch: d.state.actionEpoch, query: 'ab' }])
+})
+
+scenario('the footer acts exactly when its key would act at once (issue #145)', () => {
+  const d = new Driver()
+  assert.equal(actionTarget(d.state), null, 'no rows')
+  d.type('a')
+  assert.equal(actionTarget(d.state), null, 'the first search is in flight')
+  d.ok(d.seq, A)
+  assert.equal(actionTarget(d.state)?.path, A[0], 'current rows with a selection')
+  d.send({ type: 'move', delta: 1 })
+  assert.deepEqual(opens(d.send({ type: 'openSelected' })), [A[1]], 'the footer opens the selected row')
+
+  d.type('ab')
+  assert.equal(actionTarget(d.state), null, 'a new query in flight over the old rows')
+  assert.deepEqual(d.send({ type: 'openSelected' }), [], 'the footer neither opens nor defers')
+  assert.equal(d.state.deferredEnter, null)
+  d.ok(d.seq, AB)
+  assert.equal(actionTarget(d.state)?.path, AB[0], 'the delayed reply brings a different top hit')
+  assert.deepEqual(opens(d.send({ type: 'openSelected' })), [AB[0]], 'which is what the footer opens, not the old row')
+
+  d.type('abc')
+  d.reply(d.seq, FAILED.failed)
+  assert.equal(actionTarget(d.state), null, 'stale rows with nothing selected')
+  d.send({ type: 'move', delta: 1 })
+  assert.equal(actionTarget(d.state)?.path, AB[0], 'a settled stale row selected again')
+  assert.deepEqual(opens(d.send({ type: 'openSelected' })), [AB[0]])
+})
+
+scenario('the footer does nothing on the fatal screen', () => {
+  const d = new Driver()
+  d.send({ type: 'shown' })
+  d.send({ type: 'service', probe: { seq: d.state.lastProbe, state: 'ok' } })
+  d.type('a')
+  d.ok(d.seq, A)
+  d.send({ type: 'hidden' })
+  d.send({ type: 'shown' })
+  d.send({ type: 'gate', session: d.state.session })
+  d.reply(d.seq, NOT_RUNNING)
+  assert.equal(viewOf(d.state), 'alert')
+  assert.equal(actionTarget(d.state), null)
+  assert.deepEqual(d.send({ type: 'openSelected' }), [])
 })
 
 scenario('a deferred Enter fires once, for its revision and session', () => {

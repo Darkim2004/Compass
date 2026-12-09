@@ -14,16 +14,30 @@ const select = async () => {
 }
 
 const formats = ps(`Add-Type -AssemblyName System.Windows.Forms; ([System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ',')`)
-const textOnly = formats === '' || formats.split(',').every((f) => /Text|Locale|OEM/i.test(f))
+const textOnly = formats === '' || formats.split(',').every((f) => /Text|Locale|OEM|^System\.String$|^CanIncludeInClipboardHistory$|^CanUploadToCloudClipboard$/i.test(f))
 if (textOnly) {
   const before = ps(`[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string](Get-Clipboard -Raw)))`)
-  await select()
-  await p.key('c', { ctrl: true, shift: true })
-  let s = await p.until((x) => !x.visible || x.actionError !== null, 'copy path')
-  const copied = ps('Get-Clipboard -Raw')
-  check(copied === notes && !s.visible && s.actionError === null, 'Ctrl+Shift+C copies the plain path and hides the window', { copied, s: s.actionError })
-  if (before === '') ps(`Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear()`)
-  else ps(`Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${before}')))`)
+  try {
+    await select()
+    await p.key('c', { ctrl: true, shift: true })
+    let s = await p.until((x) => !x.visible || x.actionError !== null, 'copy path')
+    let copied = ps('Get-Clipboard -Raw')
+    check(copied === notes && !s.visible && s.actionError === null, 'Ctrl+Shift+C copies the plain path and hides the window', { copied, s: s.actionError })
+
+    ps(`Set-Clipboard -Value 'compass-check-sentinel'`)
+    await select()
+    const button = await p.eval(`(() => { const r = document.querySelector('button[aria-label="Copy path"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })()`)
+    await p.mouse('mouseMoved', button.x, button.y)
+    await p.mouse('mousePressed', button.x, button.y, { button: 'left', buttons: 1, clickCount: 1 })
+    const focus = await p.eval(`document.activeElement?.id ?? null`)
+    await p.mouse('mouseReleased', button.x, button.y, { button: 'left', buttons: 0, clickCount: 1 })
+    s = await p.until((x) => !x.visible || x.actionError !== null, 'copy path by the footer')
+    copied = ps('Get-Clipboard -Raw')
+    check(copied === notes && !s.visible && s.actionError === null && focus === 'compass-input', 'a click on "Copy path" copies the path, hides the window and never takes the focus', { copied, focus, s: s.actionError })
+  } finally {
+    if (before === '') ps(`Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear()`)
+    else ps(`Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${before}')))`)
+  }
 } else {
   console.log('skip copy path: the clipboard holds', formats)
 }

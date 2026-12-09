@@ -37,9 +37,9 @@ a small store runs what it asks for, and the components only draw.
   and the action error.
   - Events: `input` (with the caret), `parsed`, `settle`, `reply`, `retry`,
     `shown`, `hidden`, `service` (the answer of a probe), `gate`, `retryNow`
-    (the fatal screen's Retry or Enter), `move` (arrows, PgUp, PgDn), `hover`,
-    `click`, `enter`, `reveal`, `copyPath`, `escape`, `tab`, `unchip`,
-    `removeChip`, `actionFailed`.
+    (the fatal screen's Retry or Enter), `move` (arrows, PgUp, PgDn),
+    `hover`, `click`, `enter`, `openSelected` (the footer's Open), `reveal`,
+    `copyPath`, `escape`, `tab`, `unchip`, `removeChip`, `actionFailed`.
   - Effects: `parse` (text, number, settled), `search` (text, seq,
     settled), `probe` (seq), `startGate` (session, ms), `setView`, `open`,
     `reveal`, `copyPath` (path, epoch and the text of the search the row came
@@ -95,8 +95,13 @@ a small store runs what it asks for, and the components only draw.
   - `notices` lists the rows above the results: the action error, then the
     current revision's failure, as errors, then the parse's notes as info
     rows. `emptyMessage` is "No matches" when a reply has no rows and there
-    is no failure. The `Shown` rows no longer carry a status or a message,
-    and the footer no longer takes anything from the state.
+    is no failure. The `Shown` rows no longer carry a status or a message.
+  - `actionTarget` is the entry Ctrl+Enter and Ctrl+Shift+C act on at once
+    (none on the fatal screen, none while the rows are not current unless
+    they are settled stale rows, and only a selected row): the footer's
+    actions are enabled exactly when it is not null, and `openSelected`
+    opens it and never defers, so a click acts on the row it was shown
+    with, never on the top hit of a reply still to come.
   - Rules it enforces: a reply is used only if its `seq` is the one awaited,
     so a stale one is dropped; old rows stay while a newer query runs (no
     flicker), and a click on one opens it; Enter acts at once only on rows of
@@ -110,7 +115,7 @@ a small store runs what it asks for, and the components only draw.
     selected entry by path and the scroll; Esc clears a non-empty text, then
     hides; `wantsRetry` says when the same query is sent again and
     `retryDelay` after how long ([the search flow](#the-search-flow)).
-  - `scripts/check-search.ts` drives it through 48 scenarios under plain Node;
+  - `scripts/check-search.ts` drives it through 50 scenarios under plain Node;
     its driver answers each parse as Rust parses plain text, or with the flags
     a scenario gives.
 - `store.ts` holds the one state, runs the effects through `api.ts` and owns
@@ -199,9 +204,20 @@ a small store runs what it asks for, and the components only draw.
   against a known earlier position of the pointer, forgotten when the pointer
   leaves the window and when the window is shown; otherwise a window that opened
   or grew under a still pointer selected the row beneath it. `Footer` has the
-  gear and the key hints (`Keycap`) and nothing else: no warning and no
+  gear and the three actions (Open, Open folder, Copy path, each with its
+  keys in `Keycap`s) and nothing else: no warning and no
   note (user decision, issue #21), so nothing in the window says that the
-  index is incomplete or still indexing until the Details view (#70).
+  index is incomplete or still indexing until the Details view (#70). The
+  actions are buttons (issue #145) that dispatch what their keys do (Open
+  dispatches `openSelected`, which does not defer like Enter), name their
+  shortcut (`aria-keyshortcuts`), and are disabled when `actionTarget` is
+  null. A search in flight disables them for a frame or two at every
+  keystroke, so their dimmed look (`.footer-action:disabled`) comes in only
+  after 150 ms and goes at once. The gear and the actions share the hover
+  tint and the press scale, never take the focus (`tabIndex` -1, and the
+  results area keeps the focus in the input on mouse down), and their padding
+  is taken from the footer's, so the labels keep their place: the last keycap
+  ends 20 px from the right.
   `AlertView` is the fatal screen, in place of the results and the footer:
   a body of 216 px with a round badge holding an unplugged plug drawn in
   the error colour, the title "Search
@@ -276,7 +292,8 @@ a small store runs what it asks for, and the components only draw.
   inline); closed, `SearchBar` keeps it, inert and without its id, while it
   fades out without shrinking (`popover-out`, 100 ms; kept for
   `POPOVER_LEAVE_MS`, 120 ms). The selection bar
-  travels, the Retry button presses and shell icons cross-fade, as above.
+  travels, the Retry button and the footer's buttons press and shell icons
+  cross-fade, as above.
   Under `prefers-reduced-motion` only fades remain: nothing moves or scales,
   and the bar jumps (the press scale stays, as brief feedback).
 

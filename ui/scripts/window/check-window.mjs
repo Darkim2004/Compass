@@ -102,6 +102,52 @@ check(s.selected === 4, 'a pointer that did not move does not take the selection
 m = await metrics()
 check(m.focus === 'compass-input', 'the input keeps the focus after mouse use')
 
+const footerButton = (label) =>
+  p.eval(`(() => {
+    const b = document.querySelector('button[aria-label="${label}"]')
+    const r = b.getBoundingClientRect()
+    const style = getComputedStyle(b)
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, disabled: b.disabled, shortcut: b.getAttribute('aria-keyshortcuts'), background: style.backgroundColor, scale: style.scale, focus: document.activeElement?.id ?? null }
+  })()`)
+const LABELS = ['Open', 'Open folder', 'Copy path']
+let buttons = await Promise.all(LABELS.map(footerButton))
+check(buttons.every((b) => !b.disabled), 'the footer actions are enabled with a row selected', buttons)
+check(buttons.map((b) => b.shortcut).join() === 'Enter,Control+Enter,Control+Shift+C', 'each footer action names its shortcut', buttons.map((b) => b.shortcut))
+let folder = buttons[1]
+await p.mouse('mouseMoved', folder.x, folder.y)
+await sleep(50)
+folder = await footerButton('Open folder')
+check(folder.background !== 'rgba(0, 0, 0, 0)', 'a footer action shows the hover tint', folder.background)
+await p.mouse('mousePressed', folder.x, folder.y, { button: 'left', buttons: 1, clickCount: 1 })
+await sleep(250)
+folder = await footerButton('Open folder')
+check(folder.scale === '0.96' && folder.focus === 'compass-input', 'pressing a footer action scales it and leaves the focus in the input', [folder.scale, folder.focus])
+await p.mouse('mouseMoved', 20, 20, { buttons: 1 })
+await p.mouse('mouseReleased', 20, 20, { button: 'left', buttons: 0, clickCount: 1 })
+s = await p.state()
+check(s.visible && s.actionError === null, 'a press released elsewhere does nothing', s)
+const gear = await p.eval(`(() => { const r = document.querySelector('button[aria-label="Open settings file"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })()`)
+await p.mouse('mouseMoved', gear.x, gear.y)
+await p.mouse('mousePressed', gear.x, gear.y, { button: 'left', buttons: 1, clickCount: 1 })
+await sleep(250)
+const gearScale = await p.eval(`getComputedStyle(document.querySelector('button[aria-label="Open settings file"]')).scale`)
+await p.mouse('mouseMoved', 20, 20, { buttons: 1 })
+await p.mouse('mouseReleased', 20, 20, { button: 'left', buttons: 0, clickCount: 1 })
+check(gearScale === '0.96', 'the gear presses like the footer actions', gearScale)
+
+s = await p.set('zzzzqqqq')
+buttons = await Promise.all(LABELS.map(footerButton))
+check(buttons.every((b) => b.disabled), 'the footer actions are disabled with no row', buttons.map((b) => b.disabled))
+const copy = buttons[2]
+await p.mouse('mouseMoved', copy.x, copy.y)
+await p.mouse('mousePressed', copy.x, copy.y, { button: 'left', buttons: 1, clickCount: 1 })
+const pressedFocus = await p.eval(`document.activeElement?.id ?? null`)
+await p.mouse('mouseReleased', copy.x, copy.y, { button: 'left', buttons: 0, clickCount: 1 })
+await sleep(100)
+s = await p.state()
+check(pressedFocus === 'compass-input' && s.visible && s.actionError === null, 'a click on a disabled footer action does nothing and keeps the focus', [pressedFocus, s.visible])
+await p.mouse('mouseMoved', 20, 20)
+
 s = await p.set('zzzzqqqq')
 m = await metrics()
 check(s.status === 'ok' && s.rows.length === 0 && m.empty === 'No matches' && m.status === 'No matches', 'no results: a muted "No matches" row, announced', m)

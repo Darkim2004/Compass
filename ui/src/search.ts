@@ -76,6 +76,7 @@ export type SearchEvent =
   | { type: 'hover'; index: number }
   | { type: 'click'; index: number }
   | { type: 'enter' }
+  | { type: 'openSelected' }
   | { type: 'reveal' }
   | { type: 'copyPath' }
   | { type: 'escape' }
@@ -295,6 +296,8 @@ function stepIn(state: SearchState, event: SearchEvent): Step {
       return click(state, event.index)
     case 'enter':
       return enter(state)
+    case 'openSelected':
+      return actOnSelection(state, 'open')
     case 'reveal':
     case 'copyPath':
       return actOnSelection(state, event.type)
@@ -629,9 +632,13 @@ function enter(state: SearchState): Step {
   return just(state)
 }
 
-function actOnSelection(state: SearchState, kind: ActionKind): Step {
+export function actionTarget(state: SearchState): Entry | null {
   const ready = viewOf(state) !== 'alert' && (rowsAreCurrent(state) || (state.parsing === null && isStale(state)))
-  const entry = ready ? selectedEntry(state) : null
+  return ready ? selectedEntry(state) : null
+}
+
+function actOnSelection(state: SearchState, kind: ActionKind): Step {
+  const entry = actionTarget(state)
   return entry ? act(state, kind, entry.path) : just(state)
 }
 
