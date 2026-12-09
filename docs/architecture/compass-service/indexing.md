@@ -263,6 +263,32 @@ is neither kept nor scanned, so it is gone from the index and from the
 store. What is staged of a kept unit (issue #39) stays hidden in the seed's
 index; a scanned unit is served as the scan reads it.
 
+A scan of units the live index holds nothing of is *fresh* (`fresh`, issue
+#103): nothing of theirs is in the live index, as records, names on their
+volume, or hidden paths; at least one unit is scanned and one kept; every
+root is a drive letter followed by plain components (no `\\?\`, UNC, `.` or
+`..`, whose identity keys would not match the paths the scan indexes), and
+no root of one unit is inside a root of another; and the store can take the
+scanned volumes alone (`Persistence::admits_scanned`, decided before the
+scan). Then nothing is kept in the seed: the scan goes into an empty index
+and the kept journals stay where they are. Before the drives are confirmed,
+`prepare_fresh` collects the scan's file names (`VolumeJournal::export`) and
+counts them with its records, a hard-linked file once per name. At most
+`APPEND_LIMIT` (200,000) are added later to the live index in place. More
+than that are added at once to a copy of the kept units, built as `keep`
+builds it, outside the locks; the kept units' records come first either
+way, so the order of results is the same. Every step until then asks the
+stop flag. The confirmation then withholds what it withholds from the scan,
+as for any scan, and `publish_fresh` saves the scanned volumes alone
+(`Persistence::save_scanned`) and publishes: the copy as usual, or the
+records and names added under the state's write lock and then the index's
+as the scan is published (`add_scanned`, `VolumeJournal::install`), a
+bounded step with nothing read from the disk. A stop is asked once more
+before the save, and not after it: what the store holds is then published.
+A save that fails is a failed write like any other: the scan is published
+and `retry_snapshot` saves the whole index from the live one, at once when
+the store refused the partial save or was faulty.
+
 An NTFS volume (`seed_ntfs_unit`) goes in two passes. The MFT enumeration is
 noted in the index as files known by ID, with a name-only record for each
 in-scope path (`index_snapshot`). In a full scan that early index is
@@ -458,7 +484,10 @@ the lock, so searches go on during replay.
   paths, for a scan of other volumes that keeps this one without reading it
   again: it collects the names asking the stop flag every 4,096 of them,
   places them as one uninterruptible step, and the copy goes on tracking the
-  changes not yet saved. `names_in` hands every name to the store, in
+  changes not yet saved. It is `export` (the names collected, without a
+  lock on the destination) followed by `install` (placed in an index the
+  caller has locked), which a fresh scan uses to add its volumes to the live
+  index under the lock it already holds. `names_in` hands every name to the store, in
   increasing file ID (as a signed integer) with a file's names together,
   first known first.
 - `resolve` falls back to `path_from_file_reference` for an unknown ancestor

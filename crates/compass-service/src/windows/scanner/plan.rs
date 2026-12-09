@@ -5,7 +5,7 @@ use crate::windows::journal_creation::{JournalMaker, JOURNAL_DELTA, JOURNAL_MAXI
 use crate::windows::persistence::UnitNotes;
 use crate::windows::removal::final_path;
 use crate::windows::scope::path_eq;
-use crate::windows::seed::{scan_units, Rebuild};
+use crate::windows::seed::{scan_units, Rebuild, APPEND_LIMIT};
 use crate::windows::units::{unit_of, Unit};
 use crate::windows::watch::watch_targets;
 use compass_windows::{create_usn_journal, mount, Mount};
@@ -178,6 +178,7 @@ impl Scanner {
                 admitted
             },
             journal_maker,
+            append_limit: APPEND_LIMIT,
         };
         let journals = scan_units(
             &self.shared,

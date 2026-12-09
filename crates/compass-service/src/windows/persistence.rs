@@ -2,6 +2,7 @@ use super::delta::Delta;
 use super::drives::Fingerprint;
 use super::journal::VolumeJournal;
 use super::parked::{self, Parked};
+use super::scope::path_is_under;
 use super::state::{IndexCell, SharedState, State, CORRUPT_ISSUE, PERSIST_ISSUE};
 use super::units::{leaves_whole, owner_of, unit_of, Unit};
 use super::volume::VolumeTree;
@@ -9,8 +10,8 @@ use crate::log;
 use anyhow::{anyhow, bail, Context, Result};
 use compass_core::condition::code;
 use compass_core::{
-    store_fault, Checkpoint, Condition, Entry, Kept, LeftOut, NameVisitor, Recovery, SearchIndex,
-    Store, VolumeChange, VolumeImage,
+    not_as_kept, store_fault, Checkpoint, Condition, Entry, Kept, LeftOut, NameVisitor, Recovery,
+    SearchIndex, Store, VolumeChange, VolumeImage,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -55,6 +56,14 @@ pub(super) struct Persistence {
     corrupt: Option<String>,
     units: Option<UnitNotes>,
     kept: BTreeMap<String, KeptUnit>,
+}
+
+#[derive(Default)]
+struct KeptPlan<'a> {
+    in_sync: Vec<&'a Unit>,
+    left_out: Vec<&'a Unit>,
+    absent: Vec<String>,
+    checkpoints: Vec<Checkpoint>,
 }
 
 #[derive(Clone, Debug)]
@@ -359,25 +368,15 @@ impl Persistence {
                 &LeftOut { roots: left_out },
             )
         };
-        let mut merged = notes.units.clone();
-        for key in self.kept.keys() {
-            match self.units.as_ref().and_then(|units| units.get(key)) {
-                Some(note) => merged.insert(key.clone(), note.clone()),
-                None => merged.remove(key),
-            };
-        }
-        let text = |paths: &mut dyn Iterator<Item = &PathBuf>| -> Vec<String> {
-            paths
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect()
-        };
-        let kept_roots = text(&mut self.kept.values().flat_map(|kept| &kept.roots));
-        let kept_inside = text(&mut self.kept.values().flat_map(|kept| &kept.inside));
+        let mut merged = self.merged_notes(notes);
+        let kept_roots = texts(self.kept.values().flat_map(|kept| &kept.roots));
+        let kept_inside = texts(self.kept.values().flat_map(|kept| &kept.inside));
         let kept_volumes: Vec<String> = self.kept.keys().cloned().collect();
         let kept = Kept {
             roots: &kept_roots,
             inside: &kept_inside,
             volumes: &kept_volumes,
+            ..Kept::default()
         };
         let left_out = left_out_beside(&self.kept);
         let mut result = self
@@ -409,6 +408,187 @@ impl Persistence {
             Err(error) => self.fail(format!("failed to persist index; will retry: {error:#}")),
         }
         result
+    }
+
+    fn merged_notes(&self, notes: &Notes<'_>) -> UnitNotes {
+        let mut merged = notes.units.clone();
+        for key in self.kept.keys() {
+            match self.units.as_ref().and_then(|units| units.get(key)) {
+                Some(note) => merged.insert(key.clone(), note.clone()),
+                None => merged.remove(key),
+            };
+        }
+        merged
+    }
+
+    pub(super) fn admits_scanned(
+        &mut self,
+        kept: &[VolumeJournal],
+        units: &[Unit],
+        scan: &[Unit],
+    ) -> bool {
+        if self.dirty() {
+            return false;
+        }
+        let Some(plan) = self.kept_plan(kept, units, scan, |_| true) else {
+            return false;
+        };
+        let Ok(stored) = self.store().and_then(|store| store.checkpoints()) else {
+            return false;
+        };
+        plan.checkpoints
+            .iter()
+            .all(|checkpoint| stored.contains(checkpoint))
+            && stored
+                .iter()
+                .all(|checkpoint| !plan.absent.contains(&checkpoint.volume))
+    }
+
+    fn kept_plan<'u>(
+        &self,
+        kept: &[VolumeJournal],
+        units: &'u [Unit],
+        scan: &[Unit],
+        left_out_scanned: impl Fn(&Unit) -> bool,
+    ) -> Option<KeptPlan<'u>> {
+        let mut plan = KeptPlan::default();
+        for unit in units {
+            let followed = kept
+                .iter()
+                .find(|journal| VolumeJournal::volume_key(journal.volume()) == unit.key);
+            if self.kept.contains_key(&unit.key) {
+                if followed.is_some() {
+                    return None;
+                }
+            } else if scan.iter().any(|scanned| scanned.key == unit.key) {
+                if left_out_scanned(unit) {
+                    plan.left_out.push(unit);
+                }
+            } else {
+                match followed {
+                    Some(journal) if journal.unsaved() => return None,
+                    Some(journal) => {
+                        plan.in_sync.push(unit);
+                        plan.checkpoints.push(journal.checkpoint());
+                    }
+                    None => {
+                        plan.absent.push(unit.key.clone());
+                        plan.left_out.push(unit);
+                    }
+                }
+            }
+        }
+        let kept_roots = self.kept_roots(&plan);
+        let left_out = texts(plan.left_out.iter().flat_map(|unit| &unit.roots));
+        let nested = left_out.iter().any(|left| {
+            kept_roots.iter().any(|kept| {
+                path_is_under(Path::new(left), Path::new(kept))
+                    || path_is_under(Path::new(kept), Path::new(left))
+            })
+        });
+        (!nested).then_some(plan)
+    }
+
+    fn kept_roots(&self, plan: &KeptPlan<'_>) -> Vec<String> {
+        texts(
+            self.kept
+                .values()
+                .flat_map(|kept| &kept.roots)
+                .chain(plan.in_sync.iter().flat_map(|unit| &unit.roots)),
+        )
+    }
+
+    pub(super) fn save_scanned(
+        &mut self,
+        index: &SearchIndex,
+        scanned: &mut [VolumeJournal],
+        kept: &[VolumeJournal],
+        notes: &Notes<'_>,
+        units: &[Unit],
+        scan: &[Unit],
+    ) -> bool {
+        self.release_followed(scanned);
+        let unfollowed = |unit: &Unit| {
+            !scanned
+                .iter()
+                .any(|journal| VolumeJournal::volume_key(journal.volume()) == unit.key)
+        };
+        let Some(plan) = self.kept_plan(kept, units, scan, unfollowed) else {
+            self.fail_now("the scanned volumes could not be saved alone".to_owned());
+            return false;
+        };
+        let kept_roots = self.kept_roots(&plan);
+        let left_out = texts(plan.left_out.iter().flat_map(|unit| &unit.roots));
+        let kept_inside = texts(self.kept.values().flat_map(|kept| &kept.inside));
+        let kept_volumes: Vec<String> = self
+            .kept
+            .keys()
+            .cloned()
+            .chain(plan.in_sync.iter().map(|unit| unit.key.clone()))
+            .collect();
+        let names: Vec<_> = scanned
+            .iter()
+            .map(|journal| move |visit: &mut NameVisitor<'_>| journal.names_in(index, visit))
+            .collect();
+        let volumes: Vec<VolumeImage<'_>> = scanned
+            .iter()
+            .zip(&names)
+            .map(|(journal, names)| VolumeImage {
+                checkpoint: journal.checkpoint(),
+                names,
+            })
+            .collect();
+        let merged = self.merged_notes(notes);
+        let encoded = encode_units(&merged);
+        let full_scan = notes.full_scan_unix.map(|time| time.to_string());
+        let mut meta = vec![(UNITS, encoded.as_str())];
+        if let Some(full_scan) = &full_scan {
+            meta.push((FULL_SCAN, full_scan.as_str()));
+        }
+        let result = self.store().and_then(|store| {
+            store.save_index_keeping(
+                index,
+                &volumes,
+                &meta,
+                notes.recovery,
+                &Kept {
+                    roots: &kept_roots,
+                    inside: &kept_inside,
+                    volumes: &kept_volumes,
+                    checkpoints: &plan.checkpoints,
+                    absent: &plan.absent,
+                },
+                &LeftOut { roots: &left_out },
+            )
+        });
+        match result {
+            Ok(()) => {
+                for journal in scanned {
+                    journal.saved_whole();
+                }
+                self.units = Some(merged);
+                true
+            }
+            Err(error) => {
+                if store_fault(&error).is_some() {
+                    let _ = self.replace_faulty_store(&error);
+                }
+                match not_as_kept(&error) || store_fault(&error).is_some() {
+                    true => {
+                        self.fail_now(format!("failed to persist index; will retry: {error:#}"))
+                    }
+                    false => self.fail(format!("failed to persist index; will retry: {error:#}")),
+                }
+                false
+            }
+        }
+    }
+
+    fn fail_now(&mut self, message: String) {
+        self.fail(message);
+        if let Some(failing) = &mut self.failing {
+            failing.retry_at = Instant::now();
+        }
     }
 
     pub(super) fn forget_unit(&mut self, key: &str, roots: &[PathBuf]) {
@@ -936,6 +1116,12 @@ fn left_out_roots(units: &[Unit], stored: impl Fn(&str) -> bool) -> Vec<String> 
         .filter(|unit| !stored(&unit.key))
         .flat_map(|unit| &unit.roots)
         .map(|root| root.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn texts<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Vec<String> {
+    paths
+        .map(|path| path.to_string_lossy().into_owned())
         .collect()
 }
 

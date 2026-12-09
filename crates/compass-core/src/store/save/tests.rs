@@ -4,6 +4,7 @@ use crate::store::tests::{
     checkpoint, expected_names, file, live_entries, names_of, rows_changed, saved_names,
     stored_entries,
 };
+use crate::store::{not_as_kept, Checkpoint};
 use crate::tests::entry;
 use crate::{condition, NameVisitor};
 
@@ -307,6 +308,7 @@ fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
                     roots: &["E:\\".to_owned()],
                     inside: &["E:\\mnt".to_owned()],
                     volumes: &["e:".to_owned()],
+                    ..Kept::default()
                 },
                 &LeftOut::default(),
                 doomed_limit,
@@ -340,6 +342,179 @@ fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
         );
         assert_eq!(saved_names(&store, "e:").len(), 1);
     }
+}
+
+#[test]
+fn a_save_with_kept_roots_reads_and_writes_only_what_is_not_kept() {
+    for doomed_limit in [MAX_DOOMED_KEYS, 0] {
+        let mut store = Store::in_memory().unwrap();
+        store
+            .save_index(
+                &SearchIndex::new(vec![
+                    entry("C:/work/a.txt", "a.txt", Some(1), false, 0),
+                    entry("C:/work/sub/b.txt", "b.txt", Some(1), false, 0),
+                    entry("C:/work-old/x.txt", "x.txt", Some(1), false, 0),
+                    entry("C:/work.txt", "work.txt", Some(1), false, 0),
+                    entry("D:/d.txt", "d.txt", Some(1), false, 0),
+                ]),
+                &[],
+                &[],
+            )
+            .unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO entries VALUES ('c:/work/unreadable.txt', 'C:/work/unreadable.txt',
+                 'unreadable.txt', 'not a size', 0, 0, 0, 0)",
+                [],
+            )
+            .unwrap();
+
+        let index = SearchIndex::new(vec![
+            entry("D:/d.txt", "d.txt", Some(2), false, 0),
+            entry("D:/e.txt", "e.txt", Some(1), false, 0),
+        ]);
+        store
+            .save_index_limited(
+                &index,
+                &[],
+                &[],
+                &[],
+                &Kept {
+                    roots: &["C:\\work".to_owned()],
+                    ..Kept::default()
+                },
+                &LeftOut::default(),
+                doomed_limit,
+            )
+            .unwrap();
+
+        let keys: Vec<String> = {
+            let mut statement = store
+                .connection
+                .prepare("SELECT key FROM entries ORDER BY key")
+                .unwrap();
+            let rows = statement.query_map([], |row| row.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert_eq!(
+            keys,
+            [
+                "c:/work/a.txt",
+                "c:/work/sub/b.txt",
+                "c:/work/unreadable.txt",
+                "d:/d.txt",
+                "d:/e.txt"
+            ],
+            "limit {doomed_limit}"
+        );
+        // The hints follow the rows the save changed: the row written behind the store's back was never counted.
+        assert_eq!(store.meta(ENTRY_COUNT).unwrap().as_deref(), Some("4"));
+        let name_bytes = ["a.txt", "b.txt", "d.txt", "e.txt"]
+            .iter()
+            .map(|name| name.len())
+            .sum::<usize>();
+        assert_eq!(
+            store.meta(NAME_BYTES).unwrap(),
+            Some(name_bytes.to_string())
+        );
+    }
+}
+
+#[test]
+fn stored_hints_out_of_range_give_way_to_what_the_save_counted() {
+    for (entries, name_bytes) in [(usize::MAX, usize::MAX), (0, 0)] {
+        let mut store = Store::in_memory().unwrap();
+        store
+            .save_index(
+                &SearchIndex::new(vec![
+                    entry("C:/a.txt", "a.txt", Some(1), false, 0),
+                    entry("D:/old.txt", "old.txt", Some(1), false, 0),
+                ]),
+                &[],
+                &[],
+            )
+            .unwrap();
+        store.set_meta(ENTRY_COUNT, &entries.to_string()).unwrap();
+        store.set_meta(NAME_BYTES, &name_bytes.to_string()).unwrap();
+        store
+            .save_index_keeping(
+                &SearchIndex::new(vec![entry("D:/d.txt", "d.txt", Some(1), false, 0)]),
+                &[],
+                &[],
+                &[],
+                &Kept {
+                    roots: &["C:\\".to_owned()],
+                    ..Kept::default()
+                },
+                &LeftOut::default(),
+            )
+            .unwrap();
+        let expected_entries = match entries {
+            0 => 1,
+            _ => usize::MAX,
+        };
+        assert_eq!(
+            store.meta(ENTRY_COUNT).unwrap(),
+            Some(expected_entries.to_string())
+        );
+        assert!(store.meta(NAME_BYTES).unwrap().is_some());
+    }
+}
+
+#[test]
+fn a_kept_volume_must_be_stored_as_expected_or_nothing_is_written() {
+    let names = names_of(&[(10, 5, "a")]);
+    let mut store = Store::in_memory().unwrap();
+    store
+        .save_index(
+            &SearchIndex::new(vec![
+                entry("C:/a.txt", "a.txt", Some(1), false, 0),
+                entry("E:/e.txt", "e.txt", Some(1), false, 0),
+            ]),
+            &[VolumeImage {
+                checkpoint: checkpoint("c:", 3),
+                names: &names,
+            }],
+            &[],
+        )
+        .unwrap();
+    let before = stored_entries(&store);
+    let index = SearchIndex::new(vec![entry("E:/f.txt", "f.txt", Some(1), false, 0)]);
+    let save = |store: &mut Store, expected: &[Checkpoint], absent: &[String]| {
+        store.save_index_keeping(
+            &index,
+            &[],
+            &[],
+            &[],
+            &Kept {
+                roots: &["C:\\".to_owned()],
+                volumes: &["c:".to_owned()],
+                checkpoints: expected,
+                absent,
+                ..Kept::default()
+            },
+            &LeftOut {
+                roots: &["E:\\".to_owned()],
+            },
+        )
+    };
+    let mut renamed = checkpoint("c:", 3);
+    renamed.renames.clear();
+    for (expected, absent) in [
+        (vec![checkpoint("c:", 4)], vec![]),
+        (vec![renamed], vec![]),
+        (vec![checkpoint("d:", 3)], vec![]),
+        (vec![checkpoint("c:", 3)], vec!["c:".to_owned()]),
+    ] {
+        let refused = save(&mut store, &expected, &absent).unwrap_err();
+        assert!(not_as_kept(&refused), "{refused:#}");
+        assert_eq!(stored_entries(&store), before);
+    }
+    save(&mut store, &[checkpoint("c:", 3)], &["e:".to_owned()]).unwrap();
+    assert_eq!(stored_paths(&store), ["C:/a.txt"]);
+    assert_eq!(store.checkpoints().unwrap(), [checkpoint("c:", 3)]);
+    assert_eq!(saved_names(&store, "c:").len(), 1);
 }
 
 fn denied(path: &str) -> Condition {
@@ -470,6 +645,7 @@ fn a_path_both_kept_and_left_out_is_refused_and_changes_nothing() {
         roots: &["E:\\Pending".to_owned()],
         inside: &[],
         volumes: &["e:".to_owned()],
+        ..Kept::default()
     };
     for left_out in ["e:/", "E:\\PENDING\\", "e:/pending/deeper"] {
         let refused = store.save_index_keeping(

@@ -5,10 +5,10 @@ use super::metadata::entry_from_path;
 use super::persistence::{Notes, Persistence, UnitNote, UnitNotes};
 use super::scope::{path_is_under, Scope};
 use super::state::{
-    new_index_cell, read_index, write_index, FullScan, IndexCell, SharedState, UnitScan,
+    new_index_cell, read_index, write_index, FullScan, IndexCell, SharedState, State, UnitScan,
 };
 use super::units::Unit;
-use super::volume::{index_snapshot, VolumeTree};
+use super::volume::{index_snapshot, Names, VolumeTree};
 use crate::log;
 use compass_core::condition::code;
 use compass_core::{attribute, Condition, Entry, SearchIndex, Severity, VolumeId};
@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
+
+pub(super) const APPEND_LIMIT: usize = 200_000;
 
 #[derive(Default)]
 struct Seed {
@@ -56,6 +58,7 @@ pub(super) struct Rebuild<'a> {
     pub(super) disturbed: &'a dyn Fn() -> Vec<(String, Condition)>,
     pub(super) admitted: &'a dyn Fn(&Unit) -> bool,
     pub(super) journal_maker: Option<JournalMaker<'a>>,
+    pub(super) append_limit: usize,
 }
 
 pub(super) fn scan_units(
@@ -89,7 +92,16 @@ pub(super) fn scan_units(
         state.begin_full_scan();
     }
     let mut seed = Seed::default();
-    if !whole && !keep(shared, &mut seed, rebuild.keep, rebuild.journals, scope) {
+    let indexed: Vec<Unit> = rebuild.scan.iter().chain(rebuild.keep).cloned().collect();
+    let fresh = !whole
+        && shared
+            .read()
+            .is_ok_and(|state| fresh(&state.index(), rebuild.scan, rebuild.keep))
+        && persistence.admits_scanned(&rebuild.journals, &indexed, rebuild.scan);
+    let mut kept_journals = Vec::new();
+    if fresh {
+        kept_journals = rebuild.journals;
+    } else if !whole && !keep(shared, &mut seed, rebuild.keep, rebuild.journals, scope) {
         log::info(&format!("{what} cancelled by stop request"));
         return None;
     }
@@ -135,6 +147,21 @@ pub(super) fn scan_units(
         ));
         seed.incomplete = true;
         seed.finish_unit("");
+    }
+    let mut prepared = None;
+    if fresh {
+        prepared = prepare_fresh(
+            shared,
+            &mut seed,
+            &mut kept_journals,
+            rebuild.keep,
+            rebuild.append_limit,
+            scope,
+        );
+        if prepared.is_none() {
+            log::info(&format!("{what} cancelled by stop request"));
+            return None;
+        }
     }
     let mut units = rebuild.kept_notes;
     let mut awaiting = Vec::new();
@@ -189,7 +216,30 @@ pub(super) fn scan_units(
         },
         recovery: &recovery,
     };
-    let indexed: Vec<Unit> = rebuild.scan.iter().chain(rebuild.keep).cloned().collect();
+    let outcome = Outcome {
+        what: &what,
+        rescan_reason,
+        awaiting,
+        started,
+        disturbed: rebuild.disturbed,
+    };
+    if let Some(prepared) = prepared {
+        let fresh = Fresh {
+            kept_journals,
+            scan: rebuild.scan,
+            prepared,
+        };
+        return publish_fresh(
+            shared,
+            persistence,
+            seed,
+            fresh,
+            &notes,
+            &indexed,
+            outcome,
+            scope,
+        );
+    }
     Some(publish_seed(
         shared,
         persistence,
@@ -197,12 +247,218 @@ pub(super) fn scan_units(
         &notes,
         &indexed,
         whole,
-        &what,
-        rescan_reason,
-        awaiting,
-        started,
-        rebuild.disturbed,
+        outcome,
     ))
+}
+
+struct Outcome<'a> {
+    what: &'a str,
+    rescan_reason: Option<String>,
+    awaiting: Vec<String>,
+    started: Instant,
+    disturbed: &'a dyn Fn() -> Vec<(String, Condition)>,
+}
+
+struct Fresh<'a> {
+    kept_journals: Vec<VolumeJournal>,
+    scan: &'a [Unit],
+    prepared: Prepared,
+}
+
+enum Prepared {
+    Append(Vec<(String, Names)>),
+    Copied,
+}
+
+fn fresh(live: &SearchIndex, scan: &[Unit], keep: &[Unit]) -> bool {
+    let units: Vec<&Unit> = scan.iter().chain(keep).collect();
+    let apart = |unit: &Unit, other: &Unit| {
+        unit.roots.iter().all(|root| {
+            other
+                .roots
+                .iter()
+                .all(|theirs| !path_is_under(root, theirs) && !path_is_under(theirs, root))
+        })
+    };
+    !scan.is_empty()
+        && !keep.is_empty()
+        && units
+            .iter()
+            .flat_map(|unit| &unit.roots)
+            .all(|root| ordinary(root))
+        && units
+            .iter()
+            .enumerate()
+            .all(|(at, unit)| units[at + 1..].iter().all(|other| apart(unit, other)))
+        && scan.iter().all(|unit| holds_nothing_of(live, unit))
+}
+
+fn ordinary(root: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let mut components = root.components();
+    matches!(
+        components.next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+    ) && matches!(components.next(), Some(Component::RootDir))
+        && components.all(|component| matches!(component, Component::Normal(_)))
+}
+
+fn holds_nothing_of(live: &SearchIndex, unit: &Unit) -> bool {
+    let named = live
+        .volume_at(&unit.volume.to_string_lossy())
+        .is_some_and(|volume| live.file_count(volume) > 0);
+    !named
+        && unit.roots.iter().all(|root| {
+            !live.holds_any_under(&root.to_string_lossy())
+                && !live
+                    .hidden()
+                    .iter()
+                    .any(|hidden| path_is_under(Path::new(hidden), root))
+        })
+}
+
+fn prepare_fresh(
+    shared: &SharedState,
+    seed: &mut Seed,
+    kept_journals: &mut Vec<VolumeJournal>,
+    kept: &[Unit],
+    append_limit: usize,
+    scope: &Scope,
+) -> Option<Prepared> {
+    let going = || !scope.cancelled();
+    let mut names = Vec::new();
+    for journal in &seed.journals {
+        if !going() {
+            return None;
+        }
+        let key = VolumeJournal::volume_key(journal.volume());
+        names.push((key, journal.export(going)?));
+    }
+    if !going() {
+        return None;
+    }
+    let rows =
+        read_index(&seed.index).len() + names.iter().map(|(_, names)| names.len()).sum::<usize>();
+    if rows <= append_limit {
+        return Some(Prepared::Append(names));
+    }
+    let copying = Instant::now();
+    let mut copy = Seed::default();
+    if !keep(
+        shared,
+        &mut copy,
+        kept,
+        std::mem::take(kept_journals),
+        scope,
+    ) {
+        return None;
+    }
+    *kept_journals = std::mem::take(&mut copy.journals);
+    let records = records_of(&seed.index, scope)?;
+    add_scanned(&copy.index, records, &mut seed.journals, &names);
+    write_index(&copy.index).shrink_to_fit();
+    seed.index = copy.index;
+    log_added(rows, false, copying);
+    Some(Prepared::Copied)
+}
+
+fn records_of(cell: &IndexCell, scope: &Scope) -> Option<Vec<Entry>> {
+    let index = read_index(cell);
+    let mut records = Vec::with_capacity(index.len());
+    for record in index.active_entries() {
+        if records.len().is_multiple_of(4096) && scope.cancelled() {
+            return None;
+        }
+        records.push(record);
+    }
+    (!scope.cancelled()).then_some(records)
+}
+
+#[allow(clippy::too_many_arguments)] // The scan, what it kept, and how to describe it.
+fn publish_fresh(
+    shared: &SharedState,
+    persistence: &mut Persistence,
+    mut seed: Seed,
+    fresh: Fresh<'_>,
+    notes: &Notes<'_>,
+    units: &[Unit],
+    outcome: Outcome<'_>,
+    scope: &Scope,
+) -> Option<Vec<VolumeJournal>> {
+    let Fresh {
+        kept_journals,
+        scan,
+        prepared,
+    } = fresh;
+    if scope.cancelled() {
+        return None;
+    }
+    let records = match &prepared {
+        Prepared::Append(_) => records_of(&seed.index, scope)?,
+        Prepared::Copied => Vec::new(),
+    };
+    let live = shared.read().ok()?.index_cell();
+    // Past the save nothing is cancelled: what the store holds is published.
+    let persisting = Instant::now();
+    let mut scanned = std::mem::take(&mut seed.journals);
+    let saved = persistence.save_scanned(
+        &read_index(&seed.index),
+        &mut scanned,
+        &kept_journals,
+        notes,
+        units,
+        scan,
+    );
+    if saved {
+        log::info(&format!(
+            "scanned volumes written to the store in {:.1?}",
+            persisting.elapsed()
+        ));
+    }
+    seed.journals = kept_journals;
+    let mut journals = match prepared {
+        Prepared::Append(names) => {
+            seed.index = Arc::clone(&live);
+            finish_scan(shared, persistence, seed, notes, false, outcome, |_| {
+                let merging = Instant::now();
+                let rows = records.len() + add_scanned(&live, records, &mut scanned, &names);
+                log_added(rows, true, merging);
+            })
+        }
+        Prepared::Copied => finish_scan(shared, persistence, seed, notes, false, outcome, |_| {}),
+    };
+    journals.append(&mut scanned);
+    Some(journals)
+}
+
+fn add_scanned(
+    cell: &IndexCell,
+    records: Vec<Entry>,
+    journals: &mut [VolumeJournal],
+    names: &[(String, Names)],
+) -> usize {
+    let mut index = write_index(cell);
+    index.extend(records);
+    let mut installed = 0;
+    for journal in journals.iter_mut() {
+        let key = VolumeJournal::volume_key(journal.volume());
+        if let Some((_, names)) = names.iter().find(|(volume, _)| *volume == key) {
+            journal.install(&mut index, Arc::clone(cell), names);
+            installed += names.len();
+        }
+    }
+    installed
+}
+
+fn log_added(rows: usize, appended: bool, since: Instant) {
+    log::info(&format!(
+        "{rows} entries and names of the scanned volumes added to {} in {:.1?}",
+        match appended {
+            true => "the index",
+            false => "a copy of the others",
+        },
+        since.elapsed()
+    ));
 }
 
 fn withhold(index: &IndexCell, journals: &mut Vec<VolumeJournal>, unit: &Unit, skipped: bool) {
@@ -292,7 +548,6 @@ fn keep(
     true
 }
 
-#[allow(clippy::too_many_arguments)] // The scan and how to describe it.
 fn publish_seed(
     shared: &SharedState,
     persistence: &mut Persistence,
@@ -300,25 +555,39 @@ fn publish_seed(
     notes: &Notes<'_>,
     units: &[Unit],
     whole: bool,
-    what: &str,
-    rescan_reason: Option<String>,
-    awaiting: Vec<String>,
-    started: Instant,
-    disturbed: &dyn Fn() -> Vec<(String, Condition)>,
+    outcome: Outcome<'_>,
 ) -> Vec<VolumeJournal> {
     let mut seed = seed;
     write_index(&seed.index).shrink_to_fit();
     let persisting = Instant::now();
-    let indexed = {
+    {
         let index = read_index(&seed.index);
         // A failure is recorded by `replace_all` and reported by `persistence.report` below.
         let _ = persistence.replace_all(&index, &mut seed.journals, notes, units);
-        index.len()
-    };
+    }
     log::info(&format!(
         "index written to the store in {:.1?}",
         persisting.elapsed()
     ));
+    finish_scan(shared, persistence, seed, notes, whole, outcome, |_| {})
+}
+
+fn finish_scan(
+    shared: &SharedState,
+    persistence: &mut Persistence,
+    seed: Seed,
+    notes: &Notes<'_>,
+    whole: bool,
+    outcome: Outcome<'_>,
+    publish: impl FnOnce(&State),
+) -> Vec<VolumeJournal> {
+    let Outcome {
+        what,
+        rescan_reason,
+        awaiting,
+        started,
+        disturbed,
+    } = outcome;
     let warning_count = seed
         .scanned
         .iter()
@@ -329,7 +598,7 @@ fn publish_seed(
     let incomplete = seed.scanned.iter().any(|(_, scanned)| !scanned.complete);
     let unreadable = !seed.unreadable.is_empty();
     let scan = FullScan {
-        index: seed.index,
+        index: Arc::clone(&seed.index),
         scanned: seed.scanned,
         whole,
         unreadable: seed.unreadable,
@@ -337,7 +606,10 @@ fn publish_seed(
         awaiting,
     };
     let mut lost = 0;
+    let mut indexed = 0;
     if let Ok(mut state) = shared.write() {
+        publish(&state);
+        indexed = read_index(&seed.index).len();
         state.finish_full_scan(scan);
         // Same write as the swap: a root whose watch lost changes is never seen complete.
         for (key, condition) in disturbed() {

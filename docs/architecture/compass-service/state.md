@@ -279,6 +279,25 @@ part of their drive letter's unit and are not told apart here.
   database, with nothing kept: a unit kept with live entries and no journal
   (an unconfirmed batch that a scan of another unit copied) is left out of
   the new database rather than saved without a position.
+- `save_scanned(index, scanned, kept, notes, units, scan)` saves a fresh
+  scan (issue #103, [indexing](indexing.md)) from the scan's own index,
+  before it is published: the scanned units as `replace_all` would save
+  them, and every other unit left as stored (`save_index_keeping`), so the
+  save reads and writes only the scanned units' rows. That equals a whole
+  save only if the store already holds the others as the live state does:
+  each unit a kept journal follows at its journal's position, each unit no
+  journal follows with no position (its rows are deleted, as a whole save
+  leaves it out). `admits_scanned`, asked before the scan, reads the
+  store's positions to check this, and also refuses when the store is
+  failing, a kept journal has unsaved changes or follows a unit `keep`
+  holds, or a root of a scanned or unfollowed unit nests with a kept one;
+  the scan then copies the others as usual. The kept journals are not
+  replayed while the scan runs, so the answer holds at the save; the save
+  checks the positions again in its transaction all the same, and the store
+  refuses with `NotAsKept`. `save_scanned` returns whether it committed. A
+  failure is recorded as a failed write (`store.write_failed`, the whole
+  index saved by `retry_snapshot`), due at once when the store refused or
+  was faulty (set aside first), since only a whole save mends it.
 - `saved` and `load_tree` read that state back for a resuming start ([§4.1](../../ARCHITECTURE.md#41-startup)).
   `load_tree` is given the live index cell, which already holds the cached
   records, and `VolumeTree::restore` adds the volume's saved names to it.

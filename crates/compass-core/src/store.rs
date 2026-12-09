@@ -10,6 +10,7 @@ use crate::path::{descendant_key_range, path_identity_key};
 mod load;
 mod rows;
 mod save;
+mod spans;
 mod sync;
 mod volume;
 
@@ -51,6 +52,27 @@ pub struct Kept<'a> {
     pub roots: &'a [String],
     pub inside: &'a [String],
     pub volumes: &'a [String],
+    pub checkpoints: &'a [Checkpoint],
+    pub absent: &'a [String],
+}
+
+#[derive(Debug)]
+pub struct NotAsKept(String);
+
+impl std::fmt::Display for NotAsKept {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the store does not hold what it was to keep: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for NotAsKept {}
+
+pub fn not_as_kept(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<NotAsKept>())
 }
 
 #[derive(Clone, Copy, Debug, Default)]

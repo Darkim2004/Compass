@@ -166,6 +166,13 @@ impl SearchIndex {
             .is_some_and(|node| self.nodes[node as usize].slot != NONE)
     }
 
+    pub fn holds_any_under(&self, path: &str) -> bool {
+        self.find_node(path).is_some_and(|node| {
+            let node = &self.nodes[node as usize];
+            node.slot != NONE || node.children > 0
+        })
+    }
+
     pub fn insert(&mut self, entry: Entry) {
         self.insert_at(entry);
     }

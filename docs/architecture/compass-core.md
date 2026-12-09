@@ -252,6 +252,8 @@ paths as identity keys). What is staged there, such as a volume read back
 before it is verified, is indexed and changed as any other record, and every
 other operation sees it; only `search` skips it. It does so by node, so a
 candidate under one is never a result and the ranking of the rest stays exact.
+`holds_any_under(path)` says whether the node at `path` has a record or
+any child; false means nothing at or under `path` is indexed.
 
 **Search** (`SearchIndex::search`, which is `search_at` with the current
 time; tests pass their own) runs in four phases:
@@ -585,6 +587,18 @@ the caller chooses.
   ones fails before it writes anything. The noted entry count and name bytes
   leave out the records left out, so they are allocation hints for what the
   live index saved; kept rows absent from the index are not counted.
+  With kept subtrees, only the rows outside them are read and compared
+  (issue #103): the complement of the kept roots, less the folders inside
+  them, is a few key ranges (`store/spans.rs`, `KeptKeys::unkept_spans`),
+  and the comparison, the overflow's deletion and the hints work range by
+  range; the hints are then the stored ones, less what the ranges held
+  before, plus what they hold after (`sync::tally`), since the index may
+  not hold the kept units at all. `Kept` can also say what the store must
+  already hold: `checkpoints` (a kept volume at exactly that position) and
+  `absent` (a volume with no position). Both are checked in the
+  transaction before anything is written, and a mismatch fails the save
+  with `NotAsKept` (`not_as_kept`), the store left as it was: a caller that
+  saves only some volumes uses it to know the result equals a whole save.
 - `save_snapshot` is the full rewrite: it deletes everything and inserts the
   given entries, each volume's checkpoint and names, and the notes, and
   clears the recovery state (`delete_subtree` clears the paths at and under

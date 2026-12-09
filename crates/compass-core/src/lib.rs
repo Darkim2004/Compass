@@ -19,8 +19,8 @@ pub use model::{attribute, Entry, Response, SearchRequest};
 pub use path::{descendant_key_range, path_identity_key};
 pub use rank::Scorer;
 pub use store::{
-    store_fault, Checkpoint, ExportedVolume, FileName, Kept, LeftOut, NameVisitor, Recovery, Store,
-    StoreFault, VolumeChange, VolumeImage, SCHEMA_VERSION,
+    not_as_kept, store_fault, Checkpoint, ExportedVolume, FileName, Kept, LeftOut, NameVisitor,
+    NotAsKept, Recovery, Store, StoreFault, VolumeChange, VolumeImage, SCHEMA_VERSION,
 };
 
 pub(crate) use filter::{parse_attribute_filter, parse_date_filter, parse_size_filter};
