@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 export const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 export const TEST = join(ROOT, '.tools', 'ui-test')
@@ -89,7 +89,10 @@ export function windowRect(pid) {
   return JSON.parse(found.stdout.trim())
 }
 
-export function captureRegion(rect, expandedHeight) {
+export function captureRegion(rect, expandedHeight, scale) {
+  if (scale !== 1) {
+    throw new Error(`the launcher is at ${Math.round(scale * 100)} % scaling: these checks read the screen at 100 % only (winrect.ps1 and backdrop.ps1 run DPI-unaware)`)
+  }
   const region = {
     x: rect.frame.left - 32,
     y: rect.frame.top - 32,
@@ -109,7 +112,7 @@ export function captureRegion(rect, expandedHeight) {
 export const MATTE = [0, 200, 0]
 export const isMatte = (r, g, b) => Math.abs(r - MATTE[0]) <= 12 && Math.abs(g - MATTE[1]) <= 12 && Math.abs(b - MATTE[2]) <= 12
 
-export async function startBackdrop(region, rect, launcherPid) {
+export function startBackdrop(region, rect, launcherPid) {
   const child = spawn(
     'powershell',
     powershell('backdrop.ps1', [
@@ -120,45 +123,101 @@ export async function startBackdrop(region, rect, launcherPid) {
     ]),
     { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
   )
+  return watchBackdrop(child)
+}
+
+export async function watchBackdrop(child, readyWithin = 15000) {
   const problems = []
-  let stopped = false
+  let ending = false
   let errors = ''
   let pending = ''
   let settle
   const ready = new Promise((resolve, reject) => (settle = { resolve, reject }))
+  const stderr = () => (errors.trim() ? `: ${errors.trim()}` : '')
+  const running = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null
+  const kill = () => {
+    if (running()) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+  }
+  const end = () => {
+    if (!ending && running()) {
+      ending = true
+      kill()
+    }
+  }
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (chunk) => {
     pending += chunk
-    for (let end = pending.indexOf('\n'); end >= 0; end = pending.indexOf('\n')) {
-      const line = pending.slice(0, end).trim()
-      pending = pending.slice(end + 1)
+    for (let at = pending.indexOf('\n'); at >= 0; at = pending.indexOf('\n')) {
+      const line = pending.slice(0, at).trim()
+      pending = pending.slice(at + 1)
       if (line === 'ready') settle.resolve()
       else if (line.startsWith('restacked ')) problems.push(`the backdrop had to be put back under the launcher, over ${line.slice(10)}`)
       else if (line.startsWith('error ')) problems.push(`backdrop: ${line.slice(6)}`)
     }
   })
   child.stderr.on('data', (chunk) => (errors += chunk))
-  child.on('close', (code) => {
-    if (!stopped) problems.push(`the backdrop closed early (exit ${code})${errors.trim() ? `: ${errors.trim()}` : ''}`)
+  child.on('error', (error) => {
+    problems.push(`the backdrop could not run: ${error.message}`)
     settle.reject(new Error(problems.join('; ')))
   })
-  const stop = () => {
-    if (stopped) return
-    stopped = true
-    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-  }
-  process.on('exit', stop)
-  const timeout = setTimeout(() => settle.reject(new Error(`the backdrop was not ready after 15 s${errors.trim() ? `: ${errors.trim()}` : ''}`)), 15000)
+  process.on('exit', kill)
+  const closed = new Promise((resolve) =>
+    child.on('close', (code) => {
+      if (!ending) problems.push(`the backdrop closed early (exit ${code})${stderr()}`)
+      settle.reject(new Error(problems.join('; ')))
+      process.off('exit', kill)
+      resolve()
+    }),
+  )
+  const timeout = setTimeout(() => settle.reject(new Error(`the backdrop was not ready after ${readyWithin / 1000} s${stderr()}`)), readyWithin)
   try {
     await ready
   } catch (error) {
-    stop()
+    end()
     throw error
   } finally {
     clearTimeout(timeout)
   }
-  return { stop, problems: () => [...problems] }
+  return {
+    async finish() {
+      end()
+      await closed
+      return [...problems]
+    },
+  }
 }
+
+async function selfTest() {
+  const fake = (script) => spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const outcome = async (child, wait) => {
+    try {
+      const backdrop = await watchBackdrop(child, 5000)
+      await sleep(wait)
+      return { ready: true, problems: await backdrop.finish() }
+    } catch (error) {
+      return { ready: false, problems: [error.message] }
+    }
+  }
+  const has = (problems, text) => problems.some((problem) => problem.includes(text))
+  const cases = [
+    ['a quiet run', () => fake(`console.log('ready'); setInterval(() => {}, 1000)`), 200, (r) => r.ready && r.problems.length === 0],
+    ['a repair written as the capture ends', () => fake(`console.log('ready'); console.log('restacked Intruder (process 1)'); setInterval(() => {}, 1000)`), 0, (r) => r.ready && r.problems.length === 1 && has(r.problems, 'put back')],
+    ['an error, then the exit it causes', () => fake(`console.log('ready'); setTimeout(() => { console.log('error launcher gone'); process.exit(1) }, 50)`), 400, (r) => r.ready && has(r.problems, 'launcher gone') && has(r.problems, 'closed early')],
+    ['an exit with nothing said', () => fake(`console.log('ready'); setTimeout(() => process.exit(3), 50)`), 400, (r) => r.ready && r.problems.length === 1 && has(r.problems, 'closed early (exit 3)')],
+    ['an exit before ready', () => fake(`console.error('no launcher'); process.exit(1)`), 0, (r) => !r.ready && has(r.problems, 'no launcher')],
+    ['a program that cannot start', () => spawn('compass-no-such-program', [], { stdio: ['ignore', 'pipe', 'pipe'] }), 0, (r) => !r.ready && has(r.problems, 'could not run')],
+  ]
+  let failures = 0
+  for (const [name, start, wait, expected] of cases) {
+    const result = await outcome(start(), wait)
+    const ok = expected(result)
+    if (!ok) failures++
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${result.ready ? 'ready' : 'not ready'}${result.problems.length ? ` (${result.problems.join('; ')})` : ''}`)
+  }
+  process.exitCode = failures === 0 ? 0 : 1
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await selfTest()
 
 export async function settled(get, test, timeout = 1000) {
   const start = Date.now()

@@ -52,7 +52,7 @@ async function capture() {
   await p.eval(`window.__compass.replay([''])`)
   await sleep(300)
 
-  const region = captureRegion(rect, Math.round(expanded * scale))
+  const region = captureRegion(rect, Math.round(expanded * scale), scale)
   const backdrop = await startBackdrop(region, rect, pid)
   p.show() // the launcher active again, so that its Acrylic is on
   await sleep(800)
@@ -122,11 +122,11 @@ async function capture() {
 
   ffmpeg.stdin.write('q')
   await captured
-  backdrop.stop()
+  const problems = await backdrop.finish()
   p.close()
   if (!existsSync(video)) throw new Error(`ffmpeg failed: ${errors}`)
   const settings = readAnimationSettings()
-  const run = { scale, client, region, triggers, flashes, settings, windowAnimations: settings.minimizing || settings.clientArea, problems: backdrop.problems() }
+  const run = { scale, client, region, triggers, flashes, settings, windowAnimations: settings.minimizing || settings.clientArea, problems }
   writeFileSync(runFile, JSON.stringify(run, null, 2))
   return run
 }

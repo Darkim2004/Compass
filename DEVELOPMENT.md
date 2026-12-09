@@ -412,25 +412,31 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   `fade.rs` or to how the window is shown and hidden; see
   [BENCHMARKS.md](docs/BENCHMARKS.md#launcher-window-opening-fade-2026-12-09).
 - Both record over a solid green window (`backdrop.ps1`), against which the
-  window's edges can be read. The Acrylic does not sample it (it samples the
-  ordinary windows below, issue #148), so keep what lies under that area
-  still during a run. The green window is always on top, like the launcher,
-  and placed directly under it, so the rest of the desktop can be used
-  while a check runs; its own area, about
-  200 px around the window, is reserved (clicks there land on it). It puts
-  itself back under the launcher if another always-on-top window gets
-  between them, and closes when the launcher or the script ends. FFmpeg
-  records output 0, the primary monitor, and each show places the launcher
-  on the monitor under the cursor: start with the cursor on the primary
-  monitor and keep it there. A run is not a measurement, and fails, when the
-  backdrop had to be put back, the launcher moved or closed, a transition or
-  show is missing, or the green is missing where only the backdrop should
-  show: below the window and inside its edge in `resize.mjs`'s two columns,
-  and in the hidden frames `opening.mjs` compares with. These problems are
-  kept in `run.json`, so analysing the capture again fails too. An unrelated
-  always-on-top window over the launcher, or one that comes and goes between
-  two of the backdrop's checks (every 100 ms), can still cover the area
-  outside those places.
+  window's edges can be read. The green window is always on top, like the
+  launcher, and placed directly under it, so other windows can stay open
+  and change around it; its own area, about 200 px around the window, is
+  reserved (clicks there land on it). It puts itself back under the
+  launcher if another always-on-top window gets between them, and closes
+  when the launcher or the script ends. The Acrylic does not sample it: it
+  samples the ordinary windows below (issue #148), and only while the
+  launcher has the foreground. So during a run keep what lies under that
+  area still, and not red (`opening.mjs` would miss its red flashes), and
+  click nothing else. FFmpeg records output 0, the primary monitor, and each
+  show places the launcher on the monitor under the cursor: start with the
+  cursor on the primary monitor and keep it there. Both refuse to start at a
+  scaling other than 100 % (their PowerShell helpers are DPI-unaware, issue
+  #149). A run is not a measurement, and fails, when the backdrop had to be
+  put back, closed early or could not start, the launcher moved or closed,
+  a transition, show or flash is missing, the still window looks different
+  from its first frames before one of `resize.mjs`'s transitions (it lost
+  the foreground, or what lies under it changed), or the green is missing
+  where only the backdrop should show: below the window and inside its edge
+  in `resize.mjs`'s two columns, and in the hidden frames `opening.mjs`
+  compares with. These problems are kept in `run.json`, so analysing the
+  capture again fails too; `node ui/scripts/window/lib.mjs` checks how the
+  backdrop's reports are collected. An unrelated always-on-top window over
+  the launcher, or one that comes and goes between two of the backdrop's
+  checks (every 100 ms), can still cover the area outside those places.
 
 The window cannot be driven this way over an SSH session, so these scripts run
 on the development machine, not the VM. The real hotkey, real typing, the light
