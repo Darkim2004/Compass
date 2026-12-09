@@ -105,7 +105,11 @@ opens nothing at first; the arrow keys, PgUp / PgDn and the mouse select a
 row as usual, and then Enter, Ctrl+Enter and Ctrl+Shift+C act on it. A click
 opens the row clicked.
 
-The footer has a gear that opens the settings file, and the keys above. It
+The footer has a gear that opens the settings file, and the three actions
+above with their keys: Open, Open folder and Copy path can also be clicked,
+and act on the selected row as their keys do. They are dimmed when there is
+nothing to act on (no row selected, or rows that do not match the text yet).
+It
 does not report the state of the index: nothing in the window says that
 results may be incomplete or that the service is still scanning. While
 results are incomplete, the search is repeated while the bar is visible

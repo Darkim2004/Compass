@@ -8,7 +8,7 @@ import { LIST_ID, ResultList } from './components/ResultList'
 import { forgetPointer, rowId } from './components/ResultRow'
 import { SearchBar } from './components/SearchBar'
 import { installMeasuringHook } from './measure'
-import { announcement, emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
+import { actionTarget, announcement, emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
 import type { Notice } from './search'
 import { changeText, connect, dispatch, getState, subscribe } from './store'
 import type { Appearance, Entry } from './types'
@@ -28,12 +28,18 @@ interface Below {
   selected: number
   emptyRow: string | null
   fatal: { code: string | null; message: string | null }
+  canAct: boolean
 }
 
 const hoverRow = (index: number) => dispatch({ type: 'hover', index })
 const openRow = (index: number) => dispatch({ type: 'click', index })
 const removeChip = (index: number) => dispatch({ type: 'removeChip', index })
 const retryNow = () => dispatch({ type: 'retryNow' })
+const footerActions = {
+  open: () => dispatch({ type: 'openSelected' }),
+  reveal: () => dispatch({ type: 'reveal' }),
+  copyPath: () => dispatch({ type: 'copyPath' }),
+}
 
 function applyAppearance({ theme, backdrop }: Appearance) {
   const root = document.documentElement
@@ -176,6 +182,7 @@ export default function App() {
           selected,
           emptyRow: emptyMessage(state),
           fatal: { code: state.fatal?.code ?? null, message: state.fatal?.message ?? null },
+          canAct: actionTarget(state) !== null,
         }
   const lastLive = useRef<Below | null>(null)
   useLayoutEffect(() => {
@@ -229,7 +236,7 @@ export default function App() {
             onHover={hoverRow}
             onOpen={openRow}
           />
-          <Footer onSettings={api.openSettings} />
+          <Footer onSettings={api.openSettings} actions={footerActions} canAct={below.canAct} />
         </div>
       )}
       <div role="status" className="sr-only">

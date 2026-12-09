@@ -1,14 +1,20 @@
 import { memo } from 'react'
 import { Keycap } from './Keycap'
 
+type Action = 'open' | 'reveal' | 'copyPath'
+
 interface FooterProps {
   onSettings: () => void
+  actions: Readonly<Record<Action, () => void>>
+  canAct: boolean
 }
 
-const HINTS: ReadonlyArray<{ label: string; keys: readonly string[] }> = [
-  { label: 'Open', keys: ['↵'] },
-  { label: 'Open folder', keys: ['Ctrl', '↵'] },
-  { label: 'Copy path', keys: ['Ctrl', '⇧', 'C'] },
+const BUTTON = 'press squircle h-7 shrink-0 [--r:6px] enabled:hover:bg-selection enabled:hover:text-text'
+
+const HINTS: ReadonlyArray<{ action: Action; label: string; keys: readonly string[]; shortcut: string }> = [
+  { action: 'open', label: 'Open', keys: ['↵'], shortcut: 'Enter' },
+  { action: 'reveal', label: 'Open folder', keys: ['Ctrl', '↵'], shortcut: 'Control+Enter' },
+  { action: 'copyPath', label: 'Copy path', keys: ['Ctrl', '⇧', 'C'], shortcut: 'Control+Shift+C' },
 ]
 
 function Gear() {
@@ -23,30 +29,39 @@ function Gear() {
   )
 }
 
-export const Footer = memo(function Footer({ onSettings }: FooterProps) {
+export const Footer = memo(function Footer({ onSettings, actions, canAct }: FooterProps) {
   return (
-    <div className="footer-surface flex h-footer shrink-0 items-center gap-2 pr-5 pl-4">
+    <div className="footer-surface flex h-footer shrink-0 items-center gap-2 pr-3 pl-4">
       <button
         type="button"
         tabIndex={-1}
         aria-label="Open settings file"
         title="Open settings file"
         onClick={onSettings}
-        className="squircle grid size-7 shrink-0 place-items-center text-muted [--r:6px] hover:bg-selection hover:text-text"
+        className={`${BUTTON} grid size-7 place-items-center text-muted`}
       >
         <Gear />
       </button>
       <span className="flex-1" />
-      <div className="flex shrink-0 items-center gap-4 text-[12px] text-muted">
-        {HINTS.map(({ label, keys }) => (
-          <span key={label} className="flex items-center gap-1.5">
+      <div className="flex shrink-0 items-center text-[12px] text-muted">
+        {HINTS.map(({ action, label, keys, shortcut }) => (
+          <button
+            key={action}
+            type="button"
+            tabIndex={-1}
+            disabled={!canAct}
+            aria-label={label}
+            aria-keyshortcuts={shortcut}
+            onClick={actions[action]}
+            className={`${BUTTON} footer-action flex items-center gap-1.5 px-2`}
+          >
             {label}
             <span className="flex items-center gap-0.5">
               {keys.map((key) => (
                 <Keycap key={key}>{key}</Keycap>
               ))}
             </span>
-          </span>
+          </button>
         ))}
       </div>
     </div>

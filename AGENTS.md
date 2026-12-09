@@ -278,7 +278,9 @@ User decisions (2026-11-24):
   by the condition's severity and code, never by message text, and a `probe`
   uses the existing `Status` request, not a new pipe operation. An invalid
   value or a failed search keeps the last valid query's rows, dimmed, with
-  nothing selected. The footer is the gear and the key hints only; nothing in
+  nothing selected. The footer is the gear and the three actions with their
+  keys only (buttons since issue #145, enabled exactly when their key would
+  act at once, `actionTarget`); nothing in
   the window says the index is incomplete or still indexing until the Details
   view (#70) exists. Notes about typed flags are info rows above the results,
   not options of the list.
