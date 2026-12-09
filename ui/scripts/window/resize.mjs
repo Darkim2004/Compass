@@ -1,21 +1,24 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { connect, sleep, TEST } from './lib.mjs'
+import { captureRegion, connect, isMatte, sleep, startBackdrop, TEST, windowRect } from './lib.mjs'
 
 const [label = 'resize', out = join(TEST, 'resize', label), cyclesText = '6'] = process.argv.slice(2)
 const CYCLES = Number(cyclesText)
 const FFMPEG = process.env.FFMPEG ?? 'ffmpeg'
 const RATE = Number(process.env.RESIZE_RATE ?? 75)
 const QUERY = 'note'
+const EDGE_ROWS = 3
+const EDGE_AGREEMENT = 2
+if (process.env.RESIZE_SELF_TEST) {
+  selfTest()
+  process.exit(process.exitCode ?? 0)
+}
 mkdirSync(out, { recursive: true })
 
-const script = (name) => fileURLToPath(new URL(name, import.meta.url))
-const powershell = (name, args) => ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script(name), ...args]
 const video = join(out, 'capture.mkv')
 const runFile = join(out, 'run.json')
-const { scale, client, region, triggers } = process.env.RESIZE_ANALYZE_ONLY
+const { scale, client, region, triggers, problems: captureProblems = [] } = process.env.RESIZE_ANALYZE_ONLY
   ? JSON.parse(readFileSync(runFile, 'utf8'))
   : await capture()
 const px = (logical) => Math.round(logical * scale)
@@ -28,25 +31,14 @@ async function capture() {
   await p.eval(`window.__compass.replay([''])`)
   await sleep(400)
   const scale = await p.eval('devicePixelRatio')
-  const found = spawnSync('powershell', powershell('winrect.ps1', ['-ProcessId', pid]), { encoding: 'utf8', windowsHide: true })
-  if (found.status !== 0) throw new Error(found.stderr)
-  const rect = JSON.parse(found.stdout.trim())
+  const rect = windowRect(pid)
   const client = rect.client
   const expanded = await p.eval(`(async () => { await window.__compass.replay([${JSON.stringify(QUERY)}]); await new Promise(r => setTimeout(r, 300)); return innerHeight })()`)
   await p.eval(`window.__compass.replay([''])`)
   await sleep(300)
 
-  const region = {
-    x: rect.frame.left - 32,
-    y: rect.frame.top - 32,
-    w: (rect.frame.right - rect.frame.left + 64) & ~1,
-    h: (Math.round(expanded * scale) + (client.top - rect.frame.top) + 96) & ~1,
-  }
-  const backdrop = spawn('powershell', powershell('backdrop.ps1', ['-X', String(region.x - 200), '-Y', String(region.y - 200), '-Width', String(region.w + 400), '-Height', String(region.h + 400)]), {
-    stdio: 'ignore',
-    windowsHide: true,
-  })
-  await sleep(1500)
+  const region = captureRegion(rect, Math.round(expanded * scale))
+  const backdrop = await startBackdrop(region, rect, pid)
   p.show() // the launcher active again, so that its Acrylic is on
   await sleep(800)
 
@@ -72,96 +64,177 @@ async function capture() {
     }
   }
   const exitCode = await captured
-  spawnSync('taskkill', ['/PID', String(backdrop.pid), '/T', '/F'], { stdio: 'ignore' })
+  backdrop.stop()
   p.close()
   if (exitCode !== 0) throw new Error(`ffmpeg failed: ${errors}`)
-  const run = { scale, client, region, triggers }
+  const run = { scale, client, region, triggers, problems: backdrop.problems() }
   writeFileSync(runFile, JSON.stringify(run, null, 2))
   return run
 }
 
-const columnX = client.left + px(5) - region.x
+function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
+  const PERIOD = 1000 / rate
+  const outside = ([r, , b]) => r < 9 && b < 9
+  const heightIn = (pixel, f) => {
+    let y = rows - 1
+    while (y > 0 && outside(pixel(f, y - 1)) && pixel(f, y - 1)[1] <= pixel(f, y)[1] + 1) y--
+    return y
+  }
+  const heights = Array.from({ length: frameCount }, (_, f) => heightIn(left, f))
+
+  const sorted = [...heights].sort((a, b) => a - b)
+  const barHeight = sorted[Math.floor(sorted.length * 0.05)]
+  const tallHeight = sorted[Math.floor(sorted.length * 0.95)]
+  const expandedRef = heights.findIndex((h, f) => f > 2 && Math.abs(h - tallHeight) <= 1 && Math.abs(heights[f - 1] - tallHeight) <= 1 && Math.abs(heights[f - 2] - tallHeight) <= 1)
+  const barRef = heights.findIndex((h, f) => f > 2 && Math.abs(h - barHeight) <= 1 && Math.abs(heights[f - 1] - barHeight) <= 1)
+  const close = (a, b, tolerance = 14) => Math.abs(a[0] - b[0]) <= tolerance && Math.abs(a[1] - b[1]) <= tolerance && Math.abs(a[2] - b[2]) <= tolerance
+  const painted = (f, height) => {
+    let y = 0
+    while (y < height && close(left(f, y), left(expandedRef, y))) y++
+    return y
+  }
+  const barRows = Math.min(px(56) - 2, barHeight - 2)
+  const barDisturbed = (f) => {
+    let bad = 0
+    for (let y = 0; y < barRows; y++) if (!close(left(f, y), left(barRef, y))) bad++
+    return bad
+  }
+
+  const transitions = []
+  let f = 1
+  while (f < frameCount - 3) {
+    if (Math.abs(heights[f] - heights[f - 1]) <= 2) {
+      f++
+      continue
+    }
+    const from = heights[f - 1]
+    let end = f
+    while (end < frameCount - 3 && !(heights[end] === heights[end + 1] && heights[end] === heights[end + 2])) end++
+    const to = heights[end]
+    if (Math.abs(to - from) > px(40)) {
+      const frames = []
+      for (let g = f - 1; g <= end + 1; g++) {
+        const h = heights[g]
+        frames.push({ frame: g, height: h, unpainted: Math.max(0, h - painted(g, h)), barDisturbed: barDisturbed(g) })
+      }
+      const middle = frames.slice(1, -1)
+      let stalls = 0
+      for (let g = f + 1; g <= end; g++) {
+        stalls += Math.max(0, Math.round((times[g] - times[g - 1]) / PERIOD) - 1)
+        if (heights[g] === heights[g - 1]) stalls++
+      }
+      transitions.push({
+        kind: to > from ? 'expand' : 'collapse',
+        from,
+        to,
+        firstFrame: f,
+        frames: end - f + 1,
+        ms: times[end] - times[f - 1],
+        distinctHeights: new Set(middle.map((x) => x.height)).size,
+        stalls,
+        maxJump: Math.max(...middle.map((x, i) => Math.abs(x.height - (i === 0 ? from : middle[i - 1].height)))),
+        maxUnpainted: Math.max(...frames.map((x) => x.unpainted)),
+        framesUnpainted: frames.filter((x) => x.unpainted > 2).length,
+        framesBarDisturbed: frames.filter((x) => x.barDisturbed > 2).length,
+        trace: frames.map((x) => `${(times[x.frame] - times[f - 1]).toFixed(0)}ms:${x.height}/${x.unpainted}`).join(' '),
+      })
+    }
+    f = end + 1
+  }
+
+  const problems = []
+  const backdropOrShadow = ([r, g, b]) => outside([r, g, b]) && g >= 60
+  const covered = { bottom: [], inside: [], apart: [] }
+  for (let g = 0; g < frameCount; g++) {
+    if (!isMatte(...left(g, rows - 1))) covered.bottom.push(g)
+    for (let y = 0; y < heights[g] - px(EDGE_ROWS); y++) {
+      if (backdropOrShadow(left(g, y))) {
+        covered.inside.push(g)
+        break
+      }
+    }
+    if (Math.abs(heightIn(right, g) - heights[g]) > px(EDGE_AGREEMENT)) covered.apart.push(g)
+  }
+  const listed = (frames) => `${frames.length} frames (the first ${(times[frames[0]] - times[0]).toFixed(0)} ms into the capture)`
+  if (covered.bottom.length) problems.push(`the backdrop was not seen below the window in ${listed(covered.bottom)}`)
+  if (covered.inside.length) problems.push(`backdrop green above the measured edge, so something covered the column, in ${listed(covered.inside)}`)
+  if (covered.apart.length) problems.push(`the left and right columns disagree on the height in ${listed(covered.apart)}`)
+  const expected = triggers.map((t) => t.kind).join(' ')
+  const found = transitions.map((t) => t.kind).join(' ')
+  if (found !== expected) problems.push(`found ${transitions.length} transitions (${found || 'none'}) for ${triggers.length} triggers (${expected})`)
+  return { barHeight, tallHeight, transitions, problems }
+}
+
+function selfTest() {
+  const rows = 500
+  const WINDOW = [40, 40, 48]
+  const BLACK = [0, 0, 0]
+  const RED = [220, 0, 0]
+  const heights = []
+  const hold = (h, n) => heights.push(...Array(n).fill(h))
+  const move = (from, to, n) => heights.push(...Array.from({ length: n }, (_, i) => Math.round(from + ((to - from) * (i + 1)) / n)))
+  hold(56, 20)
+  for (let cycle = 0; cycle < 2; cycle++) {
+    move(56, 432, 11)
+    hold(432, 30)
+    move(432, 56, 12)
+    hold(56, 30)
+  }
+  const EXPANDING = 23
+  const triggers = ['expand', 'collapse', 'expand', 'collapse'].map((kind) => ({ kind }))
+  const column = (heightOf, cover) => (f, y) => cover(f, y) ?? (y < heightOf(f) ? WINDOW : [0, Math.min(200, 140 + y - heightOf(f)), 0])
+  const none = () => undefined
+  const run = (heightOf, coverLeft, coverRight = coverLeft) =>
+    analyse({
+      rows,
+      frameCount: heights.length,
+      times: heights.map((_, f) => (f * 1000) / RATE),
+      left: column(heightOf, coverLeft),
+      right: column(heightOf, coverRight),
+      triggers,
+      px: (v) => v,
+      rate: RATE,
+    })
+  const real = (f) => heights[f]
+  const strip = (colour) => (f, y) => (f === EXPANDING && y >= 260 && y < 300 ? colour : undefined)
+  const cases = [
+    ['a clean capture', run(real, none), true],
+    ['one frame of an expansion covered in black below the edge, the bottom still green', run(real, strip(BLACK)), false],
+    ['the same in red', run(real, strip(RED)), false],
+    ['a black strip in the shadow just under the edge', run(real, (f, y) => (f === EXPANDING && y >= heights[f] + 10 && y < heights[f] + 40 ? BLACK : undefined)), false],
+    ['a narrow cover over the edge of the left column only', run(real, (f, y) => (f === EXPANDING && y >= 180 && y < 280 ? RED : undefined), none), false],
+    ['the bottom covered for three frames', run(real, (f, y) => (f >= 70 && f < 73 && y >= 470 ? BLACK : undefined)), false],
+    ['all green: the launcher behind the backdrop', run(() => 0, none), false],
+  ]
+  let failures = 0
+  for (const [name, result, valid] of cases) {
+    const ok = (result.problems.length === 0) === valid && (!valid || result.transitions.length === triggers.length)
+    if (!ok) failures++
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${valid ? 'valid' : 'refused'}${result.problems.length ? ` (${result.problems.join('; ')})` : ''}`)
+  }
+  if (failures > 0) process.exitCode = 1
+}
+
+const columnAt = (x) => {
+  const raw = spawnSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', video, '-fps_mode', 'passthrough', '-vf', `crop=1:${rows}:${x}:${topY}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 1 << 30 })
+  if (raw.status !== 0) throw new Error(String(raw.stderr))
+  return raw.stdout
+}
 const topY = client.top - region.y
 const rows = region.h - topY
-const raw = spawnSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', video, '-fps_mode', 'passthrough', '-vf', `crop=1:${rows}:${columnX}:${topY}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 1 << 30 })
-if (raw.status !== 0) throw new Error(String(raw.stderr))
-const frameCount = raw.stdout.length / (rows * 3)
+const leftColumn = columnAt(client.left + px(5) - region.x)
+const rightColumn = columnAt(client.left + client.width - 1 - px(5) - region.x)
+const frameCount = leftColumn.length / (rows * 3)
 const probe = spawnSync(FFMPEG.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1'), ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', video], { encoding: 'utf8', maxBuffer: 1 << 26 })
 const times = probe.stdout.trim().split(/\r?\n/).map((line) => Number(line) * 1000)
 if (times.length !== frameCount) throw new Error(`${times.length} timestamps for ${frameCount} frames`)
-const PERIOD = 1000 / RATE
-const pixel = (f, y) => {
+const reader = (raw) => (f, y) => {
   const i = (f * rows + y) * 3
-  return [raw.stdout[i], raw.stdout[i + 1], raw.stdout[i + 2]]
+  return [raw[i], raw[i + 1], raw[i + 2]]
 }
-const outside = ([r, , b]) => r < 9 && b < 9
-const heightOf = (f) => {
-  let y = rows - 1
-  while (y > 0 && outside(pixel(f, y - 1)) && pixel(f, y - 1)[1] <= pixel(f, y)[1] + 1) y--
-  return y
-}
-const heights = Array.from({ length: frameCount }, (_, f) => heightOf(f))
-
-const sorted = [...heights].sort((a, b) => a - b)
-const barHeight = sorted[Math.floor(sorted.length * 0.05)]
-const tallHeight = sorted[Math.floor(sorted.length * 0.95)]
-const expandedRef = heights.findIndex((h, f) => f > 2 && Math.abs(h - tallHeight) <= 1 && Math.abs(heights[f - 1] - tallHeight) <= 1 && Math.abs(heights[f - 2] - tallHeight) <= 1)
-const barRef = heights.findIndex((h, f) => f > 2 && Math.abs(h - barHeight) <= 1 && Math.abs(heights[f - 1] - barHeight) <= 1)
-const close = (a, b, tolerance = 14) => Math.abs(a[0] - b[0]) <= tolerance && Math.abs(a[1] - b[1]) <= tolerance && Math.abs(a[2] - b[2]) <= tolerance
-const painted = (f, height) => {
-  let y = 0
-  while (y < height && close(pixel(f, y), pixel(expandedRef, y))) y++
-  return y
-}
-const barRows = Math.min(px(56) - 2, barHeight - 2)
-const barDisturbed = (f) => {
-  let bad = 0
-  for (let y = 0; y < barRows; y++) if (!close(pixel(f, y), pixel(barRef, y))) bad++
-  return bad
-}
-
-const transitions = []
-let f = 1
-while (f < frameCount - 3) {
-  if (Math.abs(heights[f] - heights[f - 1]) <= 2) {
-    f++
-    continue
-  }
-  const from = heights[f - 1]
-  let end = f
-  while (end < frameCount - 3 && !(heights[end] === heights[end + 1] && heights[end] === heights[end + 2])) end++
-  const to = heights[end]
-  if (Math.abs(to - from) > px(40)) {
-    const frames = []
-    for (let g = f - 1; g <= end + 1; g++) {
-      const h = heights[g]
-      frames.push({ frame: g, height: h, unpainted: Math.max(0, h - painted(g, h)), barDisturbed: barDisturbed(g) })
-    }
-    const middle = frames.slice(1, -1)
-    let stalls = 0
-    for (let g = f + 1; g <= end; g++) {
-      stalls += Math.max(0, Math.round((times[g] - times[g - 1]) / PERIOD) - 1)
-      if (heights[g] === heights[g - 1]) stalls++
-    }
-    transitions.push({
-      kind: to > from ? 'expand' : 'collapse',
-      from,
-      to,
-      firstFrame: f,
-      frames: end - f + 1,
-      ms: times[end] - times[f - 1],
-      distinctHeights: new Set(middle.map((x) => x.height)).size,
-      stalls,
-      maxJump: Math.max(...middle.map((x, i) => Math.abs(x.height - (i === 0 ? from : middle[i - 1].height)))),
-      maxUnpainted: Math.max(...frames.map((x) => x.unpainted)),
-      framesUnpainted: frames.filter((x) => x.unpainted > 2).length,
-      framesBarDisturbed: frames.filter((x) => x.barDisturbed > 2).length,
-      trace: frames.map((x) => `${(times[x.frame] - times[f - 1]).toFixed(0)}ms:${x.height}/${x.unpainted}`).join(' '),
-    })
-  }
-  f = end + 1
-}
-writeFileSync(join(out, 'summary.json'), JSON.stringify({ label, scale, rate: RATE, region, frameCount, barHeight, tallHeight, transitions, triggers }, null, 2))
+const { barHeight, tallHeight, transitions, problems: frameProblems } = analyse({ rows, frameCount, times, left: reader(leftColumn), right: reader(rightColumn), triggers, px, rate: RATE })
+const problems = [...captureProblems, ...frameProblems]
+writeFileSync(join(out, 'summary.json'), JSON.stringify({ label, scale, rate: RATE, region, frameCount, barHeight, tallHeight, problems, transitions, triggers }, null, 2))
 
 for (const kind of ['expand', 'collapse']) {
   const t = transitions.find((x) => x.kind === kind)
@@ -189,3 +262,6 @@ for (const kind of ['expand', 'collapse']) {
       ` | paint ${mean(pages.map((t) => t.paint)).toFixed(1)} ms, longest page frame ${max(pages.map((t) => t.maxFrame)).toFixed(1)} ms, long frames ${mean(pages.map((t) => t.longFrames)).toFixed(1)}`,
   )
 }
+for (const problem of problems) console.log(`INVALID ${problem}`)
+console.log(problems.length === 0 ? 'capture valid' : `${problems.length} problems: these figures are not a measurement`)
+process.exitCode = problems.length === 0 ? 0 : 1

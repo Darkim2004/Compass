@@ -13,6 +13,7 @@ public static class ExpWin {
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT value, int size);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     public static IntPtr Find(uint pid) {
         IntPtr found = IntPtr.Zero; int best = 0;
         EnumWindows((h, d) => {
@@ -39,4 +40,5 @@ $o = New-Object ExpWin+POINT; [void][ExpWin]::ClientToScreen($hwnd, [ref]$o)
     window = @{ left = $w.Left; top = $w.Top; right = $w.Right; bottom = $w.Bottom }
     frame = @{ left = $f.Left; top = $f.Top; right = $f.Right; bottom = $f.Bottom }
     client = @{ left = $o.X; top = $o.Y; width = $c.Right; height = $c.Bottom }
+    screen = @{ left = 0; top = 0; right = [ExpWin]::GetSystemMetrics(0); bottom = [ExpWin]::GetSystemMetrics(1) }
 } | ConvertTo-Json -Compress

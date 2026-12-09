@@ -1,8 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { connect, sleep, TEST } from './lib.mjs'
+import { captureRegion, connect, isMatte, MATTE, sleep, startBackdrop, TEST, windowRect } from './lib.mjs'
 
 const [label = 'opening', out = join(TEST, 'opening', label), cyclesText = '6'] = process.argv.slice(2)
 const CYCLES = Number(cyclesText)
@@ -12,6 +11,7 @@ const FFMPEG = process.env.FFMPEG ?? 'ffmpeg'
 const RATE = Number(process.env.OPENING_RATE ?? 75)
 const COLUMNS = Number(process.env.OPENING_COLUMNS ?? 360)
 const MASK_THRESHOLD = Number(process.env.OPENING_MASK ?? 24)
+const MATTE_SHARE = 0.99
 const QUERY = 'note'
 const SETTLE_MS = 900
 const TRACE_MS = 400
@@ -31,11 +31,9 @@ if (process.env.OPENING_SELF_TEST) {
 }
 mkdirSync(out, { recursive: true })
 
-const script = (name) => fileURLToPath(new URL(name, import.meta.url))
-const powershell = (name, args) => ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script(name), ...args]
 const video = join(out, 'capture.mkv')
 const runFile = join(out, 'run.json')
-const { scale, client, region, triggers, flashes, settings, windowAnimations = true } = process.env.OPENING_ANALYZE_ONLY
+const { scale, client, region, triggers, flashes, settings, windowAnimations = true, problems: captureProblems = [] } = process.env.OPENING_ANALYZE_ONLY
   ? JSON.parse(readFileSync(runFile, 'utf8'))
   : await capture()
 const px = (logical) => Math.round(logical * scale)
@@ -48,27 +46,14 @@ async function capture() {
   await p.eval(`window.__compass.replay([''])`)
   await sleep(400)
   const scale = await p.eval('devicePixelRatio')
-  const found = spawnSync('powershell', powershell('winrect.ps1', ['-ProcessId', pid]), { encoding: 'utf8', windowsHide: true })
-  if (found.status !== 0) throw new Error(found.stderr)
-  const rect = JSON.parse(found.stdout.trim())
+  const rect = windowRect(pid)
   const client = rect.client
   const expanded = await p.eval(`(async () => { await window.__compass.replay([${JSON.stringify(QUERY)}]); await new Promise(r => setTimeout(r, 300)); return innerHeight })()`)
   await p.eval(`window.__compass.replay([''])`)
   await sleep(300)
 
-  const region = {
-    x: rect.frame.left - 32,
-    y: rect.frame.top - 32,
-    w: (rect.frame.right - rect.frame.left + 64) & ~1,
-    h: (Math.round(expanded * scale) + (client.top - rect.frame.top) + 96) & ~1,
-  }
-  const backdrop = spawn('powershell', powershell('backdrop.ps1', ['-X', String(region.x - 200), '-Y', String(region.y - 200), '-Width', String(region.w + 400), '-Height', String(region.h + 400)]), {
-    stdio: 'ignore',
-    windowsHide: true,
-  })
-  const stopBackdrop = () => spawnSync('taskkill', ['/PID', String(backdrop.pid), '/T', '/F'], { stdio: 'ignore' })
-  process.on('exit', stopBackdrop)
-  await sleep(1500)
+  const region = captureRegion(rect, Math.round(expanded * scale))
+  const backdrop = await startBackdrop(region, rect, pid)
   p.show() // the launcher active again, so that its Acrylic is on
   await sleep(800)
 
@@ -137,11 +122,11 @@ async function capture() {
 
   ffmpeg.stdin.write('q')
   await captured
-  stopBackdrop()
+  backdrop.stop()
   p.close()
   if (!existsSync(video)) throw new Error(`ffmpeg failed: ${errors}`)
   const settings = readAnimationSettings()
-  const run = { scale, client, region, triggers, flashes, settings, windowAnimations: settings.minimizing || settings.clientArea }
+  const run = { scale, client, region, triggers, flashes, settings, windowAnimations: settings.minimizing || settings.clientArea, problems: backdrop.problems() }
   writeFileSync(runFile, JSON.stringify(run, null, 2))
   return run
 }
@@ -215,6 +200,7 @@ const redness = (f) => {
   for (let i = 0; i < width * height; i++) total += raw.stdout[base + i * 3] - raw.stdout[base + i * 3 + 1]
   return total / (width * height)
 }
+const backdropSeen = (f) => matteShare(raw.stdout, f * frameBytes, width * height) >= MATTE_SHARE
 
 const frameAt = (ms) => {
   const f = times.findIndex((t) => t >= ms)
@@ -230,6 +216,10 @@ const clockOffset = (() => {
   const offsets = edges.map((f, i) => times[f] - flashes[i]).sort((a, b) => a - b)
   return { value: offsets[Math.floor(offsets.length / 2)], found: edges.length, spread: offsets.length ? offsets[offsets.length - 1] - offsets[0] : NaN }
 })()
+if (clockOffset.found < flashes.length) {
+  console.log(`INVALID found ${clockOffset.found} of the ${flashes.length} red flashes that line the clock up with the video (a reddish window under the backdrop tints the Acrylic)`)
+  process.exit(1)
+}
 
 const contrast = (lum, mid, mask, shift) => {
   let total = 0
@@ -342,6 +332,12 @@ function exitOf(levels, expected) {
   return { declining, kind, top, ok, problem }
 }
 
+function matteShare(bytes, offset, pixels) {
+  let matte = 0
+  for (let i = 0; i < pixels; i++) if (isMatte(bytes[offset + i * 3], bytes[offset + i * 3 + 1], bytes[offset + i * 3 + 2])) matte++
+  return matte / pixels
+}
+
 function judgedKind(kind, animations) {
   // Without Windows' fade-out the hide is instant, so a quick reopen fades in from nothing.
   return kind === 'quick' && !animations ? 'normal' : kind
@@ -387,6 +383,13 @@ function selfTest() {
     ['a held level, then a cut', [1, 0.5, 0.5, 0.5, 0, 0, 0], 'native', false],
     ['an instant hide where the native one was due', [1, 1, 0, 0, 0], 'native', false],
   ]
+  const references = [
+    ['the backdrop alone', () => MATTE, true],
+    ['the backdrop with a few stray pixels', (i) => (i === 7 ? [255, 255, 255] : MATTE), true],
+    ['a window over the backdrop', () => [0, 0, 0], false],
+    ['a third of it covered', (i) => (i < 67 ? [32, 32, 32] : MATTE), false],
+  ]
+  const crop = (fill) => Buffer.from(Array.from({ length: 200 }, (_, i) => fill(i)).flat())
   let failures = 0
   const report = (ok, text) => {
     if (!ok) failures++
@@ -394,12 +397,15 @@ function selfTest() {
   }
   for (const [name, levels, expected, kind, animations] of cases) report(accepted(levels, kind, animations) === expected, `${name}: ${expected ? 'accepted' : 'refused'}`)
   for (const [name, levels, expected, ok] of exits) report(exitOf(levels, expected).ok === ok, `${name}: ${ok ? 'accepted' : 'refused'} as ${expected}`)
+  for (const [name, fill, ok] of references) report((matteShare(crop(fill), 0, 200) >= MATTE_SHARE) === ok, `hidden reference, ${name}: ${ok ? 'accepted' : 'refused'}`)
   if (failures > 0) process.exit(1)
 }
 
 const videoTime = (wall) => wall + clockOffset.value
 const hiddenFrame = frameAt(videoTime(triggers.find((t) => t.kind === 'normal').showAt) - 300)
 const hiddenSteps = Array.from({ length: frameCount }, (_, f) => difference(f, hiddenFrame))
+const runProblems = [...captureProblems]
+if (!backdropSeen(hiddenFrame)) runProblems.push(`the backdrop was not seen in the hidden reference frame ${hiddenFrame}, so something covered the bar's place`)
 const HIDDEN_LIMIT = 3
 const EXIT_MS = 300
 
@@ -429,14 +435,16 @@ const shows = triggers.map((trigger) => {
   const levels = trigger.kind === 'quick' ? null : exitLevels(trigger)
   const expected = expectedExit(trigger.kind)
   const exit = levels && { ...exitOf(levels, expected), expected, levels: levels.map((v) => v.toFixed(2)).join(' ') }
+  const referenceSeen = trigger.kind === 'quick' ? null : backdropSeen(frameAt(showVideo - 60))
   const appearance = findAppearance(trigger)
-  if (appearance === undefined) return { ...trigger, exit, missing: true }
+  if (appearance === undefined) return { ...trigger, exit, referenceSeen, missing: true }
   const result = analyse(appearance)
-  if (result === null) return { ...trigger, exit, appearance, missing: true }
+  if (result === null) return { ...trigger, exit, referenceSeen, appearance, missing: true }
   const verdict = judge(result.trace, judgedKind(trigger.kind, windowAnimations))
   return {
     ...trigger,
     exit,
+    referenceSeen,
     appearance,
     showToAppearanceMs: times[appearance] - showVideo,
     mask: result.mask,
@@ -444,7 +452,7 @@ const shows = triggers.map((trigger) => {
     trace: result.trace.map((x) => `${x.ms.toFixed(0)}ms:${x.level.toFixed(2)}/${x.offset ?? '-'}`).join(' '),
   }
 })
-writeFileSync(join(out, 'summary.json'), JSON.stringify({ label, scale, rate: RATE, region, frameCount, clockOffset, shows }, null, 2))
+writeFileSync(join(out, 'summary.json'), JSON.stringify({ label, scale, rate: RATE, region, frameCount, clockOffset, problems: runProblems, shows }, null, 2))
 
 const first = shows.find((s) => s.kind === 'normal' && s.appearance !== undefined)
 if (first) {
@@ -494,15 +502,19 @@ for (const [i, s] of shows.entries()) {
   }
   if (s.exit && !s.exit.ok) problems.push(`EXIT ${s.exit.problem}, expected ${s.exit.expected}`)
   if (s.hiddenSeen === false || !s.visible) problems.push(`STATE hiddenSeen ${s.hiddenSeen}, visible ${s.visible}`)
+  if (s.referenceSeen === false) problems.push('BACKDROP not seen in the hidden frame the exit is measured against')
   if (problems.length === 0) continue
   refused++
   console.log(`${problems.join(', ')} show ${i} (${s.kind}): ${s.trace ?? ''}`)
 }
 const results = shows.filter((s) => s.kind === 'results')
 if (results.length) console.log(`results reopen state: ${results.map((s) => `${s.view}/${JSON.stringify(s.text)}/${s.status}/${s.rows} rows`).join(', ')}`)
+for (const problem of runProblems) console.log(`INVALID ${problem}`)
 if (EXPECT === 'fade') {
-  console.log(refused === 0 && shows.length > 0 ? 'ALL PASSED' : `${refused} of ${shows.length} shows FAILED`)
-  process.exitCode = refused === 0 && shows.length > 0 ? 0 : 1
+  const passed = refused === 0 && shows.length > 0 && runProblems.length === 0
+  console.log(passed ? 'ALL PASSED' : `${refused} of ${shows.length} shows FAILED${runProblems.length ? `, ${runProblems.length} problems with the capture` : ''}`)
+  process.exitCode = passed ? 0 : 1
 } else {
   console.log(`report only: ${refused} of ${shows.length} shows would fail the fade check`)
+  process.exitCode = runProblems.length === 0 ? 0 : 1
 }

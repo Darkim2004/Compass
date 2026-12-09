@@ -380,11 +380,12 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   zero; docs/architecture/compass-ui.md). It needs FFmpeg with the `ddagrab` source
   (`winget install Gyan.FFmpeg`; on PATH or in `FFMPEG`) and the monitor's
   refresh rate in `RESIZE_RATE` when it is not 75 Hz;
-  `RESIZE_ANALYZE_ONLY=1` analyses the capture already in the folder again. A green window
-  (`backdrop.ps1`) sits behind the launcher while it runs, so leave that part
-  of the screen alone; it writes `summary.json`, frame-by-frame contact
-  sheets and a ten times slower video under `.tools\ui-test\resize\`. Run it
-  after a change to `resize.rs` or a Tauri or wry upgrade; see
+  `RESIZE_ANALYZE_ONLY=1` analyses the capture already in the folder again. It
+  writes `summary.json`, frame-by-frame contact sheets and a ten times slower
+  video under `.tools\ui-test\resize\`, and fails (exit 1) when the capture
+  is not a measurement (see the backdrop below); `RESIZE_SELF_TEST=1` checks
+  those verdicts on made-up frames. Run it after a change to `resize.rs` or a
+  Tauri or wry upgrade; see
   [BENCHMARKS.md](docs/BENCHMARKS.md#launcher-window-animated-resize-2026-11-22).
 - `opening.mjs [label] [out] [cycles]` records the bar as the window is
   hidden and shown again and reads, for each show, the bar's strength and
@@ -401,15 +402,35 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   animations off (`SPI_GETANIMATION` and `SPI_GETCLIENTAREAANIMATION` both
   off, as `fade.rs` reads them) every hide must be instant and a quick
   reopen is judged as a normal show. It fails
-  (exit 1) on any refusal; `OPENING_EXPECT=report` only reports, for a build
-  without the fade, and `OPENING_SELF_TEST=1` checks its verdicts on made-up
-  traces. It needs FFmpeg like `resize.mjs`, flashes the page red three
-  times to line its clock up with the video, and takes `OPENING_RATE` and
+  (exit 1) on any refusal or problem with the capture; `OPENING_EXPECT=report`
+  only reports the shows, for a build without the fade, and
+  `OPENING_SELF_TEST=1` checks its verdicts on made-up traces. It needs
+  FFmpeg like `resize.mjs`, flashes the page red three times to line its
+  clock up with the video, and takes `OPENING_RATE` and
   `OPENING_ANALYZE_ONLY` like `RESIZE_RATE` and `RESIZE_ANALYZE_ONLY`; its
-  results go under `.tools\ui-test\opening\`. Keep the bar's part of the
-  screen still while it runs. Run it after a change to `fade.rs` or to how
-  the window is shown and hidden; see
+  results go under `.tools\ui-test\opening\`. Run it after a change to
+  `fade.rs` or to how the window is shown and hidden; see
   [BENCHMARKS.md](docs/BENCHMARKS.md#launcher-window-opening-fade-2026-12-09).
+- Both record over a solid green window (`backdrop.ps1`), against which the
+  window's edges can be read. The Acrylic does not sample it (it samples the
+  ordinary windows below, issue #148), so keep what lies under that area
+  still during a run. The green window is always on top, like the launcher,
+  and placed directly under it, so the rest of the desktop can be used
+  while a check runs; its own area, about
+  200 px around the window, is reserved (clicks there land on it). It puts
+  itself back under the launcher if another always-on-top window gets
+  between them, and closes when the launcher or the script ends. FFmpeg
+  records output 0, the primary monitor, and each show places the launcher
+  on the monitor under the cursor: start with the cursor on the primary
+  monitor and keep it there. A run is not a measurement, and fails, when the
+  backdrop had to be put back, the launcher moved or closed, a transition or
+  show is missing, or the green is missing where only the backdrop should
+  show: below the window and inside its edge in `resize.mjs`'s two columns,
+  and in the hidden frames `opening.mjs` compares with. These problems are
+  kept in `run.json`, so analysing the capture again fails too. An unrelated
+  always-on-top window over the launcher, or one that comes and goes between
+  two of the backdrop's checks (every 100 ms), can still cover the area
+  outside those places.
 
 The window cannot be driven this way over an SSH session, so these scripts run
 on the development machine, not the VM. The real hotkey, real typing, the light
