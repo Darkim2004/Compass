@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 
 use anyhow::{ensure, Result};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension, Transaction};
 
 use crate::condition::Condition;
 use crate::index::SearchIndex;
@@ -9,11 +9,13 @@ use crate::model::Entry;
 use crate::path::path_identity_key;
 
 use super::rows::{
-    delete_recovery_subtree, delete_subtree_in, insert_entries, insert_recovery, write_checkpoint,
-    write_meta, ENTRY_COUNT, INSERT_NAME, NAME_BYTES,
+    delete_recovery_subtree, delete_subtree_in, insert_entries, insert_recovery, read_checkpoints,
+    write_checkpoint, write_meta, ENTRY_COUNT, INSERT_NAME, NAME_BYTES,
 };
-use super::sync::{sync_entries, sync_meta, sync_volumes};
-use super::{Kept, KeptKeys, KeyRanges, LeftOut, Recovery, Store, VolumeChange, VolumeImage};
+use super::sync::{sync_entries, sync_meta, sync_volumes, tally, Unstored};
+use super::{
+    Kept, KeptKeys, KeyRanges, LeftOut, NotAsKept, Recovery, Store, VolumeChange, VolumeImage,
+};
 
 const MAX_DOOMED_KEYS: usize = 100_000;
 
@@ -141,6 +143,7 @@ impl Store {
         left_out: &LeftOut<'_>,
         doomed_limit: usize,
     ) -> Result<()> {
+        let expected = *kept;
         let kept = KeptKeys::of(kept);
         let left_out = KeyRanges::of(left_out.roots);
         ensure!(
@@ -148,6 +151,15 @@ impl Store {
             "a path cannot be both kept as stored and left out of the store"
         );
         let transaction = self.connection.transaction()?;
+        check_kept(&transaction, &expected)?;
+        let previous = match kept.roots.is_empty() {
+            true => None,
+            false => stored_hints(&transaction)?
+                .map(|hints| {
+                    Ok::<_, anyhow::Error>((hints, tally(&transaction, &kept.unkept_spans())?))
+                })
+                .transpose()?,
+        };
         for (root, _, _) in &left_out.0 {
             delete_subtree_in(&transaction, root)?;
         }
@@ -194,18 +206,27 @@ impl Store {
                 .collect();
             insert_recovery(&transaction, &recovery)?;
         }
+        let hints = match previous {
+            Some((hints, before)) => {
+                let after = tally(&transaction, &kept.unkept_spans())?;
+                let moved = |hint: usize, before: usize, after: usize| {
+                    hint.checked_sub(before)
+                        .and_then(|rest| rest.checked_add(after))
+                        .unwrap_or(after)
+                };
+                Unstored {
+                    entries: moved(hints.entries, before.entries, after.entries),
+                    name_bytes: moved(hints.name_bytes, before.name_bytes, after.name_bytes),
+                }
+            }
+            None => Unstored {
+                entries: index.len().saturating_sub(unstored.entries),
+                name_bytes: index.name_bytes().saturating_sub(unstored.name_bytes),
+            },
+        };
         let mut wanted: Vec<(&str, String)> = vec![
-            (
-                ENTRY_COUNT,
-                index.len().saturating_sub(unstored.entries).to_string(),
-            ),
-            (
-                NAME_BYTES,
-                index
-                    .name_bytes()
-                    .saturating_sub(unstored.name_bytes)
-                    .to_string(),
-            ),
+            (ENTRY_COUNT, hints.entries.to_string()),
+            (NAME_BYTES, hints.name_bytes.to_string()),
         ];
         wanted.extend(meta.iter().map(|&(key, value)| (key, value.to_owned())));
         sync_meta(&transaction, &wanted)?;
@@ -287,6 +308,47 @@ impl Store {
         transaction.commit()?;
         Ok(())
     }
+}
+
+fn check_kept(transaction: &Transaction<'_>, kept: &Kept<'_>) -> Result<()> {
+    if kept.checkpoints.is_empty() && kept.absent.is_empty() {
+        return Ok(());
+    }
+    let stored = read_checkpoints(transaction)?;
+    for checkpoint in kept.checkpoints {
+        if !stored.contains(checkpoint) {
+            return Err(NotAsKept(format!(
+                "{} is not saved at the journal position it was kept at",
+                checkpoint.volume
+            ))
+            .into());
+        }
+    }
+    if let Some(saved) = stored
+        .iter()
+        .find(|checkpoint| kept.absent.contains(&checkpoint.volume))
+    {
+        return Err(NotAsKept(format!("{} has a saved journal position", saved.volume)).into());
+    }
+    Ok(())
+}
+
+fn stored_hints(transaction: &Transaction<'_>) -> Result<Option<Unstored>> {
+    let read = |key: &str| -> Result<Option<usize>> {
+        let value: Option<String> = transaction
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(value.and_then(|value| value.parse().ok()))
+    };
+    Ok(match (read(ENTRY_COUNT)?, read(NAME_BYTES)?) {
+        (Some(entries), Some(name_bytes)) => Some(Unstored {
+            entries,
+            name_bytes,
+        }),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

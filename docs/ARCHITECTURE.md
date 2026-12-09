@@ -443,6 +443,18 @@ copying 1.14 million entries of four volumes took about 2.5 s and the save
 1.7 s, so an exFAT drive of 5,000 files was scanned in 4.3 s while a full
 scan took 34 s (`docs/BENCHMARKS.md`).
 
+When the live index holds nothing of the units scanned (a drive that
+arrives, a volume added to the configuration) and every root is a plain
+drive-letter path, none inside another, the others are not copied (issue
+#103, `seed::fresh`), provided the store holds the others as their journals
+do: the scan goes into an empty index, only its own volumes are saved, and
+its records and names are then added to the live index in place, under the
+locks, when there are at most 200,000 of them (`APPEND_LIMIT`), or else to a
+copy of the others built outside them. Everything that takes long or can be
+stopped (the copy, collecting the names) is done before the drive is
+confirmed and the store written; publication then follows at once. The cost
+of connecting a small drive is then about its own scan.
+
 ### 4.3 Live updates
 
 | Source | Covers | Granularity |
@@ -906,10 +918,13 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   measured under 64 GB (300 MB to 12 GB), the 32 MiB journal Compass asks
   for came out at 1 to 4 MiB ([indexing](architecture/compass-service/indexing.md)), so heavy churn while the service is stopped can pass the journal's
   first record, and that volume is scanned at the next start.
-- **A scan of some volumes still copies the others.** Recovery is per
-  volume (issue #93), but the kept volumes are copied into the new index, a
-  cost that grows with everything indexed (about 2.5 s for 1.14 million
-  entries), and the save then compares every stored row.
+- **A rescan of a volume still copies the others.** A volume the index
+  holds nothing of is scanned on its own ([§4.2](#42-full-scans)), but a
+  scan of one the index already holds (a lost journal, a watched volume due
+  at the 15-minute check, a changed scope) copies the kept volumes into the
+  new index, a cost that grows with everything indexed (about 2.5 s for 1.14
+  million entries), and the save then compares every stored row (issue
+  #143).
 - **Live updates wait for a running scan** to finish (about 10 s
   for a 500k-entry drive, a few seconds for a scan of a small volume). Full
   scans are rare now: the first start, a rebuild, a changed format, or

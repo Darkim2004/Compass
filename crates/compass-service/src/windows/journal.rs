@@ -2,7 +2,7 @@ use super::delta::{rescan_into, Delta};
 use super::metadata::entry_from_path;
 use super::scope::{identity, path_is_under, Scope};
 use super::state::{IndexCell, SharedState, JOURNAL_ISSUE, NON_UNICODE_NOTICE};
-use super::volume::{Link, Unplaced, VolumeTree};
+use super::volume::{Link, Names, Unplaced, VolumeTree};
 use anyhow::{Context, Result};
 use compass_core::condition::code;
 use compass_core::{
@@ -65,6 +65,14 @@ impl VolumeJournal {
     ) -> Option<Self> {
         self.tree = self.tree.copy_into(index, keep_going)?;
         Some(self)
+    }
+
+    pub(super) fn export(&self, keep_going: impl FnMut() -> bool) -> Option<Names> {
+        self.tree.export(keep_going)
+    }
+
+    pub(super) fn install(&mut self, index: &mut SearchIndex, cell: IndexCell, names: &Names) {
+        self.tree = self.tree.install(index, cell, names);
     }
 
     pub(super) fn volume(&self) -> &Path {

@@ -3,6 +3,41 @@ use compass_core::{attribute, Entry, FileName, NameVisitor, NoPath, SearchIndex,
 use compass_windows::{path_from_file_reference, FileRef, NtfsRecord, VolumeSnapshot};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub(super) struct Names {
+    text: String,
+    rows: Vec<(u64, u64, u32, u32, bool)>,
+}
+
+impl Names {
+    fn push(&mut self, id: u64, parent: u64, name: &str, unicode: bool) {
+        self.rows.push((
+            id,
+            parent,
+            self.text.len() as u32,
+            name.len() as u32,
+            unicode,
+        ));
+        self.text.push_str(name);
+    }
+
+    fn row(&self, row: usize) -> (u64, u64, &str, bool) {
+        let (id, parent, start, length, unicode) = self.rows[row];
+        let start = start as usize;
+        (
+            id,
+            parent,
+            &self.text[start..start + length as usize],
+            unicode,
+        )
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Link {
@@ -157,66 +192,69 @@ impl VolumeTree {
         root_id: u64,
         load: impl FnOnce(&mut dyn FnMut(u64, FileName)) -> Result<bool, E>,
     ) -> Result<Option<Self>, E> {
-        let mut text = String::new();
-        let mut rows: Vec<(u64, u64, u32, u32, bool)> = Vec::new();
-        let finished = load(&mut |id, name| {
-            rows.push((
-                id,
-                name.parent,
-                text.len() as u32,
-                name.name.len() as u32,
-                name.unicode,
-            ));
-            text.push_str(&name.name);
-        })?;
+        let mut names = Names::default();
+        let finished = load(&mut |id, name| names.push(id, name.parent, &name.name, name.unicode))?;
         if !finished {
             return Ok(None);
         }
-        Ok(Some(Self::from_names(index, root, root_id, &text, &rows)))
+        Ok(Some(Self::from_names(index, root, root_id, &names)))
     }
 
     pub(super) fn copy_into(
         &self,
         index: IndexCell,
-        mut keep_going: impl FnMut() -> bool,
+        keep_going: impl FnMut() -> bool,
     ) -> Option<Self> {
-        let mut text = String::new();
-        let mut rows: Vec<(u64, u64, u32, u32, bool)> = Vec::new();
+        let names = self.export(keep_going)?;
+        let mut guard = write_index(&index);
+        let tree = self.install(&mut guard, Arc::clone(&index), &names);
+        drop(guard);
+        Some(tree)
+    }
+
+    pub(super) fn export(&self, mut keep_going: impl FnMut() -> bool) -> Option<Names> {
+        let mut names = Names::default();
         let mut going = true;
         read_index(&self.index).for_each_name(self.volume, &mut |id, parent, name, unicode| {
             if !going {
                 return;
             }
-            rows.push((id, parent, text.len() as u32, name.len() as u32, unicode));
-            text.push_str(name);
-            going = !rows.len().is_multiple_of(4096) || keep_going();
+            names.push(id, parent, name, unicode);
+            going = !names.rows.len().is_multiple_of(4096) || keep_going();
         });
-        if !going {
-            return None;
-        }
-        let mut tree = Self::from_names(index, self.root.clone(), self.root_id, &text, &rows);
-        tree.changed = self.changed.clone();
-        Some(tree)
+        going.then_some(names)
     }
 
-    fn from_names(
-        index: IndexCell,
+    pub(super) fn install(&self, index: &mut SearchIndex, cell: IndexCell, names: &Names) -> Self {
+        let mut tree = Self::placed(index, cell, self.root.clone(), self.root_id, names);
+        tree.changed = self.changed.clone();
+        tree
+    }
+
+    fn from_names(index: IndexCell, root: PathBuf, root_id: u64, names: &Names) -> Self {
+        let mut guard = write_index(&index);
+        let tree = Self::placed(&mut guard, Arc::clone(&index), root, root_id, names);
+        drop(guard);
+        tree
+    }
+
+    fn placed(
+        index: &mut SearchIndex,
+        cell: IndexCell,
         root: PathBuf,
         root_id: u64,
-        text: &str,
-        rows: &[(u64, u64, u32, u32, bool)],
+        names: &Names,
     ) -> Self {
-        let tree = Self::in_index(index, root, root_id);
-        {
-            let mut index = write_index(&tree.index);
-            index.add_names(tree.volume, rows.len(), |row| {
-                let (id, parent, start, length, unicode) = rows[row];
-                let start = start as usize;
-                (id, parent, &text[start..start + length as usize], unicode)
-            });
-            index.take_displaced();
+        let volume = index.add_volume(&root.to_string_lossy(), root_id);
+        index.add_names(volume, names.rows.len(), |row| names.row(row));
+        index.take_displaced();
+        Self {
+            index: cell,
+            volume,
+            root,
+            root_id,
+            changed: None,
         }
-        tree
     }
 
     pub(super) fn names_in(&self, index: &SearchIndex, visit: &mut NameVisitor<'_>) {

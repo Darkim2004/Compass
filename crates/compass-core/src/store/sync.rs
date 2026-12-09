@@ -1,13 +1,14 @@
 use std::cell::Cell;
 
 use anyhow::{anyhow, Result};
-use rusqlite::{params, Transaction};
+use rusqlite::{params, params_from_iter, OptionalExtension, Transaction};
 
 use crate::index::SearchIndex;
 use crate::model::Entry;
 use crate::path::path_identity_key;
 
 use super::rows::{insert_entries, write_checkpoint, write_meta, INSERT_NAME};
+use super::spans::Span;
 use super::{FileName, KeptKeys, KeyRanges, VolumeImage};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -27,12 +28,14 @@ pub(super) fn sync_entries(
     let mut doomed: Vec<String> = Vec::new();
     let mut rewrite: Vec<u32> = Vec::new();
     let mut overflow = false;
-    {
-        let mut statement = transaction.prepare(
+    let spans = kept.unkept_spans();
+    'spans: for span in &spans {
+        let (condition, values) = span.condition();
+        let mut statement = transaction.prepare(&format!(
             "SELECT key, path, name, size, created, modified, is_dir, attributes
-             FROM entries ORDER BY key",
-        )?;
-        let mut rows = statement.query([])?;
+             FROM entries WHERE {condition}"
+        ))?;
+        let mut rows = statement.query(params_from_iter(values))?;
         while let Some(row) = rows.next()? {
             let key: String = row.get(0)?;
             if kept.holds(&key) {
@@ -47,7 +50,7 @@ pub(super) fn sync_entries(
                 doomed.push(key);
                 if doomed.len() > doomed_limit {
                     overflow = true;
-                    break;
+                    break 'spans;
                 }
                 continue;
             };
@@ -67,7 +70,7 @@ pub(super) fn sync_entries(
                     doomed.push(key);
                     if doomed.len() > doomed_limit {
                         overflow = true;
-                        break;
+                        break 'spans;
                     }
                 }
                 rewrite.push(slot);
@@ -91,10 +94,12 @@ pub(super) fn sync_entries(
         (!kept.holds(&key)).then_some(entry)
     };
     if overflow {
-        if kept.roots.is_empty() {
-            transaction.execute("DELETE FROM entries", [])?;
-        } else {
-            delete_entries_but_kept(transaction, kept)?;
+        for span in &spans {
+            let (condition, values) = span.condition();
+            transaction.execute(
+                &format!("DELETE FROM entries WHERE {condition}"),
+                params_from_iter(values),
+            )?;
         }
         insert_entries(transaction, (0..seen.len() as u32).filter_map(live))?;
         return Ok(unstored.get());
@@ -113,25 +118,22 @@ pub(super) fn sync_entries(
     Ok(unstored.get())
 }
 
-fn delete_entries_but_kept(transaction: &Transaction<'_>, kept: &KeptKeys) -> Result<()> {
-    let held = vec!["(key = ? OR (key >= ? AND key < ?))"; kept.roots.0.len()].join(" OR ");
-    let values = kept
-        .roots
-        .0
-        .iter()
-        .flat_map(|(root, lower, upper)| [root, lower, upper]);
-    transaction.execute(
-        &format!("DELETE FROM entries WHERE NOT ({held})"),
-        rusqlite::params_from_iter(values),
-    )?;
-    let mut exact = transaction.prepare_cached("DELETE FROM entries WHERE key = ?1")?;
-    let mut range =
-        transaction.prepare_cached("DELETE FROM entries WHERE key >= ?1 AND key < ?2")?;
-    for (root, lower, upper) in &kept.inside.0 {
-        exact.execute([root])?;
-        range.execute([lower, upper])?;
+pub(super) fn tally(transaction: &Transaction<'_>, spans: &[Span]) -> Result<Unstored> {
+    let mut total = Unstored::default();
+    for span in spans {
+        let (condition, values) = span.condition();
+        let (entries, name_bytes): (i64, i64) = transaction.query_row(
+            &format!(
+                "SELECT count(*), coalesce(sum(length(CAST(name AS BLOB))), 0)
+                 FROM entries WHERE {condition}"
+            ),
+            params_from_iter(values),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        total.entries += usize::try_from(entries).unwrap_or(0);
+        total.name_bytes += usize::try_from(name_bytes).unwrap_or(0);
     }
-    Ok(())
+    Ok(total)
 }
 
 pub(super) fn sync_volumes(
@@ -155,11 +157,7 @@ pub(super) fn sync_volumes(
             transaction.execute("DELETE FROM volumes WHERE volume = ?1", [&volume])?;
         }
     }
-    let named: Vec<String> = {
-        let mut statement = transaction.prepare("SELECT DISTINCT volume FROM names")?;
-        let rows = statement.query_map([], |row| row.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
+    let named = named_volumes(transaction)?;
     for volume in named {
         if !wanted(&volume) {
             transaction.execute("DELETE FROM names WHERE volume = ?1", [&volume])?;
@@ -177,6 +175,25 @@ pub(super) fn sync_volumes(
         [],
     )?;
     Ok(())
+}
+
+fn named_volumes(transaction: &Transaction<'_>) -> Result<Vec<String>> {
+    let mut next = transaction
+        .prepare("SELECT volume FROM names WHERE volume > ?1 ORDER BY volume LIMIT 1")?;
+    let mut named: Vec<String> = Vec::new();
+    let first: Option<String> = transaction
+        .query_row(
+            "SELECT volume FROM names ORDER BY volume LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mut current = first;
+    while let Some(volume) = current {
+        current = next.query_row([&volume], |row| row.get(0)).optional()?;
+        named.push(volume);
+    }
+    Ok(named)
 }
 
 fn out_of_order(previous: i64, id: i64) -> anyhow::Error {
