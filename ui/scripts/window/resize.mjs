@@ -37,7 +37,7 @@ async function capture() {
   await p.eval(`window.__compass.replay([''])`)
   await sleep(300)
 
-  const region = captureRegion(rect, Math.round(expanded * scale))
+  const region = captureRegion(rect, Math.round(expanded * scale), scale)
   const backdrop = await startBackdrop(region, rect, pid)
   p.show() // the launcher active again, so that its Acrylic is on
   await sleep(800)
@@ -64,10 +64,10 @@ async function capture() {
     }
   }
   const exitCode = await captured
-  backdrop.stop()
+  const problems = await backdrop.finish()
   p.close()
   if (exitCode !== 0) throw new Error(`ffmpeg failed: ${errors}`)
-  const run = { scale, client, region, triggers, problems: backdrop.problems() }
+  const run = { scale, client, region, triggers, problems }
   writeFileSync(runFile, JSON.stringify(run, null, 2))
   return run
 }
@@ -155,10 +155,19 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
     }
     if (Math.abs(heightIn(right, g) - heights[g]) > px(EDGE_AGREEMENT)) covered.apart.push(g)
   }
+  const lookChanged = (frame) =>
+    Math.abs(heights[frame] - barHeight) <= 1 ? barDisturbed(frame) > 2 : heights[frame] - painted(frame, heights[frame]) > 2
+  const changedBefore = transitions.map((t) => t.firstFrame - 1).filter(lookChanged)
   const listed = (frames) => `${frames.length} frames (the first ${(times[frames[0]] - times[0]).toFixed(0)} ms into the capture)`
   if (covered.bottom.length) problems.push(`the backdrop was not seen below the window in ${listed(covered.bottom)}`)
   if (covered.inside.length) problems.push(`backdrop green above the measured edge, so something covered the column, in ${listed(covered.inside)}`)
   if (covered.apart.length) problems.push(`the left and right columns disagree on the height in ${listed(covered.apart)}`)
+  if (changedBefore.length) {
+    problems.push(
+      `the still window differs from its first look before ${changedBefore.length} transitions (the first ${(times[changedBefore[0]] - times[0]).toFixed(0)} ms into the capture): ` +
+        'the launcher lost the foreground, which turns its Acrylic off, or the windows under it changed',
+    )
+  }
   const expected = triggers.map((t) => t.kind).join(' ')
   const found = transitions.map((t) => t.kind).join(' ')
   if (found !== expected) problems.push(`found ${transitions.length} transitions (${found || 'none'}) for ${triggers.length} triggers (${expected})`)
@@ -205,6 +214,7 @@ function selfTest() {
     ['a narrow cover over the edge of the left column only', run(real, (f, y) => (f === EXPANDING && y >= 180 && y < 280 ? RED : undefined), none), false],
     ['the bottom covered for three frames', run(real, (f, y) => (f >= 70 && f < 73 && y >= 470 ? BLACK : undefined)), false],
     ['all green: the launcher behind the backdrop', run(() => 0, none), false],
+    ['the window dimmed from the first collapse on, as when it loses the foreground', run(real, (f, y) => (f >= 90 && y < heights[f] ? [20, 92, 20] : undefined)), false],
   ]
   let failures = 0
   for (const [name, result, valid] of cases) {
