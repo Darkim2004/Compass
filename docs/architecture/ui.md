@@ -294,8 +294,15 @@ a small store runs what it asks for, and the components only draw.
   `POPOVER_LEAVE_MS`, 120 ms). The selection bar
   travels, the Retry button and the footer's buttons press and shell icons
   cross-fade, as above.
+  The page has no opening motion of its own: each show of the window fades
+  the whole window in, backdrop and shadow with the page, in 150 ms
+  (issue #145, `fade.rs` in [the launcher](compass-ui.md#rust-modules)),
+  and a hide plays Windows' own fade-out. A fade of the page alone was
+  tried first and dropped: the Acrylic backdrop, shadow and corners are
+  native, appeared at once, and showed grey before the contents.
   Under `prefers-reduced-motion` only fades remain: nothing moves or scales,
-  and the bar jumps (the press scale stays, as brief feedback).
+  the bar jumps and the window still fades in (the press scale stays, as brief
+  feedback).
 
 ## The search flow
 

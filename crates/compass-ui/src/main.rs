@@ -8,6 +8,8 @@ mod bindings;
 mod catalog;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod completion;
+#[cfg(windows)]
+mod fade;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod folders;
 #[cfg_attr(not(windows), allow(dead_code))]

@@ -103,10 +103,10 @@ pub fn run() {
             commands::open_settings_file
         ])
         .on_window_event(move |window, event| match event {
-            WindowEvent::Focused(false) if !stay_open => hide_window(window),
+            WindowEvent::Focused(false) if !stay_open => hide_window(window.app_handle()),
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                hide_window(window);
+                hide_window(window.app_handle());
             }
             _ => {}
         })
@@ -188,6 +188,9 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         ));
     }
     resize::install(&window, subclassed.is_ok());
+    if subclassed.is_ok() {
+        crate::fade::install();
+    }
     let backdrop = windows_version::OsVersion::current().build >= WINDOWS_11_BUILD;
     if backdrop {
         window.set_effects(EffectsBuilder::new().effect(Effect::Acrylic).build())?;
