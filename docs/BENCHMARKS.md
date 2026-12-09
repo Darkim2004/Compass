@@ -1464,3 +1464,47 @@ store: 2.43 → 2.54 s.
 noise (exact 28 → 31 µs, substring 23 → 25 µs, wildcard 77 → 87 µs, fuzzy
 short 1.41 → 1.35 ms, ranked `d` 57 → 56 ms; payload 114.4 → 116.5 MiB). Its
 names nearly all start with `d` and contain `doc`, so no tier applies.
+
+## A drive connected without copying the others (2026-12-08)
+
+Issue #103, on the test VM: C: (NTFS with a journal, about 514,000 entries)
+indexed, then 1 GB expandable VHDXs attached and detached while the service
+ran: an exFAT drive of 5 folders of 20 files (no journal, so scanned at
+every arrival) four times, three new NTFS drives of the same shape (a
+journal created, each scanned once), and an NTFS drive of 300 folders of
+500 empty files (150,304 entries, 300,614 entries and names). Release builds
+of `main` (c577a91, "old") and of the change ("new"), plus the change with
+no append limit ("unlimited"), each installed with `compass service
+install`, run back to back. Times from the service log; searches are
+`compass --no-rank --limit 5 f1.txt` in a loop during each arrival.
+
+| | Old | New | Unlimited |
+| --- | --- | --- | --- |
+| exFAT, 109 entries (4 arrivals): scan of E: | 2.2 s each (copy of C: 1.3 s, store 0.9 s) | 3 to 205 ms, usually 6 ms (store 0.2 ms, added in 0.1 ms) | 3.2 to 3.7 ms |
+| NTFS, 109 entries (3 drives) | 2.2 to 2.3 s | 5.6 to 10.3 ms | 4.8 to 10.4 ms |
+| NTFS, 150,304 entries | 3.4 s (copy 1.3 s, store 1.2 s) | 2.9 s: over the limit, copy of C: 1.3 s, scan added to it 1.4 s, store 0.53 s | 1.4 s: store 0.35 s, added in place in 109 ms |
+| longest search during that arrival | 16 ms | 64 ms | 111 ms |
+| scan of C: after its journal was deleted (copies the drive kept) | 9.1 s, store 0.9 s | 9.2 s, store 0.85 s | 6.5 s, store 1.7 s |
+
+A small arrival now costs its own scan: the copy of the other volumes and
+the comparison of every stored row are gone. Adding in place holds the
+state's write lock and the index's for about 0.36 µs a row (109 ms for
+300,614), during which searches wait; the 200,000-row `APPEND_LIMIT` bounds
+that wait at about 75 ms, and a larger scan is added to a copy instead, as
+before (the copy itself is unchanged, its save is now the scanned volume's
+own). A rescan of a volume already indexed still copies the others.
+
+A start that finds a new drive is the same case: with the service stopped,
+an NTFS drive of 109 entries was attached; the start resumed C: (514,230
+entries) and scanned the drive in 8.0 ms (store 2.7 ms, added in 2.3 ms)
+while C:'s journal was still replaying.
+
+**Resumed against rebuilt** (new build): an NTFS drive of 300 files and a
+hard link arrived and was appended; then, each time on C: and on it, 30
+files, a 1.3 MB file, a folder rename, 50 files, a hard link, two deletions
+and a folder moved, made while running, after it left and came back (resumed
+from where it was parked), and while the service was stopped. The start
+resumed both volumes (`resumed 2 of 2 volumes ... in 217.2ms`) and the index
+then matched one rebuilt with `compass index rebuild`: every path, files over
+1 MiB, files modified this month, and the drive with sizes, dates and
+attributes, no difference.
