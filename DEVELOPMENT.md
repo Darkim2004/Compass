@@ -417,19 +417,22 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   and change around it; its own area, about 200 px around the window, is
   reserved (clicks there land on it). It puts itself back under the
   launcher if another always-on-top window gets between them, and closes
-  when the launcher or the script ends. The Acrylic does not sample it: it
-  samples the ordinary windows below (issue #148), and only while the
-  launcher has the foreground. So during a run keep what lies under that
-  area still, and not red (`opening.mjs` would miss its red flashes), and
-  click nothing else. FFmpeg records output 0, the primary monitor, and each
-  show places the launcher on the monitor under the cursor: start with the
-  cursor on the primary monitor and keep it there. Both refuse to start at a
-  scaling other than 100 % (their PowerShell helpers are DPI-unaware, issue
-  #149). A run is not a measurement, and fails, when the backdrop had to be
-  put back, closed early or could not start, the launcher moved or closed,
-  a transition, show or flash is missing, the still window looks different
-  from its first frames before one of `resize.mjs`'s transitions (it lost
-  the foreground, or what lies under it changed), or the green is missing
+  when the launcher or the script ends. What the Acrylic samples is not
+  stable (issue #148): the green window or the ordinary windows below it,
+  switching at times after a show or a resize, and only while the launcher
+  has the foreground. So during a run keep what lies under that area still,
+  and not red (`opening.mjs` would miss its red flashes), and click nothing
+  else; with nothing open there the Acrylic is likelier to keep sampling the
+  green. FFmpeg records output 0, the primary monitor, and each show places
+  the launcher on the monitor under the cursor: start with the cursor on the
+  primary monitor and keep it there. Both refuse to start at a scaling other
+  than 100 % (their PowerShell helpers are DPI-unaware, issue #149). A run
+  is not a measurement, and fails, when the backdrop had to be put back,
+  could not start, closed early or did not stop when asked (the script
+  closes its input), the launcher moved or closed, a transition, show or
+  flash is missing, the still window looks different from its first frames
+  before one of `resize.mjs`'s transitions (the Acrylic switched what it
+  samples, or the launcher lost the foreground), or the green is missing
   where only the backdrop should show: below the window and inside its edge
   in `resize.mjs`'s two columns, and in the hidden frames `opening.mjs`
   compares with. These problems are kept in `run.json`, so analysing the

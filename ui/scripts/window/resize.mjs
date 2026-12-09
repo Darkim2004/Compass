@@ -165,7 +165,7 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
   if (changedBefore.length) {
     problems.push(
       `the still window differs from its first look before ${changedBefore.length} transitions (the first ${(times[changedBefore[0]] - times[0]).toFixed(0)} ms into the capture): ` +
-        'the launcher lost the foreground, which turns its Acrylic off, or the windows under it changed',
+        'the Acrylic changed what it samples (the windows under it, or at times the green backdrop), or the launcher lost the foreground',
     )
   }
   const expected = triggers.map((t) => t.kind).join(' ')
@@ -214,7 +214,7 @@ function selfTest() {
     ['a narrow cover over the edge of the left column only', run(real, (f, y) => (f === EXPANDING && y >= 180 && y < 280 ? RED : undefined), none), false],
     ['the bottom covered for three frames', run(real, (f, y) => (f >= 70 && f < 73 && y >= 470 ? BLACK : undefined)), false],
     ['all green: the launcher behind the backdrop', run(() => 0, none), false],
-    ['the window dimmed from the first collapse on, as when it loses the foreground', run(real, (f, y) => (f >= 90 && y < heights[f] ? [20, 92, 20] : undefined)), false],
+    ['the window dimmed from the first collapse on, as when the Acrylic starts sampling the backdrop', run(real, (f, y) => (f >= 90 && y < heights[f] ? [20, 92, 20] : undefined)), false],
   ]
   let failures = 0
   for (const [name, result, valid] of cases) {

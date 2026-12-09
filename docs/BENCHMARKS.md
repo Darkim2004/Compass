@@ -348,7 +348,7 @@ without `--disable-gpu`, and measured back to back.
 **Method.** `ui/scripts/window/resize.mjs` (DEVELOPMENT.md §4): FFmpeg's
 Desktop Duplication source records the window at the monitor's rate over a
 solid green window (meant for the Acrylic to sample a known colour, which it
-does not: it samples the ordinary windows below, issue #148), while the page
+does only at times: it may sample the ordinary windows below, issue #148), while the page
 is driven through DevTools: 6 expansions (the bar to 8 rows, 56 to 432 px) and
 6 collapses per run. From each frame it reads the window's height and how
 much of it the page has painted (a column 5 px inside the left edge, against

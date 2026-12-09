@@ -121,91 +121,133 @@ export function startBackdrop(region, rect, launcherPid) {
       '-WindowLeft', String(rect.window.left), '-WindowTop', String(rect.window.top), '-WindowRight', String(rect.window.right),
       '-Parent', String(process.pid),
     ]),
-    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+    { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
   )
   return watchBackdrop(child)
 }
 
-export async function watchBackdrop(child, readyWithin = 15000) {
+const settledWithin = async (promise, ms) => {
+  let timer
+  try {
+    return await Promise.race([promise, new Promise((resolve) => (timer = setTimeout(resolve, ms, 'late')))])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function watchBackdrop(child, { readyWithin = 15000, stopWithin = 3000, closeWithin = 2000 } = {}) {
   const problems = []
-  let ending = false
+  let isReady = false
+  let stopAsked = false
   let errors = ''
   let pending = ''
   let settle
   const ready = new Promise((resolve, reject) => (settle = { resolve, reject }))
   const stderr = () => (errors.trim() ? `: ${errors.trim()}` : '')
-  const running = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null
-  const kill = () => {
-    if (running()) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-  }
-  const end = () => {
-    if (!ending && running()) {
-      ending = true
-      kill()
-    }
-  }
+  const kill = () => child.kill()
+  child.stdin?.on('error', () => {}) // the helper may be gone before it is asked to stop
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (chunk) => {
     pending += chunk
     for (let at = pending.indexOf('\n'); at >= 0; at = pending.indexOf('\n')) {
       const line = pending.slice(0, at).trim()
       pending = pending.slice(at + 1)
-      if (line === 'ready') settle.resolve()
-      else if (line.startsWith('restacked ')) problems.push(`the backdrop had to be put back under the launcher, over ${line.slice(10)}`)
+      if (line === 'ready') {
+        isReady = true
+        settle.resolve()
+      } else if (line.startsWith('restacked ')) problems.push(`the backdrop had to be put back under the launcher, over ${line.slice(10)}`)
       else if (line.startsWith('error ')) problems.push(`backdrop: ${line.slice(6)}`)
     }
   })
   child.stderr.on('data', (chunk) => (errors += chunk))
   child.on('error', (error) => {
-    problems.push(`the backdrop could not run: ${error.message}`)
+    problems.push(`the backdrop could not ${isReady ? 'be stopped' : 'run'}: ${error.message}`)
     settle.reject(new Error(problems.join('; ')))
   })
   process.on('exit', kill)
   const closed = new Promise((resolve) =>
-    child.on('close', (code) => {
-      if (!ending) problems.push(`the backdrop closed early (exit ${code})${stderr()}`)
+    child.on('close', (code, signal) => {
+      if (!stopAsked || code !== 0) problems.push(`the backdrop ${stopAsked ? 'ended' : 'closed early'} with exit ${code ?? signal}${stderr()}`)
       settle.reject(new Error(problems.join('; ')))
       process.off('exit', kill)
-      resolve()
+      resolve('closed')
     }),
   )
   const timeout = setTimeout(() => settle.reject(new Error(`the backdrop was not ready after ${readyWithin / 1000} s${stderr()}`)), readyWithin)
   try {
     await ready
   } catch (error) {
-    end()
+    kill()
     throw error
   } finally {
     clearTimeout(timeout)
   }
   return {
     async finish() {
-      end()
-      await closed
+      stopAsked = true
+      child.stdin.end()
+      let outcome = await settledWithin(closed, stopWithin)
+      if (outcome === 'late') {
+        problems.push(`the backdrop did not stop within ${stopWithin / 1000} s of being asked`)
+        kill()
+        outcome = await settledWithin(closed, closeWithin)
+      }
+      if (outcome === 'late') {
+        problems.push(`the backdrop (process ${child.pid}) could not be closed; it closes itself when this script ends`)
+        for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy()
+        child.unref()
+      }
       return [...problems]
     },
   }
 }
 
 async function selfTest() {
-  const fake = (script) => spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const fake = (script) => spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'pipe'] })
+  const obeys = `process.stdin.on('end', () => process.exit(0)); process.stdin.resume(); console.log('ready');`
+  const deaf = `console.log('ready'); setInterval(() => {}, 1000)`
+  const unkillable = () => {
+    const child = fake(deaf)
+    child.forceKill = child.kill.bind(child)
+    child.kill = () => {
+      child.emit('error', Object.assign(new Error('kill EPERM'), { code: 'EPERM' }))
+      return false
+    }
+    return child
+  }
+  const gone = (pid) => {
+    try {
+      process.kill(pid, 0)
+      return false
+    } catch {
+      return true
+    }
+  }
   const outcome = async (child, wait) => {
     try {
-      const backdrop = await watchBackdrop(child, 5000)
-      await sleep(wait)
+      const backdrop = await watchBackdrop(child, { readyWithin: 5000, stopWithin: 500, closeWithin: 500 })
+      if (wait === 'gone') {
+        const until = Date.now() + 5000
+        while (!gone(child.pid) && Date.now() < until);
+      } else await sleep(wait)
       return { ready: true, problems: await backdrop.finish() }
     } catch (error) {
       return { ready: false, problems: [error.message] }
+    } finally {
+      child.forceKill?.()
     }
   }
   const has = (problems, text) => problems.some((problem) => problem.includes(text))
   const cases = [
-    ['a quiet run', () => fake(`console.log('ready'); setInterval(() => {}, 1000)`), 200, (r) => r.ready && r.problems.length === 0],
-    ['a repair written as the capture ends', () => fake(`console.log('ready'); console.log('restacked Intruder (process 1)'); setInterval(() => {}, 1000)`), 0, (r) => r.ready && r.problems.length === 1 && has(r.problems, 'put back')],
-    ['an error, then the exit it causes', () => fake(`console.log('ready'); setTimeout(() => { console.log('error launcher gone'); process.exit(1) }, 50)`), 400, (r) => r.ready && has(r.problems, 'launcher gone') && has(r.problems, 'closed early')],
-    ['an exit with nothing said', () => fake(`console.log('ready'); setTimeout(() => process.exit(3), 50)`), 400, (r) => r.ready && r.problems.length === 1 && has(r.problems, 'closed early (exit 3)')],
+    ['a quiet run', () => fake(obeys), 200, (r) => r.ready && r.problems.length === 0],
+    ['a repair written as the capture ends', () => fake(`${obeys} console.log('restacked Intruder (process 1)')`), 0, (r) => r.ready && r.problems.length === 1 && has(r.problems, 'put back')],
+    ['an error, then the exit it causes', () => fake(`${obeys} setTimeout(() => { console.log('error launcher gone'); process.exit(1) }, 50)`), 400, (r) => r.ready && has(r.problems, 'launcher gone') && has(r.problems, 'closed early with exit 1')],
+    ['an exit with nothing said', () => fake(`${obeys} setTimeout(() => process.exit(3), 50)`), 400, (r) => r.ready && r.problems.length === 1 && has(r.problems, 'closed early with exit 3')],
+    ['an exit Node has not yet reported when the capture ends', () => fake(`${obeys} setTimeout(() => process.exit(3), 100)`), 'gone', (r) => r.ready && r.problems.length === 1 && has(r.problems, 'exit 3')],
+    ['a helper that does not stop when asked', () => fake(deaf), 0, (r) => r.ready && has(r.problems, 'did not stop') && !has(r.problems, 'could not be closed')],
+    ['a helper that cannot be stopped', unkillable, 0, (r) => r.ready && has(r.problems, 'could not be stopped') && has(r.problems, 'could not be closed')],
     ['an exit before ready', () => fake(`console.error('no launcher'); process.exit(1)`), 0, (r) => !r.ready && has(r.problems, 'no launcher')],
-    ['a program that cannot start', () => spawn('compass-no-such-program', [], { stdio: ['ignore', 'pipe', 'pipe'] }), 0, (r) => !r.ready && has(r.problems, 'could not run')],
+    ['a program that cannot start', () => spawn('compass-no-such-program', [], { stdio: ['pipe', 'pipe', 'pipe'] }), 0, (r) => !r.ready && has(r.problems, 'could not run')],
   ]
   let failures = 0
   for (const [name, start, wait, expected] of cases) {
