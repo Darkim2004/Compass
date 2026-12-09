@@ -32,6 +32,7 @@ public class ExpBackdrop : Form {
     readonly Process parentProcess;
     readonly Timer keeper = new Timer();
     volatile bool stopAsked;
+    volatile string stopUnreadable;
     public bool HasFailed { get; private set; }
 
     public ExpBackdrop(IntPtr launcher, uint launcherPid, int left, int top, int right, int parent) {
@@ -42,8 +43,7 @@ public class ExpBackdrop : Form {
         keeper.Interval = 100;
         keeper.Tick += (sender, e) => Keep();
         var stopReader = new System.Threading.Thread(() => {
-            try { Console.In.ReadToEnd(); } catch (Exception) { }
-            stopAsked = true;
+            try { Console.In.ReadToEnd(); stopAsked = true; } catch (Exception e) { stopUnreadable = e.Message; }
         });
         stopReader.IsBackground = true;
         stopReader.Start();
@@ -67,6 +67,7 @@ public class ExpBackdrop : Form {
     }
 
     void Keep() {
+        if (stopUnreadable != null) { Fail("cannot read the stop request: " + stopUnreadable); return; }
         if (stopAsked || parentProcess.HasExited) { keeper.Stop(); Close(); return; }
         string problem = LauncherProblem();
         if (problem != null) { Fail(problem); return; }
