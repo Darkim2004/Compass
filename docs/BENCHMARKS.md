@@ -347,7 +347,8 @@ without `--disable-gpu`, and measured back to back.
 
 **Method.** `ui/scripts/window/resize.mjs` (DEVELOPMENT.md §4): FFmpeg's
 Desktop Duplication source records the window at the monitor's rate over a
-solid green window, so that the Acrylic samples a known colour, while the page
+solid green window (meant for the Acrylic to sample a known colour, which it
+does not: it samples the ordinary windows below, issue #148), while the page
 is driven through DevTools: 6 expansions (the bar to 8 rows, 56 to 432 px) and
 6 collapses per run. From each frame it reads the window's height and how
 much of it the page has painted (a column 5 px inside the left edge, against
@@ -425,7 +426,10 @@ after the second launch and then shown again, 6 shows 15 ms after a hide,
 and 2 shows into the results view (hidden with the page's `hide` command).
 For each show it finds the frame the window appears in and reads, frame by
 frame, how strong the bar is against the settled frame (the *level*, about
-the window's opacity), and for each hide the frames after it. The
+the window's opacity), and for each hide the frames after it. In these
+captures a terminal window covered the green backdrop behind the bar (found
+later, issue #146); the levels compare frames of the same capture, so they
+held while the terminal stayed still. The
 development machine at the console: Windows build 26300, 1920x1080 at
 75 Hz, 100 %, dark theme, both animation settings on, the fixture host of
 `start.ps1`. Main (3845049, no fade) was built in a worktree and recorded
