@@ -163,7 +163,7 @@ fn size_webview(width: i32, height: i32) {
     });
 }
 
-fn animations_enabled() -> bool {
+pub(crate) fn animations_enabled() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
     };
@@ -181,19 +181,23 @@ fn animations_enabled() -> bool {
 }
 
 fn ease(t: f64) -> f64 {
+    cubic_bezier((0.2, 0.0), (0.0, 1.0), t)
+}
+
+pub fn cubic_bezier((x1, y1): (f64, f64), (x2, y2): (f64, f64), t: f64) -> f64 {
     let bezier = |s: f64, p1: f64, p2: f64| {
         3.0 * (1.0 - s).powi(2) * s * p1 + 3.0 * (1.0 - s) * s * s * p2 + s.powi(3)
     };
     let (mut low, mut high) = (0.0, 1.0);
     for _ in 0..40 {
         let middle = (low + high) / 2.0;
-        if bezier(middle, 0.2, 0.0) < t {
+        if bezier(middle, x1, x2) < t {
             low = middle;
         } else {
             high = middle;
         }
     }
-    bezier((low + high) / 2.0, 0.0, 1.0)
+    bezier((low + high) / 2.0, y1, y2)
 }
 
 #[cfg(test)]

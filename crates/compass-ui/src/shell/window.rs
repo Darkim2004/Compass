@@ -1,4 +1,5 @@
 use crate::catalog::discover::CatalogHandle;
+use crate::fade;
 use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
 use crate::resize;
 use serde::Deserialize;
@@ -90,7 +91,7 @@ pub(super) fn toggle(app: &AppHandle) {
     };
     let shown = window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false);
     if shown {
-        hide_window(&window);
+        hide_window(app);
     } else {
         show(app);
     }
@@ -107,16 +108,27 @@ pub(super) fn show(app: &AppHandle) {
     if let Some(catalog) = app.try_state::<CatalogHandle>() {
         catalog.refresh_if_stale();
     }
+    let fade = fade::prepare(&window);
     let _ = window.show();
     let _ = window.set_focus();
+    if let Some(fade) = fade {
+        fade::start(app, fade);
+    }
     let _ = window.emit("compass://shown", ());
 }
 
-pub(super) fn hide_window(window: &(impl Hide + Emitter<tauri::Wry> + Manager<tauri::Wry>)) {
-    window.hide_it();
-    if let Some(main) = window.get_webview_window("main") {
-        set_memory_target(&main, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
-    }
+pub(super) fn hide_window(app: &AppHandle) {
+    let handle = app.clone();
+    // On the UI thread, so it never interleaves with a show or a fade step.
+    let _ = app.run_on_main_thread(move || hide_now(&handle));
+}
+
+fn hide_now(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    fade::hide(&window);
+    set_memory_target(&window, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
     let _ = window.emit("compass://hidden", ());
 }
 
@@ -134,22 +146,6 @@ fn set_memory_target(window: &WebviewWindow, level: COREWEBVIEW2_MEMORY_USAGE_TA
             compass_log::warn(&format!("cannot set the WebView2 memory target: {error}"));
         }
     });
-}
-
-pub(super) trait Hide {
-    fn hide_it(&self);
-}
-
-impl Hide for WebviewWindow {
-    fn hide_it(&self) {
-        let _ = self.hide();
-    }
-}
-
-impl Hide for tauri::Window {
-    fn hide_it(&self) {
-        let _ = self.hide();
-    }
 }
 
 fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
@@ -244,6 +240,7 @@ unsafe extern "system" fn window_messages(
     if opens_menu(message, wparam) || resize::holds_size(message) {
         return 0;
     }
+    fade::keep_layered(message, wparam, lparam);
     // SAFETY: forwarding the message unchanged to the next handler.
     let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     if message == WM_NCHITTEST && (HTLEFT as isize..=HTBOTTOMRIGHT as isize).contains(&result) {

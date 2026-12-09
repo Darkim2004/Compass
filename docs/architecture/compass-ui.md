@@ -94,6 +94,39 @@ TypeScript and Tailwind v4, in the system's WebView2.
   after a Tauri or wry upgrade. The page sees its new height (`innerHeight`)
   only at the end of a shrink, so the window scripts read heights through
   `settled` (`lib.mjs`).
+- `fade.rs` fades the whole window in on each show (issue #145, user
+  decisions 2026-12-09): backdrop, shadow and page go from transparent to
+  opaque in 150 ms, ease-out (`cubic-bezier(0, 0, 0.58, 1)`), and nothing
+  moves. The page cannot do it: the Acrylic backdrop, the shadow and the
+  corners are DWM's, and a fade of the page alone (the first design) showed
+  them at once, grey, before the contents. The window is layered
+  (`WS_EX_LAYERED`, its alpha set by `SetLayeredWindowAttributes`) only
+  while it fades in: at alpha 255 a layered window looks the same, but
+  Windows plays no fade-out when a layered window hides, and that fade-out
+  stays. `prepare` makes the hidden window layered at alpha 0 before `show`
+  shows it, and `start` raises the alpha once per DWM frame (`DwmFlush` on a
+  thread, each step posted to the UI thread and dropped once a newer show or
+  hide has changed `GENERATION`); the last step removes the layered style.
+  tao rewrites the extended style on every show and hide (`apply_diff`), so
+  while a fade runs the window's subclass puts `WS_EX_LAYERED` back into the
+  `WM_STYLECHANGING` that would drop it (`keep_layered`). Every hide runs on
+  the UI thread (`hide_window`), where `hide` decides how the window leaves:
+  hidden during its fade, at once, with the layered style dropped (user
+  decision 2026-12-09: a fade-out of its own would keep the window, and the
+  keyboard, for up to 120 ms after it was dismissed); settled, through
+  Windows' fade-out, unless window animations are off. Which setting stops
+  that fade-out is not documented, so it is taken as on when either
+  `SPI_GETANIMATION` or `SPI_GETCLIENTAREAANIMATION` is: a fade-out assumed
+  wrongly only skips a fade-in, one missed would blink. It notes when that
+  fade-out started: a show within
+  `NATIVE_EXIT_DURATION` (150 ms, measured) of it comes back at once, with no
+  fade, since the window is still on screen fading out; a fade from nothing
+  would blink, and one from an estimate of the level left showed a dip and
+  then a climb. Windows cancelling its fade-out can still leave one or two
+  near-empty frames on such a quick reopen, as it does on a build without
+  the fade (docs/BENCHMARKS.md). The fade stays under reduced motion, since
+  it moves nothing; without the subclass the window shows at once.
+  `ui/scripts/window/opening.mjs` checks it on the desktop.
 - `query_syntax.rs` reads the flags out of the typed text (issue #60). It is
   pure (today's date, the profile folder and the settings are passed in as a
   `Context`) and returns a `Parsed`: the `Plan`, the flags with their byte
@@ -397,7 +430,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     for its current view, remembered in `Geometry` (the `WindowView`: bar,
     results or alert, and the fitted expanded and alert heights), by equal
     minimum and maximum sizes
-    (`set_fixed_size`), shows and focuses it and emits `compass://shown`. The
+    (`set_fixed_size`), shows and focuses it, fading it in (`fade.rs`,
+    above), and emits `compass://shown`. The
     size is set after the move, so that it follows the new monitor's scale,
     and at once (`resize::set_now`), which also stops a growth that was under
     way when the window was hidden. The
@@ -417,7 +451,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
     showed on the edges and as a 1 px line at the top;
   - it hides on focus loss and when closing is requested (the close is
     prevented, so the window stays resident). Every hide goes through
-    `hide_window`, which emits `compass://hidden` so that the page stops
+    `hide_window`, which runs on the UI thread (so it never interleaves with
+    a show or a step of the fade), hides the window through `fade::hide`,
+    emits `compass://hidden` so that the page stops
     retrying and drops what it was waiting to do, and sets WebView2's memory
     target to low (`ICoreWebView2_19::SetMemoryUsageTargetLevel`; `show` sets
     it back to normal): the page stays loaded and running, and WebView2 trims

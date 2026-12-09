@@ -142,9 +142,7 @@ pub(super) fn sync_autostart(settings: &Settings, notices: &mut Vec<String>) {
 
 pub(super) fn open_settings(app: &AppHandle) {
     let file = app.state::<SettingsFile>();
-    if let Some(window) = app.get_webview_window("main") {
-        hide_window(&window);
-    }
+    hide_window(app);
     if !file.path.exists() {
         if let Err(error) = settings::write(&file.path, &file.settings) {
             notify(

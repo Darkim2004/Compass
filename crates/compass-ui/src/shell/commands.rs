@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 #[tauri::command]
 pub(super) fn hide(window: WebviewWindow) {
-    hide_window(&window);
+    hide_window(window.app_handle());
 }
 
 #[tauri::command]
@@ -137,7 +137,7 @@ async fn act(
             compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
             message
         })?;
-    hide_window(&window);
+    hide_window(window.app_handle());
     if let Some(query) = query {
         let app = window.app_handle().clone();
         tauri::async_runtime::spawn_blocking(move || app.state::<Bar>().remember(&query));

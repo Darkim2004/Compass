@@ -410,6 +410,76 @@ the fatal screen (272 px), a growth stopped half way, and a real index.
 Whether the refreshes with nothing new were on the screen or lost by the
 capture cannot be told from one capture method.
 
+## Launcher window: opening fade (2026-12-09)
+
+Issue #145 fades the whole window in on every show (`fade.rs`) and keeps
+Windows' own fade-out on hide. A first design faded only the page and made
+the bar rise 4 px; it was dropped because the native Acrylic backdrop
+appeared at once, grey, before the contents.
+
+**Method.** `ui/scripts/window/opening.mjs` (DEVELOPMENT.md §4) records the
+bar with FFmpeg's Desktop Duplication source while the page is driven
+through DevTools: 6 shows after a hide (Esc on an empty query, which goes
+through `hide_window` as a focus loss does), 2 openings hidden about 95 ms
+after the second launch and then shown again, 6 shows 15 ms after a hide,
+and 2 shows into the results view (hidden with the page's `hide` command).
+For each show it finds the frame the window appears in and reads, frame by
+frame, how strong the bar is against the settled frame (the *level*, about
+the window's opacity), and for each hide the frames after it. The
+development machine at the console: Windows build 26300, 1920x1080 at
+75 Hz, 100 %, dark theme, both animation settings on, the fixture host of
+`start.ps1`. Main (3845049, no fade) was built in a worktree and recorded
+the same evening (2 shows after a hide, 6 quick ones).
+
+| | Main | Branch |
+| --- | --- | --- |
+| Level of the first frame seen | 1.03 | 0.06 to 0.17 |
+| Settled after the window is first seen | at once | 93 to 134 ms |
+| Second launch to the window first seen (±20 ms) | 14 to 19 ms | 29 to 59 ms |
+| Hide after a settled show | Windows' fade-out, 7 to 9 partial frames | the same, 6 to 10 |
+| Hide during the fade-in (caught at 0.76 and 0.83) | no fade-in | at once, 0 or 1 partial frame |
+| Reopen 15 ms after a hide: frames below 0.6, per show | 0, 1, 2, 0, 1, 0 | 1, 1, 1, 2, 1, 0 |
+
+The branch puts the window on screen as fast as main, at alpha 0, and the
+capture sees it one or two frames later, once the fade has raised it. A
+reopen 15 ms after a hide comes while Windows fades the window out: Windows
+cancels that fade-out and can leave one or two near-empty frames before the
+window is back at full strength, on main as on the branch (the lowest frame
+0.25 on main, 0.16 on the branch). The branch with the fade switched off
+did the same, in 4 of 6 reopens, and 5 of 6 with the hide also made
+synchronous again, so it is Windows' doing, not the fade's. An earlier
+capture of main, that afternoon, showed no such frame in 2 reopens. A first
+version of the fade continued such a reopen from an estimate of the level
+left; it dipped and then climbed back through partial levels in 4 of 4
+reopens, and was replaced by showing the window at once.
+
+**Cost.** Same evening and host, main and the branch back to back, two runs
+each, alternating: `bench.mjs`; four keystrokes replayed as soon as the
+second launch returns, so that they land during the fade-in (12 shows per
+run); the CPU time of 100 show and hide cycles (hidden with the page's
+`hide` command); and `memory.ps1` with results shown and after 30 s hidden,
+twice per run.
+
+| | Main | Branch |
+| --- | --- | --- |
+| Keystroke to paint, p50 / p95 (244 keystrokes) | 13.1 to 13.2 / 14.0 to 14.1 ms | 13.1 to 13.2 / 14.0 to 14.2 ms |
+| Keystrokes during the fade-in: p50 of each / p95 at most | 11.6 to 14.5 / 17.0 ms | 11.1 to 13.5 / 16.6 ms |
+| CPU per show and hide: launcher process | 6.1, 6.7 ms | 6.9, 8.8 ms |
+| CPU per show and hide: launcher and WebView2 | 23.3, 26.6 ms | 24.2, 28.8 ms |
+| Private bytes, shown / hidden 30 s | 133.8 to 143.5 / 133.4 to 138.4 MB | 134.9 to 144.2 / 134.4 to 138.6 MB |
+| Working set, hidden 30 s | 57.6 to 65.0 MB | 58.3 to 65.7 MB |
+
+Typing, during the fade-in or after it, and memory are the same within the
+run-to-run spread; the window is layered only for those 150 ms. The fade's
+thread and its ten or so steps on the UI thread may cost the launcher 1 to
+2 ms of CPU per show, no more than the spread between two runs of one build
+(Windows updates process times in 15.6 ms ticks).
+
+**Not measured:** another scaling, the light theme, a real focus loss (Esc
+stood in for it), DWM's and the GPU's share of the fade (DWM's process times
+cannot be read without elevation), and the window animation settings
+switched off.
+
 ## Result after the compiled query (2026-11-11)
 
 Same machine and benchmark, before and after the query work (trigram

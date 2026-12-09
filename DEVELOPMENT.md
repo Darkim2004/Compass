@@ -386,6 +386,30 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   sheets and a ten times slower video under `.tools\ui-test\resize\`. Run it
   after a change to `resize.rs` or a Tauri or wry upgrade; see
   [BENCHMARKS.md](docs/BENCHMARKS.md#launcher-window-animated-resize-2026-11-22).
+- `opening.mjs [label] [out] [cycles]` records the bar as the window is
+  hidden and shown again and reads, for each show, the bar's strength and
+  place frame by frame. It runs four kinds of show: normal (half before the
+  others), interrupted (hidden about 90 ms into its fade, then shown again),
+  quick (shown 15 ms after a hide, while Windows still fades it out) and the
+  results view (`OPENING_INTERRUPTED`, `OPENING_QUICK` and `OPENING_RESULTS`
+  set their counts). A normal, interrupted or results show passes if it
+  starts faint, fades in and holds; a quick one if it was shown before the
+  hide, comes straight back (at most two near-empty frames, Windows
+  cancelling its fade-out, then at once to nearly full) and holds. Each hide
+  but a quick one is checked too: Windows' fade-out after a settled show,
+  and an instant hide after an opening caught partly faded in. With window
+  animations off (`SPI_GETANIMATION` and `SPI_GETCLIENTAREAANIMATION` both
+  off, as `fade.rs` reads them) every hide must be instant and a quick
+  reopen is judged as a normal show. It fails
+  (exit 1) on any refusal; `OPENING_EXPECT=report` only reports, for a build
+  without the fade, and `OPENING_SELF_TEST=1` checks its verdicts on made-up
+  traces. It needs FFmpeg like `resize.mjs`, flashes the page red three
+  times to line its clock up with the video, and takes `OPENING_RATE` and
+  `OPENING_ANALYZE_ONLY` like `RESIZE_RATE` and `RESIZE_ANALYZE_ONLY`; its
+  results go under `.tools\ui-test\opening\`. Keep the bar's part of the
+  screen still while it runs. Run it after a change to `fade.rs` or to how
+  the window is shown and hidden; see
+  [BENCHMARKS.md](docs/BENCHMARKS.md#launcher-window-opening-fade-2026-12-09).
 
 The window cannot be driven this way over an SSH session, so these scripts run
 on the development machine, not the VM. The real hotkey, real typing, the light

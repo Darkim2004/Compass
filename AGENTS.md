@@ -290,8 +290,13 @@ User decisions (2026-11-24):
   (`resize.rs`, `App.tsx`; user decisions 2026-11-22, measured in
   BENCHMARKS.md). It holds `WM_SIZE` back from wry, so after a change there
   or a Tauri or wry upgrade, check it with `ui/scripts/window/resize.mjs`.
-  Motion is CSS with exact values (docs/architecture/ui.md): what is seen most
-  often moves least, and reduced motion keeps only fades.
+  Motion is CSS with exact values (docs/architecture/ui.md), no animation
+  library, apart from the window's own height and fade: what is seen most
+  often moves least (which is not "never moves": each show fades the whole
+  window in, 150 ms, natively in `fade.rs`, and a hide keeps Windows' own
+  fade-out, except during that fade-in, where it is instant; user decisions
+  2026-12-09, issue #145; check it with
+  `ui/scripts/window/opening.mjs`), and reduced motion keeps only fades.
 
 ## Implementing, testing and validating
 
