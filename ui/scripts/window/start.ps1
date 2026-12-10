@@ -91,7 +91,8 @@ function Wait-DevToolsPage([System.Diagnostics.Process]$Launcher, [int]$Port, [i
             if ($left -le 0) { continue }
             try {
                 $targets = ConvertFrom-Json (Get-Body "http://127.0.0.1:$Port/json" ([int][Math]::Ceiling($left * 1000)))
-                if (@($targets | Where-Object { $_.type -eq 'page' }).Count -gt 0) { return }
+                $inTime = $clock.Elapsed.TotalSeconds -lt $Seconds
+                if ($inTime -and @($targets | Where-Object { $_.type -eq 'page' }).Count -gt 0) { return }
             } catch {
             }
         }
