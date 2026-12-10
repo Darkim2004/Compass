@@ -168,7 +168,8 @@ const times = probe.stdout.trim().split(/\r?\n/).map((line) => Number(line) * 10
 const sample = barSample(client, scale)
 const width = COLUMNS
 const height = sample.height
-const raw = { stdout: await readCrop(video, { ...sample, x: sample.x - region.x, y: sample.y - region.y }, COLUMNS, times.length) }
+const read = await readCrop(video, { ...sample, x: sample.x - region.x, y: sample.y - region.y }, COLUMNS, times.length)
+const raw = { stdout: read.bytes }
 const frameBytes = width * height * 3
 const frameCount = raw.stdout.length / frameBytes
 if (times.length !== frameCount) throw new Error(`${times.length} timestamps for ${frameCount} frames`)
@@ -205,7 +206,7 @@ const redness = (f) => {
   for (let i = 0; i < width * height; i++) total += raw.stdout[base + i * 3] - raw.stdout[base + i * 3 + 1]
   return total / (width * height)
 }
-const backdropSeen = (f) => matteShare(raw.stdout, f * frameBytes, width * height) >= MATTE_SHARE
+const backdropSeen = (f) => read.matte[f] >= MATTE_SHARE
 
 const frameAt = (ms) => {
   const f = times.findIndex((t) => t >= ms)
@@ -343,18 +344,20 @@ function barSample(client, scale) {
 }
 
 // Every physical row (shifts are measured in rows), one physical column per logical one: memory grows with the scale, not its square.
-// The columns are picked here, as frames arrive: FFmpeg's neighbour scaling blends RGB pixels.
+// The columns are picked here, as frames arrive: FFmpeg's neighbour scaling blends RGB pixels. The share of backdrop is taken on every pixel.
 async function readCrop(file, crop, columns, frames) {
   const frameBytes = columns * crop.height * 3
   const bytes = (frames + 1) * frameBytes
   if (bytes > READ_LIMIT) throw new Error(`the analysis would read ${(bytes / 2 ** 30).toFixed(1)} GiB of frames, more than ${READ_LIMIT / 2 ** 30} GiB`)
   const out = Buffer.alloc(bytes)
+  const matte = new Float64Array(frames + 1)
   const sourceBytes = crop.width * crop.height * 3
   const picks = Array.from({ length: columns }, (_, i) => Math.floor(((i + 0.5) * crop.width) / columns) * 3)
   let count = 0
   const take = (frame) => {
     if (count > frames) throw new Error(`the capture has more than the ${frames} frames it was probed with`)
     const base = count * frameBytes
+    matte[count] = matteShare(frame, 0, crop.width * crop.height)
     if (crop.width === columns) frame.copy(out, base)
     else {
       for (let y = 0; y < crop.height; y++) {
@@ -386,7 +389,7 @@ async function readCrop(file, crop, columns, frames) {
   if (failure) throw failure
   if (code !== 0) throw new Error(`reading the capture failed (exit ${code}): ${errors.trim()}`)
   if (pending.length > 0) throw new Error(`the capture ended within a frame (${pending.length} bytes left over)`)
-  return out.subarray(0, count * frameBytes)
+  return { bytes: out.subarray(0, count * frameBytes), matte: matte.subarray(0, count) }
 }
 
 function matteShare(bytes, offset, pixels) {
@@ -468,13 +471,20 @@ async function selfTest() {
     const pixel = (bytes, columns, x, y) => bytes.subarray((y * columns + x) * 3, (y * columns + x) * 3 + 3)
     const columnsOf = (bytes, columns) => Array.from({ length: columns }, (_, x) => pixel(bytes, columns, x, 0)[0] / 16)
     const rowsKept = (bytes, columns) => [0, 1, 2, 3].every((y) => Array.from({ length: columns }, (_, x) => pixel(bytes, columns, x, y)[1]).every((g) => g === y * 16))
-    const full = await readCrop(ramp, { x: 0, y: 0, width: 16, height: 4 }, 16, 3)
+    const full = (await readCrop(ramp, { x: 0, y: 0, width: 16, height: 4 }, 16, 3)).bytes
     report(full.length === 3 * 16 * 4 * 3 && columnsOf(full, 16).join() === '0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15' && rowsKept(full, 16), 'a crop at 100 %: every column, as before')
-    const sampled = await readCrop(ramp, { x: 0, y: 0, width: 16, height: 4 }, 4, 3)
+    const sampled = (await readCrop(ramp, { x: 0, y: 0, width: 16, height: 4 }, 4, 3)).bytes
     report(columnsOf(sampled, 4).join() === '2,6,10,14' && rowsKept(sampled, 4), `a crop at 400 %: columns ${columnsOf(sampled, 4).join()} (the middle of each 4), every row kept`)
+    const strip = made('strip.mkv', "nullsrc=s=1440x4:r=10:d=0.3,format=gbrp,geq=r='if(between(X,3,17),200,0)':g='if(between(X,3,17),0,200)':b='0'")
+    const striped = await readCrop(strip, { x: 0, y: 0, width: 1440, height: 4 }, 360, 3)
+    const sampledShare = matteShare(striped.bytes, 0, 360 * 4)
+    report(
+      striped.matte[0] < MATTE_SHARE && sampledShare >= MATTE_SHARE,
+      `a 15-column strip over the backdrop at 400 %: refused on every pixel (${(striped.matte[0] * 100).toFixed(2)} % backdrop), though the sampled columns show ${(sampledShare * 100).toFixed(2)} %`,
+    )
     const frames = 26 * 75
     const large = made('large.mkv', `color=c=0x00c800:s=1440x176:r=75:d=26`)
-    const read = await readCrop(large, { x: 0, y: 0, width: 1440, height: 176 }, 360, frames)
+    const read = (await readCrop(large, { x: 0, y: 0, width: 1440, height: 176 }, 360, frames)).bytes
     report(read.length === frames * 360 * 176 * 3, `26 s at 75 fps of a 400 % bar (1440x176): ${(read.length / 2 ** 20).toFixed(0)} MiB read, not ${((frames * 1440 * 176 * 3) / 2 ** 20).toFixed(0)}`)
   } finally {
     rmSync(folder, { recursive: true, force: true })

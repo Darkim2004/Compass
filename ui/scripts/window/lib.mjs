@@ -227,9 +227,11 @@ export function captureRegion(rect, { scale, pageWidth, expandedHeight, need, wh
   if (Math.abs(client.width - expectedWidth) > 1) {
     throw new Error(`the launcher's client area is ${client.width} px wide, but its page's ${pageWidth} px at scale ${scale} make ${expectedWidth}`)
   }
-  if (frame.left < screen.left || frame.top < screen.top || frame.right > screen.right || client.top >= screen.bottom) {
+  // The launcher is centred on its monitor, and may be wider than it: what the analysis reads is checked below.
+  const centre = client.left + client.width / 2
+  if (centre < screen.left || centre >= screen.right || client.top < screen.top || client.top >= screen.bottom) {
     throw new Error(
-      `the launcher ${JSON.stringify(frame)} is not within the primary monitor ${JSON.stringify(screen)}: ` +
+      `the launcher ${JSON.stringify(frame)} is not on the primary monitor ${JSON.stringify(screen)}: ` +
         'FFmpeg records output 0, so start with the cursor on the primary monitor and keep it there',
     )
   }
@@ -709,6 +711,7 @@ function regionSelfTest() {
   const wide = layout({ scale: 2, screen: [1920, 1080], left: 280, top: 160 })
   const narrow = layout({ scale: 2, left: 3, top: 160 })
   const onTheRight = layout({ left: 2000, top: 159, screen: [1920, 1080] })
+  const wider = layout({ scale: 2.25, left: 0, top: 160 })
   const fits = (r, rect) => r.region && r.region.x >= rect.screen.left && r.region.y >= rect.screen.top && r.region.x + r.region.w <= rect.screen.right && r.region.y + r.region.h <= rect.screen.bottom
   const even = (r) => r.region && r.region.w % 2 === 0 && r.region.h % 2 === 0
   const cases = [
@@ -718,6 +721,8 @@ function regionSelfTest() {
     ['1920x1080 at 200 %, the bar sample: fits, clipped to the screen', () => attempt(wide, 2, { expandedHeight: 864, need: bar(wide, 2) }), (r) => fits(r, wide) && even(r) && r.region.y + r.region.h === 1080],
     ['1366 px at 200 %, 3 px each side: the bar sample fits', () => attempt(narrow, 2, { expandedHeight: 864, need: bar(narrow, 2) }), (r) => fits(r, narrow) && r.region.x === 0],
     ['1366 px at 200 %: the band fits within the client', () => attempt(narrow, 2, band(narrow, 2, 1)), (r) => fits(r, narrow) && even(r)],
+    ['1366 px at 225 %, a launcher wider than the screen: the bar sample fits', () => attempt(wider, 2.25, { expandedHeight: 972, need: bar(wider, 2.25) }), (r) => fits(r, wider) && even(r) && r.region.x === 0 && r.region.x + r.region.w >= 824],
+    ['1366 px at 225 %: the resize columns do not', () => attempt(wider, 2.25, band(wider, 2.25, 1)), (r) => r.error?.includes('px more right of the launcher')],
     ['a launcher on another monitor', () => attempt(onTheRight, 1, band(onTheRight, 1, 8)), (r) => r.error?.includes('cursor on the primary monitor')],
     ['a DPI-unaware launcher', () => attempt(layout({ left: 351, top: 159, awareness: 0 }), 1, band(vm, 1, 8)), (r) => r.error?.includes('not per-monitor DPI aware')],
     ['a page scale its window does not have', () => attempt(layout({ left: 351, top: 159, dpi: 144 }), 1, band(vm, 1, 8)), (r) => r.error?.includes('does not match')],
