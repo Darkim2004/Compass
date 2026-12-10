@@ -1,4 +1,4 @@
-import { connect, check, finish, settled, sleep, ROOT, TEST as T, FIXTURE } from './lib.mjs'
+import { connect, check, finish, settled, until, ROOT, TEST as T, FIXTURE, SHOW_WITHIN } from './lib.mjs'
 import { readFileSync, writeFileSync, openSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
@@ -8,8 +8,8 @@ const PIPE = '\\\\.\\pipe\\Compass.UiTest'
 const BAR = 56
 const ALERT = 272
 const p = await connect()
-const screen = () =>
-  p.eval(`({ h: innerHeight, alert: document.querySelector('[role=alert]')?.textContent ?? null, rows: document.querySelectorAll('[role=option]').length })`)
+const screen = (ms) =>
+  p.eval(`({ h: innerHeight, alert: document.querySelector('[role=alert]')?.textContent ?? null, rows: document.querySelectorAll('[role=option]').length })`, ms)
 
 p.show()
 await p.set('')
@@ -40,11 +40,21 @@ s = await p.until((x) => x.view === 'alert' && x.query === '', 'the fatal screen
 check((await settled(screen, (x) => x.h === ALERT)).h === ALERT, 'an empty query keeps the fatal screen')
 await p.key('Escape')
 await p.until((x) => !x.visible, 'hidden')
+await p.eval(`(() => {
+  const hidden = window.__compass.state().session
+  const giveUp = performance.now() + ${SHOW_WITHIN + 5000}
+  window.__firstShown = null
+  const look = () => {
+    const state = window.__compass.state()
+    if (state.session !== hidden) window.__firstShown = { view: state.view, h: innerHeight, visible: state.visible }
+    else if (performance.now() < giveUp) requestAnimationFrame(look)
+  }
+  requestAnimationFrame(look)
+})()`)
 p.show()
-await sleep(60)
-m = await screen()
-check(m.h === BAR, `shown again: the bar alone at first (${m.h} px)`, m)
 started = Date.now()
+const first = await until((ms) => p.eval('window.__firstShown', ms), (x) => x !== null, 'the first frame after the show', 3000)
+check(first.view === 'bar' && first.h === BAR, `shown again: the bar alone at first (${first.h} px)`, first)
 s = await p.until((x) => x.view === 'alert', 'the fatal screen after the gate', 3000)
 m = await settled(screen, (x) => x.h === ALERT)
 check(m.h === ALERT, `then the fatal screen, ${Date.now() - started} ms later`, m.h)

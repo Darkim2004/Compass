@@ -1,8 +1,7 @@
-import { connect, check, finish, sleep, FIXTURE } from './lib.mjs'
-import { execFileSync } from 'node:child_process'
+import { connect, check, finish, runPowerShell, sleep, FIXTURE } from './lib.mjs'
 import { join } from 'node:path'
 
-const ps = (script) => execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8' }).trim()
+const ps = (script) => runPowerShell(script, `PowerShell ${script.slice(0, 60)}`)
 const p = await connect()
 const notes = join(FIXTURE, 'Documents', 'notes.txt')
 const select = async () => {

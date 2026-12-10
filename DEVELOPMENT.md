@@ -352,7 +352,29 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   `-Pipe <name>` uses a host that is already running instead (a real index,
   for `bench.mjs`), with this machine's catalog; `-Port` changes the DevTools
   port (9333 by default; the scripts read `COMPASS_UI_DEVTOOLS_PORT`).
-  `stop.ps1` ends both (`start.ps1` runs it first, so a rerun starts clean).
+  `stop.ps1` ends both and waits up to 10 s for each to exit (`start.ps1`
+  runs it first, so a rerun starts clean). `start.ps1` returns once the
+  launcher it started serves its page on the DevTools port, and fails within
+  about 30 s otherwise, stopping what it started (never a `-Pipe` host): when
+  the port is still taken 10 s after the stop (it names the process; a
+  launcher's WebView2 processes close a moment after it), when the launcher
+  exits at once (another launcher holds the single-instance rule, such as an
+  installed one started at login: quit it first), when a process other than
+  the new launcher's WebView2 serves the port, or when no page appears within
+  20 s.
+- Every step of the three checks fails with a message within a bounded
+  time (issue #71; the limits are constants at the top of `lib.mjs`):
+  connecting to DevTools 10 s, each DevTools request 30 s or what is left of
+  the wait it is part of, showing the window 10 s (with no launcher running
+  the copy started to show it would stay as the launcher: it is stopped and
+  the step fails), the PowerShell helpers 20 s. A lost DevTools connection
+  fails every request at once. Waits for a state (`until`) and for a height
+  (`settled`, 2 s, then the check reports the height it read) end at their
+  own deadline; a late reply is dropped. `node ui/scripts/window/lib.mjs`
+  checks these limits against fake DevTools servers and programs that do not
+  answer, end or stay connected. `resize.mjs` and `opening.mjs`
+  share these steps, but not the bound: waiting for FFmpeg to finish a
+  capture and the analysis after it are not limited.
 - `check-window.mjs` checks sizes, focus, the ranked rows, keys, mouse,
   the states of the results area, failed actions, Esc and reopening, and
   that a lone Alt press does not put the window in menu mode (#44): its
@@ -360,8 +382,9 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   window, a window message rather than a keystroke.
 - `check-service.mjs` stops and restarts the fixture host, and runs a fake
   server that accepts and never replies, to check the fatal screen (service
-  not running, an application query, an empty query, the bar alone first and
-  the screen after its 200 ms gate when the window is shown again, service not
+  not running, an application query, an empty query, the bar alone first, as
+  the page records its first frame after the show, and the screen after its
+  200 ms gate when the window is shown again, service not
   responding) and the recovery by the retry.
 - `check-actions.mjs` runs the real actions on a fixture file. **It opens the
   file's program and an Explorer window on your desktop and closes them
