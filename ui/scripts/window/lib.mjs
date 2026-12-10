@@ -210,22 +210,54 @@ export function windowRect(pid) {
   return JSON.parse(runHelper('winrect.ps1', ['-ProcessId', String(pid)]))
 }
 
-export function captureRegion(rect, expandedHeight, scale) {
+const PER_MONITOR_AWARE = 2
+
+const evenSpan = (from, to, limit, needed) =>
+  (to - from) % 2 === 0 ? [from, to] : to < limit ? [from, to + 1] : from < needed ? [from + 1, to] : [from, to - 1]
+
+export function captureRegion(rect, { scale, pageWidth, expandedHeight, need, what }) {
+  const { screen, frame, client } = rect
+  if (rect.awareness !== PER_MONITOR_AWARE) {
+    throw new Error(`the launcher's window is not per-monitor DPI aware (awareness ${rect.awareness}): its size on the screen is not the size its page reports`)
+  }
   if (rect.dpi !== Math.round(scale * 96)) {
     throw new Error(`the page's scale ${scale} does not match its window's ${rect.dpi} DPI: was the launcher moved to another monitor during the run?`)
   }
-  const margin = Math.round(32 * scale)
-  const region = {
-    x: rect.frame.left - margin,
-    y: rect.frame.top - margin,
-    w: (rect.frame.right - rect.frame.left + 2 * margin) & ~1,
-    h: (expandedHeight + (rect.client.top - rect.frame.top) + 3 * margin) & ~1,
+  const expectedWidth = Math.round(pageWidth * scale)
+  if (Math.abs(client.width - expectedWidth) > 1) {
+    throw new Error(`the launcher's client area is ${client.width} px wide, but its page's ${pageWidth} px at scale ${scale} make ${expectedWidth}`)
   }
-  const { screen } = rect
-  if (region.x < screen.left || region.y < screen.top || region.x + region.w > screen.right || region.y + region.h > screen.bottom) {
+  if (frame.left < screen.left || frame.top < screen.top || frame.right > screen.right || client.top >= screen.bottom) {
     throw new Error(
-      `the capture region ${JSON.stringify(region)} is not within the primary monitor ${JSON.stringify(screen)}: ` +
+      `the launcher ${JSON.stringify(frame)} is not within the primary monitor ${JSON.stringify(screen)}: ` +
         'FFmpeg records output 0, so start with the cursor on the primary monitor and keep it there',
+    )
+  }
+  const margin = Math.round(32 * scale)
+  const [left, right] = evenSpan(
+    Math.max(screen.left, frame.left - margin),
+    Math.min(screen.right, Math.max(frame.right + margin, need.x + need.width)),
+    screen.right,
+    need.x,
+  )
+  const [top, bottom] = evenSpan(
+    Math.max(screen.top, frame.top - margin),
+    Math.min(screen.bottom, Math.max(client.top + expandedHeight + 2 * margin, need.y + need.height)),
+    screen.bottom,
+    need.y,
+  )
+  const region = { x: left, y: top, w: right - left, h: bottom - top }
+  const short = [
+    ['left of', region.x - need.x],
+    ['above', region.y - need.y],
+    ['right of', need.x + need.width - (region.x + region.w)],
+    ['below', need.y + need.height - (region.y + region.h)],
+  ].filter(([, missing]) => missing > 0)
+  if (short.length > 0) {
+    const [side, missing] = short[0]
+    throw new Error(
+      `${what} needs ${missing} px more ${side} the launcher than the primary monitor ${JSON.stringify(screen)} leaves at ${Math.round(scale * 100)} % ` +
+        `(it reads ${JSON.stringify(need)}): lower the scaling or use a larger primary monitor`,
     )
   }
   return region
@@ -652,7 +684,56 @@ async function connectionSelfTest() {
   return failures
 }
 
+function regionSelfTest() {
+  const layout = ({ scale = 1, screen = [1366, 768], left, top, awareness = PER_MONITOR_AWARE, dpi = Math.round(scale * 96), width = Math.round(680 * scale) }) => ({
+    awareness,
+    dpi,
+    screen: { left: 0, top: 0, right: screen[0], bottom: screen[1] },
+    frame: { left: left - 1, top: top - 1, right: left + width + 1, bottom: top + Math.round(56 * scale) + 1 },
+    client: { left, top, width, height: Math.round(56 * scale) },
+  })
+  const band = (rect, scale, rows) => {
+    const expandedHeight = Math.round((112 + 40 * rows) * scale)
+    const inset = Math.round(5 * scale)
+    return { expandedHeight, need: { x: rect.client.left + inset, y: rect.client.top, width: rect.client.width - 2 * inset, height: expandedHeight + Math.round(64 * scale) } }
+  }
+  const bar = (rect, scale) => ({ x: rect.client.left + Math.round(6 * scale), y: rect.client.top + Math.round(6 * scale), width: Math.round(360 * scale), height: Math.round(44 * scale) })
+  const attempt = (rect, scale, options) => {
+    try {
+      return { region: captureRegion(rect, { scale, pageWidth: 680, what: 'the check', ...options }) }
+    } catch (error) {
+      return { error: error.message }
+    }
+  }
+  const vm = layout({ left: 351, top: 159 })
+  const wide = layout({ scale: 2, screen: [1920, 1080], left: 280, top: 160 })
+  const narrow = layout({ scale: 2, left: 3, top: 160 })
+  const onTheRight = layout({ left: 2000, top: 159, screen: [1920, 1080] })
+  const fits = (r, rect) => r.region && r.region.x >= rect.screen.left && r.region.y >= rect.screen.top && r.region.x + r.region.w <= rect.screen.right && r.region.y + r.region.h <= rect.screen.bottom
+  const even = (r) => r.region && r.region.w % 2 === 0 && r.region.h % 2 === 0
+  const cases = [
+    ['100 % on the VM: the region measured there, ending at the band', () => attempt(vm, 1, band(vm, 1, 8)), (r) => JSON.stringify(r.region) === JSON.stringify({ x: 318, y: 126, w: 746, h: 530 })],
+    ['1920x1080 at 200 %, 8 rows: no room for the band below', () => attempt(wide, 2, band(wide, 2, 8)), (r) => r.error?.includes('needs 72 px more below')],
+    ['1920x1080 at 200 %, 7 rows: fits', () => attempt(wide, 2, band(wide, 2, 7)), (r) => fits(r, wide) && even(r) && r.region.y + r.region.h >= 160 + 784 + 128],
+    ['1920x1080 at 200 %, the bar sample: fits, clipped to the screen', () => attempt(wide, 2, { expandedHeight: 864, need: bar(wide, 2) }), (r) => fits(r, wide) && even(r) && r.region.y + r.region.h === 1080],
+    ['1366 px at 200 %, 3 px each side: the bar sample fits', () => attempt(narrow, 2, { expandedHeight: 864, need: bar(narrow, 2) }), (r) => fits(r, narrow) && r.region.x === 0],
+    ['1366 px at 200 %: the band fits within the client', () => attempt(narrow, 2, band(narrow, 2, 1)), (r) => fits(r, narrow) && even(r)],
+    ['a launcher on another monitor', () => attempt(onTheRight, 1, band(onTheRight, 1, 8)), (r) => r.error?.includes('cursor on the primary monitor')],
+    ['a DPI-unaware launcher', () => attempt(layout({ left: 351, top: 159, awareness: 0 }), 1, band(vm, 1, 8)), (r) => r.error?.includes('not per-monitor DPI aware')],
+    ['a page scale its window does not have', () => attempt(layout({ left: 351, top: 159, dpi: 144 }), 1, band(vm, 1, 8)), (r) => r.error?.includes('does not match')],
+    ['a client area wider than its page at that scale', () => attempt(layout({ left: 100, top: 159, width: 1020 }), 1, band(vm, 1, 8)), (r) => r.error?.includes('1020 px wide')],
+  ]
+  let failures = 0
+  for (const [name, work, expected] of cases) {
+    const result = work()
+    const ok = Boolean(expected(result))
+    if (!ok) failures++
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(result)}`)
+  }
+  return failures
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const failures = (await backdropSelfTest()) + (await connectionSelfTest())
+  const failures = regionSelfTest() + (await backdropSelfTest()) + (await connectionSelfTest())
   process.exitCode = failures === 0 ? 0 : 1
 }

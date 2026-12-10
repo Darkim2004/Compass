@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { captureRegion, connect, isMatte, MATTE, runPowerShell, sleep, startBackdrop, TEST, windowRect } from './lib.mjs'
 
@@ -10,6 +11,7 @@ const RESULT_CYCLES = Number(process.env.OPENING_RESULTS ?? 2)
 const FFMPEG = process.env.FFMPEG ?? 'ffmpeg'
 const RATE = Number(process.env.OPENING_RATE ?? 75)
 const COLUMNS = Number(process.env.OPENING_COLUMNS ?? 360)
+const READ_LIMIT = 2 ** 31
 const MASK_THRESHOLD = Number(process.env.OPENING_MASK ?? 24)
 const MATTE_SHARE = 0.99
 const QUERY = 'note'
@@ -26,7 +28,7 @@ const INTERRUPT_MS = 50
 const EXPECT = process.env.OPENING_EXPECT ?? 'fade'
 if (!['fade', 'report'].includes(EXPECT)) throw new Error(`OPENING_EXPECT is fade or report, not ${EXPECT}`)
 if (process.env.OPENING_SELF_TEST) {
-  selfTest()
+  await selfTest()
   process.exit(0)
 }
 mkdirSync(out, { recursive: true })
@@ -45,14 +47,20 @@ async function capture() {
   await sleep(600)
   await p.eval(`window.__compass.replay([''])`)
   await sleep(400)
-  const scale = await p.eval('devicePixelRatio')
+  const [scale, pageWidth] = await p.eval('[devicePixelRatio, innerWidth]')
   const rect = windowRect(pid)
   const client = rect.client
   const expanded = await p.eval(`(async () => { await window.__compass.replay([${JSON.stringify(QUERY)}]); await new Promise(r => setTimeout(r, 300)); return innerHeight })()`)
   await p.eval(`window.__compass.replay([''])`)
   await sleep(300)
 
-  const region = captureRegion(rect, Math.round(expanded * scale), scale)
+  const region = captureRegion(rect, {
+    scale,
+    pageWidth,
+    expandedHeight: Math.round(expanded * scale),
+    need: barSample(client, scale),
+    what: "opening.mjs's sample of the bar",
+  })
   const backdrop = await startBackdrop(region, rect, pid)
   p.show() // the launcher active again, so that its Acrylic is on
   await sleep(800)
@@ -155,16 +163,14 @@ async function markClock(p) {
   return marks
 }
 
-const left = client.left - region.x + px(6)
-const top = client.top - region.y + px(6)
-const width = px(COLUMNS)
-const height = px(44)
-const raw = spawnSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', video, '-fps_mode', 'passthrough', '-vf', `crop=${width}:${height}:${left}:${top}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 1 << 30 })
-if (raw.status !== 0) throw new Error(String(raw.stderr))
-const frameBytes = width * height * 3
-const frameCount = raw.stdout.length / frameBytes
 const probe = spawnSync(FFMPEG.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1'), ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', video], { encoding: 'utf8', maxBuffer: 1 << 26 })
 const times = probe.stdout.trim().split(/\r?\n/).map((line) => Number(line) * 1000)
+const sample = barSample(client, scale)
+const width = COLUMNS
+const height = sample.height
+const raw = { stdout: await readCrop(video, { ...sample, x: sample.x - region.x, y: sample.y - region.y }, COLUMNS, times.length) }
+const frameBytes = width * height * 3
+const frameCount = raw.stdout.length / frameBytes
 if (times.length !== frameCount) throw new Error(`${times.length} timestamps for ${frameCount} frames`)
 
 const luminance = (f) => {
@@ -331,6 +337,58 @@ function exitOf(levels, expected) {
   return { declining, kind, top, ok, problem }
 }
 
+function barSample(client, scale) {
+  const px = (logical) => Math.round(logical * scale)
+  return { x: client.left + px(6), y: client.top + px(6), width: px(COLUMNS), height: px(44) }
+}
+
+// Every physical row (shifts are measured in rows), one physical column per logical one: memory grows with the scale, not its square.
+// The columns are picked here, as frames arrive: FFmpeg's neighbour scaling blends RGB pixels.
+async function readCrop(file, crop, columns, frames) {
+  const frameBytes = columns * crop.height * 3
+  const bytes = (frames + 1) * frameBytes
+  if (bytes > READ_LIMIT) throw new Error(`the analysis would read ${(bytes / 2 ** 30).toFixed(1)} GiB of frames, more than ${READ_LIMIT / 2 ** 30} GiB`)
+  const out = Buffer.alloc(bytes)
+  const sourceBytes = crop.width * crop.height * 3
+  const picks = Array.from({ length: columns }, (_, i) => Math.floor(((i + 0.5) * crop.width) / columns) * 3)
+  let count = 0
+  const take = (frame) => {
+    if (count > frames) throw new Error(`the capture has more than the ${frames} frames it was probed with`)
+    const base = count * frameBytes
+    if (crop.width === columns) frame.copy(out, base)
+    else {
+      for (let y = 0; y < crop.height; y++) {
+        const row = y * crop.width * 3
+        for (let i = 0; i < columns; i++) frame.copy(out, base + (y * columns + i) * 3, row + picks[i], row + picks[i] + 3)
+      }
+    }
+    count++
+  }
+  const child = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', file, '-fps_mode', 'passthrough', '-vf', `crop=${crop.width}:${crop.height}:${crop.x}:${crop.y}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let errors = ''
+  let failure = null
+  let pending = Buffer.alloc(0)
+  child.stderr.on('data', (chunk) => (errors += chunk))
+  child.stdout.on('data', (chunk) => {
+    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk
+    try {
+      let at = 0
+      for (; pending.length - at >= sourceBytes; at += sourceBytes) take(pending.subarray(at, at + sourceBytes))
+      pending = pending.subarray(at)
+    } catch (error) {
+      failure ??= error
+      child.kill()
+    }
+  })
+  const code = await new Promise((resolve, reject) => child.on('error', reject).on('close', resolve))
+  if (failure) throw failure
+  if (code !== 0) throw new Error(`reading the capture failed (exit ${code}): ${errors.trim()}`)
+  if (pending.length > 0) throw new Error(`the capture ended within a frame (${pending.length} bytes left over)`)
+  return out.subarray(0, count * frameBytes)
+}
+
 function matteShare(bytes, offset, pixels) {
   let matte = 0
   for (let i = 0; i < pixels; i++) if (isMatte(bytes[offset + i * 3], bytes[offset + i * 3 + 1], bytes[offset + i * 3 + 2])) matte++
@@ -342,7 +400,7 @@ function judgedKind(kind, animations) {
   return kind === 'quick' && !animations ? 'normal' : kind
 }
 
-function selfTest() {
+async function selfTest() {
   const trace = (levels) => levels.map((level, i) => ({ ms: i * 13, level, offset: level > 0.15 ? 0 : null }))
   const accepted = (levels, kind = 'normal', animations = true) => {
     const verdict = judge(trace(levels), judgedKind(kind, animations))
@@ -397,6 +455,30 @@ function selfTest() {
   for (const [name, levels, expected, kind, animations] of cases) report(accepted(levels, kind, animations) === expected, `${name}: ${expected ? 'accepted' : 'refused'}`)
   for (const [name, levels, expected, ok] of exits) report(exitOf(levels, expected).ok === ok, `${name}: ${ok ? 'accepted' : 'refused'} as ${expected}`)
   for (const [name, fill, ok] of references) report((matteShare(crop(fill), 0, 200) >= MATTE_SHARE) === ok, `hidden reference, ${name}: ${ok ? 'accepted' : 'refused'}`)
+
+  const folder = mkdtempSync(join(tmpdir(), 'compass-opening-'))
+  try {
+    const made = (name, source) => {
+      const file = join(folder, name)
+      const result = spawnSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', source, '-c:v', 'libx264rgb', '-crf', '0', '-preset', 'ultrafast', file])
+      if (result.status !== 0) throw new Error(`making ${name}: ${result.stderr}`)
+      return file
+    }
+    const ramp = made('ramp.mkv', "nullsrc=s=16x4:r=10:d=0.3,format=gbrp,geq=r='X*16':g='Y*16':b='0'")
+    const pixel = (bytes, columns, x, y) => bytes.subarray((y * columns + x) * 3, (y * columns + x) * 3 + 3)
+    const columnsOf = (bytes, columns) => Array.from({ length: columns }, (_, x) => pixel(bytes, columns, x, 0)[0] / 16)
+    const rowsKept = (bytes, columns) => [0, 1, 2, 3].every((y) => Array.from({ length: columns }, (_, x) => pixel(bytes, columns, x, y)[1]).every((g) => g === y * 16))
+    const full = await readCrop(ramp, { x: 0, y: 0, width: 16, height: 4 }, 16, 3)
+    report(full.length === 3 * 16 * 4 * 3 && columnsOf(full, 16).join() === '0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15' && rowsKept(full, 16), 'a crop at 100 %: every column, as before')
+    const sampled = await readCrop(ramp, { x: 0, y: 0, width: 16, height: 4 }, 4, 3)
+    report(columnsOf(sampled, 4).join() === '2,6,10,14' && rowsKept(sampled, 4), `a crop at 400 %: columns ${columnsOf(sampled, 4).join()} (the middle of each 4), every row kept`)
+    const frames = 26 * 75
+    const large = made('large.mkv', `color=c=0x00c800:s=1440x176:r=75:d=26`)
+    const read = await readCrop(large, { x: 0, y: 0, width: 1440, height: 176 }, 360, frames)
+    report(read.length === frames * 360 * 176 * 3, `26 s at 75 fps of a 400 % bar (1440x176): ${(read.length / 2 ** 20).toFixed(0)} MiB read, not ${((frames * 1440 * 176 * 3) / 2 ** 20).toFixed(0)}`)
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
   if (failures > 0) process.exit(1)
 }
 
@@ -456,10 +538,13 @@ writeFileSync(join(out, 'summary.json'), JSON.stringify({ label, scale, rate: RA
 const first = shows.find((s) => s.kind === 'normal' && s.appearance !== undefined)
 if (first) {
   const start = Math.max(0, first.appearance - 1)
-  const cropWidth = px(COLUMNS + 20)
-  const cropHeight = px(56 + 20)
+  // The border around the bar is only for the eye: what does not fit in the capture is left out.
+  const x = Math.max(0, client.left - region.x - px(10))
+  const y = Math.max(0, client.top - region.y - px(10))
+  const cropWidth = Math.min(px(COLUMNS + 20), region.w - x)
+  const cropHeight = Math.min(px(56 + 20), region.h - y)
   spawnSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-i', video, '-vf',
-    `select='between(n\\,${start}\\,${start + 15})',crop=${cropWidth}:${cropHeight}:${client.left - region.x - px(10)}:${client.top - region.y - px(10)},tile=4x4:padding=6:color=white`,
+    `select='between(n\\,${start}\\,${start + 15})',crop=${cropWidth}:${cropHeight}:${x}:${y},tile=4x4:padding=6:color=white`,
     '-frames:v', '1', '-update', '1', join(out, 'opening-frames.png')])
 }
 spawnSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-i', video, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '16', join(out, 'capture.mp4')])
