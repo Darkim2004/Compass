@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { captureRegion, connect, isMatte, MATTE, sleep, startBackdrop, TEST, windowRect } from './lib.mjs'
+import { captureRegion, connect, isMatte, MATTE, runPowerShell, sleep, startBackdrop, TEST, windowRect } from './lib.mjs'
 
 const [label = 'opening', out = join(TEST, 'opening', label), cyclesText = '6'] = process.argv.slice(2)
 const CYCLES = Number(cyclesText)
@@ -137,9 +137,8 @@ function readAnimationSettings() {
     `$info = [int[]](8, 1); $area = [int[]](1); ` +
     `if (-not [Opening.Spi]::SystemParametersInfoW(0x48, 8, $info, 0)) { exit 1 }; ` +
     `if (-not [Opening.Spi]::SystemParametersInfoW(0x1042, 0, $area, 0)) { exit 1 }; "$($info[1]) $($area[0])"`
-  const read = spawnSync('powershell', ['-NoProfile', '-Command', command], { encoding: 'utf8', windowsHide: true })
-  if (read.status !== 0) throw new Error(`cannot read the animation settings: ${read.stderr}`)
-  const [minimizing, clientArea] = read.stdout.trim().split(' ').map((v) => v !== '0')
+  const read = runPowerShell(command, 'reading the animation settings')
+  const [minimizing, clientArea] = read.split(' ').map((v) => v !== '0')
   return { minimizing, clientArea }
 }
 

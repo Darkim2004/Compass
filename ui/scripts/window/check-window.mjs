@@ -1,12 +1,8 @@
-import { spawnSync } from 'node:child_process'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { connect, check, finish, settled, sleep, FIXTURE } from './lib.mjs'
-
-const SCRIPTS = dirname(fileURLToPath(import.meta.url))
+import { join } from 'node:path'
+import { connect, check, finish, runHelper, settled, sleep, FIXTURE } from './lib.mjs'
 
 const p = await connect()
-const metrics = () =>
+const metrics = (ms) =>
   p.eval(`(() => { const l = document.getElementById('compass-results'); return {
     h: innerHeight, focus: document.activeElement?.id ?? null,
     scrollTop: l?.scrollTop ?? null, clientHeight: l?.clientHeight ?? null, scrollHeight: l?.scrollHeight ?? null,
@@ -18,7 +14,7 @@ const metrics = () =>
     cards: [...document.querySelectorAll('[data-notices] > div')].map((card) => card.textContent),
     status: document.querySelector('[role=status]')?.textContent ?? null,
     empty: document.getElementById('compass-results')?.previousElementSibling?.textContent ?? null,
-  } })()`)
+  } })()`, ms)
 const rowBox = (index) =>
   p.eval(`(() => { const r = document.getElementById('compass-row-${index}').getBoundingClientRect(); const l = document.getElementById('compass-results').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, x: r.left + 200, y: r.top + r.height / 2, listTop: l.top, listBottom: l.bottom } })()`)
 
@@ -31,8 +27,7 @@ check(!s.expanded && m.h === 56 && s.rows.length === 0, 'empty query: collapsed,
 check(m.focus === 'compass-input', 'the input has the focus')
 
 const menu = JSON.parse(
-  spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(SCRIPTS, 'keymenu.ps1')], { encoding: 'utf8' })
-    .stdout.trim()
+  runHelper('keymenu.ps1')
     .split(/\r?\n/)
     .pop(),
 )
@@ -211,7 +206,7 @@ await p.eval(`window.__TAURI_INTERNALS__.invoke('hide')`)
 await p.until((x) => !x.visible, 'hidden')
 p.show()
 s = await p.until((x) => x.visible && !x.pending, 'shown again')
-m = await metrics()
+m = await settled(metrics, (x) => x.h === 432)
 const selection = await p.eval(`(() => { const i = document.getElementById('compass-input'); return [i.selectionStart, i.selectionEnd, i.value.length] })()`)
 check(m.h === 432 && s.rows.length > 8, 'reopened with its query: expanded with rows', m.h)
 check(s.rows[s.selected] === kept, 'the refresh keeps the selected entry', [kept, s.rows[s.selected]])

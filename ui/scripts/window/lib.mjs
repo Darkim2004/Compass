@@ -1,5 +1,8 @@
 import { writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import net from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -9,41 +12,106 @@ export const FIXTURE = join(TEST, 'fixture')
 export const EXE = join(TEST, 'bin', 'compass-ui.exe')
 export const PORT = Number(process.env.COMPASS_UI_DEVTOOLS_PORT ?? 9333)
 
-export async function connect(port = PORT) {
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
-  const page = targets.find((target) => target.type === 'page')
-  if (!page) throw new Error('no page target')
+export const CONNECT_WITHIN = 10000
+export const REQUEST_WITHIN = 30000
+export const SHOW_WITHIN = 10000
+export const HELPER_WITHIN = 20000
+
+const seconds = (ms) => `${Number((ms / 1000).toFixed(1))} s`
+const remaining = (deadline) => deadline - performance.now()
+
+export async function within(promise, ms, what) {
+  let timer
+  try {
+    return await Promise.race([promise, new Promise((resolve, reject) => (timer = setTimeout(() => reject(new Error(`${what}: no answer within ${seconds(ms)}`)), ms)))])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const describe = (method, params) =>
+  method === 'Runtime.evaluate' ? `${method} ${params.expression.replace(/\s+/g, ' ').slice(0, 80)}` : method
+
+export async function connect(port = PORT, timeout = CONNECT_WITHIN) {
+  const deadline = performance.now() + timeout
+  const where = `DevTools on port ${port}`
+  let targets
+  try {
+    const signal = AbortSignal.timeout(Math.max(1, Math.ceil(remaining(deadline))))
+    targets = await (await fetch(`http://127.0.0.1:${port}/json`, { signal })).json()
+  } catch (error) {
+    const reason = error.name === 'TimeoutError' ? `no answer within ${seconds(timeout)}` : (error.cause?.code ?? error.message)
+    throw new Error(`${where} did not answer (${reason}): is the launcher of start.ps1 running?`)
+  }
+  const page = Array.isArray(targets) ? targets.find((target) => target.type === 'page') : undefined
+  if (!page) throw new Error(`${where} lists no page`)
   const socket = new WebSocket(page.webSocketDebuggerUrl)
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve
-    socket.onerror = reject
-  })
+  try {
+    await within(
+      new Promise((resolve, reject) => {
+        socket.onopen = resolve
+        socket.onerror = () => reject(new Error(`${where}: the page's socket did not open`))
+      }),
+      Math.max(1, Math.ceil(remaining(deadline))),
+      `${where}: the page's socket`,
+    )
+  } catch (error) {
+    socket.close()
+    throw error
+  }
   let next = 0
+  let lost = null
   const waiting = new Map()
+  const loseAll = (reason) => {
+    lost ??= reason
+    for (const entry of waiting.values()) entry.fail(lost)
+    waiting.clear()
+  }
+  socket.onerror = () => loseAll('the DevTools connection was lost (did the launcher exit?)')
+  socket.onclose = () => loseAll('the DevTools connection was lost (did the launcher exit?)')
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data)
-    const done = waiting.get(message.id)
-    if (done) {
+    const entry = waiting.get(message.id)
+    if (entry) {
       waiting.delete(message.id)
-      done(message)
+      entry.answer(message)
     }
   }
-  const send = (method, params = {}) =>
+  const send = (method, params = {}, ms = REQUEST_WITHIN) =>
     new Promise((resolve, reject) => {
+      const what = describe(method, params)
+      if (lost !== null) {
+        reject(new Error(`${what}: ${lost}`))
+        return
+      }
       const id = ++next
-      waiting.set(id, (message) => (message.error ? reject(new Error(JSON.stringify(message.error))) : resolve(message.result)))
+      const timer = setTimeout(() => {
+        waiting.delete(id)
+        reject(new Error(`${what}: no answer within ${seconds(ms)}`))
+      }, ms)
+      waiting.set(id, {
+        answer(message) {
+          clearTimeout(timer)
+          if (message.error) reject(new Error(`${what}: ${JSON.stringify(message.error)}`))
+          else resolve(message.result)
+        },
+        fail(reason) {
+          clearTimeout(timer)
+          reject(new Error(`${what}: ${reason}`))
+        },
+      })
       socket.send(JSON.stringify({ id, method, params }))
     })
   const KEYS = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Delete: 46, PageDown: 34, PageUp: 33, Tab: 9, Backspace: 8, c: 67 }
   const api = {
     send,
     close: () => socket.close(),
-    async eval(expression) {
-      const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    async eval(expression, ms = REQUEST_WITHIN) {
+      const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, ms)
       if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails.exception ?? result.exceptionDetails))
       return result.result.value
     },
-    state: () => api.eval('window.__compass.state()'),
+    state: (ms = REQUEST_WITHIN) => api.eval('window.__compass.state()', ms),
     async key(key, { ctrl = false, shift = false } = {}) {
       const base = {
         key,
@@ -63,30 +131,58 @@ export async function connect(port = PORT) {
       const { data } = await send('Page.captureScreenshot', { format: 'png' })
       writeFileSync(file, Buffer.from(data, 'base64'))
     },
-    async until(predicate, what, timeout = 6000) {
-      const start = Date.now()
-      for (;;) {
-        const state = await api.state()
-        if (predicate(state)) return state
-        if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(state).slice(0, 600)}`)
-        await sleep(50)
-      }
-    },
-    show() {
-      spawnSync(EXE, [], { stdio: 'ignore' })
-    },
+    until: (predicate, what, timeout = 6000) => until(api.state, predicate, what, timeout),
+    show: () => showWindow(),
   }
   return api
+}
+
+export async function until(get, predicate, what, timeout = 6000) {
+  const deadline = performance.now() + timeout
+  let value = null
+  for (;;) {
+    const left = remaining(deadline)
+    if (left <= 0) throw new Error(`timed out waiting for ${what} after ${seconds(timeout)}: ${JSON.stringify(value)?.slice(0, 600)}`)
+    try {
+      value = await get(Math.min(REQUEST_WITHIN, left))
+    } catch (error) {
+      throw new Error(`while waiting for ${what}: ${error.message}`)
+    }
+    if (predicate(value)) return value
+    await sleep(Math.min(50, Math.max(0, remaining(deadline))))
+  }
+}
+
+export function run(file, args, what, { timeout = HELPER_WITHIN, ...options } = {}) {
+  const result = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, ...options, timeout })
+  if (result.error?.code === 'ETIMEDOUT') throw Object.assign(new Error(`${what} did not finish within ${seconds(timeout)}`), { timedOut: true })
+  if (result.error) throw new Error(`${what} could not run: ${result.error.message}`)
+  if (result.status !== 0) {
+    const errors = typeof result.stderr === 'string' && result.stderr.trim() ? `: ${result.stderr.trim()}` : ''
+    throw new Error(`${what} failed (exit ${result.status ?? result.signal})${errors}`)
+  }
+  return result.stdout
+}
+
+export function showWindow(file = EXE, args = [], timeout = SHOW_WITHIN) {
+  try {
+    run(file, args, 'the launcher copy started to show the window', { timeout, stdio: 'ignore' })
+  } catch (error) {
+    if (!error.timedOut) throw error
+    throw new Error(`no launcher was running to show the window: the copy started to show it did not exit within ${seconds(timeout)} and was stopped`)
+  }
 }
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const powershell = (name, args) => ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fileURLToPath(new URL(name, import.meta.url)), ...args]
 
+export const runPowerShell = (command, what) => run('powershell', ['-NoProfile', '-Command', command], what).trim()
+
+export const runHelper = (name, args = []) => run('powershell', powershell(name, args), name).trim()
+
 export function windowRect(pid) {
-  const found = spawnSync('powershell', powershell('winrect.ps1', ['-ProcessId', String(pid)]), { encoding: 'utf8', windowsHide: true })
-  if (found.status !== 0) throw new Error(found.stderr)
-  return JSON.parse(found.stdout.trim())
+  return JSON.parse(runHelper('winrect.ps1', ['-ProcessId', String(pid)]))
 }
 
 export function captureRegion(rect, expandedHeight, scale) {
@@ -202,7 +298,7 @@ export async function watchBackdrop(child, { readyWithin = 15000, stopWithin = 3
   }
 }
 
-async function selfTest() {
+async function backdropSelfTest() {
   const fake = (script) => spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'pipe'] })
   const obeys = `process.stdin.on('end', () => process.exit(0)); process.stdin.resume(); console.log('ready');`
   const deaf = `console.log('ready'); setInterval(() => {}, 1000)`
@@ -256,17 +352,18 @@ async function selfTest() {
     if (!ok) failures++
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${result.ready ? 'ready' : 'not ready'}${result.problems.length ? ` (${result.problems.join('; ')})` : ''}`)
   }
-  process.exitCode = failures === 0 ? 0 : 1
+  return failures
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await selfTest()
-
-export async function settled(get, test, timeout = 1000) {
-  const start = Date.now()
+export async function settled(get, test, timeout = 2000) {
+  const deadline = performance.now() + timeout
+  let value = await get(Math.min(REQUEST_WITHIN, timeout))
   for (;;) {
-    const value = await get()
-    if (test(value) || Date.now() - start > timeout) return value
+    if (test(value)) return value
     await sleep(25)
+    const left = remaining(deadline)
+    if (left <= 0) return value
+    value = await get(Math.min(REQUEST_WITHIN, left))
   }
 }
 
@@ -280,5 +377,183 @@ export function check(condition, what, detail = '') {
 }
 export function finish() {
   console.log(failures === 0 ? 'ALL PASSED' : `${failures} FAILED`)
+  process.exitCode = failures === 0 ? 0 : 1
+}
+
+function readFrame(buffer) {
+  if (buffer.length < 2) return null
+  let length = buffer[1] & 0x7f
+  let at = 2
+  if (length === 126) {
+    if (buffer.length < 4) return null
+    length = buffer.readUInt16BE(2)
+    at = 4
+  } else if (length === 127) {
+    if (buffer.length < 10) return null
+    length = Number(buffer.readBigUInt64BE(2))
+    at = 10
+  }
+  const masked = (buffer[1] & 0x80) !== 0
+  const mask = masked ? buffer.subarray(at, at + 4) : null
+  if (masked) at += 4
+  if (buffer.length < at + length) return null
+  const payload = Buffer.from(buffer.subarray(at, at + length))
+  if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4]
+  return { opcode: buffer[0] & 0x0f, text: payload.toString('utf8'), size: at + length }
+}
+
+function textFrame(text) {
+  const body = Buffer.from(text)
+  const head = body.length < 126 ? Buffer.from([0x81, body.length]) : Buffer.from([0x81, 126, body.length >> 8, body.length & 0xff])
+  return Buffer.concat([head, body])
+}
+
+const listening = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)))
+
+async function fakeDevTools({ json = 'answer', page = 'answer', replyAfter = 0 } = {}) {
+  const connections = new Set()
+  const server = createServer((request, response) => {
+    if (json === 'stall') return
+    response.setHeader('content-type', 'application/json')
+    response.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${server.address().port}/page` }]))
+  })
+  server.on('connection', (connection) => {
+    connections.add(connection)
+    connection.on('close', () => connections.delete(connection))
+  })
+  server.on('upgrade', (request, connection) => {
+    connection.on('error', () => {})
+    if (page === 'stall') return
+    const accept = createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    connection.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+    let pending = Buffer.alloc(0)
+    connection.on('data', (chunk) => {
+      pending = Buffer.concat([pending, chunk])
+      for (let frame = readFrame(pending); frame; frame = readFrame(pending)) {
+        pending = pending.subarray(frame.size)
+        if (frame.opcode !== 1 || page === 'silent') continue
+        if (page === 'close') {
+          connection.destroy()
+          return
+        }
+        const { id, params } = JSON.parse(frame.text)
+        const reply = textFrame(JSON.stringify({ id, result: { result: { value: params?.expression ?? null } } }))
+        setTimeout(() => connection.writable && connection.write(reply), replyAfter)
+      }
+    })
+  })
+  const port = await listening(server)
+  return {
+    port,
+    close() {
+      for (const connection of connections) connection.destroy()
+      server.close()
+    },
+  }
+}
+
+async function connectionSelfTest() {
+  const timed = async (work) => {
+    const start = performance.now()
+    try {
+      return { value: await work(), ms: Math.round(performance.now() - start) }
+    } catch (error) {
+      return { error: error.message, ms: Math.round(performance.now() - start) }
+    }
+  }
+  const closedPort = await new Promise((resolve) => {
+    const server = net.createServer()
+    listening(server).then((port) => server.close(() => resolve(port)))
+  })
+  const node = process.execPath
+  const forever = ['-e', 'setInterval(() => {}, 1000)']
+  const withFake = (options, work) => async () => {
+    const fake = await fakeDevTools(options)
+    try {
+      return await work(fake.port)
+    } finally {
+      fake.close()
+    }
+  }
+  const cases = [
+    ['a port nobody listens on', async () => {
+      const r = await timed(() => connect(closedPort, 2000))
+      return [r.error?.includes('ECONNREFUSED') && r.ms < 1500, r]
+    }],
+    ['a port that accepts and never answers', async () => {
+      const silent = net.createServer((connection) => connection.on('error', () => {}))
+      const port = await listening(silent)
+      const r = await timed(() => connect(port, 400))
+      silent.close()
+      return [r.error?.includes('no answer within 0.4 s') && r.ms >= 350 && r.ms < 1500, r]
+    }],
+    ['a page list that never comes', withFake({ json: 'stall' }, async (port) => {
+      const r = await timed(() => connect(port, 400))
+      return [r.error?.includes('no answer within 0.4 s') && r.ms < 1500, r]
+    })],
+    ['a page socket that never opens', withFake({ page: 'stall' }, async (port) => {
+      const r = await timed(() => connect(port, 400))
+      return [r.error?.includes("the page's socket") && r.ms < 1500, r]
+    })],
+    ['a request never answered', withFake({ page: 'silent' }, async (port) => {
+      const p = await connect(port)
+      const r = await timed(() => p.send('Page.enable', {}, 300))
+      p.close()
+      return [r.error?.includes('Page.enable: no answer within 0.3 s') && r.ms >= 250 && r.ms < 1500, r]
+    })],
+    ['a connection closed during a request, and the requests after it', withFake({ page: 'close' }, async (port) => {
+      const p = await connect(port)
+      const during = await timed(() => p.send('Page.enable'))
+      const after = await timed(() => p.send('Page.enable'))
+      return [during.error?.includes('connection was lost') && during.ms < 1500 && after.error?.includes('connection was lost') && after.ms < 100, { during, after }]
+    })],
+    ['a poll answered after its wait ended', withFake({ replyAfter: 600 }, async (port) => {
+      const p = await connect(port)
+      const r = await timed(() => until((ms) => p.state(ms), () => true, 'the state', 300))
+      await sleep(500)
+      const next = await timed(() => p.eval('next', 2000))
+      p.close()
+      return [r.error?.includes('while waiting for the state') && r.ms < 550 && next.value === 'next', { r, next }]
+    })],
+    ['settled when the page stops answering', withFake({ page: 'silent' }, async (port) => {
+      const p = await connect(port)
+      const r = await timed(() => settled((ms) => p.eval('x', ms), () => false, 300))
+      p.close()
+      return [r.error?.includes('no answer') && r.ms < 600, r]
+    })],
+    ['a poll answered in time', withFake({}, async (port) => {
+      const p = await connect(port)
+      const r = await timed(() => until((ms) => p.state(ms), (value) => value === 'window.__compass.state()', 'the state', 1000))
+      p.close()
+      return [r.value === 'window.__compass.state()', r]
+    })],
+    ['a show no launcher answers', async () => {
+      const r = await timed(() => showWindow(node, forever, 500))
+      return [r.error?.includes('no launcher was running') && r.ms < 3000, r]
+    }],
+    ['a show the launcher answers', async () => {
+      const r = await timed(() => showWindow(node, ['-e', 'process.exit(0)']))
+      return [r.error === undefined, r]
+    }],
+    ['a show that fails', async () => {
+      const r = await timed(() => showWindow(node, ['-e', 'process.exit(2)']))
+      return [r.error?.includes('exit 2'), r]
+    }],
+    ['a helper that never ends', async () => {
+      const r = await timed(() => run(node, forever, 'the helper', { timeout: 500 }))
+      return [r.error?.includes('the helper did not finish within 0.5 s') && r.ms < 3000, r]
+    }],
+  ]
+  let failures = 0
+  for (const [name, test] of cases) {
+    const [ok, detail] = await test()
+    if (!ok) failures++
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(detail)}`)
+  }
+  return failures
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const failures = (await backdropSelfTest()) + (await connectionSelfTest())
   process.exitCode = failures === 0 ? 0 : 1
 }
