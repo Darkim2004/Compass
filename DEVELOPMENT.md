@@ -369,8 +369,9 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   the copy started to show it would stay as the launcher: it is stopped and
   the step fails), the PowerShell helpers 20 s. A lost DevTools connection
   fails every request at once. Waits for a state (`until`) and for a height
-  (`settled`, 2 s, then the check reports the height it read) end at their
-  own deadline; a late reply is dropped. `node ui/scripts/window/lib.mjs`
+  (`settled`, 2 s, then the check reports the last height read in time) end
+  at their own deadline. A reply that arrives after its deadline counts as
+  none, even when it is handled before the timer runs. `node ui/scripts/window/lib.mjs`
   checks these limits against fake DevTools servers and programs that do not
   answer, end or stay connected. `resize.mjs` and `opening.mjs`
   share these steps, but not the bound: waiting for FFmpeg to finish a

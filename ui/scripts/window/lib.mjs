@@ -85,14 +85,18 @@ export async function connect(port = PORT, timeout = CONNECT_WITHIN) {
         return
       }
       const id = ++next
+      const deadline = performance.now() + ms
+      const late = () => reject(new Error(`${what}: no answer within ${seconds(ms)}`))
       const timer = setTimeout(() => {
         waiting.delete(id)
-        reject(new Error(`${what}: no answer within ${seconds(ms)}`))
+        late()
       }, ms)
       waiting.set(id, {
         answer(message) {
           clearTimeout(timer)
-          if (message.error) reject(new Error(`${what}: ${JSON.stringify(message.error)}`))
+          // A busy script can be handed the reply before the overdue timer runs.
+          if (remaining(deadline) <= 0) late()
+          else if (message.error) reject(new Error(`${what}: ${JSON.stringify(message.error)}`))
           else resolve(message.result)
         },
         fail(reason) {
@@ -137,20 +141,38 @@ export async function connect(port = PORT, timeout = CONNECT_WITHIN) {
   return api
 }
 
-export async function until(get, predicate, what, timeout = 6000) {
-  const deadline = performance.now() + timeout
-  let value = null
-  for (;;) {
-    const left = remaining(deadline)
-    if (left <= 0) throw new Error(`timed out waiting for ${what} after ${seconds(timeout)}: ${JSON.stringify(value)?.slice(0, 600)}`)
+// A timer may fire up to a millisecond before the deadline it was set for.
+const TIMER_SLACK = 2
+
+async function* readings(get, deadline) {
+  let read = false
+  for (let left = remaining(deadline); left > 0; left = remaining(deadline)) {
+    let value
     try {
       value = await get(Math.min(REQUEST_WITHIN, left))
     } catch (error) {
-      throw new Error(`while waiting for ${what}: ${error.message}`)
+      if (read && remaining(deadline) <= TIMER_SLACK) return
+      throw error
     }
-    if (predicate(value)) return value
-    await sleep(Math.min(50, Math.max(0, remaining(deadline))))
+    if (remaining(deadline) <= 0) return
+    read = true
+    yield value
   }
+}
+
+export async function until(get, predicate, what, timeout = 6000) {
+  const deadline = performance.now() + timeout
+  let last = null
+  try {
+    for await (const value of readings(get, deadline)) {
+      last = value
+      if (predicate(value)) return value
+      await sleep(Math.min(50, Math.max(0, remaining(deadline))))
+    }
+  } catch (error) {
+    throw new Error(`while waiting for ${what}: ${error.message}`)
+  }
+  throw new Error(`timed out waiting for ${what} after ${seconds(timeout)}: ${JSON.stringify(last)?.slice(0, 600)}`)
 }
 
 export function run(file, args, what, { timeout = HELPER_WITHIN, ...options } = {}) {
@@ -357,14 +379,16 @@ async function backdropSelfTest() {
 
 export async function settled(get, test, timeout = 2000) {
   const deadline = performance.now() + timeout
-  let value = await get(Math.min(REQUEST_WITHIN, timeout))
-  for (;;) {
+  let last
+  let read = false
+  for await (const value of readings(get, deadline)) {
+    last = value
+    read = true
     if (test(value)) return value
     await sleep(25)
-    const left = remaining(deadline)
-    if (left <= 0) return value
-    value = await get(Math.min(REQUEST_WITHIN, left))
   }
+  if (!read) throw new Error(`nothing was read within ${seconds(timeout)}`)
+  return last
 }
 
 let failures = 0
@@ -465,6 +489,17 @@ async function connectionSelfTest() {
     const server = net.createServer()
     listening(server).then((port) => server.close(() => resolve(port)))
   })
+  const block = (ms) => {
+    const end = performance.now() + ms
+    while (performance.now() < end);
+  }
+  const slowAfter = (quick) => {
+    let calls = 0
+    return async () => {
+      if (++calls > quick) block(100)
+      return calls
+    }
+  }
   const node = process.execPath
   const forever = ['-e', 'setInterval(() => {}, 1000)']
   const withFake = (options, work) => async () => {
@@ -527,6 +562,45 @@ async function connectionSelfTest() {
       p.close()
       return [r.value === 'window.__compass.state()', r]
     })],
+    ['a reply handled after its deadline, before the timer', withFake({}, async (port) => {
+      const Real = globalThis.WebSocket
+      let socket
+      globalThis.WebSocket = class {
+        constructor() {
+          socket = this
+          queueMicrotask(() => this.onopen())
+        }
+        send(text) {
+          this.sent = JSON.parse(text)
+        }
+        close() {}
+      }
+      try {
+        const p = await connect(port)
+        const reply = p.send('Page.enable', {}, 20)
+        block(60)
+        socket.onmessage({ data: JSON.stringify({ id: socket.sent.id, result: {} }) })
+        const r = await timed(() => reply)
+        return [r.error?.includes('Page.enable: no answer within'), r]
+      } finally {
+        globalThis.WebSocket = Real
+      }
+    })],
+    ['a poll that matches after its wait ended', async () => {
+      const r = await timed(() => until(slowAfter(0), () => true, 'the state', 30))
+      return [r.error?.includes('timed out waiting for the state') && r.error.includes(': null'), r]
+    }],
+    ['settled keeps only what it read in time', async () => {
+      const kept = await timed(() => settled(slowAfter(1), (value) => value > 1, 80))
+      const none = await timed(() => settled(slowAfter(0), () => true, 30))
+      return [kept.value === 1 && none.error?.includes('nothing was read within'), { kept, none }]
+    }],
+    ['a last poll cut short by the deadline', async () => {
+      const get = (ms) => (ms > 100 ? Promise.resolve('read') : new Promise((resolve, reject) => setTimeout(() => reject(new Error('no answer')), ms)))
+      const kept = await timed(() => settled(get, () => false, 150))
+      const waited = await timed(() => until(get, () => false, 'the state', 150))
+      return [kept.value === 'read' && waited.error?.includes('timed out waiting for the state') && waited.error.includes('"read"'), { kept, waited }]
+    }],
     ['a show no launcher answers', async () => {
       const r = await timed(() => showWindow(node, forever, 500))
       return [r.error?.includes('no launcher was running') && r.ms < 3000, r]

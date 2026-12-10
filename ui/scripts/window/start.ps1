@@ -56,14 +56,19 @@ $env:COMPASS_UI_CATALOG_FOLDER = ''
 if ($Pipe -eq '' -and -not $RealCatalog) {
     $env:COMPASS_UI_CATALOG_FOLDER = Join-Path $fixture 'Start Menu\Programs'
 }
-if ($Pipe -eq '') {
-    $Pipe = '\\.\pipe\Compass.UiTest'
-    $env:COMPASS_DATA_DIR = Join-Path $test 'data'
-    $env:COMPASS_ROOTS = $fixture
-    $env:COMPASS_PIPE_NAME = $Pipe
-    $hostProcess = Start-Process -FilePath (Join-Path $root 'target\release\compass-service.exe') -ArgumentList '--foreground' `
-        -WindowStyle Hidden -PassThru -RedirectStandardOutput "$test\host-out.log" -RedirectStandardError "$test\host-err.log"
-    Set-Content -LiteralPath "$test\host.pid" -Value $hostProcess.Id -Encoding ascii
+function Get-Body([string]$Url, [int]$Milliseconds) {
+    Add-Type -AssemblyName System.Net.Http
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.UseProxy = $false
+    $client = New-Object System.Net.Http.HttpClient $handler
+    try {
+        # Invoke-RestMethod's -TimeoutSec stops counting once the headers are in.
+        $request = $client.GetStringAsync($Url)
+        if (-not $request.Wait($Milliseconds)) { throw "$Url did not answer within $Milliseconds ms" }
+        $request.Result
+    } finally {
+        $client.Dispose()
+    }
 }
 
 function Wait-DevToolsPage([System.Diagnostics.Process]$Launcher, [int]$Port, [int]$Seconds) {
@@ -82,8 +87,10 @@ function Wait-DevToolsPage([System.Diagnostics.Process]$Launcher, [int]$Port, [i
             if ($foreign.Count -gt 0) {
                 throw "port $Port is served by $(Format-Processes $foreign), not by the launcher started now ($($Launcher.Id))"
             }
+            $left = $Seconds - $clock.Elapsed.TotalSeconds
+            if ($left -le 0) { continue }
             try {
-                $targets = Invoke-RestMethod "http://127.0.0.1:$Port/json" -TimeoutSec ([Math]::Max(1, [Math]::Floor($left)))
+                $targets = ConvertFrom-Json (Get-Body "http://127.0.0.1:$Port/json" ([int][Math]::Ceiling($left * 1000)))
                 if (@($targets | Where-Object { $_.type -eq 'page' }).Count -gt 0) { return }
             } catch {
             }
@@ -92,7 +99,17 @@ function Wait-DevToolsPage([System.Diagnostics.Process]$Launcher, [int]$Port, [i
     }
 }
 
+$started = [ordered]@{}
 try {
+    if ($Pipe -eq '') {
+        $Pipe = '\\.\pipe\Compass.UiTest'
+        $env:COMPASS_DATA_DIR = Join-Path $test 'data'
+        $env:COMPASS_ROOTS = $fixture
+        $env:COMPASS_PIPE_NAME = $Pipe
+        $started['host'] = Start-Process -FilePath (Join-Path $root 'target\release\compass-service.exe') -ArgumentList '--foreground' `
+            -WindowStyle Hidden -PassThru -RedirectStandardOutput "$test\host-out.log" -RedirectStandardError "$test\host-err.log"
+        Set-Content -LiteralPath "$test\host.pid" -Value $started['host'].Id -Encoding ascii
+    }
     # A copy, so that a rebuild can replace the executable while it runs.
     Copy-Item (Join-Path $root 'target\release\compass-ui.exe') "$test\bin\" -Force
     Copy-Item (Join-Path $root 'target\release\WebView2Loader.dll') "$test\bin\" -Force -ErrorAction SilentlyContinue
@@ -101,14 +118,24 @@ try {
     # WebView2 no longer applies WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS over wry's arguments, so the launcher opens the port itself.
     $env:COMPASS_UI_DEVTOOLS_PORT = "$Port"
     $launcher = Start-Process -FilePath "$test\bin\compass-ui.exe" -PassThru
+    $started['ui'] = $launcher
     # Windows PowerShell reads the exit code only if the handle was opened while the process ran.
     $null = $launcher.Handle
     Set-Content -LiteralPath "$test\ui.pid" -Value $launcher.Id -Encoding ascii
     Wait-DevToolsPage $launcher $Port 20
 } catch {
     $failure = $_
-    # Only what this run started is in the pid files: a host given by -Pipe is left running.
-    try { & "$PSScriptRoot\stop.ps1" } catch { }
+    # By the processes started, not the pid files, whose writing may be what failed. A host given by -Pipe is left running.
+    foreach ($name in @($started.Keys)) {
+        $process = $started[$name]
+        try {
+            try { $process.Kill() } catch { if (-not $process.HasExited) { throw } }
+            if (-not $process.WaitForExit(10000)) { throw 'it did not exit within 10 s' }
+            Remove-Item -LiteralPath "$test\$name.pid" -ErrorAction SilentlyContinue
+        } catch {
+            Write-Warning "could not stop $name ($($process.Id)): $_"
+        }
+    }
     throw $failure
 }
 $catalog = if (-not [string]::IsNullOrEmpty($env:COMPASS_UI_CATALOG_FOLDER)) { 'the fixture catalog' } else { "this machine's catalog" }
