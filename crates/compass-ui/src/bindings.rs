@@ -1,6 +1,7 @@
 use crate::query_syntax::{FlagView, View};
 use crate::search::{Row, SearchReply, ServiceReply};
-use crate::settings::ForcedTheme;
+use crate::settings::editor::{FieldError, View as SettingsView};
+use crate::settings::{Edit, Field, ForcedTheme, Settings, Theme};
 use compass_core::{Condition, Severity};
 use ts_rs::{Config, TS};
 
@@ -14,7 +15,7 @@ const HEADER: &str = "\
 
 pub fn render() -> String {
     let config = Config::new().with_large_int("number");
-    let [appearance, window_view] = crate::shell::payload_declarations(&config);
+    let [appearance, window_view, update_status] = crate::shell::payload_declarations(&config);
     let declarations = [
         Severity::decl(&config),
         Condition::decl(&config),
@@ -26,6 +27,13 @@ pub fn render() -> String {
         ForcedTheme::decl(&config),
         appearance,
         window_view,
+        Theme::decl(&config),
+        Settings::decl(&config),
+        Field::decl(&config),
+        Edit::decl(&config),
+        FieldError::decl(&config),
+        SettingsView::decl(&config),
+        update_status,
     ];
     let mut text = HEADER.to_owned();
     for declaration in declarations {

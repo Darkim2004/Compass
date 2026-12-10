@@ -1,0 +1,371 @@
+use super::{parse_onto, Edit, Field, Patch, Settings, Theme};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+const APPLIED_FIELDS: [Field; 6] = [
+    Field::Theme,
+    Field::Limit,
+    Field::Autostart,
+    Field::Fuzzy,
+    Field::History,
+    Field::Updates,
+];
+
+pub trait Host {
+    fn read(&mut self) -> Result<Option<String>, String>;
+    fn write(&mut self, settings: &Settings) -> Result<(), String>;
+    fn apply(&mut self, field: Field, settings: &Settings) -> Result<(), String>;
+    fn preview_theme(&mut self, theme: Theme);
+    fn shortcut(&self, hotkey: &str) -> Result<u32, String>;
+    fn register(&mut self, hotkey: &str) -> Result<(), String>;
+    fn unregister(&mut self, hotkey: &str) -> Result<(), String>;
+    fn publish(&mut self, hotkey: &str);
+    fn notify(&mut self, message: &str);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "SettingsView"))]
+pub struct View {
+    pub session: u64,
+    pub revision: u64,
+    pub settings: Settings,
+    pub active_hotkey: Option<String>,
+    pub hotkey_error: Option<String>,
+    pub unsaved: Vec<Field>,
+    pub errors: Vec<FieldError>,
+    pub problem: Option<String>,
+    pub installed: bool,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FieldError {
+    pub field: Field,
+    pub message: String,
+}
+
+pub struct Editor {
+    configured: Settings,
+    applied: Settings,
+    active: Option<String>,
+    pending: Patch,
+    unsaved: bool,
+    latest: u64,
+    open: bool,
+    revision: u64,
+    cleanup: Vec<String>,
+    problem: Option<String>,
+    errors: BTreeMap<Field, String>,
+    hotkey_error: Option<String>,
+    installed: bool,
+}
+
+enum Base {
+    Readable { settings: Settings, missing: bool },
+    Unreadable(String),
+}
+
+impl Editor {
+    pub fn new(settings: Settings, active: Option<String>, installed: bool) -> Self {
+        Self {
+            applied: settings.clone(),
+            configured: settings,
+            active,
+            pending: Patch::default(),
+            unsaved: false,
+            latest: 0,
+            open: false,
+            revision: 0,
+            cleanup: Vec::new(),
+            problem: None,
+            errors: BTreeMap::new(),
+            hotkey_error: None,
+            installed,
+        }
+    }
+
+    pub fn open(&mut self, host: &mut impl Host) -> View {
+        self.latest += 1;
+        self.open = true;
+        self.sync(host);
+        self.view()
+    }
+
+    pub fn edit(&mut self, host: &mut impl Host, session: u64, edit: Edit) -> Option<View> {
+        if session != self.latest {
+            compass_log::info(&format!("settings: an edit of an older session ignored ({edit:?})"));
+            return None;
+        }
+        self.pending.set(edit);
+        if let Edit::Theme(theme) = edit {
+            host.preview_theme(theme);
+        }
+        if !self.open {
+            self.sync(host);
+        }
+        Some(self.view())
+    }
+
+    pub fn commit(&mut self, host: &mut impl Host, session: u64) -> Option<View> {
+        if session != self.latest {
+            return None;
+        }
+        self.sync(host);
+        Some(self.view())
+    }
+
+    pub fn hide(&mut self, host: &mut impl Host) {
+        if self.open {
+            self.open = false;
+            self.sync(host);
+        } else {
+            self.retry_cleanup(host);
+        }
+    }
+
+    pub fn may_record(&self, session: u64) -> bool {
+        self.open && session == self.latest
+    }
+
+    pub fn set_hotkey(&mut self, host: &mut impl Host, session: u64, hotkey: &str) -> Option<View> {
+        if session != self.latest {
+            compass_log::info("settings: a hotkey of an older session ignored");
+            return None;
+        }
+        self.retry_cleanup(host);
+        self.change_hotkey(host, hotkey.trim());
+        Some(self.view())
+    }
+
+    pub fn view(&mut self) -> View {
+        self.revision += 1;
+        let mut settings = self.pending.over(&self.applied);
+        settings.hotkey = self
+            .active
+            .clone()
+            .unwrap_or_else(|| self.configured.hotkey.clone());
+        View {
+            session: self.latest,
+            revision: self.revision,
+            settings,
+            active_hotkey: self.active.clone(),
+            hotkey_error: self.hotkey_error.clone(),
+            unsaved: if self.unsaved {
+                self.pending.fields()
+            } else {
+                Vec::new()
+            },
+            errors: self
+                .errors
+                .iter()
+                .map(|(field, message)| FieldError {
+                    field: *field,
+                    message: message.clone(),
+                })
+                .collect(),
+            problem: self.problem.clone(),
+            installed: self.installed,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        }
+    }
+
+    fn base(&mut self, host: &mut impl Host) -> Base {
+        match host.read() {
+            Ok(Some(text)) => match parse_onto(&text, &self.configured) {
+                Ok((settings, problem)) => {
+                    self.problem = problem.map(|problem| format!("In the settings file: {problem}"));
+                    Base::Readable {
+                        settings,
+                        missing: false,
+                    }
+                }
+                Err(error) => Base::Unreadable(format!("The settings file is not valid: {error}")),
+            },
+            Ok(None) => {
+                self.problem = None;
+                Base::Readable {
+                    settings: self.configured.clone(),
+                    missing: true,
+                }
+            }
+            Err(error) => Base::Unreadable(format!("Cannot read the settings file: {error}")),
+        }
+    }
+
+    fn sync(&mut self, host: &mut impl Host) {
+        self.retry_cleanup(host);
+        let (base, missing) = match self.base(host) {
+            Base::Readable { settings, missing } => (settings, missing),
+            Base::Unreadable(problem) => {
+                self.keep_unsaved(host, problem);
+                return;
+            }
+        };
+        let target = self.pending.over(&base);
+        if missing || target != base {
+            if let Err(error) = host.write(&target) {
+                self.configured = base;
+                self.apply_configured(host);
+                self.keep_unsaved(host, format!("Not saved: {error}"));
+                return;
+            }
+        }
+        self.configured = target;
+        self.pending = Patch::default();
+        self.unsaved = false;
+        self.adopt_configured_hotkey(host);
+        self.apply_configured(host);
+    }
+
+    fn keep_unsaved(&mut self, host: &mut impl Host, problem: String) {
+        if !self.pending.is_empty() {
+            self.unsaved = true;
+            if !self.open {
+                host.notify(&format!("Your settings could not be saved. {problem}"));
+                host.preview_theme(self.applied.theme);
+            }
+        }
+        compass_log::warn(&format!("settings: {problem}"));
+        self.problem = Some(problem);
+    }
+
+    fn apply_configured(&mut self, host: &mut impl Host) {
+        for field in APPLIED_FIELDS {
+            if same(field, &self.configured, &self.applied) {
+                self.errors.remove(&field);
+                continue;
+            }
+            match host.apply(field, &self.configured) {
+                Ok(()) => {
+                    copy(field, &self.configured, &mut self.applied);
+                    self.errors.remove(&field);
+                }
+                Err(error) => {
+                    compass_log::warn(&format!("settings: cannot apply {field:?}: {error}"));
+                    self.errors.insert(field, error);
+                }
+            }
+        }
+    }
+
+    fn adopt_configured_hotkey(&mut self, host: &mut impl Host) {
+        let configured = self.configured.hotkey.trim().to_owned();
+        let wanted = match host.shortcut(&configured) {
+            Ok(id) => id,
+            Err(error) => {
+                self.hotkey_error = Some(self.unavailable(&configured, &error));
+                return;
+            }
+        };
+        if self.active_id(host) == Some(wanted) {
+            self.hotkey_error = None;
+            return;
+        }
+        match host.register(&configured) {
+            Ok(()) => {
+                self.replace_active(host, configured);
+                self.hotkey_error = None;
+            }
+            Err(error) => self.hotkey_error = Some(self.unavailable(&configured, &error)),
+        }
+    }
+
+    fn change_hotkey(&mut self, host: &mut impl Host, hotkey: &str) {
+        let wanted = match host.shortcut(hotkey) {
+            Ok(id) => id,
+            Err(error) => {
+                self.hotkey_error = Some(format!("{hotkey} is not a shortcut Compass can use: {error}"));
+                return;
+            }
+        };
+        let already = self.active_id(host) == Some(wanted);
+        let mut base = match self.base(host) {
+            Base::Readable { settings, .. } => settings,
+            Base::Unreadable(problem) => {
+                self.hotkey_error = Some(format!("Not changed: {problem}"));
+                return;
+            }
+        };
+        if !already {
+            if let Err(error) = host.register(hotkey) {
+                self.hotkey_error = Some(format!("{hotkey} is not available: {error}"));
+                return;
+            }
+        }
+        base.hotkey = hotkey.to_owned();
+        if let Err(error) = host.write(&base) {
+            if !already {
+                self.release(host, hotkey.to_owned());
+            }
+            self.hotkey_error = Some(format!("Not changed: cannot save the settings: {error}"));
+            return;
+        }
+        self.configured = base;
+        if !already {
+            self.replace_active(host, hotkey.to_owned());
+        }
+        self.hotkey_error = None;
+        self.apply_configured(host);
+    }
+
+    fn replace_active(&mut self, host: &mut impl Host, hotkey: String) {
+        host.publish(&hotkey);
+        if let Some(old) = self.active.replace(hotkey) {
+            self.release(host, old);
+        }
+    }
+
+    fn release(&mut self, host: &mut impl Host, hotkey: String) {
+        if let Err(error) = host.unregister(&hotkey) {
+            compass_log::warn(&format!("settings: cannot release {hotkey}: {error}"));
+            self.cleanup.push(hotkey);
+        }
+    }
+
+    fn retry_cleanup(&mut self, host: &mut impl Host) {
+        self.cleanup
+            .retain(|hotkey| host.unregister(hotkey).is_err());
+    }
+
+    fn active_id(&self, host: &impl Host) -> Option<u32> {
+        self.active
+            .as_deref()
+            .and_then(|active| host.shortcut(active).ok())
+    }
+
+    fn unavailable(&self, configured: &str, error: &str) -> String {
+        match &self.active {
+            Some(active) => format!("{configured} is not available ({error}); {active} is active."),
+            None => format!("{configured} is not available ({error}); no shortcut is active."),
+        }
+    }
+}
+
+fn same(field: Field, left: &Settings, right: &Settings) -> bool {
+    match field {
+        Field::Hotkey => left.hotkey == right.hotkey,
+        Field::Theme => left.theme == right.theme,
+        Field::Limit => left.limit == right.limit,
+        Field::Autostart => left.autostart == right.autostart,
+        Field::Fuzzy => left.fuzzy == right.fuzzy,
+        Field::History => left.history == right.history,
+        Field::Updates => left.updates == right.updates,
+    }
+}
+
+fn copy(field: Field, from: &Settings, to: &mut Settings) {
+    match field {
+        Field::Hotkey => to.hotkey = from.hotkey.clone(),
+        Field::Theme => to.theme = from.theme,
+        Field::Limit => to.limit = from.limit,
+        Field::Autostart => to.autostart = from.autostart,
+        Field::Fuzzy => to.fuzzy = from.fuzzy,
+        Field::History => to.history = from.history,
+        Field::Updates => to.updates = from.updates,
+    }
+}
+
+#[cfg(test)]
+mod tests;

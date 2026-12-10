@@ -1,4 +1,3 @@
-use super::tray::open_settings;
 use super::window::hide_window;
 use super::Appearance;
 use crate::actions;
@@ -7,11 +6,11 @@ use crate::completion::{self, Sources};
 use crate::folders::Folders;
 use crate::history::{self, History};
 use crate::query_syntax::{self, View};
-use crate::search::{self, Options, Searcher};
+use crate::search::{self, LiveOptions, Searcher};
 use compass_core::condition::code;
 use compass_core::Severity;
-use std::sync::Mutex;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use std::sync::{Arc, Mutex};
+use tauri::{Manager, State, WebviewWindow};
 
 #[tauri::command]
 pub(super) fn hide(window: WebviewWindow) {
@@ -31,24 +30,32 @@ pub(super) fn probe(searcher: State<'_, Searcher>, seq: u64) {
 const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
 pub(super) struct Bar {
-    options: Options,
+    options: Arc<LiveOptions>,
     home: Option<String>,
-    history: Option<Mutex<History>>,
+    history: Mutex<Option<History>>,
     folders: Option<Folders>,
 }
 
+fn load_history() -> (History, Option<String>) {
+    match history::default_path() {
+        Some(path) => History::load(path),
+        None => {
+            compass_log::warn("LOCALAPPDATA is not set: the history is kept in memory only");
+            (History::empty(), None)
+        }
+    }
+}
+
 impl Bar {
-    pub(super) fn start(options: Options, history_on: bool, notices: &mut Vec<String>) -> Self {
-        let history = history_on.then(|| match history::default_path() {
-            Some(path) => {
-                let (history, problem) = History::load(path);
-                notices.extend(problem);
-                history
-            }
-            None => {
-                compass_log::warn("LOCALAPPDATA is not set: the history is kept in memory only");
-                History::empty()
-            }
+    pub(super) fn start(
+        options: Arc<LiveOptions>,
+        history_on: bool,
+        notices: &mut Vec<String>,
+    ) -> Self {
+        let history = history_on.then(|| {
+            let (history, problem) = load_history();
+            notices.extend(problem);
+            history
         });
         let folders = Folders::start()
             .inspect_err(|error| {
@@ -58,29 +65,47 @@ impl Bar {
         Self {
             options,
             home: search::home(),
-            history: history.map(Mutex::new),
+            history: Mutex::new(history),
             folders,
         }
     }
 
+    fn history(&self) -> std::sync::MutexGuard<'_, Option<History>> {
+        self.history.lock().unwrap_or_else(|lock| lock.into_inner())
+    }
+
+    pub(super) fn set_history(&self, on: bool) -> Option<String> {
+        let mut history = self.history();
+        if !on {
+            *history = None;
+            return None;
+        }
+        if history.is_some() {
+            return None;
+        }
+        let (loaded, problem) = load_history();
+        *history = Some(loaded);
+        problem
+    }
+
     fn remember(&self, text: &str) {
-        let Some(history) = &self.history else {
+        if self.history().is_none() {
             return;
-        };
-        let context = self.options.context(self.home.as_deref());
+        }
+        let context = self.options.get().0.context(self.home.as_deref());
         let uses = query_syntax::used_values(&query_syntax::parse(text, &context, false));
         if uses.is_empty() {
             return;
         }
-        let mut history = history.lock().unwrap_or_else(|lock| lock.into_inner());
-        if let Err(error) = history.record(&uses, unix_now()) {
-            compass_log::warn(&format!("cannot save the history: {error}"));
+        if let Some(history) = self.history().as_mut() {
+            if let Err(error) = history.record(&uses, unix_now()) {
+                compass_log::warn(&format!("cannot save the history: {error}"));
+            }
         }
     }
 
     pub(super) fn clear_history(&self) {
-        if let Some(history) = &self.history {
-            let mut history = history.lock().unwrap_or_else(|lock| lock.into_inner());
+        if let Some(history) = self.history().as_mut() {
             match history.clear() {
                 Ok(()) => compass_log::info("history cleared"),
                 Err(error) => compass_log::warn(&format!("cannot delete the history: {error}")),
@@ -97,13 +122,10 @@ fn unix_now() -> i64 {
 
 impl Sources for Bar {
     fn recent(&self, key: &str) -> Vec<String> {
-        match &self.history {
-            Some(history) => history
-                .lock()
-                .unwrap_or_else(|lock| lock.into_inner())
-                .ranked(key, unix_now()),
-            None => Vec::new(),
-        }
+        self.history()
+            .as_ref()
+            .map(|history| history.ranked(key, unix_now()))
+            .unwrap_or_default()
     }
 
     fn subfolders(&self, parent: &str) -> Option<Vec<String>> {
@@ -117,7 +139,7 @@ pub(super) async fn parse(
     text: String,
     settled: bool,
 ) -> Result<View, String> {
-    let context = bar.options.context(bar.home.as_deref());
+    let context = bar.options.get().0.context(bar.home.as_deref());
     let parsed = query_syntax::parse(&text, &context, settled);
     let completion = completion::complete(&text, bar.home.as_deref(), bar.inner());
     Ok(View::new(&text, parsed, completion))
@@ -213,12 +235,7 @@ fn app_program(window: &WebviewWindow, path: &str) -> AppProgram {
     }
 }
 
-#[tauri::command(rename = "open_settings")]
-pub(super) fn open_settings_file(app: AppHandle) {
-    open_settings(&app);
-}
-
 #[tauri::command]
-pub(super) fn appearance(appearance: tauri::State<'_, Appearance>) -> Appearance {
-    *appearance
+pub(super) fn appearance(appearance: tauri::State<'_, Mutex<Appearance>>) -> Appearance {
+    *appearance.lock().unwrap_or_else(|lock| lock.into_inner())
 }

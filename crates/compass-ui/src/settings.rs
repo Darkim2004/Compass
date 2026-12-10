@@ -1,11 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub mod editor;
+
 pub const FALLBACK_HOTKEYS: [&str; 2] = ["Win+Alt+Space", "Ctrl+Alt+Space"];
 
 pub const MAX_LIMIT: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub hotkey: String,
@@ -32,6 +35,7 @@ impl Default for Settings {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
@@ -55,6 +59,84 @@ impl Theme {
             Theme::Light => Some(ForcedTheme::Light),
             Theme::Dark => Some(ForcedTheme::Dark),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum Field {
+    Hotkey,
+    Theme,
+    Limit,
+    Autostart,
+    Fuzzy,
+    History,
+    Updates,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "field", content = "value", rename_all = "lowercase")]
+pub enum Edit {
+    Theme(Theme),
+    Limit(usize),
+    Autostart(bool),
+    Fuzzy(bool),
+    History(bool),
+    Updates(bool),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Patch {
+    theme: Option<Theme>,
+    limit: Option<usize>,
+    autostart: Option<bool>,
+    fuzzy: Option<bool>,
+    history: Option<bool>,
+    updates: Option<bool>,
+}
+
+impl Patch {
+    pub fn set(&mut self, edit: Edit) {
+        match edit {
+            Edit::Theme(theme) => self.theme = Some(theme),
+            Edit::Limit(limit) => self.limit = Some(limit.clamp(1, MAX_LIMIT)),
+            Edit::Autostart(on) => self.autostart = Some(on),
+            Edit::Fuzzy(on) => self.fuzzy = Some(on),
+            Edit::History(on) => self.history = Some(on),
+            Edit::Updates(on) => self.updates = Some(on),
+        }
+    }
+
+    pub fn over(&self, base: &Settings) -> Settings {
+        Settings {
+            hotkey: base.hotkey.clone(),
+            theme: self.theme.unwrap_or(base.theme),
+            limit: self.limit.unwrap_or(base.limit),
+            autostart: self.autostart.unwrap_or(base.autostart),
+            fuzzy: self.fuzzy.unwrap_or(base.fuzzy),
+            history: self.history.unwrap_or(base.history),
+            updates: self.updates.unwrap_or(base.updates),
+        }
+    }
+
+    pub fn fields(&self) -> Vec<Field> {
+        [
+            (self.theme.is_some(), Field::Theme),
+            (self.limit.is_some(), Field::Limit),
+            (self.autostart.is_some(), Field::Autostart),
+            (self.fuzzy.is_some(), Field::Fuzzy),
+            (self.history.is_some(), Field::History),
+            (self.updates.is_some(), Field::Updates),
+        ]
+        .into_iter()
+        .filter_map(|(set, field)| set.then_some(field))
+        .collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -85,6 +167,10 @@ pub fn load(path: &Path) -> (Settings, Option<String>) {
 }
 
 fn parse(text: &str) -> Result<(Settings, Option<String>), String> {
+    parse_onto(text, &Settings::default())
+}
+
+pub fn parse_onto(text: &str, in_effect: &Settings) -> Result<(Settings, Option<String>), String> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
     let serde_json::Value::Object(fields) = value else {
         return Err("not a JSON object".into());
@@ -94,22 +180,25 @@ fn parse(text: &str) -> Result<(Settings, Option<String>), String> {
     for (name, value) in fields {
         let mut one = serde_json::Map::new();
         one.insert(name.clone(), value);
-        match serde_json::from_value::<Settings>(serde_json::Value::Object(one)) {
-            Ok(parsed) => match name.as_str() {
-                "hotkey" => settings.hotkey = parsed.hotkey,
-                "theme" => settings.theme = parsed.theme,
-                "limit" => settings.limit = parsed.limit,
-                "autostart" => settings.autostart = parsed.autostart,
-                "fuzzy" => settings.fuzzy = parsed.fuzzy,
-                "history" => settings.history = parsed.history,
-                "updates" => settings.updates = parsed.updates,
-                _ => unreachable!("deny_unknown_fields"),
-            },
-            Err(error) => problems.push(format!("{name}: {error}")),
+        let parsed = serde_json::from_value::<Settings>(serde_json::Value::Object(one));
+        let (source, problem) = match parsed {
+            Ok(parsed) => (parsed, None),
+            Err(error) => (in_effect.clone(), Some(format!("{name}: {error}"))),
+        };
+        match name.as_str() {
+            "hotkey" => settings.hotkey = source.hotkey,
+            "theme" => settings.theme = source.theme,
+            "limit" => settings.limit = source.limit,
+            "autostart" => settings.autostart = source.autostart,
+            "fuzzy" => settings.fuzzy = source.fuzzy,
+            "history" => settings.history = source.history,
+            "updates" => settings.updates = source.updates,
+            _ => {}
         }
+        problems.extend(problem);
     }
     if settings.limit == 0 {
-        settings.limit = Settings::default().limit;
+        settings.limit = in_effect.limit;
         problems.push("limit: must be at least 1".into());
     } else if settings.limit > MAX_LIMIT {
         settings.limit = MAX_LIMIT;
