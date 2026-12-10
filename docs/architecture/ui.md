@@ -404,7 +404,9 @@ a small store runs what it asks for, and the components only draw.
     `role="spinbutton"`: digits only, up to three, clamped to 1 to 200 on
     blur or Enter; the buttons and Up and Down step by 1, by 10 with Shift,
     without auto-repeat, from the number shown rather than the last one Rust
-    confirmed, so two quick clicks count twice; the buttons are not focus
+    confirmed, so two quick clicks count twice; while a value it sent is
+    unanswered, the views that confirm earlier ones do not reset the number
+    shown; the buttons are not focus
     stops); `HotkeyField` (a
     32 px button, at least 168 px wide, the same box, the hotkey as `Keycap`s;
     clicking it starts recording, when its border takes the text colour and

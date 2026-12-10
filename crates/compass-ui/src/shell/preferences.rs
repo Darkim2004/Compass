@@ -1,5 +1,5 @@
 use super::commands::Bar;
-use super::tray::{autostart, open_settings};
+use super::tray::{autostart, open_settings, open_settings_path};
 use super::window::toggle;
 use super::{notify, Appearance, SettingsFile};
 use crate::actions;
@@ -7,6 +7,7 @@ use crate::search::LiveOptions;
 use crate::settings::editor::{Editor, Host, View};
 use crate::settings::{self, Edit, Field, Settings, Theme};
 use crate::update::{UpdateStatus, Updates};
+use compass_core::condition::code;
 use compass_core::Severity;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -215,6 +216,7 @@ enum Message {
     Record(u64, bool, Reply<bool>),
     SetHotkey(u64, String, Reply<Option<View>>),
     Hide,
+    OpenFile,
 }
 
 pub(super) struct SettingsWorker {
@@ -250,6 +252,10 @@ impl SettingsWorker {
 
     pub(super) fn hidden(&self) {
         self.send(Message::Hide);
+    }
+
+    pub(super) fn open_file(&self) {
+        self.send(Message::OpenFile);
     }
 
     fn send(&self, message: Message) -> bool {
@@ -307,6 +313,15 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
             gate.recording_epoch.store(0, Ordering::SeqCst);
             editor.hide(host);
         }
+        Message::OpenFile => match editor.recreate(host) {
+            Ok(()) => open_settings_path(&app, &host.path),
+            Err(error) => notify(
+                &app,
+                Severity::Error,
+                Some(code::ACTION_FAILED),
+                &format!("Cannot recreate {}: {error}", host.path.display()),
+            ),
+        },
     }
 }
 
