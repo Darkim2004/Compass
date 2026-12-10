@@ -3,6 +3,7 @@ use compass_core::path_identity_key;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub const CAP: usize = 200;
@@ -10,6 +11,8 @@ pub const CAP: usize = 200;
 const VERSION: u32 = 1;
 
 const PATH_KEY: &str = "in";
+
+const FIXTURE_VARIABLE: &str = "COMPASS_UI_HISTORY_FILE";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Used {
@@ -31,7 +34,17 @@ pub struct History {
 }
 
 pub fn default_path() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").filter(|base| !base.is_empty())?;
+    path_from(
+        std::env::var_os(FIXTURE_VARIABLE),
+        std::env::var_os("LOCALAPPDATA"),
+    )
+}
+
+fn path_from(fixture: Option<OsString>, local: Option<OsString>) -> Option<PathBuf> {
+    if let Some(file) = fixture.filter(|file| !file.is_empty()) {
+        return Some(PathBuf::from(file));
+    }
+    let base = local.filter(|base| !base.is_empty())?;
     Some(PathBuf::from(base).join("Compass").join("ui-history.json"))
 }
 

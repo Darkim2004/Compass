@@ -40,7 +40,10 @@ pub(super) struct Bar {
 
 fn load_history() -> (History, Option<String>) {
     match history::default_path() {
-        Some(path) => History::load(path),
+        Some(path) => {
+            compass_log::info(&format!("history read from {}", path.display()));
+            History::load(path)
+        }
         None => {
             compass_log::warn("LOCALAPPDATA is not set: the history is kept in memory only");
             (History::empty(), None)

@@ -527,7 +527,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   second cache entry (`folder_path`, except for a root).
 - `history.rs` and `frecency.rs` keep the flag values used (issue #63):
   `%LOCALAPPDATA%\Compass\ui-history.json` (per machine, not roaming; user
-  decision of 2026-11-19), per key (`type`, `kind`, `in`) a value with a
+  decision of 2026-11-19), or the file `COMPASS_UI_HISTORY_FILE` names (the
+  window scripts' own, so a check never reads or writes the developer's), per key (`type`, `kind`, `in`) a value with a
   count and the time of its last use. Frecency is the count halved every 30
   days since the last use (`frecency::score`: the whole count decays from the
   last use, which keeps one number and one time per value; a last use in the
@@ -823,7 +824,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     process. If the environment variable `COMPASS_UI_STAY_OPEN` is set (to
     anything), losing focus does not hide the window: the window scripts use it
     to drive the page from outside (DEVELOPMENT.md); they also set
-    `COMPASS_UI_CATALOG_FOLDER` (the fixture catalog, `catalog/` above).
+    `COMPASS_UI_CATALOG_FOLDER` (the fixture catalog, `catalog/` above) and
+    `COMPASS_UI_HISTORY_FILE` (a history of their own, `history.rs` above).
     For the same scripts, `COMPASS_UI_DEVTOOLS_PORT` opens WebView2's DevTools on that port: the
     window is created at setup (`"create": false` in `tauri.conf.json`) from
     its configuration, with wry's default browser arguments

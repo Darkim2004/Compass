@@ -1,12 +1,13 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { connect, check, finish, settled, sleep, until } from './lib.mjs'
+import { connect, check, finish, settled, sleep, until, TEST } from './lib.mjs'
 
 const FILE = join(process.env.APPDATA ?? '', 'Compass', 'ui-settings.json')
-const HISTORY = join(process.env.LOCALAPPDATA ?? '', 'Compass', 'ui-history.json')
+const HISTORY = join(TEST, 'ui-history.json')
+const PERSONAL = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Compass', 'ui-history.json') : null
 const SHOTS = process.argv[2] ?? null
 const original = existsSync(FILE) ? readFileSync(FILE, 'utf8') : null
-const history = existsSync(HISTORY) ? readFileSync(HISTORY) : null
+const personal = PERSONAL && existsSync(PERSONAL) ? readFileSync(PERSONAL) : null
 const saved = () => JSON.parse(readFileSync(FILE, 'utf8'))
 
 const p = await connect()
@@ -159,6 +160,7 @@ try {
   check(s.clear?.label === 'Clear history' && s.clear.border === '1px', 'Clear history is a button in a box of its own', s.clear)
   const plainText = await p.eval(`getComputedStyle(document.body).color`)
   check(s.clear?.color !== plainText, 'Clear history is drawn in the error colour', [s.clear?.color, plainText])
+  writeFileSync(HISTORY, JSON.stringify({ version: 1, values: {} }))
   await click('.setting-row:has(#clear-label) button')
   s = await wait((x) => x.clear?.label === 'Click again to clear', 'the confirmation')
   check(s.clear.lines.length === 0, 'the first click only asks for a second', s.clear)
@@ -174,6 +176,9 @@ try {
     s.clear,
   )
   check(!existsSync(HISTORY), 'the history file is gone')
+  const personalNow = PERSONAL && existsSync(PERSONAL) ? readFileSync(PERSONAL) : null
+  const untouched = personal === null ? personalNow === null : personalNow !== null && personal.equals(personalNow)
+  check(untouched, "the developer's own history is left as it was", PERSONAL)
   await shot('search-cleared')
 
   await press('Escape')
@@ -273,7 +278,6 @@ try {
 } finally {
   if (original === null) rmSync(FILE, { force: true })
   else writeFileSync(FILE, original)
-  if (history !== null) writeFileSync(HISTORY, history)
 }
 
 try {
