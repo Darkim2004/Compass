@@ -1,5 +1,5 @@
 param(
-    [int]$X, [int]$Y, [int]$Width, [int]$Height,
+    [int]$X, [int]$Y, [int]$Width, [int]$Height, [int]$Margin,
     [long]$Launcher, [int]$LauncherPid, [int]$WindowLeft, [int]$WindowTop, [int]$WindowRight,
     [int]$Parent
 )
@@ -21,6 +21,8 @@ public class ExpBackdrop : Form {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    static readonly IntPtr PER_MONITOR_AWARE_V2 = new IntPtr(-4);
     const uint GW_HWNDPREV = 3;
     const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10;
     const int GWL_EXSTYLE = -20, WS_EX_TOPMOST = 0x8, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
@@ -29,13 +31,35 @@ public class ExpBackdrop : Form {
     readonly IntPtr launcherWindow;
     readonly uint launcherProcess;
     readonly RECT expected;
+    readonly RECT region;
     readonly Process parentProcess;
     readonly Timer keeper = new Timer();
     volatile bool stopAsked;
     volatile string stopUnreadable;
     public bool HasFailed { get; private set; }
 
-    public ExpBackdrop(IntPtr launcher, uint launcherPid, int left, int top, int right, int parent) {
+    // Positions are physical pixels: the window is created on a thread made per-monitor aware, which PowerShell is not.
+    public static int Run(int x, int y, int width, int height, int margin, IntPtr launcher, uint launcherPid, int left, int top, int right, int parent) {
+        if (SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2) == IntPtr.Zero) {
+            Console.WriteLine("error cannot place the backdrop in physical pixels");
+            return 1;
+        }
+        Application.EnableVisualStyles();
+        var form = new ExpBackdrop(x, y, width, height, launcher, launcherPid, left, top, right, parent);
+        form.FormBorderStyle = FormBorderStyle.None;
+        form.ShowInTaskbar = false;
+        form.StartPosition = FormStartPosition.Manual;
+        form.BackColor = System.Drawing.Color.FromArgb(0, 200, 0);
+        // The margin keeps other windows away from the region; Windows may cut it to the screen's size.
+        form.Bounds = new System.Drawing.Rectangle(x - margin, y - margin, width + 2 * margin, height + 2 * margin);
+        // Placed while still hidden (Handle creates the window), so that it never shows over the launcher.
+        form.PlaceUnderLauncher();
+        Application.Run(form);
+        return form.HasFailed ? 1 : 0;
+    }
+
+    ExpBackdrop(int x, int y, int width, int height, IntPtr launcher, uint launcherPid, int left, int top, int right, int parent) {
+        region = new RECT { Left = x, Top = y, Right = x + width, Bottom = y + height };
         launcherWindow = launcher;
         launcherProcess = launcherPid;
         expected = new RECT { Left = left, Top = top, Right = right };
@@ -60,7 +84,7 @@ public class ExpBackdrop : Form {
 
     protected override void OnShown(EventArgs e) {
         base.OnShown(e);
-        string problem = LauncherProblem() ?? OrderProblem();
+        string problem = PlaceProblem() ?? LauncherProblem() ?? OrderProblem();
         if (problem != null) { Fail(problem); return; }
         Console.WriteLine("ready");
         keeper.Start();
@@ -85,6 +109,15 @@ public class ExpBackdrop : Form {
         keeper.Stop();
         Close();
     }
+
+    string PlaceProblem() {
+        RECT now;
+        GetWindowRect(Handle, out now);
+        if (now.Left <= region.Left && now.Top <= region.Top && now.Right >= region.Right && now.Bottom >= region.Bottom) return null;
+        return "placed at " + Span(now) + ", which does not cover the capture region " + Span(region);
+    }
+
+    static string Span(RECT r) { return r.Left + "," + r.Top + ".." + r.Right + "," + r.Bottom; }
 
     string LauncherProblem() {
         uint owner;
@@ -126,15 +159,4 @@ public class ExpBackdrop : Form {
     }
 }
 '@
-[System.Windows.Forms.Application]::EnableVisualStyles()
-$form = New-Object ExpBackdrop([IntPtr]$Launcher, [uint32]$LauncherPid, $WindowLeft, $WindowTop, $WindowRight, $Parent)
-$form.FormBorderStyle = 'None'
-$form.ShowInTaskbar = $false
-$form.StartPosition = 'Manual'
-$form.BackColor = [System.Drawing.Color]::FromArgb(0, 200, 0)
-$form.Bounds = New-Object System.Drawing.Rectangle($X, $Y, $Width, $Height)
-# Placed while still hidden, so that it never shows over the launcher.
-$null = $form.Handle
-$form.PlaceUnderLauncher()
-[System.Windows.Forms.Application]::Run($form)
-if ($form.HasFailed) { exit 1 }
+exit [ExpBackdrop]::Run($X, $Y, $Width, $Height, $Margin, [IntPtr]$Launcher, [uint32]$LauncherPid, $WindowLeft, $WindowTop, $WindowRight, $Parent)
