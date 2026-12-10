@@ -158,15 +158,20 @@ export function Stepper({
   const [text, setText] = useState(String(value))
   useEffect(() => setText(String(value)), [value])
   const clamp = (next: number) => Math.min(max, Math.max(min, next))
-  const commit = () => {
+  const draft = () => {
     const parsed = Number.parseInt(text, 10)
-    const next = Number.isNaN(parsed) ? value : clamp(parsed)
+    return Number.isNaN(parsed) ? value : clamp(parsed)
+  }
+  const commit = () => {
+    const next = draft()
     setText(String(next))
     if (next !== value) onChange(next)
   }
   const by = (delta: number) => {
-    const next = clamp(value + delta)
-    if (next !== value) onChange(next)
+    const base = draft()
+    const next = clamp(base + delta)
+    setText(String(next))
+    if (next !== base || base !== value) onChange(next)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
@@ -183,7 +188,7 @@ export function Stepper({
         type="button"
         aria-label="Fewer"
         tabIndex={-1}
-        disabled={value <= min}
+        disabled={draft() <= min}
         onClick={(event) => by(event.shiftKey ? -10 : -1)}
         className={STEP_BUTTON}
       >
@@ -208,7 +213,7 @@ export function Stepper({
         type="button"
         aria-label="More"
         tabIndex={-1}
-        disabled={value >= max}
+        disabled={draft() >= max}
         onClick={(event) => by(event.shiftKey ? 10 : 1)}
         className={STEP_BUTTON}
       >

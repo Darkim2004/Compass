@@ -131,7 +131,7 @@ fn a_hide_commits_the_draft_and_a_trailing_edit_of_that_session_is_committed_at_
     editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
     editor.hide(&mut host);
     assert_eq!(stored(&host).limit, 25);
-    assert!(!editor.may_record(session));
+    assert_eq!(editor.record(session, true), Some(false));
     editor
         .edit(&mut host, session, Edit::History(false))
         .unwrap();
@@ -338,13 +338,25 @@ fn an_old_hotkey_that_cannot_be_released_is_retried() {
 #[test]
 fn recording_is_allowed_only_in_the_open_latest_session() {
     let (mut editor, mut host) = started();
-    assert!(!editor.may_record(0));
+    assert_eq!(
+        editor.record(0, true),
+        Some(false),
+        "no session is open yet"
+    );
     let session = editor.open(&mut host).session;
-    assert!(editor.may_record(session));
+    assert_eq!(editor.record(session, true), Some(true));
+    assert_eq!(editor.record(session, false), Some(false));
     editor.hide(&mut host);
-    assert!(!editor.may_record(session));
+    assert_eq!(editor.record(session, true), Some(false));
     let next = editor.open(&mut host).session;
-    assert!(!editor.may_record(session) && editor.may_record(next));
+    assert_eq!(
+        editor.record(session, true),
+        None,
+        "an older session's request changes nothing"
+    );
+    assert_eq!(editor.record(session, false), None);
+    assert!(!editor.is_latest(session) && editor.is_latest(next));
+    assert_eq!(editor.record(next, true), Some(true));
 }
 
 #[test]

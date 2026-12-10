@@ -86,6 +86,39 @@ fn a_missing_file_is_created_with_the_defaults() {
 }
 
 #[test]
+fn a_write_that_fails_leaves_the_previous_file_whole() {
+    let directory =
+        std::env::temp_dir().join(format!("compass-ui-settings-write-{}", std::process::id()));
+    let file = path(&directory);
+    let _ = std::fs::remove_dir_all(&directory);
+    let first = Settings {
+        limit: 7,
+        ..Settings::default()
+    };
+    write(&file, &first).unwrap();
+    let second = Settings {
+        limit: 9,
+        ..Settings::default()
+    };
+    write(&file, &second).unwrap();
+    assert_eq!(
+        load(&file),
+        (second.clone(), None),
+        "a write replaces the file"
+    );
+
+    let temporary = file.with_extension("json.tmp");
+    std::fs::create_dir(&temporary).unwrap();
+    assert!(write(&file, &first).is_err());
+    assert_eq!(
+        load(&file),
+        (second, None),
+        "the failed write left it as it was"
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
 fn hotkeys_are_normalized_and_fallbacks_follow_without_repeats() {
     assert_eq!(hotkey_for_parser("Win + Alt + Space"), "Super+Alt+Space");
     assert_eq!(

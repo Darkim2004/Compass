@@ -138,7 +138,7 @@ a small store runs what it asks for, and the components only draw.
 - `settings.ts` is the settings view's machine (issue #23), beside
   `search.ts` and alike in kind: `stepSettings(state, event)` returns the new
   state and effects, with no React, Tauri or DOM import, and
-  `scripts/check-settings.ts` drives it through 14 scenarios under plain
+  `scripts/check-settings.ts` drives it through 18 scenarios under plain
   Node. It holds no draft: Rust does ([the editor](compass-ui.md#rust-modules)),
   so ordering is decided natively, and the page draws the `SettingsView`
   each command returns.
@@ -174,8 +174,15 @@ a small store runs what it asks for, and the components only draw.
     Rust (`settings_record`), which answers whether it allows it; only then
     is it `on`, and until then a chord is not read, so a press that came before
     Rust had set the gate is never taken for the new hotkey. A `chord` while
-    `on` ends recording and sends `setHotkey`. `sameHotkey` (the accepted
-    shortcut pressed while recording) ends it. `readChord` names the key
+    `on` ends recording and sends `setHotkey`. Each `record` that starts
+    recording is an `attempt`, and an answer counts only for the attempt
+    it answers, so the late answer of a cancelled attempt never turns on a
+    later one. `sameHotkey` (the shortcut in effect pressed while
+    recording, which Windows delivers to the hotkey and not to the page)
+    ends it by sending that shortcut as the new hotkey: when the file names
+    one that could not be registered and a fallback is in effect, choosing
+    the fallback this way writes it to the file, and when they agree Rust
+    writes nothing. `readChord` names the key
     the way Windows will register it. Windows registers a hotkey by virtual
     key, which follows the layout (the key labelled A on AZERTY is `VK_A`,
     at the position `event.code` calls `KeyQ`), and the shortcut parser
@@ -202,7 +209,13 @@ a small store runs what it asks for, and the components only draw.
   settle timer (armed once per parse that leaves a draft with a problem) and
   the gate timer (one per show). The window's view is decided in one place,
   `windowView()`: `settings` while the settings view is open, otherwise
-  the search's `viewOf`. `syncView` runs after every event of either machine
+  the search's `viewOf`. The settings commands that change something
+  (`settings_open`, `_edit`, `_commit`, `_record`, `_set_hotkey`) go
+  through one queue (`createSerial`, in `settings.ts`): each is invoked
+  once the one before has answered. Tauri runs commands concurrently, so
+  without it a `commit` sent on Esc could reach the settings thread before
+  the `edit` sent just before it and save the page without that edit, and
+  two edits of a field could land in the wrong order. `syncView` runs after every event of either machine
   and sends `set_view` only when that view differs from the last sent, so
   results arriving under Settings change nothing, and leaving it sends the
   search's current view. The `hidden` event goes to both machines, the
@@ -390,7 +403,9 @@ a small store runs what it asks for, and the components only draw.
     28 px minus and plus button and a centred 48 px `tabular-nums` input,
     `role="spinbutton"`: digits only, up to three, clamped to 1 to 200 on
     blur or Enter; the buttons and Up and Down step by 1, by 10 with Shift,
-    without auto-repeat; the buttons are not focus stops); `HotkeyField` (a
+    without auto-repeat, from the number shown rather than the last one Rust
+    confirmed, so two quick clicks count twice; the buttons are not focus
+    stops); `HotkeyField` (a
     32 px button, at least 168 px wide, the same box, the hotkey as `Keycap`s;
     clicking it starts recording, when its border takes the text colour and
     its content is "Press a shortcut"; it ends on blur; the keys are

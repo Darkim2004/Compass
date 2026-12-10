@@ -40,7 +40,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
   candidates (the configured one, `Win+Alt+Space`, `Ctrl+Alt+Space`) and decides
   whether the executable is an installed copy (`is_installed`: under
   `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). The file is written only by
-  the launcher, never by the service. Problems are
+  the launcher, never by the service, and `write` replaces it whole: the new
+  text goes to `ui-settings.json.tmp`, is flushed, and is renamed over the
+  file, so a full disk or a launcher ended half way leaves the previous
+  settings, never an empty or partial file that the next start would read as
+  defaults. Problems are
   reported with a notification (`notify`), which also writes them to the
   launcher's log ([the launcher's Rust modules](#rust-modules), `shell.rs`): a release build has no console.
   - A running launcher reads the file again (the settings view, below) through
@@ -86,7 +90,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
     closes the session but keeps it as the latest, so an edit that arrives
     after it (a toggle clicked and the window left at once: the IPC can trail
     the focus loss) is accepted and committed on the spot. Recording
-    (`may_record`) is accepted only while the session is open.
+    (`record`) is accepted only while the session is open, and a request of
+    an older session gets no answer at all (`None`), so the worker leaves
+    the hotkey gate as it is (below).
   - The hotkey changes in this order (`change_hotkey`): parse it; read the
     file (unreadable: refuse); register the new one while the old one stays
     registered; write the file; publish the new one as the accepted shortcut
@@ -595,7 +601,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
       page taking it as "unchanged" (otherwise Windows would hide the window
       under the recorder). `Record(true)` stores the epoch its session was
       opened in, so a `Record(true)` queued behind a native hide holds a
-      stale epoch and never diverts a press.
+      stale epoch and never diverts a press. `Record` and `SetHotkey` of a
+      session that is no longer the latest leave `recording_epoch` alone: a
+      late `Record(false)` of an earlier session would otherwise stop the
+      recording that the open page shows, and the next press would toggle
+      the window under it.
     - `ShellHost` is the `Host` of the `Editor`. A write also tells
       `SettingsFile` what was saved. Applying a field: the theme
       (`set_theme`: the `Appearance` state, the window's theme, and
@@ -675,10 +685,16 @@ TypeScript and Tailwind v4, in the system's WebView2.
     runs. The scheduler thread always starts, once the cached update is
     restored, and
     waits on a `Condvar` with the time to its next look; `set_automatic`
-    stores the setting (on only in an installed copy) and wakes it. Turned
-    on, the first check comes `FIRST_CHECK_DELAY` later, then the hourly look
-    as before; turned off, it only waits. Off, on and off again keeps one
-    scheduler and never a second timer.
+    stores the setting (on only in an installed copy) with a generation
+    raised by every change, and wakes it. The scheduler decides its next
+    step (`next_step`, pure and tested) and starts waiting under the same
+    lock it read the setting under, so a change made between the two cannot
+    be missed and leave it asleep for an hour; after a check, which runs
+    without the lock, a changed setting is looked at again before any wait.
+    Turned on, the first check comes `FIRST_CHECK_DELAY` after that change
+    (the generation tells an off and on between two looks from no change),
+    then the hourly look as before; turned off, it only waits. One
+    scheduler, never a second timer.
   - Only a copy the setup program owns (`compass_service::installed_by_setup`:
     it runs from `%ProgramFiles%\Compass` and the setup's Installed apps entry
     names that folder) is updated in place. Any other copy, from `compass

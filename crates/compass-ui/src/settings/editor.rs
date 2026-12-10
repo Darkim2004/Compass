@@ -127,8 +127,12 @@ impl Editor {
         }
     }
 
-    pub fn may_record(&self, session: u64) -> bool {
-        self.open && session == self.latest
+    pub fn is_latest(&self, session: u64) -> bool {
+        session == self.latest
+    }
+
+    pub fn record(&self, session: u64, on: bool) -> Option<bool> {
+        self.is_latest(session).then_some(on && self.open)
     }
 
     pub fn set_hotkey(&mut self, host: &mut impl Host, session: u64, hotkey: &str) -> Option<View> {
