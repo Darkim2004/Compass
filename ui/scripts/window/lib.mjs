@@ -43,6 +43,8 @@ export async function connect(port = PORT, timeout = CONNECT_WITHIN) {
     const reason = error.name === 'TimeoutError' ? `no answer within ${seconds(timeout)}` : (error.cause?.code ?? error.message)
     throw new Error(`${where} did not answer (${reason}): is the launcher of start.ps1 running?`)
   }
+  const late = (what) => new Error(`${where}: ${what}: no answer within ${seconds(timeout)}`)
+  if (remaining(deadline) <= 0) throw late('the page list')
   const page = Array.isArray(targets) ? targets.find((target) => target.type === 'page') : undefined
   if (!page) throw new Error(`${where} lists no page`)
   const socket = new WebSocket(page.webSocketDebuggerUrl)
@@ -52,12 +54,13 @@ export async function connect(port = PORT, timeout = CONNECT_WITHIN) {
         socket.onopen = resolve
         socket.onerror = () => reject(new Error(`${where}: the page's socket did not open`))
       }),
-      Math.max(1, Math.ceil(remaining(deadline))),
+      Math.max(0, remaining(deadline)),
       `${where}: the page's socket`,
     )
+    if (remaining(deadline) <= 0) throw late("the page's socket")
   } catch (error) {
     socket.close()
-    throw error
+    throw remaining(deadline) <= 0 ? late("the page's socket") : error
   }
   let next = 0
   let lost = null
@@ -86,7 +89,7 @@ export async function connect(port = PORT, timeout = CONNECT_WITHIN) {
       }
       const id = ++next
       const deadline = performance.now() + ms
-      const late = () => reject(new Error(`${what}: no answer within ${seconds(ms)}`))
+      const late = () => reject(Object.assign(new Error(`${what}: no answer within ${seconds(ms)}`), { timedOut: true }))
       const timer = setTimeout(() => {
         waiting.delete(id)
         late()
@@ -151,7 +154,7 @@ async function* readings(get, deadline) {
     try {
       value = await get(Math.min(REQUEST_WITHIN, left))
     } catch (error) {
-      if (read && remaining(deadline) <= TIMER_SLACK) return
+      if (read && error.timedOut && remaining(deadline) <= TIMER_SLACK) return
       throw error
     }
     if (remaining(deadline) <= 0) return
@@ -500,6 +503,30 @@ async function connectionSelfTest() {
       return calls
     }
   }
+  const lastPoll = (failure) => (ms) =>
+    ms > 100 ? Promise.resolve('read') : new Promise((resolve, reject) => setTimeout(() => reject(failure()), ms))
+  const withSocket = async ({ busyFor = 0 }, work) => {
+    const Real = globalThis.WebSocket
+    const sockets = []
+    globalThis.WebSocket = class {
+      constructor() {
+        sockets.push(this)
+        block(busyFor)
+        queueMicrotask(() => this.onopen())
+      }
+      send(text) {
+        this.sent = JSON.parse(text)
+      }
+      close() {
+        this.closed = true
+      }
+    }
+    try {
+      return await work(sockets)
+    } finally {
+      globalThis.WebSocket = Real
+    }
+  }
   const node = process.execPath
   const forever = ['-e', 'setInterval(() => {}, 1000)']
   const withFake = (options, work) => async () => {
@@ -562,30 +589,20 @@ async function connectionSelfTest() {
       p.close()
       return [r.value === 'window.__compass.state()', r]
     })],
-    ['a reply handled after its deadline, before the timer', withFake({}, async (port) => {
-      const Real = globalThis.WebSocket
-      let socket
-      globalThis.WebSocket = class {
-        constructor() {
-          socket = this
-          queueMicrotask(() => this.onopen())
-        }
-        send(text) {
-          this.sent = JSON.parse(text)
-        }
-        close() {}
-      }
-      try {
+    ['a socket opened after its deadline, before the timer', withFake({}, (port) =>
+      withSocket({ busyFor: 80 }, async (sockets) => {
+        const r = await timed(() => connect(port, 40))
+        return [r.error?.includes("the page's socket: no answer within") && sockets[0].closed === true, { r, closed: sockets[0].closed }]
+      }))],
+    ['a reply handled after its deadline, before the timer', withFake({}, (port) =>
+      withSocket({}, async (sockets) => {
         const p = await connect(port)
         const reply = p.send('Page.enable', {}, 20)
         block(60)
-        socket.onmessage({ data: JSON.stringify({ id: socket.sent.id, result: {} }) })
+        sockets[0].onmessage({ data: JSON.stringify({ id: sockets[0].sent.id, result: {} }) })
         const r = await timed(() => reply)
         return [r.error?.includes('Page.enable: no answer within'), r]
-      } finally {
-        globalThis.WebSocket = Real
-      }
-    })],
+      }))],
     ['a poll that matches after its wait ended', async () => {
       const r = await timed(() => until(slowAfter(0), () => true, 'the state', 30))
       return [r.error?.includes('timed out waiting for the state') && r.error.includes(': null'), r]
@@ -596,10 +613,16 @@ async function connectionSelfTest() {
       return [kept.value === 1 && none.error?.includes('nothing was read within'), { kept, none }]
     }],
     ['a last poll cut short by the deadline', async () => {
-      const get = (ms) => (ms > 100 ? Promise.resolve('read') : new Promise((resolve, reject) => setTimeout(() => reject(new Error('no answer')), ms)))
+      const get = lastPoll(() => Object.assign(new Error('no answer'), { timedOut: true }))
       const kept = await timed(() => settled(get, () => false, 150))
       const waited = await timed(() => until(get, () => false, 'the state', 150))
       return [kept.value === 'read' && waited.error?.includes('timed out waiting for the state') && waited.error.includes('"read"'), { kept, waited }]
+    }],
+    ['a connection lost on the last poll', async () => {
+      const get = lastPoll(() => new Error('the DevTools connection was lost'))
+      const kept = await timed(() => settled(get, () => false, 150))
+      const waited = await timed(() => until(get, () => false, 'the state', 150))
+      return [kept.error?.includes('connection was lost') && waited.error?.includes('while waiting for the state: the DevTools connection was lost'), { kept, waited }]
     }],
     ['a show no launcher answers', async () => {
       const r = await timed(() => showWindow(node, forever, 500))
