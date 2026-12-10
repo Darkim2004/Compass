@@ -214,7 +214,15 @@ pub fn write(path: &Path, settings: &Settings) -> anyhow::Result<()> {
     }
     let mut text = serde_json::to_string_pretty(settings)?;
     text.push('\n');
-    std::fs::write(path, text)?;
+    let temporary = path.with_extension("json.tmp");
+    let written = std::fs::File::create(&temporary).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(error) = written.and_then(|()| std::fs::rename(&temporary, path)) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.into());
+    }
     Ok(())
 }
 

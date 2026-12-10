@@ -25,6 +25,7 @@ export interface SettingsState {
   readonly revision: number
   readonly selected: number
   readonly recording: Recording
+  readonly attempt: number
   readonly updates: UpdateStatus
   readonly failure: string | null
   readonly signals: { readonly closed: number; readonly entered: number }
@@ -43,7 +44,7 @@ export type SettingsEvent =
   | { type: 'activate' }
   | { type: 'edit'; edit: Edit }
   | { type: 'record'; on: boolean }
-  | { type: 'recordAnswer'; on: boolean; allowed: boolean }
+  | { type: 'recordAnswer'; attempt: number; allowed: boolean }
   | { type: 'chord'; hotkey: string }
   | { type: 'sameHotkey' }
   | { type: 'hidden' }
@@ -57,7 +58,7 @@ export type SettingsEffect =
   | { type: 'open' }
   | { type: 'edit'; session: number; edit: Edit }
   | { type: 'commit'; session: number }
-  | { type: 'record'; session: number; on: boolean }
+  | { type: 'record'; session: number; on: boolean; attempt: number }
   | { type: 'setHotkey'; session: number; hotkey: string }
   | { type: 'clearHistory' }
   | { type: 'checkUpdates' }
@@ -80,6 +81,7 @@ export function initialSettings(): SettingsState {
     revision: 0,
     selected: 0,
     recording: 'off',
+    attempt: 0,
     updates: { state: 'idle' },
     failure: null,
     signals: { closed: 0, entered: 0 },
@@ -131,22 +133,30 @@ export function stepSettings(state: SettingsState, event: SettingsEvent): Settin
       return stepSettings(state, { type: 'navigate', page: CATEGORIES[state.selected] })
     case 'edit':
       return withSession(state, (session) => [{ type: 'edit', session, edit: event.edit }])
-    case 'record':
+    case 'record': {
       if (event.on === (state.recording !== 'off')) return just(state)
-      return withSession({ ...state, recording: event.on ? 'starting' : 'off' }, (session) => [
-        { type: 'record', session, on: event.on },
+      const attempt = event.on ? state.attempt + 1 : state.attempt
+      return withSession({ ...state, recording: event.on ? 'starting' : 'off', attempt }, (session) => [
+        { type: 'record', session, on: event.on, attempt },
       ])
+    }
     case 'recordAnswer':
-      if (!event.on || state.recording !== 'starting') return just(state)
+      if (event.attempt !== state.attempt || state.recording !== 'starting') return just(state)
       return just({ ...state, recording: event.allowed ? 'on' : 'off' })
     case 'chord':
       if (state.recording !== 'on') return just(state)
       return withSession({ ...state, recording: 'off' }, (session) => [
         { type: 'setHotkey', session, hotkey: event.hotkey },
       ])
-    case 'sameHotkey':
+    case 'sameHotkey': {
       if (state.recording === 'off') return just(state)
-      return withSession({ ...state, recording: 'off' }, (session) => [{ type: 'record', session, on: false }])
+      const active = state.view?.active_hotkey ?? null
+      return withSession({ ...state, recording: 'off' }, (session) => [
+        active === null
+          ? { type: 'record', session, on: false, attempt: state.attempt }
+          : { type: 'setHotkey', session, hotkey: active },
+      ])
+    }
     case 'hidden':
       if (state.page === null) return just(state)
       return just({ ...state, page: null, session: null, recording: 'off' })
@@ -157,6 +167,17 @@ export function stepSettings(state: SettingsState, event: SettingsEvent): Settin
     case 'openFile':
     case 'openLogs':
       return state.page === null ? just(state) : { state, effects: [{ type: event.type }] }
+  }
+}
+
+export type Serial = <T>(task: () => Promise<T>) => Promise<T>
+
+export function createSerial(): Serial {
+  let last: Promise<unknown> = Promise.resolve()
+  return (task) => {
+    const next = last.then(task, task)
+    last = next.catch(() => undefined)
+    return next
   }
 }
 

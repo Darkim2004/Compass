@@ -58,6 +58,52 @@ enum Trigger {
     Manual,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Automatic {
+    on: bool,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Step {
+    check: bool,
+    wait: Duration,
+}
+
+fn next_step(
+    automatic: Automatic,
+    since: &mut Option<(u64, Instant)>,
+    now: Instant,
+    due: bool,
+) -> Step {
+    if !automatic.on {
+        *since = None;
+        return Step {
+            check: false,
+            wait: TICK,
+        };
+    }
+    let start = match *since {
+        Some((generation, start)) if generation == automatic.generation => start,
+        _ => {
+            *since = Some((automatic.generation, now));
+            now
+        }
+    };
+    let waited = now.saturating_duration_since(start);
+    if waited < FIRST_CHECK_DELAY {
+        Step {
+            check: false,
+            wait: FIRST_CHECK_DELAY - waited,
+        }
+    } else {
+        Step {
+            check: due,
+            wait: TICK,
+        }
+    }
+}
+
 fn due(last: Option<SystemTime>, now: SystemTime) -> bool {
     match last {
         None => true,
@@ -98,7 +144,7 @@ pub struct Updates {
     item: MenuItem<Wry>,
     in_app: bool,
     installed: bool,
-    automatic: (Mutex<bool>, Condvar),
+    automatic: (Mutex<Automatic>, Condvar),
     cache: Option<PathBuf>,
     last_check: Mutex<Option<SystemTime>>,
     announced: Mutex<Option<String>>,
@@ -141,7 +187,13 @@ impl Updates {
             item,
             in_app,
             installed,
-            automatic: (Mutex::new(automatic && installed), Condvar::new()),
+            automatic: (
+                Mutex::new(Automatic {
+                    on: automatic && installed,
+                    generation: 0,
+                }),
+                Condvar::new(),
+            ),
             cache,
             last_check: Mutex::new(None),
             announced: Mutex::new(None),
@@ -164,41 +216,45 @@ impl Updates {
     }
 
     fn schedule(&self, app: &AppHandle) {
-        let mut since: Option<Instant> = None;
+        let (automatic, changed) = &self.automatic;
+        let lock = || automatic.lock().unwrap_or_else(|lock| lock.into_inner());
+        let mut since = None;
+        let mut guard = lock();
         loop {
-            let wait = if self.is_automatic() {
-                let start = *since.get_or_insert_with(Instant::now);
-                let waited = start.elapsed();
-                if waited < FIRST_CHECK_DELAY {
-                    FIRST_CHECK_DELAY - waited
-                } else {
-                    let last = *self.last_check.lock().unwrap();
-                    if due(last, SystemTime::now()) {
-                        self.check(app, Trigger::Automatic);
-                    }
-                    TICK
+            let last = *self.last_check.lock().unwrap();
+            let step = next_step(
+                *guard,
+                &mut since,
+                Instant::now(),
+                due(last, SystemTime::now()),
+            );
+            if step.check {
+                let seen = *guard;
+                drop(guard);
+                self.check(app, Trigger::Automatic);
+                guard = lock();
+                if *guard != seen {
+                    continue;
                 }
-            } else {
-                since = None;
-                TICK
-            };
-            let (on, changed) = &self.automatic;
-            let guard = on.lock().unwrap_or_else(|lock| lock.into_inner());
-            let _ = changed.wait_timeout(guard, wait);
+            }
+            guard = changed
+                .wait_timeout(guard, step.wait)
+                .unwrap_or_else(|lock| lock.into_inner())
+                .0;
         }
-    }
-
-    fn is_automatic(&self) -> bool {
-        *self
-            .automatic
-            .0
-            .lock()
-            .unwrap_or_else(|lock| lock.into_inner())
     }
 
     pub fn set_automatic(&self, on: bool) {
         let (automatic, changed) = &self.automatic;
-        *automatic.lock().unwrap_or_else(|lock| lock.into_inner()) = on && self.installed;
+        let mut state = automatic.lock().unwrap_or_else(|lock| lock.into_inner());
+        let on_now = on && self.installed;
+        if state.on != on_now {
+            *state = Automatic {
+                on: on_now,
+                generation: state.generation + 1,
+            };
+        }
+        drop(state);
         changed.notify_all();
         compass_log::info(&format!(
             "updates: {}",

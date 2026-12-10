@@ -290,13 +290,17 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
             let _ = reply.send(editor.commit(host, session));
         }
         Message::Record(session, on, reply) => {
-            let allowed = on && editor.may_record(session);
-            gate.recording_epoch
-                .store(if allowed { *session_epoch } else { 0 }, Ordering::SeqCst);
-            let _ = reply.send(allowed);
+            let allowed = editor.record(session, on);
+            if let Some(allowed) = allowed {
+                gate.recording_epoch
+                    .store(if allowed { *session_epoch } else { 0 }, Ordering::SeqCst);
+            }
+            let _ = reply.send(allowed == Some(true));
         }
         Message::SetHotkey(session, hotkey, reply) => {
-            gate.recording_epoch.store(0, Ordering::SeqCst);
+            if editor.is_latest(session) {
+                gate.recording_epoch.store(0, Ordering::SeqCst);
+            }
             let _ = reply.send(editor.set_hotkey(host, session, &hotkey));
         }
         Message::Hide => {

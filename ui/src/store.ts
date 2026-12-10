@@ -10,6 +10,7 @@ import {
   type SearchState,
 } from './search'
 import {
+  createSerial,
   initialSettings,
   isOpen,
   stepSettings,
@@ -146,37 +147,34 @@ function settingsFailed(error: unknown): void {
   dispatchSettings(message === api.STALE ? { type: 'stale' } : { type: 'failed', message })
 }
 
+const inOrder = createSerial()
+
 function runSettings(effect: SettingsEffect): void {
   switch (effect.type) {
     case 'open':
-      api
-        .settingsOpen()
+      inOrder(api.settingsOpen)
         .then((view) => dispatchSettings({ type: 'opened', view }))
         .catch(settingsFailed)
       return
     case 'edit':
-      api
-        .settingsEdit(effect.session, effect.edit)
+      inOrder(() => api.settingsEdit(effect.session, effect.edit))
         .then((view) => dispatchSettings({ type: 'view', view }))
         .catch(settingsFailed)
       return
     case 'commit':
-      api
-        .settingsCommit(effect.session)
+      inOrder(() => api.settingsCommit(effect.session))
         .then((view) => dispatchSettings({ type: 'view', view }))
         .catch(settingsFailed)
       return
     case 'record': {
-      const { on } = effect
-      api
-        .settingsRecord(effect.session, on)
-        .then((allowed) => dispatchSettings({ type: 'recordAnswer', on, allowed }))
+      const { attempt } = effect
+      inOrder(() => api.settingsRecord(effect.session, effect.on))
+        .then((allowed) => dispatchSettings({ type: 'recordAnswer', attempt, allowed }))
         .catch(settingsFailed)
       return
     }
     case 'setHotkey':
-      api
-        .settingsSetHotkey(effect.session, effect.hotkey)
+      inOrder(() => api.settingsSetHotkey(effect.session, effect.hotkey))
         .then((view) => dispatchSettings({ type: 'view', view }))
         .catch(settingsFailed)
       return
