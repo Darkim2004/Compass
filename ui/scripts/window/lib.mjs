@@ -211,14 +211,15 @@ export function windowRect(pid) {
 }
 
 export function captureRegion(rect, expandedHeight, scale) {
-  if (scale !== 1) {
-    throw new Error(`the launcher is at ${Math.round(scale * 100)} % scaling: these checks read the screen at 100 % only (winrect.ps1 and backdrop.ps1 run DPI-unaware)`)
+  if (rect.dpi !== Math.round(scale * 96)) {
+    throw new Error(`the page's scale ${scale} does not match its window's ${rect.dpi} DPI: was the launcher moved to another monitor during the run?`)
   }
+  const margin = Math.round(32 * scale)
   const region = {
-    x: rect.frame.left - 32,
-    y: rect.frame.top - 32,
-    w: (rect.frame.right - rect.frame.left + 64) & ~1,
-    h: (expandedHeight + (rect.client.top - rect.frame.top) + 96) & ~1,
+    x: rect.frame.left - margin,
+    y: rect.frame.top - margin,
+    w: (rect.frame.right - rect.frame.left + 2 * margin) & ~1,
+    h: (expandedHeight + (rect.client.top - rect.frame.top) + 3 * margin) & ~1,
   }
   const { screen } = rect
   if (region.x < screen.left || region.y < screen.top || region.x + region.w > screen.right || region.y + region.h > screen.bottom) {
@@ -237,7 +238,7 @@ export function startBackdrop(region, rect, launcherPid) {
   const child = spawn(
     'powershell',
     powershell('backdrop.ps1', [
-      '-X', String(region.x - 200), '-Y', String(region.y - 200), '-Width', String(region.w + 400), '-Height', String(region.h + 400),
+      '-X', String(region.x), '-Y', String(region.y), '-Width', String(region.w), '-Height', String(region.h), '-Margin', '200',
       '-Launcher', String(rect.hwnd), '-LauncherPid', String(launcherPid),
       '-WindowLeft', String(rect.window.left), '-WindowTop', String(rect.window.top), '-WindowRight', String(rect.window.right),
       '-Parent', String(process.pid),
