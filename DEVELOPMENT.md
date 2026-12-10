@@ -459,7 +459,8 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   expanded height does not depend on the results (`layout.rs` fits it to
   the work area), so where that band does not fit, as on a 1080-pixel
   monitor at 175 %, the check refuses and says how much is missing. It
-  reports the rows the window shows in its output and `summary.json`.
+  reports the rows the window has room for and the results it shows in
+  its output and `summary.json`.
   `opening.mjs` needs only the bar; its tiles keep what fits of their
   border. The green window must cover the capture region; its margin stops
   at the screen's edges. A run
