@@ -590,9 +590,10 @@ async function connectionSelfTest() {
       return [r.value === 'window.__compass.state()', r]
     })],
     ['a socket opened after its deadline, before the timer', withFake({}, (port) =>
-      withSocket({ busyFor: 80 }, async (sockets) => {
-        const r = await timed(() => connect(port, 40))
-        return [r.error?.includes("the page's socket: no answer within") && sockets[0].closed === true, { r, closed: sockets[0].closed }]
+      withSocket({ busyFor: 600 }, async (sockets) => {
+        const r = await timed(() => connect(port, 300))
+        const closed = sockets[0]?.closed ?? 'no socket was created'
+        return [r.error?.includes("the page's socket: no answer within") && closed === true, { r, closed }]
       }))],
     ['a reply handled after its deadline, before the timer', withFake({}, (port) =>
       withSocket({}, async (sockets) => {
