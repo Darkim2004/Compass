@@ -2,10 +2,10 @@ use crate::settings;
 use compass_core::condition::code;
 use compass_core::Severity;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::menu::MenuItem;
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Emitter, Manager, Wry};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
@@ -67,18 +67,45 @@ fn due(last: Option<SystemTime>, now: SystemTime) -> bool {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "state", content = "version", rename_all = "snake_case")]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    Downloading(String),
+    Ready(String),
+    Available(String),
+    Installing(String),
+}
+
+impl From<&Phase> for UpdateStatus {
+    fn from(phase: &Phase) -> Self {
+        match phase.clone() {
+            Phase::Idle => Self::Idle,
+            Phase::Checking => Self::Checking,
+            Phase::Downloading(version) => Self::Downloading(version),
+            Phase::Ready(version) => Self::Ready(version),
+            Phase::Available(version) => Self::Available(version),
+            Phase::Installing(version) => Self::Installing(version),
+        }
+    }
+}
+
 pub struct Updates {
+    app: AppHandle,
     phase: Mutex<Phase>,
     item: MenuItem<Wry>,
     in_app: bool,
-    automatic: bool,
+    installed: bool,
+    automatic: (Mutex<bool>, Condvar),
     cache: Option<PathBuf>,
     last_check: Mutex<Option<SystemTime>>,
     announced: Mutex<Option<String>>,
 }
 
 impl Updates {
-    pub fn new(item: MenuItem<Wry>, automatic: bool) -> Self {
+    pub fn new(app: &AppHandle, item: MenuItem<Wry>, automatic: bool) -> Self {
         let executable = std::env::current_exe().ok();
         let installed_in: Vec<PathBuf> = [
             std::env::var_os("ProgramFiles").map(PathBuf::from),
@@ -109,10 +136,12 @@ impl Updates {
             }
         ));
         Self {
+            app: app.clone(),
             phase: Mutex::new(Phase::Idle),
             item,
             in_app,
-            automatic: automatic && installed,
+            installed,
+            automatic: (Mutex::new(automatic && installed), Condvar::new()),
             cache,
             last_check: Mutex::new(None),
             announced: Mutex::new(None),
@@ -127,20 +156,63 @@ impl Updates {
                 let updates = app.state::<Updates>();
                 remove_started_setups();
                 updates.restore(&app);
-                if !updates.automatic {
-                    return;
-                }
-                std::thread::sleep(FIRST_CHECK_DELAY);
-                loop {
-                    let last = *updates.last_check.lock().unwrap();
-                    if due(last, SystemTime::now()) {
-                        updates.check(&app, Trigger::Automatic);
-                    }
-                    std::thread::sleep(TICK);
-                }
+                updates.schedule(&app);
             });
         if let Err(error) = spawned {
             compass_log::warn(&format!("cannot start the update checks: {error}"));
+        }
+    }
+
+    fn schedule(&self, app: &AppHandle) {
+        let mut since: Option<Instant> = None;
+        loop {
+            let wait = if self.is_automatic() {
+                let start = *since.get_or_insert_with(Instant::now);
+                let waited = start.elapsed();
+                if waited < FIRST_CHECK_DELAY {
+                    FIRST_CHECK_DELAY - waited
+                } else {
+                    let last = *self.last_check.lock().unwrap();
+                    if due(last, SystemTime::now()) {
+                        self.check(app, Trigger::Automatic);
+                    }
+                    TICK
+                }
+            } else {
+                since = None;
+                TICK
+            };
+            let (on, changed) = &self.automatic;
+            let guard = on.lock().unwrap_or_else(|lock| lock.into_inner());
+            let _ = changed.wait_timeout(guard, wait);
+        }
+    }
+
+    fn is_automatic(&self) -> bool {
+        *self.automatic.0.lock().unwrap_or_else(|lock| lock.into_inner())
+    }
+
+    pub fn set_automatic(&self, on: bool) {
+        let (automatic, changed) = &self.automatic;
+        *automatic.lock().unwrap_or_else(|lock| lock.into_inner()) = on && self.installed;
+        changed.notify_all();
+        compass_log::info(&format!(
+            "updates: {}",
+            if on && self.installed {
+                "checked daily"
+            } else {
+                "checked on request"
+            }
+        ));
+    }
+
+    pub fn status(&self) -> UpdateStatus {
+        UpdateStatus::from(&*self.phase.lock().unwrap())
+    }
+
+    pub fn check_now(app: &AppHandle) {
+        if *app.state::<Updates>().phase.lock().unwrap() == Phase::Idle {
+            Self::in_background(app, |app, updates| updates.check(app, Trigger::Manual));
         }
     }
 
@@ -179,8 +251,7 @@ impl Updates {
     }
 
     fn set_phase(&self, phase: Phase) {
-        let _ = self.item.set_text(phase.label());
-        let _ = self.item.set_enabled(phase.enabled());
+        self.show_phase(&phase);
         *self.phase.lock().unwrap() = phase;
     }
 
@@ -191,9 +262,16 @@ impl Updates {
         }
         let previous = std::mem::replace(&mut *phase, next.clone());
         drop(phase);
-        let _ = self.item.set_text(next.label());
-        let _ = self.item.set_enabled(next.enabled());
+        self.show_phase(&next);
         Some(previous)
+    }
+
+    fn show_phase(&self, phase: &Phase) {
+        let _ = self.item.set_text(phase.label());
+        let _ = self.item.set_enabled(phase.enabled());
+        let _ = self
+            .app
+            .emit("compass://updates", UpdateStatus::from(phase));
     }
 
     fn updater(&self, app: &AppHandle) -> anyhow::Result<Updater> {

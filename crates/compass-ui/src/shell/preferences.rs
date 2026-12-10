@@ -1,0 +1,393 @@
+use super::commands::Bar;
+use super::tray::{autostart, open_settings};
+use super::window::toggle;
+use super::{notify, Appearance, SettingsFile};
+use crate::actions;
+use crate::search::LiveOptions;
+use crate::settings::editor::{Editor, Host, View};
+use crate::settings::{self, Edit, Field, Settings, Theme};
+use crate::update::{UpdateStatus, Updates};
+use compass_core::Severity;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
+use tauri::menu::MenuItem;
+use tauri::{AppHandle, Emitter, Manager, State, Wry};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
+
+pub(super) struct HotkeyGate {
+    accepted: Mutex<Option<(u32, String)>>,
+    hide_epoch: AtomicU64,
+    recording_epoch: AtomicU64,
+}
+
+impl Default for HotkeyGate {
+    fn default() -> Self {
+        Self {
+            accepted: Mutex::new(None),
+            hide_epoch: AtomicU64::new(1),
+            recording_epoch: AtomicU64::new(0),
+        }
+    }
+}
+
+impl HotkeyGate {
+    pub(super) fn accept(&self, id: u32, hotkey: &str) {
+        *self.accepted.lock().unwrap_or_else(|lock| lock.into_inner()) = Some((id, hotkey.to_owned()));
+    }
+
+    fn accepted(&self) -> Option<(u32, String)> {
+        self.accepted
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner())
+            .clone()
+    }
+
+    pub(super) fn hidden(&self) {
+        self.hide_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn epoch(&self) -> u64 {
+        self.hide_epoch.load(Ordering::SeqCst)
+    }
+
+    fn recording(&self) -> bool {
+        let epoch = self.recording_epoch.load(Ordering::SeqCst);
+        epoch != 0 && epoch == self.epoch()
+    }
+}
+
+pub(super) struct TrayItems {
+    pub(super) show: MenuItem<Wry>,
+    pub(super) clear_history: MenuItem<Wry>,
+}
+
+pub(super) fn parse_shortcut(hotkey: &str) -> Result<Shortcut, String> {
+    settings::hotkey_for_parser(hotkey)
+        .parse::<Shortcut>()
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn on_hotkey(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
+    if event.state != ShortcutState::Pressed {
+        return;
+    }
+    let gate = app.state::<HotkeyGate>();
+    let Some((id, hotkey)) = gate.accepted() else {
+        return;
+    };
+    if shortcut.id() != id {
+        return;
+    }
+    let visible = app
+        .get_webview_window("main")
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
+    if visible && gate.recording() {
+        let _ = app.emit("compass://hotkey-recorded", hotkey);
+        return;
+    }
+    toggle(app);
+}
+
+struct ShellHost {
+    app: AppHandle,
+    path: PathBuf,
+}
+
+impl ShellHost {
+    fn set_theme(&self, theme: Theme) {
+        let Some(window) = self.app.get_webview_window("main") else {
+            return;
+        };
+        let appearance = {
+            let state = self.app.state::<Mutex<Appearance>>();
+            let mut appearance = state.lock().unwrap_or_else(|lock| lock.into_inner());
+            appearance.theme = theme.forced();
+            *appearance
+        };
+        let _ = window.set_theme(match theme {
+            Theme::System => None,
+            Theme::Light => Some(tauri::Theme::Light),
+            Theme::Dark => Some(tauri::Theme::Dark),
+        });
+        let _ = window.emit("compass://appearance", appearance);
+    }
+
+    fn update_options(&self, change: impl FnOnce(&mut crate::search::Options)) {
+        if let Some(generation) = self.app.state::<Arc<LiveOptions>>().update(change) {
+            let _ = self.app.emit("compass://options", generation);
+        }
+    }
+}
+
+impl Host for ShellHost {
+    fn read(&mut self) -> Result<Option<String>, String> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn write(&mut self, settings: &Settings) -> Result<(), String> {
+        settings::write(&self.path, settings).map_err(|error| format!("{error:#}"))?;
+        self.app.state::<SettingsFile>().remember(settings);
+        Ok(())
+    }
+
+    fn apply(&mut self, field: Field, settings: &Settings) -> Result<(), String> {
+        match field {
+            Field::Hotkey => {}
+            Field::Theme => self.set_theme(settings.theme),
+            Field::Limit => self.update_options(|options| options.limit = settings.limit),
+            Field::Fuzzy => self.update_options(|options| options.fuzzy = settings.fuzzy),
+            Field::Autostart => autostart(settings.autostart)?,
+            Field::History => {
+                if let Some(problem) = self.app.state::<Bar>().set_history(settings.history) {
+                    notify(&self.app, Severity::Warning, None, &problem);
+                }
+                let _ = self
+                    .app
+                    .state::<TrayItems>()
+                    .clear_history
+                    .set_enabled(settings.history);
+            }
+            Field::Updates => self.app.state::<Updates>().set_automatic(settings.updates),
+        }
+        compass_log::info(&format!("settings: {field:?} applied"));
+        Ok(())
+    }
+
+    fn preview_theme(&mut self, theme: Theme) {
+        self.set_theme(theme);
+    }
+
+    fn shortcut(&self, hotkey: &str) -> Result<u32, String> {
+        parse_shortcut(hotkey).map(|shortcut| shortcut.id())
+    }
+
+    fn register(&mut self, hotkey: &str) -> Result<(), String> {
+        let shortcut = parse_shortcut(hotkey)?;
+        self.app
+            .global_shortcut()
+            .on_shortcut(shortcut, on_hotkey)
+            .map_err(|error| error.to_string())
+    }
+
+    fn unregister(&mut self, hotkey: &str) -> Result<(), String> {
+        let shortcut = parse_shortcut(hotkey)?;
+        self.app
+            .global_shortcut()
+            .unregister(shortcut)
+            .map_err(|error| error.to_string())
+    }
+
+    fn publish(&mut self, hotkey: &str) {
+        if let Ok(shortcut) = parse_shortcut(hotkey) {
+            self.app.state::<HotkeyGate>().accept(shortcut.id(), hotkey);
+        }
+        compass_log::info(&format!("hotkey {hotkey} registered"));
+        let _ = self
+            .app
+            .state::<TrayItems>()
+            .show
+            .set_accelerator(Some(hotkey));
+        if let Some(tray) = self.app.tray_by_id("compass") {
+            let _ = tray.set_tooltip(Some(format!("Compass ({hotkey})")));
+        }
+    }
+
+    fn notify(&mut self, message: &str) {
+        notify(&self.app, Severity::Warning, None, message);
+    }
+}
+
+type Reply<T> = SyncSender<T>;
+
+enum Message {
+    Open(Reply<View>),
+    Edit(u64, Edit, Reply<Option<View>>),
+    Commit(u64, Reply<Option<View>>),
+    Record(u64, bool, Reply<bool>),
+    SetHotkey(u64, String, Reply<Option<View>>),
+    Hide,
+}
+
+pub(super) struct SettingsWorker {
+    sender: Mutex<Sender<Message>>,
+}
+
+impl SettingsWorker {
+    pub(super) fn start(
+        app: &AppHandle,
+        path: PathBuf,
+        settings: Settings,
+        active: Option<String>,
+        installed: bool,
+    ) -> std::io::Result<Self> {
+        let (sender, messages) = mpsc::channel::<Message>();
+        let mut host = ShellHost {
+            app: app.clone(),
+            path,
+        };
+        let mut editor = Editor::new(settings, active, installed);
+        std::thread::Builder::new()
+            .name("compass-settings".into())
+            .spawn(move || {
+                let mut session_epoch = 0;
+                for message in messages {
+                    handle(&mut editor, &mut host, &mut session_epoch, message);
+                }
+            })?;
+        Ok(Self {
+            sender: Mutex::new(sender),
+        })
+    }
+
+    pub(super) fn hidden(&self) {
+        self.send(Message::Hide);
+    }
+
+    fn send(&self, message: Message) -> bool {
+        self.sender
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner())
+            .send(message)
+            .is_ok()
+    }
+
+    async fn ask<T: Send + 'static>(
+        &self,
+        message: impl FnOnce(Reply<T>) -> Message,
+    ) -> Result<T, String> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        if !self.send(message(reply)) {
+            return Err("the settings are unavailable".into());
+        }
+        tauri::async_runtime::spawn_blocking(move || answer.recv())
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|_| "the settings are unavailable".into())
+    }
+}
+
+fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, message: Message) {
+    let app = host.app.clone();
+    let gate = app.state::<HotkeyGate>();
+    match message {
+        Message::Open(reply) => {
+            *session_epoch = gate.epoch();
+            let _ = reply.send(editor.open(host));
+        }
+        Message::Edit(session, edit, reply) => {
+            let _ = reply.send(editor.edit(host, session, edit));
+        }
+        Message::Commit(session, reply) => {
+            let _ = reply.send(editor.commit(host, session));
+        }
+        Message::Record(session, on, reply) => {
+            let allowed = on && editor.may_record(session);
+            gate.recording_epoch
+                .store(if allowed { *session_epoch } else { 0 }, Ordering::SeqCst);
+            let _ = reply.send(allowed);
+        }
+        Message::SetHotkey(session, hotkey, reply) => {
+            gate.recording_epoch.store(0, Ordering::SeqCst);
+            let _ = reply.send(editor.set_hotkey(host, session, &hotkey));
+        }
+        Message::Hide => {
+            gate.recording_epoch.store(0, Ordering::SeqCst);
+            editor.hide(host);
+        }
+    }
+}
+
+const STALE: &str = "stale";
+
+#[tauri::command]
+pub(super) async fn settings_open(worker: State<'_, SettingsWorker>) -> Result<View, String> {
+    worker.ask(Message::Open).await
+}
+
+#[tauri::command]
+pub(super) async fn settings_edit(
+    worker: State<'_, SettingsWorker>,
+    session: u64,
+    edit: Edit,
+) -> Result<View, String> {
+    worker
+        .ask(|reply| Message::Edit(session, edit, reply))
+        .await?
+        .ok_or_else(|| STALE.into())
+}
+
+#[tauri::command]
+pub(super) async fn settings_commit(
+    worker: State<'_, SettingsWorker>,
+    session: u64,
+) -> Result<View, String> {
+    worker
+        .ask(|reply| Message::Commit(session, reply))
+        .await?
+        .ok_or_else(|| STALE.into())
+}
+
+#[tauri::command]
+pub(super) async fn settings_record(
+    worker: State<'_, SettingsWorker>,
+    session: u64,
+    on: bool,
+) -> Result<bool, String> {
+    worker.ask(|reply| Message::Record(session, on, reply)).await
+}
+
+#[tauri::command]
+pub(super) async fn settings_set_hotkey(
+    worker: State<'_, SettingsWorker>,
+    session: u64,
+    hotkey: String,
+) -> Result<View, String> {
+    worker
+        .ask(|reply| Message::SetHotkey(session, hotkey, reply))
+        .await?
+        .ok_or_else(|| STALE.into())
+}
+
+#[tauri::command]
+pub(super) fn clear_history(app: AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || app.state::<Bar>().clear_history());
+}
+
+#[tauri::command]
+pub(super) fn check_updates(app: AppHandle) {
+    Updates::check_now(&app);
+}
+
+#[tauri::command]
+pub(super) fn update_status(updates: State<'_, Updates>) -> UpdateStatus {
+    updates.status()
+}
+
+#[tauri::command]
+pub(super) fn open_settings_file(app: AppHandle) {
+    open_settings(&app);
+}
+
+#[tauri::command]
+pub(super) async fn open_log_folder() -> Result<(), String> {
+    let log = std::env::var_os("LOCALAPPDATA")
+        .map(|local| {
+            PathBuf::from(local)
+                .join("Compass")
+                .join("logs")
+                .join("compass-ui.log")
+        })
+        .ok_or("LOCALAPPDATA is not set")?;
+    let path = log.to_string_lossy().into_owned();
+    tauri::async_runtime::spawn_blocking(move || actions::reveal(&path))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("{error:#}"))
+}

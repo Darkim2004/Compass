@@ -113,6 +113,7 @@ fn failures_are_told_apart_by_type_whatever_their_text() {
 fn a_reply_is_one_flat_object_tagged_with_its_status() {
     let reply = SearchReply {
         seq: 7,
+        generation: 2,
         outcome: Outcome::Ok {
             entries: vec![Row {
                 path: r"C:\a\b.txt".into(),
@@ -132,6 +133,7 @@ fn a_reply_is_one_flat_object_tagged_with_its_status() {
         serde_json::to_value(&reply).unwrap(),
         serde_json::json!({
             "seq": 7,
+            "generation": 2,
             "status": "ok",
             "entries": [{
                 "path": r"C:\a\b.txt", "name": "b.txt", "is_dir": false,
@@ -148,22 +150,24 @@ fn a_reply_is_one_flat_object_tagged_with_its_status() {
     );
     let reply = SearchReply {
         seq: 8,
+        generation: 0,
         outcome: Outcome::not_running("no pipe".into()),
     };
     assert_eq!(
         serde_json::to_value(&reply).unwrap(),
         serde_json::json!({
-            "seq": 8, "status": "not_running", "message": "no pipe",
+            "seq": 8, "generation": 0, "status": "not_running", "message": "no pipe",
             "severity": "fatal", "code": "service.not_running"
         })
     );
     let reply = SearchReply {
         seq: 9,
+        generation: 0,
         outcome: Outcome::Empty,
     };
     assert_eq!(
         serde_json::to_value(&reply).unwrap(),
-        serde_json::json!({ "seq": 9, "status": "empty" })
+        serde_json::json!({ "seq": 9, "generation": 0, "status": "empty" })
     );
 }
 
@@ -401,6 +405,7 @@ fn held() -> Held {
                     started.send(text.clone()).unwrap();
                     Answer::Search(SearchReply {
                         seq,
+                        generation: 0,
                         outcome: Outcome::invalid(text),
                     })
                 }
@@ -555,5 +560,27 @@ fn a_service_reply_is_one_flat_object_tagged_with_its_state() {
             "seq": 5, "state": "down", "severity": "fatal",
             "code": "service.not_responding", "message": "late"
         })
+    );
+}
+
+#[test]
+fn live_options_count_a_generation_only_for_a_change() {
+    let live = LiveOptions::new(Options {
+        limit: 50,
+        fuzzy: true,
+    });
+    assert_eq!(live.get().1, 0);
+    assert_eq!(live.update(|options| options.limit = 50), None);
+    assert_eq!(live.update(|options| options.limit = 10), Some(1));
+    assert_eq!(live.update(|options| options.fuzzy = false), Some(2));
+    assert_eq!(
+        live.get(),
+        (
+            Options {
+                limit: 10,
+                fuzzy: false
+            },
+            2
+        )
     );
 }

@@ -229,14 +229,43 @@ impl Outcome {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SearchReply {
     pub seq: u64,
+    pub generation: u64,
     #[serde(flatten)]
     pub outcome: Outcome,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     pub limit: usize,
     pub fuzzy: bool,
+}
+
+pub struct LiveOptions {
+    current: Mutex<(Options, u64)>,
+}
+
+impl LiveOptions {
+    pub fn new(options: Options) -> Self {
+        Self {
+            current: Mutex::new((options, 0)),
+        }
+    }
+
+    pub fn get(&self) -> (Options, u64) {
+        *self.current.lock().unwrap_or_else(|lock| lock.into_inner())
+    }
+
+    pub fn update(&self, change: impl FnOnce(&mut Options)) -> Option<u64> {
+        let mut current = self.current.lock().unwrap_or_else(|lock| lock.into_inner());
+        let (options, generation) = &mut *current;
+        let before = *options;
+        change(options);
+        if *options == before {
+            return None;
+        }
+        *generation += 1;
+        Some(*generation)
+    }
 }
 
 pub fn home() -> Option<String> {
@@ -449,17 +478,21 @@ pub struct Searcher {
 
 impl Searcher {
     pub fn start(
-        options: Options,
+        options: Arc<LiveOptions>,
         catalog: impl Fn() -> Arc<Catalog> + Send + 'static,
         deliver: impl Fn(Answer) + Send + 'static,
     ) -> std::io::Result<Self> {
         let mut service = ServiceLog::default();
         Self::with(
             move |job| match job {
-                Job::Search { seq, text, settled } => Answer::Search(SearchReply {
-                    seq,
-                    outcome: run(&text, settled, options, &catalog(), &mut service),
-                }),
+                Job::Search { seq, text, settled } => {
+                    let (options, generation) = options.get();
+                    Answer::Search(SearchReply {
+                        seq,
+                        generation,
+                        outcome: run(&text, settled, options, &catalog(), &mut service),
+                    })
+                }
                 Job::Probe { seq } => Answer::Service(probe(seq, &mut service)),
             },
             deliver,

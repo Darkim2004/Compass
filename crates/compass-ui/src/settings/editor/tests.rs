@@ -1,0 +1,340 @@
+use super::*;
+use crate::settings::Settings;
+
+#[derive(Default)]
+struct Fake {
+    file: Option<String>,
+    unreadable: bool,
+    write_fails: bool,
+    writes: usize,
+    applied: Vec<Field>,
+    apply_fails: Vec<Field>,
+    previews: Vec<Theme>,
+    registered: Vec<String>,
+    register_fails: Vec<String>,
+    unregister_fails: Vec<String>,
+    published: Vec<String>,
+    notes: Vec<String>,
+}
+
+fn identity(hotkey: &str) -> Result<u32, String> {
+    let mut parts: Vec<String> = hotkey
+        .split('+')
+        .map(|part| part.trim().to_ascii_lowercase())
+        .collect();
+    if parts.iter().any(|part| part.is_empty() || part == "bad") {
+        return Err("unknown key".into());
+    }
+    let key = parts.pop().unwrap_or_default();
+    parts.sort();
+    parts.push(key);
+    Ok(parts
+        .join("+")
+        .bytes()
+        .fold(2_166_136_261u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(16_777_619)))
+}
+
+impl Host for Fake {
+    fn read(&mut self) -> Result<Option<String>, String> {
+        if self.unreadable {
+            return Err("locked".into());
+        }
+        Ok(self.file.clone())
+    }
+
+    fn write(&mut self, settings: &Settings) -> Result<(), String> {
+        if self.write_fails {
+            return Err("disk full".into());
+        }
+        self.writes += 1;
+        self.file = Some(serde_json::to_string(settings).unwrap());
+        Ok(())
+    }
+
+    fn apply(&mut self, field: Field, _settings: &Settings) -> Result<(), String> {
+        if self.apply_fails.contains(&field) {
+            return Err("refused".into());
+        }
+        self.applied.push(field);
+        Ok(())
+    }
+
+    fn preview_theme(&mut self, theme: Theme) {
+        self.previews.push(theme);
+    }
+
+    fn shortcut(&self, hotkey: &str) -> Result<u32, String> {
+        identity(hotkey)
+    }
+
+    fn register(&mut self, hotkey: &str) -> Result<(), String> {
+        if self.register_fails.iter().any(|taken| taken == hotkey) {
+            return Err("taken".into());
+        }
+        self.registered.push(hotkey.to_owned());
+        Ok(())
+    }
+
+    fn unregister(&mut self, hotkey: &str) -> Result<(), String> {
+        if self.unregister_fails.iter().any(|stuck| stuck == hotkey) {
+            return Err("stuck".into());
+        }
+        self.registered.retain(|registered| registered != hotkey);
+        Ok(())
+    }
+
+    fn publish(&mut self, hotkey: &str) {
+        self.published.push(hotkey.to_owned());
+    }
+
+    fn notify(&mut self, message: &str) {
+        self.notes.push(message.to_owned());
+    }
+}
+
+fn stored(host: &Fake) -> Settings {
+    serde_json::from_str(host.file.as_deref().unwrap()).unwrap()
+}
+
+fn started() -> (Editor, Fake) {
+    let settings = Settings::default();
+    let host = Fake {
+        file: Some(serde_json::to_string(&settings).unwrap()),
+        registered: vec![settings.hotkey.clone()],
+        ..Fake::default()
+    };
+    (Editor::new(settings.clone(), Some(settings.hotkey), true), host)
+}
+
+#[test]
+fn an_edit_is_written_and_applied_only_when_the_page_is_left() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    let view = editor.edit(&mut host, session, Edit::Fuzzy(false)).unwrap();
+    assert!(!view.settings.fuzzy);
+    assert_eq!((host.writes, host.applied.len()), (0, 0));
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(host.writes, 1);
+    assert!(!stored(&host).fuzzy);
+    assert_eq!(host.applied, [Field::Fuzzy]);
+}
+
+#[test]
+fn a_hide_commits_the_draft_and_a_trailing_edit_of_that_session_is_committed_at_once() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    editor.hide(&mut host);
+    assert_eq!(stored(&host).limit, 25);
+    assert!(!editor.may_record(session));
+    editor.edit(&mut host, session, Edit::History(false)).unwrap();
+    assert!(!stored(&host).history);
+    assert_eq!(host.applied, [Field::Limit, Field::History]);
+}
+
+#[test]
+fn an_edit_of_an_older_session_is_refused_and_the_new_one_wins() {
+    let (mut editor, mut host) = started();
+    let old = editor.open(&mut host).session;
+    editor.hide(&mut host);
+    let new = editor.open(&mut host).session;
+    editor.edit(&mut host, new, Edit::Theme(Theme::Light)).unwrap();
+    assert!(editor.edit(&mut host, old, Edit::Theme(Theme::Dark)).is_none());
+    assert!(editor.commit(&mut host, old).is_none());
+    assert!(editor.set_hotkey(&mut host, old, "Ctrl+K").is_none());
+    editor.commit(&mut host, new).unwrap();
+    assert_eq!(stored(&host).theme, Theme::Light);
+    assert_eq!(host.previews, [Theme::Light]);
+}
+
+#[test]
+fn a_failed_save_stays_pending_and_is_written_by_the_next_save() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    host.write_fails = true;
+    let view = editor.commit(&mut host, session).unwrap();
+    assert_eq!(view.unsaved, [Field::Limit]);
+    assert!(view.problem.unwrap().contains("Not saved"));
+    assert_eq!(view.settings.limit, 25);
+    assert!(host.applied.is_empty());
+    host.write_fails = false;
+    editor.edit(&mut host, session, Edit::Fuzzy(false)).unwrap();
+    let view = editor.commit(&mut host, session).unwrap();
+    assert_eq!((stored(&host).limit, stored(&host).fuzzy), (25, false));
+    assert!(view.unsaved.is_empty() && view.problem.is_none());
+    assert_eq!(host.applied, [Field::Limit, Field::Fuzzy]);
+}
+
+#[test]
+fn a_pending_edit_wins_over_a_hand_edit_of_the_same_field() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    host.write_fails = true;
+    editor.hide(&mut host);
+    assert_eq!(host.notes.len(), 1);
+    host.write_fails = false;
+    host.file = Some(r#"{ "limit": 80, "fuzzy": false }"#.into());
+    editor.open(&mut host);
+    let file = stored(&host);
+    assert_eq!((file.limit, file.fuzzy), (25, false));
+}
+
+#[test]
+fn a_failed_save_on_hide_returns_the_window_to_the_theme_in_effect() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Theme(Theme::Dark)).unwrap();
+    host.write_fails = true;
+    editor.hide(&mut host);
+    assert_eq!(host.previews, [Theme::Dark, Theme::System]);
+    assert!(host.notes[0].contains("disk full"));
+}
+
+#[test]
+fn an_unreadable_file_writes_nothing_and_keeps_the_settings_in_effect() {
+    let (mut editor, mut host) = started();
+    host.file = Some("{ not json".into());
+    let view = editor.open(&mut host);
+    assert!(view.problem.unwrap().contains("not valid"));
+    assert_eq!(view.settings, Settings::default());
+    editor.edit(&mut host, view.session, Edit::Fuzzy(false)).unwrap();
+    let view = editor.commit(&mut host, view.session).unwrap();
+    assert_eq!(host.file.as_deref(), Some("{ not json"));
+    assert_eq!(view.unsaved, [Field::Fuzzy]);
+    assert!(host.applied.is_empty());
+    host.unreadable = true;
+    let view = editor.open(&mut host);
+    assert!(view.problem.unwrap().contains("Cannot read"));
+}
+
+#[test]
+fn opening_applies_a_hand_edit_and_an_invalid_field_keeps_its_value_in_effect() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(30)).unwrap();
+    editor.hide(&mut host);
+    host.applied.clear();
+    host.file = Some(r#"{ "theme": "dark", "limit": "many" }"#.into());
+    let view = editor.open(&mut host);
+    assert_eq!(view.settings.theme, Theme::Dark);
+    assert_eq!(view.settings.limit, 30);
+    assert!(view.problem.unwrap().contains("limit"));
+    assert_eq!(host.applied, [Field::Theme]);
+    assert_eq!(host.writes, 1);
+}
+
+#[test]
+fn a_missing_file_is_written_again() {
+    let (mut editor, mut host) = started();
+    host.file = None;
+    editor.open(&mut host);
+    assert_eq!(stored(&host), Settings::default());
+}
+
+#[test]
+fn a_field_that_fails_to_apply_is_retried() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Autostart(false)).unwrap();
+    host.apply_fails = vec![Field::Autostart];
+    let view = editor.commit(&mut host, session).unwrap();
+    assert!(!stored(&host).autostart);
+    assert_eq!(view.errors[0].field, Field::Autostart);
+    host.apply_fails.clear();
+    let view = editor.commit(&mut host, session).unwrap();
+    assert!(view.errors.is_empty());
+    assert_eq!(host.applied, [Field::Autostart]);
+}
+
+#[test]
+fn a_new_hotkey_is_registered_before_the_old_one_is_released() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    let view = editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
+    assert_eq!(view.active_hotkey.as_deref(), Some("Ctrl+K"));
+    assert_eq!(host.registered, ["Ctrl+K"]);
+    assert_eq!(host.published, ["Ctrl+K"]);
+    assert_eq!(stored(&host).hotkey, "Ctrl+K");
+}
+
+#[test]
+fn the_same_hotkey_registers_nothing_and_repairs_the_file() {
+    let (mut editor, mut host) = started();
+    host.file = Some(r#"{ "hotkey": "Ctrl+K" }"#.into());
+    host.register_fails = vec!["Ctrl+K".into()];
+    let view = editor.open(&mut host);
+    assert!(view.hotkey_error.unwrap().contains("Alt+Space is active"));
+    let view = editor.set_hotkey(&mut host, view.session, "alt+SPACE").unwrap();
+    assert!(view.hotkey_error.is_none());
+    assert_eq!(host.registered, ["Alt+Space"]);
+    assert!(host.published.is_empty());
+    assert_eq!(stored(&host).hotkey, "alt+SPACE");
+}
+
+#[test]
+fn a_refused_hotkey_keeps_the_old_one() {
+    let (mut editor, mut host) = started();
+    host.register_fails = vec!["Ctrl+K".into()];
+    let session = editor.open(&mut host).session;
+    let view = editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
+    assert!(view.hotkey_error.unwrap().contains("not available"));
+    assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
+    assert_eq!(stored(&host).hotkey, "Alt+Space");
+    let view = editor.set_hotkey(&mut host, session, "Ctrl+bad").unwrap();
+    assert!(view.hotkey_error.unwrap().contains("not a shortcut"));
+}
+
+#[test]
+fn a_hotkey_that_cannot_be_saved_is_released_or_kept_for_cleanup() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    host.write_fails = true;
+    let view = editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
+    assert!(view.hotkey_error.unwrap().contains("cannot save"));
+    assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
+    assert_eq!(host.registered, ["Alt+Space"]);
+    host.unregister_fails = vec!["Ctrl+J".into()];
+    editor.set_hotkey(&mut host, session, "Ctrl+J").unwrap();
+    assert_eq!(host.registered, ["Alt+Space", "Ctrl+J"]);
+    host.unregister_fails.clear();
+    editor.hide(&mut host);
+    assert_eq!(host.registered, ["Alt+Space"]);
+    assert!(host.published.is_empty());
+}
+
+#[test]
+fn an_old_hotkey_that_cannot_be_released_is_retried() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    host.unregister_fails = vec!["Alt+Space".into()];
+    editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
+    assert_eq!(host.registered, ["Alt+Space", "Ctrl+K"]);
+    host.unregister_fails.clear();
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(host.registered, ["Ctrl+K"]);
+}
+
+#[test]
+fn recording_is_allowed_only_in_the_open_latest_session() {
+    let (mut editor, mut host) = started();
+    assert!(!editor.may_record(0));
+    let session = editor.open(&mut host).session;
+    assert!(editor.may_record(session));
+    editor.hide(&mut host);
+    assert!(!editor.may_record(session));
+    let next = editor.open(&mut host).session;
+    assert!(!editor.may_record(session) && editor.may_record(next));
+}
+
+#[test]
+fn views_carry_a_growing_revision() {
+    let (mut editor, mut host) = started();
+    let first = editor.open(&mut host);
+    let second = editor
+        .edit(&mut host, first.session, Edit::Updates(false))
+        .unwrap();
+    assert!(second.revision > first.revision);
+    assert_eq!(second.version, env!("CARGO_PKG_VERSION"));
+}

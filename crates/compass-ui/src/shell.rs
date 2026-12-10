@@ -1,7 +1,7 @@
 use crate::catalog::discover::CatalogHandle;
 use crate::layout;
 use crate::resize;
-use crate::search::{Answer, Options, Searcher};
+use crate::search::{Answer, LiveOptions, Options, Searcher};
 use crate::settings::{self, Settings};
 use crate::shell_icon::Icons;
 use crate::update::Updates;
@@ -13,11 +13,13 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
 mod commands;
+mod preferences;
 mod tray;
 mod window;
 
 use commands::Bar;
-use tray::{register_hotkey, sync_autostart, tray};
+use preferences::{HotkeyGate, SettingsWorker};
+use tray::{is_installed_copy, register_hotkey, sync_autostart, tray};
 use window::{
     create_window, forbid_resizing, hide_window, remove_border, show, Geometry, WindowView,
 };
@@ -35,14 +37,31 @@ struct Appearance {
 }
 
 #[cfg(test)]
-pub(crate) fn payload_declarations(config: &ts_rs::Config) -> [String; 2] {
+pub(crate) fn payload_declarations(config: &ts_rs::Config) -> [String; 3] {
     use ts_rs::TS;
-    [Appearance::decl(config), WindowView::decl(config)]
+    [
+        Appearance::decl(config),
+        WindowView::decl(config),
+        crate::update::UpdateStatus::decl(config),
+    ]
 }
 
 struct SettingsFile {
     path: std::path::PathBuf,
-    settings: Settings,
+    saved: Mutex<Settings>,
+}
+
+impl SettingsFile {
+    fn saved(&self) -> Settings {
+        self.saved
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner())
+            .clone()
+    }
+
+    fn remember(&self, settings: &Settings) {
+        *self.saved.lock().unwrap_or_else(|lock| lock.into_inner()) = settings.clone();
+    }
 }
 
 pub(crate) fn notify(app: &AppHandle, severity: Severity, code: Option<&str>, message: &str) {
@@ -100,7 +119,16 @@ pub fn run() {
             commands::open,
             commands::reveal,
             commands::copy_path,
-            commands::open_settings_file
+            preferences::open_settings_file,
+            preferences::settings_open,
+            preferences::settings_edit,
+            preferences::settings_commit,
+            preferences::settings_record,
+            preferences::settings_set_hotkey,
+            preferences::clear_history,
+            preferences::check_updates,
+            preferences::update_status,
+            preferences::open_log_folder
         ])
         .on_window_event(move |window, event| match event {
             WindowEvent::Focused(false) if !stay_open => hide_window(window.app_handle()),
@@ -134,20 +162,26 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     compass_log::info(&format!("settings read from {}", file.display()));
     let mut notices: Vec<String> = settings_problem.into_iter().collect();
     app.manage(SettingsFile {
-        path: file,
-        settings: settings.clone(),
+        path: file.clone(),
+        saved: Mutex::new(settings.clone()),
     });
+    app.manage(HotkeyGate::default());
 
     app.manage(Mutex::new(Geometry {
         view: WindowView::Bar,
         expanded_height: layout::expanded_height(layout::MAX_ROWS),
         alert_height: layout::ALERT_HEIGHT,
     }));
-    let options = Options {
+    let options = Arc::new(LiveOptions::new(Options {
         limit: settings.limit,
         fuzzy: settings.fuzzy,
-    };
-    app.manage(Bar::start(options, settings.history, &mut notices));
+    }));
+    app.manage(Arc::clone(&options));
+    app.manage(Bar::start(
+        Arc::clone(&options),
+        settings.history,
+        &mut notices,
+    ));
 
     let window = create_window(app, &mut notices)?;
     let catalog = match CatalogHandle::start() {
@@ -162,7 +196,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     };
     let page = window.clone();
     match Searcher::start(
-        options,
+        Arc::clone(&options),
         move || {
             catalog
                 .as_ref()
@@ -207,7 +241,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         settings::Theme::Light => Some(tauri::Theme::Light),
         settings::Theme::Dark => Some(tauri::Theme::Dark),
     })?;
-    app.manage(appearance);
+    app.manage(Mutex::new(appearance));
     let _ = window.emit("compass://appearance", appearance);
 
     let (active, failures) = register_hotkey(app, &settings.hotkey);
@@ -229,6 +263,12 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     tray(app, active.as_deref(), &settings)?;
     sync_autostart(&settings, &mut notices);
     Updates::start(app);
+    match SettingsWorker::start(app, file, settings, active, is_installed_copy()) {
+        Ok(worker) => {
+            app.manage(worker);
+        }
+        Err(error) => notices.push(format!("the settings cannot be changed here: {error}")),
+    }
 
     if !notices.is_empty() {
         notify(app, Severity::Warning, None, &notices.join("\n"));

@@ -7,7 +7,7 @@ export type Condition = { severity: Severity, code: string, message: string, pat
 
 export type Entry = { path: string, name: string, is_dir: boolean, attributes: number, modified: number | null, app?: boolean, };
 
-export type SearchReply = { seq: number, } & ({ "status": "ok", entries: Array<Entry>, complete: boolean, warnings: Array<string>, indexing: boolean, conditions: Array<Condition>, } | { "status": "empty" } | { "status": "invalid", message: string, severity: Severity, code: string, } | { "status": "not_running", message: string, severity: Severity, code: string, } | { "status": "not_responding", message: string, severity: Severity, code: string, } | { "status": "failed", message: string, severity: Severity, code: string, });
+export type SearchReply = { seq: number, generation: number, } & ({ "status": "ok", entries: Array<Entry>, complete: boolean, warnings: Array<string>, indexing: boolean, conditions: Array<Condition>, } | { "status": "empty" } | { "status": "invalid", message: string, severity: Severity, code: string, } | { "status": "not_running", message: string, severity: Severity, code: string, } | { "status": "not_responding", message: string, severity: Severity, code: string, } | { "status": "failed", message: string, severity: Severity, code: string, });
 
 export type ServiceProbe = { seq: number, } & ({ "state": "ok" } | { "state": "down", severity: Severity, code: string, message: string, });
 
@@ -19,4 +19,18 @@ export type ForcedTheme = "light" | "dark";
 
 export type Appearance = { theme: ForcedTheme | null, backdrop: boolean, };
 
-export type WindowView = "bar" | "results" | "alert";
+export type WindowView = "bar" | "results" | "settings" | "alert";
+
+export type Theme = "system" | "light" | "dark";
+
+export type Settings = { hotkey: string, theme: Theme, limit: number, autostart: boolean, fuzzy: boolean, history: boolean, updates: boolean, };
+
+export type Field = "hotkey" | "theme" | "limit" | "autostart" | "fuzzy" | "history" | "updates";
+
+export type Edit = { "field": "theme", "value": Theme } | { "field": "limit", "value": number } | { "field": "autostart", "value": boolean } | { "field": "fuzzy", "value": boolean } | { "field": "history", "value": boolean } | { "field": "updates", "value": boolean };
+
+export type FieldError = { field: Field, message: string, };
+
+export type SettingsView = { session: number, revision: number, settings: Settings, active_hotkey: string | null, hotkey_error: string | null, unsaved: Array<Field>, errors: Array<FieldError>, problem: string | null, installed: boolean, version: string, };
+
+export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "downloading", "version": string } | { "state": "ready", "version": string } | { "state": "available", "version": string } | { "state": "installing", "version": string };

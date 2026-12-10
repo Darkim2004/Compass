@@ -1,3 +1,4 @@
+use super::preferences::{HotkeyGate, SettingsWorker};
 use crate::catalog::discover::CatalogHandle;
 use crate::fade;
 use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
@@ -24,6 +25,7 @@ const NO_GPU_ARGUMENTS: &str = "--disable-gpu";
 pub(super) enum WindowView {
     Bar,
     Results,
+    Settings,
     Alert,
 }
 
@@ -37,7 +39,7 @@ impl Geometry {
     fn height(&self) -> f64 {
         match self.view {
             WindowView::Bar => BAR_HEIGHT,
-            WindowView::Results => self.expanded_height,
+            WindowView::Results | WindowView::Settings => self.expanded_height,
             WindowView::Alert => self.alert_height,
         }
     }
@@ -127,6 +129,10 @@ fn hide_now(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+    app.state::<HotkeyGate>().hidden();
+    if let Some(worker) = app.try_state::<SettingsWorker>() {
+        worker.hidden();
+    }
     fade::hide(&window);
     set_memory_target(&window, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
     let _ = window.emit("compass://hidden", ());
