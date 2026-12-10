@@ -122,40 +122,53 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
     return bad
   }
 
+  const near = (a, b) => Math.abs(a - b) <= 2
+  // At a resting height the window has arrived when three frames agree; short of one, a hold is within the same 2 px it is measured with.
+  const stopped = (g) => (resting(heights[g]) ? heights[g] === heights[g + 1] && heights[g] === heights[g + 2] : near(heights[g + 1], heights[g]) && near(heights[g + 2], heights[g]))
   const transitions = []
   const holds = []
+  const truncated = []
+  const measured = new Set()
   let f = 1
   while (f < frameCount - 3) {
-    if (Math.abs(heights[f] - heights[f - 1]) <= 2) {
+    if (near(heights[f], heights[f - 1])) {
       f++
       continue
     }
     const from = heights[f - 1]
     let end = f
+    const held = []
     for (;;) {
-      while (end < frameCount - 3 && !(heights[end] === heights[end + 1] && heights[end] === heights[end + 2])) end++
-      if (end >= frameCount - 3 || resting(heights[end])) break
+      while (end < frameCount - 3 && !stopped(end)) end++
+      if (resting(heights[end])) break
+      if (end >= frameCount - 3) {
+        truncated.push({ frame: f, height: heights[end] })
+        break
+      }
       // Short of the bar's or the expanded height, a short hold is a stall of this transition and a long one a problem.
       let still = end
-      while (still < frameCount - 1 && Math.abs(heights[still + 1] - heights[end]) <= 2) still++
+      while (still < frameCount - 1 && near(heights[still + 1], heights[end])) still++
       if (still - end + 1 > MAX_PAUSE || still + 1 >= frameCount - 3) {
         holds.push({ frame: end, height: heights[end], frames: still - end + 1 })
         break
       }
+      held.push([end, still])
       end = still + 1
     }
     const to = heights[end]
-    if (Math.abs(to - from) > px(40)) {
+    if (resting(to) && Math.abs(to - from) > px(40)) {
       const frames = []
       for (let g = f - 1; g <= end + 1; g++) {
         const h = heights[g]
         frames.push({ frame: g, height: h, unpainted: Math.max(0, h - painted(g, h)), barDisturbed: barDisturbed(g) })
+        measured.add(g)
       }
       const middle = frames.slice(1, -1)
+      const inHold = (g) => held.some(([first, last]) => g > first && g <= last)
       let stalls = 0
       for (let g = f + 1; g <= end; g++) {
         stalls += Math.max(0, Math.round((times[g] - times[g - 1]) / PERIOD) - 1)
-        if (heights[g] === heights[g - 1]) stalls++
+        if (heights[g] === heights[g - 1] || inHold(g)) stalls++
       }
       transitions.push({
         kind: to > from ? 'expand' : 'collapse',
@@ -178,7 +191,7 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
 
   const problems = []
   const backdropOrShadow = ([r, g, b]) => outside([r, g, b]) && g >= 60
-  // A window grown before its page painted shows one flat colour down to its edge in both columns, counted as unpainted above.
+  // A window grown before its page painted shows one flat colour down to its edge in both columns: counted as unpainted, in a transition only.
   const flatTo = (column, g, y, colour) => {
     let end = y
     while (end + 1 < heights[g] && close(column(g, end + 1), colour, 2)) end++
@@ -186,7 +199,7 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
   }
   const unpaintedBandEnd = (g, y) => {
     const colour = left(g, y)
-    if (isMatte(...colour) || !close(right(g, y), colour, 2) || (y > 0 && close(right(g, y - 1), colour, 2))) return -1
+    if (!measured.has(g) || isMatte(...colour) || !close(right(g, y), colour, 2) || (y > 0 && close(right(g, y - 1), colour, 2))) return -1
     const end = flatTo(left, g, y, colour)
     return end > y && end >= heights[g] - 2 && Math.abs(flatTo(right, g, y, colour) - end) <= px(EDGE_AGREEMENT) ? end : -1
   }
@@ -211,6 +224,9 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
   if (covered.bottom.length) problems.push(`the backdrop was not seen below the window in ${listed(covered.bottom)}`)
   if (covered.inside.length) problems.push(`backdrop green above the measured edge, so something covered the column, in ${listed(covered.inside)}`)
   if (covered.apart.length) problems.push(`the left and right columns disagree on the height in ${listed(covered.apart)}`)
+  for (const cut of truncated) {
+    problems.push(`the capture ended during a transition that started ${(times[cut.frame] - times[0]).toFixed(0)} ms into it, at ${cut.height} px`)
+  }
   for (const hold of holds) {
     problems.push(
       `the window held ${hold.frames} frames at ${hold.height} px, between the bar's ${barHeight} and the expanded ${tallHeight} px, ` +
@@ -263,22 +279,21 @@ function selfTest() {
   const COLLAPSING = 64
   const COLLAPSE_START = 61
   const COLLAPSE_END = 72
-  const pausedFor = (frames, at = COLLAPSING, height = heights[at]) => {
-    const list = [...heights]
-    list.splice(at, 0, ...Array(frames - 1).fill(height))
-    return analyse({
+  const analyseList = (list, expected = triggers) =>
+    analyse({
       rows,
       frameCount: list.length,
       times: list.map((_, f) => (f * 1000) / RATE),
       left: column((f) => list[f], none),
       right: column((f) => list[f], none),
-      triggers,
+      triggers: expected,
       px: (v) => v,
       rate: RATE,
     })
-  }
+  const inserted = (at, added) => [...heights.slice(0, at), ...added, ...heights.slice(at)]
+  const pausedFor = (frames, at = COLLAPSING, height = heights[at]) => analyseList(inserted(at, Array(frames - 1).fill(height)))
   const strip = (colour) => (f, y) => (f === EXPANDING && y >= 260 && y < 300 ? colour : undefined)
-  const unpainted = (from, to) => (f, y) => (f !== EXPANDING || y < from || y >= heights[f] ? undefined : y < to - 1 ? [0, 163, 0] : y === heights[f] - 1 ? [0, 147, 0] : undefined)
+  const unpainted = (from, to, frame = EXPANDING) => (f, y) => (f !== frame || y < from || y >= heights[f] ? undefined : y < to - 1 ? [0, 163, 0] : y === heights[f] - 1 ? [0, 147, 0] : undefined)
   const cases = [
     ['a clean capture', run(real, none), true],
     ['one frame of an expansion covered in black below the edge, the bottom still green', run(real, strip(BLACK)), false],
@@ -299,6 +314,9 @@ function selfTest() {
       run(real, (f, y) => (f === EXPANDING && y >= heights[f] - 60 && y < heights[f] - 3 ? [0, 100, 0] : undefined), none),
       false,
     ],
+    ['the captured band in both columns on a steady bar after the last collapse', run(real, unpainted(20, 56, heights.length - 5)), false],
+    ['a capture ending seven frames into a collapse', analyseList(heights.slice(0, COLLAPSE_START + 7), triggers.slice(0, 2)), false],
+    ['a collapse jittering between 213 and 212 px for ten frames', analyseList(inserted(COLLAPSE_START + 7, Array.from({ length: 9 }, (_, i) => (i % 2 ? 213 : 212)))), false],
     ['one green pixel in both columns on the last row checked', run(real, (f, y) => (f === EXPANDING && y === heights[f] - 4 ? [0, 163, 0] : undefined)), false],
     ['the same flat band in the backdrop colour', run(real, (f, y) => (f === EXPANDING && y >= heights[f] - 60 && y < heights[f] - 1 ? [0, 200, 0] : undefined)), false],
   ]
