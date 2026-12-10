@@ -118,7 +118,16 @@ try {
     $env:COMPASS_UI_STAY_OPEN = '1'
     # WebView2 no longer applies WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS over wry's arguments, so the launcher opens the port itself.
     $env:COMPASS_UI_DEVTOOLS_PORT = "$Port"
-    $launcher = Start-Process -FilePath "$test\bin\compass-ui.exe" -PassThru
+    $history = Join-Path $test 'ui-history.json'
+    if (Test-Path -LiteralPath $history) { Remove-Item -LiteralPath $history -Force }
+    # Only the launcher gets it: a launcher started later from this session must keep the real history.
+    $ownHistory = $env:COMPASS_UI_HISTORY_FILE
+    $env:COMPASS_UI_HISTORY_FILE = $history
+    try {
+        $launcher = Start-Process -FilePath "$test\bin\compass-ui.exe" -PassThru
+    } finally {
+        $env:COMPASS_UI_HISTORY_FILE = $ownHistory
+    }
     $started['ui'] = $launcher
     # Windows PowerShell reads the exit code only if the handle was opened while the process ran.
     $null = $launcher.Handle
@@ -140,4 +149,4 @@ try {
     throw $failure
 }
 $catalog = if (-not [string]::IsNullOrEmpty($env:COMPASS_UI_CATALOG_FOLDER)) { 'the fixture catalog' } else { "this machine's catalog" }
-"launcher $($launcher.Id) on $Pipe, DevTools port $Port, $catalog"
+"launcher $($launcher.Id) on $Pipe, DevTools port $Port, $catalog, a fresh history"

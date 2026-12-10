@@ -363,7 +363,11 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   `Start Menu\Programs` alone (`COMPASS_UI_CATALOG_FOLDER`), so the checks
   give the same rows on any machine: the fixture's shortcut is the app
   "Notepad Copy". `-RealCatalog` keeps this machine's catalog instead.
-  `-Pipe <name>` uses a host that is already running instead (a real index,
+  In every mode the launcher keeps its history of flag values in
+  `.tools\ui-test\ui-history.json` (`COMPASS_UI_HISTORY_FILE`, set for the
+  launcher only), emptied at each start, so the checks never read or write
+  your own. Your settings (`%APPDATA%\Compass\ui-settings.json`) are still
+  read. `-Pipe <name>` uses a host that is already running instead (a real index,
   for `bench.mjs`), with this machine's catalog; `-Port` changes the DevTools
   port (9333 by default; the scripts read `COMPASS_UI_DEVTOOLS_PORT`).
   `stop.ps1` ends both and waits up to 10 s for each to exit (`start.ps1`
@@ -403,8 +407,10 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   two clicks and its result on the row, Check now's spinner and its outcome
   on the row (whatever the feed answers), gone once the page is left, and
   Esc back to the search. It changes the current account's settings file and
-  history (Clear history deletes it) and puts both back at the end; with a
-  folder it also saves a screenshot of each page.
+  puts it back at the end. Clear history deletes the launcher's history, the
+  one `start.ps1` gives it, and the check makes sure your own
+  `ui-history.json` is left as it was. With a folder it also saves a
+  screenshot of each page.
 - `check-service.mjs` stops and restarts the fixture host, and runs a fake
   server that accepts and never replies, to check the fatal screen (service
   not running, an application query, an empty query, the bar alone first, as
@@ -414,7 +420,11 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
 - `check-actions.mjs` runs the real actions on a fixture file. **It opens the
   file's program and an Explorer window on your desktop and closes them
   again**, and uses the clipboard only if it holds plain text (which it puts
-  back). Do not run it while the desktop matters.
+  back). Do not run it while the desktop matters. Its reveal runs on a search
+  with `:type txt` and checks the round trip of the history: the action
+  records the value, which then comes first in the completion of `:type t`,
+  and your own `ui-history.json` is left as it was. It skips that part when
+  the history is off in your `ui-settings.json`.
 - `keys.mjs` checks that the footer names the default window keys when the
   settings file has none, that the three longest keys still fit the footer,
   then sets other keys in the file by hand (Shift+Enter, Alt+Down, Ctrl+Tab)
