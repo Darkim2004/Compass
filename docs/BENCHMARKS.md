@@ -411,6 +411,12 @@ the fatal screen (272 px), a growth stopped half way, and a real index.
 Whether the refreshes with nothing new were on the screen or lost by the
 capture cannot be told from one capture method.
 
+A single run at 150 % on the same machine (2026-12-10), made to check that the
+scripts read the window at any scaling, with collapses animated: expansions
+147 ms on average (160 at most), 1.0 refreshes with nothing new (2 at most);
+collapses 149 ms (160 at most), 1.2 (2 at most); unpainted at most 2 px, in
+no frame on average.
+
 ## Launcher window: opening fade (2026-12-09)
 
 Issue #145 fades the whole window in on every show (`fade.rs`) and keeps
@@ -483,6 +489,12 @@ thread and its ten or so steps on the UI thread may cost the launcher 1 to
 stood in for it), DWM's and the GPU's share of the fade (DWM's process times
 cannot be read without elevation), and the window animation settings
 switched off.
+
+A single run at 150 % on the same machine (2026-12-10), made to check that the
+scripts read the window at any scaling: all six normal shows faded in, the
+first frame at 0.22 of full strength, settled in 104 ms on average (120 at
+most), with no flash; the two quick reopens dipped to 0.00 for one frame,
+within what the check allows.
 
 ## Result after the compiled query (2026-11-11)
 

@@ -449,8 +449,20 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   else; with nothing open there the Acrylic is likelier to keep sampling the
   green. FFmpeg records output 0, the primary monitor, and each show places
   the launcher on the monitor under the cursor: start with the cursor on the
-  primary monitor and keep it there. Both refuse to start at a scaling other
-  than 100 % (their PowerShell helpers are DPI-unaware, issue #149). A run
+  primary monitor and keep it there. Both work at any scaling: their
+  PowerShell helpers read and place windows in physical pixels, as FFmpeg
+  records them. They refuse to start when the launcher is not per-monitor
+  DPI aware or its page's scale and width disagree with its window, and
+  when the primary monitor has no room for what the analysis reads.
+  `resize.mjs` needs the expanded window and 64 px (scaled) of backdrop
+  below it, past its shadow (which reaches about 57 px). The window's
+  expanded height does not depend on the results (`layout.rs` fits it to
+  the work area), so where that band does not fit, as on a 1080-pixel
+  monitor at 175 %, the check refuses and says how much is missing. It
+  reports the rows the window shows in its output and `summary.json`.
+  `opening.mjs` needs only the bar; its tiles keep what fits of their
+  border. The green window must cover the capture region; its margin stops
+  at the screen's edges. A run
   is not a measurement, and fails, when the backdrop had to be put back,
   could not start, closed early or did not stop when asked (the script
   closes its input), the launcher moved or closed, a transition, show or
@@ -466,8 +478,10 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   checks (every 100 ms), can still cover the area outside those places.
 
 The window cannot be driven this way over an SSH session, so these scripts run
-on the development machine, not the VM. The real hotkey, real typing, the light
-theme, other monitors and scaling are checked by hand.
+on the development machine, not the VM. `resize.mjs` and `opening.mjs` cannot
+run on the test VM at all: FFmpeg's `ddagrab` finds no Direct3D 11 device in
+its session. The real hotkey, real typing, the light theme and other monitors
+are checked by hand.
 
 ## 5. Tests
 

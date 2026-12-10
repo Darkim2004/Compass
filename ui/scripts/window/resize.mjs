@@ -10,6 +10,13 @@ const RATE = Number(process.env.RESIZE_RATE ?? 75)
 const QUERY = 'note'
 const EDGE_ROWS = 3
 const EDGE_AGREEMENT = 2
+// Backdrop below the expanded window, past its shadow (about 57 px): the bottom row must be pure matte.
+const BELOW = 64
+const BAR_HEIGHT = 56
+const EMPTY_LIST_HEIGHT = 112
+const ROW_HEIGHT = 40
+
+const visibleRowsAt = (height) => Math.round((height - EMPTY_LIST_HEIGHT) / ROW_HEIGHT)
 if (process.env.RESIZE_SELF_TEST) {
   selfTest()
   process.exit(process.exitCode ?? 0)
@@ -18,7 +25,7 @@ mkdirSync(out, { recursive: true })
 
 const video = join(out, 'capture.mkv')
 const runFile = join(out, 'run.json')
-const { scale, client, region, triggers, problems: captureProblems = [] } = process.env.RESIZE_ANALYZE_ONLY
+const { scale, client, region, triggers, rows: visibleRows = null, problems: captureProblems = [] } = process.env.RESIZE_ANALYZE_ONLY
   ? JSON.parse(readFileSync(runFile, 'utf8'))
   : await capture()
 const px = (logical) => Math.round(logical * scale)
@@ -30,14 +37,26 @@ async function capture() {
   await sleep(600)
   await p.eval(`window.__compass.replay([''])`)
   await sleep(400)
-  const scale = await p.eval('devicePixelRatio')
+  const [scale, pageWidth] = await p.eval('[devicePixelRatio, innerWidth]')
   const rect = windowRect(pid)
   const client = rect.client
-  const expanded = await p.eval(`(async () => { await window.__compass.replay([${JSON.stringify(QUERY)}]); await new Promise(r => setTimeout(r, 300)); return innerHeight })()`)
+  const measured = await p.eval(`(async () => {
+    await window.__compass.replay([${JSON.stringify(QUERY)}])
+    await new Promise((r) => setTimeout(r, 300))
+    const state = window.__compass.state()
+    return { height: innerHeight, results: state.rows.length, status: state.status }
+  })()`)
+  if (measured.status !== 'ok' || measured.results === 0 || measured.height - BAR_HEIGHT <= ROW_HEIGHT) {
+    throw new Error(`'${QUERY}' did not expand the window: ${JSON.stringify(measured)}`)
+  }
+  const rows = visibleRowsAt(measured.height)
   await p.eval(`window.__compass.replay([''])`)
   await sleep(300)
 
-  const region = captureRegion(rect, Math.round(expanded * scale), scale)
+  const inset = Math.round(5 * scale)
+  const expandedHeight = Math.round(measured.height * scale)
+  const need = { x: client.left + inset, y: client.top, width: client.width - 2 * inset, height: expandedHeight + Math.round(BELOW * scale) }
+  const region = captureRegion(rect, { scale, pageWidth, expandedHeight, need, what: `resize.mjs (${rows} rows)` })
   const backdrop = await startBackdrop(region, rect, pid)
   p.show() // the launcher active again, so that its Acrylic is on
   await sleep(800)
@@ -67,7 +86,7 @@ async function capture() {
   const problems = await backdrop.finish()
   p.close()
   if (exitCode !== 0) throw new Error(`ffmpeg failed: ${errors}`)
-  const run = { scale, client, region, triggers, problems }
+  const run = { scale, client, region, rows, triggers, problems }
   writeFileSync(runFile, JSON.stringify(run, null, 2))
   return run
 }
@@ -244,7 +263,7 @@ const reader = (raw) => (f, y) => {
 }
 const { barHeight, tallHeight, transitions, problems: frameProblems } = analyse({ rows, frameCount, times, left: reader(leftColumn), right: reader(rightColumn), triggers, px, rate: RATE })
 const problems = [...captureProblems, ...frameProblems]
-writeFileSync(join(out, 'summary.json'), JSON.stringify({ label, scale, rate: RATE, region, frameCount, barHeight, tallHeight, problems, transitions, triggers }, null, 2))
+writeFileSync(join(out, 'summary.json'), JSON.stringify({ label, scale, rate: RATE, rows: visibleRows, region, frameCount, barHeight, tallHeight, problems, transitions, triggers }, null, 2))
 
 for (const kind of ['expand', 'collapse']) {
   const t = transitions.find((x) => x.kind === kind)
@@ -260,7 +279,7 @@ spawnSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-i', video, '-vf
 
 const mean = (values) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : NaN)
 const max = (values) => (values.length ? Math.max(...values) : NaN)
-console.log(`${label}: scale ${scale}, ${frameCount} frames, heights ${barHeight}..${tallHeight} px, ${transitions.length} transitions`)
+console.log(`${label}: scale ${scale}, ${frameCount} frames, heights ${barHeight}..${tallHeight} px, ${visibleRows ?? '?'} rows, ${transitions.length} transitions`)
 for (const kind of ['expand', 'collapse']) {
   const list = transitions.filter((t) => t.kind === kind)
   const pages = triggers.filter((t) => t.kind === kind)

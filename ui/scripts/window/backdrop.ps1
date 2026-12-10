@@ -50,8 +50,11 @@ public class ExpBackdrop : Form {
         form.ShowInTaskbar = false;
         form.StartPosition = FormStartPosition.Manual;
         form.BackColor = System.Drawing.Color.FromArgb(0, 200, 0);
-        // The margin keeps other windows away from the region; Windows may cut it to the screen's size.
-        form.Bounds = new System.Drawing.Rectangle(x - margin, y - margin, width + 2 * margin, height + 2 * margin);
+        // The margin keeps other windows away from the region. Kept on the region's screen: Windows cuts a window taller than it.
+        var region = new System.Drawing.Rectangle(x, y, width, height);
+        var bounds = new System.Drawing.Rectangle(x - margin, y - margin, width + 2 * margin, height + 2 * margin);
+        bounds.Intersect(Screen.FromRectangle(region).Bounds);
+        form.Bounds = bounds;
         // Placed while still hidden (Handle creates the window), so that it never shows over the launcher.
         form.PlaceUnderLauncher();
         Application.Run(form);

@@ -15,12 +15,15 @@ public static class ExpWin {
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT value, int size);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int GetAwarenessFromDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     static readonly IntPtr PER_MONITOR_AWARE_V2 = new IntPtr(-4);
 
     public class Geometry {
         public long Hwnd;
         public uint Dpi;
+        public int Awareness;
         public RECT Window, Frame, Client;
         public POINT Origin;
         public int ScreenWidth, ScreenHeight;
@@ -47,7 +50,11 @@ public static class ExpWin {
         try {
             IntPtr hwnd = Find(pid);
             if (hwnd == IntPtr.Zero) return null;
-            var g = new Geometry { Hwnd = hwnd.ToInt64(), Dpi = GetDpiForWindow(hwnd) };
+            var g = new Geometry {
+                Hwnd = hwnd.ToInt64(),
+                Dpi = GetDpiForWindow(hwnd),
+                Awareness = GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd)),
+            };
             GetWindowRect(hwnd, out g.Window);
             DwmGetWindowAttribute(hwnd, 9, out g.Frame, 16);
             GetClientRect(hwnd, out g.Client);
@@ -66,6 +73,7 @@ if ($null -eq $g) { throw "no visible window for process $ProcessId" }
 [pscustomobject]@{
     hwnd = $g.Hwnd
     dpi = $g.Dpi
+    awareness = $g.Awareness
     window = @{ left = $g.Window.Left; top = $g.Window.Top; right = $g.Window.Right; bottom = $g.Window.Bottom }
     frame = @{ left = $g.Frame.Left; top = $g.Frame.Top; right = $g.Frame.Right; bottom = $g.Frame.Bottom }
     client = @{ left = $g.Origin.X; top = $g.Origin.Y; width = $g.Client.Right; height = $g.Client.Bottom }
