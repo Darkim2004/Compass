@@ -472,8 +472,13 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   samples, or the launcher lost the foreground), or the green is missing
   where only the backdrop should show: below the window and inside its edge
   in `resize.mjs`'s two columns, and in the hidden frames `opening.mjs`
-  compares with. These problems are kept in `run.json`, so analysing the
-  capture again fails too; `node ui/scripts/window/lib.mjs` checks how the
+  compares with. Two things the launcher itself does are measured, not
+  refused: a window grown before its page painted, which shows one flat
+  colour down to its edge (counted as rows with no page), and a transition
+  that holds for up to eight frames half way and then goes on (counted as
+  its stalls and in its time). The problems that refuse a run are kept in
+  `run.json`, so analysing the capture again fails too;
+  `node ui/scripts/window/lib.mjs` checks how the
   backdrop's reports are collected. An unrelated always-on-top window over
   the launcher, or one that comes and goes between two of the backdrop's
   checks (every 100 ms), can still cover the area outside those places.

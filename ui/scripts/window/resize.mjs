@@ -10,6 +10,7 @@ const RATE = Number(process.env.RESIZE_RATE ?? 75)
 const QUERY = 'note'
 const EDGE_ROWS = 3
 const EDGE_AGREEMENT = 2
+const MAX_PAUSE = 8
 // Backdrop below the expanded window, past its shadow (about 57 px): the bottom row must be pure matte.
 const BELOW = 64
 const BAR_HEIGHT = 56
@@ -113,6 +114,7 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
     while (y < height && close(left(f, y), left(expandedRef, y))) y++
     return y
   }
+  const resting = (h) => Math.abs(h - barHeight) <= 2 || Math.abs(h - tallHeight) <= 2
   const barRows = Math.min(px(56) - 2, barHeight - 2)
   const barDisturbed = (f) => {
     let bad = 0
@@ -129,7 +131,16 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
     }
     const from = heights[f - 1]
     let end = f
-    while (end < frameCount - 3 && !(heights[end] === heights[end + 1] && heights[end] === heights[end + 2])) end++
+    for (;;) {
+      while (end < frameCount - 3 && !(heights[end] === heights[end + 1] && heights[end] === heights[end + 2])) end++
+      if (resting(heights[end])) break
+      // A short pause half way, carrying on the same way, is a stall of this transition, not a transition of its own.
+      let still = end
+      while (still < frameCount - 1 && Math.abs(heights[still + 1] - heights[end]) <= 2) still++
+      const onward = still + 1 < frameCount - 3 && still - end < MAX_PAUSE && Math.sign(heights[still + 1] - heights[end]) === Math.sign(heights[end] - from)
+      if (!onward) break
+      end = still + 1
+    }
     const to = heights[end]
     if (Math.abs(to - from) > px(40)) {
       const frames = []
@@ -164,11 +175,19 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
 
   const problems = []
   const backdropOrShadow = ([r, g, b]) => outside([r, g, b]) && g >= 60
+  // A window grown before its page painted shows one flat colour down to its edge, counted as unpainted above.
+  const unpaintedToEdge = (g, y) => {
+    const colour = left(g, y)
+    if (isMatte(...colour)) return false
+    let end = y
+    while (end + 1 < heights[g] && close(left(g, end + 1), colour, 2)) end++
+    return end >= heights[g] - px(EDGE_ROWS) - 1
+  }
   const covered = { bottom: [], inside: [], apart: [] }
   for (let g = 0; g < frameCount; g++) {
     if (!isMatte(...left(g, rows - 1))) covered.bottom.push(g)
     for (let y = 0; y < heights[g] - px(EDGE_ROWS); y++) {
-      if (backdropOrShadow(left(g, y))) {
+      if (backdropOrShadow(left(g, y)) && !unpaintedToEdge(g, y)) {
         covered.inside.push(g)
         break
       }
@@ -225,7 +244,23 @@ function selfTest() {
       rate: RATE,
     })
   const real = (f) => heights[f]
+  const COLLAPSING = 64
+  const pausedFor = (frames) => {
+    const list = [...heights]
+    list.splice(COLLAPSING, 0, ...Array(frames - 1).fill(list[COLLAPSING]))
+    return analyse({
+      rows,
+      frameCount: list.length,
+      times: list.map((_, f) => (f * 1000) / RATE),
+      left: column((f) => list[f], none),
+      right: column((f) => list[f], none),
+      triggers,
+      px: (v) => v,
+      rate: RATE,
+    })
+  }
   const strip = (colour) => (f, y) => (f === EXPANDING && y >= 260 && y < 300 ? colour : undefined)
+  const unpainted = (from, to) => (f, y) => (f !== EXPANDING || y < from || y >= heights[f] ? undefined : y < to - 1 ? [0, 163, 0] : y === heights[f] - 1 ? [0, 147, 0] : undefined)
   const cases = [
     ['a clean capture', run(real, none), true],
     ['one frame of an expansion covered in black below the edge, the bottom still green', run(real, strip(BLACK)), false],
@@ -235,10 +270,15 @@ function selfTest() {
     ['the bottom covered for three frames', run(real, (f, y) => (f >= 70 && f < 73 && y >= 470 ? BLACK : undefined)), false],
     ['all green: the launcher behind the backdrop', run(() => 0, none), false],
     ['the window dimmed from the first collapse on, as when the Acrylic starts sampling the backdrop', run(real, (f, y) => (f >= 90 && y < heights[f] ? [20, 92, 20] : undefined)), false],
+    ['a frame of an expansion grown before its page painted, as captured: measured as unpainted', run(real, unpainted(heights[EXPANDING] - 60, heights[EXPANDING])), true, (r) => r.transitions[0].maxUnpainted >= 60],
+    ['the same flat band stopping short of the edge', run(real, unpainted(heights[EXPANDING] - 60, heights[EXPANDING] - 20)), false],
+    ['a collapse pausing three frames half way, as captured: one transition, with the pause in its stalls', pausedFor(3), true, (r) => r.transitions[1].stalls >= 2 && r.transitions[1].to === 56],
+    ['a collapse pausing ten frames half way: refused', pausedFor(10), false],
+    ['the same flat band in the backdrop colour', run(real, (f, y) => (f === EXPANDING && y >= heights[f] - 60 && y < heights[f] - 1 ? [0, 200, 0] : undefined)), false],
   ]
   let failures = 0
-  for (const [name, result, valid] of cases) {
-    const ok = (result.problems.length === 0) === valid && (!valid || result.transitions.length === triggers.length)
+  for (const [name, result, valid, check = () => true] of cases) {
+    const ok = (result.problems.length === 0) === valid && (!valid || (result.transitions.length === triggers.length && check(result)))
     if (!ok) failures++
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${valid ? 'valid' : 'refused'}${result.problems.length ? ` (${result.problems.join('; ')})` : ''}`)
   }
