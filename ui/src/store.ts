@@ -9,16 +9,32 @@ import {
   type SearchEvent,
   type SearchState,
 } from './search'
+import {
+  initialSettings,
+  isOpen,
+  stepSettings,
+  type SettingsEffect,
+  type SettingsEvent,
+  type SettingsState,
+} from './settings'
+import type { WindowView } from './types'
 
 let state = initialState()
+let settings = initialSettings()
 const listeners = new Set<() => void>()
+const settingsListeners = new Set<() => void>()
 let retryTimer: number | undefined
 let settleTimer: number | undefined
 let gateTimer: number | undefined
 let settleView: SearchState['view'] = null
+let sentView: WindowView | null = null
 
 export function getState(): SearchState {
   return state
+}
+
+export function getSettings(): SettingsState {
+  return settings
 }
 
 export function subscribe(listener: () => void): () => void {
@@ -28,15 +44,43 @@ export function subscribe(listener: () => void): () => void {
   }
 }
 
+export function subscribeSettings(listener: () => void): () => void {
+  settingsListeners.add(listener)
+  return () => {
+    settingsListeners.delete(listener)
+  }
+}
+
+export function windowView(): WindowView {
+  return isOpen(settings) ? 'settings' : viewOf(state)
+}
+
+function syncView(): void {
+  const view = windowView()
+  if (view === sentView) return
+  sentView = view
+  api.setView(view)
+}
+
 export function dispatch(event: SearchEvent): void {
   const next = step(state, event)
   const changed = next.state !== state
   state = next.state
   // The search leaves before React hears of the change.
   next.effects.forEach(run)
+  syncView()
   syncRetry()
   syncSettle()
   if (changed) [...listeners].forEach((listener) => listener())
+}
+
+export function dispatchSettings(event: SettingsEvent): void {
+  const next = stepSettings(settings, event)
+  const changed = next.state !== settings
+  settings = next.state
+  next.effects.forEach(runSettings)
+  syncView()
+  if (changed) [...settingsListeners].forEach((listener) => listener())
 }
 
 export function changeText(text: string, caret: number | null = null): void {
@@ -81,7 +125,6 @@ function run(effect: Effect): void {
       return
     }
     case 'setView':
-      api.setView(effect.view)
       return
     case 'hide':
       api.hide()
@@ -95,6 +138,66 @@ function run(effect: Effect): void {
       })
       return
     }
+  }
+}
+
+function settingsFailed(error: unknown): void {
+  const message = api.errorMessage(error)
+  dispatchSettings(message === api.STALE ? { type: 'stale' } : { type: 'failed', message })
+}
+
+function runSettings(effect: SettingsEffect): void {
+  switch (effect.type) {
+    case 'open':
+      api
+        .settingsOpen()
+        .then((view) => dispatchSettings({ type: 'opened', view }))
+        .catch(settingsFailed)
+      return
+    case 'edit':
+      api
+        .settingsEdit(effect.session, effect.edit)
+        .then((view) => dispatchSettings({ type: 'view', view }))
+        .catch(settingsFailed)
+      return
+    case 'commit':
+      api
+        .settingsCommit(effect.session)
+        .then((view) => dispatchSettings({ type: 'view', view }))
+        .catch(settingsFailed)
+      return
+    case 'record': {
+      const { on } = effect
+      api
+        .settingsRecord(effect.session, on)
+        .then((allowed) => dispatchSettings({ type: 'recordAnswer', on, allowed }))
+        .catch(settingsFailed)
+      return
+    }
+    case 'setHotkey':
+      api
+        .settingsSetHotkey(effect.session, effect.hotkey)
+        .then((view) => dispatchSettings({ type: 'view', view }))
+        .catch(settingsFailed)
+      return
+    case 'clearHistory':
+      api.clearHistory()
+      return
+    case 'checkUpdates':
+      api.checkUpdates()
+      return
+    case 'updateStatus':
+      api
+        .updateStatus()
+        .then((status) => dispatchSettings({ type: 'updates', status }))
+        .catch(api.warnOnce)
+      return
+    case 'openFile':
+      api.openSettingsFile()
+      return
+    case 'openLogs':
+      api.openLogFolder().catch(settingsFailed)
+      return
   }
 }
 
@@ -131,11 +234,17 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
   const detach = api.subscribe({
     appearance: onAppearance,
     shown: () => dispatch({ type: 'shown' }),
-    hidden: () => dispatch({ type: 'hidden' }),
+    hidden: () => {
+      dispatchSettings({ type: 'hidden' })
+      dispatch({ type: 'hidden' })
+    },
     results: (reply) => dispatch({ type: 'reply', reply }),
     service: (probe) => dispatch({ type: 'service', probe }),
+    options: (generation) => dispatch({ type: 'optionsChanged', generation }),
+    updates: (status) => dispatchSettings({ type: 'updates', status }),
+    hotkeyRecorded: () => dispatchSettings({ type: 'sameHotkey' }),
   })
   api.appearance().then(onAppearance).catch(api.warnOnce)
-  api.setView(viewOf(state))
+  syncView()
   return detach
 }

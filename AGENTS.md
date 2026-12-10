@@ -284,6 +284,17 @@ User decisions (2026-11-24):
   the window says the index is incomplete or still indexing until the Details
   view (#70) exists. Notes about typed flags are info rows above the results,
   not options of the list.
+- Settings (user decisions 2026-12-10, issue #23) are a view of the window
+  at the expanded height, reached only from the gear (the footer's and the
+  fatal screen's; the tray keeps "Open settings file", no Settings item): a
+  main page of categories, one page each, no footer, Esc up one level. A
+  page's edits are applied and saved once, when it is left or the window
+  hides; the theme previews at once and the hotkey applies when recorded.
+  The settings state belongs to one thread (`compass-settings`,
+  `shell/preferences.rs`, `settings/editor.rs`) that the UI thread never
+  waits for; `ui/src/settings.ts` is a pure machine like `search.ts`, with
+  its scenarios in `ui/scripts/check-settings.ts`. Its Updates page shows
+  the update state when opened; that is not an announcement.
 - Shell icons and actions never block the rows or the UI thread.
 - The window grows and shrinks in 150 ms over a page laid out once, at the
   taller height, and a collapse keeps the old rows fading under the edge

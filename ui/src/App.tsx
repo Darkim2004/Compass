@@ -1,16 +1,26 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
-import * as api from './api'
 import { AlertView } from './components/AlertView'
 import { Footer } from './components/Footer'
 import { Notices, StaleCaption, staleCaption } from './components/Notices'
 import { LIST_ID, ResultList } from './components/ResultList'
 import { forgetPointer, rowId } from './components/ResultRow'
 import { SearchBar } from './components/SearchBar'
+import { CATEGORY_ID, SettingsScreen } from './components/SettingsScreen'
 import { installMeasuringHook } from './measure'
 import { actionTarget, announcement, emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
 import type { Notice } from './search'
-import { changeText, connect, dispatch, getState, subscribe } from './store'
+import { CATEGORIES, isOpen } from './settings'
+import {
+  changeText,
+  connect,
+  dispatch,
+  dispatchSettings,
+  getSettings,
+  getState,
+  subscribe,
+  subscribeSettings,
+} from './store'
 import type { Appearance, Entry } from './types'
 
 // ROW_HEIGHT and LIST_PADDING are shared with layout.rs and theme.css.
@@ -35,6 +45,8 @@ const hoverRow = (index: number) => dispatch({ type: 'hover', index })
 const openRow = (index: number) => dispatch({ type: 'click', index })
 const removeChip = (index: number) => dispatch({ type: 'removeChip', index })
 const retryNow = () => dispatch({ type: 'retryNow' })
+const openSettings = () => dispatchSettings({ type: 'open' })
+const sendSettings = dispatchSettings
 const footerActions = {
   open: () => dispatch({ type: 'openSelected' }),
   reveal: () => dispatch({ type: 'reveal' }),
@@ -43,9 +55,12 @@ const footerActions = {
 
 function applyAppearance({ theme, backdrop }: Appearance) {
   const root = document.documentElement
+  root.classList.add('theme-swap')
   if (theme) root.dataset.theme = theme
   else delete root.dataset.theme
   root.classList.toggle('no-backdrop', !backdrop)
+  void root.offsetHeight
+  requestAnimationFrame(() => root.classList.remove('theme-swap'))
 }
 
 function keepFocus(event: ReactMouseEvent) {
@@ -64,8 +79,27 @@ function scrollIntoList(list: HTMLElement, row: HTMLElement) {
   else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight
 }
 
+function onSettingsKey(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    dispatchSettings({ type: 'back' })
+    return
+  }
+  const plain = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
+  if (getSettings().page !== 'main' || !plain) return
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    dispatchSettings({ type: 'move', delta: event.key === 'ArrowDown' ? 1 : -1 })
+    document.getElementById(CATEGORY_ID(CATEGORIES[getSettings().selected]))?.focus()
+  }
+}
+
 function onKeyDown(event: KeyboardEvent, input: HTMLInputElement | null, list: HTMLElement | null) {
   if (event.isComposing) return
+  if (isOpen(getSettings())) {
+    onSettingsKey(event)
+    return
+  }
   const noCommand = !event.ctrlKey && !event.altKey && !event.metaKey
   switch (event.key) {
     case 'ArrowDown':
@@ -120,6 +154,7 @@ function onKeyDown(event: KeyboardEvent, input: HTMLInputElement | null, list: H
 
 export default function App() {
   const state = useSyncExternalStore(subscribe, getState)
+  const settings = useSyncExternalStore(subscribeSettings, getSettings)
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement | null>(null)
 
@@ -141,6 +176,10 @@ export default function App() {
     input.current?.select()
     forgetPointer()
   }, [state.signals.focus])
+
+  useEffect(() => {
+    if (settings.signals.closed > 0) input.current?.focus()
+  }, [settings.signals.closed])
 
   useLayoutEffect(() => {
     if (list.current !== null) list.current.scrollTop = 0
@@ -205,8 +244,19 @@ export default function App() {
   const closing = live === null
   const motion = (enter: string) => (closing ? 'collapse-out' : returned ? 'come-back' : enter)
 
+  if (settings.page !== null) {
+    return (
+      <div className="flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)">
+        <SettingsScreen state={settings} send={sendSettings} service={state.service} />
+      </div>
+    )
+  }
+
   return (
-    <div className="flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)">
+    <div
+      key={settings.signals.closed}
+      className={`${settings.signals.closed > 0 ? 'page-back' : ''} flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)`}
+    >
       <SearchBar
         ref={input}
         value={state.text}
@@ -219,7 +269,7 @@ export default function App() {
       />
       {below?.view === 'alert' && (
         <div className={`${motion('alert-in')} flex min-h-0 flex-1 flex-col`} inert={closing} onMouseDown={keepFocus}>
-          <AlertView code={below.fatal.code} message={below.fatal.message} onRetry={retryNow} />
+          <AlertView code={below.fatal.code} message={below.fatal.message} onRetry={retryNow} onSettings={openSettings} />
         </div>
       )}
       {below?.view === 'results' && (
@@ -236,7 +286,7 @@ export default function App() {
             onHover={hoverRow}
             onOpen={openRow}
           />
-          <Footer onSettings={api.openSettings} actions={footerActions} canAct={below.canAct} />
+          <Footer onSettings={openSettings} actions={footerActions} canAct={below.canAct} />
         </div>
       )}
       <div role="status" className="sr-only">

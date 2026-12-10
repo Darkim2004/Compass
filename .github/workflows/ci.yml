@@ -119,6 +119,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: node scripts/check-search.ts
+      - run: node scripts/check-settings.ts
       - run: npm run check-icons
       - run: npm run check-artwork
   portable-core:

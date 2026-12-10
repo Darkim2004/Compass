@@ -105,7 +105,7 @@ opens nothing at first; the arrow keys, PgUp / PgDn and the mouse select a
 row as usual, and then Enter, Ctrl+Enter and Ctrl+Shift+C act on it. A click
 opens the row clicked.
 
-The footer has a gear that opens the settings file, and the three actions
+The footer has a gear that opens [Settings](#settings), and the three actions
 above with their keys: Open, Open folder and Copy path can also be clicked,
 and act on the selected row as their keys do. They are dimmed when there is
 nothing to act on (no row selected, or rows that do not match the text yet).
@@ -126,8 +126,8 @@ is wrong and what to do (for a service that is not running, to start it with
 arrows and the mouse do nothing there. The window shows the bar first and
 the message after 200 ms, so a service that answers at once never flashes
 it. While the bar is visible the service is tried again every second, and
-the results return without retyping once it answers. Settings are reachable
-from the tray's "Open settings file" there.
+the results return without retyping once it answers. The gear at the bottom
+left of the message opens Settings, which work without the service.
 
 ## Building and starting the launcher
 
@@ -150,9 +150,35 @@ login, hidden in the tray, unless `autostart` is `false`.
 
 ## Settings
 
-Settings are in `%APPDATA%\Compass\ui-settings.json`, created with the
-defaults on first start. Changes apply at the next start. A missing or invalid
-field takes its default and is reported in a notification.
+The gear in the footer (or on the "Search unavailable" message) opens
+Settings in the window, at the size of the results. Its first page lists three
+categories; Up / Down and Enter, or a click, open one:
+
+- **General**: the hotkey, the theme, and Start at login (an installed copy
+  only).
+- **Search & history**: results per search, typo tolerance, whether to
+  remember filter values, and Clear history.
+- **Updates & about**: automatic update checks, Check now, the version,
+  whether the search service answers, and links that open the settings file
+  and the log folder.
+
+Esc or the back arrow goes up one level, and from the first page back to the
+search, with its text and results as they were. A page's changes are saved
+and applied when you leave it (Esc, the back arrow, or the window hiding), all
+at once: the theme shows as soon as you choose it, and a new result limit or
+typo tolerance searches the current text again. A change that cannot be saved
+stays on the page, marked "Not saved yet", and is tried again at the next
+save. To change the hotkey, click its field and press the new shortcut (a
+key with at least one of Ctrl, Alt, Shift and Win); it applies and is saved at
+once. Esc cancels, and Backspace restores Alt+Space. If Windows refuses the
+shortcut, the field says so and the old one stays.
+
+Settings are stored in `%APPDATA%\Compass\ui-settings.json`, created with the
+defaults on first start. The file can also be edited by hand: opening
+Settings reads it again and applies it, and otherwise it applies at the next
+start. At start, a missing or invalid field takes its default and is
+reported in a notification; when Settings reads the file, an invalid field
+keeps the value in effect and is reported at the top of the page.
 
 The launcher keeps a log in `%LOCALAPPDATA%\Compass\logs\compass-ui.log`
 (about 1 MiB, with one older copy as `compass-ui.log.1`): its start, the
@@ -175,13 +201,14 @@ the file), and the `history` setting turns it off.
 | `autostart` | `true` | Start at your login, hidden in the tray. It applies to your account only, and only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). If you switch Compass off in Task Manager's or Settings' startup apps, it stays off; `false` removes the entry. |
 | `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. `:fuzzy` and `:no-fuzzy` override it for one search. |
 | `history` | `true` | Remember the values used with `:type`, `:kind` and `:in`, to suggest them first. `false` neither records nor reads the history, and leaves its file alone. |
-| `updates` | `true` | Check for a new version a minute after the launcher starts and then daily, and download it in the background (an installed copy only). `false` checks only when you choose "Check for updates" in the tray. See [Updates](#updates). |
+| `updates` | `true` | Check for a new version a minute after the launcher starts and then daily, and download it in the background (an installed copy only). `false` checks only when you choose "Check for updates" in the tray or Check now in Settings. See [Updates](#updates). |
 
 ## Updates
 
 The launcher looks for a new version in the latest GitHub Release: a
 minute after it starts and about once a day while it runs (the `updates`
-setting), and whenever you choose **Check for updates** in its tray menu.
+setting), and whenever you choose **Check for updates** in its tray menu or
+**Check now** in Settings.
 Nothing is installed without you choosing it.
 
 - In a copy installed by the setup program, a new version is downloaded in

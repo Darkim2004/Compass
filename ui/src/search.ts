@@ -56,6 +56,7 @@ export interface SearchState {
   readonly retryDelay: number
   readonly actionEpoch: number
   readonly actionError: string | null
+  readonly generation: number
   readonly signals: {
     readonly focus: number
     readonly scrollTop: number
@@ -87,6 +88,7 @@ export type SearchEvent =
   | { type: 'service'; probe: ServiceProbe }
   | { type: 'gate'; session: number }
   | { type: 'retryNow' }
+  | { type: 'optionsChanged'; generation: number }
 
 export type ActionKind = 'open' | 'reveal' | 'copyPath'
 
@@ -142,6 +144,7 @@ export function initialState(): SearchState {
     retryDelay: RETRY_MIN_MS,
     actionEpoch: 0,
     actionError: null,
+    generation: 0,
     signals: { focus: 0, scrollTop: 0, reveal: 0, caret: 0 },
   }
 }
@@ -167,7 +170,7 @@ function searches(key: string): boolean {
   return key.startsWith('search:')
 }
 
-export function viewOf(state: Pick<SearchState, 'service' | 'gate' | 'key'>): WindowView {
+export function viewOf(state: Pick<SearchState, 'service' | 'gate' | 'key'>): Exclude<WindowView, 'settings'> {
   if (state.service === 'down' && state.gate) return 'alert'
   return state.key === '' ? 'bar' : 'results'
 }
@@ -288,6 +291,8 @@ function stepIn(state: SearchState, event: SearchEvent): Step {
       return event.session === state.session && state.visible ? just({ ...state, gate: true }) : just(state)
     case 'retryNow':
       return retryNow(state)
+    case 'optionsChanged':
+      return optionsChanged(state, event.generation)
     case 'move':
       return move(state, event.delta)
     case 'hover':
@@ -518,9 +523,21 @@ function shown(state: SearchState): Step {
   return { state: ask.state, effects: [gate, ...ask.effects] }
 }
 
+const OUTDATED_KEY = '\u0000options'
+
+function optionsChanged(state: SearchState, generation: number): Step {
+  if (generation <= state.generation) return just(state)
+  const next: SearchState = { ...state, generation, awaiting: null }
+  if (next.full.trim() === '') return just(next)
+  return parse({ ...next, key: next.key === '' ? '' : `${next.key}${OUTDATED_KEY}` })
+}
+
 function reply(state: SearchState, message: Reply): Step {
   const awaiting = state.awaiting
   if (awaiting === null || message.seq !== awaiting.seq) return just(state)
+  if ('generation' in message && message.generation !== undefined && message.generation < state.generation) {
+    return state.parsing === null ? send(state) : just({ ...state, awaiting: null })
+  }
   const revision = awaiting.revision
 
   if (message.status === 'empty') {

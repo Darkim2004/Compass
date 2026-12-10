@@ -189,7 +189,11 @@ impl Updates {
     }
 
     fn is_automatic(&self) -> bool {
-        *self.automatic.0.lock().unwrap_or_else(|lock| lock.into_inner())
+        *self
+            .automatic
+            .0
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner())
     }
 
     pub fn set_automatic(&self, on: bool) {

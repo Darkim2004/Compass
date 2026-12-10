@@ -95,7 +95,9 @@ impl Editor {
 
     pub fn edit(&mut self, host: &mut impl Host, session: u64, edit: Edit) -> Option<View> {
         if session != self.latest {
-            compass_log::info(&format!("settings: an edit of an older session ignored ({edit:?})"));
+            compass_log::info(&format!(
+                "settings: an edit of an older session ignored ({edit:?})"
+            ));
             return None;
         }
         self.pending.set(edit);
@@ -175,7 +177,8 @@ impl Editor {
         match host.read() {
             Ok(Some(text)) => match parse_onto(&text, &self.configured) {
                 Ok((settings, problem)) => {
-                    self.problem = problem.map(|problem| format!("In the settings file: {problem}"));
+                    self.problem =
+                        problem.map(|problem| format!("In the settings file: {problem}"));
                     Base::Readable {
                         settings,
                         missing: false,
@@ -276,7 +279,9 @@ impl Editor {
         let wanted = match host.shortcut(hotkey) {
             Ok(id) => id,
             Err(error) => {
-                self.hotkey_error = Some(format!("{hotkey} is not a shortcut Compass can use: {error}"));
+                self.hotkey_error = Some(format!(
+                    "{hotkey} is not a shortcut Compass can use: {error}"
+                ));
                 return;
             }
         };

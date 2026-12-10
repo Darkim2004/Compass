@@ -34,7 +34,10 @@ impl Default for HotkeyGate {
 
 impl HotkeyGate {
     pub(super) fn accept(&self, id: u32, hotkey: &str) {
-        *self.accepted.lock().unwrap_or_else(|lock| lock.into_inner()) = Some((id, hotkey.to_owned()));
+        *self
+            .accepted
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner()) = Some((id, hotkey.to_owned()));
     }
 
     fn accepted(&self) -> Option<(u32, String)> {
@@ -339,7 +342,9 @@ pub(super) async fn settings_record(
     session: u64,
     on: bool,
 ) -> Result<bool, String> {
-    worker.ask(|reply| Message::Record(session, on, reply)).await
+    worker
+        .ask(|reply| Message::Record(session, on, reply))
+        .await
 }
 
 #[tauri::command]

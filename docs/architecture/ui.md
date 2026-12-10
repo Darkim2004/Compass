@@ -39,7 +39,8 @@ a small store runs what it asks for, and the components only draw.
     `shown`, `hidden`, `service` (the answer of a probe), `gate`, `retryNow`
     (the fatal screen's Retry or Enter), `move` (arrows, PgUp, PgDn),
     `hover`, `click`, `enter`, `openSelected` (the footer's Open), `reveal`,
-    `copyPath`, `escape`, `tab`, `unchip`, `removeChip`, `actionFailed`.
+    `copyPath`, `escape`, `tab`, `unchip`, `removeChip`, `actionFailed`,
+    `optionsChanged` (the generation of the search options, below).
   - Effects: `parse` (text, number, settled), `search` (text, seq,
     settled), `probe` (seq), `startGate` (session, ms), `setView`, `open`,
     `reveal`, `copyPath` (path, epoch and the text of the search the row came
@@ -47,7 +48,9 @@ a small store runs what it asks for, and the components only draw.
   - The window's view (issue #21), `viewOf(state)`: `alert` when the service
     is `down` and the `gate` is open, whatever is typed; else `results` when
     the key is not empty; else `bar`. The exported `step` appends a `setView`
-    effect whenever an event changes the view. The gate is closed by `shown`
+    effect whenever an event changes the view; `store.ts` does not run it
+    itself but decides the window's view from both machines (below), since
+    the settings view covers whatever the search shows. The gate is closed by `shown`
     and by `hidden` and opened by a `gate` event for the current session,
     `ALERT_DELAY_MS` (200 ms) after `shown` (effect `startGate`): the bar
     paints first, and a service that answers within the delay never shows the
@@ -115,13 +118,98 @@ a small store runs what it asks for, and the components only draw.
     selected entry by path and the scroll; Esc clears a non-empty text, then
     hides; `wantsRetry` says when the same query is sent again and
     `retryDelay` after how long ([the search flow](#the-search-flow)).
-  - `scripts/check-search.ts` drives it through 50 scenarios under plain Node;
+  - Options (issue #23): `limit` and `fuzzy` are part of the request, so
+    changing them makes the same text a different search. Rust raises a
+    generation and sends `compass://options` (native, so a commit made as the
+    window hid is not lost), and every reply carries the generation it ran
+    with. `optionsChanged` with a newer generation remembers it, drops the
+    reply in flight (`awaiting` cleared: the old answer is ignored by its
+    `seq`) and, if there is text, parses it again with its key made different
+    from the last, so that the parse counts as a changed key and the usual
+    path raises the revision and searches. A reply whose generation is older
+    than the latest seen is dropped, and the search is sent again (or, while a
+    parse is out, left to it). A generation is taken once, and with nothing
+    typed it is only remembered. The re-search happens while Settings is
+    still open: the window stays as it is and the results are fresh when
+    the user returns.
+  - `scripts/check-search.ts` drives it through 53 scenarios under plain Node;
     its driver answers each parse as Rust parses plain text, or with the flags
     a scenario gives.
-- `store.ts` holds the one state, runs the effects through `api.ts` and owns
-  the retry timer (armed with `retryDelay`, 1 to 30 s), the settle timer
-  (armed once per parse that leaves a draft with a problem) and the gate
-  timer (one per show). A `probe` command that fails outright is answered as
+- `settings.ts` is the settings view's machine (issue #23), beside
+  `search.ts` and alike in kind: `stepSettings(state, event)` returns the new
+  state and effects, with no React, Tauri or DOM import, and
+  `scripts/check-settings.ts` drives it through 14 scenarios under plain
+  Node. It holds no draft: Rust does ([the editor](compass-ui.md#rust-modules)),
+  so ordering is decided natively, and the page draws the `SettingsView`
+  each command returns.
+  - State: the `page` (`null` while closed, then `main`, `general`,
+    `search` or `updates`), the `direction` of the last move (`forward` or
+    `back`) and `entered` (a counter raised by every page change, the key of
+    the page's element and the signal that moves the focus), the `session` and
+    `revision` of the last view taken and that `view`, the `selected`
+    category of the main page, the `recording` of the hotkey, the
+    `updates` status, the `failure` of a command, and `signals` (`closed` and
+    `entered`) for the components.
+  - Events: `open`, `opened` (the first view), `view`, `failed`, `stale`,
+    `navigate`, `back`, `move`, `hover`, `activate`, `edit`, `record`,
+    `recordAnswer`, `chord`, `sameHotkey`, `hidden`, `updates`, and the plain
+    actions `clearHistory`, `checkUpdates`, `openFile` and `openLogs`.
+    Effects: `open` (which also asks `updateStatus`), `edit`, `commit`,
+    `record`, `setHotkey` and the actions. Every effect that has a session
+    carries the one the page holds.
+  - Sessions and revisions: a `view` is taken only if its session is the
+    page's and its revision is above the one drawn, so a view that arrives
+    late or from an older session is dropped. `stale` (Rust refused the
+    session) changes nothing: the next `open` starts afresh. An `edit` before
+    the session has arrived sends nothing. A `failed` command shows its message
+    above the page until the next page or view and ends recording.
+  - Leaving: `back` from a sub-page sends `commit` and enters `main` (the
+    transition is `back`, a page's edits are saved on leaving it); from `main`
+    it closes the view (`signals.closed`), with no effect, since the search
+    machine's state was never touched. `back` while recording only ends the
+    recording, so Esc cancels the recorder before it leaves the page.
+    `hidden` closes the view at once and sends nothing: the window hid, and
+    Rust has already committed (a hide always shows the search next time).
+  - Recording is `off`, `starting` or `on`. `record` sets `starting` and asks
+    Rust (`settings_record`), which answers whether it allows it; only then
+    is it `on`, and until then a chord is not read, so a press that came before
+    Rust had set the gate is never taken for the new hotkey. A `chord` while
+    `on` ends recording and sends `setHotkey`. `sameHotkey` (the accepted
+    shortcut pressed while recording) ends it. `readChord` names the key
+    the way Windows will register it. Windows registers a hotkey by virtual
+    key, which follows the layout (the key labelled A on AZERTY is `VK_A`,
+    at the position `event.code` calls `KeyQ`), and the shortcut parser
+    turns `A` into `VK_A`. So letters, digits and punctuation are read
+    from the virtual key, `keyCode` in WebView2 (`virtualKeyName`: `VK_A`
+    as `A`, `VK_OEM_1` as `Semicolon`, the inverse of global-hotkey's
+    table), and the other keys, the same on every layout, from `code`
+    (`keyName`: `F1` to `F24`, the arrows, `Space`, the numeric keypad and
+    the like), never from `event.key`, which is the character typed. It
+    needs at least one of Ctrl, Alt, Shift and Win with a key. Esc alone
+    cancels, Backspace or Delete alone restores `Alt+Space`
+    (`DEFAULT_HOTKEY`), a modifier alone or a bare key is ignored.
+    `hotkeyParts` turns the text into the keycaps' labels (`Super` shows as
+    `Win`).
+  - `updateText` writes the updater's status as a sentence, or nothing while
+    idle. It is drawn only on the Updates page: a status line where the user
+    went to look, never an announcement elsewhere in the window (user
+    decision, [compass-ui.md](compass-ui.md#rust-modules)).
+  - `scripts/window/settings.mjs` drives the real window through DevTools:
+    the gear, the height, the categories, edits saved on leaving a page,
+    the hotkey recorder and Esc back to the search.
+- `store.ts` holds both states, runs the effects of both machines through
+  `api.ts` and owns the retry timer (armed with `retryDelay`, 1 to 30 s), the
+  settle timer (armed once per parse that leaves a draft with a problem) and
+  the gate timer (one per show). The window's view is decided in one place,
+  `windowView()`: `settings` while the settings view is open, otherwise
+  the search's `viewOf`. `syncView` runs after every event of either machine
+  and sends `set_view` only when that view differs from the last sent, so
+  results arriving under Settings change nothing, and leaving it sends the
+  search's current view. The `hidden` event goes to both machines, the
+  `compass://options` event to the search, `compass://updates` and
+  `compass://hotkey-recorded` to the settings. A command of the settings
+  that fails is a `failed` event, or `stale` when the message is `stale`
+  (`api.STALE`). A `probe` command that fails outright is answered as
   `ok`, so that the probe is not left outstanding. A `parse`
   command that fails outright is answered as plain text, so that the search
   still reports what is wrong. Components read it with
@@ -138,8 +226,26 @@ a small store runs what it asks for, and the components only draw.
   appearance given by the `appearance` command (called at start, because the
   event may fire before the page listens) and the `compass://appearance` event
   (a `data-theme` attribute when a theme is forced, and a `no-backdrop` class
-  when there is no Acrylic, which makes the page paint a solid surface), and
+  when there is no Acrylic, which makes the page paint a solid surface; the
+  swap puts a `theme-swap` class on the root for one frame, which switches
+  every transition off, since a theme chosen in Settings changes all the
+  colours at once and each would otherwise fade), and
   turns the state's counters into focus and scrolling.
+  While the settings view is open (`isOpen`) `App` draws `SettingsScreen`
+  instead of the bar, rows and footer, and the one key listener hands every
+  key to `onSettingsKey`: Esc is `back` (it is consumed, so it never reaches
+  the search's Esc), and on the main page the arrows move the selection and
+  focus the row (Enter and a click are the focused button's own). Everything
+  else is the focused control's: Tab and Shift+Tab move between controls,
+  typing goes where the focus is (the search's rule that typing finds the
+  input does not apply), and a recording hotkey field consumes every key,
+  Alt+Space included, so the system menu does not open. Focus: on entering a
+  page (`signals.entered`, and when the first view arrives) the selected
+  category on the main page, else the page's first enabled control; on
+  leaving the view (`signals.closed`) the search input; the footer's gear and
+  the fatal screen's are not focus stops, as before. The search view that
+  comes back is mounted anew and enters as a page does, from the left
+  (`page-back`).
 - Components (`components/`): `SearchBar` is the 56 px bar: the compass icon
   (inlined SVG following the text colour), the chips, and the input. The
   chips are a row of their own before the input, because spans drawn over an
@@ -208,6 +314,7 @@ a small store runs what it asks for, and the components only draw.
   keys in `Keycap`s) and nothing else: no warning and no
   note (user decision, issue #21), so nothing in the window says that the
   index is incomplete or still indexing until the Details view (#70). The
+  gear (`GearButton`, named "Settings") opens the settings view. The
   actions are buttons (issue #145) that dispatch what their keys do (Open
   dispatches `openSelected`, which does not defer like Enter), name their
   shortcut (`aria-keyshortcuts`), and are disabled when `actionTarget` is
@@ -231,7 +338,66 @@ a small store runs what it asks for, and the components only draw.
   as its tooltip, never shown otherwise, and a Retry button with the Enter
   keycap, which gives way under a press (scale 0.96, 150 ms): it stays on
   screen after the click. It is also shown for
-  an empty query, once the gate has opened.
+  an empty query, once the gate has opened. The same gear is at its bottom
+  left, 16 px from the left and 6 px from the bottom: the settings are the launcher's own and must
+  work with the service down.
+- Settings components (issue #23): `SettingsScreen` is the view, in place of
+  the bar and what is below it; it has no footer (user decision). The
+  window keeps the height of the results.
+  - `Header` is the bar's height (56 px): the compass icon as in the bar (24
+    px, at 18 px padding, so it stays where it was), a 1 by 20 px separator in
+    `--edge` 12 px after it, the 28 px back button 6 px after that (a squircle
+    with `--r` 6 px, the footer buttons' hover tint and press, a 16 px arrow;
+    named "Back to search" or "Back to settings"; not a focus stop, since Esc
+    does it), and the title 6 px after the button, 15 px semibold in the
+    display font.
+  - The main page is three category rows of 48 px, with the results' row
+    margin, corner and selection tint: a 28 px tile (`--r` 7 px) in the
+    category's hue holding a 16 px icon, the title (14 px) over a one-line
+    summary (12 px, faint, truncated), and a chevron. General is blue
+    (sliders), Search & history violet (search), Updates & about green
+    (refresh). Hover and focus select a row, as the arrows do (`hover`).
+    The tile's glyph is the hue token (`--tile-blue`, `-violet`, `-green`,
+    each lighter in the dark theme to keep its contrast) and its fill the
+    same hue at `--tile-alpha` (14 % light, 22 % dark) in `color-mix`. In
+    forced colors the glyph is `CanvasText` and the fill is gone.
+  - A sub-page is `SettingRow`s: at least 48 px high, the label (14 px) and
+    an optional description (12 px, faint) on the left, the control on the
+    right ending 20 px from the edge, where the keycaps of the footer end;
+    each row's label and description have ids that the control names
+    (`aria-labelledby`, `aria-describedby`). A problem is a red 12 px line
+    in the row (`role="alert"`): the apply error of the field, or "Not saved
+    yet" while its edit is `unsaved`; the hotkey row shows `hotkey_error`. The
+    file's `problem` and a failed command are error cards above the page
+    (`Notices`). General has the hotkey, the theme and Start at login (only
+    when the view says `installed`); Search & history has Results per
+    search (1 to 200), Typo tolerance, Remember filter values and a Clear
+    history button, dimmed while history is off; Updates & about has the
+    automatic checks, Check now (dimmed while the updater is not idle,
+    with the status sentence as the row's description), the version, whether
+    the search service answers (the search machine's `service`: Running, Not
+    reachable or Not checked yet; no probe of its own) and two links that open
+    the settings file and the log folder.
+  - Controls (`controls.tsx`): `Switch` (a button with `role="switch"`, 32 by
+    18 px; off a transparent track with a 1 px `--control-border` and a muted
+    thumb, on the track in the text colour and a thumb in the solid surface's;
+    forced colors use `ButtonText` and `Highlight`); `Segmented` (a
+    `radiogroup`, 32 px high, `bg-chip` with 2 px padding, `--r` 9 px, three
+    28 px segments of `--r` 7 px, 13 px; the selected one has the text
+    colour and a pill under it, `--segment-pill`, with a 1 px transparent
+    border for forced colors; the arrows move the choice and the focus
+    follows); `Stepper` (32 px, a 1 px `--control-border` box, `--r` 9 px, a
+    28 px minus and plus button and a centred 48 px `tabular-nums` input,
+    `role="spinbutton"`: digits only, up to three, clamped to 1 to 200 on
+    blur or Enter; the buttons and Up and Down step by 1, by 10 with Shift,
+    without auto-repeat; the buttons are not focus stops); `HotkeyField` (a
+    32 px button, at least 168 px wide, the same box, the hotkey as `Keycap`s;
+    clicking it starts recording, when its border takes the text colour and
+    its content is "Press a shortcut"; it ends on blur; the keys are
+    `settings.ts`'s); `TextButton` (the fatal screen's Retry style: 32 px,
+    `bg-chip`, `--r` 11 px, 13 px) and `LinkButton` (12 px, muted, underlined on
+    hover). Every focusable control shows a 2 px outline in `--selection-edge`
+    with `:focus-visible`.
 - Icons. `icons/` resolves a row's icon from the file name (`index.ts`): exact
   name, then extension (the longest compound first), then, for folders, the
   folder name, then the generic icon, from `material-icon-theme` (5.40.0).
@@ -249,6 +415,15 @@ a small store runs what it asks for, and the components only draw.
   row cross-fades over the theme icon in 150 ms (`RowIcon`, `.icon-swap`);
   one already loaded when the row appears shows at once.
   `scripts/check-icons.ts` checks the lookup and the labels.
+- The interface's own icons (`components/icons.tsx`, issue #23) are Lucide's
+  paths (the gear, the back arrow, the chevron, sliders, the magnifier,
+  refresh arrows, minus and plus) inlined on its 24 px grid, as `Icon` draws
+  them, not a dependency; `icons.LICENSE` beside it holds Lucide's ISC
+  notice and the MIT one of Feather, which some of its icons derive from, and
+  both licences require the notice to be kept. The
+  stroke is `1.5 * 24 / size`, so it renders 1.5 px at any size, as the
+  400-weight text does (2.25 on the 16 px grid), `round` caps and joins. The
+  footer's gear is Lucide's too, replacing the hand-drawn one.
 - `measure.ts` installs `window.__compass`, with `replay(texts)` (sets each
   text through the page's own change handler and times it to the paint of its
   reply) and `state()` (a snapshot: among others the `view`, `rows` as listed,
@@ -274,7 +449,12 @@ a small store runs what it asks for, and the components only draw.
   notice cards' icons share one column (30 px from the left; names and notice
   text start at 52 px), and the key hints end where the type labels do (20 px
   from the right). `Keycap` draws Enter and Shift, 7 by 7 px centred in a
-  12 px box, because the fonts' arrows are of uneven size and height.
+  12 px box, because the fonts' arrows are of uneven size and height. The
+  settings view added tokens, each set for light and dark, in the
+  `prefers-color-scheme` block and in the explicit `data-theme` ones:
+  `--control-border` (the box of a control that has no fill: switch off,
+  stepper, hotkey field), `--segment-pill`, the three tile hues
+  `--tile-blue`, `--tile-violet` and `--tile-green` and `--tile-alpha`.
 - Motion (issue #69) is CSS in `theme.css`, with transitions for state that
   can change back and keyframes only for content that appears once. What is
   seen most often moves least: typing, the completion, chips, notices, stale
@@ -303,6 +483,28 @@ a small store runs what it asks for, and the components only draw.
   Under `prefers-reduced-motion` only fades remain: nothing moves or scales,
   the bar jumps and the window still fades in (the press scale stays, as brief
   feedback).
+  The settings view (issue #23) follows the same rule: what is rare moves
+  a little, what is repeated does not.
+  - The gear turns 60 degrees on hover (`rotate`, 400 ms,
+    `cubic-bezier(0.2, 0, 0, 1)`). It is a transition, so it turns back if the
+    pointer leaves half way, and the gear has six teeth, so it lands on the
+    same shape. The back arrow moves 2 px left on hover (150 ms ease-out).
+    Both only where `hover: hover`.
+  - A page enters with a fade and 8 px of travel (200 ms ease-out): a
+    category page from the right (`page-forward`, from +8 px), the main page
+    on the way back from the left (`page-back`, from -8 px), and so does the
+    search when Esc leaves Settings. The page it replaces is removed at
+    once: keyframes are for content that appears once.
+    Opening Settings from the fatal screen also changes the window's height
+    (272 to 432 px, 150 ms, `resize.rs`) as the page enters.
+  - The switch's thumb travels 14 px (150 ms, `cubic-bezier(0.2, 0, 0, 1)`) and
+    its track changes colour (150 ms ease-out); the segmented control's pill
+    slides (`translate`, 200 ms, the same curve); the hotkey recorder has a
+    static cue only (the border and the text). The buttons press to 0.96.
+  - Changing the theme switches all transitions off for the frame it is
+    applied in (`theme-swap`, `applyAppearance`).
+  - Reduced motion: the pages only fade (`fade-in`), the gear and arrow do
+    not move, and the thumb and the pill jump.
 
 ## The search flow
 

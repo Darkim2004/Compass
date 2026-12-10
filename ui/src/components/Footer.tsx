@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { Icon } from './icons'
 import { Keycap } from './Keycap'
 
 type Action = 'open' | 'reveal' | 'copyPath'
@@ -17,31 +18,25 @@ const HINTS: ReadonlyArray<{ action: Action; label: string; keys: readonly strin
   { action: 'copyPath', label: 'Copy path', keys: ['Ctrl', '⇧', 'C'], shortcut: 'Control+Shift+C' },
 ]
 
-function Gear() {
+export function GearButton({ onClick }: { onClick: () => void }) {
   return (
-    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <circle cx="8" cy="8" r="2.5" />
-      <path
-        d="M6.68 1.28H9.32L9.74 3.32 11.18 4.16 13.16 3.5 14.48 5.78 12.92 7.16V8.84L14.48 10.22 13.16 12.5 11.18 11.84 9.74 12.68 9.32 14.72H6.68L6.26 12.68 4.82 11.84 2.84 12.5 1.52 10.22 3.08 8.84V7.16L1.52 5.78 2.84 3.5 4.82 4.16 6.26 3.32Z"
-        strokeLinejoin="round"
-      />
-    </svg>
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-label="Settings"
+      title="Settings"
+      onClick={onClick}
+      className={`${BUTTON} gear-button grid size-7 place-items-center text-muted`}
+    >
+      <Icon name="settings" className="gear-icon" />
+    </button>
   )
 }
 
 export const Footer = memo(function Footer({ onSettings, actions, canAct }: FooterProps) {
   return (
     <div className="footer-surface flex h-footer shrink-0 items-center gap-2 pr-3 pl-4">
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label="Open settings file"
-        title="Open settings file"
-        onClick={onSettings}
-        className={`${BUTTON} grid size-7 place-items-center text-muted`}
-      >
-        <Gear />
-      </button>
+      <GearButton onClick={onSettings} />
       <span className="flex-1" />
       <div className="flex shrink-0 items-center text-[12px] text-muted">
         {HINTS.map(({ action, label, keys, shortcut }) => (

@@ -110,8 +110,9 @@ powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target
 
 and, after a change to `ui/`, the page's checks (from `ui/`, see
 [Checking the page](#checking-the-page)): `npm run build`,
-`node scripts/check-search.ts`, `npm run check-icons`, and
-`npm run check-artwork` after a change to the icons.
+`node scripts/check-search.ts`, `node scripts/check-settings.ts`,
+`npm run check-icons`, and `npm run check-artwork` after a change to the
+icons.
 
 ### What CI runs
 
@@ -131,7 +132,7 @@ rename counting as both of its paths.
 | `rustfmt` | Ubuntu | any crate is selected | `cargo fmt --all -- --check` |
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
 | `portable-core` | Ubuntu | `compass-core` is selected | `cargo test -p compass-core` |
-| `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-icons`, `check-artwork` |
+| `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-icons`, `check-artwork` |
 | `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
 | `ci-gate` | Ubuntu | always | fails when `changes` failed or a selected job failed or was cancelled |
@@ -300,13 +301,16 @@ does; the checks import nothing from Tauri):
 ```powershell
 npx tsc --noEmit                  # types (npm run typecheck also regenerates the icons)
 node scripts/check-search.ts      # the search state machine (src/search.ts)
+node scripts/check-settings.ts    # the settings view's state machine (src/settings.ts)
 npm run check-icons               # the icon lookup and the type labels; runs after gen-icons
 npm run check-artwork             # the tray icons match their source; the app icons' format and sizes
 ```
 
 `check-search.ts` drives the pure `step(state, event)` function of
 `src/search.ts` and the row path helpers: stale replies, the deferred Enter,
-the selection rules, the retry. `check-icons.ts` needs the generated files
+the selection rules, the retry. `check-settings.ts` does the same for
+`stepSettings` in `src/settings.ts`: sessions and revisions, leaving a page,
+the hotkey recorder and how a chord is read. `check-icons.ts` needs the generated files
 (`npm run gen-icons`). The Rust side has its own unit tests in `compass-ui`
 (`cargo test -p compass-ui`); one of them checks that `src/bindings.ts`, the
 payload types generated from Rust, is up to date
@@ -336,6 +340,7 @@ ui\node_modules\.bin\tauri build --no-bundle
 cargo build --release -p compass-service -p compass-cli
 powershell -ExecutionPolicy Bypass -File ui\scripts\window\start.ps1
 node ui\scripts\window\check-window.mjs
+node ui\scripts\window\settings.mjs
 node ui\scripts\window\check-service.mjs
 node ui\scripts\window\check-actions.mjs
 powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
@@ -381,6 +386,13 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   that a lone Alt press does not put the window in menu mode (#44): its
   helper `keymenu.ps1` posts the `WM_SYSCOMMAND` that press produces to the
   window, a window message rather than a keystroke.
+- `settings.mjs [shots folder]` opens Settings from the gear and checks the
+  height, the categories and their keys, edits saved when a page is left
+  (read back from `%APPDATA%\Compass\ui-settings.json`), a new limit applying
+  to the next search, the theme preview, the hotkey recorder (a chord sent
+  through DevTools, and Backspace), and Esc back to the search. It changes
+  the current account's settings file and puts it back at the end; with a
+  folder it also saves a screenshot of each page.
 - `check-service.mjs` stops and restarts the fixture host, and runs a fake
   server that accepts and never replies, to check the fatal screen (service
   not running, an application query, an empty query, the bar alone first, as
@@ -894,7 +906,8 @@ The payload types are generated into `ui/src/bindings.ts` from the Rust types
    `skip_serializing_if` (or `#[ts(optional)]` on an `Option`), and a custom
    serializer or a `#[ts(...)]` override needs a test of its JSON in the
    module's tests: the generator only reads the Serde attributes it knows.
-4. Run the page's checks (`npm run build`, `node scripts/check-search.ts`).
+4. Run the page's checks (`npm run build`, `node scripts/check-search.ts`,
+   `node scripts/check-settings.ts`).
 
 **A new condition (something the service, CLI or launcher reports)**
 

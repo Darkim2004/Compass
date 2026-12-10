@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { Appearance, ParseView, SearchReply, ServiceProbe, WindowView } from './types'
+import type { Appearance, Edit, ParseView, SearchReply, ServiceProbe, SettingsView, UpdateStatus, WindowView } from './types'
 
 export type { Appearance, Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe } from './types'
 
@@ -59,9 +59,47 @@ export function setView(view: WindowView): void {
   send('set_view', { view })
 }
 
-export function openSettings(): void {
-  send('open_settings')
+export function openSettingsFile(): void {
+  send('open_settings_file')
 }
+
+export function openLogFolder(): Promise<void> {
+  return call<void>('open_log_folder')
+}
+
+export function settingsOpen(): Promise<SettingsView> {
+  return call<SettingsView>('settings_open')
+}
+
+export function settingsEdit(session: number, edit: Edit): Promise<SettingsView> {
+  return call<SettingsView>('settings_edit', { session, edit })
+}
+
+export function settingsCommit(session: number): Promise<SettingsView> {
+  return call<SettingsView>('settings_commit', { session })
+}
+
+export function settingsRecord(session: number, on: boolean): Promise<boolean> {
+  return call<boolean>('settings_record', { session, on })
+}
+
+export function settingsSetHotkey(session: number, hotkey: string): Promise<SettingsView> {
+  return call<SettingsView>('settings_set_hotkey', { session, hotkey })
+}
+
+export function clearHistory(): void {
+  send('clear_history')
+}
+
+export function checkUpdates(): void {
+  send('check_updates')
+}
+
+export function updateStatus(): Promise<UpdateStatus> {
+  return call<UpdateStatus>('update_status')
+}
+
+export const STALE = 'stale'
 
 export function open(path: string, query: string | null): Promise<void> {
   return call<void>('open', { path, query })
@@ -81,6 +119,9 @@ export interface Handlers {
   hidden: () => void
   results: (reply: SearchReply) => void
   service: (probe: ServiceProbe) => void
+  options: (generation: number) => void
+  updates: (status: UpdateStatus) => void
+  hotkeyRecorded: (hotkey: string) => void
 }
 
 function on<T>(event: string, handler: (payload: T) => void): () => void {
@@ -112,6 +153,9 @@ export function subscribe(handlers: Handlers): () => void {
     on<null>('compass://hidden', handlers.hidden),
     on<SearchReply>('compass://results', handlers.results),
     on<ServiceProbe>('compass://service', handlers.service),
+    on<number>('compass://options', handlers.options),
+    on<UpdateStatus>('compass://updates', handlers.updates),
+    on<string>('compass://hotkey-recorded', handlers.hotkeyRecorded),
   ]
   return () => detach.forEach((off) => off())
 }
