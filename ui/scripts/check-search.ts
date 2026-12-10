@@ -1113,4 +1113,39 @@ scenario('parent paths and the middle-ellipsis split', () => {
   assert.deepEqual(splitForEllipsis('C:\\Users'), { head: 'C:', tail: '\\Users' })
 })
 
+scenario('changed options search the same text again and drop the answer in flight', () => {
+  const d = new Driver()
+  d.type('report')
+  const old = d.seq
+  const parses = d.send({ type: 'optionsChanged', generation: 1 })
+  assert.equal(parses.length, 1)
+  assert.equal(parses[0].type, 'parse')
+  assert.equal(d.state.awaiting, null)
+  d.ok(old, A)
+  assert.deepEqual(d.paths, [], 'the old answer is dropped')
+  const sent = searches(d.parsed(parses))
+  assert.equal(sent.length, 1, 'the same text searches again')
+  d.reply(d.seq, { status: 'ok', generation: 1, entries: [entry(AB[0])], complete: true, warnings: [], indexing: false, conditions: [] })
+  assert.deepEqual(d.paths, [AB[0]])
+  assert.deepEqual(d.send({ type: 'optionsChanged', generation: 1 }), [], 'a generation is taken once')
+})
+
+scenario('changed options with nothing typed only remember the generation', () => {
+  const d = new Driver()
+  assert.deepEqual(d.send({ type: 'optionsChanged', generation: 3 }), [])
+  assert.equal(d.state.generation, 3)
+  assert.equal(viewOf(d.state), 'bar')
+})
+
+scenario('an answer from older options is not shown and the search is sent again', () => {
+  const d = new Driver()
+  d.send({ type: 'optionsChanged', generation: 2 })
+  d.type('report')
+  const seq = d.seq
+  const again = d.reply(seq, { status: 'ok', generation: 1, entries: [entry(A[0])], complete: true, warnings: [], indexing: false, conditions: [] })
+  assert.deepEqual(d.paths, [])
+  assert.equal(searches(again).length, 1)
+  assert.notEqual(d.seq, seq)
+})
+
 console.log('all search checks passed')

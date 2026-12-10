@@ -1,9 +1,11 @@
+import { GearButton } from './Footer'
 import { Keycap } from './Keycap'
 
 interface AlertViewProps {
   code: string | null
   message: string | null
   onRetry: () => void
+  onSettings: () => void
 }
 
 function sentence(code: string | null): string {
@@ -43,9 +45,20 @@ function UnplugIcon() {
   )
 }
 
-export function AlertView({ code, message, onRetry }: AlertViewProps) {
+export function AlertView({ code, message, onRetry, onSettings }: AlertViewProps) {
   return (
-    <div role="alert" className="flex h-alert shrink-0 flex-col items-center justify-center px-6 text-center">
+    <div className="relative flex h-alert shrink-0 flex-col">
+      <AlertBody code={code} message={message} onRetry={onRetry} />
+      <div className="absolute bottom-1.5 left-4">
+        <GearButton onClick={onSettings} />
+      </div>
+    </div>
+  )
+}
+
+function AlertBody({ code, message, onRetry }: Omit<AlertViewProps, 'onSettings'>) {
+  return (
+    <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
       <div
         aria-hidden="true"
         className="grid size-14 place-items-center rounded-full border border-edge bg-(--alert-badge) text-error"

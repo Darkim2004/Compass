@@ -31,7 +31,9 @@ fn identity(hotkey: &str) -> Result<u32, String> {
     Ok(parts
         .join("+")
         .bytes()
-        .fold(2_166_136_261u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(16_777_619)))
+        .fold(2_166_136_261u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
+        }))
 }
 
 impl Host for Fake {
@@ -103,7 +105,10 @@ fn started() -> (Editor, Fake) {
         registered: vec![settings.hotkey.clone()],
         ..Fake::default()
     };
-    (Editor::new(settings.clone(), Some(settings.hotkey), true), host)
+    (
+        Editor::new(settings.clone(), Some(settings.hotkey), true),
+        host,
+    )
 }
 
 #[test]
@@ -127,7 +132,9 @@ fn a_hide_commits_the_draft_and_a_trailing_edit_of_that_session_is_committed_at_
     editor.hide(&mut host);
     assert_eq!(stored(&host).limit, 25);
     assert!(!editor.may_record(session));
-    editor.edit(&mut host, session, Edit::History(false)).unwrap();
+    editor
+        .edit(&mut host, session, Edit::History(false))
+        .unwrap();
     assert!(!stored(&host).history);
     assert_eq!(host.applied, [Field::Limit, Field::History]);
 }
@@ -138,8 +145,12 @@ fn an_edit_of_an_older_session_is_refused_and_the_new_one_wins() {
     let old = editor.open(&mut host).session;
     editor.hide(&mut host);
     let new = editor.open(&mut host).session;
-    editor.edit(&mut host, new, Edit::Theme(Theme::Light)).unwrap();
-    assert!(editor.edit(&mut host, old, Edit::Theme(Theme::Dark)).is_none());
+    editor
+        .edit(&mut host, new, Edit::Theme(Theme::Light))
+        .unwrap();
+    assert!(editor
+        .edit(&mut host, old, Edit::Theme(Theme::Dark))
+        .is_none());
     assert!(editor.commit(&mut host, old).is_none());
     assert!(editor.set_hotkey(&mut host, old, "Ctrl+K").is_none());
     editor.commit(&mut host, new).unwrap();
@@ -185,7 +196,9 @@ fn a_pending_edit_wins_over_a_hand_edit_of_the_same_field() {
 fn a_failed_save_on_hide_returns_the_window_to_the_theme_in_effect() {
     let (mut editor, mut host) = started();
     let session = editor.open(&mut host).session;
-    editor.edit(&mut host, session, Edit::Theme(Theme::Dark)).unwrap();
+    editor
+        .edit(&mut host, session, Edit::Theme(Theme::Dark))
+        .unwrap();
     host.write_fails = true;
     editor.hide(&mut host);
     assert_eq!(host.previews, [Theme::Dark, Theme::System]);
@@ -199,7 +212,9 @@ fn an_unreadable_file_writes_nothing_and_keeps_the_settings_in_effect() {
     let view = editor.open(&mut host);
     assert!(view.problem.unwrap().contains("not valid"));
     assert_eq!(view.settings, Settings::default());
-    editor.edit(&mut host, view.session, Edit::Fuzzy(false)).unwrap();
+    editor
+        .edit(&mut host, view.session, Edit::Fuzzy(false))
+        .unwrap();
     let view = editor.commit(&mut host, view.session).unwrap();
     assert_eq!(host.file.as_deref(), Some("{ not json"));
     assert_eq!(view.unsaved, [Field::Fuzzy]);
@@ -237,7 +252,9 @@ fn a_missing_file_is_written_again() {
 fn a_field_that_fails_to_apply_is_retried() {
     let (mut editor, mut host) = started();
     let session = editor.open(&mut host).session;
-    editor.edit(&mut host, session, Edit::Autostart(false)).unwrap();
+    editor
+        .edit(&mut host, session, Edit::Autostart(false))
+        .unwrap();
     host.apply_fails = vec![Field::Autostart];
     let view = editor.commit(&mut host, session).unwrap();
     assert!(!stored(&host).autostart);
@@ -266,7 +283,9 @@ fn the_same_hotkey_registers_nothing_and_repairs_the_file() {
     host.register_fails = vec!["Ctrl+K".into()];
     let view = editor.open(&mut host);
     assert!(view.hotkey_error.unwrap().contains("Alt+Space is active"));
-    let view = editor.set_hotkey(&mut host, view.session, "alt+SPACE").unwrap();
+    let view = editor
+        .set_hotkey(&mut host, view.session, "alt+SPACE")
+        .unwrap();
     assert!(view.hotkey_error.is_none());
     assert_eq!(host.registered, ["Alt+Space"]);
     assert!(host.published.is_empty());

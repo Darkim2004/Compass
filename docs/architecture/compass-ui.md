@@ -39,10 +39,69 @@ TypeScript and Tailwind v4, in the system's WebView2.
   hotkeys (`Win`, `Windows` and `Meta` become `Super` for the parser), lists the
   candidates (the configured one, `Win+Alt+Space`, `Ctrl+Alt+Space`) and decides
   whether the executable is an installed copy (`is_installed`: under
-  `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). The file is read once, at
-  start, and written only by the launcher, never by the service. Problems are
+  `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). The file is written only by
+  the launcher, never by the service. Problems are
   reported with a notification (`notify`), which also writes them to the
   launcher's log ([the launcher's Rust modules](#rust-modules), `shell.rs`): a release build has no console.
+  - A running launcher reads the file again (the settings view, below) through
+    `parse_onto`, which is `load`'s parse with two differences: an invalid
+    field keeps the value in effect, not the default, and a file that is not
+    valid JSON is an error, never a reset to the defaults. A hand edit in
+    progress therefore cannot degrade what runs.
+  - `Field` names a setting. `Edit` is one change from the page: every field
+    but the hotkey, which has a path of its own, with `limit` clamped to 1 to
+    200. `Patch` is the edits that are not yet in the file, laid over a
+    `Settings` with `over`: a commit changes only the fields the user touched
+    and never writes back a snapshot older than the file.
+- `settings/editor.rs` is the `Editor`, the state behind the settings view
+  (issue #23). It has no Tauri or Windows type: everything it does to the
+  outside goes through the `Host` trait (read and write the file, apply one
+  field, preview the theme, parse, register, unregister and publish a hotkey,
+  notify), so its tests run on Linux with a fake host. One thread drives it
+  (`compass-settings`, `shell/preferences.rs`).
+  - It keeps `configured` (what the file says), `applied` (what is in
+    effect, per field), `pending` (the page's edits that are not yet in the
+    file), the `active` hotkey, a `revision`, and the `latest` session.
+    `applied` is the one a view shows, with `pending` over it; a field
+    changes in effect only when `Host::apply` has worked.
+  - A commit (`sync`, run on open, on a commit and on a hide) reads the file
+    again, lays `pending` over it (the page's edit wins over the file for the
+    same field: it is the newer intent), writes the result only if it
+    differs, and then applies the difference between `configured` and
+    `applied`, not between two files. A field whose apply failed (the
+    registry write of autostart, say) keeps its error, the file keeps what
+    the user chose, and the next commit or open tries it again. A hand edit
+    made since Settings opened is kept and applied, since the file is the
+    base.
+  - Nothing is lost on failure. A file that cannot be read or is not valid
+    JSON is not written over (the edit in progress is the user's): `pending`
+    stays, the view says so in `problem`, and the next commit tries again. A
+    failed write applies nothing from `pending`, keeps it across sessions and
+    lists it in `unsaved` ("Not saved yet" on the page); when it happens
+    after a hide, a notification says so and the theme preview returns to the
+    applied theme.
+  - Sessions: `open` starts one (`latest` plus one). `edit`, `commit` and
+    `set_hotkey` carry theirs and are refused for any session but `latest`
+    (the command answers `stale`, logged). A hide commits `pending` and
+    closes the session but keeps it as the latest, so an edit that arrives
+    after it (a toggle clicked and the window left at once: the IPC can trail
+    the focus loss) is accepted and committed on the spot. Recording
+    (`may_record`) is accepted only while the session is open.
+  - The hotkey changes in this order (`change_hotkey`): parse it; read the
+    file (unreadable: refuse); register the new one while the old one stays
+    registered; write the file; publish the new one as the accepted shortcut
+    (`Host::publish`: the gate, the tray's tooltip, the Show item's text);
+    unregister the old one. A refused registration changes nothing and the
+    view carries `hotkey_error` for the field. A failed write releases the
+    new one. A registration that cannot be released goes to `cleanup` and is
+    retried at the next change, commit and hide; the handler ignores it. The
+    same combination as the active one registers nothing and only writes the
+    file when it differs, which repairs "Ctrl+K configured, Alt+Space
+    active". A configured hotkey that appears in the file and cannot be
+    registered leaves the active one in place (`hotkey_error` says both).
+  - Each `View` has a `revision` that grows with every view built, and its
+    session; the page keeps the highest it has drawn, so two answers that
+    arrive out of order never redraw the older one.
 - `layout.rs` holds the window's numbers: width 680, the bar 56, rows of 40
   with 8 above and below, the footer 40, at most 8 rows (an expanded window of
   8 rows is 432 logical px), and the alert's body 216 (`ALERT_BODY_HEIGHT`,
@@ -230,7 +289,12 @@ TypeScript and Tailwind v4, in the system's WebView2.
   with `compass_service::request_with_timeout` and a total deadline of 2 s;
   the parse's notes are added to the reply's conditions. `Searcher` is the
   one worker thread and its waiting jobs: the newest search and the newest
-  probe, a search first. `probe` sends `Request::Status` through
+  probe, a search first. A search job reads `LiveOptions` once, when it
+  starts (the `limit` and `fuzzy` in effect, a `Copy` pair under one lock,
+  with a `generation`), never field by field, and its `SearchReply` carries
+  that generation. `LiveOptions::update` raises the generation only when a
+  value changed; the page drops an answer made with older options
+  ([the search state](ui.md)). `parse` reads the options once too. `probe` sends `Request::Status` through
   `request_with_timeout`, only to know whether the service answers
   (issue #21); it classifies the error by its type, as a search does, and
   never adds a pipe operation. `ServiceLog` logs only each change of whether
@@ -404,10 +468,13 @@ TypeScript and Tailwind v4, in the system's WebView2.
   launcher process.
 - `shell.rs` builds the application and owns its behaviour. `shell.rs` itself
   holds the start (`run`, `setup`, the log, `notify`, the startup
-  `Appearance`); `shell/window.rs` the window (creation, placement, the
-  Win32 subclass, show, hide, `set_view`); `shell/tray.rs` the hotkey, the
-  tray, autostart and the settings file's opening; `shell/commands.rs` the
-  page's commands and `Bar`:
+  `Appearance`, now behind a `Mutex` since the theme can change while it
+  runs); `shell/window.rs` the window (creation, placement, the
+  Win32 subclass, show, hide, `set_view`); `shell/tray.rs` the hotkey's first
+  registration, the tray, autostart and the settings file's opening;
+  `shell/preferences.rs` the settings thread, the hotkey gate and the
+  commands of the settings view; `shell/commands.rs` the page's other
+  commands and `Bar`:
   - the launcher's log (issue #20), started first: `compass-log` writing
     `%LOCALAPPDATA%\Compass\logs\compass-ui.log` (1 MiB, one rotated copy;
     local, not roaming, because it describes one machine), mirrored to stderr
@@ -454,7 +521,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `hide_window`, which runs on the UI thread (so it never interleaves with
     a show or a step of the fade), hides the window through `fade::hide`,
     emits `compass://hidden` so that the page stops
-    retrying and drops what it was waiting to do, and sets WebView2's memory
+    retrying and drops what it was waiting to do, ends the settings view's
+    session (bumps the hotkey gate's `hide_epoch` and posts `Hide` to the
+    settings thread, `shell/preferences.rs` below: pending settings are
+    saved), and sets WebView2's memory
     target to low (`ICoreWebView2_19::SetMemoryUsageTargetLevel`; `show` sets
     it back to normal): the page stays loaded and running, and WebView2 trims
     its working set (issue #4). The target is best effort (`set_memory_target`:
@@ -479,16 +549,19 @@ TypeScript and Tailwind v4, in the system's WebView2.
     share of the resident tree, shrinks from 58 to 74 MB to 13 MB (issue #4,
     BENCHMARKS.md);
   - the commands of [between page and Rust](#between-page-and-rust): `search` hands the page's text to the `Searcher`
-    started at setup with the settings' `limit` and `fuzzy` (the answer goes
+    started at setup with the shared `LiveOptions` (the settings' `limit` and
+    `fuzzy`, which the settings view changes while it runs; the answer goes
     out as `compass://results`; if the worker thread cannot start, a
     notification says searching is unavailable); `parse` (asynchronous, off
     the UI thread) returns the `View` of a text with its completion, from the
-    managed `Bar` (the settings, the profile folder, the history unless
-    `history` is off, and the folder lister, absent when its thread cannot
-    start: no folder suggestions); `probe` asks the `Searcher`
+    managed `Bar` (the same `LiveOptions`, the profile folder, the history
+    unless `history` is off, kept behind a `Mutex` so that the setting can
+    drop it or load it again (`set_history`), and the folder lister, absent
+    when its thread cannot start: no folder suggestions); `probe` asks the `Searcher`
     whether the service answers (answered as `compass://service`);
     `set_view` resizes the window between the bar, the bar plus rows and
-    footer, and the bar plus the alert (`resize.rs`, above); `open`, `reveal`
+    footer, the settings view (the height of the results, `expanded_height`)
+    and the bar plus the alert (`resize.rs`, above); `open`, `reveal`
     and `copy_path` run an `actions` function on a blocking thread and hide
     the window when it worked, or reject with the reason when it did not; for
     an app row, `reveal` and `copy_path` act on the app's program (`AppProgram`),
@@ -498,15 +571,66 @@ TypeScript and Tailwind v4, in the system's WebView2.
     search used are recorded in the history (`Bar::remember`), on a blocking
     thread, logging only the fact of a failed save, never the text; the tray's
     "Clear history" (disabled when `history` is off) deletes it;
-    `open_settings` is the footer's gear and the tray's item (the alert has no
-    gear, so the tray is the way to the settings there): it hides the
-    window, recreates the settings file from the settings in effect if it was
-    deleted, and opens it, with a notification on failure;
-  - the hotkey toggles the window; registration tries the candidates in order
-    and reports why earlier ones failed through a notification (logged, with
-    the hotkey finally registered);
+    `open_settings_file` is the tray's "Open settings file" and the link of
+    the same name on the Updates page: it hides the
+    window, recreates the settings file from the settings last saved
+    (`SettingsFile::saved`) if it was deleted, and opens it, with a
+    notification on failure. The footer's gear and the gear the fatal screen
+    now has open the settings view instead, which is a page state and no
+    command (the settings must work with the service down);
+  - the hotkey toggles the window; at start registration tries the candidates
+    in order and reports why earlier ones failed through a notification
+    (logged, with the hotkey finally registered). The fallbacks are for the
+    start only: a hotkey chosen in the settings view is registered as typed or
+    refused;
+  - `shell/preferences.rs` is how the settings view reaches the running
+    launcher:
+    - `HotkeyGate` is the state the shortcut handler (`on_hotkey`) reads: the
+      `accepted` shortcut (its id and text, behind a small mutex that is only
+      copied), `hide_epoch` (bumped synchronously by every native hide,
+      starting at 1) and `recording_epoch`. The handler acts only on the
+      accepted shortcut; any other registration is a leftover. A press of it
+      while the window is visible and `recording_epoch` equals `hide_epoch`
+      is not a toggle: it goes to the page as `compass://hotkey-recorded`, the
+      page taking it as "unchanged" (otherwise Windows would hide the window
+      under the recorder). `Record(true)` stores the epoch its session was
+      opened in, so a `Record(true)` queued behind a native hide holds a
+      stale epoch and never diverts a press.
+    - `ShellHost` is the `Host` of the `Editor`. A write also tells
+      `SettingsFile` what was saved. Applying a field: the theme
+      (`set_theme`: the `Appearance` state, the window's theme, and
+      `compass://appearance`, which is also the preview); `limit` and `fuzzy`
+      (`LiveOptions::update`, and `compass://options` with the new generation
+      only when a value changed); `autostart` (`autostart`, the installed
+      copy only, as at start); `history` (`Bar::set_history`, which drops the
+      history or loads it again, a load problem being a notification, and the
+      tray's Clear history item is enabled or not); `updates`
+      (`Updates::set_automatic`).
+    - `SettingsWorker` runs the `Editor` and the `ShellHost` on the
+      `compass-settings` thread, fed by an `mpsc` queue of messages (`Open`,
+      `Edit`, `Commit`, `Record`, `SetHotkey`, `Hide`), each with a reply
+      channel where the caller wants an answer. The reason is the
+      global-shortcut plugin: registering and unregistering post to the main
+      thread and block the caller until it has run them. Code that held a
+      lock while calling the plugin, with the UI thread waiting for the lock
+      (a hide, the shortcut handler), would deadlock. So the state is owned by
+      one thread and no lock is held across its work, and the UI thread never
+      waits for it: native `hide_window` bumps `hide_epoch` and posts `Hide`,
+      and the handler only copies `accepted` and reads two atomics. Messages
+      are handled in the order sent, so a hide is processed before the next
+      show's `Open`. The commands are `async`: they send, and await the reply
+      on a blocking task, so no Tauri worker waits either. The thread is
+      started last at setup (it uses the tray and `Updates`); if it cannot
+      start, a notification says the settings cannot be changed.
+    - The commands are `settings_open`, `settings_edit`, `settings_commit`,
+      `settings_record` and `settings_set_hotkey` (the session's messages),
+      `clear_history` and `check_updates` (the tray's actions, from the
+      page), `update_status`, `open_settings_file` and `open_log_folder`
+      (`actions::reveal` of the log file);
   - the tray (Show, Open settings file, Clear history, the update item, Quit;
-    left click shows) names the active hotkey in its tooltip; its icon is the
+    left click shows) names the active hotkey in its tooltip, and the Show
+    item its accelerator, both changed when the hotkey changes
+    (`Host::publish`); its icon is the
     dial alone, edge to edge (`icons-tray-source.svg`), in the smallest size of
     16, 20, 24 and 32 px that is at least the system's small-icon size
     (`tray_icon`), so it is not shrunk from the app icon with the app icon's
@@ -514,7 +638,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   - autostart (`compass_service::startup`: an `HKCU` Run entry with
     `--hidden`, for this user even when the launcher runs elevated) is synced
     to the setting only for an installed copy (a build run from `target` would
-    otherwise register itself at every start), and an
+    otherwise register itself at every start), at start and when the setting
+    changes in the settings view, and an
     entry switched off in Task Manager stays off; a launch without
     `--hidden` shows the window at once;
   - on Windows 11 (build 22000 or later, `WINDOWS_11_BUILD`; DWM Acrylic lags
@@ -524,7 +649,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   from Rust, on its own threads; the page knows nothing of it. User decisions
   (2026-11-24): automatic checks a minute after start and then about daily
   (an hourly look at the wall clock, so sleep counts), off with the `updates`
-  setting, and always on request from the tray; the update is downloaded
+  setting, and always on request from the tray or Check now in the settings
+  view; the update is downloaded
   before it is announced; the announcement is a notification and the tray
   item, never the window; installing waits for the user's choice. The feed
   is `compass_service::release::feed_url` (the latest GitHub Release's
@@ -534,6 +660,25 @@ TypeScript and Tailwind v4, in the system's WebView2.
     "Downloading x.y.z…", "Install Compass x.y.z and restart", "Download
     Compass x.y.z…" or "Installing…", enabled only where choosing it does
     something; a check, download or installation runs one at a time.
+  - `UpdateStatus` is the `Phase` without its labels (`idle`, `checking`,
+    `downloading`, `ready`, `available`, `installing`, the last four with the
+    version). Every phase change (`show_phase`) sets the tray item and emits
+    `compass://updates`; `update_status` returns the current one, for a page
+    that opens after a change. The settings page shows it as a line on its
+    Updates page and nowhere else: it states what is going on where the user
+    went to look, announces nothing, and offers no installation (the tray
+    item and the notification stay the only way, as decided). `check_now`
+    (Check now) runs a manual check only while idle, so it never installs or
+    opens a page, and its outcome is the tray's: the "latest version" info
+    notification, or an `update.failed` one.
+  - The automatic checks follow the `updates` setting while the launcher
+    runs. The scheduler thread always starts, once the cached update is
+    restored, and
+    waits on a `Condvar` with the time to its next look; `set_automatic`
+    stores the setting (on only in an installed copy) and wakes it. Turned
+    on, the first check comes `FIRST_CHECK_DELAY` later, then the hourly look
+    as before; turned off, it only waits. Off, on and off again keeps one
+    scheduler and never a second timer.
   - Only a copy the setup program owns (`compass_service::installed_by_setup`:
     it runs from `%ProgramFiles%\Compass` and the setup's Installed apps entry
     names that folder) is updated in place. Any other copy, from `compass
@@ -596,7 +741,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
 ## Between page and Rust
 
 The payload types are declared once, in Rust (`search.rs`, `query_syntax.rs`,
-`settings.rs`, `shell.rs`, `shell/window.rs`, and `Condition` and `Severity`
+`settings.rs`, `settings/editor.rs`, `shell.rs`, `shell/window.rs`,
+`update.rs`, and `Condition` and `Severity`
 in `compass-core`), and generated into `ui/src/bindings.ts`, which the page
 reads through `types.ts`. The generation is a test: the types derive
 `ts_rs::TS` in test builds only (`compass-core` behind its `ts` feature, which
@@ -619,17 +765,29 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | Name | Direction | Payload and meaning |
 | --- | --- | --- |
 | `hide` (command) | page to Rust | No payload. Hide the window (and emit `compass://hidden`). |
-| `appearance` (command) | page to Rust | Returns `{ theme, backdrop }`: `theme` is `light`, `dark` or null to follow Windows. |
+| `appearance` (command) | page to Rust | Returns `{ theme, backdrop }`: `theme` is `light`, `dark` or null to follow Windows. It is the theme in effect, which the settings view can change. |
 | `search` (command) | page to Rust | `{ text, seq, settled }`: the full text, parsed again by the worker as the page's parse saw it (`settled` absent means false). Returns at once; the answer comes as `compass://results` with the same `seq`. A request overtaken before it started is never answered. |
 | `parse` (command) | page to Rust | `{ text, settled }`. Returns the `View` of [the launcher's Rust modules](#rust-modules) (`query_syntax.rs`): `status` (`search` with its `key`, `nothing`, `no_match`, `invalid` with its `message`), `flags` (UTF-16 `start` and `end`, `chip`, `finished`, `draft`, `problem`), `notes` and `completion`. |
 | `probe` (command) | page to Rust | `{ seq }`. Ask whether the service answers, with `Request::Status` and the same 2 s deadline as a search. Returns at once; the answer comes as `compass://service` with the same `seq`. A probe overtaken before it started is never answered; a waiting search runs first. |
-| `set_view` (command) | page to Rust | `{ view }`: `bar`, `results` or `alert`. Size the window as the bar alone (56 px), as bar, rows and footer, or as bar and the fatal screen (272 px); the top stays where `show` put it. The window grows or shrinks to it over 150 ms (`resize.rs`). |
+| `set_view` (command) | page to Rust | `{ view }`: `bar`, `results`, `settings` or `alert`. Size the window as the bar alone (56 px), as bar, rows and footer, as the settings view (the same height as the results), or as bar and the fatal screen (272 px); the top stays where `show` put it. The window grows or shrinks to it over 150 ms (`resize.rs`). |
 | `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path, query }`: `query` is the text of the search the row came from, or null. Resolve once the action has worked (the window is then hidden, and the values the search used are recorded in the history); reject with a sentence for the error row. |
-| `open_settings` (command) | page to Rust | No payload. Open `ui-settings.json` (the footer's gear; the tray has the same item). |
+| `open_settings_file` (command) | page to Rust | No payload. Hide the window and open `ui-settings.json` (the Updates page's link; the tray has the same item). It was `open_settings`, the footer's gear, before the settings view. |
+| `settings_open` (command) | page to Rust | No payload. Start a session: the file is read again and applied. Returns a `SettingsView`: `{ session, revision, settings, active_hotkey, hotkey_error, unsaved, errors, problem, installed, version }`. `settings` is what the page shows (the edits not yet in the file laid over what is in effect, with the active hotkey); `unsaved` the fields whose write failed; `errors` the `{ field, message }` of fields that could not be applied; `problem` what is wrong with the file or its saving; `installed` whether autostart and automatic updates apply. Rejects only if the settings thread is unavailable. |
+| `settings_edit` (command) | page to Rust | `{ session, edit }`, `edit` being `{ field, value }` for `theme` (`system`, `light`, `dark`), `limit` (clamped to 1 to 200), `autostart`, `fuzzy`, `history` or `updates` (booleans). Kept as pending, not yet written (the theme previews at once). Returns the `SettingsView`; rejects with `stale` when `session` is not the latest. |
+| `settings_commit` (command) | page to Rust | `{ session }`. Write and apply what is pending (leaving a page); returns the `SettingsView`, or rejects with `stale`. |
+| `settings_record` (command) | page to Rust | `{ session, on }`. Starts or ends the hotkey recorder, so that the accepted shortcut reaches the page as `compass://hotkey-recorded` instead of toggling the window. Returns whether recording is on: false when the session is not the open one, and always for `on` false. |
+| `settings_set_hotkey` (command) | page to Rust | `{ session, hotkey }`, the text of a recorded shortcut (`Ctrl+Shift+K`). Registers it, saves it and releases the old one ([the editor](#rust-modules)); a refusal is `hotkey_error` in the returned `SettingsView`. Rejects with `stale`. |
+| `clear_history` (command) | page to Rust | No payload. Delete the history of used flag values (the tray's item). Returns at once. |
+| `check_updates` (command) | page to Rust | No payload. Check for a new version if none is under way; never installs. The outcome comes as `compass://updates` and the tray's notifications. |
+| `update_status` (command) | page to Rust | Returns the `UpdateStatus`: `{ state }` with `idle`, `checking`, `downloading`, `ready`, `available` or `installing`, the last four with `version`. |
+| `open_log_folder` (command) | page to Rust | No payload. Show the launcher's log file in Explorer; rejects with the reason. |
 | `compass://shown` (event) | Rust to page | No payload. The window was just shown: focus the input and select the query, search it again. |
 | `compass://hidden` (event) | Rust to page | No payload. The window was hidden by any route: stop retrying, drop a deferred Enter. |
-| `compass://appearance` (event) | Rust to page | The same `{ theme, backdrop }`, sent at startup. |
-| `compass://results` (event) | Rust to page | `{ seq, status, ... }`, flat. `status` is `ok` (with `entries`, `complete`, `warnings`), `empty` (nothing to search for), `invalid`, `not_running`, `not_responding` or `failed` (each with `message`). An entry is `{ path, name, is_dir, attributes, modified }` (Windows attribute bits; Unix seconds or null). A failure also carries the `severity` and `code` of [§5.1](../ARCHITECTURE.md#51-conditions); the page takes `fatal` for the unreachable service. |
+| `compass://appearance` (event) | Rust to page | The same `{ theme, backdrop }`, sent at startup and whenever the theme changes (a preview in the settings view included). |
+| `compass://options` (event) | Rust to page | The new `generation` (a number) of the search options, sent when a `limit` or `fuzzy` change took effect. It is native, not an answer of a session, so it is never lost when the settings page has closed. |
+| `compass://updates` (event) | Rust to page | The `UpdateStatus`, at every change of the updater's phase. |
+| `compass://hotkey-recorded` (event) | Rust to page | The text of the accepted hotkey: it was pressed while the recorder was on, which the page takes as "unchanged". |
+| `compass://results` (event) | Rust to page | `{ seq, generation, status, ... }`, flat; `generation` is that of the options the search ran with. `status` is `ok` (with `entries`, `complete`, `warnings`), `empty` (nothing to search for), `invalid`, `not_running`, `not_responding` or `failed` (each with `message`). An entry is `{ path, name, is_dir, attributes, modified }` (Windows attribute bits; Unix seconds or null). A failure also carries the `severity` and `code` of [§5.1](../ARCHITECTURE.md#51-conditions); the page takes `fatal` for the unreachable service. |
 | `compass://service` (event) | Rust to page | The answer to a `probe`: `{ seq, state: "ok" }`, or `{ seq, state: "down", severity: "fatal", code, message }` with `code` one of `service.not_running`, `service.not_responding`, `service.refused`. Any reply of the service, an error reply included, is `ok`. |
 | `icon://` (URI scheme) | page to Rust | `http://icon.localhost/icon?path=<full path>&size=<px>&v=<modified>`, answered with a PNG or a status ([shell icons](#shell-icons)). |
 
@@ -701,8 +859,21 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   hidden), of which the launcher process is about 10 MB (issue #4,
   [BENCHMARKS.md](../BENCHMARKS.md)).
 - The list is plain DOM, so `limit` is at most 200.
-- Settings are read once at start. The settings file is the only settings
-  interface: the gear opens it.
+- A hand edit of the settings file applies when Settings is next opened
+  (it is read again then) or at the next start, not while the page is not
+  open; a commit made from the page reads the file again first and keeps
+  what was edited since, except for a field the page changed too, where the
+  page's value wins.
+- An edit of the settings page whose IPC is delayed past the next time
+  Settings is opened (a show and a click on the gear) is refused, even for
+  another field, and logged. Human timing makes this practically
+  unreachable, and refusing it keeps the fence between sessions: a late
+  edit of an older session must never overwrite a newer one's.
+- The hotkey field shows the reason the plugin gives for a refused
+  shortcut; it does not tell that another program holds it.
+- A file the settings view cannot read or parse is not written over: the
+  page's edits stay pending, "Not saved" with the reason, until the file is
+  readable again.
 - Autostart is registered only for an installed copy, under `%ProgramFiles%`
   (`compass service install`) or `%LOCALAPPDATA%\Programs`, and only once the
   user has started the launcher there.

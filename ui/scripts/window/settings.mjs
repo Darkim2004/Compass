@@ -1,0 +1,167 @@
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { connect, check, finish, settled, sleep, until } from './lib.mjs'
+
+const FILE = join(process.env.APPDATA ?? '', 'Compass', 'ui-settings.json')
+const SHOTS = process.argv[2] ?? null
+const original = existsSync(FILE) ? readFileSync(FILE, 'utf8') : null
+const saved = () => JSON.parse(readFileSync(FILE, 'utf8'))
+
+const p = await connect()
+const MODIFIERS = { alt: 1, ctrl: 2, win: 4, shift: 8 }
+const CODES = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, Backspace: 8, Tab: 9, KeyK: 75 }
+
+async function press(code, { key = code, text, modifiers = [] } = {}) {
+  const base = {
+    key,
+    code,
+    windowsVirtualKeyCode: CODES[code] ?? 0,
+    modifiers: modifiers.reduce((all, name) => all | MODIFIERS[name], 0),
+  }
+  await p.send('Input.dispatchKeyEvent', text === undefined ? { type: 'rawKeyDown', ...base } : { type: 'keyDown', text, ...base })
+  await p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+}
+
+const read = () =>
+  p.eval(`(() => {
+    const switchOf = (id) => document.querySelector('[role=switch][aria-labelledby="' + id + '-label"]')
+    return {
+      h: innerHeight,
+      title: document.querySelector('h1')?.textContent ?? null,
+      categories: [...document.querySelectorAll('nav[aria-label="Settings categories"] button')].map((b) => b.id),
+      focus: document.activeElement?.id || document.activeElement?.getAttribute('aria-labelledby') || document.activeElement?.tagName || null,
+      theme: document.documentElement.dataset.theme ?? null,
+      fuzzy: switchOf('fuzzy')?.getAttribute('aria-checked') ?? null,
+      limit: document.querySelector('[role=spinbutton]')?.value ?? null,
+      hotkey: document.querySelector('[aria-labelledby=hotkey-label]')?.textContent ?? null,
+      input: document.getElementById('compass-input') !== null,
+      gear: document.querySelector('button[aria-label=Settings]') !== null,
+    }
+  })()`)
+const wait = (test, what, timeout = 4000) => until(read, test, what, timeout)
+const click = (selector) => p.eval(`document.querySelector(${JSON.stringify(selector)}).click()`)
+const shot = async (name) => {
+  if (SHOTS === null) return
+  await sleep(350)
+  await p.shot(join(SHOTS, `${name}.png`))
+}
+
+try {
+  p.show()
+  await sleep(300)
+  await p.set('note')
+  await p.until((x) => !x.pending && x.rowsRevision === x.revision, 'results for note')
+  let s = await wait((x) => x.gear, 'the footer gear')
+  check(s.gear, 'the footer has a settings gear')
+
+  await click('button[aria-label=Settings]')
+  s = await wait((x) => x.title === 'Settings' && x.categories.length === 3, 'the main settings page')
+  check(!s.input, 'settings replace the search bar')
+  s = await settled(read, (x) => x.h === 432)
+  check(s.h === 432, 'settings keep the expanded height (432 px)', s.h)
+  s = await wait((x) => x.focus === 'settings-general', 'the first category focused')
+  check(s.focus === 'settings-general', 'the first category has the focus', s.focus)
+  await shot(`main-${s.theme ?? 'system'}`)
+
+  await press('ArrowDown')
+  s = await wait((x) => x.focus === 'settings-search', 'the second category focused')
+  check(s.focus === 'settings-search', 'ArrowDown moves to the next category', s.focus)
+  await press('Enter', { text: '\r' })
+  s = await wait((x) => x.title === 'Search & history', 'the search page')
+  check(s.fuzzy !== null && s.limit !== null, 'the search page shows its controls', s)
+  await shot('search')
+
+  const fuzzy = s.fuzzy
+  await click('[role=switch][aria-labelledby=fuzzy-label]')
+  s = await wait((x) => x.fuzzy !== fuzzy, 'the typo switch to turn')
+  check(s.fuzzy !== fuzzy, 'a switch turns at once', s.fuzzy)
+
+  await p.eval(`(() => {
+    const input = document.querySelector('[role=spinbutton]')
+    input.focus()
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+    set.call(input, '3')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await press('Enter', { text: '\r' })
+  s = await wait((x) => x.limit === '3', 'the limit to read 3')
+  check(s.limit === '3', 'the stepper takes a typed number', s.limit)
+
+  await press('Escape')
+  s = await wait((x) => x.title === 'Settings', 'back to the main page')
+  s = await wait((x) => x.focus === 'settings-search', 'the search category focused again')
+  check(s.focus === 'settings-search', 'back returns the focus to the category left', s.focus)
+  const after = await until(
+    async () => saved(),
+    (file) => file.limit === 3,
+    'the settings file to hold the limit',
+  )
+  check(after.limit === 3 && after.fuzzy === (fuzzy !== 'true'), 'leaving the page saves its edits', after)
+
+  await press('Escape')
+  s = await wait((x) => x.input, 'the search bar again')
+  await sleep(200)
+  s = await read()
+  check(s.focus === 'compass-input', 'Esc on the main page returns to the search with the focus in the bar', s.focus)
+  await p.set('')
+  await p.set('note')
+  const rows = await p.until((x) => !x.pending && x.rowsRevision === x.revision && x.query === 'note', 'results under the new limit')
+  check(rows.rows.length <= 3, 'a new limit applies to the next search', rows.rows.length)
+
+  await click('button[aria-label=Settings]')
+  await wait((x) => x.title === 'Settings', 'the main page again')
+  await click('#settings-general')
+  s = await wait((x) => x.title === 'General' && x.hotkey !== null, 'the general page')
+  await shot('general')
+  await click('[role=radiogroup][aria-labelledby=theme-label] button:nth-of-type(3)')
+  s = await wait((x) => x.theme === 'dark', 'the dark theme preview')
+  check(s.theme === 'dark', 'a theme previews at once', s.theme)
+  await shot('general-dark')
+
+  await click('[aria-labelledby=hotkey-label]')
+  s = await wait((x) => x.hotkey === 'Press a shortcut', 'the hotkey field to listen')
+  await sleep(300)
+  await press('KeyK', { key: 'K', modifiers: ['ctrl', 'shift'] })
+  s = await wait((x) => x.hotkey === 'CtrlShiftK', 'the new hotkey')
+  check(s.hotkey === 'CtrlShiftK', 'a recorded chord becomes the hotkey', s.hotkey)
+  const hotkey = await until(async () => saved(), (file) => file.hotkey === 'Ctrl+Shift+K', 'the saved hotkey')
+  check(hotkey.hotkey === 'Ctrl+Shift+K', 'the hotkey is saved at once', hotkey.hotkey)
+
+  await click('[aria-labelledby=hotkey-label]')
+  await wait((x) => x.hotkey === 'Press a shortcut', 'the hotkey field to listen again')
+  await sleep(300)
+  await press('Backspace')
+  s = await wait((x) => x.hotkey === 'AltSpace', 'the default hotkey')
+  check(s.hotkey === 'AltSpace', 'Backspace restores Alt+Space', s.hotkey)
+
+  await press('Escape')
+  await wait((x) => x.title === 'Settings', 'back to the main page')
+  const themed = await until(async () => saved(), (file) => file.theme === 'dark', 'the saved theme')
+  check(themed.theme === 'dark', 'the theme is saved when the page is left', themed.theme)
+  await shot('main-dark')
+  await click('#settings-updates')
+  await wait((x) => x.title === 'Updates & about', 'the updates page')
+  await shot('updates-dark')
+  await press('Escape')
+  await wait((x) => x.title === 'Settings', 'back to the main page')
+} finally {
+  if (original === null) rmSync(FILE, { force: true })
+  else writeFileSync(FILE, original)
+}
+
+try {
+  if (original !== null) {
+    await press('Escape')
+    await wait((x) => x.input && x.gear, 'the search, to open Settings again')
+    await click('button[aria-label=Settings]')
+    await wait((x) => x.title === 'Settings', 'the main page, to read the restored file')
+  }
+  await press('Escape')
+  const s = await wait((x) => x.input, 'the search bar again')
+  const theme = original === null ? 'system' : (JSON.parse(original).theme ?? 'system')
+  check(s.input, 'Esc returns to the search')
+  check(s.theme === (theme === 'system' ? null : theme), 'opening Settings applies the file as it is now', [s.theme, theme])
+} finally {
+  p.close()
+}
+finish()
