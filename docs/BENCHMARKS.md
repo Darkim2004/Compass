@@ -414,8 +414,9 @@ capture cannot be told from one capture method.
 A single run at 150 % on the same machine (2026-12-10), made to check that the
 scripts read the window at any scaling, with collapses animated: expansions
 147 ms on average (160 at most), 1.0 refreshes with nothing new (2 at most);
-collapses 149 ms (160 at most), 1.2 (2 at most); unpainted at most 2 px, in
-no frame on average.
+collapses 156 ms (173 at most, one that moved 5 px and held for three frames
+before going on), 1.5 (3 at most); unpainted at most 2 px, in no frame on
+average.
 
 ## Launcher window: opening fade (2026-12-09)
 
