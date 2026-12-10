@@ -177,6 +177,12 @@ Units are case-insensitive; no unit means bytes. Examples: `'>10MiB'`,
 `'<=500KB'`, `'1.5GB'`. Folder sizes are not known, so a size filter never
 matches a folder.
 
+On NTFS, the size and modified date of a file that a program keeps open while
+writing to it (a log, a database, a virtual disk) can lag for as long as it
+stays open. Compass reads them when Windows reports a change to the file,
+which for an open file is usually its first change after it was opened and
+then its close. Rebuilding the index can read the same out-of-date values.
+
 **Dates** — `--created EXPR` and `--modified EXPR` take the same comparisons
 followed by either a calendar date `YYYY-MM-DD` (in local time) or a full
 RFC 3339 timestamp such as `2026-03-01T14:30:00+01:00`. A calendar date stands
@@ -204,6 +210,9 @@ Each date option can be given only once, so a range such as "during
 January" cannot be written as two `--modified` bounds; for a single day use
 `--modified 2026-01-15`, otherwise use one bound and filter the `--json`
 timestamps yourself.
+
+The modified date of a file that a program keeps open while writing to it
+can lag, as its size does (see **Size** above).
 
 **Attributes** — `--attr LIST` (alias `--attributes`), a comma-separated list of Windows attributes.
 Prefix a name with `!` (or `-`) to require that the attribute is *not* set.

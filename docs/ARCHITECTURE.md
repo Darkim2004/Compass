@@ -858,13 +858,28 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
 
 ## 9. Known limits and direction
 
-- **Sizes and dates come from directory listings**, except for files with
-  several names, which are read individually ([§4.2](#42-full-scans)). A directory's copy is
-  refreshed when a file is closed, so a file that is held open while it grows
-  (a log, a database, a virtual disk) shows the size of its last close until
-  it is closed (its close record refreshes it) or a full scan runs. With no
-  periodic scan on healthy volumes and no scan at restart, that can be a long
-  time; `compass index rebuild` forces one.
+- **A file held open while it is written can lag until it is closed.** A
+  full scan takes sizes and times from directory listings, except for files
+  with several names and names the walk missed, which are read individually
+  ([§4.2](#42-full-scans)). A directory's copy of an open file's values may
+  be those of its last close, or older. Replay reads a file through a handle
+  (`entry_from_path`) when it applies a record about it, which queries the
+  file's own metadata and can see a newer size than the listing; but NTFS
+  coalesces a file's changes and writes a record only at the first change of
+  each kind since its last close and at its close, so between those nothing
+  reads it again. A log, a database or a
+  virtual disk kept open can therefore show an old size and modified date for
+  as long as it stays open, and a rebuild is no reliable refresh, since it
+  reads the same listings. The last-write time itself is not guaranteed to be
+  updated before the writing handles close ([File
+  Times](https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times)).
+  On the test VM the journal held batches of `Close` records 30 minutes
+  apart, of unestablished origin; a test file kept open across one was not in
+  it, so nothing bounds the lag
+  ([BENCHMARKS.md](BENCHMARKS.md#files-held-open-while-written-2026-12-10)).
+  Re-reading by ID, on a timer, the files with a data change and no close
+  yet, and reading every file by ID during scans, were weighed and declined
+  (user decision 2026-12-10): the limit is documented for users instead.
 - **The early name publish** ([§4.2](#42-full-scans)) lacks second hard-link names until the
   metadata walk finishes, because MFT enumeration reports one name per file.
 - **Nothing reconciles a healthy index.** A resumed index is only ever as
@@ -967,7 +982,5 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   authorization must not inherit the "everyone sees every filename" decision.
 
 Planned work and its priorities are GitHub issues in the project "Compass'
-features": among them #38 (open files' sizes), #104 (safe removal), #95
-(creating missing
-journals), #41 (readiness
-detail), #43 (memory), #46 (Linux) and #47 (content search).
+features": among them #41 (readiness detail), #43 (memory), #46 (Linux) and
+#47 (content search).

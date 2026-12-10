@@ -55,6 +55,9 @@ compass invoice --modified 7d         # Invoices modified in the last seven days
 The CLI searches files by default. Add `--kind any` to include folders.
 Use `--json` for structured output or `--print0` for NUL-separated paths.
 See the [CLI reference](docs/CLI.md) for all options and exit codes.
+The size and date of a file that a program keeps open while writing to it,
+such as a log, can lag until it is closed (see the size filter in the
+[CLI reference](docs/CLI.md#filters)).
 
 ## Launcher
 
