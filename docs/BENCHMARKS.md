@@ -1578,3 +1578,36 @@ resumed both volumes (`resumed 2 of 2 volumes ... in 217.2ms`) and the index
 then matched one rebuilt with `compass index rebuild`: every path, files over
 1 MiB, files modified this month, and the drive with sizes, dates and
 attributes, no difference.
+
+## Files held open while written (2026-12-10)
+
+Issue #38, on the test VM (Windows 11 build 22621.6060), `C:` (NTFS), with
+PowerShell scripts and no Compass code: a file created with `FileStream`
+(`FileAccess.Write`, `FileShare` `ReadWrite, Delete`) and kept open while it
+was written, its journal read with `fsutil usn readjournal C: csv`.
+
+| Written while open | Directory listing (`cmd dir` of the folder with `*`, `DirectoryInfo.EnumerateFiles`) | `cmd dir` with the file's exact path | A second handle's length | Journal records |
+| --- | --- | --- | --- | --- |
+| 26 bytes, then 26 more each minute for 10 minutes | 0 bytes and the creation time throughout | not tried | not read | `File create`, then `Data extend` at the first write, nothing after |
+| 4 × 1 MiB, one every 0.7 s, then closed | not tried | the live size after each write | the live size | the same two, then `Data extend \| File create \| Close` at the close |
+| 4 × 26 bytes, then 3 MB, then 26 bytes, then closed | 0 bytes until the close, then 3,000,130 | not tried | not read | not read |
+
+So the listing a scan reads can hold a size and time older than the file
+for as long as it stays open, and for these repeated extensions the journal
+recorded nothing after the first one until the close. Another kind of change
+can still give a record while the file stays open. The exact-path result is
+the command's on this build, not a guarantee.
+
+The retained journal (44,283 records, about 8,800 files, since two days
+before) also showed, without tracing which handles were open:
+
+- `Close` records in batches 30 minutes apart: 28 at 00:19:48 and 46 in the
+  minute of 00:49:49. The registry hive `SYSTEM` had a `Close` record every
+  30 minutes, each followed by a `Data overwrite` record 4 s to 12 minutes
+  later.
+  What wrote these batches, and whether those files' writers kept them open,
+  was not established. The test file above was open across the 00:49:49
+  batch and was not in it, so the batches bound nothing.
+- 77 files whose last record was a data change without a `Close`: registry
+  hives and their logs, event logs, ETW traces, browser and SQLite
+  databases. The oldest such record was 20 minutes old.

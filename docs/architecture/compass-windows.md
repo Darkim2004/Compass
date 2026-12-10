@@ -52,9 +52,14 @@ one metadata read per entry, which is also what other platforms use
 
 The listed metadata is the directory's own copy. NTFS refreshes it when a
 file is closed, and for a file with several names only in the directory the
-file was changed through. So a file that stays open while it grows lists its
-size as of its last close, and a hard link changed through another name lists
-stale values; `FileIdReader::metadata` reads the file's own record by ID
+file was changed through. So a file that stays open while it grows may list
+its size and times as of its last close, or older, where a read through a
+handle queries the file's own metadata and can see a newer size
+([BENCHMARKS.md](../BENCHMARKS.md#files-held-open-while-written-2026-12-10);
+its last-write time may still lag until the writing handles close, [File
+Times](https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times)),
+and a hard link changed through another name lists stale values;
+`FileIdReader::metadata` reads the file's own record by ID
 (`OpenFileById`), and the NTFS seed uses it for files with several names
 ([§4.2](../ARCHITECTURE.md#42-full-scans)). A subdirectory's copy lags too: adding, removing or renaming an
 entry in it changes its own times, but its parent's copy only when something
@@ -143,7 +148,7 @@ an elevated administrator:
 | `file_reference_number(path)` | `GetFileInformationByHandle` on the path | A file's ID; used to check that a volume's root directory is still the one that was indexed. |
 | `replay_usn_journal(path, &mut cursor)` | `FSCTL_READ_USN_JOURNAL` | One buffer of change records after the cursor, and the advanced cursor. Fails if the journal ID changed (the journal was deleted or recreated), which forces a rescan. |
 | `path_from_file_reference(volume, id)` | `OpenFileById` + `GetFinalPathNameByHandleW` | Resolving a directory the in-memory tree does not know. |
-| `FileIdReader::metadata(id)` | `OpenFileById` + `GetFileInformationByHandle` | The current size, timestamps, attributes and link count of a file, from its own record. |
+| `FileIdReader::metadata(id)` | `OpenFileById` + `GetFileInformationByHandle` | The size, timestamps, attributes and link count of a file, from its own record. |
 
 `replay_usn_journal` returns at most one 1 MiB buffer per call; callers call
 again while the cursor keeps advancing. `FileIdReader::metadata` follows no

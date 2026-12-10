@@ -52,8 +52,9 @@ Files with several names (hard links, which Windows uses for most files in
 names are added, renamed or removed, and a change made through one name
 updates the size and date shown under all of them. One limitation concerns
 sizes: a file that a program keeps open while writing to it (a log, a
-database, a virtual disk) shows the size it had when it was last closed,
-until it is closed again or the index is rebuilt. The index stores each
+database, a virtual disk) can show an older size and modified date until it
+is closed, and rebuilding the index does not reliably refresh them while it
+stays open ([BENCHMARKS.md](BENCHMARKS.md#files-held-open-while-written-2026-12-10)). The index stores each
 folder name once and rebuilds paths only for results, and it also serves as
 the namespace the change journal is followed in, so no name is kept twice. It
 needs about 180 bytes per entry, the namespace included: on a drive with
