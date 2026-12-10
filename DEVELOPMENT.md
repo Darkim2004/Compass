@@ -473,11 +473,13 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   where only the backdrop should show: below the window and inside its edge
   in `resize.mjs`'s two columns, and in the hidden frames `opening.mjs`
   compares with. Two things the launcher itself does are measured, not
-  refused: a window grown before its page painted, which shows one flat
-  colour down to its edge in both columns (counted as rows with no page),
-  and a transition that holds for up to eight frames short of the bar's or
-  the expanded height and then goes on (counted as its stalls and in its
-  time; a longer hold refuses the run). The problems that refuse a run are kept in
+  refused: a window grown before its page painted during a transition,
+  which shows one flat colour down to its edge in both columns (counted as
+  rows with no page; on a still window it refuses the run), and a
+  transition that holds, within 2 px, for up to eight frames short of the
+  bar's or the expanded height and then goes on (counted as its stalls and
+  in its time; a longer hold, or a capture ending before the window reaches
+  one of those heights, refuses the run). The problems that refuse a run are kept in
   `run.json`, so analysing the capture again fails too;
   `node ui/scripts/window/lib.mjs` checks how the
   backdrop's reports are collected. An unrelated always-on-top window over
