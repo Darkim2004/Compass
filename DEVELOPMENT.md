@@ -476,7 +476,8 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   refused: a window grown before its page painted during a transition,
   which shows one flat colour down to its edge in both columns (counted as
   rows with no page; on a still window it refuses the run), and a
-  transition that holds, within 2 px, for up to eight frames short of the
+  transition that holds, within 2 px and not moving steadily on (as an
+  easing's last frames do), for up to eight frames short of the
   bar's or the expanded height and then goes on (counted as its stalls and
   in its time; a longer hold, or a capture ending before the window reaches
   one of those heights, refuses the run). The problems that refuse a run are kept in

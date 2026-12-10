@@ -123,8 +123,13 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
   }
 
   const near = (a, b) => Math.abs(a - b) <= 2
-  // At a resting height the window has arrived when three frames agree; short of one, a hold is within the same 2 px it is measured with.
-  const stopped = (g) => (resting(heights[g]) ? heights[g] === heights[g + 1] && heights[g] === heights[g + 2] : near(heights[g + 1], heights[g]) && near(heights[g + 2], heights[g]))
+  // At a resting height the window has arrived when three frames agree; short of one, a hold is within the same 2 px it is measured with,
+  // unless every frame moves on towards where the window is going, as an easing's last frames do.
+  const stopped = (g, direction) => {
+    if (resting(heights[g])) return heights[g] === heights[g + 1] && heights[g] === heights[g + 2]
+    const onward = direction * (heights[g + 1] - heights[g]) > 0 && direction * (heights[g + 2] - heights[g + 1]) > 0
+    return near(heights[g + 1], heights[g]) && near(heights[g + 2], heights[g]) && !onward
+  }
   const transitions = []
   const holds = []
   const truncated = []
@@ -136,10 +141,11 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
       continue
     }
     const from = heights[f - 1]
+    const direction = Math.sign(heights[f] - from)
     let end = f
     const held = []
     for (;;) {
-      while (end < frameCount - 3 && !stopped(end)) end++
+      while (end < frameCount - 3 && !stopped(end, direction)) end++
       if (resting(heights[end])) break
       if (end >= frameCount - 3) {
         truncated.push({ frame: f, height: heights[end] })
@@ -166,9 +172,11 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
       const middle = frames.slice(1, -1)
       const inHold = (g) => held.some(([first, last]) => g > first && g <= last)
       let stalls = 0
+      let furthest = heights[f]
       for (let g = f + 1; g <= end; g++) {
         stalls += Math.max(0, Math.round((times[g] - times[g - 1]) / PERIOD) - 1)
-        if (heights[g] === heights[g - 1] || inHold(g)) stalls++
+        if (heights[g] === heights[g - 1] || (inHold(g) && direction * (heights[g] - furthest) <= 0)) stalls++
+        if (direction * (heights[g] - furthest) > 0) furthest = heights[g]
       }
       transitions.push({
         kind: to > from ? 'expand' : 'collapse',
@@ -291,6 +299,7 @@ function selfTest() {
       rate: RATE,
     })
   const inserted = (at, added) => [...heights.slice(0, at), ...added, ...heights.slice(at)]
+  const eased = heights.flatMap((h, f) => (h === 56 && heights[f - 1] === 87 ? [62, 59, 58, 57, 56] : [h]))
   const pausedFor = (frames, at = COLLAPSING, height = heights[at]) => analyseList(inserted(at, Array(frames - 1).fill(height)))
   const strip = (colour) => (f, y) => (f === EXPANDING && y >= 260 && y < 300 ? colour : undefined)
   const unpainted = (from, to, frame = EXPANDING) => (f, y) => (f !== frame || y < from || y >= heights[f] ? undefined : y < to - 1 ? [0, 163, 0] : y === heights[f] - 1 ? [0, 147, 0] : undefined)
@@ -316,6 +325,7 @@ function selfTest() {
     ],
     ['the captured band in both columns on a steady bar after the last collapse', run(real, unpainted(20, 56, heights.length - 5)), false],
     ['a capture ending seven frames into a collapse', analyseList(heights.slice(0, COLLAPSE_START + 7), triggers.slice(0, 2)), false],
+    ['a collapse easing into the bar as at 144 Hz, 62 59 58 57 56: no stall', analyseList(eased), true, (r) => r.transitions[1].stalls === 0 && r.transitions[3].stalls === 0],
     ['a collapse jittering between 213 and 212 px for ten frames', analyseList(inserted(COLLAPSE_START + 7, Array.from({ length: 9 }, (_, i) => (i % 2 ? 213 : 212)))), false],
     ['one green pixel in both columns on the last row checked', run(real, (f, y) => (f === EXPANDING && y === heights[f] - 4 ? [0, 163, 0] : undefined)), false],
     ['the same flat band in the backdrop colour', run(real, (f, y) => (f === EXPANDING && y >= heights[f] - 60 && y < heights[f] - 1 ? [0, 200, 0] : undefined)), false],
