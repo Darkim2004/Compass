@@ -1,5 +1,5 @@
 use super::commands::Bar;
-use super::preferences::{on_hotkey, parse_shortcut, HotkeyGate, TrayItems};
+use super::preferences::{on_hotkey, parse_shortcut, HotkeyGate, SettingsWorker, TrayItems};
 use super::window::{hide_window, show};
 use super::{notify, SettingsFile};
 use crate::settings::{self, Settings};
@@ -153,8 +153,12 @@ pub(super) fn sync_autostart(settings: &Settings, notices: &mut Vec<String>) {
 }
 
 pub(super) fn open_settings(app: &AppHandle) {
-    let file = app.state::<SettingsFile>();
     hide_window(app);
+    if let Some(worker) = app.try_state::<SettingsWorker>() {
+        worker.open_file();
+        return;
+    }
+    let file = app.state::<SettingsFile>();
     if !file.path.exists() {
         let saved = file.saved();
         if let Err(error) = settings::write(&file.path, &saved) {
@@ -167,15 +171,16 @@ pub(super) fn open_settings(app: &AppHandle) {
             return;
         }
     }
-    if let Err(error) = app
-        .opener()
-        .open_path(file.path.to_string_lossy(), None::<&str>)
-    {
+    open_settings_path(app, &file.path);
+}
+
+pub(super) fn open_settings_path(app: &AppHandle, path: &std::path::Path) {
+    if let Err(error) = app.opener().open_path(path.to_string_lossy(), None::<&str>) {
         notify(
             app,
             Severity::Error,
             Some(code::ACTION_FAILED),
-            &format!("Cannot open {}: {error}", file.path.display()),
+            &format!("Cannot open {}: {error}", path.display()),
         );
     }
 }

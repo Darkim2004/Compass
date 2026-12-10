@@ -369,3 +369,44 @@ fn views_carry_a_growing_revision() {
     assert!(second.revision > first.revision);
     assert_eq!(second.version, env!("CARGO_PKG_VERSION"));
 }
+
+#[test]
+fn a_missing_file_is_recreated_after_the_hide_commit_with_the_edit() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    host.file = None;
+    editor.hide(&mut host);
+    let writes = host.writes;
+    assert_eq!(editor.recreate(&mut host), Ok(()));
+    assert_eq!(host.writes, writes, "the hide had already written it");
+    assert_eq!(stored(&host).limit, 25);
+
+    host.file = None;
+    assert_eq!(editor.recreate(&mut host), Ok(()));
+    assert_eq!(
+        stored(&host).limit,
+        25,
+        "recreated from the settings in effect"
+    );
+
+    host.file = None;
+    host.write_fails = true;
+    assert!(editor
+        .recreate(&mut host)
+        .unwrap_err()
+        .contains("disk full"));
+}
+
+#[test]
+fn recording_the_shortcut_the_file_already_names_writes_nothing() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    host.write_fails = true;
+    let view = editor.set_hotkey(&mut host, session, "alt+SPACE").unwrap();
+    assert_eq!(
+        view.hotkey_error, None,
+        "a read-only file is no error for a no-op"
+    );
+    assert_eq!(host.writes, 0);
+}

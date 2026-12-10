@@ -127,6 +127,20 @@ impl Editor {
         }
     }
 
+    pub fn recreate(&mut self, host: &mut impl Host) -> Result<(), String> {
+        if !matches!(host.read(), Ok(None)) {
+            return Ok(());
+        }
+        self.sync(host);
+        match host.read() {
+            Ok(Some(_)) => Ok(()),
+            _ => Err(self
+                .problem
+                .clone()
+                .unwrap_or_else(|| "the settings file could not be written".into())),
+        }
+    }
+
     pub fn is_latest(&self, session: u64) -> bool {
         session == self.latest
     }
@@ -303,13 +317,16 @@ impl Editor {
                 return;
             }
         }
-        base.hotkey = hotkey.to_owned();
-        if let Err(error) = host.write(&base) {
-            if !already {
-                self.release(host, hotkey.to_owned());
+        let file_agrees = host.shortcut(&base.hotkey).ok() == Some(wanted);
+        if !file_agrees {
+            base.hotkey = hotkey.to_owned();
+            if let Err(error) = host.write(&base) {
+                if !already {
+                    self.release(host, hotkey.to_owned());
+                }
+                self.hotkey_error = Some(format!("Not changed: cannot save the settings: {error}"));
+                return;
             }
-            self.hotkey_error = Some(format!("Not changed: cannot save the settings: {error}"));
-            return;
         }
         self.configured = base;
         if !already {

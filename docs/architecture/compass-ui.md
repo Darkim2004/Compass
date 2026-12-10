@@ -101,9 +101,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
     view carries `hotkey_error` for the field. A failed write releases the
     new one. A registration that cannot be released goes to `cleanup` and is
     retried at the next change, commit and hide; the handler ignores it. The
-    same combination as the active one registers nothing and only writes the
-    file when it differs, which repairs "Ctrl+K configured, Alt+Space
-    active". A configured hotkey that appears in the file and cannot be
+    same combination as the active one registers nothing, and the file is
+    written only when it names another combination, which repairs "Ctrl+K
+    configured, Alt+Space active" and makes recording the hotkey already
+    saved a no-op even when the file cannot be written. A configured hotkey that appears in the file and cannot be
     registered leaves the active one in place (`hotkey_error` says both).
   - Each `View` has a `revision` that grows with every view built, and its
     session; the page keeps the highest it has drawn, so two answers that
@@ -579,9 +580,14 @@ TypeScript and Tailwind v4, in the system's WebView2.
     "Clear history" (disabled when `history` is off) deletes it;
     `open_settings_file` is the tray's "Open settings file" and the link of
     the same name on the Updates page: it hides the
-    window, recreates the settings file from the settings last saved
-    (`SettingsFile::saved`) if it was deleted, and opens it, with a
-    notification on failure. The footer's gear and the gear the fatal screen
+    window and asks the settings thread (`OpenFile`, queued behind the
+    hide's commit) to recreate the file if it was deleted
+    (`Editor::recreate`, the settings in effect with the page's edits) and
+    open it, with a notification on failure. The settings thread is the
+    only writer of the file while it runs: a second writer would race it on
+    the same temporary file. Only when that thread could not start does the
+    tray recreate the file itself, from the settings read at start
+    (`SettingsFile::saved`). The footer's gear and the gear the fatal screen
     now has open the settings view instead, which is a page state and no
     command (the settings must work with the service down);
   - the hotkey toggles the window; at start registration tries the candidates

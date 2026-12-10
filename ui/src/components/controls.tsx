@@ -156,23 +156,25 @@ export function Stepper({
   describedBy?: string
 }) {
   const [text, setText] = useState(String(value))
-  useEffect(() => setText(String(value)), [value])
+  const sent = useRef<number | null>(null)
+  useEffect(() => {
+    if (sent.current !== null && sent.current !== value) return
+    sent.current = null
+    setText(String(value))
+  }, [value])
   const clamp = (next: number) => Math.min(max, Math.max(min, next))
   const draft = () => {
     const parsed = Number.parseInt(text, 10)
     return Number.isNaN(parsed) ? value : clamp(parsed)
   }
-  const commit = () => {
-    const next = draft()
+  const show = (next: number) => {
     setText(String(next))
-    if (next !== value) onChange(next)
+    if (next === (sent.current ?? value)) return
+    sent.current = next
+    onChange(next)
   }
-  const by = (delta: number) => {
-    const base = draft()
-    const next = clamp(base + delta)
-    setText(String(next))
-    if (next !== base || base !== value) onChange(next)
-  }
+  const commit = () => show(draft())
+  const by = (delta: number) => show(clamp(draft() + delta))
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
       event.preventDefault()
