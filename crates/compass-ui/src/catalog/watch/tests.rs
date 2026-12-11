@@ -48,6 +48,7 @@ fn watcher(folders: Vec<Watched>, timing: Timing) -> mpsc::Receiver<Instant> {
     let (sender, changes) = mpsc::channel();
     let (opened, open) = mpsc::channel();
     spawn(
+        "compass-test-watch",
         folders,
         timing,
         move || {

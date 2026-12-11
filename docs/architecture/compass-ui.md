@@ -47,7 +47,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   defaults. Problems are
   reported with a notification (`notify`), which also writes them to the
   launcher's log ([the launcher's Rust modules](#rust-modules), `shell.rs`): a release build has no console.
-  - A running launcher reads the file again (the settings view, below) through
+  - A running launcher reads the file again (the settings view and the reload
+    of a hand edit, below) through
     `parse_onto`, which is `load`'s parse with two differences: an invalid
     field keeps the value in effect, not the default, and a file that is not
     valid JSON is an error, never a reset to the defaults. A hand edit in
@@ -95,7 +96,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     chords are released, and `sync` commits `pending`; a trailing edit of
     that session is still committed at once, and an older session's `close`
     changes nothing. Without it the editor would stay open under the search
-    until the window hid. The page also
+    until the window hid, and `reload` would wait for that. The page also
     sends it for a session whose `open` was answered after the page stopped
     waiting for it (Settings left or hidden first, or opened again since;
     [the page's machine](ui.md)); acting only on the latest session, it
@@ -120,6 +121,21 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `set_hotkey` registers the new hotkey (so a captured chord can become
     it), on a hide and on a close; a release that fails goes to `cleanup`
     like any other.
+  - A reload (`reload`, sent by the watch of the settings file) applies a
+    hand edit while Settings is closed. It never writes. It does nothing
+    while the view is open (the leave, or the hide, commits and reads the
+    file then) or while edits are pending (a failed save: the next commit,
+    open or hide retries it). A missing file is left alone: an editor may
+    be between deleting the file and renaming its new copy in, and the next
+    commit, open or hide recreates it. An unreadable file or invalid JSON
+    keeps everything in effect and records the problem. A readable file
+    becomes `configured`, its hotkey is adopted (`adopt_configured_hotkey`)
+    and its fields applied as a commit does, without the write. Each problem
+    the reload brings that was not there before (the file's `problem`, the
+    `hotkey_error`, a field's apply error) is notified once, like at start,
+    so an invalid hand edit or an unavailable hotkey is told once and not at
+    every pass. The launcher's own writes and the watch's second pass find
+    nothing to change.
   - The hotkey changes in this order (`change_hotkey`): parse it; read the
     file (unreadable: refuse); register the new one while the old one stays
     registered; write the file; publish the new one as the accepted shortcut
@@ -500,6 +516,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
   item is skipped and noted in `problems`. On the development machine:
   170 apps, about 1 s in a debug build, about 2 MB of private bytes in the
   launcher process.
+
+  `spawn` takes the name of its thread: the catalog's watcher is
+  `compass-catalog-watch`, and the settings thread starts a second one,
+  `compass-settings-watch`, on the settings file's folder (names and writes,
+  no subtree; `shell/preferences.rs`).
 - `shell.rs` builds the application and owns its behaviour. `shell.rs` itself
   holds the start (`run`, `setup`, the log, `notify`, the startup
   `Appearance`, now behind a `Mutex` since the theme can change while it
@@ -657,9 +678,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
       (`Updates::set_automatic`).
     - `SettingsWorker` runs the `Editor` and the `ShellHost` on the
       `compass-settings` thread, fed by an `mpsc` queue of messages (`Open`,
-      `Edit`, `Commit`, `Close`, `Record`, `SetHotkey`, `Hide`,
+      `Edit`, `Commit`, `Close`, `Record`, `SetHotkey`, `Hide`, `Reload`,
       `OpenFile`), each with a reply channel where the caller wants an
-      answer. The reason is the
+      answer. `Reload` is sent by the watch of the settings file (below), not
+      by a command. The reason is the
       global-shortcut plugin: registering and unregistering post to the main
       thread and block the caller until it has run them. Code that held a
       lock while calling the plugin, with the UI thread waiting for the lock
@@ -673,6 +695,16 @@ TypeScript and Tailwind v4, in the system's WebView2.
       on a blocking task, so no Tauri worker waits either. The thread is
       started last at setup (it uses the tray and `Updates`); if it cannot
       start, a notification says the settings cannot be changed.
+    - `SettingsWorker::start` also watches the settings file's folder with
+      `catalog/watch.rs`'s watcher (`watch_file`, thread
+      `compass-settings-watch`; names and writes of the folder, not a
+      subtree; `RELOAD_TIMING`: a change settles for 300 ms, a second pass
+      comes 10 s later, the folder's name is checked every 60 s). Its
+      `changed` callback sends `Reload` to the settings thread, so that
+      thread stays the only reader and writer of the file. Its `opened`
+      callback sends one `Reload` too, so a save made between the start's
+      read and the watch's opening is applied. A watch that cannot start is
+      logged, and hand edits then apply when Settings opens.
     - The commands are `settings_open`, `settings_edit`, `settings_commit`,
       `settings_close`, `settings_record` and `settings_set_hotkey` (the
       session's messages),
@@ -918,11 +950,14 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   hidden), of which the launcher process is about 10 MB (issue #4,
   [BENCHMARKS.md](../BENCHMARKS.md)).
 - The list is plain DOM, so `limit` is at most 200.
-- A hand edit of the settings file applies when Settings is next opened
-  (it is read again then) or at the next start, not while the page is not
-  open; a commit made from the page reads the file again first and keeps
-  what was edited since, except for a field the page changed too, where the
-  page's value wins.
+- A hand edit of the settings file made while Settings is open applies when
+  the page is left or the window hides, not at once: the reload waits for
+  the view to close. A commit made from the page reads the file again first
+  and keeps what was edited since, except for a field the page changed too,
+  where the page's value wins. A file that is missing when the watch reports
+  a change is left alone until the next commit, open or hide recreates it.
+- If the watch of the settings folder cannot start (logged), hand edits apply
+  when Settings is opened.
 - An edit of the settings page whose IPC is delayed past the next time
   Settings is opened (a show and a click on the gear) is refused, even for
   another field, and logged. Human timing makes this practically

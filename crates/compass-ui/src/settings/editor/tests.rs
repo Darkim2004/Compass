@@ -469,6 +469,97 @@ fn a_close_commits_like_a_hide_and_an_older_close_changes_nothing() {
 }
 
 #[test]
+fn a_reload_applies_a_hand_edit_without_writing() {
+    let (mut editor, mut host) = started();
+    host.file = Some(r#"{ "theme": "dark", "hotkey": "Ctrl+K" }"#.into());
+    editor.reload(&mut host);
+    assert_eq!(host.applied, [Field::Theme]);
+    assert_eq!(host.registered, ["Ctrl+K"]);
+    assert_eq!(host.published, ["Ctrl+K"]);
+    assert_eq!(host.writes, 0);
+    assert!(host.notes.is_empty());
+    let view = editor.open(&mut host);
+    assert_eq!(view.settings.theme, Theme::Dark);
+    assert_eq!(view.active_hotkey.as_deref(), Some("Ctrl+K"));
+}
+
+#[test]
+fn a_reload_waits_while_settings_is_open_or_an_edit_is_pending() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    host.file = Some(r#"{ "theme": "dark" }"#.into());
+    editor.reload(&mut host);
+    assert!(host.applied.is_empty(), "open");
+    editor.close(&mut host, session);
+    assert_eq!(host.applied, [Field::Theme], "the close reads the file");
+
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    host.write_fails = true;
+    editor.hide(&mut host);
+    host.write_fails = false;
+    host.file = Some(r#"{ "theme": "light" }"#.into());
+    let writes = host.writes;
+    editor.reload(&mut host);
+    assert_eq!(host.applied, [Field::Theme], "an edit is pending");
+    assert_eq!(host.writes, writes);
+}
+
+#[test]
+fn a_reload_leaves_a_missing_file_alone_and_applies_its_copy_later() {
+    let (mut editor, mut host) = started();
+    host.file = None;
+    editor.reload(&mut host);
+    assert_eq!(
+        host.file, None,
+        "an editor may be about to rename its copy in"
+    );
+    assert_eq!(host.writes, 0);
+    host.file = Some(r#"{ "theme": "dark" }"#.into());
+    editor.reload(&mut host);
+    assert_eq!(host.applied, [Field::Theme]);
+    assert_eq!(host.writes, 0);
+}
+
+#[test]
+fn a_reload_tells_a_new_problem_once_and_applies_nothing_of_it() {
+    let (mut editor, mut host) = started();
+    host.file = Some(r#"{ "limit": "many" }"#.into());
+    editor.reload(&mut host);
+    editor.reload(&mut host);
+    assert_eq!(host.notes.len(), 1);
+    assert!(host.notes[0].contains("limit"));
+
+    host.file = Some("{ not json".into());
+    editor.reload(&mut host);
+    editor.reload(&mut host);
+    assert_eq!(host.notes.len(), 2);
+    assert!(host.notes[1].contains("not valid"));
+
+    host.file = Some(r#"{ "hotkey": "Ctrl+K" }"#.into());
+    host.register_fails = vec!["Ctrl+K".into()];
+    editor.reload(&mut host);
+    editor.reload(&mut host);
+    assert_eq!(host.notes.len(), 3);
+    assert!(host.notes[2].contains("Ctrl+K is not available"));
+    assert!(host.applied.is_empty());
+    assert_eq!(host.registered, ["Alt+Space"]);
+    assert_eq!(host.writes, 0);
+}
+
+#[test]
+fn a_reload_after_the_editors_own_write_changes_nothing() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    editor.close(&mut host, session);
+    assert_eq!((host.writes, host.applied.len()), (1, 1));
+    editor.reload(&mut host);
+    assert_eq!((host.writes, host.applied.len()), (1, 1));
+    assert!(host.notes.is_empty());
+}
+
+#[test]
 fn views_carry_a_growing_revision() {
     let (mut editor, mut host) = started();
     let first = editor.open(&mut host);

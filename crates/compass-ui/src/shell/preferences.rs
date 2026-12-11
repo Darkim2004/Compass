@@ -3,6 +3,7 @@ use super::tray::{autostart, open_settings, open_settings_path};
 use super::window::toggle;
 use super::{notify, Appearance, SettingsFile};
 use crate::actions;
+use crate::catalog::watch::{self, Timing, Watched};
 use crate::search::LiveOptions;
 use crate::settings::editor::{Editor, Host, RecordedHotkey, View};
 use crate::settings::{self, Edit, Field, Settings, Theme};
@@ -243,8 +244,15 @@ enum Message {
     Record(u64, bool, u64, Reply<bool>),
     SetHotkey(u64, String, Reply<Option<View>>),
     Hide,
+    Reload,
     OpenFile,
 }
+
+const RELOAD_TIMING: Timing = Timing {
+    settle: std::time::Duration::from_millis(300),
+    again: std::time::Duration::from_secs(10),
+    retry: std::time::Duration::from_secs(60),
+};
 
 pub(super) struct SettingsWorker {
     sender: Mutex<Sender<Message>>,
@@ -259,6 +267,7 @@ impl SettingsWorker {
         installed: bool,
     ) -> std::io::Result<Self> {
         let (sender, messages) = mpsc::channel::<Message>();
+        let folder = path.parent().map(PathBuf::from);
         let mut host = ShellHost {
             app: app.clone(),
             path,
@@ -272,6 +281,9 @@ impl SettingsWorker {
                     handle(&mut editor, &mut host, &mut session_epoch, message);
                 }
             })?;
+        if let Some(folder) = folder {
+            watch_file(folder, &sender);
+        }
         Ok(Self {
             sender: Mutex::new(sender),
         })
@@ -354,6 +366,7 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
             gate.record(None);
             editor.hide(host);
         }
+        Message::Reload => editor.reload(host),
         Message::OpenFile => match editor.recreate(host) {
             Ok(()) => open_settings_path(&app, &host.path),
             Err(error) => notify(
@@ -363,6 +376,33 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
                 &format!("Cannot recreate {}: {error}", host.path.display()),
             ),
         },
+    }
+}
+
+fn watch_file(folder: PathBuf, sender: &Sender<Message>) {
+    let (changed, opened) = (sender.clone(), sender.clone());
+    let watched = vec![Watched {
+        folder,
+        subtree: false,
+        writes: true,
+    }];
+    let started = watch::spawn(
+        "compass-settings-watch",
+        watched,
+        RELOAD_TIMING,
+        move || {
+            let _ = changed.send(Message::Reload);
+        },
+        // A save made between the start's read and the watch's opening left no notification.
+        move || {
+            let _ = opened.send(Message::Reload);
+            false
+        },
+    );
+    if let Err(error) = started {
+        compass_log::warn(&format!(
+            "settings: cannot watch the settings file, hand edits apply when Settings opens: {error}"
+        ));
     }
 }
 
@@ -397,10 +437,19 @@ pub(super) async fn settings_commit(
 }
 
 #[tauri::command]
+pub(super) async fn settings_close(
+    worker: State<'_, SettingsWorker>,
+    session: u64,
+) -> Result<(), String> {
+    worker.ask(|reply| Message::Close(session, reply)).await
+}
+
+#[tauri::command]
 pub(super) async fn settings_record(
     worker: State<'_, SettingsWorker>,
     session: u64,
     on: bool,
+    attempt: u64,
 ) -> Result<bool, String> {
     worker
         .ask(|reply| Message::Record(session, on, attempt, reply))
@@ -436,20 +485,11 @@ pub(super) fn update_status(updates: State<'_, Updates>) -> UpdateStatus {
 }
 
 #[tauri::command]
-#[tauri::command]
-pub(super) async fn settings_close(
-    worker: State<'_, SettingsWorker>,
-    session: u64,
-) -> Result<(), String> {
-    worker.ask(|reply| Message::Close(session, reply)).await
-}
-
 pub(super) fn open_settings_file(app: AppHandle) {
     open_settings(&app);
 }
 
 #[tauri::command]
-    attempt: u64,
 pub(super) async fn open_log_folder() -> Result<(), String> {
     let log = std::env::var_os("LOCALAPPDATA")
         .map(|local| {

@@ -278,7 +278,9 @@ Notes:
   with `ie4uinit.exe -show`.
 - Settings are in `%APPDATA%\Compass\ui-settings.json` (see the
   [launcher guide](docs/LAUNCHER.md#settings)); the tray menu's "Open settings file"
-  opens it, recreating it from the settings in effect if it was deleted. Changes apply at the next start. A copy run from `target` never
+  opens it, recreating it from the settings in effect if it was deleted. A
+  saved hand edit applies on its own while Settings is closed, and when the
+  page is left while it is open. A copy run from `target` never
   registers itself for autostart.
 - Write `tauri.conf.json` without a BOM. PowerShell 5.1's
   `Set-Content -Encoding utf8` adds one and `tauri-build` then fails.

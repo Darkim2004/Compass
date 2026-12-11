@@ -175,11 +175,15 @@ once. Esc cancels, and Backspace restores Alt+Space. If Windows refuses the
 shortcut, the field says so and the old one stays.
 
 Settings are stored in `%APPDATA%\Compass\ui-settings.json`, created with the
-defaults on first start. The file can also be edited by hand: opening
-Settings reads it again and applies it, and otherwise it applies at the next
-start. At start, a missing or invalid field takes its default and is
-reported in a notification; when Settings reads the file, an invalid field
-keeps the value in effect and is reported at the top of the page.
+defaults on first start. The file can also be edited by hand. While Settings
+is closed, a saved edit applies on its own within about a second (the
+launcher watches the file's folder); while Settings is open it applies when
+you leave the page or the window hides. At start, a missing or invalid field
+takes its default and is reported in a notification. Later, an invalid field
+keeps the value in effect and is reported in a notification, or at the top
+of the page when Settings is open. A deleted file is written again, with the
+settings in effect, when Settings next opens or saves or when you choose
+"Open settings file".
 
 The launcher keeps a log in `%LOCALAPPDATA%\Compass\logs\compass-ui.log`
 (about 1 MiB, with one older copy as `compass-ui.log.1`): its start, the
