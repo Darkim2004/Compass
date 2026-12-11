@@ -40,6 +40,34 @@ const read = () =>
   })()`)
 const wait = (test, what, timeout = 4000) => until(read, test, what, timeout)
 const click = (selector) => p.eval(`document.querySelector(${JSON.stringify(selector)}).click()`)
+const handEdit = (change) => writeFileSync(FILE, JSON.stringify({ ...saved(), ...change }, null, 2))
+
+const motion = () =>
+  p.eval(`(() => {
+    const surface = document.getElementById('root').firstElementChild
+    const logo = document.querySelector('[data-logo]')
+    const list = document.querySelector('[role=listbox]')
+    const moving = (element) => element !== null && (element.getAnimations().length > 0 || /page-|-in\\b/.test(element.className))
+    return {
+      sameLogo: logo !== null && logo === window.__logo,
+      still: !moving(surface) && !moving(logo),
+      fromLeft: list?.closest('.page-back') != null,
+    }
+  })()`)
+
+const pillFrames = (button) =>
+  p.eval(`new Promise((resolve) => {
+    const pill = document.querySelector('.segmented-pill')
+    const seen = []
+    const start = performance.now()
+    const sample = () => {
+      seen.push(getComputedStyle(pill).translate)
+      if (performance.now() - start < 450) requestAnimationFrame(sample)
+      else resolve(seen)
+    }
+    requestAnimationFrame(sample)
+    document.querySelector(${JSON.stringify(button)}).click()
+  })`)
 const shot = async (name) => {
   if (SHOTS === null) return
   await sleep(350)
@@ -53,10 +81,13 @@ try {
   await p.until((x) => !x.pending && x.rowsRevision === x.revision, 'results for note')
   let s = await wait((x) => x.gear, 'the footer gear')
   check(s.gear, 'the footer has a settings gear')
+  await p.eval(`void (window.__logo = document.querySelector('[data-logo]'))`)
 
   await click('button[aria-label=Settings]')
   s = await wait((x) => x.title === 'Settings' && x.categories.length === 3, 'the main settings page')
   check(!s.input, 'settings replace the search bar')
+  let m = await motion()
+  check(m.sameLogo && m.still, 'opening Settings keeps the mark and the surface still', m)
   s = await settled(read, (x) => x.h === 432)
   check(s.h === 432, 'settings keep the expanded height (432 px)', s.h)
   s = await wait((x) => x.focus === 'settings-general', 'the first category focused')
@@ -69,6 +100,12 @@ try {
   await press('Enter', { text: '\r' })
   s = await wait((x) => x.title === 'Search & history', 'the search page')
   check(s.fuzzy !== null && s.limit !== null, 'the search page shows its controls', s)
+  const lines = await p.eval(`[...document.querySelectorAll('.setting-row')].map((row) => getComputedStyle(row).borderTopWidth)`)
+  check(
+    lines.length === 4 && lines[0] === '0px' && lines.slice(1).every((width) => width === '1px'),
+    'a line separates each setting from the one above it',
+    lines,
+  )
   await shot('search')
 
   const fuzzy = s.fuzzy
@@ -100,6 +137,9 @@ try {
 
   await press('Escape')
   s = await wait((x) => x.input, 'the search bar again')
+  m = await motion()
+  check(m.sameLogo && m.still, 'going back keeps the mark and the surface still', m)
+  check(m.fromLeft, 'the results come back from the left, as a settings page does', m)
   await sleep(200)
   s = await read()
   check(s.focus === 'compass-input', 'Esc on the main page returns to the search with the focus in the bar', s.focus)
@@ -108,12 +148,24 @@ try {
   const rows = await p.until((x) => !x.pending && x.rowsRevision === x.revision && x.query === 'note', 'results under the new limit')
   check(rows.rows.length <= 3, 'a new limit applies to the next search', rows.rows.length)
 
+  handEdit({ theme: 'light' })
+  s = await wait((x) => x.theme === 'light', 'the hand-edited theme', 4000).catch(() => null)
+  check(s !== null, 'a hand edit applies while the search is shown, Settings closed', s ?? (await read()))
+
   await click('button[aria-label=Settings]')
   await wait((x) => x.title === 'Settings', 'the main page again')
+  handEdit({ theme: 'system' })
+  await sleep(1500)
+  s = await read()
+  check(s.theme === 'light', 'a hand edit waits while Settings is open', s.theme)
   await click('#settings-general')
   s = await wait((x) => x.title === 'General' && x.hotkey !== null, 'the general page')
   await shot('general')
-  await click('[role=radiogroup][aria-labelledby=theme-label] button:nth-of-type(3)')
+  const reduced = await p.eval(`matchMedia('(prefers-reduced-motion: reduce)').matches`)
+  await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+  const frames = await pillFrames('[role=radiogroup][aria-labelledby=theme-label] button:nth-of-type(3)')
+  await p.send('Emulation.setEmulatedMedia', { features: [] })
+  check(new Set(frames).size > 2, `the theme pill slides to its choice (motion allowed${reduced ? ' by emulation' : ''})`, frames)
   s = await wait((x) => x.theme === 'dark', 'the dark theme preview')
   check(s.theme === 'dark', 'a theme previews at once', s.theme)
   await shot('general-dark')

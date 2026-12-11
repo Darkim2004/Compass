@@ -296,7 +296,9 @@ User decisions (2026-11-24):
   its scenarios in `ui/scripts/check-settings.ts`. Its Updates page shows
   the update state when opened; that is not an announcement. User decisions
   2026-12-11: a hand edit of the settings file applies on its own while
-  Settings is closed (while open, when the page is left).
+  Settings is closed (while open, when the page is left); the compass mark
+  and the window's surface stay put between search and Settings, which
+  change the way Settings' pages do.
 - Shell icons and actions never block the rows or the UI thread.
 - The window grows and shrinks in 150 ms over a page laid out once, at the
   taller height, and a collapse keeps the old rows fading under the edge
