@@ -225,7 +225,11 @@ a small store runs what it asks for, and the components only draw.
     decision, [compass-ui.md](compass-ui.md#rust-modules)).
   - `scripts/window/settings.mjs` drives the real window through DevTools:
     the gear, the height, the categories, edits saved on leaving a page,
-    the hotkey recorder and Esc back to the search.
+    the hotkey recorder and Esc back to the search. It also checks that the
+    mark stays one node and the surface still across opening and going back,
+    that the results return with `page-back`, the line between rows, the
+    theme pill's intermediate frames, and that a hand edit of the file
+    applies with Settings closed (the search shown) and not while it is open.
 - `store.ts` holds both states, runs the effects of both machines through
   `api.ts` and owns the retry timer (armed with `retryDelay`, 1 to 30 s), the
   settle timer (armed once per parse that leaves a draft with a problem) and
@@ -266,8 +270,14 @@ a small store runs what it asks for, and the components only draw.
   every transition off, since a theme chosen in Settings changes all the
   colours at once and each would otherwise fade), and
   turns the state's counters into focus and scrolling.
-  While the settings view is open (`isOpen`) `App` draws `SettingsScreen`
-  instead of the bar, rows and footer, and the one key listener hands every
+  `App` renders one tree: the surface (`bg-tint`, never keyed or animated),
+  a slot holding the `SearchBar` or, while the settings view is open
+  (`isOpen`), the `SettingsHeader`, then `Logo` (always at the same child
+  index, so its node is kept), then the body: `SettingsBody` or the search's
+  results or alert. When Settings closes, `fromSettings` is set (cleared when
+  the search's view changes) and the results or alert enter with `page-back`;
+  `collapse-out` and `come-back` keep precedence. While the settings view is
+  open the one key listener hands every
   key to `onSettingsKey`: Esc is `back` (it is consumed, so it never reaches
   the search's Esc), and on the main page the arrows move the selection and
   focus the row (Enter and a click are the focused button's own). Everything
@@ -278,11 +288,17 @@ a small store runs what it asks for, and the components only draw.
   page (`signals.entered`, and when the first view arrives) the selected
   category on the main page, else the page's first enabled control; on
   leaving the view (`signals.closed`) the search input; the footer's gear and
-  the fatal screen's are not focus stops, as before. The search view that
-  comes back is mounted anew and enters as a page does, from the left
-  (`page-back`).
-- Components (`components/`): `SearchBar` is the 56 px bar: the compass icon
-  (inlined SVG following the text colour), the chips, and the input. The
+  the fatal screen's are not focus stops, as before. The search bar that
+  comes back is mounted anew, and its results enter as a page does, from
+  the left (`page-back`); the mark and the surface are not remounted.
+- Components (`components/`): `Logo` (`Logo.tsx`) is the compass mark: an
+  inlined SVG following the muted text colour, 24 px, absolutely positioned
+  at the top left of the slot that holds the bar (`pointer-events-none`,
+  `aria-hidden`). `LogoPlace` is the empty 24 px span that `SearchBar` and
+  `SettingsHeader` leave for it, so their layouts are as they were with the
+  icon inside them. `App` draws `Logo` once, after the bar's slot whichever
+  bar is in it, so React keeps its node when the view changes.
+  `SearchBar` is the 56 px bar: the place for the mark, the chips, and the input. The
   chips are a row of their own before the input, because spans drawn over an
   input lose the caret's place once they have padding: each is a 28 px
   squircle (`--spacing-chip`) with the name muted, the value in the text
@@ -376,31 +392,36 @@ a small store runs what it asks for, and the components only draw.
   an empty query, once the gate has opened. The same gear is at its bottom
   left, 16 px from the left and 6 px from the bottom: the settings are the launcher's own and must
   work with the service down.
-- Settings components (issue #23): `SettingsScreen` is the view, in place of
-  the bar and what is below it; it has no footer (user decision). The
-  window keeps the height of the results.
-  - `Header` is the bar's height (56 px): the compass icon as in the bar (24
-    px, at 18 px padding, so it stays where it was), a 1 by 20 px separator in
+- Settings components (issue #23): the view is `SettingsHeader` in the bar's
+  place and `SettingsBody` in place of what is below the bar, both drawn by
+  `App` in the one tree; it has no footer (user decision). The window keeps
+  the height of the results.
+  - `SettingsHeader` is the bar's height (56 px): the 24 px place for the
+    compass mark (`LogoPlace`, at 18 px padding, where the search bar leaves
+    it too), a 1 by 20 px separator in
     `--edge` 12 px after it, the 28 px back button 6 px after that (a squircle
     with `--r` 6 px, the footer buttons' hover tint and press, a 16 px arrow;
     named "Back to search" or "Back to settings"; not a focus stop, since Esc
     does it), and the title 6 px after the button, 15 px semibold in the
     display font.
   - The main page is three category rows of 48 px, with the results' row
-    margin, corner and selection tint: a 28 px tile (`--r` 7 px) in the
-    category's hue holding a 16 px icon, the title (14 px) over a one-line
-    summary (12 px, faint, truncated), and a chevron. General is blue
-    (sliders), Search & history violet (search), Updates & about green
-    (refresh). Hover and focus select a row, as the arrows do (`hover`).
-    The tile's glyph is the hue token (`--tile-blue`, `-violet`, `-green`,
-    each lighter in the dark theme to keep its contrast) and its fill the
-    same hue at `--tile-alpha` (14 % light, 22 % dark) in `color-mix`. In
-    forced colors the glyph is `CanvasText` and the fill is gone.
+    margin, corner and selection tint: a 28 px outlined squircle (`--r` 7 px,
+    the controls' 1 px `--control-border` box, no fill) holding a 16 px icon
+    in `--text`, the title (14 px) over a one-line summary (12 px, faint,
+    truncated), and a chevron. The icons are sliders (General), the magnifier
+    (Search & history) and refresh arrows (Updates & about). They are
+    monochrome like the controls (user decision 2026-12-11); the row tint
+    alone shows the selection. Hover and focus select a row, as the arrows do
+    (`hover`).
   - A sub-page is `SettingRow`s: at least 48 px high, the label (14 px) and
     an optional description (12 px, faint) on the left, the control on the
     right ending 20 px from the edge, where the keycaps of the footer end;
     each row's label and description have ids that the control names
-    (`aria-labelledby`, `aria-describedby`). A problem is a red 12 px line
+    (`aria-labelledby`, `aria-describedby`). A hairline in `--border` separates
+    consecutive rows (`.setting-row + .setting-row`), so each control is
+    seen with its label; the row is inset by its margin (`mx-5`) rather than
+    padded, so the line starts and ends with the text. There is none above
+    the first row, and none before the Updates page's links. A problem is a red 12 px line
     in the row (`role="alert"`): the apply error of the field, or "Not saved
     yet" while its edit is `unsaved`; the hotkey row shows `hotkey_error`. The
     file's `problem` and a failed command are error cards above the page
@@ -492,8 +513,7 @@ a small store runs what it asks for, and the components only draw.
   settings view added tokens, each set for light and dark, in the
   `prefers-color-scheme` block and in the explicit `data-theme` ones:
   `--control-border` (the box of a control that has no fill: switch off,
-  stepper, hotkey field), `--segment-pill`, the three tile hues
-  `--tile-blue`, `--tile-violet` and `--tile-green` and `--tile-alpha`.
+  stepper, hotkey field) and `--segment-pill`.
 - Motion (issue #69) is CSS in `theme.css`, with transitions for state that
   can change back and keyframes only for content that appears once. What is
   seen most often moves least: typing, the completion, chips, notices, stale
@@ -531,17 +551,31 @@ a small store runs what it asks for, and the components only draw.
     Both only where `hover: hover`.
   - A page enters with a fade and 8 px of travel (200 ms ease-out): a
     category page from the right (`page-forward`, from +8 px), the main page
-    on the way back from the left (`page-back`, from -8 px), and so does the
-    search when Esc leaves Settings. The page it replaces is removed at
-    once: keyframes are for content that appears once.
+    on the way back from the left (`page-back`, from -8 px). The page it
+    replaces is removed at once: keyframes are for content that appears once.
     Opening Settings from the fatal screen also changes the window's height
     (272 to 432 px, 150 ms, `resize.rs`) as the page enters.
+  - Search and Settings change the way Settings' pages do (user decision
+    2026-12-11): the window's surface (`bg-tint`) is never keyed or animated,
+    and the compass mark (`Logo`) is drawn once and never remounted or moved
+    between them, so neither flashes. The part of the bar right of the mark
+    swaps at once, as the title does between Settings' pages; the body
+    slides in from the right (`page-forward`) when Settings opens, and on the
+    way back the search's results or alert enter from the left (`page-back`,
+    in place of `expand-in` and `alert-in`; see `fromSettings` in `App.tsx`).
+    Going back to the bare bar (only from the fatal screen's gear, with the
+    service back meanwhile) drops the settings body at once while the window
+    collapses; it is not kept fading under the edge.
   - The switch's thumb travels 14 px (150 ms, `cubic-bezier(0.2, 0, 0, 1)`) and
     its track changes colour (150 ms ease-out); the segmented control's pill
     slides (`translate`, 200 ms, the same curve); the hotkey recorder has a
     static cue only (the border and the text). The buttons press to 0.96.
   - Changing the theme switches all transitions off for the frame it is
-    applied in (`theme-swap`, `applyAppearance`).
+    applied in (`theme-swap`, `applyAppearance`), except the segmented
+    control's pill (`.segmented-pill`): a theme is previewed at once, so the
+    swap would otherwise land in the frame where the pill's `translate`
+    changes and it would jump. The pill transitions only `translate`, so its
+    colour still changes at once.
   - Reduced motion: the pages only fade (`fade-in`), the gear and arrow do
     not move, and the thumb and the pill jump.
 

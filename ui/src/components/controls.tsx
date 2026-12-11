@@ -23,7 +23,7 @@ export function SettingRow({
   id: string
 }) {
   return (
-    <div className="flex min-h-12 items-center gap-4 py-2 pr-5 pl-5">
+    <div className="setting-row mx-5 flex min-h-12 items-center gap-4 py-2">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span id={`${id}-label`} className="text-[14px] text-text">
           {label}

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, Ref } from 'react'
-import compassIcon from '../assets/compass.svg?raw'
 import { ChipPopover, splitChip } from './ChipPopover'
 import type { HiddenChip } from './ChipPopover'
+import { LogoPlace } from './Logo'
 
 interface SearchBarProps {
   value: string
@@ -245,11 +245,7 @@ export function SearchBar({
   }
   return (
     <div ref={collapsed.bar} className="relative flex h-bar shrink-0 items-center gap-2.5 px-[18px]">
-      <span
-        aria-hidden="true"
-        className="size-6 shrink-0 text-muted [&>svg]:size-full"
-        dangerouslySetInnerHTML={{ __html: compassIcon }}
-      />
+      <LogoPlace />
       {chips.length > 0 && (
         <div
           ref={fade.row}

@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react'
-import compassIcon from '../assets/compass.svg?raw'
 import { CATEGORIES, DEFAULT_HOTKEY, TITLES, fieldError, unsaved, updateText } from '../settings'
 import type { Page, SettingsEvent, SettingsState, SubPage } from '../settings'
 import type { ServiceState } from '../search'
@@ -7,14 +6,15 @@ import type { Field, Theme } from '../types'
 import { HotkeyField, LinkButton, Segmented, SettingRow, Stepper, Switch, TextButton } from './controls'
 import { Icon } from './icons'
 import type { IconName } from './icons'
+import { LogoPlace } from './Logo'
 import { Notices } from './Notices'
 
 type Send = (event: SettingsEvent) => void
 
-const CATEGORY: Readonly<Record<SubPage, { icon: IconName; tile: string; summary: string }>> = {
-  general: { icon: 'sliders', tile: 'tile-blue', summary: 'Hotkey, theme, start at login' },
-  search: { icon: 'search', tile: 'tile-violet', summary: 'Results, typo tolerance, history' },
-  updates: { icon: 'refresh', tile: 'tile-green', summary: 'Automatic checks, version, service' },
+const CATEGORY: Readonly<Record<SubPage, { icon: IconName; summary: string }>> = {
+  general: { icon: 'sliders', summary: 'Hotkey, theme, start at login' },
+  search: { icon: 'search', summary: 'Results, typo tolerance, history' },
+  updates: { icon: 'refresh', summary: 'Automatic checks, version, service' },
 }
 
 const THEMES: ReadonlyArray<{ value: Theme; label: string }> = [
@@ -31,15 +31,11 @@ const SERVICE: Readonly<Record<ServiceState, string>> = {
 
 export const CATEGORY_ID = (page: SubPage) => `settings-${page}`
 
-function Header({ page, send }: { page: Page; send: Send }) {
+export function SettingsHeader({ page, send }: { page: Page; send: Send }) {
   const title = TITLES[page]
   return (
     <div className="flex h-bar shrink-0 items-center px-[18px]">
-      <div
-        aria-hidden="true"
-        className="size-6 shrink-0 text-muted [&>svg]:size-full"
-        dangerouslySetInnerHTML={{ __html: compassIcon }}
-      />
+      <LogoPlace />
       <span aria-hidden="true" className="mr-1.5 ml-3 h-5 w-px shrink-0 bg-edge" />
       <button
         type="button"
@@ -57,10 +53,9 @@ function Header({ page, send }: { page: Page; send: Send }) {
 }
 
 function Tile({ page }: { page: SubPage }) {
-  const { icon, tile } = CATEGORY[page]
   return (
-    <span aria-hidden="true" className={`tile ${tile} squircle grid size-7 shrink-0 place-items-center [--r:7px]`}>
-      <Icon name={icon} />
+    <span aria-hidden="true" className="control-box squircle grid size-7 shrink-0 place-items-center text-text [--r:7px]">
+      <Icon name={CATEGORY[page].icon} />
     </span>
   )
 }
@@ -253,7 +248,7 @@ function useFocusOnEnter(state: SettingsState) {
   return body
 }
 
-export function SettingsScreen({
+export function SettingsBody({
   state,
   send,
   service,
@@ -270,17 +265,14 @@ export function SettingsScreen({
     ...(state.view?.problem ? [{ kind: 'error' as const, message: state.view.problem }] : []),
   ]
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <Header page={page} send={send} />
-      <div
-        ref={body}
-        key={state.entered}
-        className={`${state.direction === 'back' ? 'page-back' : 'page-forward'} settings-scroll flex min-h-0 flex-1 flex-col overflow-y-auto`}
-      >
-        <Notices notices={notices} />
-        {page === 'main' && <MainPage state={state} send={send} />}
-        {page !== 'main' && <div className="flex flex-col py-1">{pageBody(page, state, send, service)}</div>}
-      </div>
+    <div
+      ref={body}
+      key={state.entered}
+      className={`${state.direction === 'back' ? 'page-back' : 'page-forward'} settings-scroll flex min-h-0 flex-1 flex-col overflow-y-auto`}
+    >
+      <Notices notices={notices} />
+      {page === 'main' && <MainPage state={state} send={send} />}
+      {page !== 'main' && <div className="flex flex-col py-1">{pageBody(page, state, send, service)}</div>}
     </div>
   )
 }

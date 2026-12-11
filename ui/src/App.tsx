@@ -4,9 +4,10 @@ import { AlertView } from './components/AlertView'
 import { Footer } from './components/Footer'
 import { Notices, StaleCaption, staleCaption } from './components/Notices'
 import { LIST_ID, ResultList } from './components/ResultList'
+import { Logo } from './components/Logo'
 import { forgetPointer, rowId } from './components/ResultRow'
 import { SearchBar } from './components/SearchBar'
-import { CATEGORY_ID, SettingsScreen } from './components/SettingsScreen'
+import { CATEGORY_ID, SettingsBody, SettingsHeader } from './components/SettingsScreen'
 import { installMeasuringHook } from './measure'
 import { actionTarget, announcement, emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
 import type { Notice } from './search'
@@ -230,10 +231,18 @@ export default function App() {
   const [seenView, setSeenView] = useState(windowView)
   const [leaving, setLeaving] = useState<Below | null>(null)
   const [returned, setReturned] = useState(false)
+  const [fromSettings, setFromSettings] = useState(false)
   if (windowView !== seenView) {
     setSeenView(windowView)
     setLeaving(windowView === 'bar' ? lastLive.current : null)
     setReturned(leaving !== null && leaving.view === windowView)
+    setFromSettings(false)
+  }
+  const settingsOpen = isOpen(settings)
+  const [seenSettings, setSeenSettings] = useState(settingsOpen)
+  if (settingsOpen !== seenSettings) {
+    setSeenSettings(settingsOpen)
+    setFromSettings(!settingsOpen)
   }
   useEffect(() => {
     if (leaving === null) return
@@ -242,56 +251,59 @@ export default function App() {
   }, [leaving])
   const below = live ?? leaving
   const closing = live === null
-  const motion = (enter: string) => (closing ? 'collapse-out' : returned ? 'come-back' : enter)
-
-  if (settings.page !== null) {
-    return (
-      <div className="flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)">
-        <SettingsScreen state={settings} send={sendSettings} service={state.service} />
-      </div>
-    )
-  }
+  const motion = (enter: string) =>
+    closing ? 'collapse-out' : returned ? 'come-back' : fromSettings ? 'page-back' : enter
 
   return (
-    <div
-      key={settings.signals.closed}
-      className={`${settings.signals.closed > 0 ? 'page-back' : ''} flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)`}
-    >
-      <SearchBar
-        ref={input}
-        value={state.text}
-        onChange={changeText}
-        chips={state.chips}
-        onRemoveChip={removeChip}
-        ghost={ghost(state)}
-        activeDescendant={active}
-        controls={results ? LIST_ID : undefined}
-      />
-      {below?.view === 'alert' && (
-        <div className={`${motion('alert-in')} flex min-h-0 flex-1 flex-col`} inert={closing} onMouseDown={keepFocus}>
-          <AlertView code={below.fatal.code} message={below.fatal.message} onRetry={retryNow} onSettings={openSettings} />
-        </div>
-      )}
-      {below?.view === 'results' && (
-        <div className={`${motion('expand-in')} flex min-h-0 flex-1 flex-col`} inert={closing} onMouseDown={keepFocus}>
-          <Notices notices={below.notices} />
-          {below.staleText !== null && <StaleCaption text={below.staleText} />}
-          <ResultList
-            listRef={list}
-            entries={below.entries}
-            selected={below.selected}
-            message={below.emptyRow}
-            stale={below.stale}
-            label={below.staleText !== null ? staleCaption(below.staleText) : 'Results'}
-            onHover={hoverRow}
-            onOpen={openRow}
+    <div className="flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)">
+      <div className="relative shrink-0">
+        {settings.page !== null ? (
+          <SettingsHeader page={settings.page} send={sendSettings} />
+        ) : (
+          <SearchBar
+            ref={input}
+            value={state.text}
+            onChange={changeText}
+            chips={state.chips}
+            onRemoveChip={removeChip}
+            ghost={ghost(state)}
+            activeDescendant={active}
+            controls={results ? LIST_ID : undefined}
           />
-          <Footer onSettings={openSettings} actions={footerActions} canAct={below.canAct} />
-        </div>
-      )}
-      <div role="status" className="sr-only">
-        {announcement(state)}
+        )}
+        <Logo />
       </div>
+      {settingsOpen ? (
+        <SettingsBody state={settings} send={sendSettings} service={state.service} />
+      ) : (
+        <>
+          {below?.view === 'alert' && (
+            <div className={`${motion('alert-in')} flex min-h-0 flex-1 flex-col`} inert={closing} onMouseDown={keepFocus}>
+              <AlertView code={below.fatal.code} message={below.fatal.message} onRetry={retryNow} onSettings={openSettings} />
+            </div>
+          )}
+          {below?.view === 'results' && (
+            <div className={`${motion('expand-in')} flex min-h-0 flex-1 flex-col`} inert={closing} onMouseDown={keepFocus}>
+              <Notices notices={below.notices} />
+              {below.staleText !== null && <StaleCaption text={below.staleText} />}
+              <ResultList
+                listRef={list}
+                entries={below.entries}
+                selected={below.selected}
+                message={below.emptyRow}
+                stale={below.stale}
+                label={below.staleText !== null ? staleCaption(below.staleText) : 'Results'}
+                onHover={hoverRow}
+                onOpen={openRow}
+              />
+              <Footer onSettings={openSettings} actions={footerActions} canAct={below.canAct} />
+            </div>
+          )}
+          <div role="status" className="sr-only">
+            {announcement(state)}
+          </div>
+        </>
+      )}
     </div>
   )
 }

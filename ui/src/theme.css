@@ -24,10 +24,6 @@
   --compass-dial: #202020;
   --control-border: rgba(0, 0, 0, 0.44);
   --segment-pill: #ffffff;
-  --tile-alpha: 14%;
-  --tile-blue: oklch(0.52 0.19 255);
-  --tile-violet: oklch(0.52 0.19 295);
-  --tile-green: oklch(0.52 0.14 150);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -55,10 +51,6 @@
     --compass-dial: none;
     --control-border: rgba(255, 255, 255, 0.38);
     --segment-pill: rgba(255, 255, 255, 0.14);
-    --tile-alpha: 22%;
-    --tile-blue: oklch(0.8 0.12 255);
-    --tile-violet: oklch(0.8 0.12 295);
-    --tile-green: oklch(0.82 0.12 150);
   }
 }
 
@@ -86,10 +78,6 @@
   --compass-dial: #202020;
   --control-border: rgba(0, 0, 0, 0.44);
   --segment-pill: #ffffff;
-  --tile-alpha: 14%;
-  --tile-blue: oklch(0.52 0.19 255);
-  --tile-violet: oklch(0.52 0.19 295);
-  --tile-green: oklch(0.52 0.14 150);
 }
 
 :root[data-theme="dark"] {
@@ -116,10 +104,6 @@
   --compass-dial: none;
   --control-border: rgba(255, 255, 255, 0.38);
   --segment-pill: rgba(255, 255, 255, 0.14);
-  --tile-alpha: 22%;
-  --tile-blue: oklch(0.8 0.12 255);
-  --tile-violet: oklch(0.8 0.12 295);
-  --tile-green: oklch(0.82 0.12 150);
 }
 
 @theme inline {
@@ -339,6 +323,10 @@ body {
     display: none;
   }
 
+  .setting-row + .setting-row {
+    border-top: 1px solid var(--border);
+  }
+
   .control-box {
     border: 1px solid var(--control-border);
   }
@@ -394,25 +382,9 @@ body {
     transition: translate 200ms cubic-bezier(0.2, 0, 0, 1);
   }
 
-  .tile {
-    color: var(--tile);
-    background: color-mix(in oklch, var(--tile) var(--tile-alpha), transparent);
-  }
-
-  .tile-blue {
-    --tile: var(--tile-blue);
-  }
-
-  .tile-violet {
-    --tile: var(--tile-violet);
-  }
-
-  .tile-green {
-    --tile: var(--tile-green);
-  }
-
+  /* The theme's own pill moves while the theme it names is swapped in. */
   .theme-swap,
-  .theme-swap * {
+  .theme-swap *:not(.segmented-pill) {
     transition: none !important;
   }
 
@@ -434,11 +406,6 @@ body {
     .switch-thumb {
       forced-color-adjust: none;
       background: ButtonText;
-    }
-
-    .tile {
-      color: CanvasText;
-      background: none;
     }
   }
 
