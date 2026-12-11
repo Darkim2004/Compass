@@ -123,6 +123,7 @@ pub fn run() {
             preferences::settings_open,
             preferences::settings_edit,
             preferences::settings_commit,
+            preferences::settings_close,
             preferences::settings_record,
             preferences::settings_set_hotkey,
             preferences::clear_history,

@@ -33,4 +33,6 @@ export type FieldError = { field: Field, message: string, };
 
 export type SettingsView = { session: number, revision: number, settings: Settings, active_hotkey: string | null, hotkey_error: string | null, unsaved: Array<Field>, errors: Array<FieldError>, problem: string | null, installed: boolean, version: string, };
 
+export type RecordedHotkey = { session: number, attempt: number, hotkey: string, };
+
 export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "downloading", "version": string } | { "state": "ready", "version": string } | { "state": "available", "version": string } | { "state": "installing", "version": string };

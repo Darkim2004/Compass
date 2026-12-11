@@ -89,10 +89,37 @@ TypeScript and Tailwind v4, in the system's WebView2.
     (the command answers `stale`, logged). A hide commits `pending` and
     closes the session but keeps it as the latest, so an edit that arrives
     after it (a toggle clicked and the window left at once: the IPC can trail
-    the focus loss) is accepted and committed on the spot. Recording
+    the focus loss) is accepted and committed on the spot. `close` (the page
+    left Settings' main page for the search, which is still shown) does for
+    the latest session what a hide does: the session is closed, the captured
+    chords are released, and `sync` commits `pending`; a trailing edit of
+    that session is still committed at once, and an older session's `close`
+    changes nothing. Without it the editor would stay open under the search
+    until the window hid. The page also
+    sends it for a session whose `open` was answered after the page stopped
+    waiting for it (Settings left or hidden first, or opened again since;
+    [the page's machine](ui.md)); acting only on the latest session, it
+    never closes a newer one. Recording
     (`record`) is accepted only while the session is open, and a request of
     an older session gets no answer at all (`None`), so the worker leaves
     the hotkey gate as it is (below).
+  - Captured system chords: WebView2 never delivers the press of Alt+Space,
+    the system menu's key, to the page, only its release (reproduced with
+    real keys on the VM, 2026-12-11; Ctrl+Alt+Space does arrive), and the
+    release cannot say which modifiers were held at the press. So the
+    editor takes the press where it is exact, from Windows. `record` on,
+    for the latest session while it is open, registers the chords of
+    `SYSTEM_CHORDS` (Alt+Space, Alt+Shift+Space, Win+Alt+Space,
+    Win+Alt+Shift+Space) as temporary hotkeys, kept in `capturing`, except
+    the active hotkey's combination and any chord another program holds (its
+    registration fails and it is skipped: it could not become the hotkey
+    either); a press then reaches the shortcut handler as `WM_HOTKEY` with
+    the modifiers held at the press, by the path the accepted hotkey takes
+    while recording (`Editor::captured` gives the gate its `(id, chord)`
+    list). They are released when recording ends (`record` off), before
+    `set_hotkey` registers the new hotkey (so a captured chord can become
+    it), on a hide and on a close; a release that fails goes to `cleanup`
+    like any other.
   - The hotkey changes in this order (`change_hotkey`): parse it; read the
     file (unreadable: refuse); register the new one while the old one stays
     registered; write the file; publish the new one as the accepted shortcut
@@ -600,18 +627,24 @@ TypeScript and Tailwind v4, in the system's WebView2.
     - `HotkeyGate` is the state the shortcut handler (`on_hotkey`) reads: the
       `accepted` shortcut (its id and text, behind a small mutex that is only
       copied), `hide_epoch` (bumped synchronously by every native hide,
-      starting at 1) and `recording_epoch`. The handler acts only on the
-      accepted shortcut; any other registration is a leftover. A press of it
-      while the window is visible and `recording_epoch` equals `hide_epoch`
-      is not a toggle: it goes to the page as `compass://hotkey-recorded`, the
-      page taking it as "unchanged" (otherwise Windows would hide the window
-      under the recorder). `Record(true)` stores the epoch its session was
-      opened in, so a `Record(true)` queued behind a native hide holds a
-      stale epoch and never diverts a press. `Record` and `SetHotkey` of a
-      session that is no longer the latest leave `recording_epoch` alone: a
-      late `Record(false)` of an earlier session would otherwise stop the
-      recording that the open page shows, and the next press would toggle
-      the window under it.
+      starting at 1) and the recording, one `Recording { epoch, session,
+      attempt, captured }` behind a mutex (`captured` being the `(id, chord)`
+      list of the system chords the editor holds for it). Only the accepted
+      shortcut toggles the window; any other registration is a leftover. A
+      press of the accepted shortcut or of a captured chord while the window
+      is visible and the recording's `epoch` equals `hide_epoch` is not a
+      toggle: it goes to the page as `compass://hotkey-recorded`, carrying a
+      `RecordedHotkey { session, attempt, hotkey }` (otherwise Windows would
+      hide the window under the recorder). `Record(true)` stores the epoch its
+      session was opened in, so a `Record(true)` queued behind a native hide
+      holds a stale epoch and never diverts a press. `Record(false)` and
+      `SetHotkey` of the latest session, `Hide` and `Close` clear the
+      recording; `Record` and `SetHotkey` of a session that is no longer the
+      latest leave it alone: a late `Record(false)` of an earlier session
+      would otherwise stop the recording that the open page shows, and the
+      next press would toggle the window under it. The page's `attempt` is
+      kept so that a press queued for a cancelled attempt is told from the
+      next one's ([the page's state machine](ui.md)).
     - `ShellHost` is the `Host` of the `Editor`. A write also tells
       `SettingsFile` what was saved. Applying a field: the theme
       (`set_theme`: the `Appearance` state, the window's theme, and
@@ -624,22 +657,25 @@ TypeScript and Tailwind v4, in the system's WebView2.
       (`Updates::set_automatic`).
     - `SettingsWorker` runs the `Editor` and the `ShellHost` on the
       `compass-settings` thread, fed by an `mpsc` queue of messages (`Open`,
-      `Edit`, `Commit`, `Record`, `SetHotkey`, `Hide`), each with a reply
-      channel where the caller wants an answer. The reason is the
+      `Edit`, `Commit`, `Close`, `Record`, `SetHotkey`, `Hide`,
+      `OpenFile`), each with a reply channel where the caller wants an
+      answer. The reason is the
       global-shortcut plugin: registering and unregistering post to the main
       thread and block the caller until it has run them. Code that held a
       lock while calling the plugin, with the UI thread waiting for the lock
       (a hide, the shortcut handler), would deadlock. So the state is owned by
       one thread and no lock is held across its work, and the UI thread never
       waits for it: native `hide_window` bumps `hide_epoch` and posts `Hide`,
-      and the handler only copies `accepted` and reads two atomics. Messages
+      and the handler only copies `accepted` and the recording, each behind a
+      small mutex that is never held across a call, and reads `hide_epoch`. Messages
       are handled in the order sent, so a hide is processed before the next
       show's `Open`. The commands are `async`: they send, and await the reply
       on a blocking task, so no Tauri worker waits either. The thread is
       started last at setup (it uses the tray and `Updates`); if it cannot
       start, a notification says the settings cannot be changed.
     - The commands are `settings_open`, `settings_edit`, `settings_commit`,
-      `settings_record` and `settings_set_hotkey` (the session's messages),
+      `settings_close`, `settings_record` and `settings_set_hotkey` (the
+      session's messages),
       `clear_history` and `check_updates` (the tray's actions, from the
       page), `update_status`, `open_settings_file` and `open_log_folder`
       (`actions::reveal` of the log file);
@@ -797,7 +833,8 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `settings_open` (command) | page to Rust | No payload. Start a session: the file is read again and applied. Returns a `SettingsView`: `{ session, revision, settings, active_hotkey, hotkey_error, unsaved, errors, problem, installed, version }`. `settings` is what the page shows (the edits not yet in the file laid over what is in effect, with the active hotkey); `unsaved` the fields whose write failed; `errors` the `{ field, message }` of fields that could not be applied; `problem` what is wrong with the file or its saving; `installed` whether autostart and automatic updates apply. Rejects only if the settings thread is unavailable. |
 | `settings_edit` (command) | page to Rust | `{ session, edit }`, `edit` being `{ field, value }` for `theme` (`system`, `light`, `dark`), `limit` (clamped to 1 to 200), `autostart`, `fuzzy`, `history` or `updates` (booleans). Kept as pending, not yet written (the theme previews at once). Returns the `SettingsView`; rejects with `stale` when `session` is not the latest. |
 | `settings_commit` (command) | page to Rust | `{ session }`. Write and apply what is pending (leaving a page); returns the `SettingsView`, or rejects with `stale`. |
-| `settings_record` (command) | page to Rust | `{ session, on }`. Starts or ends the hotkey recorder, so that the accepted shortcut reaches the page as `compass://hotkey-recorded` instead of toggling the window. Returns whether recording is on: false when the session is not the open one, and always for `on` false. |
+| `settings_close` (command) | page to Rust | `{ session }`. The page left Settings' main page for the search, or was answered a session it no longer waits for. For the latest session it does what a hide does ([the editor](#rust-modules)); an older session's close changes nothing. |
+| `settings_record` (command) | page to Rust | `{ session, on, attempt }`. Starts or ends the hotkey recorder, so that the accepted shortcut, and a system chord the editor holds for the recording, reaches the page as `compass://hotkey-recorded` instead of toggling the window. Returns whether recording is on: false when the session is not the open one, and always for `on` false. `attempt` is the page's own count of recordings, which the event carries back. |
 | `settings_set_hotkey` (command) | page to Rust | `{ session, hotkey }`, the text of a recorded shortcut (`Ctrl+Shift+K`). Registers it, saves it and releases the old one ([the editor](#rust-modules)); a refusal is `hotkey_error` in the returned `SettingsView`. Rejects with `stale`. |
 | `clear_history` (command) | page to Rust | No payload. Delete the history of used flag values (the tray's item). Returns at once. |
 | `check_updates` (command) | page to Rust | No payload. Check for a new version if none is under way; never installs. The outcome comes as `compass://updates` and the tray's notifications. |
@@ -808,7 +845,7 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `compass://appearance` (event) | Rust to page | The same `{ theme, backdrop }`, sent at startup and whenever the theme changes (a preview in the settings view included). |
 | `compass://options` (event) | Rust to page | The new `generation` (a number) of the search options, sent when a `limit` or `fuzzy` change took effect. It is native, not an answer of a session, so it is never lost when the settings page has closed. |
 | `compass://updates` (event) | Rust to page | The `UpdateStatus`, at every change of the updater's phase. |
-| `compass://hotkey-recorded` (event) | Rust to page | The text of the accepted hotkey: it was pressed while the recorder was on, which the page takes as "unchanged". |
+| `compass://hotkey-recorded` (event) | Rust to page | `RecordedHotkey { session, attempt, hotkey }` (generated into `bindings.ts`): the session and attempt of the recording that was on, and the text of the hotkey pressed, the accepted one or a system chord of the recording. The page takes it as the recorded hotkey if the session and attempt are its own (for the accepted one, "unchanged"). |
 | `compass://results` (event) | Rust to page | `{ seq, generation, status, ... }`, flat; `generation` is that of the options the search ran with. `status` is `ok` (with `entries`, `complete`, `warnings`), `empty` (nothing to search for), `invalid`, `not_running`, `not_responding` or `failed` (each with `message`). An entry is `{ path, name, is_dir, attributes, modified }` (Windows attribute bits; Unix seconds or null). A failure also carries the `severity` and `code` of [§5.1](../ARCHITECTURE.md#51-conditions); the page takes `fatal` for the unreachable service. |
 | `compass://service` (event) | Rust to page | The answer to a `probe`: `{ seq, state: "ok" }`, or `{ seq, state: "down", severity: "fatal", code, message }` with `code` one of `service.not_running`, `service.not_responding`, `service.refused`. Any reply of the service, an error reply included, is `ok`. |
 | `icon://` (URI scheme) | page to Rust | `http://icon.localhost/icon?path=<full path>&size=<px>&v=<modified>`, answered with a PNG or a status ([shell icons](#shell-icons)). |

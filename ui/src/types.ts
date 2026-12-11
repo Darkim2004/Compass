@@ -10,6 +10,7 @@ export type {
   FlagView,
   ForcedTheme,
   ParseView,
+  RecordedHotkey,
   SearchReply,
   ServiceProbe,
   Settings,

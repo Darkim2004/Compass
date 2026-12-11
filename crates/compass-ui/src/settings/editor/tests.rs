@@ -73,6 +73,13 @@ impl Host for Fake {
         if self.register_fails.iter().any(|taken| taken == hotkey) {
             return Err("taken".into());
         }
+        if self
+            .registered
+            .iter()
+            .any(|held| identity(held) == identity(hotkey))
+        {
+            return Err("already registered".into());
+        }
         self.registered.push(hotkey.to_owned());
         Ok(())
     }
@@ -131,7 +138,7 @@ fn a_hide_commits_the_draft_and_a_trailing_edit_of_that_session_is_committed_at_
     editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
     editor.hide(&mut host);
     assert_eq!(stored(&host).limit, 25);
-    assert_eq!(editor.record(session, true), Some(false));
+    assert_eq!(editor.record(&mut host, session, true), Some(false));
     editor
         .edit(&mut host, session, Edit::History(false))
         .unwrap();
@@ -339,24 +346,126 @@ fn an_old_hotkey_that_cannot_be_released_is_retried() {
 fn recording_is_allowed_only_in_the_open_latest_session() {
     let (mut editor, mut host) = started();
     assert_eq!(
-        editor.record(0, true),
+        editor.record(&mut host, 0, true),
         Some(false),
         "no session is open yet"
     );
     let session = editor.open(&mut host).session;
-    assert_eq!(editor.record(session, true), Some(true));
-    assert_eq!(editor.record(session, false), Some(false));
+    assert_eq!(editor.record(&mut host, session, true), Some(true));
+    assert_eq!(editor.record(&mut host, session, false), Some(false));
     editor.hide(&mut host);
-    assert_eq!(editor.record(session, true), Some(false));
+    assert_eq!(editor.record(&mut host, session, true), Some(false));
     let next = editor.open(&mut host).session;
     assert_eq!(
-        editor.record(session, true),
+        editor.record(&mut host, session, true),
         None,
         "an older session's request changes nothing"
     );
-    assert_eq!(editor.record(session, false), None);
+    assert_eq!(editor.record(&mut host, session, false), None);
+    assert_eq!(host.registered, ["Alt+Space"], "and registers nothing");
     assert!(!editor.is_latest(session) && editor.is_latest(next));
-    assert_eq!(editor.record(next, true), Some(true));
+    assert_eq!(editor.record(&mut host, next, true), Some(true));
+}
+
+fn chords(editor: &Editor, host: &Fake) -> Vec<String> {
+    editor
+        .captured(host)
+        .into_iter()
+        .map(|(_, chord)| chord)
+        .collect()
+}
+
+#[test]
+fn recording_captures_the_system_chords_but_the_active_and_a_taken_one() {
+    let (mut editor, mut host) = started();
+    host.register_fails = vec!["Win+Alt+Space".into()];
+    let session = editor.open(&mut host).session;
+    editor.record(&mut host, session, true).unwrap();
+    assert_eq!(
+        host.registered,
+        ["Alt+Space", "Alt+Shift+Space", "Win+Alt+Shift+Space"]
+    );
+    assert_eq!(
+        chords(&editor, &host),
+        ["Alt+Shift+Space", "Win+Alt+Shift+Space"]
+    );
+    let ids: Vec<u32> = editor
+        .captured(&host)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            identity("Alt+Shift+Space").unwrap(),
+            identity("Win+Alt+Shift+Space").unwrap()
+        ]
+    );
+    editor.record(&mut host, session, false).unwrap();
+    assert_eq!(host.registered, ["Alt+Space"]);
+    assert!(chords(&editor, &host).is_empty());
+}
+
+#[test]
+fn the_captured_chords_are_released_by_a_hide_a_close_and_a_new_hotkey() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.record(&mut host, session, true).unwrap();
+    editor.hide(&mut host);
+    assert_eq!(host.registered, ["Alt+Space"], "hide");
+
+    let session = editor.open(&mut host).session;
+    editor.record(&mut host, session, true).unwrap();
+    editor.close(&mut host, session);
+    assert_eq!(host.registered, ["Alt+Space"], "close");
+
+    let session = editor.open(&mut host).session;
+    editor.record(&mut host, session, true).unwrap();
+    let view = editor
+        .set_hotkey(&mut host, session, "Alt+Shift+Space")
+        .unwrap();
+    assert_eq!(view.hotkey_error, None);
+    assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Shift+Space"));
+    assert_eq!(
+        host.registered,
+        ["Alt+Shift+Space"],
+        "a captured chord is released before it is registered as the hotkey"
+    );
+    assert_eq!(stored(&host).hotkey, "Alt+Shift+Space");
+    assert!(chords(&editor, &host).is_empty());
+}
+
+#[test]
+fn a_captured_chord_that_cannot_be_released_is_retried() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.record(&mut host, session, true).unwrap();
+    host.unregister_fails = vec!["Alt+Shift+Space".into()];
+    editor.record(&mut host, session, false).unwrap();
+    assert_eq!(host.registered, ["Alt+Space", "Alt+Shift+Space"]);
+    assert!(chords(&editor, &host).is_empty(), "no longer recording");
+    host.unregister_fails.clear();
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(host.registered, ["Alt+Space"]);
+}
+
+#[test]
+fn a_close_commits_like_a_hide_and_an_older_close_changes_nothing() {
+    let (mut editor, mut host) = started();
+    let first = editor.open(&mut host).session;
+    editor.edit(&mut host, first, Edit::Limit(25)).unwrap();
+    editor.close(&mut host, first);
+    assert_eq!(stored(&host).limit, 25);
+    editor.edit(&mut host, first, Edit::Fuzzy(false)).unwrap();
+    assert!(!stored(&host).fuzzy, "a trailing edit is committed at once");
+
+    let second = editor.open(&mut host).session;
+    editor.close(&mut host, first);
+    editor
+        .edit(&mut host, second, Edit::History(false))
+        .unwrap();
+    assert!(stored(&host).history, "the newer session is still open");
+    assert_eq!(editor.record(&mut host, second, true), Some(true));
 }
 
 #[test]

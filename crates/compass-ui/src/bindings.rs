@@ -1,6 +1,6 @@
 use crate::query_syntax::{FlagView, View};
 use crate::search::{Row, SearchReply, ServiceReply};
-use crate::settings::editor::{FieldError, View as SettingsView};
+use crate::settings::editor::{FieldError, RecordedHotkey, View as SettingsView};
 use crate::settings::{Edit, Field, ForcedTheme, Settings, Theme};
 use compass_core::{Condition, Severity};
 use ts_rs::{Config, TS};
@@ -33,6 +33,7 @@ pub fn render() -> String {
         Edit::decl(&config),
         FieldError::decl(&config),
         SettingsView::decl(&config),
+        RecordedHotkey::decl(&config),
         update_status,
     ];
     let mut text = HEADER.to_owned();

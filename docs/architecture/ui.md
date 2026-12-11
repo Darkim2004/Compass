@@ -138,35 +138,48 @@ a small store runs what it asks for, and the components only draw.
 - `settings.ts` is the settings view's machine (issue #23), beside
   `search.ts` and alike in kind: `stepSettings(state, event)` returns the new
   state and effects, with no React, Tauri or DOM import, and
-  `scripts/check-settings.ts` drives it through 18 scenarios under plain
+  `scripts/check-settings.ts` drives it through 23 scenarios under plain
   Node. It holds no draft: Rust does ([the editor](compass-ui.md#rust-modules)),
   so ordering is decided natively, and the page draws the `SettingsView`
   each command returns.
   - State: the `page` (`null` while closed, then `main`, `general`,
     `search` or `updates`), the `direction` of the last move (`forward` or
     `back`) and `entered` (a counter raised by every page change, the key of
-    the page's element and the signal that moves the focus), the `session` and
+    the page's element and the signal that moves the focus), the `request`
+    (the count of `open`s sent, the last being the one the page waits for), the `session` and
     `revision` of the last view taken and that `view`, the `selected`
     category of the main page, the `recording` of the hotkey, the
     `updates` status, the `failure` of a command, and `signals` (`closed` and
     `entered`) for the components.
-  - Events: `open`, `opened` (the first view), `view`, `failed`, `stale`,
-    `navigate`, `back`, `move`, `hover`, `activate`, `edit`, `record`,
-    `recordAnswer`, `chord`, `sameHotkey`, `hidden`, `updates`, and the plain
-    actions `clearHistory`, `checkUpdates`, `openFile` and `openLogs`.
-    Effects: `open` (which also asks `updateStatus`), `edit`, `commit`,
-    `record`, `setHotkey` and the actions. Every effect that has a session
-    carries the one the page holds.
+  - Events: `open`, `opened` (the first view) and `openFailed`, `view`,
+    `failed`, `stale`, `navigate`, `back`, `move`, `hover`, `activate`,
+    `edit`, `record`, `recordAnswer`, `chord`, `delivered`, `hidden`,
+    `updates`, and the plain actions `clearHistory`, `checkUpdates`,
+    `openFile` and `openLogs`. Effects: `open` (with its `request`, which
+    its answer carries back; it also asks `updateStatus`), `edit`, `commit`,
+    `close`, `record`, `setHotkey` and the actions. Every effect that has a
+    session carries the one the page holds.
   - Sessions and revisions: a `view` is taken only if its session is the
     page's and its revision is above the one drawn, so a view that arrives
     late or from an older session is dropped. `stale` (Rust refused the
     session) changes nothing: the next `open` starts afresh. An `edit` before
     the session has arrived sends nothing. A `failed` command shows its message
     above the page until the next page or view and ends recording.
+    `opened` is taken only for the last `request` while the view is open.
+    Any other (Settings left or hidden before the session arrived, or opened
+    again since) is answered with `close` for its session: Rust's `open` had
+    already opened the editor, and left open it would hold back hand edits
+    until the next hide. The `open`s and that `close` go through the one
+    queue, so a newer `open` sent before it reaches Rust first, its session
+    is the latest, and Rust ignores the `close`. `openFailed` shows its
+    message only for the last `request` while the view is open.
   - Leaving: `back` from a sub-page sends `commit` and enters `main` (the
     transition is `back`, a page's edits are saved on leaving it); from `main`
-    it closes the view (`signals.closed`), with no effect, since the search
-    machine's state was never touched. `back` while recording only ends the
+    it closes the view (`signals.closed`) and sends `close` with the session
+    (or, before the session has arrived, when it arrives), so that Rust ends the session
+    as a hide does and a hand edit of the settings file applies again while
+    the search is shown; the search machine's state was never touched.
+    `back` while recording only ends the
     recording, so Esc cancels the recorder before it leaves the page.
     `hidden` closes the view at once and sends nothing: the window hid, and
     Rust has already committed (a hide always shows the search next time).
@@ -177,12 +190,21 @@ a small store runs what it asks for, and the components only draw.
     `on` ends recording and sends `setHotkey`. Each `record` that starts
     recording is an `attempt`, and an answer counts only for the attempt
     it answers, so the late answer of a cancelled attempt never turns on a
-    later one. `sameHotkey` (the shortcut in effect pressed while
-    recording, which Windows delivers to the hotkey and not to the page)
-    ends it by sending that shortcut as the new hotkey: when the file names
-    one that could not be registered and a fallback is in effect, choosing
-    the fallback this way writes it to the file, and when they agree Rust
-    writes nothing. `readChord` names the key
+    later one. `delivered { recorded }` (a shortcut Windows delivered to
+    the launcher while recording, as `compass://hotkey-recorded`'s
+    `RecordedHotkey { session, attempt, hotkey }`) ends recording by sending
+    that hotkey as the new one. It is taken only when its session and attempt
+    are the page's and recording is `starting` or `on`, like `recordAnswer`,
+    so a press queued for a cancelled attempt never sets a later attempt's
+    hotkey. It carries the accepted hotkey (the shortcut in effect pressed
+    while recording, which Windows delivers to the hotkey and not to the
+    page): when the file names one that could not be registered and a
+    fallback is in effect, choosing the fallback this way writes it to the
+    file, and when they agree Rust writes nothing. It also carries the
+    system chords Rust holds while recording ([the editor](compass-ui.md#rust-modules)):
+    WebView2 never delivers the press of Alt+Space to the page, only its
+    release, so Alt+Space and its combinations with Shift and Win are taken
+    from Windows and not read by `readChord`. `readChord` names the key
     the way Windows will register it. Windows registers a hotkey by virtual
     key, which follows the layout (the key labelled A on AZERTY is `VK_A`,
     at the position `event.code` calls `KeyQ`), and the shortcut parser
@@ -210,7 +232,7 @@ a small store runs what it asks for, and the components only draw.
   the gate timer (one per show). The window's view is decided in one place,
   `windowView()`: `settings` while the settings view is open, otherwise
   the search's `viewOf`. The settings commands that change something
-  (`settings_open`, `_edit`, `_commit`, `_record`, `_set_hotkey`) go
+  (`settings_open`, `_edit`, `_commit`, `_close`, `_record`, `_set_hotkey`) go
   through one queue (`createSerial`, in `settings.ts`): each is invoked
   once the one before has answered. Tauri runs commands concurrently, so
   without it a `commit` sent on Esc could reach the settings thread before
