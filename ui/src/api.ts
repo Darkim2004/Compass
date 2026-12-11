@@ -1,6 +1,16 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { Appearance, Edit, ParseView, SearchReply, ServiceProbe, SettingsView, UpdateStatus, WindowView } from './types'
+import type {
+  Appearance,
+  Edit,
+  ParseView,
+  RecordedHotkey,
+  SearchReply,
+  ServiceProbe,
+  SettingsView,
+  UpdateStatus,
+  WindowView,
+} from './types'
 
 export type { Appearance, Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe } from './types'
 
@@ -79,8 +89,12 @@ export function settingsCommit(session: number): Promise<SettingsView> {
   return call<SettingsView>('settings_commit', { session })
 }
 
-export function settingsRecord(session: number, on: boolean): Promise<boolean> {
-  return call<boolean>('settings_record', { session, on })
+export function settingsClose(session: number): Promise<void> {
+  return call<void>('settings_close', { session })
+}
+
+export function settingsRecord(session: number, on: boolean, attempt: number): Promise<boolean> {
+  return call<boolean>('settings_record', { session, on, attempt })
 }
 
 export function settingsSetHotkey(session: number, hotkey: string): Promise<SettingsView> {
@@ -121,7 +135,7 @@ export interface Handlers {
   service: (probe: ServiceProbe) => void
   options: (generation: number) => void
   updates: (status: UpdateStatus) => void
-  hotkeyRecorded: (hotkey: string) => void
+  hotkeyRecorded: (recorded: RecordedHotkey) => void
 }
 
 function on<T>(event: string, handler: (payload: T) => void): () => void {
@@ -155,7 +169,7 @@ export function subscribe(handlers: Handlers): () => void {
     on<ServiceProbe>('compass://service', handlers.service),
     on<number>('compass://options', handlers.options),
     on<UpdateStatus>('compass://updates', handlers.updates),
-    on<string>('compass://hotkey-recorded', handlers.hotkeyRecorded),
+    on<RecordedHotkey>('compass://hotkey-recorded', handlers.hotkeyRecorded),
   ]
   return () => detach.forEach((off) => off())
 }

@@ -169,7 +169,8 @@ at once: the theme shows as soon as you choose it, and a new result limit or
 typo tolerance searches the current text again. A change that cannot be saved
 stays on the page, marked "Not saved yet", and is tried again at the next
 save. To change the hotkey, click its field and press the new shortcut (a
-key with at least one of Ctrl, Alt, Shift and Win); it applies and is saved at
+key with at least one of Ctrl, Alt, Shift and Win, Alt+Space and its
+combinations such as Alt+Shift+Space included); it applies and is saved at
 once. Esc cancels, and Backspace restores Alt+Space. If Windows refuses the
 shortcut, the field says so and the old one stays.
 

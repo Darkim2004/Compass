@@ -52,8 +52,9 @@ class Driver {
   }
 
   opened(session = 1): void {
-    assert.deepEqual(this.send({ type: 'open' }), [{ type: 'open' }, { type: 'updateStatus' }])
-    this.send({ type: 'opened', view: view(session, 1) })
+    const request = this.state.request + 1
+    assert.deepEqual(this.send({ type: 'open' }), [{ type: 'open', request }, { type: 'updateStatus' }])
+    assert.deepEqual(this.send({ type: 'opened', request, view: view(session, 1) }), [])
   }
 }
 
@@ -104,13 +105,59 @@ await scenario('a sub-page sends its edits and commits once when it is left', ()
   assert.equal(d.state.selected, CATEGORIES.indexOf('search'))
 })
 
-await scenario('back from the main page returns to the search without a commit', () => {
+await scenario('back from the main page returns to the search and closes the session', () => {
   const d = new Driver()
-  d.opened()
+  d.opened(5)
   const closed = d.state.signals.closed
+  assert.deepEqual(d.send({ type: 'back' }), [{ type: 'close', session: 5 }])
+  assert.equal(d.state.page, null)
+  assert.equal(d.state.session, null)
+  assert.equal(d.state.signals.closed, closed + 1)
+})
+
+await scenario('back before the session arrives closes it when it arrives', () => {
+  const d = new Driver()
+  d.send({ type: 'open' })
   assert.deepEqual(d.send({ type: 'back' }), [])
   assert.equal(d.state.page, null)
-  assert.equal(d.state.signals.closed, closed + 1)
+  assert.deepEqual(d.send({ type: 'opened', request: 1, view: view(4, 1) }), [{ type: 'close', session: 4 }])
+  assert.equal(d.state.page, null)
+  assert.equal(d.state.session, null)
+})
+
+await scenario('reopened before the first session arrives, the page waits for its own and closes the other', () => {
+  const d = new Driver()
+  d.send({ type: 'open' })
+  d.send({ type: 'back' })
+  assert.deepEqual(d.send({ type: 'open' }), [{ type: 'open', request: 2 }, { type: 'updateStatus' }])
+  assert.deepEqual(
+    d.send({ type: 'opened', request: 1, view: view(4, 1) }),
+    [{ type: 'close', session: 4 }],
+    'the host ignores it, its newer session being the latest',
+  )
+  assert.equal(d.state.session, null)
+  assert.deepEqual(d.send({ type: 'edit', edit: { field: 'fuzzy', value: false } }), [], 'still waiting')
+  assert.deepEqual(d.send({ type: 'opened', request: 2, view: view(5, 1) }), [])
+  assert.equal(d.state.session, 5)
+  assert.equal(d.state.page, 'main')
+})
+
+await scenario('a session that arrives after a hide is closed', () => {
+  const d = new Driver()
+  d.send({ type: 'open' })
+  d.send({ type: 'hidden' })
+  assert.deepEqual(d.send({ type: 'opened', request: 1, view: view(7, 1) }), [{ type: 'close', session: 7 }])
+})
+
+await scenario('only the open the page waits for shows its failure', () => {
+  const d = new Driver()
+  d.send({ type: 'open' })
+  d.send({ type: 'back' })
+  d.send({ type: 'open' })
+  d.send({ type: 'openFailed', request: 1, message: 'old' })
+  assert.equal(d.state.failure, null)
+  d.send({ type: 'openFailed', request: 2, message: 'the settings are unavailable' })
+  assert.equal(d.state.failure, 'the settings are unavailable')
 })
 
 await scenario('a hide closes the settings and leaves the commit to the host', () => {
@@ -195,8 +242,41 @@ await scenario('the hotkey in effect pressed while recording is saved, so a fall
   d.send({ type: 'navigate', page: 'general' })
   d.send({ type: 'record', on: true })
   d.send({ type: 'recordAnswer', attempt: 1, allowed: true })
-  assert.deepEqual(d.send({ type: 'sameHotkey' }), [{ type: 'setHotkey', session: 6, hotkey: 'Alt+Space' }])
+  assert.deepEqual(d.send({ type: 'delivered', recorded: { session: 6, attempt: 1, hotkey: 'Alt+Space' } }), [
+    { type: 'setHotkey', session: 6, hotkey: 'Alt+Space' },
+  ])
   assert.equal(d.state.recording, 'off')
+})
+
+await scenario('a chord Windows delivers while recording becomes the hotkey, even before the answer', () => {
+  const d = new Driver()
+  d.opened(6)
+  d.send({ type: 'navigate', page: 'general' })
+  d.send({ type: 'record', on: true })
+  assert.deepEqual(d.send({ type: 'delivered', recorded: { session: 6, attempt: 1, hotkey: 'Alt+Shift+Space' } }), [
+    { type: 'setHotkey', session: 6, hotkey: 'Alt+Shift+Space' },
+  ])
+  assert.equal(d.state.recording, 'off')
+  assert.deepEqual(
+    d.send({ type: 'delivered', recorded: { session: 6, attempt: 1, hotkey: 'Alt+Space' } }),
+    [],
+    'not once recording is over',
+  )
+})
+
+await scenario('a chord delivered for a cancelled attempt or another session is ignored', () => {
+  const d = new Driver()
+  d.opened(6)
+  d.send({ type: 'navigate', page: 'general' })
+  d.send({ type: 'record', on: true })
+  d.send({ type: 'recordAnswer', attempt: 1, allowed: true })
+  d.send({ type: 'record', on: false })
+  d.send({ type: 'record', on: true })
+  d.send({ type: 'recordAnswer', attempt: 2, allowed: true })
+  assert.deepEqual(d.send({ type: 'delivered', recorded: { session: 6, attempt: 1, hotkey: 'Alt+Space' } }), [])
+  assert.equal(d.state.recording, 'on', 'the second attempt keeps listening')
+  assert.deepEqual(d.send({ type: 'delivered', recorded: { session: 5, attempt: 2, hotkey: 'Alt+Space' } }), [])
+  assert.equal(d.state.recording, 'on')
 })
 
 await scenario('settings commands run one at a time, in the order sent', async () => {

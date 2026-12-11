@@ -151,11 +151,13 @@ const inOrder = createSerial()
 
 function runSettings(effect: SettingsEffect): void {
   switch (effect.type) {
-    case 'open':
+    case 'open': {
+      const { request } = effect
       inOrder(api.settingsOpen)
-        .then((view) => dispatchSettings({ type: 'opened', view }))
-        .catch(settingsFailed)
+        .then((view) => dispatchSettings({ type: 'opened', request, view }))
+        .catch((error: unknown) => dispatchSettings({ type: 'openFailed', request, message: api.errorMessage(error) }))
       return
+    }
     case 'edit':
       inOrder(() => api.settingsEdit(effect.session, effect.edit))
         .then((view) => dispatchSettings({ type: 'view', view }))
@@ -166,9 +168,12 @@ function runSettings(effect: SettingsEffect): void {
         .then((view) => dispatchSettings({ type: 'view', view }))
         .catch(settingsFailed)
       return
+    case 'close':
+      inOrder(() => api.settingsClose(effect.session)).catch(settingsFailed)
+      return
     case 'record': {
       const { attempt } = effect
-      inOrder(() => api.settingsRecord(effect.session, effect.on))
+      inOrder(() => api.settingsRecord(effect.session, effect.on, attempt))
         .then((allowed) => dispatchSettings({ type: 'recordAnswer', attempt, allowed }))
         .catch(settingsFailed)
       return
@@ -240,7 +245,7 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
     service: (probe) => dispatch({ type: 'service', probe }),
     options: (generation) => dispatch({ type: 'optionsChanged', generation }),
     updates: (status) => dispatchSettings({ type: 'updates', status }),
-    hotkeyRecorded: () => dispatchSettings({ type: 'sameHotkey' }),
+    hotkeyRecorded: (recorded) => dispatchSettings({ type: 'delivered', recorded }),
   })
   api.appearance().then(onAppearance).catch(api.warnOnce)
   syncView()

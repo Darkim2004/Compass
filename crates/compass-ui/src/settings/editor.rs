@@ -2,6 +2,13 @@ use super::{parse_onto, Edit, Field, Patch, Settings, Theme};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+pub const SYSTEM_CHORDS: [&str; 4] = [
+    "Alt+Space",
+    "Alt+Shift+Space",
+    "Win+Alt+Space",
+    "Win+Alt+Shift+Space",
+];
+
 const APPLIED_FIELDS: [Field; 6] = [
     Field::Theme,
     Field::Limit,
@@ -46,6 +53,14 @@ pub struct FieldError {
     pub message: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RecordedHotkey {
+    pub session: u64,
+    pub attempt: u64,
+    pub hotkey: String,
+}
+
 pub struct Editor {
     configured: Settings,
     applied: Settings,
@@ -56,6 +71,7 @@ pub struct Editor {
     open: bool,
     revision: u64,
     cleanup: Vec<String>,
+    capturing: Vec<String>,
     problem: Option<String>,
     errors: BTreeMap<Field, String>,
     hotkey_error: Option<String>,
@@ -79,6 +95,7 @@ impl Editor {
             open: false,
             revision: 0,
             cleanup: Vec::new(),
+            capturing: Vec::new(),
             problem: None,
             errors: BTreeMap::new(),
             hotkey_error: None,
@@ -119,11 +136,18 @@ impl Editor {
     }
 
     pub fn hide(&mut self, host: &mut impl Host) {
+        self.release_captured(host);
         if self.open {
             self.open = false;
             self.sync(host);
         } else {
             self.retry_cleanup(host);
+        }
+    }
+
+    pub fn close(&mut self, host: &mut impl Host, session: u64) {
+        if session == self.latest && self.open {
+            self.hide(host);
         }
     }
 
@@ -145,8 +169,24 @@ impl Editor {
         session == self.latest
     }
 
-    pub fn record(&self, session: u64, on: bool) -> Option<bool> {
-        self.is_latest(session).then_some(on && self.open)
+    pub fn record(&mut self, host: &mut impl Host, session: u64, on: bool) -> Option<bool> {
+        if !self.is_latest(session) {
+            return None;
+        }
+        if on && self.open {
+            self.capture(host);
+            Some(true)
+        } else {
+            self.release_captured(host);
+            Some(false)
+        }
+    }
+
+    pub fn captured(&self, host: &impl Host) -> Vec<(u32, String)> {
+        self.capturing
+            .iter()
+            .filter_map(|chord| Some((host.shortcut(chord).ok()?, chord.clone())))
+            .collect()
     }
 
     pub fn set_hotkey(&mut self, host: &mut impl Host, session: u64, hotkey: &str) -> Option<View> {
@@ -154,6 +194,7 @@ impl Editor {
             compass_log::info("settings: a hotkey of an older session ignored");
             return None;
         }
+        self.release_captured(host);
         self.retry_cleanup(host);
         self.change_hotkey(host, hotkey.trim());
         Some(self.view())
@@ -347,6 +388,31 @@ impl Editor {
         if let Err(error) = host.unregister(&hotkey) {
             compass_log::warn(&format!("settings: cannot release {hotkey}: {error}"));
             self.cleanup.push(hotkey);
+        }
+    }
+
+    fn capture(&mut self, host: &mut impl Host) {
+        self.retry_cleanup(host);
+        let active = self.active_id(host);
+        for chord in SYSTEM_CHORDS {
+            let Ok(id) = host.shortcut(chord) else {
+                continue;
+            };
+            if Some(id) == active || self.capturing.iter().any(|held| held == chord) {
+                continue;
+            }
+            match host.register(chord) {
+                Ok(()) => self.capturing.push(chord.to_owned()),
+                Err(error) => compass_log::info(&format!(
+                    "settings: {chord} cannot be recorded while it is taken: {error}"
+                )),
+            }
+        }
+    }
+
+    fn release_captured(&mut self, host: &mut impl Host) {
+        for chord in std::mem::take(&mut self.capturing) {
+            self.release(host, chord);
         }
     }
 

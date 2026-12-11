@@ -4,7 +4,7 @@ use super::window::toggle;
 use super::{notify, Appearance, SettingsFile};
 use crate::actions;
 use crate::search::LiveOptions;
-use crate::settings::editor::{Editor, Host, View};
+use crate::settings::editor::{Editor, Host, RecordedHotkey, View};
 use crate::settings::{self, Edit, Field, Settings, Theme};
 use crate::update::{UpdateStatus, Updates};
 use compass_core::condition::code;
@@ -20,7 +20,14 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, S
 pub(super) struct HotkeyGate {
     accepted: Mutex<Option<(u32, String)>>,
     hide_epoch: AtomicU64,
-    recording_epoch: AtomicU64,
+    recording: Mutex<Option<Recording>>,
+}
+
+struct Recording {
+    epoch: u64,
+    session: u64,
+    attempt: u64,
+    captured: Vec<(u32, String)>,
 }
 
 impl Default for HotkeyGate {
@@ -28,7 +35,7 @@ impl Default for HotkeyGate {
         Self {
             accepted: Mutex::new(None),
             hide_epoch: AtomicU64::new(1),
-            recording_epoch: AtomicU64::new(0),
+            recording: Mutex::new(None),
         }
     }
 }
@@ -56,9 +63,32 @@ impl HotkeyGate {
         self.hide_epoch.load(Ordering::SeqCst)
     }
 
-    fn recording(&self) -> bool {
-        let epoch = self.recording_epoch.load(Ordering::SeqCst);
-        epoch != 0 && epoch == self.epoch()
+    fn record(&self, recording: Option<Recording>) {
+        *self
+            .recording
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner()) = recording;
+    }
+
+    fn recorded(&self, id: u32) -> Option<RecordedHotkey> {
+        let accepted = self.accepted();
+        let recording = self
+            .recording
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner());
+        let recording = recording
+            .as_ref()
+            .filter(|recording| recording.epoch == self.epoch())?;
+        let hotkey = accepted
+            .into_iter()
+            .chain(recording.captured.iter().cloned())
+            .find(|(held, _)| *held == id)?
+            .1;
+        Some(RecordedHotkey {
+            session: recording.session,
+            attempt: recording.attempt,
+            hotkey,
+        })
     }
 }
 
@@ -78,20 +108,16 @@ pub(super) fn on_hotkey(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEve
         return;
     }
     let gate = app.state::<HotkeyGate>();
-    let Some((id, hotkey)) = gate.accepted() else {
-        return;
-    };
-    if shortcut.id() != id {
-        return;
-    }
     let visible = app
         .get_webview_window("main")
         .is_some_and(|window| window.is_visible().unwrap_or(false));
-    if visible && gate.recording() {
-        let _ = app.emit("compass://hotkey-recorded", hotkey);
+    if let Some(recorded) = gate.recorded(shortcut.id()).filter(|_| visible) {
+        let _ = app.emit("compass://hotkey-recorded", recorded);
         return;
     }
-    toggle(app);
+    if gate.accepted().is_some_and(|(id, _)| id == shortcut.id()) {
+        toggle(app);
+    }
 }
 
 struct ShellHost {
@@ -213,7 +239,8 @@ enum Message {
     Open(Reply<View>),
     Edit(u64, Edit, Reply<Option<View>>),
     Commit(u64, Reply<Option<View>>),
-    Record(u64, bool, Reply<bool>),
+    Close(u64, Reply<()>),
+    Record(u64, bool, u64, Reply<bool>),
     SetHotkey(u64, String, Reply<Option<View>>),
     Hide,
     OpenFile,
@@ -295,22 +322,36 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
         Message::Commit(session, reply) => {
             let _ = reply.send(editor.commit(host, session));
         }
-        Message::Record(session, on, reply) => {
-            let allowed = editor.record(session, on);
-            if let Some(allowed) = allowed {
-                gate.recording_epoch
-                    .store(if allowed { *session_epoch } else { 0 }, Ordering::SeqCst);
+        Message::Close(session, reply) => {
+            if editor.is_latest(session) {
+                gate.record(None);
+            }
+            editor.close(host, session);
+            let _ = reply.send(());
+        }
+        Message::Record(session, on, attempt, reply) => {
+            if !on && editor.is_latest(session) {
+                gate.record(None);
+            }
+            let allowed = editor.record(host, session, on);
+            if allowed == Some(true) {
+                gate.record(Some(Recording {
+                    epoch: *session_epoch,
+                    session,
+                    attempt,
+                    captured: editor.captured(host),
+                }));
             }
             let _ = reply.send(allowed == Some(true));
         }
         Message::SetHotkey(session, hotkey, reply) => {
             if editor.is_latest(session) {
-                gate.recording_epoch.store(0, Ordering::SeqCst);
+                gate.record(None);
             }
             let _ = reply.send(editor.set_hotkey(host, session, &hotkey));
         }
         Message::Hide => {
-            gate.recording_epoch.store(0, Ordering::SeqCst);
+            gate.record(None);
             editor.hide(host);
         }
         Message::OpenFile => match editor.recreate(host) {
@@ -362,7 +403,7 @@ pub(super) async fn settings_record(
     on: bool,
 ) -> Result<bool, String> {
     worker
-        .ask(|reply| Message::Record(session, on, reply))
+        .ask(|reply| Message::Record(session, on, attempt, reply))
         .await
 }
 
@@ -395,11 +436,20 @@ pub(super) fn update_status(updates: State<'_, Updates>) -> UpdateStatus {
 }
 
 #[tauri::command]
+#[tauri::command]
+pub(super) async fn settings_close(
+    worker: State<'_, SettingsWorker>,
+    session: u64,
+) -> Result<(), String> {
+    worker.ask(|reply| Message::Close(session, reply)).await
+}
+
 pub(super) fn open_settings_file(app: AppHandle) {
     open_settings(&app);
 }
 
 #[tauri::command]
+    attempt: u64,
 pub(super) async fn open_log_folder() -> Result<(), String> {
     let log = std::env::var_os("LOCALAPPDATA")
         .map(|local| {

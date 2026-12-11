@@ -1,4 +1,4 @@
-import type { Edit, Field, SettingsView, UpdateStatus } from './types'
+import type { Edit, Field, RecordedHotkey, SettingsView, UpdateStatus } from './types'
 
 export type Page = 'main' | 'general' | 'search' | 'updates'
 export type SubPage = Exclude<Page, 'main'>
@@ -20,6 +20,7 @@ export interface SettingsState {
   readonly page: Page | null
   readonly direction: 'forward' | 'back'
   readonly entered: number
+  readonly request: number
   readonly session: number | null
   readonly view: SettingsView | null
   readonly revision: number
@@ -33,7 +34,8 @@ export interface SettingsState {
 
 export type SettingsEvent =
   | { type: 'open' }
-  | { type: 'opened'; view: SettingsView }
+  | { type: 'opened'; request: number; view: SettingsView }
+  | { type: 'openFailed'; request: number; message: string }
   | { type: 'view'; view: SettingsView }
   | { type: 'failed'; message: string }
   | { type: 'stale' }
@@ -46,7 +48,7 @@ export type SettingsEvent =
   | { type: 'record'; on: boolean }
   | { type: 'recordAnswer'; attempt: number; allowed: boolean }
   | { type: 'chord'; hotkey: string }
-  | { type: 'sameHotkey' }
+  | { type: 'delivered'; recorded: RecordedHotkey }
   | { type: 'hidden' }
   | { type: 'updates'; status: UpdateStatus }
   | { type: 'clearHistory' }
@@ -55,9 +57,10 @@ export type SettingsEvent =
   | { type: 'openLogs' }
 
 export type SettingsEffect =
-  | { type: 'open' }
+  | { type: 'open'; request: number }
   | { type: 'edit'; session: number; edit: Edit }
   | { type: 'commit'; session: number }
+  | { type: 'close'; session: number }
   | { type: 'record'; session: number; on: boolean; attempt: number }
   | { type: 'setHotkey'; session: number; hotkey: string }
   | { type: 'clearHistory' }
@@ -76,6 +79,7 @@ export function initialSettings(): SettingsState {
     page: null,
     direction: 'forward',
     entered: 0,
+    request: 0,
     session: null,
     view: null,
     revision: 0,
@@ -102,15 +106,22 @@ export function fieldError(state: SettingsState, field: Field): string | null {
 
 export function stepSettings(state: SettingsState, event: SettingsEvent): SettingsStep {
   switch (event.type) {
-    case 'open':
+    case 'open': {
       if (state.page !== null) return just(state)
+      const request = state.request + 1
       return {
-        state: enter({ ...state, session: null, view: null, revision: 0, selected: 0, failure: null }, 'main', 'forward'),
-        effects: [{ type: 'open' }, { type: 'updateStatus' }],
+        state: enter({ ...state, request, session: null, view: null, revision: 0, selected: 0, failure: null }, 'main', 'forward'),
+        effects: [{ type: 'open', request }, { type: 'updateStatus' }],
       }
+    }
     case 'opened':
-      if (state.page === null) return just(state)
+      if (state.page === null || event.request !== state.request) {
+        return { state, effects: [{ type: 'close', session: event.view.session }] }
+      }
       return just({ ...state, session: event.view.session, view: event.view, revision: event.view.revision })
+    case 'openFailed':
+      if (state.page === null || event.request !== state.request) return just(state)
+      return just({ ...state, failure: event.message, recording: 'off' })
     case 'view':
       return received(state, event.view)
     case 'failed':
@@ -148,14 +159,10 @@ export function stepSettings(state: SettingsState, event: SettingsEvent): Settin
       return withSession({ ...state, recording: 'off' }, (session) => [
         { type: 'setHotkey', session, hotkey: event.hotkey },
       ])
-    case 'sameHotkey': {
-      if (state.recording === 'off') return just(state)
-      const active = state.view?.active_hotkey ?? null
-      return withSession({ ...state, recording: 'off' }, (session) => [
-        active === null
-          ? { type: 'record', session, on: false, attempt: state.attempt }
-          : { type: 'setHotkey', session, hotkey: active },
-      ])
+    case 'delivered': {
+      const { session, attempt, hotkey } = event.recorded
+      if (state.recording === 'off' || session !== state.session || attempt !== state.attempt) return just(state)
+      return withSession({ ...state, recording: 'off' }, (current) => [{ type: 'setHotkey', session: current, hotkey }])
     }
     case 'hidden':
       if (state.page === null) return just(state)
@@ -214,12 +221,13 @@ function back(state: SettingsState): SettingsStep {
   if (state.page === null) return just(state)
   if (state.recording !== 'off') return stepSettings(state, { type: 'record', on: false })
   if (state.page === 'main') {
-    return just({
+    const closed: SettingsState = {
       ...state,
       page: null,
       session: null,
       signals: { ...state.signals, closed: state.signals.closed + 1 },
-    })
+    }
+    return state.session === null ? just(closed) : { state: closed, effects: [{ type: 'close', session: state.session }] }
   }
   const left = enter(state, 'main', 'back')
   return state.session === null ? just(left) : { state: left, effects: [{ type: 'commit', session: state.session }] }
