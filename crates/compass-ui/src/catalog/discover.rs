@@ -306,6 +306,7 @@ impl CatalogHandle {
             let changed = handle.clone();
             let opened = handle.clone();
             watch::spawn(
+                "compass-catalog-watch",
                 Shell::new().watched(),
                 watch::TIMING,
                 move || changed.rebuild(),

@@ -40,34 +40,33 @@ pub const TIMING: Timing = Timing {
 };
 
 pub fn spawn(
+    name: &str,
     folders: Vec<Watched>,
     timing: Timing,
     changed: impl Fn() + Send + 'static,
     opened: impl FnOnce() -> bool + Send + 'static,
 ) -> std::io::Result<()> {
-    thread::Builder::new()
-        .name("compass-catalog-watch".into())
-        .spawn(move || {
-            let mut watching = Notifications::open(&folders);
-            let late = opened();
-            let mut schedule = Schedule::new(Instant::now(), timing);
-            if late {
-                schedule.opened_late(Instant::now());
+    thread::Builder::new().name(name.into()).spawn(move || {
+        let mut watching = Notifications::open(&folders);
+        let late = opened();
+        let mut schedule = Schedule::new(Instant::now(), timing);
+        if late {
+            schedule.opened_late(Instant::now());
+        }
+        loop {
+            let due = schedule.due(Instant::now());
+            if due.check {
+                watching.look_again(&folders);
             }
-            loop {
-                let due = schedule.due(Instant::now());
-                if due.check {
-                    watching.look_again(&folders);
-                }
-                if due.rebuild {
-                    changed();
-                }
-                let limit = schedule.limit(Instant::now());
-                if let Waited::Changed = watching.wait(limit) {
-                    schedule.changed(Instant::now());
-                }
+            if due.rebuild {
+                changed();
             }
-        })?;
+            let limit = schedule.limit(Instant::now());
+            if let Waited::Changed = watching.wait(limit) {
+                schedule.changed(Instant::now());
+            }
+        }
+    })?;
     Ok(())
 }
 

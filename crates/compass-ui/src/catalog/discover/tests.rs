@@ -95,6 +95,7 @@ fn a_change_made_while_the_first_build_reads_is_followed() {
         let changed = handle.clone();
         let opened = handle.clone();
         watch::spawn(
+            "compass-catalog-watch",
             watched,
             timing,
             move || changed.rebuild(),
@@ -141,6 +142,7 @@ fn watched_start(
         thread::spawn(move || {
             thread::sleep(open_after);
             watch::spawn(
+                "compass-catalog-watch",
                 watched,
                 timing,
                 move || changed.rebuild(),

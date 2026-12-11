@@ -151,6 +151,30 @@ impl Editor {
         }
     }
 
+    pub fn reload(&mut self, host: &mut impl Host) {
+        if self.open || !self.pending.is_empty() {
+            return;
+        }
+        let before = self.reported();
+        match self.base(host) {
+            Base::Readable { missing: true, .. } => return,
+            Base::Readable { settings, .. } => {
+                self.configured = settings;
+                self.adopt_configured_hotkey(host);
+                self.apply_configured(host);
+            }
+            Base::Unreadable(problem) => {
+                compass_log::warn(&format!("settings: {problem}"));
+                self.problem = Some(problem);
+            }
+        }
+        for message in self.reported() {
+            if !before.contains(&message) {
+                host.notify(&message);
+            }
+        }
+    }
+
     pub fn recreate(&mut self, host: &mut impl Host) -> Result<(), String> {
         if !matches!(host.read(), Ok(None)) {
             return Ok(());
@@ -414,6 +438,15 @@ impl Editor {
         for chord in std::mem::take(&mut self.capturing) {
             self.release(host, chord);
         }
+    }
+
+    fn reported(&self) -> Vec<String> {
+        self.problem
+            .iter()
+            .chain(&self.hotkey_error)
+            .chain(self.errors.values())
+            .cloned()
+            .collect()
     }
 
     fn retry_cleanup(&mut self, host: &mut impl Host) {
