@@ -150,8 +150,37 @@ TypeScript and Tailwind v4, in the system's WebView2.
     same combination as the active one registers nothing, and the file is
     written only when it names another combination, which repairs "Ctrl+K
     configured, Alt+Space active" and makes recording the hotkey already
-    saved a no-op even when the file cannot be written. A configured hotkey that appears in the file and cannot be
-    registered leaves the active one in place (`hotkey_error` says both).
+    saved a no-op even when the file cannot be written. "The same" is the
+    same native chord (`Host::same_chord`: the same modifiers and the same
+    virtual key, so Ctrl+NumpadEnter is Ctrl+Enter), not the same shortcut
+    id: registering the other spelling would collide with Compass's own
+    registration, which global-hotkey reports as already registered. The
+    active registration and its handler id are kept, for a recording and for
+    a hand edit alike (`adopt_configured_hotkey`). A configured hotkey that
+    appears in the file and cannot be registered leaves the active one in
+    place (`hotkey_error` says both).
+  - What a hotkey that cannot be registered is told (issue #158, user
+    decision 2026-12-12). `Host::register` answers a `Refusal`: `Taken`
+    when the plugin's error is global-hotkey's `AlreadyRegistered`
+    (`RegisterHotKey`'s `ERROR_HOTKEY_ALREADY_REGISTERED`), `Failed` for any
+    other error, a hotkey that does not parse included. Each carries the
+    library's text, which is logged (by `adopt_configured_hotkey` only when
+    `hotkey_error` changes, as every open, commit and hide tries the
+    configured hotkey again) and never shown: it prints the hotkey
+    with `Debug` (`HotKey { mods: Modifiers(ALT | CONTROL), key: F9, id:
+    589992 }`). `refused` is "<hotkey> is used by another program" or
+    "<hotkey> couldn't be registered", an empty or blank hotkey being "The
+    configured shortcut"; `hotkey_error` adds "; <active> is
+    active." or "; no shortcut is active.", a refused recording ends with a
+    full stop, and the start notification (`start_notice`) adds "; <active>
+    is active." or "; open Compass from its tray icon.". The #155 refusal
+    keeps its own sentence (below). tauri-plugin-global-shortcut passes
+    global-hotkey's error on as text only (`Error::GlobalHotkey(String)`),
+    so `probe::refusal` recognises `AlreadyRegistered` by its text, "HotKey
+    already registered: ", in that variant only; a test builds the error
+    through the plugin's own conversion from the locked global-hotkey (a
+    dev-dependency), so an upgrade that changes the text fails it instead
+    of turning every refusal into "couldn't be registered".
   - Two messages about the hotkey, so that the main page flags only the one
     that matters. `hotkey_error` is the configured hotkey that cannot be
     registered (`adopt_configured_hotkey`): it stays until the hotkey
@@ -167,11 +196,14 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `warnings` is what took effect with a problem: `Host::apply` returns
     `Ok(Some(warning))` (the history that loaded empty from an unreadable
     file), which is logged and kept until an apply of the field returns
-    `Ok(None)`. `Start { errors, warnings }` is what the start found and
-    gives the editor: the autostart sync's failure as an error of
+    `Ok(None)`. `Start { errors, warnings, hotkey }` is what the start found
+    and gives the editor: the autostart sync's failure as an error of
     `Autostart` and the history's load problem as a warning of `History`
     (`shell.rs` `setup`; if the settings thread cannot start, they go into
-    the start notification instead, so nothing is lost).
+    the start notification instead, so nothing is lost), and the configured
+    hotkey's `Refusal`, which the start notification has already told:
+    `Editor::new` begins with `hotkey_error` set from it, so the settings
+    watch's first reload, sent at every start, finds nothing new to notify.
     `apply_configured` skips a field only when it is unchanged and has no
     error, so an error from the start is tried again at the next open,
     commit, hide or reload, like an apply that failed from the page, and an
@@ -203,8 +235,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `Editor::taken` answers `None`, changing nothing, for a session that is
     not the latest, an editor that is closed or sealed, and a key that is
     the key of a combination Compass holds (the active hotkey, `capturing`,
-    `cleanup`; `Host::same_key`, which counts Enter and NumpadEnter as one
-    key, both being `VK_RETURN` to `RegisterHotKey`): with Ctrl+Alt+J
+    `cleanup`; `Host::same_key`, which counts as one key the keys
+    global-hotkey registers as one virtual key: Enter and NumpadEnter
+    (`VK_RETURN`), E and NumpadEqual (`VK_E`), Pause and MediaPause
+    (`VK_PAUSE`)): with Ctrl+Alt+J
     active, Alt released before J would otherwise read as Ctrl+J. Otherwise
     `Host::probe` (`shell/probe.rs`) calls `RegisterHotKey(NULL, 0xB155,
     modifiers | MOD_NOREPEAT, virtual_key)`, a thread hotkey with no window
@@ -727,8 +761,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
     invalid DevTools port are only logged (user decision 2026-12-12: the
     user can act on neither);
   - the hotkey toggles the window; at start registration tries the candidates
-    in order and reports why earlier ones failed through a notification
-    (logged, with the hotkey finally registered). The fallbacks are for the
+    in order (`register_hotkey`), logs each failure with the library's text
+    and the hotkey finally registered, and the notification says why the
+    configured one failed and what is active (`start_notice`: "Ctrl+Alt+F9
+    is used by another program; Ctrl+Alt+Space is active.", issue #158); a
+    fallback's own failure is in the log only. The fallbacks are for the
     start only: a hotkey chosen in the settings view is registered as typed or
     refused;
   - `shell/preferences.rs` is how the settings view reaches the running
@@ -764,8 +801,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
       history or loads it again, a load problem being the apply's warning,
       and the tray's Clear history item is enabled or not); `updates`
       (`Updates::set_automatic`). `Host::probe` is `shell/probe.rs`'s
-      `RegisterHotKey` probe, and `same_key` compares the keys of two parsed
-      shortcuts.
+      `RegisterHotKey` probe; `same_key` compares the keys of two parsed
+      shortcuts and `same_chord` their modifiers too (`probe::same_chord`);
+      `register` turns the plugin's error into a `Refusal`
+      (`probe::refusal`).
     - `SettingsWorker` runs the `Editor` and the `ShellHost` on the
       `compass-settings` thread, fed by an `mpsc` queue of messages (`Open`,
       `Edit`, `Commit`, `Close`, `Record`, `Taken`, `View`, `SetHotkey`, `Flush`,

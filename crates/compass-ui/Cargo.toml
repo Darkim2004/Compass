@@ -52,6 +52,8 @@ ts-rs = "12"
 # Signature checks of the update tests: the versions the updater builds.
 minisign-verify = "0.3"
 base64 = "0.23"
+# The error text probe.rs classifies: the version tauri-plugin-global-shortcut builds.
+global-hotkey = "0.8"
 
 [features]
 # Set by `tauri build`.

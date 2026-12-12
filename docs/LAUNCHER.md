@@ -177,7 +177,8 @@ save. To change the hotkey, click its field and press the new shortcut (a
 key with at least one of Ctrl, Alt, Shift and Win, Alt+Space and its
 combinations such as Alt+Shift+Space included); it applies and is saved at
 once. Esc cancels, and Backspace restores Alt+Space. If Windows refuses the
-shortcut, the field says so and the old one stays. If another program has
+shortcut, the field says so ("Ctrl+K is used by another program." or "Ctrl+K
+couldn't be registered.") and the old one stays. If another program has
 registered the combination you press, Windows gives it that program's
 press and Compass sees only the release; the field then says that the
 combination "is already used by another program or by Windows" and keeps
@@ -237,7 +238,7 @@ the least used first. The tray's "Clear history" deletes it without asking
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `hotkey` | `"Alt+Space"` | Shortcut that shows the bar, such as `Ctrl+Shift+K`; `Win` is accepted for the Windows key. If it cannot be registered, `Win+Alt+Space` and then `Ctrl+Alt+Space` are tried, and a notification says which is active. |
+| `hotkey` | `"Alt+Space"` | Shortcut that shows the bar, such as `Ctrl+Shift+K`; `Win` is accepted for the Windows key. If it cannot be registered, `Win+Alt+Space` and then `Ctrl+Alt+Space` are tried, and a notification says why and which is active, such as "Ctrl+Alt+F9 is used by another program; Ctrl+Alt+Space is active." |
 | `theme` | `"system"` | `"system"` follows Windows; `"light"` or `"dark"` forces one. |
 | `limit` | `50` | Results asked of the service per search, 1 to 200 (a larger value becomes 200 and is reported). |
 | `autostart` | `true` | Start at your login, hidden in the tray. It applies to your account only, and only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). If you switch Compass off in Task Manager's or Settings' startup apps, it stays off; `false` removes the entry. |

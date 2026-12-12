@@ -2,7 +2,7 @@ use crate::catalog::discover::CatalogHandle;
 use crate::layout;
 use crate::resize;
 use crate::search::{Answer, LiveOptions, Options, Searcher};
-use crate::settings::editor::Start;
+use crate::settings::editor::{start_notice, Start};
 use crate::settings::{self, Field, Settings};
 use crate::shell_icon::Icons;
 use crate::update::Updates;
@@ -269,22 +269,18 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     app.manage(Mutex::new(appearance));
     let _ = window.emit("compass://appearance", appearance);
 
-    let (active, failures) = register_hotkey(app, &settings.hotkey);
+    let (active, refusal) = register_hotkey(app, &settings.hotkey);
     if let Some(active) = &active {
         compass_log::info(&format!("hotkey {active} registered"));
     }
-    match &active {
-        Some(active) if *active != settings.hotkey => notices.push(format!(
-            "{} is not available ({}); press {active} instead.",
-            settings.hotkey,
-            failures.join("; ")
-        )),
-        Some(_) => {}
-        None => notices.push(format!(
-            "No hotkey could be registered ({}); open Compass from its tray icon.",
-            failures.join("; ")
-        )),
+    if let Some(refusal) = &refusal {
+        notices.push(start_notice(
+            settings.hotkey.trim(),
+            refusal,
+            active.as_deref(),
+        ));
     }
+    start.hotkey = refusal;
     tray(app, active.as_deref(), &settings)?;
     if let Some(problem) = sync_autostart(&settings) {
         compass_log::warn(&problem);
