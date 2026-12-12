@@ -3,13 +3,15 @@ import { join } from 'node:path'
 import { connect, check, finish, settled, sleep, until } from './lib.mjs'
 
 const FILE = join(process.env.APPDATA ?? '', 'Compass', 'ui-settings.json')
+const HISTORY = join(process.env.LOCALAPPDATA ?? '', 'Compass', 'ui-history.json')
 const SHOTS = process.argv[2] ?? null
 const original = existsSync(FILE) ? readFileSync(FILE, 'utf8') : null
+const history = existsSync(HISTORY) ? readFileSync(HISTORY) : null
 const saved = () => JSON.parse(readFileSync(FILE, 'utf8'))
 
 const p = await connect()
 const MODIFIERS = { alt: 1, ctrl: 2, win: 4, shift: 8 }
-const CODES = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, Backspace: 8, Tab: 9, KeyK: 75 }
+const CODES = { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, Backspace: 8, Tab: 9, KeyK: 75, Comma: 188 }
 
 async function press(code, { key = code, text, modifiers = [] } = {}) {
   const base = {
@@ -36,6 +38,26 @@ const read = () =>
       hotkey: document.querySelector('[aria-labelledby=hotkey-label]')?.textContent ?? null,
       input: document.getElementById('compass-input') !== null,
       gear: document.querySelector('button[aria-label=Settings]') !== null,
+      update: document.querySelector('.update-button')?.getAttribute('aria-label') ?? null,
+      clear: rowOf('clear'),
+      check: rowOf('check'),
+    }
+    function rowOf(id) {
+      const row = document.getElementById(id + '-label')?.closest('.setting-row')
+      if (!row) return null
+      const button = row.querySelector('button')
+      return {
+        label: button?.textContent ?? null,
+        busy: button?.getAttribute('aria-busy') === 'true',
+        disabled: button?.disabled ?? null,
+        border: button ? getComputedStyle(button).borderTopWidth : null,
+        color: button ? getComputedStyle(button).color : null,
+        lines: [...row.querySelectorAll('.feedback-line')].map((line) => ({
+          role: line.getAttribute('role'),
+          text: line.textContent,
+          icon: line.querySelector('svg') !== null,
+        })),
+      }
     }
   })()`)
 const wait = (test, what, timeout = 4000) => until(read, test, what, timeout)
@@ -124,6 +146,30 @@ try {
   s = await wait((x) => x.limit === '3', 'the limit to read 3')
   check(s.limit === '3', 'the stepper takes a typed number', s.limit)
 
+  if (s.clear?.disabled) {
+    await click('[role=switch][aria-labelledby=history-label]')
+    s = await wait((x) => x.clear?.disabled === false, 'Clear history to be enabled')
+  }
+  check(s.clear?.label === 'Clear history' && s.clear.border === '1px', 'Clear history is a button in a box of its own', s.clear)
+  const plainText = await p.eval(`getComputedStyle(document.body).color`)
+  check(s.clear?.color !== plainText, 'Clear history is drawn in the error colour', [s.clear?.color, plainText])
+  await click('.setting-row:has(#clear-label) button')
+  s = await wait((x) => x.clear?.label === 'Click again to clear', 'the confirmation')
+  check(s.clear.lines.length === 0, 'the first click only asks for a second', s.clear)
+  s = await wait((x) => x.clear?.label === 'Clear history', 'the confirmation to run out', 4500)
+  check(s.clear.label === 'Clear history', 'the confirmation runs out after 3 s', s.clear)
+  await click('.setting-row:has(#clear-label) button')
+  await wait((x) => x.clear?.label === 'Click again to clear', 'the confirmation again')
+  await click('.setting-row:has(#clear-label) button')
+  s = await wait((x) => x.clear?.lines.length === 1, 'the result of the clear')
+  check(
+    s.clear.lines[0].text === 'History cleared.' && s.clear.lines[0].role === 'status' && s.clear.lines[0].icon,
+    'the second click clears and says so, with an icon',
+    s.clear,
+  )
+  check(!existsSync(HISTORY), 'the history file is gone')
+  await shot('search-cleared')
+
   await press('Escape')
   s = await wait((x) => x.title === 'Settings', 'back to the main page')
   s = await wait((x) => x.focus === 'settings-search', 'the search category focused again')
@@ -143,6 +189,12 @@ try {
   await sleep(200)
   s = await read()
   check(s.focus === 'compass-input', 'Esc on the main page returns to the search with the focus in the bar', s.focus)
+  check(s.update === null, 'no update button while no update is ready', s.update)
+  await press('Comma', { key: ',', modifiers: ['ctrl'] })
+  s = await wait((x) => x.title === 'Settings', 'Settings from Ctrl+,')
+  check(s.title === 'Settings', 'Ctrl+, opens Settings')
+  await press('Escape')
+  s = await wait((x) => x.input, 'the search bar after Ctrl+,')
   await p.set('')
   await p.set('note')
   const rows = await p.until((x) => !x.pending && x.rowsRevision === x.revision && x.query === 'note', 'results under the new limit')
@@ -192,13 +244,30 @@ try {
   check(themed.theme === 'dark', 'the theme is saved when the page is left', themed.theme)
   await shot('main-dark')
   await click('#settings-updates')
-  await wait((x) => x.title === 'Updates & about', 'the updates page')
+  s = await wait((x) => x.title === 'Updates & about' && x.check !== null, 'the updates page')
   await shot('updates-dark')
+  if (s.check.label === 'Check now') {
+    await click('.setting-row:has(#check-label) button')
+    s = await wait((x) => x.check.busy || x.check.lines.length > 0, 'the check to start')
+    check(s.check.busy || s.check.lines.length > 0, 'Check now turns into a spinner, or answers at once', s.check)
+    s = await wait((x) => !x.check.busy && x.check.lines.length > 0, 'the outcome of the check', 60_000)
+    check(s.check.lines.every((line) => line.icon), 'the outcome is said on the row, with an icon', s.check)
+    console.log(`  (the check said: ${s.check.lines.map((line) => `${line.role}: ${line.text}`).join(' / ')})`)
+    await press('Escape')
+    await wait((x) => x.title === 'Settings', 'back to the main page')
+    await click('#settings-updates')
+    s = await wait((x) => x.title === 'Updates & about' && x.check !== null, 'the updates page again')
+    const kept = s.check.lines.filter((line) => line.role === 'alert' || /latest version/.test(line.text))
+    check(kept.length === 0, 'the outcome is gone once the page was left', s.check)
+  } else {
+    console.log(`  (skipped Check now: the button reads ${JSON.stringify(s.check.label)})`)
+  }
   await press('Escape')
   await wait((x) => x.title === 'Settings', 'back to the main page')
 } finally {
   if (original === null) rmSync(FILE, { force: true })
   else writeFileSync(FILE, original)
+  if (history !== null) writeFileSync(HISTORY, history)
 }
 
 try {
