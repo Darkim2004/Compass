@@ -9,6 +9,7 @@ struct Fake {
     writes: usize,
     applied: Vec<Field>,
     apply_fails: Vec<Field>,
+    apply_error: Option<String>,
     previews: Vec<Theme>,
     registered: Vec<String>,
     register_fails: Vec<String>,
@@ -16,6 +17,7 @@ struct Fake {
     unregister_fails: Vec<String>,
     published: Vec<String>,
     notes: Vec<String>,
+    logged: Vec<String>,
     warn_on: Vec<Field>,
     taken: Vec<String>,
     probe_fails: bool,
@@ -85,7 +87,7 @@ impl Host for Fake {
 
     fn apply(&mut self, field: Field, _settings: &Settings) -> Result<Option<String>, String> {
         if self.apply_fails.contains(&field) {
-            return Err("refused".into());
+            return Err(self.apply_error.clone().unwrap_or_else(|| "refused".into()));
         }
         self.applied.push(field);
         Ok(self.warn_on.contains(&field).then(|| "loaded empty".into()))
@@ -158,6 +160,10 @@ impl Host for Fake {
 
     fn notify(&mut self, message: &str) {
         self.notes.push(message.to_owned());
+    }
+
+    fn warn(&mut self, message: &str) {
+        self.logged.push(message.to_owned());
     }
 }
 
@@ -750,6 +756,7 @@ fn a_field_applied_with_a_warning_keeps_it_until_applied_without_one() {
         }]
     );
     assert!(view.errors.is_empty());
+    assert_eq!(host.logged, ["settings: History: loaded empty"]);
     host.warn_on.clear();
     editor
         .edit(&mut host, session, Edit::History(true))
@@ -769,6 +776,98 @@ fn a_hand_edit_applied_with_a_warning_notifies_it_once() {
     editor.reload(&mut host);
     editor.reload(&mut host);
     assert_eq!(host.notes, ["loaded empty"]);
+    assert!(host.logged.is_empty(), "{:?}", host.logged);
+}
+
+fn starting_with_an_autostart_error(error: &str) -> (Editor, Fake) {
+    let settings = Settings::default();
+    let host = Fake {
+        file: Some(serde_json::to_string(&settings).unwrap()),
+        registered: vec![settings.hotkey.clone()],
+        apply_fails: vec![Field::Autostart],
+        apply_error: Some(error.into()),
+        ..Fake::default()
+    };
+    let mut start = Start::default();
+    start.errors.insert(Field::Autostart, error.into());
+    let editor = Editor::new(settings.clone(), Some(settings.hotkey), true, start);
+    (editor, host)
+}
+
+#[test]
+fn an_apply_error_the_start_reported_is_retried_without_being_logged_again() {
+    let (mut editor, mut host) = starting_with_an_autostart_error("at login: denied");
+    editor.reload(&mut host);
+    editor.reload(&mut host);
+    let session = editor.open(&mut host).session;
+    editor.commit(&mut host, session).unwrap();
+    editor.hide(&mut host);
+    assert!(
+        host.logged.is_empty() && host.notes.is_empty(),
+        "{:?} {:?}",
+        host.logged,
+        host.notes
+    );
+    assert_eq!(editor.view().errors[0].message, "at login: denied");
+
+    host.apply_fails.clear();
+    editor.reload(&mut host);
+    assert!(editor.view().errors.is_empty());
+    assert_eq!(host.applied, [Field::Autostart]);
+    assert!(host.logged.is_empty() && host.notes.is_empty());
+}
+
+#[test]
+fn a_reload_that_fails_to_apply_is_told_once_by_its_notification_alone() {
+    let (mut editor, mut host) = started();
+    host.apply_fails = vec![Field::Autostart];
+    host.file = Some(r#"{ "autostart": false }"#.into());
+    editor.reload(&mut host);
+    editor.reload(&mut host);
+    assert_eq!(host.notes, ["refused"]);
+
+    host.apply_error = Some("access denied".into());
+    editor.reload(&mut host);
+    editor.reload(&mut host);
+    assert_eq!(host.notes, ["refused", "access denied"]);
+    assert!(host.logged.is_empty(), "{:?}", host.logged);
+}
+
+#[test]
+fn an_apply_error_from_the_page_is_logged_when_it_is_new_or_changes() {
+    let (mut editor, mut host) = started();
+    host.apply_fails = vec![Field::Autostart];
+    let session = editor.open(&mut host).session;
+    editor
+        .edit(&mut host, session, Edit::Autostart(false))
+        .unwrap();
+    editor.commit(&mut host, session).unwrap();
+    editor.commit(&mut host, session).unwrap();
+    editor.hide(&mut host);
+    let session = editor.open(&mut host).session;
+    assert_eq!(host.logged, ["settings: cannot apply Autostart: refused"]);
+
+    host.apply_error = Some("access denied".into());
+    editor.commit(&mut host, session).unwrap();
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(
+        host.logged[1..],
+        ["settings: cannot apply Autostart: access denied"]
+    );
+
+    host.apply_fails.clear();
+    editor.commit(&mut host, session).unwrap();
+    host.apply_fails = vec![Field::Autostart];
+    editor
+        .edit(&mut host, session, Edit::Autostart(true))
+        .unwrap();
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(
+        host.logged[2..],
+        ["settings: cannot apply Autostart: access denied"],
+        "a recurrence after a success is new"
+    );
+    assert!(host.notes.is_empty(), "{:?}", host.notes);
 }
 
 #[test]

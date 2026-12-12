@@ -31,6 +31,7 @@ pub trait Host {
     fn probe(&mut self, hotkey: &str, virtual_key: u32) -> Probe;
     fn publish(&mut self, hotkey: &str);
     fn notify(&mut self, message: &str);
+    fn warn(&mut self, message: &str);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,6 +240,7 @@ impl Editor {
             Base::Readable { settings, .. } => {
                 self.configured = settings;
                 self.adopt_configured_hotkey(host);
+                // Each new problem is logged by its notification below.
                 self.apply_configured(host);
             }
             Base::Unreadable(problem) => self.problem = Some(problem),
@@ -435,7 +437,7 @@ impl Editor {
         if missing || target != base {
             if let Err(error) = host.write(&target) {
                 self.configured = base;
-                self.apply_configured(host);
+                self.apply_and_log(host);
                 self.keep_unsaved(host, format!("Not saved: {error}"));
                 return;
             }
@@ -444,7 +446,7 @@ impl Editor {
         self.pending = Patch::default();
         self.unsaved = false;
         self.adopt_configured_hotkey(host);
-        self.apply_configured(host);
+        self.apply_and_log(host);
     }
 
     fn keep_unsaved(&mut self, host: &mut impl Host, problem: String) {
@@ -459,7 +461,14 @@ impl Editor {
         self.problem = Some(problem);
     }
 
-    fn apply_configured(&mut self, host: &mut impl Host) {
+    fn apply_and_log(&mut self, host: &mut impl Host) {
+        for problem in self.apply_configured(host) {
+            host.warn(&problem);
+        }
+    }
+
+    fn apply_configured(&mut self, host: &mut impl Host) -> Vec<String> {
+        let mut new = Vec::new();
         for field in APPLIED_FIELDS {
             if same(field, &self.configured, &self.applied) && !self.errors.contains_key(&field) {
                 continue;
@@ -470,7 +479,9 @@ impl Editor {
                     self.errors.remove(&field);
                     match warning {
                         Some(warning) => {
-                            compass_log::warn(&format!("settings: {field:?}: {warning}"));
+                            if self.warnings.get(&field) != Some(&warning) {
+                                new.push(format!("settings: {field:?}: {warning}"));
+                            }
                             self.warnings.insert(field, warning);
                         }
                         None => {
@@ -479,11 +490,14 @@ impl Editor {
                     }
                 }
                 Err(error) => {
-                    compass_log::warn(&format!("settings: cannot apply {field:?}: {error}"));
+                    if self.errors.get(&field) != Some(&error) {
+                        new.push(format!("settings: cannot apply {field:?}: {error}"));
+                    }
                     self.errors.insert(field, error);
                 }
             }
         }
+        new
     }
 
     fn adopt_configured_hotkey(&mut self, host: &mut impl Host) {
@@ -561,7 +575,7 @@ impl Editor {
         }
         self.hotkey_error = None;
         self.hotkey_refused = None;
-        self.apply_configured(host);
+        self.apply_and_log(host);
     }
 
     fn replace_active(&mut self, host: &mut impl Host, hotkey: String) {

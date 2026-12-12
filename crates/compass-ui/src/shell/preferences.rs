@@ -254,6 +254,10 @@ impl Host for ShellHost {
     fn notify(&mut self, message: &str) {
         notify(&self.app, Severity::Warning, None, message);
     }
+
+    fn warn(&mut self, message: &str) {
+        compass_log::warn(message);
+    }
 }
 
 type Reply<T> = SyncSender<T>;

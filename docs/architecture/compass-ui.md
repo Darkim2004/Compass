@@ -69,7 +69,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   (issue #23). It has no Tauri or Windows type: everything it does to the
   outside goes through the `Host` trait (read and write the file, apply one
   field, preview the theme, parse, register, unregister and publish a hotkey,
-  notify), so its tests run on Linux with a fake host. One thread drives it
+  notify, log a field's problem), so its tests run on Linux with a fake host. One thread drives it
   (`compass-settings`, `shell/preferences.rs`).
   - It keeps `configured` (what the file says), `applied` (what is in
     effect, per field), `pending` (the page's edits that are not yet in the
@@ -203,8 +203,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     not in effect: a failed `Host::apply` (or the autostart sync at start).
     `warnings` is what took effect with a problem: `Host::apply` returns
     `Ok(Some(warning))` (the history that loaded empty from an unreadable
-    file), which is logged and kept until an apply of the field returns
-    `Ok(None)`. `Start { file, errors, warnings, hotkey }` is what the start
+    file), which is kept until an apply of the field returns `Ok(None)`. `Start { file, errors, warnings, hotkey }` is what the start
     found and gives the editor: the autostart sync's failure as an error of
     `Autostart` and the history's load problem as a warning of `History`
     (`shell.rs` `setup`; if the settings thread cannot start, they go into
@@ -218,6 +217,15 @@ TypeScript and Tailwind v4, in the system's WebView2.
     error, so an error from the start is tried again at the next open,
     commit, hide or reload, like an apply that failed from the page, and an
     apply that works clears it. `View` carries both lists as `FieldNote`s.
+    A field's problem is logged once, when it is new for the field (none
+    before, or another text; issue #162): a retry that fails the same way
+    logs nothing, so the start's autostart failure is in the log once, from
+    the start, however often it is tried again. On a reload the notification
+    that tells a new problem (above) is its log line (`ShellHost::notify`
+    logs it); an open, commit, hide or recorded hotkey, which show it on the
+    row, log it through `Host::warn`. A problem whose text is already
+    reported for another field or the file is neither notified nor logged
+    again; only autostart's apply can fail today.
   - Sealing, for an installation from the page ([`update.rs`](#rust-modules)):
     an edit accepted after the settings were saved would be lost at the
     exit. `flush(attempt)` runs `sync` and, when nothing is left pending,
@@ -811,7 +819,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
       copy only, as at start); `history` (`Bar::set_history`, which drops the
       history or loads it again, a load problem being the apply's warning,
       and the tray's Clear history item is enabled or not); `updates`
-      (`Updates::set_automatic`). `Host::probe` is `shell/probe.rs`'s
+      (`Updates::set_automatic`). `notify` is `shell::notify` (each line
+      logged, then shown); `warn` only logs. `Host::probe` is `shell/probe.rs`'s
       `RegisterHotKey` probe; `same_key` compares the keys of two parsed
       shortcuts and `same_chord` their modifiers too (`probe::same_chord`);
       `register` turns the plugin's error into a `Refusal`
