@@ -81,6 +81,7 @@ could match them: not with `:type`, `:in`, `:path`, `:size`, the dates or
 | Enter, or a click | open the selected item, as a double click in Explorer would |
 | Ctrl+Enter | open its folder in Explorer with the item selected |
 | Ctrl+Shift+C | copy its path (Ctrl+C stays a text copy in the box) |
+| Ctrl+, | open [Settings](#settings) |
 | Esc | clear the text and the chips; on an empty box, hide the bar |
 
 An action that works hides the bar. One that fails (the file has just been
@@ -109,8 +110,10 @@ The footer has a gear that opens [Settings](#settings), and the three actions
 above with their keys: Open, Open folder and Copy path can also be clicked,
 and act on the selected row as their keys do. They are dimmed when there is
 nothing to act on (no row selected, or rows that do not match the text yet).
-It
-does not report the state of the index: nothing in the window says that
+While an update is ready to install or available, a grey update button
+appears beside the gear and opens Settings on its Updates page
+([Updates](#updates)). The footer does not report the state of the index:
+nothing in the window says that
 results may be incomplete or that the service is still scanning. While
 results are incomplete, the search is repeated while the bar is visible
 (every second at first, then less often if the answer does not change), so
@@ -127,7 +130,8 @@ arrows and the mouse do nothing there. The window shows the bar first and
 the message after 200 ms, so a service that answers at once never flashes
 it. While the bar is visible the service is tried again every second, and
 the results return without retyping once it answers. The gear at the bottom
-left of the message opens Settings, which work without the service.
+left of the message opens Settings, which work without the service; the
+update button sits beside it while an update is ready or available.
 
 ## Building and starting the launcher
 
@@ -150,17 +154,18 @@ login, hidden in the tray, unless `autostart` is `false`.
 
 ## Settings
 
-The gear in the footer (or on the "Search unavailable" message) opens
-Settings in the window, at the size of the results. Its first page lists three
-categories; Up / Down and Enter, or a click, open one:
+The gear in the footer (or on the "Search unavailable" message), or Ctrl+,
+from the search, opens Settings in the window, at the size of the results.
+Its first page lists three categories; Up / Down and Enter, or a click, open
+one:
 
 - **General**: the hotkey, the theme, and Start at login (an installed copy
   only).
 - **Search & history**: results per search, typo tolerance, whether to
   remember filter values, and Clear history.
-- **Updates & about**: automatic update checks, Check now, the version,
-  whether the search service answers, and links that open the settings file
-  and the log folder.
+- **Updates & about**: automatic update checks, the Updates button (Check
+  now, then Install and restart), the version, whether the search service
+  answers, and links that open the settings file and the log folder.
 
 Esc or the back arrow goes up one level, and from the first page back to the
 search, with its text and results as they were. A page's changes are saved
@@ -172,7 +177,35 @@ save. To change the hotkey, click its field and press the new shortcut (a
 key with at least one of Ctrl, Alt, Shift and Win, Alt+Space and its
 combinations such as Alt+Shift+Space included); it applies and is saved at
 once. Esc cancels, and Backspace restores Alt+Space. If Windows refuses the
-shortcut, the field says so and the old one stays.
+shortcut, the field says so and the old one stays. If another program has
+registered the combination you press, Windows gives it that program's
+press and Compass sees only the release; the field then says that the
+combination "is already used by another program or by Windows" and keeps
+listening for another. That works when you hold the modifiers, press the
+key and let go of the key first. It does not tell when you release a modifier
+before the key, for a combination Windows handles itself, such as Win+E, or
+for a program that also swallows the release; the field then keeps waiting.
+
+A setting says what is wrong with it, or what happened, on its own row, in
+a line under its label with an icon: a red error (a change that could not
+be applied or saved, "Not saved yet", a shortcut Windows refused), an amber
+warning (the setting took effect with a problem, such as a history file that
+could not be read, so the history starts empty), or a plain note (the update
+state, "History cleared."). A warning stays until the setting is applied
+again without it. Problems found at start show on their rows, not in
+notifications: the history on Search & history, and the startup entry on
+Start at login, which is tried again the next time Settings opens or saves.
+On the first page a red circled "!" before a category's arrow marks an
+error in it: a change that failed or is not saved yet, or a configured
+hotkey that could not be registered. A refused shortcut you tried while
+recording and a warning do not mark it, and neither does an update, which
+the update button beside the gear shows.
+
+Clear history is a red button that asks twice: the first click changes its
+label to "Click again to clear", and a second click within 3 seconds deletes
+the history; otherwise the label goes back. The row then says "History
+cleared." or why the file could not be deleted, until you leave the page. It
+is dimmed while the history is off.
 
 Settings are stored in `%APPDATA%\Compass\ui-settings.json`, created with the
 defaults on first start. The file can also be edited by hand. While Settings
@@ -187,16 +220,20 @@ settings in effect, when Settings next opens or saves or when you choose
 
 The launcher keeps a log in `%LOCALAPPDATA%\Compass\logs\compass-ui.log`
 (about 1 MiB, with one older copy as `compass-ui.log.1`): its start, the
-notifications it showed, when the service stopped or started answering, and
-actions that failed, with their paths. It never records what you type.
+notifications it showed, when the service stopped or started answering,
+actions that failed, with their paths, and start problems with no place in
+the window (the window's edges not locked, an invalid DevTools port). It
+never records what you type. If "Open log folder" cannot open it, the page
+says why under the links, until you leave it.
 
 The launcher's history, `%LOCALAPPDATA%\Compass\ui-history.json`, is a
 separate file: it keeps the values you used with `:type`, `:kind` and `:in`,
 each with how often and when it was last used, so that completion offers them
 first. A value is recorded when you open, show or copy a result of a search
 that used it, not as you type. It keeps at most 200 values per flag, dropping
-the least used first. The tray's "Clear history" deletes it (so does deleting
-the file), and the `history` setting turns it off.
+the least used first. The tray's "Clear history" deletes it without asking
+(so does deleting the file; if it cannot, only the log says so), and the
+`history` setting turns it off.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -218,24 +255,43 @@ Nothing is installed without you choosing it.
 
 - In a copy installed by the setup program, a new version is downloaded in
   the background, and its signature is checked against the key built into
-  the launcher. A notification says it is ready, and the tray item becomes
-  **Install Compass x.y.z and restart**. Choosing it runs the new setup as an
-  upgrade, which normally shows only its progress: Windows asks for
-  administrator rights (a standard user is asked for an administrator's
-  password), the launcher closes, and the setup keeps the service, the
-  index, the configuration and every user's settings and startup entries,
-  as a manual upgrade does, then starts the launcher again. If you decline
-  the prompt, nothing changes and the item stays. If another program holds
-  one of Compass's files open (a terminal running `compass`), the setup asks
-  to retry or cancel; after a cancel the service and the launcher start
-  again and the update is offered again. A downloaded update waits
-  in `%LOCALAPPDATA%\Compass\updates` until it is installed or superseded.
+  the launcher. There is no notification: the window shows a grey update
+  button beside the gear (also on the "Search unavailable" message), which
+  opens Settings on the Updates page, and the tray item becomes **Install
+  Compass x.y.z and restart**. On the page, the Updates row has one button
+  that follows the update: **Check now**, a spinner while it checks,
+  "Downloading Compass x.y.z · 42%" with a progress bar while it downloads,
+  then **Install and restart**, and "Installing Compass x.y.z…" once it has
+  started. Choosing Install (or the tray item) first saves the settings
+  (if they cannot be saved, nothing is installed and the page says why),
+  hides the window and runs the new setup as an upgrade, which normally
+  shows only its progress: Windows asks for administrator rights (a
+  standard user is asked for an administrator's password), the launcher
+  closes, and the setup keeps the service, the index, the configuration and
+  every user's settings and startup entries, as a manual upgrade does, then
+  starts the launcher again. If you decline the prompt, nothing changes and
+  the button and the item stay. If another program holds one of Compass's
+  files open (a terminal running `compass`), the setup asks to retry or
+  cancel; after a cancel the service and the launcher start again and the
+  update is offered again. A downloaded update waits in
+  `%LOCALAPPDATA%\Compass\updates` until it is installed or superseded.
 - A copy installed with `compass service install`, or one run from a build,
-  is not updated in place: the notification says a new version exists, and
-  the tray item **Download Compass x.y.z** opens its release page.
-- An automatic check that fails (no network, for example) is only logged and
-  tried again the next day; one you asked for says why in a notification.
+  is not updated in place: the update button shows when a new version
+  exists, the Updates row says "Compass x.y.z is available." and its
+  **Download update** opens the release page, as does the tray item
+  **Download Compass x.y.z**.
+- **Check now** shows what it found on the Updates page only (the latest
+  version, a new version, or why it failed) and never notifies; the result
+  stays until you leave the page. **Check for updates** in the tray notifies
+  its outcome instead: the latest version, a new version, or why it failed. An
+  automatic check that fails (no network, for example) is only logged and
+  tried again the next day.
   A version older than the running one is never offered.
+- An installation started from the page that cannot begin (the settings
+  cannot be saved, or the downloaded setup no longer verifies and is
+  dropped, so Check now is offered again) says why on the Updates row. One
+  started from the tray, or one that fails after the window has hidden for
+  the setup, says why in a notification.
 - If an update fails while it installs (a file in use, for example), the
   setup starts the service and the launcher again, which then shows its
   search bar. Files it had already replaced stay replaced, so the launcher

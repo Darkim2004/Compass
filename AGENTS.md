@@ -234,10 +234,19 @@ User decisions (2026-11-24):
 - The launcher updates itself through `tauri-plugin-updater`, from Rust
   only (the page keeps `core:default`). It checks a minute after start and
   daily (`updates` setting, default on) and from the tray; it downloads
-  before announcing; it announces with a notification and the tray item,
-  never in the window; it installs only when the user chooses it, by running
+  before announcing; it installs only when the user chooses it, by running
   the setup in passive mode (`/P /UPDATE /R`), never `quiet`. Only a copy the
   setup program owns is updated in place; others get a link to the release.
+- Announcements (user decisions 2026-12-12, issue #156, replacing "a
+  notification and the tray item, never in the window"): a version found
+  is announced in the window only, by a grey update button beside the gear
+  (the footer's and the fatal screen's) that opens Settings on Updates,
+  and by the tray item; no notification. Check now's outcome, failures
+  included, is shown on the Updates page only, until the page is left. A
+  check started from the tray notifies its outcome, a version found
+  included; an installation that fails after the window has hidden for the
+  setup is a notification. The page's Install saves the settings first and
+  seals them until that attempt ends.
 - The feed is the latest GitHub Release's `latest.json`
   (`compass_service::release`), so the repository must be public.
   `compass status` only adds `update.available`; the CLI installs nothing.
@@ -280,13 +289,15 @@ User decisions (2026-11-24):
   value or a failed search keeps the last valid query's rows, dimmed, with
   nothing selected. The footer is the gear and the three actions with their
   keys only (buttons since issue #145, enabled exactly when their key would
-  act at once, `actionTarget`); nothing in
+  act at once, `actionTarget`), plus the update button while an update is
+  ready or available (user decision 2026-12-12); nothing in
   the window says the index is incomplete or still indexing until the Details
   view (#70) exists. Notes about typed flags are info rows above the results,
   not options of the list.
 - Settings (user decisions 2026-12-10, issue #23) are a view of the window
   at the expanded height, reached only from the gear (the footer's and the
-  fatal screen's; the tray keeps "Open settings file", no Settings item): a
+  fatal screen's), Ctrl+, in the search and the update button (2026-12-12;
+  the tray keeps "Open settings file", no Settings item): a
   main page of categories, one page each, no footer, Esc up one level. A
   page's edits are applied and saved once, when it is left or the window
   hides; the theme previews at once and the hotkey applies when recorded.
@@ -298,7 +309,20 @@ User decisions (2026-11-24):
   2026-12-11: a hand edit of the settings file applies on its own while
   Settings is closed (while open, when the page is left); the compass mark
   and the window's surface stay put between search and Settings, which
-  change the way Settings' pages do.
+  change the way Settings' pages do. User decisions 2026-12-12 (issues
+  #156, #155): what Settings reports is said inline on its row, with a tone
+  (success and info in normal text, warning amber, error red) and an icon,
+  grey unless warning or error; a problem at start that a row can show goes
+  there, not into a notification (a hotkey fallback or no hotkey at start
+  stays one), and a developer-level one goes to the log only. A category on
+  the main page is flagged only for an error (something set is not in
+  effect), never for a warning. The Updates row has one contextual button
+  (Check now, its spinner, the download's progress, Install and restart or
+  the release page). Clear history is a red button that takes a second
+  click within 3 s. A combination another program holds is found without a
+  global hook: only a release whose press never reached the page, checked
+  by a `RegisterHotKey` probe, is reported, it names the combination held
+  at the release, and recording goes on.
 - Shell icons and actions never block the rows or the UI thread.
 - The window grows and shrinks in 150 ms over a page laid out once, at the
   taller height, and a collapse keeps the old rows fading under the edge

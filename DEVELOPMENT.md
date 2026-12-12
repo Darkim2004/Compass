@@ -392,8 +392,11 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   height, the categories and their keys, edits saved when a page is left
   (read back from `%APPDATA%\Compass\ui-settings.json`), a new limit applying
   to the next search, the theme preview, the hotkey recorder (a chord sent
-  through DevTools, and Backspace), and Esc back to the search. It changes
-  the current account's settings file and puts it back at the end; with a
+  through DevTools, and Backspace), Ctrl+, from the search, Clear history's
+  two clicks and its result on the row, Check now's spinner and its outcome
+  on the row (whatever the feed answers), gone once the page is left, and
+  Esc back to the search. It changes the current account's settings file and
+  history (Clear history deletes it) and puts both back at the end; with a
   folder it also saves a screenshot of each page.
 - `check-service.mjs` stops and restarts the fixture host, and runs a fake
   server that accepts and never replies, to check the fatal screen (service
@@ -735,15 +738,32 @@ test key (§8, "The updater key"):
    with `COMPASS_UPDATE_FEED` set to the test feed (a scheduled task with
    `/IT` that runs `cmd /c set COMPASS_UPDATE_FEED=...&& start "" "C:\Program
    Files\Compass\compass-ui.exe"`), serving the feed from a folder.
-2. Choose "Check for updates" in the tray, or wait a minute (automatic): the
-   log (`%LOCALAPPDATA%\Compass\logs\compass-ui.log`) says the update is
+2. Choose "Check for updates" in the tray or Check now on Settings' Updates
+   page, or wait a minute (automatic): the log
+   (`%LOCALAPPDATA%\Compass\logs\compass-ui.log`) says the update is
    downloaded and `%LOCALAPPDATA%\Compass\updates` holds it.
-3. Choose "Install Compass x.y.z and restart" and accept the UAC prompt.
+3. Choose "Install Compass x.y.z and restart" (the tray) or Install and
+   restart (the Updates row) and accept the UAC prompt.
 4. Check the versions of the three programs, that the service runs and
    `service.log` says "resumed from the saved index", the `HKCU` Run value,
    that the restarted launcher is the new one and not elevated, and that the
    cache folder is gone. Also try declining the UAC prompt: the old version
    keeps working and the tray item stays.
+
+The page can be driven through DevTools as in the window checks: start the
+launcher with `COMPASS_UI_DEVTOOLS_PORT` and `COMPASS_UI_STAY_OPEN=1` too;
+a script over SSH can attach to the port, since the port is not tied to a
+session. A feed served by a small script can also fail (close the
+connection) or stall after half the setup, which must end as a failed
+download after the 10-minute request timeout. Pointing `TMP` and `TEMP` at a
+folder the user cannot write makes the setup's staging fail, which must be
+reported. The notifications the launcher posted are in the user's
+notification store (`%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`,
+SQLite: `Notification` joined to `NotificationHandler` whose `PrimaryId` is
+`dev.compass.launcher`; copy it with its `-wal` first). With nobody at the
+VM, a launcher started elevated (a task with `/RL HIGHEST /IT`) installs
+with no prompt; ending `consent.exe` is not a decline: the launch call
+keeps waiting, so a declined prompt needs a person.
 
 ### Driving a VM over SSH
 
