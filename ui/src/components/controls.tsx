@@ -1,24 +1,70 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { hotkeyParts, readChord } from '../settings'
-import type { Recording } from '../settings'
+import { hotkeyParts, lifted, pressed, readChord, startRelease } from '../settings'
+import type { Feedback, Recording, Release, Tone } from '../settings'
 import { Icon } from './icons'
+import type { IconName } from './icons'
 import { Keycap } from './Keycap'
 
 const FOCUS_RING = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--selection-edge)'
 
+const TONES: Readonly<Record<Tone, { icon: IconName; text: string; mark: string }>> = {
+  success: { icon: 'circleCheck', text: 'text-text', mark: 'text-muted' },
+  info: { icon: 'info', text: 'text-text', mark: 'text-muted' },
+  warning: { icon: 'triangleAlert', text: 'text-warning', mark: 'text-warning' },
+  error: { icon: 'circleAlert', text: 'text-error', mark: 'text-error' },
+}
+
+const ALERTING: ReadonlySet<Tone> = new Set(['warning', 'error'])
+
+export function FeedbackLines({ feedback }: { feedback: readonly Feedback[] }) {
+  const ordered = [...feedback].sort((left, right) => rank(left.tone) - rank(right.tone))
+  return ordered.map(({ tone, message }, index) => (
+    <span
+      key={`${index}:${tone}:${message}`}
+      role={ALERTING.has(tone) ? 'alert' : 'status'}
+      className={`feedback-line flex items-start gap-1.5 text-[12px] ${TONES[tone].text}`}
+    >
+      <Icon name={TONES[tone].icon} size={14} className={`mt-[3px] shrink-0 ${TONES[tone].mark}`} />
+      <span className="min-w-0 select-text [overflow-wrap:anywhere]">{message}</span>
+    </span>
+  ))
+}
+
+function rank(tone: Tone): number {
+  return ['error', 'warning', 'info', 'success'].indexOf(tone)
+}
+
+export function ProgressBar({ percent, labelledBy }: { percent: number | null; labelledBy: string }) {
+  return (
+    <span
+      role="progressbar"
+      aria-labelledby={labelledBy}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={percent ?? undefined}
+      className="progress-track mt-1 block h-0.5 overflow-hidden rounded-full"
+    >
+      <span
+        className={`progress-fill block h-full rounded-full ${percent === null ? 'progress-unknown' : ''}`}
+        style={percent === null ? undefined : { width: `${percent}%` }}
+      />
+    </span>
+  )
+}
+
 export function SettingRow({
   label,
   description,
-  note,
-  error,
+  feedback = [],
+  progress,
   children,
   id,
 }: {
   label: string
   description?: string | null
-  note?: string | null
-  error?: string | null
+  feedback?: readonly Feedback[]
+  progress?: number | null
   children: ReactNode
   id: string
 }) {
@@ -33,16 +79,16 @@ export function SettingRow({
             {description}
           </span>
         )}
-        {note && <span className="text-[12px] text-faint">{note}</span>}
-        {error && (
-          <span role="alert" className="text-[12px] text-error">
-            {error}
-          </span>
-        )}
+        <FeedbackLines feedback={feedback} />
+        {progress !== undefined && <ProgressBar percent={progress} labelledBy={`${id}-label`} />}
       </div>
       <div className="flex shrink-0 items-center">{children}</div>
     </div>
   )
+}
+
+export function Spinner() {
+  return <span aria-hidden="true" className="spinner" />
 }
 
 export function Switch({
@@ -231,6 +277,7 @@ export function HotkeyField({
   onRecord,
   onHotkey,
   onReset,
+  onOrphan,
   labelledBy,
   describedBy,
 }: {
@@ -239,19 +286,32 @@ export function HotkeyField({
   onRecord: (on: boolean) => void
   onHotkey: (hotkey: string) => void
   onReset: () => void
+  onOrphan: (hotkey: string, virtualKey: number) => void
   labelledBy: string
   describedBy?: string
 }) {
   const listening = recording !== 'off'
+  const release = useRef<Release>(startRelease())
+  useEffect(() => {
+    if (listening) release.current = startRelease()
+  }, [listening])
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!listening) return
     event.preventDefault()
     event.stopPropagation()
+    release.current = pressed(release.current, event)
     if (event.repeat || recording !== 'on') return
     const read = readChord(event)
     if (read.kind === 'cancel') onRecord(false)
     else if (read.kind === 'reset') onReset()
     else if (read.kind === 'hotkey') onHotkey(read.hotkey)
+  }
+  const onKeyUp = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!listening) return
+    event.preventDefault()
+    const { release: next, orphan } = lifted(release.current, event)
+    release.current = next
+    if (orphan !== null) onOrphan(orphan.hotkey, orphan.virtualKey)
   }
   return (
     <button
@@ -262,7 +322,7 @@ export function HotkeyField({
       onClick={() => onRecord(!listening)}
       onBlur={() => listening && onRecord(false)}
       onKeyDown={onKeyDown}
-      onKeyUp={(event) => listening && event.preventDefault()}
+      onKeyUp={onKeyUp}
       data-recording={listening || undefined}
       className={`hotkey-field control-box squircle flex h-8 min-w-42 items-center justify-center gap-1 px-2 text-[13px] [--r:9px] ${FOCUS_RING}`}
     >
@@ -275,23 +335,46 @@ export function HotkeyField({
   )
 }
 
+const BUTTON_TONES = {
+  plain: 'bg-chip text-text enabled:hover:bg-selection',
+  danger: 'border border-(--error-border) bg-(--error-surface) text-error enabled:hover:bg-(--error-surface-strong)',
+} as const
+
 export function TextButton({
   children,
   onClick,
   disabled = false,
+  busy = null,
+  tone = 'plain',
+  describedBy,
 }: {
   children: ReactNode
   onClick: () => void
   disabled?: boolean
+  busy?: string | null
+  tone?: keyof typeof BUTTON_TONES
+  describedBy?: string
 }) {
+  const waiting = busy !== null
   return (
     <button
       type="button"
       disabled={disabled}
-      onClick={onClick}
-      className={`squircle press flex h-8 items-center bg-chip px-3 text-[13px] text-text [--r:11px] enabled:hover:bg-selection disabled:opacity-50 ${FOCUS_RING}`}
+      aria-disabled={waiting || undefined}
+      aria-busy={waiting || undefined}
+      aria-describedby={describedBy}
+      onClick={() => {
+        if (!waiting) onClick()
+      }}
+      className={`squircle press relative grid h-8 place-items-center px-3 text-[13px] [--r:11px] disabled:opacity-50 ${BUTTON_TONES[tone]} ${FOCUS_RING}`}
     >
-      {children}
+      <span className={`col-start-1 row-start-1 ${waiting ? 'invisible' : ''}`}>{children}</span>
+      {waiting && (
+        <span className="col-start-1 row-start-1 grid place-items-center">
+          <Spinner />
+          <span className="sr-only">{busy}</span>
+        </span>
+      )}
     </button>
   )
 }

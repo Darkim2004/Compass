@@ -1,4 +1,4 @@
-import { GearButton } from './Footer'
+import { GearButton, UpdateButton } from './Footer'
 import { Keycap } from './Keycap'
 
 interface AlertViewProps {
@@ -6,6 +6,8 @@ interface AlertViewProps {
   message: string | null
   onRetry: () => void
   onSettings: () => void
+  update: string | null
+  onUpdate: () => void
 }
 
 function sentence(code: string | null): string {
@@ -45,18 +47,19 @@ function UnplugIcon() {
   )
 }
 
-export function AlertView({ code, message, onRetry, onSettings }: AlertViewProps) {
+export function AlertView({ code, message, onRetry, onSettings, update, onUpdate }: AlertViewProps) {
   return (
     <div className="relative flex h-alert shrink-0 flex-col">
       <AlertBody code={code} message={message} onRetry={onRetry} />
-      <div className="absolute bottom-1.5 left-4">
+      <div className="absolute bottom-1.5 left-4 flex items-center gap-0.5">
         <GearButton onClick={onSettings} />
+        <UpdateButton update={update} onClick={onUpdate} />
       </div>
     </div>
   )
 }
 
-function AlertBody({ code, message, onRetry }: Omit<AlertViewProps, 'onSettings'>) {
+function AlertBody({ code, message, onRetry }: Pick<AlertViewProps, 'code' | 'message' | 'onRetry'>) {
   return (
     <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
       <div
