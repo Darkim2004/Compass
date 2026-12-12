@@ -1,4 +1,4 @@
-import type { Edit, Field, RecordedHotkey, SettingsView, UpdateStatus } from './types'
+import type { CheckOutcome, Edit, Field, RecordedHotkey, SettingsView, UpdateSnapshot, UpdateStatus } from './types'
 
 export type Page = 'main' | 'general' | 'search' | 'updates'
 export type SubPage = Exclude<Page, 'main'>
@@ -13,8 +13,30 @@ export const TITLES: Readonly<Record<Page, string>> = {
 }
 
 export const DEFAULT_HOTKEY = 'Alt+Space'
+export const CONFIRM_MS = 3000
 
 export type Recording = 'off' | 'starting' | 'on'
+
+export type Tone = 'success' | 'info' | 'warning' | 'error'
+
+export interface Feedback {
+  readonly tone: Tone
+  readonly message: string
+}
+
+interface Pending {
+  readonly id: number
+  readonly visit: number
+  readonly pending: boolean
+}
+
+export interface CheckState extends Pending {
+  readonly outcome: CheckOutcome | null
+}
+
+export interface ActionState extends Pending {
+  readonly error: string | null
+}
 
 export interface SettingsState {
   readonly page: Page | null
@@ -28,12 +50,19 @@ export interface SettingsState {
   readonly recording: Recording
   readonly attempt: number
   readonly updates: UpdateStatus
+  readonly updatesSeq: number
+  readonly actions: number
+  readonly check: CheckState | null
+  readonly install: ActionState | null
+  readonly cleared: ActionState | null
+  readonly confirm: { readonly until: number } | null
+  readonly logs: { readonly visit: number; readonly message: string } | null
   readonly failure: string | null
   readonly signals: { readonly closed: number; readonly entered: number }
 }
 
 export type SettingsEvent =
-  | { type: 'open' }
+  | { type: 'open'; page?: SubPage }
   | { type: 'opened'; request: number; view: SettingsView }
   | { type: 'openFailed'; request: number; message: string }
   | { type: 'view'; view: SettingsView }
@@ -46,15 +75,22 @@ export type SettingsEvent =
   | { type: 'activate' }
   | { type: 'edit'; edit: Edit }
   | { type: 'record'; on: boolean }
-  | { type: 'recordAnswer'; attempt: number; allowed: boolean }
+  | { type: 'recordAnswer'; attempt: number; allowed: boolean; view: SettingsView | null }
   | { type: 'chord'; hotkey: string }
+  | { type: 'orphan'; hotkey: string; virtualKey: number }
   | { type: 'delivered'; recorded: RecordedHotkey }
   | { type: 'hidden' }
-  | { type: 'updates'; status: UpdateStatus }
-  | { type: 'clearHistory' }
+  | { type: 'updates'; snapshot: UpdateSnapshot }
+  | { type: 'clearHistory'; now: number }
+  | { type: 'confirmExpired'; until: number }
+  | { type: 'cleared'; id: number; error: string | null }
   | { type: 'checkUpdates' }
+  | { type: 'checked'; id: number; outcome: CheckOutcome }
+  | { type: 'install' }
+  | { type: 'installed'; id: number; error: string | null }
   | { type: 'openFile' }
   | { type: 'openLogs' }
+  | { type: 'logsFailed'; visit: number; message: string }
 
 export type SettingsEffect =
   | { type: 'open'; request: number }
@@ -63,11 +99,15 @@ export type SettingsEffect =
   | { type: 'close'; session: number }
   | { type: 'record'; session: number; on: boolean; attempt: number }
   | { type: 'setHotkey'; session: number; hotkey: string }
-  | { type: 'clearHistory' }
-  | { type: 'checkUpdates' }
+  | { type: 'taken'; session: number; attempt: number; hotkey: string; virtualKey: number }
+  | { type: 'refreshView'; session: number }
+  | { type: 'startConfirm'; ms: number; until: number }
+  | { type: 'clearHistory'; id: number }
+  | { type: 'checkUpdates'; id: number }
+  | { type: 'install'; id: number; version: string }
   | { type: 'updateStatus' }
   | { type: 'openFile' }
-  | { type: 'openLogs' }
+  | { type: 'openLogs'; visit: number }
 
 export interface SettingsStep {
   state: SettingsState
@@ -87,6 +127,13 @@ export function initialSettings(): SettingsState {
     recording: 'off',
     attempt: 0,
     updates: { state: 'idle' },
+    updatesSeq: -1,
+    actions: 0,
+    check: null,
+    install: null,
+    cleared: null,
+    confirm: null,
+    logs: null,
     failure: null,
     signals: { closed: 0, entered: 0 },
   }
@@ -96,21 +143,31 @@ export function isOpen(state: Pick<SettingsState, 'page'>): boolean {
   return state.page !== null
 }
 
-export function unsaved(state: SettingsState, field: Field): boolean {
-  return state.view?.unsaved.includes(field) ?? false
+export function installing(state: Pick<SettingsState, 'install'>): boolean {
+  return state.install?.pending === true
 }
 
-export function fieldError(state: SettingsState, field: Field): string | null {
-  return state.view?.errors.find((error) => error.field === field)?.message ?? null
-}
+const INERT_WHILE_INSTALLING: ReadonlySet<SettingsEvent['type']> = new Set<SettingsEvent['type']>([
+  'edit',
+  'record',
+  'chord',
+  'orphan',
+  'delivered',
+  'clearHistory',
+  'checkUpdates',
+  'install',
+])
 
 export function stepSettings(state: SettingsState, event: SettingsEvent): SettingsStep {
+  if (installing(state) && INERT_WHILE_INSTALLING.has(event.type)) return just(state)
   switch (event.type) {
     case 'open': {
       if (state.page !== null) return just(state)
       const request = state.request + 1
+      const page = event.page ?? 'main'
+      const selected = event.page === undefined ? 0 : CATEGORIES.indexOf(event.page)
       return {
-        state: enter({ ...state, request, session: null, view: null, revision: 0, selected: 0, failure: null }, 'main', 'forward'),
+        state: enter({ ...state, request, session: null, view: null, revision: 0, selected, failure: null }, page, 'forward'),
         effects: [{ type: 'open', request }, { type: 'updateStatus' }],
       }
     }
@@ -118,7 +175,7 @@ export function stepSettings(state: SettingsState, event: SettingsEvent): Settin
       if (state.page === null || event.request !== state.request) {
         return { state, effects: [{ type: 'close', session: event.view.session }] }
       }
-      return just({ ...state, session: event.view.session, view: event.view, revision: event.view.revision })
+      return just(disarmed({ ...state, session: event.view.session, view: event.view, revision: event.view.revision }))
     case 'openFailed':
       if (state.page === null || event.request !== state.request) return just(state)
       return just({ ...state, failure: event.message, recording: 'off' })
@@ -151,29 +208,91 @@ export function stepSettings(state: SettingsState, event: SettingsEvent): Settin
         { type: 'record', session, on: event.on, attempt },
       ])
     }
-    case 'recordAnswer':
-      if (event.attempt !== state.attempt || state.recording !== 'starting') return just(state)
-      return just({ ...state, recording: event.allowed ? 'on' : 'off' })
+    case 'recordAnswer': {
+      const shown = event.view === null ? just(state) : received(state, event.view)
+      if (event.attempt !== state.attempt || state.recording !== 'starting') return shown
+      return just({ ...shown.state, recording: event.allowed ? 'on' : 'off' })
+    }
     case 'chord':
       if (state.recording !== 'on') return just(state)
       return withSession({ ...state, recording: 'off' }, (session) => [
         { type: 'setHotkey', session, hotkey: event.hotkey },
       ])
+    case 'orphan':
+      if (state.recording === 'off' || state.page === null || state.session === null) return just(state)
+      return {
+        state,
+        effects: [
+          { type: 'taken', session: state.session, attempt: state.attempt, hotkey: event.hotkey, virtualKey: event.virtualKey },
+        ],
+      }
     case 'delivered': {
       const { session, attempt, hotkey } = event.recorded
       if (state.recording === 'off' || session !== state.session || attempt !== state.attempt) return just(state)
       return withSession({ ...state, recording: 'off' }, (current) => [{ type: 'setHotkey', session: current, hotkey }])
     }
     case 'hidden':
-      if (state.page === null) return just(state)
-      return just({ ...state, page: null, session: null, recording: 'off' })
+      if (state.page === null) return just({ ...state, install: null })
+      return just({ ...forget(state), page: null, session: null, recording: 'off', install: null })
     case 'updates':
-      return just({ ...state, updates: event.status })
-    case 'clearHistory':
-    case 'checkUpdates':
+      if (event.snapshot.seq <= state.updatesSeq) return just(state)
+      return just({ ...state, updates: event.snapshot.status, updatesSeq: event.snapshot.seq })
+    case 'clearHistory': {
+      if (state.page === null || state.view?.settings.history !== true || state.cleared?.pending) return just(state)
+      if (state.confirm !== null && event.now < state.confirm.until) {
+        const id = state.actions + 1
+        return {
+          state: { ...state, actions: id, confirm: null, cleared: { id, visit: state.entered, pending: true, error: null } },
+          effects: [{ type: 'clearHistory', id }],
+        }
+      }
+      const until = event.now + CONFIRM_MS
+      return {
+        state: { ...state, confirm: { until }, cleared: null },
+        effects: [{ type: 'startConfirm', ms: CONFIRM_MS, until }],
+      }
+    }
+    case 'confirmExpired':
+      if (state.confirm?.until !== event.until) return just(state)
+      return just({ ...state, confirm: null })
+    case 'cleared':
+      if (state.cleared?.id !== event.id) return just(state)
+      return just({ ...state, cleared: { ...state.cleared, pending: false, error: event.error } })
+    case 'checkUpdates': {
+      if (state.page === null || state.check?.pending || updateControl(state).action !== 'check') return just(state)
+      const id = state.actions + 1
+      return {
+        state: { ...state, actions: id, check: { id, visit: state.entered, pending: true, outcome: null } },
+        effects: [{ type: 'checkUpdates', id }],
+      }
+    }
+    case 'checked':
+      if (state.check?.id !== event.id) return just(state)
+      return just({ ...state, check: { ...state.check, pending: false, outcome: event.outcome } })
+    case 'install': {
+      const status = state.updates
+      if (state.page === null || (status.state !== 'ready' && status.state !== 'available')) return just(state)
+      const id = state.actions + 1
+      return {
+        state: { ...state, actions: id, install: { id, visit: state.entered, pending: true, error: null } },
+        effects: [{ type: 'install', id, version: status.version }],
+      }
+    }
+    case 'installed': {
+      if (state.install?.id !== event.id) return just(state)
+      if (event.error === null) return just({ ...state, install: null })
+      const visit = state.page === 'updates' ? state.entered : UNSEEN
+      const next = { ...state, install: { ...state.install, visit, pending: false, error: event.error } }
+      return next.session === null ? just(next) : { state: next, effects: [{ type: 'refreshView', session: next.session }] }
+    }
     case 'openFile':
+      return state.page === null ? just(state) : { state, effects: [{ type: 'openFile' }] }
     case 'openLogs':
-      return state.page === null ? just(state) : { state, effects: [{ type: event.type }] }
+      if (state.page === null) return just(state)
+      return { state: { ...state, logs: null }, effects: [{ type: 'openLogs', visit: state.entered }] }
+    case 'logsFailed':
+      if (state.page === null || event.visit !== state.entered) return just(state)
+      return just({ ...state, logs: { visit: event.visit, message: event.message } })
   }
 }
 
@@ -196,15 +315,29 @@ function clamp(value: number, low: number, high: number): number {
   return Math.min(high, Math.max(low, value))
 }
 
+const UNSEEN = -1
+
+function forget(state: SettingsState): SettingsState {
+  return { ...state, check: null, cleared: null, confirm: null, logs: null, install: installing(state) ? state.install : null }
+}
+
 function enter(state: SettingsState, page: Page, direction: 'forward' | 'back'): SettingsState {
+  const entered = state.entered + 1
+  const install = state.install
+  const unseen = install !== null && !install.pending && install.visit === UNSEEN
   return {
-    ...state,
+    ...forget(state),
+    install: unseen ? { ...install, visit: page === 'updates' ? entered : UNSEEN } : forget(state).install,
     page,
     direction,
-    entered: state.entered + 1,
+    entered,
     failure: null,
     signals: { ...state.signals, entered: state.signals.entered + 1 },
   }
+}
+
+function disarmed(state: SettingsState): SettingsState {
+  return state.confirm !== null && state.view?.settings.history !== true ? { ...state, confirm: null } : state
 }
 
 function withSession(state: SettingsState, effects: (session: number) => SettingsEffect[]): SettingsStep {
@@ -214,7 +347,7 @@ function withSession(state: SettingsState, effects: (session: number) => Setting
 
 function received(state: SettingsState, view: SettingsView): SettingsStep {
   if (state.page === null || view.session !== state.session || view.revision <= state.revision) return just(state)
-  return just({ ...state, view, revision: view.revision, failure: null })
+  return just(disarmed({ ...state, view, revision: view.revision, failure: null }))
 }
 
 function back(state: SettingsState): SettingsStep {
@@ -222,7 +355,7 @@ function back(state: SettingsState): SettingsStep {
   if (state.recording !== 'off') return stepSettings(state, { type: 'record', on: false })
   if (state.page === 'main') {
     const closed: SettingsState = {
-      ...state,
+      ...forget(state),
       page: null,
       session: null,
       signals: { ...state.signals, closed: state.signals.closed + 1 },
@@ -231,6 +364,112 @@ function back(state: SettingsState): SettingsStep {
   }
   const left = enter(state, 'main', 'back')
   return state.session === null ? just(left) : { state: left, effects: [{ type: 'commit', session: state.session }] }
+}
+
+function shownThisVisit<T extends { readonly visit: number }>(state: SettingsState, value: T | null): T | null {
+  return value !== null && value.visit === state.entered ? value : null
+}
+
+export function rowFeedback(state: SettingsState, field: Field): Feedback[] {
+  const view = state.view
+  if (view === null) return []
+  const notes: Feedback[] = []
+  const error = view.errors.find((note) => note.field === field)?.message
+  if (error !== undefined) notes.push({ tone: 'error', message: error })
+  else if (view.unsaved.includes(field)) notes.push({ tone: 'error', message: 'Not saved yet' })
+  if (field === 'hotkey') {
+    if (view.hotkey_refused !== null) notes.push({ tone: 'error', message: view.hotkey_refused })
+    if (view.hotkey_error !== null) notes.push({ tone: 'error', message: view.hotkey_error })
+  }
+  const warning = view.warnings.find((note) => note.field === field)?.message
+  if (warning !== undefined) notes.push({ tone: 'warning', message: warning })
+  return notes
+}
+
+export function clearFeedback(state: SettingsState): Feedback[] {
+  const cleared = shownThisVisit(state, state.cleared)
+  if (cleared === null || cleared.pending) return []
+  return [cleared.error === null ? { tone: 'success', message: 'History cleared.' } : { tone: 'error', message: cleared.error }]
+}
+
+export function logsFeedback(state: SettingsState): Feedback[] {
+  const logs = shownThisVisit(state, state.logs)
+  return logs === null ? [] : [{ tone: 'error', message: logs.message }]
+}
+
+const PAGE_FIELDS: Readonly<Record<SubPage, readonly Field[]>> = {
+  general: ['hotkey', 'theme', 'autostart'],
+  search: ['limit', 'fuzzy', 'history'],
+  updates: ['updates'],
+}
+
+export function categoryError(state: SettingsState, page: SubPage): boolean {
+  const view = state.view
+  if (view === null) return false
+  const fields = PAGE_FIELDS[page]
+  const failed = view.errors.some((note) => fields.includes(note.field))
+  const unsavedHere = view.unsaved.some((field) => fields.includes(field))
+  return failed || unsavedHere || (page === 'general' && view.hotkey_error !== null)
+}
+
+export function updateAvailable(status: UpdateStatus): string | null {
+  switch (status.state) {
+    case 'ready':
+      return `Compass ${status.version} is ready to install`
+    case 'available':
+      return `Compass ${status.version} is available`
+    default:
+      return null
+  }
+}
+
+export interface UpdateControl {
+  readonly label: string
+  readonly action: 'check' | 'install' | null
+  readonly busy: string | null
+  readonly progress: number | null
+  readonly feedback: readonly Feedback[]
+}
+
+export function updateControl(state: SettingsState): UpdateControl {
+  const status = state.updates
+  const check = shownThisVisit(state, state.check)
+  const install = state.install
+  const notes: Feedback[] = []
+  const installError = shownThisVisit(state, install)?.error ?? null
+  if (installError !== null) notes.push({ tone: 'error', message: installError })
+  const outcome = check?.outcome ?? null
+  if (outcome?.outcome === 'failed') notes.push({ tone: 'error', message: outcome.message })
+  const checking = state.check?.pending === true
+  const control = (label: string, action: UpdateControl['action'], busy: string | null = null): UpdateControl => ({
+    label,
+    action: busy === null ? action : null,
+    busy,
+    progress: null,
+    feedback: notes,
+  })
+  switch (status.state) {
+    case 'idle':
+      if (outcome?.outcome === 'latest') notes.push({ tone: 'success', message: `Compass ${outcome.version} is the latest version.` })
+      return control('Check now', 'check', checking ? 'Checking for updates' : null)
+    case 'checking':
+      return control('Check now', 'check', 'Checking for updates')
+    case 'downloading': {
+      const percent = status.progress === null ? '…' : ` · ${status.progress}%`
+      notes.push({ tone: 'info', message: `Downloading Compass ${status.version}${percent}` })
+      return { ...control('Check now', 'check', `Downloading Compass ${status.version}`), progress: status.progress }
+    }
+    case 'ready':
+      if (!installing(state)) notes.push({ tone: 'info', message: `Compass ${status.version} is ready to install.` })
+      else notes.push({ tone: 'info', message: `Installing Compass ${status.version}…` })
+      return control('Install and restart', 'install', installing(state) ? `Installing Compass ${status.version}` : null)
+    case 'available':
+      notes.push({ tone: 'info', message: `Compass ${status.version} is available.` })
+      return control('Download update', 'install', installing(state) ? 'Opening the release page' : null)
+    case 'installing':
+      notes.push({ tone: 'info', message: `Installing Compass ${status.version}…` })
+      return control('Install and restart', 'install', `Installing Compass ${status.version}`)
+  }
 }
 
 const MODIFIERS = ['Control', 'Alt', 'Shift', 'Meta', 'OS']
@@ -302,6 +541,42 @@ export function virtualKeyName(keyCode: number): string | null {
   return VIRTUAL_PUNCTUATION[keyCode] ?? null
 }
 
+const NAMED_VIRTUAL_KEYS: Readonly<Record<string, number>> = {
+  Up: 38,
+  Down: 40,
+  Left: 37,
+  Right: 39,
+  Space: 32,
+  Enter: 13,
+  Tab: 9,
+  Delete: 46,
+  Insert: 45,
+  Home: 36,
+  End: 35,
+  PageUp: 33,
+  PageDown: 34,
+  Backspace: 8,
+  Pause: 19,
+  PrintScreen: 44,
+  NumpadAdd: 107,
+  NumpadSubtract: 109,
+  NumpadMultiply: 106,
+  NumpadDivide: 111,
+  NumpadDecimal: 110,
+  NumpadEnter: 13,
+}
+
+export function virtualKeyOf(name: string): number | null {
+  if (/^[A-Z0-9]$/.test(name)) return name.charCodeAt(0)
+  const numpad = /^Numpad([0-9])$/.exec(name)
+  if (numpad !== null) return 96 + Number(numpad[1])
+  const function_key = /^F([0-9]{1,2})$/.exec(name)
+  if (function_key !== null) return 111 + Number(function_key[1])
+  const punctuation = Object.entries(VIRTUAL_PUNCTUATION).find(([, named]) => named === name)
+  if (punctuation !== undefined) return Number(punctuation[0])
+  return NAMED_VIRTUAL_KEYS[name] ?? null
+}
+
 export interface Chord {
   readonly code: string
   readonly keyCode: number
@@ -331,6 +606,59 @@ export function readChord(chord: Chord): ChordResult {
   return name === null ? { kind: 'ignore' } : { kind: 'hotkey', hotkey: [...modifiers, name].join('+') }
 }
 
+export interface Release {
+  readonly seen: ReadonlySet<string>
+  readonly held: ReadonlyMap<string, string>
+  readonly modifierReleased: boolean
+}
+
+export function startRelease(): Release {
+  return { seen: new Set(), held: new Map(), modifierReleased: false }
+}
+
+const MODIFIER_FLAGS: ReadonlyArray<{ key: string; held: (chord: Chord) => boolean }> = [
+  { key: 'Control', held: (chord) => chord.ctrlKey },
+  { key: 'Alt', held: (chord) => chord.altKey },
+  { key: 'Shift', held: (chord) => chord.shiftKey },
+  { key: 'Meta', held: (chord) => chord.metaKey },
+]
+
+function modifierKey(key: string): string | null {
+  if (key === 'OS') return 'Meta'
+  return MODIFIERS.includes(key) ? key : null
+}
+
+export function pressed(release: Release, chord: Chord): Release {
+  const modifier = modifierKey(chord.key)
+  if (modifier === null) return { ...release, seen: new Set(release.seen).add(chord.code) }
+  const held = new Map(release.held).set(chord.code, modifier)
+  return { ...release, held, modifierReleased: release.held.size === 0 ? false : release.modifierReleased }
+}
+
+export interface Lifted {
+  readonly release: Release
+  readonly orphan: { readonly hotkey: string; readonly virtualKey: number } | null
+}
+
+export function lifted(release: Release, chord: Chord): Lifted {
+  if (modifierKey(chord.key) !== null) {
+    const held = new Map(release.held)
+    held.delete(chord.code)
+    return { release: { ...release, held, modifierReleased: true }, orphan: null }
+  }
+  const seen = new Set(release.seen)
+  const wasSeen = seen.delete(chord.code)
+  const next = { ...release, seen }
+  if (wasSeen || release.modifierReleased) return { release: next, orphan: null }
+  const heldKeys = new Set(release.held.values())
+  if (MODIFIER_FLAGS.some(({ key, held }) => held(chord) && !heldKeys.has(key))) return { release: next, orphan: null }
+  const read = readChord(chord)
+  if (read.kind !== 'hotkey') return { release: next, orphan: null }
+  const name = read.hotkey.split('+').pop() ?? ''
+  if (virtualKeyOf(name) !== chord.keyCode) return { release: next, orphan: null }
+  return { release: next, orphan: { hotkey: read.hotkey, virtualKey: chord.keyCode } }
+}
+
 export function hotkeyParts(hotkey: string): string[] {
   return hotkey
     .split('+')
@@ -342,21 +670,4 @@ export function hotkeyParts(hotkey: string): string[] {
       if (lower === 'control') return 'Ctrl'
       return part[0].toUpperCase() + part.slice(1)
     })
-}
-
-export function updateText(status: UpdateStatus): string | null {
-  switch (status.state) {
-    case 'idle':
-      return null
-    case 'checking':
-      return 'Checking for updates…'
-    case 'downloading':
-      return `Downloading Compass ${status.version}…`
-    case 'ready':
-      return `Compass ${status.version} is ready: install it from the tray icon or the notification`
-    case 'available':
-      return `Compass ${status.version} is available: download it from the tray icon`
-    case 'installing':
-      return `Installing Compass ${status.version}…`
-  }
 }

@@ -2,13 +2,15 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type {
   Appearance,
+  CheckOutcome,
   Edit,
   ParseView,
+  RecordAnswer,
   RecordedHotkey,
   SearchReply,
   ServiceProbe,
   SettingsView,
-  UpdateStatus,
+  UpdateSnapshot,
   WindowView,
 } from './types'
 
@@ -93,24 +95,36 @@ export function settingsClose(session: number): Promise<void> {
   return call<void>('settings_close', { session })
 }
 
-export function settingsRecord(session: number, on: boolean, attempt: number): Promise<boolean> {
-  return call<boolean>('settings_record', { session, on, attempt })
+export function settingsRecord(session: number, on: boolean, attempt: number): Promise<RecordAnswer> {
+  return call<RecordAnswer>('settings_record', { session, on, attempt })
+}
+
+export function settingsTaken(session: number, hotkey: string, virtualKey: number): Promise<SettingsView | null> {
+  return call<SettingsView | null>('settings_taken', { session, hotkey, virtualKey })
+}
+
+export function settingsView(session: number): Promise<SettingsView | null> {
+  return call<SettingsView | null>('settings_view', { session })
 }
 
 export function settingsSetHotkey(session: number, hotkey: string): Promise<SettingsView> {
   return call<SettingsView>('settings_set_hotkey', { session, hotkey })
 }
 
-export function clearHistory(): void {
-  send('clear_history')
+export function clearHistory(): Promise<void> {
+  return call<void>('clear_history')
 }
 
-export function checkUpdates(): void {
-  send('check_updates')
+export function checkUpdates(): Promise<CheckOutcome> {
+  return call<CheckOutcome>('check_updates')
 }
 
-export function updateStatus(): Promise<UpdateStatus> {
-  return call<UpdateStatus>('update_status')
+export function installUpdate(version: string): Promise<void> {
+  return call<void>('install_update', { version })
+}
+
+export function updateStatus(): Promise<UpdateSnapshot> {
+  return call<UpdateSnapshot>('update_status')
 }
 
 export const STALE = 'stale'
@@ -134,16 +148,22 @@ export interface Handlers {
   results: (reply: SearchReply) => void
   service: (probe: ServiceProbe) => void
   options: (generation: number) => void
-  updates: (status: UpdateStatus) => void
+  updates: (snapshot: UpdateSnapshot) => void
   hotkeyRecorded: (recorded: RecordedHotkey) => void
 }
 
-function on<T>(event: string, handler: (payload: T) => void): () => void {
+interface Listening {
+  off: () => void
+  ready: Promise<void>
+}
+
+function on<T>(event: string, handler: (payload: T) => void): Listening {
   let detached = false
   let unlisten: (() => void) | undefined
+  let ready: Promise<void> = Promise.resolve()
   try {
     // An event can arrive between detaching and the moment `listen` resolves.
-    listen<T>(event, (e) => {
+    ready = listen<T>(event, (e) => {
       if (!detached) handler(e.payload)
     })
       .then((off) => {
@@ -154,22 +174,33 @@ function on<T>(event: string, handler: (payload: T) => void): () => void {
   } catch (error) {
     warnOnce(error)
   }
-  return () => {
-    detached = true
-    unlisten?.()
+  return {
+    off: () => {
+      detached = true
+      unlisten?.()
+    },
+    ready,
   }
 }
 
-export function subscribe(handlers: Handlers): () => void {
-  const detach = [
+export interface Subscription {
+  detach: () => void
+  ready: Promise<void>
+}
+
+export function subscribe(handlers: Handlers): Subscription {
+  const listening = [
     on<Appearance>('compass://appearance', handlers.appearance),
     on<null>('compass://shown', handlers.shown),
     on<null>('compass://hidden', handlers.hidden),
     on<SearchReply>('compass://results', handlers.results),
     on<ServiceProbe>('compass://service', handlers.service),
     on<number>('compass://options', handlers.options),
-    on<UpdateStatus>('compass://updates', handlers.updates),
+    on<UpdateSnapshot>('compass://updates', handlers.updates),
     on<RecordedHotkey>('compass://hotkey-recorded', handlers.hotkeyRecorded),
   ]
-  return () => detach.forEach((off) => off())
+  return {
+    detach: () => listening.forEach(({ off }) => off()),
+    ready: Promise.all(listening.map(({ ready }) => ready)).then(() => undefined),
+  }
 }
