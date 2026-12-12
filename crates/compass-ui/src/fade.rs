@@ -95,23 +95,24 @@ pub fn start(app: &AppHandle, fade: Fade) {
     });
 }
 
-pub fn hide(window: &WebviewWindow) {
+pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
     let exit = exit(
-        window.is_visible().unwrap_or(false),
+        window.is_visible()?,
         LAYERED.load(Ordering::SeqCst),
         windows_animates_windows(),
     );
     if exit == Exit::AlreadyHidden {
-        return;
+        return Ok(());
     }
     GENERATION.fetch_add(1, Ordering::SeqCst);
     NATIVE_EXIT.set((exit == Exit::Native).then(Instant::now));
-    let _ = window.hide();
+    let hidden = window.hide();
     if LAYERED.load(Ordering::SeqCst) {
         if let Ok(hwnd) = window.hwnd() {
             end_layering(hwnd.0);
         }
     }
+    hidden
 }
 
 fn exit(visible: bool, layered: bool, animates: bool) -> Exit {

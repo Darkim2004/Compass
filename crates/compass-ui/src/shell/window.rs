@@ -3,8 +3,10 @@ use crate::catalog::discover::CatalogHandle;
 use crate::fade;
 use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
 use crate::resize;
+use crate::update::HideClaim;
 use serde::Deserialize;
-use std::sync::Mutex;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
@@ -45,10 +47,7 @@ impl Geometry {
     }
 }
 
-pub(super) fn create_window(
-    app: &AppHandle,
-    notices: &mut Vec<String>,
-) -> tauri::Result<WebviewWindow> {
+pub(super) fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let mut config = app
         .config()
         .app
@@ -65,7 +64,9 @@ pub(super) fn create_window(
             .as_deref(),
     );
     config.additional_browser_args = Some(arguments);
-    notices.extend(problem);
+    if let Some(problem) = problem {
+        compass_log::warn(&problem);
+    }
     tauri::WebviewWindowBuilder::from_config(app, &config)?.build()
 }
 
@@ -119,23 +120,58 @@ pub(super) fn show(app: &AppHandle) {
     let _ = window.emit("compass://shown", ());
 }
 
+pub(crate) fn hide_for_install(app: &AppHandle, patience: Duration) -> Result<(), String> {
+    let claim = Arc::new(HideClaim::default());
+    let (done, hidden) = mpsc::sync_channel(1);
+    let (handle, callback_claim) = (app.clone(), Arc::clone(&claim));
+    let posted = app.run_on_main_thread(move || {
+        if callback_claim.claim() {
+            let _ = done.send(hide_now(&handle));
+        }
+    });
+    if let Err(error) = &posted {
+        compass_log::warn(&format!("cannot hide the window for the update: {error}"));
+    }
+    await_hide(&claim, &hidden, posted.is_ok().then_some(patience))
+}
+
+fn await_hide(
+    claim: &HideClaim,
+    hidden: &mpsc::Receiver<Result<(), String>>,
+    patience: Option<Duration>,
+) -> Result<(), String> {
+    if let Some(answer) = patience.and_then(|patience| hidden.recv_timeout(patience).ok()) {
+        return answer;
+    }
+    if claim.cancel() {
+        return Err("the window did not respond".into());
+    }
+    // The UI thread claimed the hide before the cancel: it is under way.
+    hidden
+        .recv()
+        .unwrap_or_else(|_| Err("the window did not confirm the hide".into()))
+}
+
 pub(super) fn hide_window(app: &AppHandle) {
     let handle = app.clone();
     // On the UI thread, so it never interleaves with a show or a fade step.
-    let _ = app.run_on_main_thread(move || hide_now(&handle));
+    let _ = app.run_on_main_thread(move || {
+        if let Err(error) = hide_now(&handle) {
+            compass_log::warn(&format!("cannot hide the window: {error}"));
+        }
+    });
 }
 
-fn hide_now(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
+fn hide_now(app: &AppHandle) -> Result<(), String> {
+    let window = app.get_webview_window("main").ok_or("the window is gone")?;
+    fade::hide(&window).map_err(|error| error.to_string())?;
     app.state::<HotkeyGate>().hidden();
     if let Some(worker) = app.try_state::<SettingsWorker>() {
         worker.hidden();
     }
-    fade::hide(&window);
     set_memory_target(&window, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
     let _ = window.emit("compass://hidden", ());
+    Ok(())
 }
 
 fn set_memory_target(window: &WebviewWindow, level: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL) {
