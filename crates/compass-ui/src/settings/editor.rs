@@ -74,6 +74,20 @@ pub fn start_notice(configured: &str, refusal: &Refusal, active: Option<&str>) -
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Read(String),
+    Write(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Read(problem) | Failure::Write(problem) => formatter.write_str(problem),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Start {
     pub file: Option<FileProblem>,
@@ -140,6 +154,7 @@ pub struct Editor {
     cleanup: Vec<String>,
     capturing: Vec<String>,
     problem: Option<String>,
+    failure_told: Option<Failure>,
     errors: BTreeMap<Field, String>,
     warnings: BTreeMap<Field, String>,
     hotkey_error: Option<String>,
@@ -156,6 +171,12 @@ enum Base {
 impl Editor {
     pub fn new(settings: Settings, active: Option<String>, installed: bool, start: Start) -> Self {
         let refusal = start.hotkey;
+        let failure_told = match &start.file {
+            Some(problem @ (FileProblem::Unreadable(_) | FileProblem::Invalid(_))) => {
+                Some(Failure::Read(problem.to_string()))
+            }
+            _ => None,
+        };
         let mut editor = Self {
             applied: settings.clone(),
             configured: settings,
@@ -168,6 +189,7 @@ impl Editor {
             cleanup: Vec::new(),
             capturing: Vec::new(),
             problem: start.file.map(|problem| problem.to_string()),
+            failure_told,
             errors: start.errors,
             warnings: start.warnings,
             hotkey_error: None,
@@ -243,7 +265,10 @@ impl Editor {
                 // Each new problem is logged by its notification below.
                 self.apply_configured(host);
             }
-            Base::Unreadable(problem) => self.problem = Some(problem),
+            Base::Unreadable(problem) => {
+                self.failure_told = Some(Failure::Read(problem.clone()));
+                self.problem = Some(problem);
+            }
         }
         for message in self.reported() {
             if !before.contains(&message) {
@@ -252,31 +277,37 @@ impl Editor {
         }
     }
 
-    pub fn recreate(&mut self, host: &mut impl Host) -> Result<(), String> {
+    pub fn recreate(&mut self, host: &mut impl Host) -> Result<(), Failure> {
         if !matches!(host.read(), Ok(None)) {
             return Ok(());
         }
-        self.sync(host);
+        let saved = self.save(host);
         match host.read() {
-            Ok(Some(_)) => Ok(()),
-            _ => Err(self
-                .problem
-                .clone()
-                .unwrap_or_else(|| "the settings file could not be written".into())),
+            Ok(Some(_)) => {
+                if let Err(failure) = saved {
+                    self.report(host, failure);
+                }
+                Ok(())
+            }
+            _ => Err(saved.err().unwrap_or_else(not_written)),
         }
     }
 
-    pub fn flush(&mut self, host: &mut impl Host, attempt: u64) -> Result<(), String> {
-        self.sync(host);
+    pub fn flush(&mut self, host: &mut impl Host, attempt: u64) -> Result<(), Failure> {
+        let saved = self.save(host);
         if self.pending.is_empty() {
+            if let Err(failure) = saved {
+                self.report(host, failure);
+            }
             self.sealed = Some(attempt);
             Ok(())
         } else {
-            Err(self
-                .problem
-                .clone()
-                .unwrap_or_else(|| "the settings file could not be written".into()))
+            Err(saved.err().unwrap_or_else(not_written))
         }
+    }
+
+    pub fn told(&mut self, failure: Failure) {
+        self.failure_told = Some(failure);
     }
 
     pub fn unseal(&mut self, attempt: u64) {
@@ -400,6 +431,16 @@ impl Editor {
     }
 
     fn base(&mut self, host: &mut impl Host) -> Base {
+        let base = self.read_base(host);
+        if matches!(base, Base::Readable { .. })
+            && matches!(self.failure_told, Some(Failure::Read(_)))
+        {
+            self.failure_told = None;
+        }
+        base
+    }
+
+    fn read_base(&mut self, host: &mut impl Host) -> Base {
         match host.read() {
             Ok(Some(text)) => match parse_onto(&text, &self.configured) {
                 Ok((settings, problems)) => {
@@ -424,13 +465,18 @@ impl Editor {
     }
 
     fn sync(&mut self, host: &mut impl Host) {
+        if let Err(failure) = self.save(host) {
+            self.report(host, failure);
+        }
+    }
+
+    fn save(&mut self, host: &mut impl Host) -> Result<(), Failure> {
         self.hotkey_refused = None;
         self.retry_cleanup(host);
         let (base, missing) = match self.base(host) {
             Base::Readable { settings, missing } => (settings, missing),
             Base::Unreadable(problem) => {
-                self.keep_unsaved(host, problem);
-                return;
+                return Err(self.keep_unsaved(host, Failure::Read(problem)));
             }
         };
         let target = self.pending.over(&base);
@@ -438,27 +484,37 @@ impl Editor {
             if let Err(error) = host.write(&target) {
                 self.configured = base;
                 self.apply_and_log(host);
-                self.keep_unsaved(host, format!("Not saved: {error}"));
-                return;
+                let failure = Failure::Write(format!("Not saved: {error}"));
+                return Err(self.keep_unsaved(host, failure));
             }
         }
+        self.failure_told = None;
         self.configured = target;
         self.pending = Patch::default();
         self.unsaved = false;
         self.adopt_configured_hotkey(host);
         self.apply_and_log(host);
+        Ok(())
     }
 
-    fn keep_unsaved(&mut self, host: &mut impl Host, problem: String) {
+    fn keep_unsaved(&mut self, host: &mut impl Host, failure: Failure) -> Failure {
         if !self.pending.is_empty() {
             self.unsaved = true;
             if !self.open {
-                host.notify(&format!("Your settings could not be saved. {problem}"));
                 host.preview_theme(self.applied.theme);
             }
         }
-        compass_log::warn(&format!("settings: {problem}"));
-        self.problem = Some(problem);
+        self.problem = Some(failure.to_string());
+        failure
+    }
+
+    fn report(&mut self, host: &mut impl Host, failure: Failure) {
+        if !self.pending.is_empty() && !self.open {
+            host.notify(&format!("Your settings could not be saved. {failure}"));
+        } else if self.failure_told.as_ref() != Some(&failure) {
+            host.warn(&format!("settings: {failure}"));
+        }
+        self.failure_told = Some(failure);
     }
 
     fn apply_and_log(&mut self, host: &mut impl Host) {
@@ -568,6 +624,7 @@ impl Editor {
                     Some(format!("Not changed: cannot save the settings: {error}"));
                 return;
             }
+            self.failure_told = None;
         }
         self.configured = base;
         if !already {
@@ -652,6 +709,10 @@ impl Editor {
             None => format!("{reason}; no shortcut is active."),
         }
     }
+}
+
+fn not_written() -> Failure {
+    Failure::Write("the settings file could not be written".into())
 }
 
 fn notes(messages: &BTreeMap<Field, String>) -> Vec<FieldNote> {

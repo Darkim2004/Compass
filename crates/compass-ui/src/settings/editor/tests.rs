@@ -682,6 +682,7 @@ fn a_missing_file_is_recreated_after_the_hide_commit_with_the_edit() {
     assert!(editor
         .recreate(&mut host)
         .unwrap_err()
+        .to_string()
         .contains("disk full"));
 }
 
@@ -871,6 +872,211 @@ fn an_apply_error_from_the_page_is_logged_when_it_is_new_or_changes() {
 }
 
 #[test]
+fn a_save_that_keeps_failing_is_logged_once_until_it_changes() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    host.write_fails = true;
+    editor.commit(&mut host, session).unwrap();
+    editor.commit(&mut host, session).unwrap();
+    let session = editor.open(&mut host).session;
+    assert_eq!(host.logged, ["settings: Not saved: disk full"]);
+
+    host.unreadable = true;
+    editor.commit(&mut host, session).unwrap();
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(
+        host.logged[1..],
+        ["settings: Cannot read the settings file: locked"]
+    );
+
+    host.unreadable = false;
+    host.write_fails = false;
+    editor.commit(&mut host, session).unwrap();
+    editor.edit(&mut host, session, Edit::Limit(30)).unwrap();
+    host.write_fails = true;
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(
+        host.logged[2..],
+        ["settings: Not saved: disk full"],
+        "a recurrence after a save is new"
+    );
+    assert!(host.notes.is_empty(), "{:?}", host.notes);
+}
+
+#[test]
+fn a_failed_save_at_a_hide_is_logged_by_its_notification_alone() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    host.write_fails = true;
+    editor.hide(&mut host);
+    assert_eq!(
+        host.notes,
+        ["Your settings could not be saved. Not saved: disk full"]
+    );
+    editor.open(&mut host);
+    assert!(host.logged.is_empty(), "{:?}", host.logged);
+}
+
+#[test]
+fn an_unreadable_file_is_logged_once_however_often_settings_opens() {
+    let (mut editor, mut host) = started();
+    host.unreadable = true;
+    editor.open(&mut host);
+    editor.hide(&mut host);
+    let session = editor.open(&mut host).session;
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(
+        host.logged,
+        ["settings: Cannot read the settings file: locked"]
+    );
+    assert!(host.notes.is_empty(), "{:?}", host.notes);
+
+    let (mut editor, mut host) = started();
+    host.unreadable = true;
+    editor.reload(&mut host);
+    assert_eq!(host.notes, ["Cannot read the settings file: locked"]);
+    editor.open(&mut host);
+    editor.hide(&mut host);
+    assert!(
+        host.logged.is_empty(),
+        "told by the reload: {:?}",
+        host.logged
+    );
+
+    let settings = Settings::default();
+    let mut host = Fake {
+        unreadable: true,
+        registered: vec![settings.hotkey.clone()],
+        ..Fake::default()
+    };
+    let start = Start {
+        file: Some(FileProblem::Unreadable("locked".into())),
+        ..Start::default()
+    };
+    let mut editor = Editor::new(settings.clone(), Some(settings.hotkey), true, start);
+    editor.open(&mut host);
+    editor.hide(&mut host);
+    assert!(
+        host.logged.is_empty() && host.notes.is_empty(),
+        "told by the start: {:?} {:?}",
+        host.logged,
+        host.notes
+    );
+}
+
+#[test]
+fn a_read_between_two_failed_saves_does_not_make_the_failure_new() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    host.write_fails = true;
+    editor.commit(&mut host, session).unwrap();
+    let view = editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
+    assert!(view.hotkey_refused.is_some());
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(host.logged, ["settings: Not saved: disk full"]);
+
+    host.write_fails = false;
+    editor.set_hotkey(&mut host, session, "Ctrl+J").unwrap();
+    host.write_fails = true;
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(
+        host.logged[1..],
+        ["settings: Not saved: disk full"],
+        "the hotkey's write worked in between"
+    );
+}
+
+#[test]
+fn a_read_failure_that_recovers_and_returns_is_new() {
+    let (mut editor, mut host) = started();
+    host.unreadable = true;
+    editor.reload(&mut host);
+    assert_eq!(host.notes, ["Cannot read the settings file: locked"]);
+    host.unreadable = false;
+    editor.reload(&mut host);
+    host.unreadable = true;
+    editor.open(&mut host);
+    assert_eq!(
+        host.logged,
+        ["settings: Cannot read the settings file: locked"]
+    );
+}
+
+#[test]
+fn a_failed_flush_is_left_to_its_caller_and_remembered_once_it_is_received() {
+    let failing = || {
+        let (mut editor, mut host) = started();
+        let session = editor.open(&mut host).session;
+        editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+        host.write_fails = true;
+        (editor, host, session)
+    };
+
+    let (mut editor, mut host, session) = failing();
+    let failure = editor.flush(&mut host, 1).unwrap_err();
+    assert_eq!(failure, Failure::Write("Not saved: disk full".into()));
+    assert!(host.logged.is_empty() && host.notes.is_empty());
+    editor.told(failure);
+    editor.commit(&mut host, session).unwrap();
+    assert!(host.logged.is_empty(), "{:?}", host.logged);
+
+    let (mut editor, mut host, session) = failing();
+    editor.flush(&mut host, 1).unwrap_err();
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(
+        host.logged,
+        ["settings: Not saved: disk full"],
+        "a caller that timed out never told it"
+    );
+
+    let (mut editor, mut host, _) = failing();
+    editor.hide(&mut host);
+    assert_eq!(host.notes.len(), 1);
+    editor.flush(&mut host, 1).unwrap_err();
+    assert_eq!(host.notes.len(), 1, "the install says it: {:?}", host.notes);
+    assert!(host.logged.is_empty(), "{:?}", host.logged);
+
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    host.unreadable = true;
+    assert_eq!(editor.flush(&mut host, 1), Ok(()));
+    assert!(editor.edit(&mut host, session, Edit::Limit(30)).is_none());
+    assert_eq!(
+        host.logged,
+        ["settings: Cannot read the settings file: locked"],
+        "nothing to save: no caller reports it"
+    );
+}
+
+#[test]
+fn a_failed_recreate_is_left_to_its_caller() {
+    for pending in [false, true] {
+        let (mut editor, mut host) = started();
+        if pending {
+            let session = editor.open(&mut host).session;
+            editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+            host.write_fails = true;
+            editor.hide(&mut host);
+        }
+        host.file = None;
+        host.write_fails = true;
+        let notes = host.notes.len();
+        let failure = editor.recreate(&mut host).unwrap_err();
+        assert_eq!(failure, Failure::Write("Not saved: disk full".into()));
+        assert_eq!(host.notes.len(), notes, "{pending}: {:?}", host.notes);
+        assert!(host.logged.is_empty(), "{pending}: {:?}", host.logged);
+
+        editor.told(failure);
+        editor.reload(&mut host);
+        editor.open(&mut host);
+        assert!(host.logged.is_empty(), "{pending}: {:?}", host.logged);
+    }
+}
+
+#[test]
 fn a_refused_hotkey_is_said_until_the_page_moves_on_and_the_configured_one_stays_flagged() {
     let (mut editor, mut host) = started();
     host.file = Some(r#"{ "hotkey": "Ctrl+K" }"#.into());
@@ -938,6 +1144,7 @@ fn a_flush_that_cannot_save_seals_nothing() {
     assert!(editor
         .flush(&mut host, 1)
         .unwrap_err()
+        .to_string()
         .contains("disk full"));
     let view = editor.edit(&mut host, session, Edit::Limit(30)).unwrap();
     assert_eq!(view.unsaved, [Field::Limit]);
