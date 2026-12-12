@@ -1,13 +1,13 @@
 use super::commands::Bar;
 use super::tray::{autostart, open_settings, open_settings_path};
 use super::window::toggle;
-use super::{notify, Appearance, SettingsFile};
+use super::{notify, probe, Appearance, SettingsFile};
 use crate::actions;
 use crate::catalog::watch::{self, Timing, Watched};
 use crate::search::LiveOptions;
-use crate::settings::editor::{Editor, Host, RecordedHotkey, View};
+use crate::settings::editor::{Editor, Host, Probe, RecordAnswer, RecordedHotkey, Start, View};
 use crate::settings::{self, Edit, Field, Settings, Theme};
-use crate::update::{UpdateStatus, Updates};
+use crate::update::{CheckOutcome, UpdateSnapshot, Updates};
 use compass_core::condition::code;
 use compass_core::Severity;
 use std::path::PathBuf;
@@ -167,7 +167,8 @@ impl Host for ShellHost {
         Ok(())
     }
 
-    fn apply(&mut self, field: Field, settings: &Settings) -> Result<(), String> {
+    fn apply(&mut self, field: Field, settings: &Settings) -> Result<Option<String>, String> {
+        let mut warning = None;
         match field {
             Field::Hotkey => {}
             Field::Theme => self.set_theme(settings.theme),
@@ -175,9 +176,7 @@ impl Host for ShellHost {
             Field::Fuzzy => self.update_options(|options| options.fuzzy = settings.fuzzy),
             Field::Autostart => autostart(settings.autostart)?,
             Field::History => {
-                if let Some(problem) = self.app.state::<Bar>().set_history(settings.history) {
-                    notify(&self.app, Severity::Warning, None, &problem);
-                }
+                warning = self.app.state::<Bar>().set_history(settings.history);
                 let _ = self
                     .app
                     .state::<TrayItems>()
@@ -187,7 +186,7 @@ impl Host for ShellHost {
             Field::Updates => self.app.state::<Updates>().set_automatic(settings.updates),
         }
         compass_log::info(&format!("settings: {field:?} applied"));
-        Ok(())
+        Ok(warning)
     }
 
     fn preview_theme(&mut self, theme: Theme) {
@@ -196,6 +195,20 @@ impl Host for ShellHost {
 
     fn shortcut(&self, hotkey: &str) -> Result<u32, String> {
         parse_shortcut(hotkey).map(|shortcut| shortcut.id())
+    }
+
+    fn same_key(&self, hotkey: &str, other: &str) -> bool {
+        match (parse_shortcut(hotkey), parse_shortcut(other)) {
+            (Ok(hotkey), Ok(other)) => probe::same_key(hotkey.key, other.key),
+            _ => false,
+        }
+    }
+
+    fn probe(&mut self, hotkey: &str, virtual_key: u32) -> Probe {
+        match parse_shortcut(hotkey) {
+            Ok(shortcut) => probe::probe(&shortcut, virtual_key),
+            Err(error) => Probe::Failed(error),
+        }
     }
 
     fn register(&mut self, hotkey: &str) -> Result<(), String> {
@@ -241,8 +254,12 @@ enum Message {
     Edit(u64, Edit, Reply<Option<View>>),
     Commit(u64, Reply<Option<View>>),
     Close(u64, Reply<()>),
-    Record(u64, bool, u64, Reply<bool>),
+    Record(u64, bool, u64, Reply<RecordAnswer>),
+    Taken(u64, String, u32, Reply<Option<View>>),
+    View(u64, Reply<Option<View>>),
     SetHotkey(u64, String, Reply<Option<View>>),
+    Flush(u64, Reply<Result<(), String>>),
+    Unseal(u64),
     Hide,
     Reload,
     OpenFile,
@@ -265,6 +282,7 @@ impl SettingsWorker {
         settings: Settings,
         active: Option<String>,
         installed: bool,
+        start: Start,
     ) -> std::io::Result<Self> {
         let (sender, messages) = mpsc::channel::<Message>();
         let folder = path.parent().map(PathBuf::from);
@@ -272,7 +290,7 @@ impl SettingsWorker {
             app: app.clone(),
             path,
         };
-        let mut editor = Editor::new(settings, active, installed);
+        let mut editor = Editor::new(settings, active, installed, start);
         std::thread::Builder::new()
             .name("compass-settings".into())
             .spawn(move || {
@@ -295,6 +313,24 @@ impl SettingsWorker {
 
     pub(super) fn open_file(&self) {
         self.send(Message::OpenFile);
+    }
+
+    pub(super) fn flush(&self, attempt: u64) -> Result<(), String> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        if !self.send(Message::Flush(attempt, reply)) {
+            return Err("the settings are unavailable".into());
+        }
+        match answer.recv_timeout(FLUSH_PATIENCE) {
+            Ok(saved) => saved,
+            Err(_) => {
+                self.unseal(attempt);
+                Err("the settings did not answer".into())
+            }
+        }
+    }
+
+    pub(super) fn unseal(&self, attempt: u64) {
+        self.send(Message::Unseal(attempt));
     }
 
     fn send(&self, message: Message) -> bool {
@@ -354,7 +390,16 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
                     captured: editor.captured(host),
                 }));
             }
-            let _ = reply.send(allowed == Some(true));
+            let _ = reply.send(RecordAnswer {
+                recording: allowed == Some(true),
+                view: allowed.map(|_| editor.view()),
+            });
+        }
+        Message::Taken(session, hotkey, virtual_key, reply) => {
+            let _ = reply.send(editor.taken(host, session, &hotkey, virtual_key));
+        }
+        Message::View(session, reply) => {
+            let _ = reply.send(editor.current(session));
         }
         Message::SetHotkey(session, hotkey, reply) => {
             if editor.is_latest(session) {
@@ -362,6 +407,10 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
             }
             let _ = reply.send(editor.set_hotkey(host, session, &hotkey));
         }
+        Message::Flush(attempt, reply) => {
+            let _ = reply.send(editor.flush(host, attempt));
+        }
+        Message::Unseal(attempt) => editor.unseal(attempt),
         Message::Hide => {
             gate.record(None);
             editor.hide(host);
@@ -407,6 +456,7 @@ fn watch_file(folder: PathBuf, sender: &Sender<Message>) {
 }
 
 const STALE: &str = "stale";
+const FLUSH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[tauri::command]
 pub(super) async fn settings_open(worker: State<'_, SettingsWorker>) -> Result<View, String> {
@@ -450,10 +500,30 @@ pub(super) async fn settings_record(
     session: u64,
     on: bool,
     attempt: u64,
-) -> Result<bool, String> {
+) -> Result<RecordAnswer, String> {
     worker
         .ask(|reply| Message::Record(session, on, attempt, reply))
         .await
+}
+
+#[tauri::command]
+pub(super) async fn settings_taken(
+    worker: State<'_, SettingsWorker>,
+    session: u64,
+    hotkey: String,
+    virtual_key: u32,
+) -> Result<Option<View>, String> {
+    worker
+        .ask(|reply| Message::Taken(session, hotkey, virtual_key, reply))
+        .await
+}
+
+#[tauri::command]
+pub(super) async fn settings_view(
+    worker: State<'_, SettingsWorker>,
+    session: u64,
+) -> Result<Option<View>, String> {
+    worker.ask(|reply| Message::View(session, reply)).await
 }
 
 #[tauri::command]
@@ -469,19 +539,29 @@ pub(super) async fn settings_set_hotkey(
 }
 
 #[tauri::command]
-pub(super) fn clear_history(app: AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || app.state::<Bar>().clear_history());
+pub(super) async fn clear_history(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Bar>().clear_history())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub(super) fn check_updates(app: AppHandle) {
-    Updates::check_now(&app);
+pub(super) async fn check_updates(app: AppHandle) -> Result<CheckOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || Updates::check_from_page(&app))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub(super) fn update_status(updates: State<'_, Updates>) -> UpdateStatus {
-    updates.status()
+pub(super) async fn install_update(app: AppHandle, version: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || Updates::install_from_page(&app, &version))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(super) fn update_status(updates: State<'_, Updates>) -> UpdateSnapshot {
+    updates.snapshot()
 }
 
 #[tauri::command]

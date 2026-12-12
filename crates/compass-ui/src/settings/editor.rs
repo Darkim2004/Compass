@@ -21,13 +21,34 @@ const APPLIED_FIELDS: [Field; 6] = [
 pub trait Host {
     fn read(&mut self) -> Result<Option<String>, String>;
     fn write(&mut self, settings: &Settings) -> Result<(), String>;
-    fn apply(&mut self, field: Field, settings: &Settings) -> Result<(), String>;
+    fn apply(&mut self, field: Field, settings: &Settings) -> Result<Option<String>, String>;
     fn preview_theme(&mut self, theme: Theme);
     fn shortcut(&self, hotkey: &str) -> Result<u32, String>;
+    fn same_key(&self, hotkey: &str, other: &str) -> bool;
     fn register(&mut self, hotkey: &str) -> Result<(), String>;
     fn unregister(&mut self, hotkey: &str) -> Result<(), String>;
+    fn probe(&mut self, hotkey: &str, virtual_key: u32) -> Probe;
     fn publish(&mut self, hotkey: &str);
     fn notify(&mut self, message: &str);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Probe {
+    Taken,
+    Free,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Start {
+    pub errors: BTreeMap<Field, String>,
+    pub warnings: BTreeMap<Field, String>,
+}
+
+impl Start {
+    pub fn messages(&self) -> impl Iterator<Item = &String> {
+        self.errors.values().chain(self.warnings.values())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -39,8 +60,10 @@ pub struct View {
     pub settings: Settings,
     pub active_hotkey: Option<String>,
     pub hotkey_error: Option<String>,
+    pub hotkey_refused: Option<String>,
     pub unsaved: Vec<Field>,
-    pub errors: Vec<FieldError>,
+    pub errors: Vec<FieldNote>,
+    pub warnings: Vec<FieldNote>,
     pub problem: Option<String>,
     pub installed: bool,
     pub version: String,
@@ -48,9 +71,16 @@ pub struct View {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct FieldError {
+pub struct FieldNote {
     pub field: Field,
     pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RecordAnswer {
+    pub recording: bool,
+    pub view: Option<View>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -74,7 +104,10 @@ pub struct Editor {
     capturing: Vec<String>,
     problem: Option<String>,
     errors: BTreeMap<Field, String>,
+    warnings: BTreeMap<Field, String>,
     hotkey_error: Option<String>,
+    hotkey_refused: Option<String>,
+    sealed: Option<u64>,
     installed: bool,
 }
 
@@ -84,7 +117,7 @@ enum Base {
 }
 
 impl Editor {
-    pub fn new(settings: Settings, active: Option<String>, installed: bool) -> Self {
+    pub fn new(settings: Settings, active: Option<String>, installed: bool, start: Start) -> Self {
         Self {
             applied: settings.clone(),
             configured: settings,
@@ -97,8 +130,11 @@ impl Editor {
             cleanup: Vec::new(),
             capturing: Vec::new(),
             problem: None,
-            errors: BTreeMap::new(),
+            errors: start.errors,
+            warnings: start.warnings,
             hotkey_error: None,
+            hotkey_refused: None,
+            sealed: None,
             installed,
         }
     }
@@ -111,9 +147,9 @@ impl Editor {
     }
 
     pub fn edit(&mut self, host: &mut impl Host, session: u64, edit: Edit) -> Option<View> {
-        if session != self.latest {
+        if session != self.latest || self.sealed.is_some() {
             compass_log::info(&format!(
-                "settings: an edit of an older session ignored ({edit:?})"
+                "settings: an edit of an older session or during an installation ignored ({edit:?})"
             ));
             return None;
         }
@@ -189,20 +225,89 @@ impl Editor {
         }
     }
 
+    pub fn flush(&mut self, host: &mut impl Host, attempt: u64) -> Result<(), String> {
+        self.sync(host);
+        if self.pending.is_empty() {
+            self.sealed = Some(attempt);
+            Ok(())
+        } else {
+            Err(self
+                .problem
+                .clone()
+                .unwrap_or_else(|| "the settings file could not be written".into()))
+        }
+    }
+
+    pub fn unseal(&mut self, attempt: u64) {
+        if self.sealed == Some(attempt) {
+            self.sealed = None;
+        }
+    }
+
     pub fn is_latest(&self, session: u64) -> bool {
         session == self.latest
+    }
+
+    pub fn current(&mut self, session: u64) -> Option<View> {
+        (self.is_latest(session) && self.open).then(|| self.view())
     }
 
     pub fn record(&mut self, host: &mut impl Host, session: u64, on: bool) -> Option<bool> {
         if !self.is_latest(session) {
             return None;
         }
-        if on && self.open {
+        if on && self.open && self.sealed.is_none() {
+            self.hotkey_refused = None;
             self.capture(host);
             Some(true)
         } else {
             self.release_captured(host);
             Some(false)
+        }
+    }
+
+    pub fn taken(
+        &mut self,
+        host: &mut impl Host,
+        session: u64,
+        hotkey: &str,
+        virtual_key: u32,
+    ) -> Option<View> {
+        if !self.is_latest(session) || !self.open || self.sealed.is_some() {
+            return None;
+        }
+        let held = self
+            .active
+            .iter()
+            .chain(&self.capturing)
+            .chain(&self.cleanup)
+            .find(|held| host.same_key(held, hotkey));
+        if let Some(held) = held {
+            compass_log::info(&format!(
+                "settings: a release of {hotkey} not reported, Compass holds {held}"
+            ));
+            return None;
+        }
+        match host.probe(hotkey, virtual_key) {
+            Probe::Taken => {
+                compass_log::info(&format!(
+                    "settings: {hotkey} is registered by another program"
+                ));
+                self.hotkey_refused = Some(format!(
+                    "{hotkey} is already used by another program or by Windows."
+                ));
+                Some(self.view())
+            }
+            Probe::Free => {
+                compass_log::info(&format!(
+                    "settings: a release of {hotkey} not reported, it is free"
+                ));
+                None
+            }
+            Probe::Failed(error) => {
+                compass_log::warn(&format!("settings: cannot probe {hotkey}: {error}"));
+                None
+            }
         }
     }
 
@@ -214,8 +319,10 @@ impl Editor {
     }
 
     pub fn set_hotkey(&mut self, host: &mut impl Host, session: u64, hotkey: &str) -> Option<View> {
-        if session != self.latest {
-            compass_log::info("settings: a hotkey of an older session ignored");
+        if session != self.latest || self.sealed.is_some() {
+            compass_log::info(
+                "settings: a hotkey of an older session or during an installation ignored",
+            );
             return None;
         }
         self.release_captured(host);
@@ -237,19 +344,14 @@ impl Editor {
             settings,
             active_hotkey: self.active.clone(),
             hotkey_error: self.hotkey_error.clone(),
+            hotkey_refused: self.hotkey_refused.clone(),
             unsaved: if self.unsaved {
                 self.pending.fields()
             } else {
                 Vec::new()
             },
-            errors: self
-                .errors
-                .iter()
-                .map(|(field, message)| FieldError {
-                    field: *field,
-                    message: message.clone(),
-                })
-                .collect(),
+            errors: notes(&self.errors),
+            warnings: notes(&self.warnings),
             problem: self.problem.clone(),
             installed: self.installed,
             version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -281,6 +383,7 @@ impl Editor {
     }
 
     fn sync(&mut self, host: &mut impl Host) {
+        self.hotkey_refused = None;
         self.retry_cleanup(host);
         let (base, missing) = match self.base(host) {
             Base::Readable { settings, missing } => (settings, missing),
@@ -319,14 +422,22 @@ impl Editor {
 
     fn apply_configured(&mut self, host: &mut impl Host) {
         for field in APPLIED_FIELDS {
-            if same(field, &self.configured, &self.applied) {
-                self.errors.remove(&field);
+            if same(field, &self.configured, &self.applied) && !self.errors.contains_key(&field) {
                 continue;
             }
             match host.apply(field, &self.configured) {
-                Ok(()) => {
+                Ok(warning) => {
                     copy(field, &self.configured, &mut self.applied);
                     self.errors.remove(&field);
+                    match warning {
+                        Some(warning) => {
+                            compass_log::warn(&format!("settings: {field:?}: {warning}"));
+                            self.warnings.insert(field, warning);
+                        }
+                        None => {
+                            self.warnings.remove(&field);
+                        }
+                    }
                 }
                 Err(error) => {
                     compass_log::warn(&format!("settings: cannot apply {field:?}: {error}"));
@@ -362,7 +473,7 @@ impl Editor {
         let wanted = match host.shortcut(hotkey) {
             Ok(id) => id,
             Err(error) => {
-                self.hotkey_error = Some(format!(
+                self.hotkey_refused = Some(format!(
                     "{hotkey} is not a shortcut Compass can use: {error}"
                 ));
                 return;
@@ -372,13 +483,13 @@ impl Editor {
         let mut base = match self.base(host) {
             Base::Readable { settings, .. } => settings,
             Base::Unreadable(problem) => {
-                self.hotkey_error = Some(format!("Not changed: {problem}"));
+                self.hotkey_refused = Some(format!("Not changed: {problem}"));
                 return;
             }
         };
         if !already {
             if let Err(error) = host.register(hotkey) {
-                self.hotkey_error = Some(format!("{hotkey} is not available: {error}"));
+                self.hotkey_refused = Some(format!("{hotkey} is not available: {error}"));
                 return;
             }
         }
@@ -389,7 +500,8 @@ impl Editor {
                 if !already {
                     self.release(host, hotkey.to_owned());
                 }
-                self.hotkey_error = Some(format!("Not changed: cannot save the settings: {error}"));
+                self.hotkey_refused =
+                    Some(format!("Not changed: cannot save the settings: {error}"));
                 return;
             }
         }
@@ -398,6 +510,7 @@ impl Editor {
             self.replace_active(host, hotkey.to_owned());
         }
         self.hotkey_error = None;
+        self.hotkey_refused = None;
         self.apply_configured(host);
     }
 
@@ -445,6 +558,7 @@ impl Editor {
             .iter()
             .chain(&self.hotkey_error)
             .chain(self.errors.values())
+            .chain(self.warnings.values())
             .cloned()
             .collect()
     }
@@ -466,6 +580,16 @@ impl Editor {
             None => format!("{configured} is not available ({error}); no shortcut is active."),
         }
     }
+}
+
+fn notes(messages: &BTreeMap<Field, String>) -> Vec<FieldNote> {
+    messages
+        .iter()
+        .map(|(field, message)| FieldNote {
+            field: *field,
+            message: message.clone(),
+        })
+        .collect()
 }
 
 fn same(field: Field, left: &Settings, right: &Settings) -> bool {

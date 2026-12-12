@@ -2,7 +2,8 @@ use crate::catalog::discover::CatalogHandle;
 use crate::layout;
 use crate::resize;
 use crate::search::{Answer, LiveOptions, Options, Searcher};
-use crate::settings::{self, Settings};
+use crate::settings::editor::Start;
+use crate::settings::{self, Field, Settings};
 use crate::shell_icon::Icons;
 use crate::update::Updates;
 use compass_core::Severity;
@@ -14,6 +15,7 @@ use tauri_plugin_notification::NotificationExt;
 
 mod commands;
 mod preferences;
+mod probe;
 mod tray;
 mod window;
 
@@ -37,13 +39,30 @@ struct Appearance {
 }
 
 #[cfg(test)]
-pub(crate) fn payload_declarations(config: &ts_rs::Config) -> [String; 3] {
+pub(crate) fn payload_declarations(config: &ts_rs::Config) -> [String; 5] {
     use ts_rs::TS;
     [
         Appearance::decl(config),
         WindowView::decl(config),
         crate::update::UpdateStatus::decl(config),
+        crate::update::UpdateSnapshot::decl(config),
+        crate::update::CheckOutcome::decl(config),
     ]
+}
+
+pub(crate) use window::hide_for_install;
+
+pub(crate) fn flush_settings(app: &AppHandle, attempt: u64) -> Result<(), String> {
+    match app.try_state::<SettingsWorker>() {
+        Some(worker) => worker.flush(attempt),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn unseal_settings(app: &AppHandle, attempt: u64) {
+    if let Some(worker) = app.try_state::<SettingsWorker>() {
+        worker.unseal(attempt);
+    }
 }
 
 struct SettingsFile {
@@ -126,8 +145,11 @@ pub fn run() {
             preferences::settings_close,
             preferences::settings_record,
             preferences::settings_set_hotkey,
+            preferences::settings_taken,
+            preferences::settings_view,
             preferences::clear_history,
             preferences::check_updates,
+            preferences::install_update,
             preferences::update_status,
             preferences::open_log_folder
         ])
@@ -178,13 +200,15 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         fuzzy: settings.fuzzy,
     }));
     app.manage(Arc::clone(&options));
-    app.manage(Bar::start(
-        Arc::clone(&options),
-        settings.history,
-        &mut notices,
-    ));
+    let mut start = Start::default();
+    let (bar, history_problem) = Bar::start(Arc::clone(&options), settings.history);
+    app.manage(bar);
+    if let Some(problem) = history_problem {
+        compass_log::warn(&problem);
+        start.warnings.insert(Field::History, problem);
+    }
 
-    let window = create_window(app, &mut notices)?;
+    let window = create_window(app)?;
     let catalog = match CatalogHandle::start() {
         Ok(catalog) => {
             app.manage(catalog.clone());
@@ -218,7 +242,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     }
     let subclassed = forbid_resizing(&window);
     if let Err(error) = &subclassed {
-        notices.push(format!(
+        compass_log::warn(&format!(
             "the window's edges may still resize it, and Alt may swallow the next key: {error}"
         ));
     }
@@ -262,13 +286,20 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         )),
     }
     tray(app, active.as_deref(), &settings)?;
-    sync_autostart(&settings, &mut notices);
+    if let Some(problem) = sync_autostart(&settings) {
+        compass_log::warn(&problem);
+        start.errors.insert(Field::Autostart, problem);
+    }
     Updates::start(app);
-    match SettingsWorker::start(app, file, settings, active, is_installed_copy()) {
+    let kept = start.clone();
+    match SettingsWorker::start(app, file, settings, active, is_installed_copy(), start) {
         Ok(worker) => {
             app.manage(worker);
         }
-        Err(error) => notices.push(format!("the settings cannot be changed here: {error}")),
+        Err(error) => {
+            notices.extend(kept.messages().cloned());
+            notices.push(format!("the settings cannot be changed here: {error}"));
+        }
     }
 
     if !notices.is_empty() {

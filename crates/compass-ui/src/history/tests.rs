@@ -235,6 +235,30 @@ fn clearing_forgets_everything_and_deletes_the_file() {
 }
 
 #[test]
+fn a_clear_that_cannot_delete_the_file_keeps_the_values() {
+    let temp = Temp::new();
+    let (mut history, _) = History::load(temp.file());
+    record(&mut history, "type", "pdf", NOW);
+    std::fs::remove_file(temp.file()).unwrap();
+    std::fs::create_dir(temp.file()).unwrap();
+    std::fs::write(temp.file().join("inside"), "keeps the folder").unwrap();
+    assert!(history.clear().is_err());
+    assert_eq!(history.ranked("type", NOW), ["pdf"]);
+}
+
+#[test]
+fn with_the_history_off_a_clear_deletes_its_file() {
+    let temp = Temp::new();
+    let (mut history, _) = History::load(temp.file());
+    record(&mut history, "type", "pdf", NOW);
+    drop(history);
+    clear(None, Some(&temp.file())).unwrap();
+    assert!(!temp.file().exists());
+    clear(None, Some(&temp.file())).unwrap();
+    clear(None, None).unwrap();
+}
+
+#[test]
 fn a_failed_save_is_returned_and_memory_is_still_updated() {
     let temp = Temp::new();
     std::fs::create_dir_all(&temp.0).unwrap();

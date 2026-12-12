@@ -47,27 +47,23 @@ fn load_history() -> (History, Option<String>) {
 }
 
 impl Bar {
-    pub(super) fn start(
-        options: Arc<LiveOptions>,
-        history_on: bool,
-        notices: &mut Vec<String>,
-    ) -> Self {
-        let history = history_on.then(|| {
-            let (history, problem) = load_history();
-            notices.extend(problem);
-            history
-        });
+    pub(super) fn start(options: Arc<LiveOptions>, history_on: bool) -> (Self, Option<String>) {
+        let (history, problem) = match history_on.then(load_history) {
+            Some((history, problem)) => (Some(history), problem),
+            None => (None, None),
+        };
         let folders = Folders::start()
             .inspect_err(|error| {
                 compass_log::warn(&format!("folder suggestions are unavailable: {error}"));
             })
             .ok();
-        Self {
+        let bar = Self {
             options,
             home: search::home(),
             history: Mutex::new(history),
             folders,
-        }
+        };
+        (bar, problem)
     }
 
     fn history(&self) -> std::sync::MutexGuard<'_, Option<History>> {
@@ -104,11 +100,16 @@ impl Bar {
         }
     }
 
-    pub(super) fn clear_history(&self) {
-        if let Some(history) = self.history().as_mut() {
-            match history.clear() {
-                Ok(()) => compass_log::info("history cleared"),
-                Err(error) => compass_log::warn(&format!("cannot delete the history: {error}")),
+    pub(super) fn clear_history(&self) -> Result<(), String> {
+        let mut history = self.history();
+        match history::clear(history.as_mut(), history::default_path().as_deref()) {
+            Ok(()) => {
+                compass_log::info("history cleared");
+                Ok(())
+            }
+            Err(error) => {
+                compass_log::warn(&format!("cannot delete the history: {error}"));
+                Err(format!("The history couldn't be deleted: {error}"))
             }
         }
     }
