@@ -38,3 +38,49 @@ fn a_devtools_port_must_be_a_port() {
         assert!(problem.is_some(), "{value:?}");
     }
 }
+
+const PATIENCE: Option<Duration> = Some(Duration::from_millis(50));
+
+#[test]
+fn a_hide_that_failed_is_not_taken_for_one_that_happened() {
+    let claim = HideClaim::default();
+    let (done, hidden) = mpsc::sync_channel(1);
+    assert!(claim.claim());
+    done.send(Err("the window is gone".into())).unwrap();
+    assert_eq!(
+        await_hide(&claim, &hidden, PATIENCE),
+        Err("the window is gone".into())
+    );
+    let (done, hidden) = mpsc::sync_channel(1);
+    done.send(Ok(())).unwrap();
+    assert_eq!(await_hide(&HideClaim::default(), &hidden, PATIENCE), Ok(()));
+}
+
+#[test]
+fn a_hide_that_never_ran_is_cancelled_so_it_cannot_run_later() {
+    let claim = HideClaim::default();
+    let (_done, hidden) = mpsc::sync_channel::<Result<(), String>>(1);
+    assert_eq!(
+        await_hide(&claim, &hidden, PATIENCE),
+        Err("the window did not respond".into())
+    );
+    assert!(!claim.claim(), "a late callback finds it cancelled");
+    let (_done, hidden) = mpsc::sync_channel::<Result<(), String>>(1);
+    assert_eq!(
+        await_hide(&HideClaim::default(), &hidden, None),
+        Err("the window did not respond".into()),
+        "a callback that could not be posted"
+    );
+}
+
+#[test]
+fn a_claimed_hide_whose_answer_is_lost_does_not_count_as_hidden() {
+    let claim = HideClaim::default();
+    let (done, hidden) = mpsc::sync_channel::<Result<(), String>>(1);
+    assert!(claim.claim());
+    drop(done);
+    assert_eq!(
+        await_hide(&claim, &hidden, PATIENCE),
+        Err("the window did not confirm the hide".into())
+    );
+}

@@ -1,8 +1,10 @@
 use crate::settings;
 use compass_core::condition::code;
 use compass_core::Severity;
+use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::menu::MenuItem;
 use tauri::{AppHandle, Emitter, Manager, Wry};
@@ -13,18 +15,22 @@ const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const TICK: Duration = Duration::from_secs(60 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const HIDE_PATIENCE: Duration = Duration::from_secs(5);
 const RELEASE_FILE: &str = "release.json";
 const SETUP_FILE: &str = "setup.exe";
-const ACCESS_DENIED: i32 = 5;
+const UAC_DECLINED: i32 = windows_sys::Win32::Foundation::ERROR_CANCELLED as i32;
 const TEMP_PREFIX: &str = "compass-update-";
+const RUNNING: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Phase {
     Idle,
+    Restoring,
     Checking,
     Downloading(String),
     Ready(String),
     Available(String),
+    Preparing(String),
     Installing(String),
 }
 
@@ -32,11 +38,13 @@ impl Phase {
     fn label(&self) -> String {
         match self {
             Phase::Idle => "Check for updates".to_owned(),
-            Phase::Checking => "Checking for updates…".to_owned(),
+            Phase::Restoring | Phase::Checking => "Checking for updates…".to_owned(),
             Phase::Downloading(version) => format!("Downloading Compass {version}…"),
             Phase::Ready(version) => format!("Install Compass {version} and restart"),
             Phase::Available(version) => format!("Download Compass {version}…"),
-            Phase::Installing(version) => format!("Installing Compass {version}…"),
+            Phase::Preparing(version) | Phase::Installing(version) => {
+                format!("Installing Compass {version}…")
+            }
         }
     }
 
@@ -47,15 +55,102 @@ impl Phase {
     fn busy(&self) -> bool {
         matches!(
             self,
-            Phase::Checking | Phase::Downloading(_) | Phase::Installing(_)
+            Phase::Restoring
+                | Phase::Checking
+                | Phase::Downloading(_)
+                | Phase::Preparing(_)
+                | Phase::Installing(_)
         )
     }
+
+    fn status(&self, progress: Option<u8>) -> UpdateStatus {
+        match self.clone() {
+            Phase::Idle => UpdateStatus::Idle,
+            Phase::Restoring | Phase::Checking => UpdateStatus::Checking,
+            Phase::Downloading(version) => UpdateStatus::Downloading { version, progress },
+            Phase::Ready(version) => UpdateStatus::Ready { version },
+            Phase::Available(version) => UpdateStatus::Available { version },
+            Phase::Preparing(version) | Phase::Installing(version) => {
+                UpdateStatus::Installing { version }
+            }
+        }
+    }
+}
+
+fn admit_check(phase: &Phase) -> Option<Phase> {
+    (!phase.busy()).then_some(Phase::Checking)
+}
+
+fn admit_install(phase: &Phase, expected: &str) -> Option<Phase> {
+    match phase {
+        Phase::Ready(version) if version == expected => Some(Phase::Preparing(version.clone())),
+        _ => None,
+    }
+}
+
+fn percent(received: u64, total: Option<u64>) -> Option<u8> {
+    let total = total.filter(|total| *total > 0)?;
+    Some((received.saturating_mul(100) / total).min(100) as u8)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Trigger {
     Automatic,
-    Manual,
+    Tray,
+    Page,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum CheckOutcome {
+    Latest { version: String },
+    Found { version: String },
+    Failed { message: String },
+    Busy,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Notice {
+    severity: Severity,
+    code: Option<&'static str>,
+    message: String,
+}
+
+fn notice(trigger: Trigger, outcome: &CheckOutcome, in_app: bool) -> Option<Notice> {
+    if trigger != Trigger::Tray {
+        return None;
+    }
+    let (severity, code, message) = match outcome {
+        CheckOutcome::Latest { version } => (
+            Severity::Info,
+            None,
+            format!("Compass {version} is the latest version."),
+        ),
+        CheckOutcome::Found { version } if in_app => (
+            Severity::Info,
+            Some(code::UPDATE_AVAILABLE),
+            format!(
+                "Compass {version} is ready to install. Choose \"Install Compass {version} and restart\" in the Compass tray menu, or open Settings."
+            ),
+        ),
+        CheckOutcome::Found { version } => (
+            Severity::Info,
+            Some(code::UPDATE_AVAILABLE),
+            format!(
+                "Compass {version} is available. Choose \"Download Compass {version}…\" in the Compass tray menu to get its setup program."
+            ),
+        ),
+        CheckOutcome::Failed { message } => {
+            (Severity::Error, Some(code::UPDATE_FAILED), message.clone())
+        }
+        CheckOutcome::Busy => return None,
+    };
+    Some(Notice {
+        severity,
+        code,
+        message,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,41 +208,172 @@ fn due(last: Option<SystemTime>, now: SystemTime) -> bool {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(tag = "state", content = "version", rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum UpdateStatus {
     Idle,
     Checking,
-    Downloading(String),
-    Ready(String),
-    Available(String),
-    Installing(String),
+    Downloading {
+        version: String,
+        progress: Option<u8>,
+    },
+    Ready {
+        version: String,
+    },
+    Available {
+        version: String,
+    },
+    Installing {
+        version: String,
+    },
 }
 
-impl From<&Phase> for UpdateStatus {
-    fn from(phase: &Phase) -> Self {
-        match phase.clone() {
-            Phase::Idle => Self::Idle,
-            Phase::Checking => Self::Checking,
-            Phase::Downloading(version) => Self::Downloading(version),
-            Phase::Ready(version) => Self::Ready(version),
-            Phase::Available(version) => Self::Available(version),
-            Phase::Installing(version) => Self::Installing(version),
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UpdateSnapshot {
+    pub seq: u64,
+    pub status: UpdateStatus,
+}
+
+struct Published {
+    phase: Phase,
+    progress: Option<u8>,
+    seq: u64,
+}
+
+impl Published {
+    fn snapshot(&self) -> UpdateSnapshot {
+        UpdateSnapshot {
+            seq: self.seq,
+            status: self.phase.status(self.progress),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct TrayApplier {
+    last: u64,
+}
+
+impl TrayApplier {
+    fn apply(&mut self, seq: u64) -> bool {
+        if seq <= self.last {
+            return false;
+        }
+        self.last = seq;
+        true
+    }
+}
+
+const PENDING: u8 = 0;
+const HIDING: u8 = 1;
+const CANCELLED: u8 = 2;
+
+#[derive(Debug, Default)]
+pub struct HideClaim(AtomicU8);
+
+impl HideClaim {
+    pub fn claim(&self) -> bool {
+        self.take(HIDING)
+    }
+
+    pub fn cancel(&self) -> bool {
+        self.take(CANCELLED)
+    }
+
+    fn take(&self, next: u8) -> bool {
+        self.0
+            .compare_exchange(PENDING, next, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+}
+
+trait InstallSteps {
+    fn claim(&self, version: &str) -> bool;
+    fn put_back(&self, phase: Phase);
+    fn flush(&self, attempt: u64) -> Result<(), String>;
+    fn unseal(&self, attempt: u64);
+    fn prepare(&self, version: &str) -> Result<Vec<u8>, String>;
+    fn hide(&self) -> Result<(), String>;
+    fn launching(&self, version: &str);
+    fn launch(&self, version: &str, setup: &[u8]) -> Result<(), LaunchFailure>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LaunchFailure {
+    Declined,
+    Failed(String),
+}
+
+fn launch_failure(error: std::io::Error) -> LaunchFailure {
+    if error.raw_os_error() == Some(UAC_DECLINED) {
+        LaunchFailure::Declined
+    } else {
+        LaunchFailure::Failed(error.to_string())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InstallEnd {
+    Launched,
+    Busy,
+    Declined,
+    Before(String),
+    After(String),
+}
+
+fn run_install(steps: &impl InstallSteps, version: &str, attempt: u64) -> InstallEnd {
+    if !steps.claim(version) {
+        return InstallEnd::Busy;
+    }
+    let back = |phase: Phase| {
+        steps.unseal(attempt);
+        steps.put_back(phase);
+    };
+    let ready = || Phase::Ready(version.to_owned());
+    if let Err(error) = steps.flush(attempt) {
+        back(ready());
+        return InstallEnd::Before(format!(
+            "Your settings couldn't be saved, so the update wasn't installed: {error}"
+        ));
+    }
+    let setup = match steps.prepare(version) {
+        Ok(setup) => setup,
+        Err(error) => {
+            back(Phase::Idle);
+            return InstallEnd::Before(format!("Cannot install Compass {version}: {error}"));
+        }
+    };
+    if let Err(error) = steps.hide() {
+        back(ready());
+        return InstallEnd::Before(format!("The update could not start: {error}."));
+    }
+    steps.launching(version);
+    match steps.launch(version, &setup) {
+        Ok(()) => InstallEnd::Launched,
+        Err(LaunchFailure::Declined) => {
+            back(ready());
+            InstallEnd::Declined
+        }
+        Err(LaunchFailure::Failed(error)) => {
+            back(ready());
+            InstallEnd::After(format!("Cannot install Compass {version}: {error}"))
         }
     }
 }
 
 pub struct Updates {
     app: AppHandle,
-    phase: Mutex<Phase>,
+    published: Mutex<Published>,
     item: MenuItem<Wry>,
+    tray: Mutex<TrayApplier>,
     in_app: bool,
     installed: bool,
     automatic: (Mutex<Automatic>, Condvar),
     cache: Option<PathBuf>,
     last_check: Mutex<Option<SystemTime>>,
-    announced: Mutex<Option<String>>,
+    attempts: AtomicU64,
 }
 
 impl Updates {
@@ -181,10 +407,17 @@ impl Updates {
                 "checked on request"
             }
         ));
+        let _ = item.set_text(Phase::Restoring.label());
+        let _ = item.set_enabled(Phase::Restoring.enabled());
         Self {
             app: app.clone(),
-            phase: Mutex::new(Phase::Idle),
+            published: Mutex::new(Published {
+                phase: Phase::Restoring,
+                progress: None,
+                seq: 0,
+            }),
             item,
+            tray: Mutex::new(TrayApplier::default()),
             in_app,
             installed,
             automatic: (
@@ -196,22 +429,23 @@ impl Updates {
             ),
             cache,
             last_check: Mutex::new(None),
-            announced: Mutex::new(None),
+            attempts: AtomicU64::new(0),
         }
     }
 
     pub fn start(app: &AppHandle) {
-        let app = app.clone();
+        let thread_app = app.clone();
         let spawned = std::thread::Builder::new()
             .name("compass-updates".into())
             .spawn(move || {
-                let updates = app.state::<Updates>();
+                let updates = thread_app.state::<Updates>();
                 remove_started_setups();
-                updates.restore(&app);
-                updates.schedule(&app);
+                updates.restore(&thread_app);
+                updates.schedule(&thread_app);
             });
         if let Err(error) = spawned {
             compass_log::warn(&format!("cannot start the update checks: {error}"));
+            app.state::<Updates>().set_phase(Phase::Idle);
         }
     }
 
@@ -266,37 +500,60 @@ impl Updates {
         ));
     }
 
-    pub fn status(&self) -> UpdateStatus {
-        UpdateStatus::from(&*self.phase.lock().unwrap())
+    pub fn snapshot(&self) -> UpdateSnapshot {
+        self.published().snapshot()
     }
 
-    pub fn check_now(app: &AppHandle) {
-        if *app.state::<Updates>().phase.lock().unwrap() == Phase::Idle {
-            Self::in_background(app, |app, updates| updates.check(app, Trigger::Manual));
+    pub fn check_from_page(app: &AppHandle) -> CheckOutcome {
+        app.state::<Updates>().check(app, Trigger::Page)
+    }
+
+    pub fn install_from_page(app: &AppHandle, version: &str) -> Result<(), String> {
+        let updates = app.state::<Updates>();
+        let phase = updates.published().phase.clone();
+        if phase == Phase::Available(version.to_owned()) {
+            return open_release(app, version);
+        }
+        match updates.install(app, version) {
+            InstallEnd::Before(message) => {
+                compass_log::write(
+                    Severity::Warning,
+                    Some(code::UPDATE_FAILED),
+                    &format!("updates: {message}"),
+                );
+                Err(message)
+            }
+            InstallEnd::After(message) => {
+                crate::shell::notify(app, Severity::Error, Some(code::UPDATE_FAILED), &message);
+                Ok(())
+            }
+            InstallEnd::Launched | InstallEnd::Busy | InstallEnd::Declined => Ok(()),
         }
     }
 
     pub fn choose(app: &AppHandle) {
-        let phase = app.state::<Updates>().phase.lock().unwrap().clone();
+        let phase = app.state::<Updates>().published().phase.clone();
         match phase {
-            Phase::Idle => {
-                Self::in_background(app, |app, updates| updates.check(app, Trigger::Manual))
-            }
-            Phase::Ready(version) => {
-                Self::in_background(app, move |app, updates| updates.install(app, &version))
-            }
+            Phase::Idle => Self::in_background(app, |app, updates| {
+                updates.check(app, Trigger::Tray);
+            }),
+            Phase::Ready(version) => Self::in_background(app, move |app, updates| {
+                if let InstallEnd::Before(message) | InstallEnd::After(message) =
+                    updates.install(app, &version)
+                {
+                    crate::shell::notify(app, Severity::Error, Some(code::UPDATE_FAILED), &message);
+                }
+            }),
             Phase::Available(version) => {
-                let page = compass_service::release::release_page(&version);
-                if let Err(error) = app.opener().open_url(&page, None::<&str>) {
-                    crate::shell::notify(
-                        app,
-                        Severity::Error,
-                        Some(code::ACTION_FAILED),
-                        &format!("Cannot open {page}: {error}"),
-                    );
+                if let Err(message) = open_release(app, &version) {
+                    crate::shell::notify(app, Severity::Error, Some(code::ACTION_FAILED), &message);
                 }
             }
-            Phase::Checking | Phase::Downloading(_) | Phase::Installing(_) => {}
+            Phase::Restoring
+            | Phase::Checking
+            | Phase::Downloading(_)
+            | Phase::Preparing(_)
+            | Phase::Installing(_) => {}
         }
     }
 
@@ -310,28 +567,57 @@ impl Updates {
         }
     }
 
-    fn set_phase(&self, phase: Phase) {
-        self.show_phase(&phase);
-        *self.phase.lock().unwrap() = phase;
+    fn published(&self) -> MutexGuard<'_, Published> {
+        self.published
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner())
     }
 
-    fn begin(&self, next: Phase) -> Option<Phase> {
-        let mut phase = self.phase.lock().unwrap();
-        if phase.busy() {
-            return None;
-        }
-        let previous = std::mem::replace(&mut *phase, next.clone());
-        drop(phase);
-        self.show_phase(&next);
+    fn transition(&self, decide: impl FnOnce(&Phase) -> Option<Phase>) -> Option<Phase> {
+        let mut published = self.published();
+        let next = decide(&published.phase)?;
+        let previous = std::mem::replace(&mut published.phase, next);
+        published.progress = None;
+        published.seq += 1;
+        let snapshot = published.snapshot();
+        let tray = (published.phase.label(), published.phase.enabled());
+        drop(published);
+        self.publish(snapshot, Some(tray));
         Some(previous)
     }
 
-    fn show_phase(&self, phase: &Phase) {
-        let _ = self.item.set_text(phase.label());
-        let _ = self.item.set_enabled(phase.enabled());
-        let _ = self
-            .app
-            .emit("compass://updates", UpdateStatus::from(phase));
+    fn set_phase(&self, phase: Phase) {
+        self.transition(|_| Some(phase));
+    }
+
+    fn progress(&self, progress: Option<u8>) {
+        let mut published = self.published();
+        if !matches!(published.phase, Phase::Downloading(_)) || published.progress == progress {
+            return;
+        }
+        published.progress = progress;
+        published.seq += 1;
+        let snapshot = published.snapshot();
+        drop(published);
+        self.publish(snapshot, None);
+    }
+
+    fn publish(&self, snapshot: UpdateSnapshot, tray: Option<(String, bool)>) {
+        if let Some((label, enabled)) = tray {
+            let (app, item, seq) = (self.app.clone(), self.item.clone(), snapshot.seq);
+            let posted = self.app.run_on_main_thread(move || {
+                let updates = app.state::<Updates>();
+                let mut applier = updates.tray.lock().unwrap_or_else(|lock| lock.into_inner());
+                if applier.apply(seq) {
+                    let _ = item.set_text(label);
+                    let _ = item.set_enabled(enabled);
+                }
+            });
+            if let Err(error) = posted {
+                compass_log::warn(&format!("updates: cannot update the tray item: {error}"));
+            }
+        }
+        let _ = self.app.emit("compass://updates", snapshot);
     }
 
     fn updater(&self, app: &AppHandle) -> anyhow::Result<Updater> {
@@ -362,18 +648,17 @@ impl Updates {
     }
 
     fn restore(&self, app: &AppHandle) {
-        let Some(cache) = &self.cache else {
-            return;
-        };
-        if !cache.exists() {
-            return;
-        }
         let restored = (|| -> anyhow::Result<Option<Update>> {
+            let Some(cache) = self.cache.as_ref().filter(|cache| cache.exists()) else {
+                return Ok(None);
+            };
             if !self.in_app {
+                self.clear_cache();
                 return Ok(None);
             }
             let release = serde_json::from_slice(&std::fs::read(cache.join(RELEASE_FILE))?)?;
             let Some(update) = self.updater(app)?.restore_update(release)? else {
+                self.clear_cache();
                 return Ok(None);
             };
             update.verify(&std::fs::read(cache.join(SETUP_FILE))?)?;
@@ -381,14 +666,14 @@ impl Updates {
         })();
         match restored {
             Ok(Some(update)) => {
-                compass_log::info(&format!(
-                    "updates: Compass {} is downloaded",
-                    update.version
-                ));
+                compass_log::write(
+                    Severity::Info,
+                    Some(code::UPDATE_AVAILABLE),
+                    &format!("updates: Compass {} is downloaded", update.version),
+                );
                 self.set_phase(Phase::Ready(update.version.clone()));
-                self.announce(app, &update.version);
             }
-            Ok(None) => self.clear_cache(),
+            Ok(None) => self.set_phase(Phase::Idle),
             Err(error) => {
                 compass_log::write(
                     Severity::Warning,
@@ -396,19 +681,39 @@ impl Updates {
                     &format!("updates: the downloaded update is unusable, removed: {error:#}"),
                 );
                 self.clear_cache();
+                self.set_phase(Phase::Idle);
             }
         }
     }
 
-    fn check(&self, app: &AppHandle, trigger: Trigger) {
-        let Some(previous) = self.begin(Phase::Checking) else {
-            return;
+    fn check(&self, app: &AppHandle, trigger: Trigger) -> CheckOutcome {
+        let outcome = self.checked(app);
+        match notice(trigger, &outcome, self.in_app) {
+            Some(notice) => {
+                crate::shell::notify(app, notice.severity, notice.code, &notice.message)
+            }
+            None => {
+                if let CheckOutcome::Failed { message } = &outcome {
+                    compass_log::write(
+                        Severity::Warning,
+                        Some(code::UPDATE_FAILED),
+                        &format!("updates: {message}"),
+                    );
+                }
+            }
+        }
+        outcome
+    }
+
+    fn checked(&self, app: &AppHandle) -> CheckOutcome {
+        let Some(previous) = self.transition(admit_check) else {
+            return CheckOutcome::Busy;
         };
         *self.last_check.lock().unwrap() = Some(SystemTime::now());
         let checked = self
             .updater(app)
             .and_then(|updater| Ok(tauri::async_runtime::block_on(updater.check())?));
-        let update = match checked {
+        let mut update = match checked {
             Ok(Some(update)) => update,
             Ok(None) => {
                 compass_log::info("updates: Compass is up to date");
@@ -416,29 +721,24 @@ impl Updates {
                     self.clear_cache();
                 }
                 self.set_phase(Phase::Idle);
-                if trigger == Trigger::Manual {
-                    crate::shell::notify(
-                        app,
-                        Severity::Info,
-                        None,
-                        &format!(
-                            "Compass {} is the latest version.",
-                            env!("CARGO_PKG_VERSION")
-                        ),
-                    );
-                }
-                return;
+                return CheckOutcome::Latest {
+                    version: RUNNING.to_owned(),
+                };
             }
             Err(error) => {
                 self.set_phase(previous);
-                self.failed(app, trigger, &format!("Cannot check for updates: {error}"));
-                return;
+                return CheckOutcome::Failed {
+                    message: format!("Cannot check for updates: {error}"),
+                };
             }
         };
         let version = update.version.clone();
+        let found = CheckOutcome::Found {
+            version: version.clone(),
+        };
         if previous == Phase::Ready(version.clone()) {
             self.set_phase(previous);
-            return;
+            return found;
         }
         if !self.in_app {
             compass_log::write(
@@ -446,40 +746,43 @@ impl Updates {
                 Some(code::UPDATE_AVAILABLE),
                 &format!("updates: Compass {version} is available"),
             );
-            self.set_phase(Phase::Available(version.clone()));
-            self.announce(app, &version);
-            return;
+            self.set_phase(Phase::Available(version));
+            return found;
         }
         self.set_phase(Phase::Downloading(version.clone()));
-        let setup = match tauri::async_runtime::block_on(update.download(|_, _| {}, || {})) {
+        // The check's deadline is not carried into the update it returns.
+        update.timeout = Some(REQUEST_TIMEOUT);
+        let mut received = 0u64;
+        let downloaded = tauri::async_runtime::block_on(update.download(
+            |chunk, total| {
+                received = received.saturating_add(chunk as u64);
+                self.progress(percent(received, total));
+            },
+            || {},
+        ));
+        let setup = match downloaded {
             Ok(setup) => setup,
             Err(error) => {
                 self.set_phase(previous);
-                self.failed(
-                    app,
-                    trigger,
-                    &format!("Cannot download Compass {version}: {error}"),
-                );
-                return;
+                return CheckOutcome::Failed {
+                    message: format!("Cannot download Compass {version}: {error}"),
+                };
             }
         };
         if let Err(error) = self.save(&update, &setup) {
             self.clear_cache();
             self.set_phase(Phase::Idle);
-            self.failed(
-                app,
-                trigger,
-                &format!("Cannot keep the download of Compass {version}: {error:#}"),
-            );
-            return;
+            return CheckOutcome::Failed {
+                message: format!("Cannot keep the download of Compass {version}: {error:#}"),
+            };
         }
         compass_log::write(
             Severity::Info,
             Some(code::UPDATE_AVAILABLE),
             &format!("updates: Compass {version} is downloaded"),
         );
-        self.set_phase(Phase::Ready(version.clone()));
-        self.announce(app, &version);
+        self.set_phase(Phase::Ready(version));
+        found
     }
 
     fn save(&self, update: &Update, setup: &[u8]) -> anyhow::Result<()> {
@@ -512,103 +815,97 @@ impl Updates {
         }
     }
 
-    fn install(&self, app: &AppHandle, version: &str) {
-        if self.begin(Phase::Installing(version.to_owned())).is_none() {
-            return;
+    fn prepared(&self, app: &AppHandle, version: &str) -> anyhow::Result<Vec<u8>> {
+        let cache = self
+            .cache
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?;
+        let release = serde_json::from_slice(&std::fs::read(cache.join(RELEASE_FILE))?)?;
+        let update = self
+            .updater(app)?
+            .restore_update(release)?
+            .ok_or_else(|| anyhow::anyhow!("it is no longer newer than this version"))?;
+        if update.version != version {
+            anyhow::bail!("the download is of Compass {}", update.version);
         }
-        let Some(cache) = self.cache.clone() else {
-            self.set_phase(Phase::Idle);
-            return;
-        };
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.hide();
-        }
-        let prepared = (|| -> anyhow::Result<(Update, Vec<u8>)> {
-            let release = serde_json::from_slice(&std::fs::read(cache.join(RELEASE_FILE))?)?;
-            let update = self
-                .updater(app)?
-                .restore_update(release)?
-                .ok_or_else(|| anyhow::anyhow!("it is no longer newer than this version"))?;
-            let setup = std::fs::read(cache.join(SETUP_FILE))?;
-            Ok((update, setup))
-        })();
-        let (update, setup) = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.clear_cache();
-                self.set_phase(Phase::Idle);
-                self.failed(
-                    app,
-                    Trigger::Manual,
-                    &format!("Cannot install Compass {version}: {error:#}"),
-                );
-                return;
-            }
-        };
-        if let Err(error) = update.verify(&setup) {
-            self.clear_cache();
-            self.set_phase(Phase::Idle);
-            self.failed(
-                app,
-                Trigger::Manual,
-                &format!("Cannot install Compass {version}: {error}"),
-            );
-            return;
-        }
-        compass_log::info(&format!("updates: installing Compass {version}"));
-        // Not `Update::install`: it runs `cleanup_before_exit` first, and a
-        // declined UAC prompt then left a launcher with no tray icon.
-        match start_setup(version, &setup) {
-            Ok(()) => {
+        let setup = std::fs::read(cache.join(SETUP_FILE))?;
+        update.verify(&setup)?;
+        Ok(setup)
+    }
+
+    fn install(&self, app: &AppHandle, version: &str) -> InstallEnd {
+        let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        let end = run_install(&AppSteps { app, updates: self }, version, attempt);
+        match &end {
+            InstallEnd::Launched => {
                 app.cleanup_before_exit();
                 std::process::exit(0);
             }
-            Err(error) if error.raw_os_error() == Some(ACCESS_DENIED) => {
-                compass_log::info("updates: the installation was cancelled at the UAC prompt");
-                self.set_phase(Phase::Ready(version.to_owned()));
+            InstallEnd::Busy => compass_log::info(&format!(
+                "updates: Compass {version} is no longer ready to install, nothing started"
+            )),
+            InstallEnd::Declined => {
+                compass_log::info("updates: the installation was cancelled at the UAC prompt")
             }
-            Err(error) => {
-                self.set_phase(Phase::Ready(version.to_owned()));
-                self.failed(
-                    app,
-                    Trigger::Manual,
-                    &format!("Cannot install Compass {version}: {error}"),
-                );
-            }
+            InstallEnd::Before(_) | InstallEnd::After(_) => {}
         }
+        end
+    }
+}
+
+struct AppSteps<'a> {
+    app: &'a AppHandle,
+    updates: &'a Updates,
+}
+
+impl InstallSteps for AppSteps<'_> {
+    fn claim(&self, version: &str) -> bool {
+        self.updates
+            .transition(|phase| admit_install(phase, version))
+            .is_some()
     }
 
-    fn announce(&self, app: &AppHandle, version: &str) {
-        let mut announced = self.announced.lock().unwrap();
-        if announced.as_deref() == Some(version) {
-            return;
-        }
-        *announced = Some(version.to_owned());
-        drop(announced);
-        let message = if self.in_app {
-            format!(
-                "Compass {version} is ready to install. Choose \"Install Compass {version} and restart\" in the Compass tray menu."
-            )
-        } else {
-            format!(
-                "Compass {version} is available. Choose \"Download Compass {version}\" in the Compass tray menu to get its setup program."
-            )
-        };
-        crate::shell::notify(app, Severity::Info, Some(code::UPDATE_AVAILABLE), &message);
+    fn put_back(&self, phase: Phase) {
+        self.updates.set_phase(phase);
     }
 
-    fn failed(&self, app: &AppHandle, trigger: Trigger, message: &str) {
-        match trigger {
-            Trigger::Manual => {
-                crate::shell::notify(app, Severity::Error, Some(code::UPDATE_FAILED), message)
-            }
-            Trigger::Automatic => compass_log::write(
-                Severity::Warning,
-                Some(code::UPDATE_FAILED),
-                &format!("updates: {message}"),
-            ),
-        }
+    fn flush(&self, attempt: u64) -> Result<(), String> {
+        crate::shell::flush_settings(self.app, attempt)
     }
+
+    fn unseal(&self, attempt: u64) {
+        crate::shell::unseal_settings(self.app, attempt);
+    }
+
+    fn prepare(&self, version: &str) -> Result<Vec<u8>, String> {
+        self.updates.prepared(self.app, version).map_err(|error| {
+            self.updates.clear_cache();
+            format!("{error:#}")
+        })
+    }
+
+    fn hide(&self) -> Result<(), String> {
+        crate::shell::hide_for_install(self.app, HIDE_PATIENCE)
+    }
+
+    fn launching(&self, version: &str) {
+        compass_log::info(&format!("updates: installing Compass {version}"));
+        self.updates
+            .set_phase(Phase::Installing(version.to_owned()));
+    }
+
+    fn launch(&self, version: &str, setup: &[u8]) -> Result<(), LaunchFailure> {
+        // Not `Update::install`: it runs `cleanup_before_exit` first, and a
+        // declined UAC prompt then left a launcher with no tray icon.
+        start_setup(version, setup)
+    }
+}
+
+fn open_release(app: &AppHandle, version: &str) -> Result<(), String> {
+    let page = compass_service::release::release_page(version);
+    app.opener()
+        .open_url(&page, None::<&str>)
+        .map_err(|error| format!("Cannot open {page}: {error}"))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -638,41 +935,54 @@ fn setup_parameters(hidden: bool) -> String {
     parameters
 }
 
-fn start_setup(version: &str, setup: &[u8]) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
+fn start_setup(version: &str, setup: &[u8]) -> Result<(), LaunchFailure> {
     let folder =
         std::env::temp_dir().join(format!("{TEMP_PREFIX}{version}-{}", std::process::id()));
-    std::fs::create_dir_all(&folder)?;
-    let file = folder.join(format!("Compass_{version}_x64-setup.exe"));
-    std::fs::write(&file, setup)?;
+    let file = stage(&folder, version, setup).map_err(|error| {
+        let _ = std::fs::remove_dir_all(&folder);
+        LaunchFailure::Failed(format!("the setup could not be written: {error}"))
+    })?;
     let hidden =
         std::env::args().any(|argument| argument == compass_service::startup::HIDDEN_ARGUMENT);
+    let started = shell_open(&file, &setup_parameters(hidden));
+    if started.is_err() {
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    started.map_err(launch_failure)
+}
+
+fn stage(folder: &Path, version: &str, setup: &[u8]) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    let file = folder.join(format!("Compass_{version}_x64-setup.exe"));
+    std::fs::write(&file, setup)?;
+    Ok(file)
+}
+
+fn shell_open(file: &Path, parameters: &str) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
     let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let (operation, path, parameters) = (
         wide("open".as_ref()),
         wide(file.as_os_str()),
-        wide(setup_parameters(hidden).as_ref()),
+        wide(parameters.as_ref()),
     );
-    // SAFETY: the strings are NUL-terminated and outlive the call; no window
-    // or directory is passed.
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            operation.as_ptr(),
-            path.as_ptr(),
-            parameters.as_ptr(),
-            std::ptr::null(),
-            SW_SHOW,
-        )
-    } as isize;
-    if result > 32 {
-        return Ok(());
+    // SAFETY: all zeroes is a valid SHELLEXECUTEINFOW: null pointers and handles.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOASYNC;
+    info.lpVerb = operation.as_ptr();
+    info.lpFile = path.as_ptr();
+    info.lpParameters = parameters.as_ptr();
+    info.nShow = SW_SHOW;
+    // SAFETY: `info` is initialised, its strings are NUL-terminated and outlive
+    // the call; no window or directory is passed.
+    if unsafe { ShellExecuteExW(&mut info) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
-    let _ = std::fs::remove_dir_all(&folder);
-    // ShellExecuteW's codes up to 32 share their values with the Win32 errors.
-    Err(std::io::Error::from_raw_os_error(result as i32))
 }
 
 fn remove_started_setups() {
