@@ -11,7 +11,7 @@ import { CATEGORY_ID, SettingsBody, SettingsHeader } from './components/Settings
 import { installMeasuringHook } from './measure'
 import { actionTarget, announcement, emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
 import type { Notice } from './search'
-import { CATEGORIES, isOpen } from './settings'
+import { CATEGORIES, isOpen, updateAvailable } from './settings'
 import {
   changeText,
   connect,
@@ -47,6 +47,7 @@ const openRow = (index: number) => dispatch({ type: 'click', index })
 const removeChip = (index: number) => dispatch({ type: 'removeChip', index })
 const retryNow = () => dispatch({ type: 'retryNow' })
 const openSettings = () => dispatchSettings({ type: 'open' })
+const openUpdates = () => dispatchSettings({ type: 'open', page: 'updates' })
 const sendSettings = dispatchSettings
 const footerActions = {
   open: () => dispatch({ type: 'openSelected' }),
@@ -99,6 +100,11 @@ function onKeyDown(event: KeyboardEvent, input: HTMLInputElement | null, list: H
   if (event.isComposing) return
   if (isOpen(getSettings())) {
     onSettingsKey(event)
+    return
+  }
+  if (event.code === 'Comma' && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+    event.preventDefault()
+    if (!event.repeat) openSettings()
     return
   }
   const noCommand = !event.ctrlKey && !event.altKey && !event.metaKey
@@ -239,6 +245,7 @@ export default function App() {
     setFromSettings(false)
   }
   const settingsOpen = isOpen(settings)
+  const update = updateAvailable(settings.updates)
   const [seenSettings, setSeenSettings] = useState(settingsOpen)
   if (settingsOpen !== seenSettings) {
     setSeenSettings(settingsOpen)
@@ -279,7 +286,14 @@ export default function App() {
         <>
           {below?.view === 'alert' && (
             <div className={`${motion('alert-in')} flex min-h-0 flex-1 flex-col`} inert={closing} onMouseDown={keepFocus}>
-              <AlertView code={below.fatal.code} message={below.fatal.message} onRetry={retryNow} onSettings={openSettings} />
+              <AlertView
+                code={below.fatal.code}
+                message={below.fatal.message}
+                onRetry={retryNow}
+                onSettings={openSettings}
+                update={update}
+                onUpdate={openUpdates}
+              />
             </div>
           )}
           {below?.view === 'results' && (
@@ -296,7 +310,13 @@ export default function App() {
                 onHover={hoverRow}
                 onOpen={openRow}
               />
-              <Footer onSettings={openSettings} actions={footerActions} canAct={below.canAct} />
+              <Footer
+                onSettings={openSettings}
+                update={update}
+                onUpdate={openUpdates}
+                actions={footerActions}
+                canAct={below.canAct}
+              />
             </div>
           )}
           <div role="status" className="sr-only">

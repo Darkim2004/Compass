@@ -1,9 +1,18 @@
 import { useEffect, useRef } from 'react'
-import { CATEGORIES, DEFAULT_HOTKEY, TITLES, fieldError, unsaved, updateText } from '../settings'
+import {
+  CATEGORIES,
+  DEFAULT_HOTKEY,
+  TITLES,
+  categoryError,
+  clearFeedback,
+  logsFeedback,
+  rowFeedback,
+  updateControl,
+} from '../settings'
 import type { Page, SettingsEvent, SettingsState, SubPage } from '../settings'
 import type { ServiceState } from '../search'
-import type { Field, Theme } from '../types'
-import { HotkeyField, LinkButton, Segmented, SettingRow, Stepper, Switch, TextButton } from './controls'
+import type { Theme } from '../types'
+import { FeedbackLines, HotkeyField, LinkButton, Segmented, SettingRow, Stepper, Switch, TextButton } from './controls'
 import { Icon } from './icons'
 import type { IconName } from './icons'
 import { LogoPlace } from './Logo'
@@ -63,30 +72,35 @@ function Tile({ page }: { page: SubPage }) {
 function MainPage({ state, send }: { state: SettingsState; send: Send }) {
   return (
     <nav aria-label="Settings categories" className="flex flex-col py-2">
-      {CATEGORIES.map((page, index) => (
-        <button
-          key={page}
-          id={CATEGORY_ID(page)}
-          type="button"
-          onClick={() => send({ type: 'navigate', page })}
-          onMouseMove={() => send({ type: 'hover', index })}
-          onFocus={() => send({ type: 'hover', index })}
-          className={`squircle mx-2 flex h-12 items-center gap-2 pr-3 pl-2 text-left outline-none [--r:8px] ${index === state.selected ? 'bg-selection' : ''}`}
-        >
-          <Tile page={page} />
-          <span className="flex min-w-0 flex-1 flex-col pl-1">
-            <span className="text-[14px] text-text">{TITLES[page]}</span>
-            <span className="truncate text-[12px] text-faint">{CATEGORY[page].summary}</span>
-          </span>
-          <Icon name="chevronRight" className="shrink-0 text-faint" />
-        </button>
-      ))}
+      {CATEGORIES.map((page, index) => {
+        const flagged = categoryError(state, page)
+        return (
+          <button
+            key={page}
+            id={CATEGORY_ID(page)}
+            type="button"
+            onClick={() => send({ type: 'navigate', page })}
+            onMouseMove={() => send({ type: 'hover', index })}
+            onFocus={() => send({ type: 'hover', index })}
+            className={`squircle mx-2 flex h-12 items-center gap-2 pr-3 pl-2 text-left outline-none [--r:8px] ${index === state.selected ? 'bg-selection' : ''}`}
+          >
+            <Tile page={page} />
+            <span className="flex min-w-0 flex-1 flex-col pl-1">
+              <span className="text-[14px] text-text">{TITLES[page]}</span>
+              <span className="truncate text-[12px] text-faint">{CATEGORY[page].summary}</span>
+            </span>
+            {flagged && (
+              <>
+                <Icon name="circleAlert" className="category-flag shrink-0 text-error" />
+                <span className="sr-only">, needs attention</span>
+              </>
+            )}
+            <Icon name="chevronRight" className="shrink-0 text-faint" />
+          </button>
+        )
+      })}
     </nav>
   )
-}
-
-function notSaved(state: SettingsState, field: Field): string | null {
-  return fieldError(state, field) ?? (unsaved(state, field) ? 'Not saved yet' : null)
 }
 
 function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
@@ -99,7 +113,7 @@ function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
         id="hotkey"
         label="Hotkey"
         description="Shows and hides Compass from anywhere. Backspace restores Alt+Space."
-        error={view.hotkey_error}
+        feedback={rowFeedback(state, 'hotkey')}
       >
         <HotkeyField
           hotkey={settings.hotkey}
@@ -107,11 +121,12 @@ function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
           onRecord={(on) => send({ type: 'record', on })}
           onHotkey={(hotkey) => send({ type: 'chord', hotkey })}
           onReset={() => send({ type: 'chord', hotkey: DEFAULT_HOTKEY })}
+          onOrphan={(hotkey, virtualKey) => send({ type: 'orphan', hotkey, virtualKey })}
           labelledBy="hotkey-label"
           describedBy="hotkey-description"
         />
       </SettingRow>
-      <SettingRow id="theme" label="Theme" error={notSaved(state, 'theme')}>
+      <SettingRow id="theme" label="Theme" feedback={rowFeedback(state, 'theme')}>
         <Segmented
           value={settings.theme}
           options={THEMES}
@@ -124,7 +139,7 @@ function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
           id="autostart"
           label="Start at login"
           description="Opens hidden in the tray when you sign in."
-          error={notSaved(state, 'autostart')}
+          feedback={rowFeedback(state, 'autostart')}
         >
           <Switch
             checked={settings.autostart}
@@ -148,7 +163,7 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
         id="limit"
         label="Results per search"
         description="From 1 to 200."
-        error={notSaved(state, 'limit')}
+        feedback={rowFeedback(state, 'limit')}
       >
         <Stepper
           value={settings.limit}
@@ -163,7 +178,7 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
         id="fuzzy"
         label="Typo tolerance"
         description="Finds names despite typos in 3 or more typed characters."
-        error={notSaved(state, 'fuzzy')}
+        feedback={rowFeedback(state, 'fuzzy')}
       >
         <Switch
           checked={settings.fuzzy}
@@ -176,7 +191,7 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
         id="history"
         label="Remember filter values"
         description="Suggests the :type, :kind and :in values you use most."
-        error={notSaved(state, 'history')}
+        feedback={rowFeedback(state, 'history')}
       >
         <Switch
           checked={settings.history}
@@ -185,9 +200,19 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
           describedBy="history-description"
         />
       </SettingRow>
-      <SettingRow id="clear" label="Remembered values" description="Forget every value remembered so far.">
-        <TextButton disabled={!view.settings.history} onClick={() => send({ type: 'clearHistory' })}>
-          Clear history
+      <SettingRow
+        id="clear"
+        label="Remembered values"
+        description="Forget every value remembered so far."
+        feedback={clearFeedback(state)}
+      >
+        <TextButton
+          tone="danger"
+          disabled={!view.settings.history}
+          busy={state.cleared?.pending ? 'Clearing the history' : null}
+          onClick={() => send({ type: 'clearHistory', now: performance.now() })}
+        >
+          {state.confirm !== null ? 'Click again to clear' : 'Clear history'}
         </TextButton>
       </SettingRow>
     </>
@@ -197,25 +222,31 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
 function UpdatesPage({ state, send, service }: { state: SettingsState; send: Send; service: ServiceState }) {
   const view = state.view
   if (view === null) return null
-  const busy = state.updates.state !== 'idle'
+  const control = updateControl(state)
+  const act = () => send(control.action === 'install' ? { type: 'install' } : { type: 'checkUpdates' })
   return (
     <>
       <SettingRow
         id="updates"
         label="Check for updates automatically"
-        description={view.installed ? 'A minute after start, then daily.' : 'Only an installed copy checks by itself.'}
-        error={notSaved(state, 'updates')}
+        description={view.installed ? 'A minute after start, then daily.' : null}
+        feedback={rowFeedback(state, 'updates')}
       >
         <Switch
           checked={view.settings.updates}
           onChange={(on) => send({ type: 'edit', edit: { field: 'updates', value: on } })}
           labelledBy="updates-label"
-          describedBy="updates-description"
+          describedBy={view.installed ? 'updates-description' : undefined}
         />
       </SettingRow>
-      <SettingRow id="check" label="Updates" description={updateText(state.updates)}>
-        <TextButton disabled={busy} onClick={() => send({ type: 'checkUpdates' })}>
-          Check now
+      <SettingRow
+        id="check"
+        label="Updates"
+        feedback={control.feedback}
+        progress={state.updates.state === 'downloading' ? control.progress : undefined}
+      >
+        <TextButton busy={control.busy} onClick={act}>
+          {control.label}
         </TextButton>
       </SettingRow>
       <SettingRow id="version" label="Version">
@@ -227,6 +258,9 @@ function UpdatesPage({ state, send, service }: { state: SettingsState; send: Sen
       <div className="flex gap-4 px-5 pt-3">
         <LinkButton onClick={() => send({ type: 'openFile' })}>Open settings file</LinkButton>
         <LinkButton onClick={() => send({ type: 'openLogs' })}>Open log folder</LinkButton>
+      </div>
+      <div className="flex flex-col px-5 pt-1">
+        <FeedbackLines feedback={logsFeedback(state)} />
       </div>
     </>
   )
