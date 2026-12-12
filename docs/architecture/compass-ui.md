@@ -27,9 +27,16 @@ TypeScript and Tailwind v4, in the system's WebView2.
   module.
 - `settings.rs` reads `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`,
   `limit`, `autostart`, `fuzzy`, `history`, `updates`), creates it with defaults when missing, takes
-  the default for a missing or invalid field and returns a problem text for the
-  notification. `limit` is 1 to 200 (`MAX_LIMIT`: the list is plain DOM, not
-  virtualized); a larger value becomes 200 and is reported. `fuzzy` (default
+  the default for a missing or invalid field and returns what is wrong as a
+  `FileProblem` (the file cannot be read, is not valid JSON, has invalid
+  fields, or is missing and cannot be created). Its `Display` is the words
+  Settings shows; `notice` is the start's notification, the same words plus
+  "; using the defaults" when the whole file is ignored (user decision
+  2026-12-12, issue #159; the path is only in the log's `settings read
+  from` line). The editor words its own reads through the same type, so the
+  start and a later read of the same file say the same thing. `limit` is 1
+  to 200 (`MAX_LIMIT`: the list is plain DOM, not virtualized); a larger
+  value becomes 200 and is reported. `fuzzy` (default
   true) is typo tolerance for plain query text of 3 characters or more.
   `history` (default true) turns the history of used flag values on
   (`history.rs`); off, nothing is read or recorded and the history file is
@@ -129,7 +136,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     open or hide retries it). A missing file is left alone: an editor may
     be between deleting the file and renaming its new copy in, and the next
     commit, open or hide recreates it. An unreadable file or invalid JSON
-    keeps everything in effect and records the problem. A readable file
+    keeps everything in effect and records the problem, which only its
+    notification (below) logs, not each pass. A readable file
     becomes `configured`, its hotkey is adopted (`adopt_configured_hotkey`)
     and its fields applied as a commit does, without the write. Each problem
     the reload brings that was not there before (the file's `problem`, the
@@ -196,14 +204,16 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `warnings` is what took effect with a problem: `Host::apply` returns
     `Ok(Some(warning))` (the history that loaded empty from an unreadable
     file), which is logged and kept until an apply of the field returns
-    `Ok(None)`. `Start { errors, warnings, hotkey }` is what the start found
-    and gives the editor: the autostart sync's failure as an error of
+    `Ok(None)`. `Start { file, errors, warnings, hotkey }` is what the start
+    found and gives the editor: the autostart sync's failure as an error of
     `Autostart` and the history's load problem as a warning of `History`
     (`shell.rs` `setup`; if the settings thread cannot start, they go into
-    the start notification instead, so nothing is lost), and the configured
-    hotkey's `Refusal`, which the start notification has already told:
-    `Editor::new` begins with `hotkey_error` set from it, so the settings
-    watch's first reload, sent at every start, finds nothing new to notify.
+    the start notification instead, so nothing is lost), and two things the
+    start notification has already told, the settings file's `FileProblem`
+    and the configured hotkey's `Refusal`: `Editor::new` begins with
+    `problem` and `hotkey_error` set from them, so the settings watch's first
+    reload, sent at every start, notifies only what changed in the file
+    since the start read it.
     `apply_configured` skips a field only when it is unchanged and has no
     error, so an error from the start is tried again at the next open,
     commit, hide or reload, like an apply that failed from the page, and an
@@ -752,7 +762,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     command (the settings must work with the service down), as do Ctrl+, and
     the update button beside each gear;
   - what the start finds is told where it belongs (`setup`). Notifications
-    remain for the settings file's problem, the hotkey fallback or no
+    remain for the settings file's problem (also given to the editor, so the
+    watch's first reload does not tell it again), the hotkey fallback or no
     hotkey, searching unavailable and the settings unavailable. The history's
     load problem and the autostart sync's failure go to the editor as
     `Start` and show on their rows ([the editor](#rust-modules)); if the

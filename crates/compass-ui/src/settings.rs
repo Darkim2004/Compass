@@ -140,28 +140,62 @@ impl Patch {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileProblem {
+    Unreadable(String),
+    Invalid(String),
+    Fields(String),
+    Uncreatable(String),
+}
+
+impl FileProblem {
+    pub fn notice(&self) -> String {
+        match self {
+            FileProblem::Unreadable(_) | FileProblem::Invalid(_) => {
+                format!("{self}; using the defaults")
+            }
+            FileProblem::Fields(_) | FileProblem::Uncreatable(_) => self.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for FileProblem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FileProblem::Unreadable(error) => {
+                write!(formatter, "Cannot read the settings file: {error}")
+            }
+            FileProblem::Invalid(error) => {
+                write!(formatter, "The settings file is not valid: {error}")
+            }
+            FileProblem::Fields(problems) => write!(formatter, "In the settings file: {problems}"),
+            FileProblem::Uncreatable(error) => {
+                write!(formatter, "Cannot create the settings file: {error}")
+            }
+        }
+    }
+}
+
 pub fn path(app_data: &Path) -> PathBuf {
     app_data.join("Compass").join("ui-settings.json")
 }
 
-pub fn load(path: &Path) -> (Settings, Option<String>) {
+pub fn load(path: &Path) -> (Settings, Option<FileProblem>) {
     match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text).unwrap_or_else(|problem| {
-            (
-                Settings::default(),
-                Some(format!("{}: {problem}; using the defaults", path.display())),
-            )
-        }),
+        Ok(text) => match parse(&text) {
+            Ok((settings, problems)) => (settings, problems.map(FileProblem::Fields)),
+            Err(error) => (Settings::default(), Some(FileProblem::Invalid(error))),
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let settings = Settings::default();
             let problem = write(path, &settings)
                 .err()
-                .map(|error| format!("cannot create {}: {error:#}", path.display()));
+                .map(|error| FileProblem::Uncreatable(format!("{error:#}")));
             (settings, problem)
         }
         Err(error) => (
             Settings::default(),
-            Some(format!("cannot read {}: {error}", path.display())),
+            Some(FileProblem::Unreadable(error.to_string())),
         ),
     }
 }

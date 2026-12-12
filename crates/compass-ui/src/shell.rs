@@ -181,9 +181,12 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         .map(std::path::PathBuf::from)
         .map_or_else(|| app.path().config_dir(), Ok)?;
     let file = settings::path(&app_data);
-    let (settings, settings_problem) = settings::load(&file);
+    let (settings, file_problem) = settings::load(&file);
     compass_log::info(&format!("settings read from {}", file.display()));
-    let mut notices: Vec<String> = settings_problem.into_iter().collect();
+    let mut notices: Vec<String> = file_problem
+        .iter()
+        .map(|problem| problem.notice())
+        .collect();
     app.manage(SettingsFile {
         path: file.clone(),
         saved: Mutex::new(settings.clone()),
@@ -200,7 +203,10 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         fuzzy: settings.fuzzy,
     }));
     app.manage(Arc::clone(&options));
-    let mut start = Start::default();
+    let mut start = Start {
+        file: file_problem,
+        ..Start::default()
+    };
     let (bar, history_problem) = Bar::start(Arc::clone(&options), settings.history);
     app.manage(bar);
     if let Some(problem) = history_problem {

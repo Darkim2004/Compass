@@ -1,4 +1,4 @@
-use super::{parse_onto, Edit, Field, Patch, Settings, Theme};
+use super::{parse_onto, Edit, Field, FileProblem, Patch, Settings, Theme};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -75,6 +75,7 @@ pub fn start_notice(configured: &str, refusal: &Refusal, active: Option<&str>) -
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Start {
+    pub file: Option<FileProblem>,
     pub errors: BTreeMap<Field, String>,
     pub warnings: BTreeMap<Field, String>,
     pub hotkey: Option<Refusal>,
@@ -165,7 +166,7 @@ impl Editor {
             revision: 0,
             cleanup: Vec::new(),
             capturing: Vec::new(),
-            problem: None,
+            problem: start.file.map(|problem| problem.to_string()),
             errors: start.errors,
             warnings: start.warnings,
             hotkey_error: None,
@@ -240,10 +241,7 @@ impl Editor {
                 self.adopt_configured_hotkey(host);
                 self.apply_configured(host);
             }
-            Base::Unreadable(problem) => {
-                compass_log::warn(&format!("settings: {problem}"));
-                self.problem = Some(problem);
-            }
+            Base::Unreadable(problem) => self.problem = Some(problem),
         }
         for message in self.reported() {
             if !before.contains(&message) {
@@ -402,15 +400,15 @@ impl Editor {
     fn base(&mut self, host: &mut impl Host) -> Base {
         match host.read() {
             Ok(Some(text)) => match parse_onto(&text, &self.configured) {
-                Ok((settings, problem)) => {
+                Ok((settings, problems)) => {
                     self.problem =
-                        problem.map(|problem| format!("In the settings file: {problem}"));
+                        problems.map(|problems| FileProblem::Fields(problems).to_string());
                     Base::Readable {
                         settings,
                         missing: false,
                     }
                 }
-                Err(error) => Base::Unreadable(format!("The settings file is not valid: {error}")),
+                Err(error) => Base::Unreadable(FileProblem::Invalid(error).to_string()),
             },
             Ok(None) => {
                 self.problem = None;
@@ -419,7 +417,7 @@ impl Editor {
                     missing: true,
                 }
             }
-            Err(error) => Base::Unreadable(format!("Cannot read the settings file: {error}")),
+            Err(error) => Base::Unreadable(FileProblem::Unreadable(error).to_string()),
         }
     }
 
