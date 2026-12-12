@@ -25,7 +25,8 @@ pub trait Host {
     fn preview_theme(&mut self, theme: Theme);
     fn shortcut(&self, hotkey: &str) -> Result<u32, String>;
     fn same_key(&self, hotkey: &str, other: &str) -> bool;
-    fn register(&mut self, hotkey: &str) -> Result<(), String>;
+    fn same_chord(&self, hotkey: &str, other: &str) -> bool;
+    fn register(&mut self, hotkey: &str) -> Result<(), Refusal>;
     fn unregister(&mut self, hotkey: &str) -> Result<(), String>;
     fn probe(&mut self, hotkey: &str, virtual_key: u32) -> Probe;
     fn publish(&mut self, hotkey: &str);
@@ -39,10 +40,44 @@ pub enum Probe {
     Failed(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Taken(String),
+    Failed(String),
+}
+
+impl Refusal {
+    pub fn detail(&self) -> &str {
+        match self {
+            Refusal::Taken(detail) | Refusal::Failed(detail) => detail,
+        }
+    }
+}
+
+pub fn refused(hotkey: &str, refusal: &Refusal) -> String {
+    let hotkey = match hotkey.trim() {
+        "" => "The configured shortcut",
+        hotkey => hotkey,
+    };
+    match refusal {
+        Refusal::Taken(_) => format!("{hotkey} is used by another program"),
+        Refusal::Failed(_) => format!("{hotkey} couldn't be registered"),
+    }
+}
+
+pub fn start_notice(configured: &str, refusal: &Refusal, active: Option<&str>) -> String {
+    let reason = refused(configured, refusal);
+    match active {
+        Some(active) => format!("{reason}; {active} is active."),
+        None => format!("{reason}; open Compass from its tray icon."),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Start {
     pub errors: BTreeMap<Field, String>,
     pub warnings: BTreeMap<Field, String>,
+    pub hotkey: Option<Refusal>,
 }
 
 impl Start {
@@ -118,7 +153,8 @@ enum Base {
 
 impl Editor {
     pub fn new(settings: Settings, active: Option<String>, installed: bool, start: Start) -> Self {
-        Self {
+        let refusal = start.hotkey;
+        let mut editor = Self {
             applied: settings.clone(),
             configured: settings,
             active,
@@ -136,7 +172,12 @@ impl Editor {
             hotkey_refused: None,
             sealed: None,
             installed,
+        };
+        if let Some(refusal) = refusal {
+            let configured = editor.configured.hotkey.trim().to_owned();
+            editor.hotkey_error = Some(editor.unavailable(&configured, &refusal));
         }
+        editor
     }
 
     pub fn open(&mut self, host: &mut impl Host) -> View {
@@ -449,14 +490,11 @@ impl Editor {
 
     fn adopt_configured_hotkey(&mut self, host: &mut impl Host) {
         let configured = self.configured.hotkey.trim().to_owned();
-        let wanted = match host.shortcut(&configured) {
-            Ok(id) => id,
-            Err(error) => {
-                self.hotkey_error = Some(self.unavailable(&configured, &error));
-                return;
-            }
-        };
-        if self.active_id(host) == Some(wanted) {
+        if let Err(error) = host.shortcut(&configured) {
+            self.refuse_configured(&configured, Refusal::Failed(error));
+            return;
+        }
+        if self.holds(host, &configured) {
             self.hotkey_error = None;
             return;
         }
@@ -465,21 +503,31 @@ impl Editor {
                 self.replace_active(host, configured);
                 self.hotkey_error = None;
             }
-            Err(error) => self.hotkey_error = Some(self.unavailable(&configured, &error)),
+            Err(refusal) => self.refuse_configured(&configured, refusal),
         }
+    }
+
+    fn refuse_configured(&mut self, configured: &str, refusal: Refusal) {
+        let message = self.unavailable(configured, &refusal);
+        if self.hotkey_error.as_ref() != Some(&message) {
+            compass_log::warn(&format!(
+                "settings: cannot register {configured}: {}",
+                refusal.detail()
+            ));
+        }
+        self.hotkey_error = Some(message);
     }
 
     fn change_hotkey(&mut self, host: &mut impl Host, hotkey: &str) {
         let wanted = match host.shortcut(hotkey) {
             Ok(id) => id,
             Err(error) => {
-                self.hotkey_refused = Some(format!(
-                    "{hotkey} is not a shortcut Compass can use: {error}"
-                ));
+                compass_log::warn(&format!("settings: cannot register {hotkey}: {error}"));
+                self.hotkey_refused = Some(format!("{hotkey} couldn't be registered."));
                 return;
             }
         };
-        let already = self.active_id(host) == Some(wanted);
+        let already = self.holds(host, hotkey);
         let mut base = match self.base(host) {
             Base::Readable { settings, .. } => settings,
             Base::Unreadable(problem) => {
@@ -488,8 +536,12 @@ impl Editor {
             }
         };
         if !already {
-            if let Err(error) = host.register(hotkey) {
-                self.hotkey_refused = Some(format!("{hotkey} is not available: {error}"));
+            if let Err(refusal) = host.register(hotkey) {
+                compass_log::warn(&format!(
+                    "settings: cannot register {hotkey}: {}",
+                    refusal.detail()
+                ));
+                self.hotkey_refused = Some(format!("{}.", refused(hotkey, &refusal)));
                 return;
             }
         }
@@ -540,8 +592,9 @@ impl Editor {
             }
             match host.register(chord) {
                 Ok(()) => self.capturing.push(chord.to_owned()),
-                Err(error) => compass_log::info(&format!(
-                    "settings: {chord} cannot be recorded while it is taken: {error}"
+                Err(refusal) => compass_log::info(&format!(
+                    "settings: {chord} cannot be recorded while it is taken: {}",
+                    refusal.detail()
                 )),
             }
         }
@@ -574,10 +627,17 @@ impl Editor {
             .and_then(|active| host.shortcut(active).ok())
     }
 
-    fn unavailable(&self, configured: &str, error: &str) -> String {
+    fn holds(&self, host: &impl Host, hotkey: &str) -> bool {
+        self.active
+            .as_deref()
+            .is_some_and(|active| host.same_chord(active, hotkey))
+    }
+
+    fn unavailable(&self, configured: &str, refusal: &Refusal) -> String {
+        let reason = refused(configured, refusal);
         match &self.active {
-            Some(active) => format!("{configured} is not available ({error}); {active} is active."),
-            None => format!("{configured} is not available ({error}); no shortcut is active."),
+            Some(active) => format!("{reason}; {active} is active."),
+            None => format!("{reason}; no shortcut is active."),
         }
     }
 }

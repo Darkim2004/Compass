@@ -10,11 +10,49 @@ fn the_modifiers_are_those_global_hotkey_registers() {
 }
 
 #[test]
-fn enter_and_the_keypad_enter_are_one_key() {
+fn keys_global_hotkey_registers_as_one_virtual_key_are_one_key() {
     assert!(same_key(Code::Enter, Code::NumpadEnter));
+    assert!(same_key(Code::KeyE, Code::NumpadEqual));
+    assert!(same_key(Code::Pause, Code::MediaPause));
     assert!(same_key(Code::F9, Code::F9));
     assert!(!same_key(Code::F9, Code::F10));
     assert!(!same_key(Code::Numpad1, Code::End));
+}
+
+#[test]
+fn a_chord_is_the_same_only_with_the_same_modifiers_and_virtual_key() {
+    let same = |left: &str, right: &str| {
+        same_chord(
+            &parse_shortcut(left).unwrap(),
+            &parse_shortcut(right).unwrap(),
+        )
+    };
+    assert!(same("Ctrl+Enter", "Ctrl+NumpadEnter"));
+    assert!(same("Ctrl+E", "Ctrl+NumpadEqual"));
+    assert!(same("Win+Pause", "Win+MediaPause"));
+    assert!(same("Alt+Ctrl+K", "Ctrl+Alt+K"));
+    assert!(!same("Ctrl+Enter", "Ctrl+Shift+NumpadEnter"));
+    assert!(!same("Ctrl+E", "Alt+E"));
+}
+
+#[test]
+fn only_global_hotkeys_already_registered_error_is_taken() {
+    let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::F9);
+    let taken = ShortcutError::from(global_hotkey::Error::AlreadyRegistered(shortcut));
+    assert!(matches!(refusal(&taken), Refusal::Taken(_)), "{taken}");
+    for error in [
+        ShortcutError::from(global_hotkey::Error::FailedToRegister(
+            "Unknown VKCode for F25".into(),
+        )),
+        ShortcutError::from(global_hotkey::Error::OsError(
+            std::io::Error::from_raw_os_error(5),
+        )),
+        ShortcutError::Tauri(tauri::Error::Io(std::io::Error::other(
+            "HotKey already registered: HotKey { .. }",
+        ))),
+    ] {
+        assert!(matches!(refusal(&error), Refusal::Failed(_)), "{error}");
+    }
 }
 
 #[test]

@@ -12,6 +12,7 @@ struct Fake {
     previews: Vec<Theme>,
     registered: Vec<String>,
     register_fails: Vec<String>,
+    register_breaks: Vec<String>,
     unregister_fails: Vec<String>,
     published: Vec<String>,
     notes: Vec<String>,
@@ -30,8 +31,20 @@ fn key_of(hotkey: &str) -> String {
         .to_ascii_lowercase()
     {
         key if key == "numpadenter" => "enter".into(),
+        key if key == "numpadequal" => "e".into(),
+        key if key == "mediapause" => "pause".into(),
         key => key,
     }
+}
+
+fn chord(hotkey: &str) -> (Vec<String>, String) {
+    let mut modifiers: Vec<String> = hotkey
+        .split('+')
+        .map(|part| part.trim().to_ascii_lowercase())
+        .collect();
+    modifiers.pop();
+    modifiers.sort();
+    (modifiers, key_of(hotkey))
 }
 
 fn identity(hotkey: &str) -> Result<u32, String> {
@@ -90,6 +103,10 @@ impl Host for Fake {
         key_of(hotkey) == key_of(other)
     }
 
+    fn same_chord(&self, hotkey: &str, other: &str) -> bool {
+        chord(hotkey) == chord(other)
+    }
+
     fn probe(&mut self, hotkey: &str, virtual_key: u32) -> Probe {
         self.probed.push((hotkey.to_owned(), virtual_key));
         if self.probe_fails {
@@ -105,16 +122,23 @@ impl Host for Fake {
         }
     }
 
-    fn register(&mut self, hotkey: &str) -> Result<(), String> {
+    fn register(&mut self, hotkey: &str) -> Result<(), Refusal> {
         if self.register_fails.iter().any(|taken| taken == hotkey) {
-            return Err("taken".into());
+            return Err(Refusal::Taken(
+                "HotKey already registered: HotKey { .. }".into(),
+            ));
+        }
+        if self.register_breaks.iter().any(|broken| broken == hotkey) {
+            return Err(Refusal::Failed("Access is denied. (os error 5)".into()));
         }
         if self
             .registered
             .iter()
-            .any(|held| identity(held) == identity(hotkey))
+            .any(|held| self.same_chord(held, hotkey))
         {
-            return Err("already registered".into());
+            return Err(Refusal::Taken(
+                "HotKey already registered: HotKey { .. }".into(),
+            ));
         }
         self.registered.push(hotkey.to_owned());
         Ok(())
@@ -346,11 +370,24 @@ fn a_refused_hotkey_keeps_the_old_one() {
     host.register_fails = vec!["Ctrl+K".into()];
     let session = editor.open(&mut host).session;
     let view = editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
-    assert!(view.hotkey_refused.unwrap().contains("not available"));
+    assert_eq!(
+        view.hotkey_refused.as_deref(),
+        Some("Ctrl+K is used by another program.")
+    );
     assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
     assert_eq!(stored(&host).hotkey, "Alt+Space");
     let view = editor.set_hotkey(&mut host, session, "Ctrl+bad").unwrap();
-    assert!(view.hotkey_refused.unwrap().contains("not a shortcut"));
+    assert_eq!(
+        view.hotkey_refused.as_deref(),
+        Some("Ctrl+bad couldn't be registered.")
+    );
+    host.register_breaks = vec!["Ctrl+L".into()];
+    let view = editor.set_hotkey(&mut host, session, "Ctrl+L").unwrap();
+    assert_eq!(
+        view.hotkey_refused.as_deref(),
+        Some("Ctrl+L couldn't be registered.")
+    );
+    assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
 }
 
 #[test]
@@ -582,7 +619,10 @@ fn a_reload_tells_a_new_problem_once_and_applies_nothing_of_it() {
     editor.reload(&mut host);
     editor.reload(&mut host);
     assert_eq!(host.notes.len(), 3);
-    assert!(host.notes[2].contains("Ctrl+K is not available"));
+    assert_eq!(
+        host.notes[2],
+        "Ctrl+K is used by another program; Alt+Space is active."
+    );
     assert!(host.applied.is_empty());
     assert_eq!(host.registered, ["Alt+Space"]);
     assert_eq!(host.writes, 0);
@@ -741,10 +781,10 @@ fn a_refused_hotkey_is_said_until_the_page_moves_on_and_the_configured_one_stays
     assert!(view.hotkey_error.is_some());
     assert_eq!(view.hotkey_refused, None);
     let view = editor.set_hotkey(&mut host, session, "Ctrl+J").unwrap();
-    assert!(view
-        .hotkey_refused
-        .unwrap()
-        .contains("Ctrl+J is not available"));
+    assert_eq!(
+        view.hotkey_refused.as_deref(),
+        Some("Ctrl+J is used by another program.")
+    );
     assert!(view.hotkey_error.is_some());
     let view = editor.commit(&mut host, session).unwrap();
     assert_eq!(view.hotkey_refused, None, "cleared by the commit");
@@ -885,4 +925,166 @@ fn a_release_outside_the_latest_open_session_says_nothing() {
     editor.close(&mut host, session);
     assert_eq!(editor.taken(&mut host, session, "Ctrl+Alt+F9", 0x78), None);
     assert!(host.probed.is_empty());
+}
+
+fn holding(active: Option<&str>) -> (Editor, Fake) {
+    let settings = Settings {
+        hotkey: active.unwrap_or("Ctrl+K").to_owned(),
+        ..Settings::default()
+    };
+    let host = Fake {
+        file: Some(serde_json::to_string(&settings).unwrap()),
+        registered: active.iter().map(|hotkey| hotkey.to_string()).collect(),
+        ..Fake::default()
+    };
+    let editor = Editor::new(settings, active.map(str::to_owned), true, Start::default());
+    (editor, host)
+}
+
+#[test]
+fn a_configured_hotkey_that_cannot_be_registered_is_said_without_the_librarys_text() {
+    let (mut editor, mut host) = started();
+    host.file = Some(r#"{ "hotkey": "Ctrl+K" }"#.into());
+    host.register_breaks = vec!["Ctrl+K".into()];
+    editor.reload(&mut host);
+    assert_eq!(
+        host.notes,
+        ["Ctrl+K couldn't be registered; Alt+Space is active."]
+    );
+
+    host.file = Some(r#"{ "hotkey": "Ctrl+bad" }"#.into());
+    editor.reload(&mut host);
+    assert_eq!(
+        host.notes[1],
+        "Ctrl+bad couldn't be registered; Alt+Space is active."
+    );
+
+    let (mut editor, mut host) = holding(None);
+    host.register_fails = vec!["Ctrl+K".into()];
+    let view = editor.open(&mut host);
+    assert_eq!(
+        view.hotkey_error.as_deref(),
+        Some("Ctrl+K is used by another program; no shortcut is active.")
+    );
+    assert!(!view.hotkey_error.unwrap().contains("HotKey"));
+}
+
+#[test]
+fn a_hand_edit_to_the_same_native_chord_keeps_the_registration_in_effect() {
+    for (active, edited) in [
+        ("Ctrl+Enter", "Ctrl+NumpadEnter"),
+        ("Ctrl+E", "Ctrl+NumpadEqual"),
+        ("Ctrl+Pause", "Ctrl+MediaPause"),
+    ] {
+        let (mut editor, mut host) = holding(Some(active));
+        host.file = Some(format!(r#"{{ "hotkey": "{edited}" }}"#));
+        editor.reload(&mut host);
+        let view = editor.view();
+        assert_eq!(view.hotkey_error, None, "{edited}");
+        assert_eq!(view.active_hotkey.as_deref(), Some(active));
+        assert_eq!(host.registered, [active]);
+        assert!(
+            host.published.is_empty() && host.notes.is_empty(),
+            "{edited}"
+        );
+    }
+}
+
+#[test]
+fn a_hand_edit_to_the_same_key_with_other_modifiers_is_registered() {
+    let (mut editor, mut host) = holding(Some("Ctrl+Enter"));
+    host.file = Some(r#"{ "hotkey": "Ctrl+Shift+NumpadEnter" }"#.into());
+    editor.reload(&mut host);
+    let view = editor.view();
+    assert_eq!(view.hotkey_error, None);
+    assert_eq!(
+        view.active_hotkey.as_deref(),
+        Some("Ctrl+Shift+NumpadEnter")
+    );
+    assert_eq!(host.registered, ["Ctrl+Shift+NumpadEnter"]);
+}
+
+#[test]
+fn recording_the_same_native_chord_saves_it_and_keeps_the_registration() {
+    let (mut editor, mut host) = holding(Some("Ctrl+Enter"));
+    let session = editor.open(&mut host).session;
+    let view = editor
+        .set_hotkey(&mut host, session, "Ctrl+NumpadEnter")
+        .unwrap();
+    assert_eq!((view.hotkey_refused, view.hotkey_error), (None, None));
+    assert_eq!(view.active_hotkey.as_deref(), Some("Ctrl+Enter"));
+    assert_eq!(host.registered, ["Ctrl+Enter"]);
+    assert!(host.published.is_empty());
+    assert_eq!(stored(&host).hotkey, "Ctrl+NumpadEnter");
+}
+
+#[test]
+fn the_hotkey_the_start_reported_is_not_notified_again_by_the_watchs_first_reload() {
+    let settings = Settings {
+        hotkey: "Ctrl+K".into(),
+        ..Settings::default()
+    };
+    let mut host = Fake {
+        file: Some(serde_json::to_string(&settings).unwrap()),
+        registered: vec!["Alt+Space".into()],
+        register_fails: vec!["Ctrl+K".into(), "Ctrl+J".into()],
+        ..Fake::default()
+    };
+    let start = Start {
+        hotkey: Some(Refusal::Taken(
+            "HotKey already registered: HotKey { .. }".into(),
+        )),
+        ..Start::default()
+    };
+    let mut editor = Editor::new(settings, Some("Alt+Space".into()), true, start);
+    assert_eq!(
+        editor.view().hotkey_error.as_deref(),
+        Some("Ctrl+K is used by another program; Alt+Space is active.")
+    );
+    editor.reload(&mut host);
+    assert!(host.notes.is_empty(), "{:?}", host.notes);
+
+    host.file = Some(r#"{ "hotkey": "Ctrl+J" }"#.into());
+    editor.reload(&mut host);
+    assert_eq!(
+        host.notes,
+        ["Ctrl+J is used by another program; Alt+Space is active."]
+    );
+}
+
+#[test]
+fn the_start_notice_names_the_reason_and_what_is_active() {
+    let taken = Refusal::Taken("HotKey already registered: HotKey { .. }".into());
+    let failed = Refusal::Failed("Access is denied. (os error 5)".into());
+    assert_eq!(
+        start_notice("Ctrl+Alt+F9", &taken, Some("Ctrl+Alt+Space")),
+        "Ctrl+Alt+F9 is used by another program; Ctrl+Alt+Space is active."
+    );
+    assert_eq!(
+        start_notice("Ctrl+Alt+F9", &failed, Some("Ctrl+Alt+Space")),
+        "Ctrl+Alt+F9 couldn't be registered; Ctrl+Alt+Space is active."
+    );
+    assert_eq!(
+        start_notice("Ctrl+Alt+F9", &taken, None),
+        "Ctrl+Alt+F9 is used by another program; open Compass from its tray icon."
+    );
+    assert_eq!(
+        start_notice("  ", &failed, Some("Win+Alt+Space")),
+        "The configured shortcut couldn't be registered; Win+Alt+Space is active."
+    );
+}
+
+#[test]
+fn an_empty_configured_hotkey_is_named_the_configured_shortcut() {
+    for empty in ["", "   "] {
+        let (mut editor, mut host) = started();
+        host.file = Some(format!(r#"{{ "hotkey": "{empty}" }}"#));
+        editor.reload(&mut host);
+        assert_eq!(
+            host.notes,
+            ["The configured shortcut couldn't be registered; Alt+Space is active."],
+            "{empty:?}"
+        );
+        assert_eq!(host.registered, ["Alt+Space"]);
+    }
 }

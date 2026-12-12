@@ -1,7 +1,8 @@
 use super::commands::Bar;
 use super::preferences::{on_hotkey, parse_shortcut, HotkeyGate, SettingsWorker, TrayItems};
 use super::window::{hide_window, show};
-use super::{notify, SettingsFile};
+use super::{notify, probe, SettingsFile};
+use crate::settings::editor::Refusal;
 use crate::settings::{self, Settings};
 use crate::update::Updates;
 use compass_core::condition::code;
@@ -12,25 +13,40 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use tauri_plugin_opener::OpenerExt;
 
-pub(super) fn register_hotkey(app: &AppHandle, configured: &str) -> (Option<String>, Vec<String>) {
-    let mut failures = Vec::new();
-    for candidate in settings::hotkey_candidates(configured) {
-        let shortcut = match parse_shortcut(&candidate) {
-            Ok(shortcut) => shortcut,
-            Err(error) => {
-                failures.push(format!("{candidate}: {error}"));
-                continue;
-            }
-        };
-        match app.global_shortcut().on_shortcut(shortcut, on_hotkey) {
-            Ok(()) => {
+pub(super) fn register_hotkey(
+    app: &AppHandle,
+    configured: &str,
+) -> (Option<String>, Option<Refusal>) {
+    let mut configured_refusal = None;
+    for (index, candidate) in settings::hotkey_candidates(configured)
+        .into_iter()
+        .enumerate()
+    {
+        let registered = parse_shortcut(&candidate)
+            .map_err(Refusal::Failed)
+            .and_then(|shortcut| {
+                app.global_shortcut()
+                    .on_shortcut(shortcut, on_hotkey)
+                    .map(|()| shortcut)
+                    .map_err(|error| probe::refusal(&error))
+            });
+        match registered {
+            Ok(shortcut) => {
                 app.state::<HotkeyGate>().accept(shortcut.id(), &candidate);
-                return (Some(candidate), failures);
+                return (Some(candidate), configured_refusal);
             }
-            Err(error) => failures.push(format!("{candidate}: {error}")),
+            Err(refusal) => {
+                compass_log::warn(&format!(
+                    "hotkey {candidate} cannot be registered: {}",
+                    refusal.detail()
+                ));
+                if index == 0 {
+                    configured_refusal = Some(refusal);
+                }
+            }
         }
     }
-    (None, failures)
+    (None, configured_refusal)
 }
 
 pub(super) fn tray(

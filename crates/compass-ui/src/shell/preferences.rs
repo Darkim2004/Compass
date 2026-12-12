@@ -5,7 +5,9 @@ use super::{notify, probe, Appearance, SettingsFile};
 use crate::actions;
 use crate::catalog::watch::{self, Timing, Watched};
 use crate::search::LiveOptions;
-use crate::settings::editor::{Editor, Host, Probe, RecordAnswer, RecordedHotkey, Start, View};
+use crate::settings::editor::{
+    Editor, Host, Probe, RecordAnswer, RecordedHotkey, Refusal, Start, View,
+};
 use crate::settings::{self, Edit, Field, Settings, Theme};
 use crate::update::{CheckOutcome, UpdateSnapshot, Updates};
 use compass_core::condition::code;
@@ -204,6 +206,13 @@ impl Host for ShellHost {
         }
     }
 
+    fn same_chord(&self, hotkey: &str, other: &str) -> bool {
+        match (parse_shortcut(hotkey), parse_shortcut(other)) {
+            (Ok(hotkey), Ok(other)) => probe::same_chord(&hotkey, &other),
+            _ => false,
+        }
+    }
+
     fn probe(&mut self, hotkey: &str, virtual_key: u32) -> Probe {
         match parse_shortcut(hotkey) {
             Ok(shortcut) => probe::probe(&shortcut, virtual_key),
@@ -211,12 +220,12 @@ impl Host for ShellHost {
         }
     }
 
-    fn register(&mut self, hotkey: &str) -> Result<(), String> {
-        let shortcut = parse_shortcut(hotkey)?;
+    fn register(&mut self, hotkey: &str) -> Result<(), Refusal> {
+        let shortcut = parse_shortcut(hotkey).map_err(Refusal::Failed)?;
         self.app
             .global_shortcut()
             .on_shortcut(shortcut, on_hotkey)
-            .map_err(|error| error.to_string())
+            .map_err(|error| probe::refusal(&error))
     }
 
     fn unregister(&mut self, hotkey: &str) -> Result<(), String> {

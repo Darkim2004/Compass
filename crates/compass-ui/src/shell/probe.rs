@@ -1,5 +1,5 @@
-use crate::settings::editor::Probe;
-use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+use crate::settings::editor::{Probe, Refusal};
+use tauri_plugin_global_shortcut::{Code, Error as ShortcutError, Modifiers, Shortcut};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_HOTKEY_ALREADY_REGISTERED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
@@ -7,6 +7,22 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 const PROBE_ID: i32 = 0xB155;
+const ALREADY_REGISTERED: &str = "HotKey already registered: ";
+
+pub(super) fn refusal(error: &ShortcutError) -> Refusal {
+    let detail = error.to_string();
+    match error {
+        // The plugin passes global-hotkey's AlreadyRegistered on as its text only.
+        ShortcutError::GlobalHotkey(text) if text.starts_with(ALREADY_REGISTERED) => {
+            Refusal::Taken(detail)
+        }
+        _ => Refusal::Failed(detail),
+    }
+}
+
+pub(super) fn same_chord(left: &Shortcut, right: &Shortcut) -> bool {
+    modifier_flags(left.mods) == modifier_flags(right.mods) && same_key(left.key, right.key)
+}
 
 pub(super) fn probe(shortcut: &Shortcut, virtual_key: u32) -> Probe {
     let modifiers = modifier_flags(shortcut.mods) | MOD_NOREPEAT;
@@ -44,6 +60,8 @@ pub(super) fn same_key(left: Code, right: Code) -> bool {
 fn one_virtual_key(code: Code) -> Code {
     match code {
         Code::NumpadEnter => Code::Enter,
+        Code::NumpadEqual => Code::KeyE,
+        Code::MediaPause => Code::Pause,
         other => other,
     }
 }

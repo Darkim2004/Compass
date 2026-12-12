@@ -697,6 +697,7 @@ dependencies = [
  "compass-core",
  "compass-log",
  "compass-service",
+ "global-hotkey",
  "minisign-verify",
  "png",
  "quick-xml",
