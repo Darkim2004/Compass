@@ -93,6 +93,25 @@ TypeScript and Tailwind v4, in the system's WebView2.
     lists it in `unsaved` ("Not saved yet" on the page); when it happens
     after a hide, a notification says so and the theme preview returns to the
     applied theme.
+  - A failure to read or save the file (`Failure`: `Read`, the file's
+    problem, or `Write`, "Not saved: ...") is reported once while it lasts
+    (issue #163). `failure_told` is the one last told: by the start's
+    notification, by a reload's, or by `report`. `report` (after `sync`'s
+    `save`) notifies it when edits are pending and Settings is closed (each
+    failed hide, close or trailing edit is a new attempt to leave Settings,
+    so each is told, and that notification is its log line); otherwise it
+    logs it through `Host::warn` only when it differs from `failure_told`.
+    `problem` cannot serve: it is what the view shows, and any readable read
+    (a hotkey change's, a reload with the file missing) rewrites it without
+    the failure being over. A `Read` mark ends when the file is read again;
+    a `Write` mark only when a save gets through or a hotkey change writes.
+    `recreate` and `flush` return the failure when the action fails, and
+    their caller reports it in the action's words (one notification, not the
+    generic one as well; user decision 2026-12-12) and then calls `told`; an
+    action that succeeds although its save failed (`flush` with nothing
+    pending, a file another process recreated) is reported by the editor.
+    The flush's reply channel is a rendezvous, so a caller that has timed out
+    makes the send fail and the failure stays untold.
   - Sessions: `open` starts one (`latest` plus one). `edit`, `commit` and
     `set_hotkey` carry theirs and are refused for any session but `latest`
     (the command answers `stale`, logged). A hide commits `pending` and
@@ -228,9 +247,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
     again; only autostart's apply can fail today.
   - Sealing, for an installation from the page ([`update.rs`](#rust-modules)):
     an edit accepted after the settings were saved would be lost at the
-    exit. `flush(attempt)` runs `sync` and, when nothing is left pending,
-    seals the editor with the attempt's id; when the file cannot be written
-    it answers the reason and seals nothing. While sealed, `edit` and
+    exit. `flush(attempt)` saves and, when nothing is left pending,
+    seals the editor with the attempt's id (a save that failed with nothing
+    pending is only reported, see above); when edits stay pending it answers
+    the reason (the `Failure`, which the installation reports) and seals
+    nothing. While sealed, `edit` and
     `set_hotkey` are refused (logged, answered as stale), `record` on is
     answered false and `taken` is ignored, until `unseal(attempt)` with the
     same id: an older attempt's unseal never opens a newer one's seal.
@@ -761,7 +782,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     window and asks the settings thread (`OpenFile`, queued behind the
     hide's commit) to recreate the file if it was deleted
     (`Editor::recreate`, the settings in effect with the page's edits) and
-    open it, with a notification on failure. The settings thread is the
+    open it, with a notification on failure ("Cannot recreate <path>: ...",
+    the failure's only report). The settings thread is the
     only writer of the file while it runs: a second writer would race it on
     the same temporary file. Only when that thread could not start does the
     tray recreate the file itself, from the settings read at start

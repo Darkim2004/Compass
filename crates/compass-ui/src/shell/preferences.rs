@@ -329,7 +329,8 @@ impl SettingsWorker {
     }
 
     pub(super) fn flush(&self, attempt: u64) -> Result<(), String> {
-        let (reply, answer) = mpsc::sync_channel(1);
+        // A rendezvous: the worker's send succeeds only if this call is still waiting.
+        let (reply, answer) = mpsc::sync_channel(0);
         if !self.send(Message::Flush(attempt, reply)) {
             return Err("the settings are unavailable".into());
         }
@@ -421,7 +422,13 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
             let _ = reply.send(editor.set_hotkey(host, session, &hotkey));
         }
         Message::Flush(attempt, reply) => {
-            let _ = reply.send(editor.flush(host, attempt));
+            let flushed = editor.flush(host, attempt);
+            let delivered = reply
+                .send(flushed.clone().map_err(|failure| failure.to_string()))
+                .is_ok();
+            if let (true, Err(failure)) = (delivered, flushed) {
+                editor.told(failure);
+            }
         }
         Message::Unseal(attempt) => editor.unseal(attempt),
         Message::Hide => {
@@ -431,12 +438,15 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
         Message::Reload => editor.reload(host),
         Message::OpenFile => match editor.recreate(host) {
             Ok(()) => open_settings_path(&app, &host.path),
-            Err(error) => notify(
-                &app,
-                Severity::Error,
-                Some(code::ACTION_FAILED),
-                &format!("Cannot recreate {}: {error}", host.path.display()),
-            ),
+            Err(failure) => {
+                notify(
+                    &app,
+                    Severity::Error,
+                    Some(code::ACTION_FAILED),
+                    &format!("Cannot recreate {}: {failure}", host.path.display()),
+                );
+                editor.told(failure);
+            }
         },
     }
 }
