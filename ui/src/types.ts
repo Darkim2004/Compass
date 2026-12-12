@@ -2,14 +2,16 @@ import type { SearchReply } from './bindings'
 
 export type {
   Appearance,
+  CheckOutcome,
   Condition,
   Edit,
   Entry,
   Field,
-  FieldError,
+  FieldNote,
   FlagView,
   ForcedTheme,
   ParseView,
+  RecordAnswer,
   RecordedHotkey,
   SearchReply,
   ServiceProbe,
@@ -17,6 +19,7 @@ export type {
   SettingsView,
   Severity,
   Theme,
+  UpdateSnapshot,
   UpdateStatus,
   WindowView,
 } from './bindings'

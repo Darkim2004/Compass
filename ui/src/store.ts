@@ -174,34 +174,80 @@ function runSettings(effect: SettingsEffect): void {
     case 'record': {
       const { attempt } = effect
       inOrder(() => api.settingsRecord(effect.session, effect.on, attempt))
-        .then((allowed) => dispatchSettings({ type: 'recordAnswer', attempt, allowed }))
+        .then((answer) => dispatchSettings({ type: 'recordAnswer', attempt, allowed: answer.recording, view: answer.view }))
         .catch(settingsFailed)
       return
     }
+    case 'taken':
+      inOrder(() => api.settingsTaken(effect.session, effect.hotkey, effect.virtualKey))
+        .then((view) => {
+          if (view !== null) dispatchSettings({ type: 'view', view })
+        })
+        .catch(api.warnOnce)
+      return
+    case 'refreshView':
+      inOrder(() => api.settingsView(effect.session))
+        .then((view) => {
+          if (view !== null) dispatchSettings({ type: 'view', view })
+        })
+        .catch(api.warnOnce)
+      return
     case 'setHotkey':
       inOrder(() => api.settingsSetHotkey(effect.session, effect.hotkey))
         .then((view) => dispatchSettings({ type: 'view', view }))
         .catch(settingsFailed)
       return
-    case 'clearHistory':
-      api.clearHistory()
+    case 'startConfirm': {
+      const { until } = effect
+      window.setTimeout(() => dispatchSettings({ type: 'confirmExpired', until }), effect.ms)
       return
-    case 'checkUpdates':
-      api.checkUpdates()
-      return
-    case 'updateStatus':
+    }
+    case 'clearHistory': {
+      const { id } = effect
       api
-        .updateStatus()
-        .then((status) => dispatchSettings({ type: 'updates', status }))
-        .catch(api.warnOnce)
+        .clearHistory()
+        .then(() => dispatchSettings({ type: 'cleared', id, error: null }))
+        .catch((error: unknown) => dispatchSettings({ type: 'cleared', id, error: api.errorMessage(error) }))
+      return
+    }
+    case 'checkUpdates': {
+      const { id } = effect
+      api
+        .checkUpdates()
+        .then((outcome) => dispatchSettings({ type: 'checked', id, outcome }))
+        .catch((error: unknown) =>
+          dispatchSettings({ type: 'checked', id, outcome: { outcome: 'failed', message: api.errorMessage(error) } }),
+        )
+      return
+    }
+    case 'install': {
+      const { id, version } = effect
+      inOrder(() => api.installUpdate(version))
+        .then(() => dispatchSettings({ type: 'installed', id, error: null }))
+        .catch((error: unknown) => dispatchSettings({ type: 'installed', id, error: api.errorMessage(error) }))
+      return
+    }
+    case 'updateStatus':
+      askUpdateStatus()
       return
     case 'openFile':
       api.openSettingsFile()
       return
-    case 'openLogs':
-      api.openLogFolder().catch(settingsFailed)
+    case 'openLogs': {
+      const { visit } = effect
+      api
+        .openLogFolder()
+        .catch((error: unknown) => dispatchSettings({ type: 'logsFailed', visit, message: api.errorMessage(error) }))
       return
+    }
   }
+}
+
+function askUpdateStatus(): void {
+  api
+    .updateStatus()
+    .then((snapshot) => dispatchSettings({ type: 'updates', snapshot }))
+    .catch(api.warnOnce)
 }
 
 function syncRetry(): void {
@@ -234,7 +280,7 @@ function syncSettle(): void {
 }
 
 export function connect(onAppearance: (appearance: api.Appearance) => void): () => void {
-  const detach = api.subscribe({
+  const { detach, ready } = api.subscribe({
     appearance: onAppearance,
     shown: () => dispatch({ type: 'shown' }),
     hidden: () => {
@@ -244,9 +290,11 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
     results: (reply) => dispatch({ type: 'reply', reply }),
     service: (probe) => dispatch({ type: 'service', probe }),
     options: (generation) => dispatch({ type: 'optionsChanged', generation }),
-    updates: (status) => dispatchSettings({ type: 'updates', status }),
+    updates: (snapshot) => dispatchSettings({ type: 'updates', snapshot }),
     hotkeyRecorded: (recorded) => dispatchSettings({ type: 'delivered', recorded }),
   })
+  // Asked once every listener is in place, so nothing published meanwhile is lost.
+  void ready.then(askUpdateStatus)
   api.appearance().then(onAppearance).catch(api.warnOnce)
   syncView()
   return detach
