@@ -35,6 +35,21 @@ pub fn default_path() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("Compass").join("ui-history.json"))
 }
 
+pub fn clear(live: Option<&mut History>, file: Option<&std::path::Path>) -> std::io::Result<()> {
+    match (live, file) {
+        (Some(history), _) => history.clear(),
+        (None, Some(file)) => delete(file),
+        (None, None) => Ok(()),
+    }
+}
+
+fn delete(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 fn identity(key: &str, value: &str) -> String {
     if key == PATH_KEY {
         path_identity_key(value)
@@ -75,7 +90,7 @@ impl History {
             ),
             Err(problem) => {
                 let problem = format!(
-                    "{}: {problem}; starting with an empty history",
+                    "The history couldn't be read, so it starts empty: {}: {problem}",
                     path.display()
                 );
                 (
@@ -145,14 +160,11 @@ impl History {
     }
 
     pub fn clear(&mut self) -> std::io::Result<()> {
-        self.values.clear();
-        let Some(path) = &self.path else {
-            return Ok(());
-        };
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+        if let Some(path) = &self.path {
+            delete(path)?;
         }
+        self.values.clear();
+        Ok(())
     }
 
     fn save(&self) -> std::io::Result<()> {

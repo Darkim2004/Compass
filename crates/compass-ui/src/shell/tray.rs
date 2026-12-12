@@ -74,7 +74,10 @@ pub(super) fn tray(
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show(app),
             "settings" => open_settings(app),
-            "clear_history" => app.state::<Bar>().clear_history(),
+            "clear_history" => {
+                // A failure is logged; the tray has nowhere to show it.
+                let _ = app.state::<Bar>().clear_history();
+            }
             "update" => Updates::choose(app),
             "quit" => app.exit(0),
             _ => {}
@@ -148,8 +151,8 @@ pub(super) fn autostart(on: bool) -> Result<(), String> {
         .map_err(|error| format!("cannot change autostart at login: {error:#}"))
 }
 
-pub(super) fn sync_autostart(settings: &Settings, notices: &mut Vec<String>) {
-    notices.extend(autostart(settings.autostart).err());
+pub(super) fn sync_autostart(settings: &Settings) -> Option<String> {
+    autostart(settings.autostart).err()
 }
 
 pub(super) fn open_settings(app: &AppHandle) {

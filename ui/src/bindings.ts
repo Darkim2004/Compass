@@ -29,10 +29,16 @@ export type Field = "hotkey" | "theme" | "limit" | "autostart" | "fuzzy" | "hist
 
 export type Edit = { "field": "theme", "value": Theme } | { "field": "limit", "value": number } | { "field": "autostart", "value": boolean } | { "field": "fuzzy", "value": boolean } | { "field": "history", "value": boolean } | { "field": "updates", "value": boolean };
 
-export type FieldError = { field: Field, message: string, };
+export type FieldNote = { field: Field, message: string, };
 
-export type SettingsView = { session: number, revision: number, settings: Settings, active_hotkey: string | null, hotkey_error: string | null, unsaved: Array<Field>, errors: Array<FieldError>, problem: string | null, installed: boolean, version: string, };
+export type SettingsView = { session: number, revision: number, settings: Settings, active_hotkey: string | null, hotkey_error: string | null, hotkey_refused: string | null, unsaved: Array<Field>, errors: Array<FieldNote>, warnings: Array<FieldNote>, problem: string | null, installed: boolean, version: string, };
 
 export type RecordedHotkey = { session: number, attempt: number, hotkey: string, };
 
-export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "downloading", "version": string } | { "state": "ready", "version": string } | { "state": "available", "version": string } | { "state": "installing", "version": string };
+export type RecordAnswer = { recording: boolean, view: SettingsView | null, };
+
+export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "downloading", version: string, progress: number | null, } | { "state": "ready", version: string, } | { "state": "available", version: string, } | { "state": "installing", version: string, };
+
+export type UpdateSnapshot = { seq: number, status: UpdateStatus, };
+
+export type CheckOutcome = { "outcome": "latest", version: string, } | { "outcome": "found", version: string, } | { "outcome": "failed", message: string, } | { "outcome": "busy" };

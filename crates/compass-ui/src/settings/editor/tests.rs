@@ -15,6 +15,23 @@ struct Fake {
     unregister_fails: Vec<String>,
     published: Vec<String>,
     notes: Vec<String>,
+    warn_on: Vec<Field>,
+    taken: Vec<String>,
+    probe_fails: bool,
+    probed: Vec<(String, u32)>,
+}
+
+fn key_of(hotkey: &str) -> String {
+    match hotkey
+        .rsplit('+')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+    {
+        key if key == "numpadenter" => "enter".into(),
+        key => key,
+    }
 }
 
 fn identity(hotkey: &str) -> Result<u32, String> {
@@ -53,12 +70,12 @@ impl Host for Fake {
         Ok(())
     }
 
-    fn apply(&mut self, field: Field, _settings: &Settings) -> Result<(), String> {
+    fn apply(&mut self, field: Field, _settings: &Settings) -> Result<Option<String>, String> {
         if self.apply_fails.contains(&field) {
             return Err("refused".into());
         }
         self.applied.push(field);
-        Ok(())
+        Ok(self.warn_on.contains(&field).then(|| "loaded empty".into()))
     }
 
     fn preview_theme(&mut self, theme: Theme) {
@@ -67,6 +84,25 @@ impl Host for Fake {
 
     fn shortcut(&self, hotkey: &str) -> Result<u32, String> {
         identity(hotkey)
+    }
+
+    fn same_key(&self, hotkey: &str, other: &str) -> bool {
+        key_of(hotkey) == key_of(other)
+    }
+
+    fn probe(&mut self, hotkey: &str, virtual_key: u32) -> Probe {
+        self.probed.push((hotkey.to_owned(), virtual_key));
+        if self.probe_fails {
+            Probe::Failed("no thread".into())
+        } else if self
+            .taken
+            .iter()
+            .any(|taken| identity(taken) == identity(hotkey))
+        {
+            Probe::Taken
+        } else {
+            Probe::Free
+        }
     }
 
     fn register(&mut self, hotkey: &str) -> Result<(), String> {
@@ -113,7 +149,12 @@ fn started() -> (Editor, Fake) {
         ..Fake::default()
     };
     (
-        Editor::new(settings.clone(), Some(settings.hotkey), true),
+        Editor::new(
+            settings.clone(),
+            Some(settings.hotkey),
+            true,
+            Start::default(),
+        ),
         host,
     )
 }
@@ -305,11 +346,11 @@ fn a_refused_hotkey_keeps_the_old_one() {
     host.register_fails = vec!["Ctrl+K".into()];
     let session = editor.open(&mut host).session;
     let view = editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
-    assert!(view.hotkey_error.unwrap().contains("not available"));
+    assert!(view.hotkey_refused.unwrap().contains("not available"));
     assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
     assert_eq!(stored(&host).hotkey, "Alt+Space");
     let view = editor.set_hotkey(&mut host, session, "Ctrl+bad").unwrap();
-    assert!(view.hotkey_error.unwrap().contains("not a shortcut"));
+    assert!(view.hotkey_refused.unwrap().contains("not a shortcut"));
 }
 
 #[test]
@@ -318,7 +359,7 @@ fn a_hotkey_that_cannot_be_saved_is_released_or_kept_for_cleanup() {
     let session = editor.open(&mut host).session;
     host.write_fails = true;
     let view = editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
-    assert!(view.hotkey_error.unwrap().contains("cannot save"));
+    assert!(view.hotkey_refused.unwrap().contains("cannot save"));
     assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
     assert_eq!(host.registered, ["Alt+Space"]);
     host.unregister_fails = vec!["Ctrl+J".into()];
@@ -609,4 +650,239 @@ fn recording_the_shortcut_the_file_already_names_writes_nothing() {
         "a read-only file is no error for a no-op"
     );
     assert_eq!(host.writes, 0);
+}
+
+#[test]
+fn a_problem_from_the_start_is_retried_and_settled_by_a_later_apply() {
+    let settings = Settings::default();
+    let mut host = Fake {
+        file: Some(serde_json::to_string(&settings).unwrap()),
+        registered: vec![settings.hotkey.clone()],
+        apply_fails: vec![Field::Autostart],
+        ..Fake::default()
+    };
+    let mut start = Start::default();
+    start
+        .errors
+        .insert(Field::Autostart, "at login: denied".into());
+    start.warnings.insert(Field::History, "loaded empty".into());
+    let mut editor = Editor::new(settings.clone(), Some(settings.hotkey), true, start);
+    let view = editor.open(&mut host);
+    assert_eq!(
+        view.errors,
+        [FieldNote {
+            field: Field::Autostart,
+            message: "refused".into()
+        }],
+        "retried at the open"
+    );
+    assert_eq!(view.warnings[0].field, Field::History);
+    host.apply_fails.clear();
+    let view = editor.commit(&mut host, view.session).unwrap();
+    assert!(view.errors.is_empty());
+    assert_eq!(host.applied, [Field::Autostart]);
+    assert_eq!(
+        view.warnings.len(),
+        1,
+        "kept until history is applied again"
+    );
+    editor
+        .edit(&mut host, view.session, Edit::History(false))
+        .unwrap();
+    let view = editor.commit(&mut host, view.session).unwrap();
+    assert!(view.warnings.is_empty());
+}
+
+#[test]
+fn a_field_applied_with_a_warning_keeps_it_until_applied_without_one() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    host.warn_on = vec![Field::History];
+    editor
+        .edit(&mut host, session, Edit::History(false))
+        .unwrap();
+    let view = editor.commit(&mut host, session).unwrap();
+    assert_eq!(
+        view.warnings,
+        [FieldNote {
+            field: Field::History,
+            message: "loaded empty".into()
+        }]
+    );
+    assert!(view.errors.is_empty());
+    host.warn_on.clear();
+    editor
+        .edit(&mut host, session, Edit::History(true))
+        .unwrap();
+    assert!(editor
+        .commit(&mut host, session)
+        .unwrap()
+        .warnings
+        .is_empty());
+}
+
+#[test]
+fn a_hand_edit_applied_with_a_warning_notifies_it_once() {
+    let (mut editor, mut host) = started();
+    host.warn_on = vec![Field::History];
+    host.file = Some(r#"{ "history": false }"#.into());
+    editor.reload(&mut host);
+    editor.reload(&mut host);
+    assert_eq!(host.notes, ["loaded empty"]);
+}
+
+#[test]
+fn a_refused_hotkey_is_said_until_the_page_moves_on_and_the_configured_one_stays_flagged() {
+    let (mut editor, mut host) = started();
+    host.file = Some(r#"{ "hotkey": "Ctrl+K" }"#.into());
+    host.register_fails = vec!["Ctrl+K".into(), "Ctrl+J".into()];
+    let view = editor.open(&mut host);
+    let session = view.session;
+    assert!(view.hotkey_error.is_some());
+    assert_eq!(view.hotkey_refused, None);
+    let view = editor.set_hotkey(&mut host, session, "Ctrl+J").unwrap();
+    assert!(view
+        .hotkey_refused
+        .unwrap()
+        .contains("Ctrl+J is not available"));
+    assert!(view.hotkey_error.is_some());
+    let view = editor.commit(&mut host, session).unwrap();
+    assert_eq!(view.hotkey_refused, None, "cleared by the commit");
+    assert!(
+        view.hotkey_error.is_some(),
+        "the configured one still is not in effect"
+    );
+
+    editor.set_hotkey(&mut host, session, "Ctrl+J").unwrap();
+    assert_eq!(editor.record(&mut host, session, true), Some(true));
+    assert_eq!(editor.view().hotkey_refused, None, "cleared by a recording");
+
+    editor.set_hotkey(&mut host, session, "Ctrl+J").unwrap();
+    let view = editor.set_hotkey(&mut host, session, "Ctrl+L").unwrap();
+    assert_eq!((view.hotkey_refused, view.hotkey_error), (None, None));
+}
+
+#[test]
+fn a_flush_saves_and_seals_until_its_own_attempt_unseals() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    editor.flush(&mut host, 1).unwrap();
+    assert_eq!(stored(&host).limit, 25);
+    assert_eq!(host.applied, [Field::Limit]);
+    assert_eq!(editor.edit(&mut host, session, Edit::Limit(30)), None);
+    assert_eq!(editor.set_hotkey(&mut host, session, "Ctrl+K"), None);
+    assert_eq!(editor.record(&mut host, session, true), Some(false));
+    assert_eq!(host.registered, ["Alt+Space"]);
+    editor.unseal(2);
+    assert_eq!(editor.edit(&mut host, session, Edit::Limit(30)), None);
+    editor.unseal(1);
+    assert!(editor.edit(&mut host, session, Edit::Limit(30)).is_some());
+
+    editor.flush(&mut host, 2).unwrap();
+    editor.unseal(1);
+    assert_eq!(
+        editor.edit(&mut host, session, Edit::Limit(35)),
+        None,
+        "an older attempt's unseal leaves a newer seal"
+    );
+    editor.unseal(2);
+    assert!(editor.edit(&mut host, session, Edit::Limit(35)).is_some());
+}
+
+#[test]
+fn a_flush_that_cannot_save_seals_nothing() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    host.write_fails = true;
+    assert!(editor
+        .flush(&mut host, 1)
+        .unwrap_err()
+        .contains("disk full"));
+    let view = editor.edit(&mut host, session, Edit::Limit(30)).unwrap();
+    assert_eq!(view.unsaved, [Field::Limit]);
+}
+
+#[test]
+fn the_current_view_is_given_only_for_the_open_latest_session() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.edit(&mut host, session, Edit::Limit(25)).unwrap();
+    host.write_fails = true;
+    assert!(editor.flush(&mut host, 1).is_err());
+    let view = editor.current(session).unwrap();
+    assert_eq!(
+        view.unsaved,
+        [Field::Limit],
+        "the failed save's marker reaches the page"
+    );
+    assert!(editor.current(session + 1).is_none());
+    editor.close(&mut host, session);
+    assert!(editor.current(session).is_none());
+}
+
+#[test]
+fn a_combination_another_program_holds_is_named_and_recording_goes_on() {
+    let (mut editor, mut host) = started();
+    host.taken = vec!["Ctrl+Alt+F9".into()];
+    let session = editor.open(&mut host).session;
+    assert_eq!(editor.record(&mut host, session, true), Some(true));
+    let captured = host.registered.clone();
+    let view = editor
+        .taken(&mut host, session, "Ctrl+Alt+F9", 0x78)
+        .unwrap();
+    assert_eq!(
+        view.hotkey_refused.as_deref(),
+        Some("Ctrl+Alt+F9 is already used by another program or by Windows.")
+    );
+    assert_eq!(host.probed, [("Ctrl+Alt+F9".to_owned(), 0x78)]);
+    assert_eq!(host.registered, captured, "the captured chords stay held");
+    assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
+    assert_eq!(editor.record(&mut host, session, false), Some(false));
+    assert_eq!(editor.record(&mut host, session, true), Some(true));
+    assert_eq!(editor.view().hotkey_refused, None);
+}
+
+#[test]
+fn a_free_combination_a_failed_probe_and_a_key_compass_holds_say_nothing() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor.record(&mut host, session, true).unwrap();
+    assert_eq!(editor.taken(&mut host, session, "Ctrl+Alt+F9", 0x78), None);
+    host.probe_fails = true;
+    assert_eq!(editor.taken(&mut host, session, "Ctrl+Alt+F9", 0x78), None);
+    host.probe_fails = false;
+    host.taken = vec!["Ctrl+Space".into(), "Ctrl+Shift+NumpadEnter".into()];
+    let probes = host.probed.len();
+    assert_eq!(editor.taken(&mut host, session, "Ctrl+Space", 0x20), None);
+    editor.set_hotkey(&mut host, session, "Ctrl+Enter").unwrap();
+    assert_eq!(
+        editor.taken(&mut host, session, "Ctrl+Shift+NumpadEnter", 0x0D),
+        None,
+        "Enter and the keypad's Enter are one key"
+    );
+    assert_eq!(
+        host.probed.len(),
+        probes,
+        "a key Compass holds is not probed"
+    );
+    assert_eq!(editor.view().hotkey_refused, None);
+}
+
+#[test]
+fn a_release_outside_the_latest_open_session_says_nothing() {
+    let (mut editor, mut host) = started();
+    host.taken = vec!["Ctrl+Alt+F9".into()];
+    let session = editor.open(&mut host).session;
+    assert_eq!(
+        editor.taken(&mut host, session + 1, "Ctrl+Alt+F9", 0x78),
+        None
+    );
+    editor.flush(&mut host, 1).unwrap();
+    assert_eq!(editor.taken(&mut host, session, "Ctrl+Alt+F9", 0x78), None);
+    editor.unseal(1);
+    editor.close(&mut host, session);
+    assert_eq!(editor.taken(&mut host, session, "Ctrl+Alt+F9", 0x78), None);
+    assert!(host.probed.is_empty());
 }
