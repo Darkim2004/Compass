@@ -138,7 +138,7 @@ a small store runs what it asks for, and the components only draw.
 - `settings.ts` is the settings view's machine (issue #23), beside
   `search.ts` and alike in kind: `stepSettings(state, event)` returns the new
   state and effects, with no React, Tauri or DOM import, and
-  `scripts/check-settings.ts` drives it through 23 scenarios under plain
+  `scripts/check-settings.ts` drives it through 43 scenarios under plain
   Node. It holds no draft: Rust does ([the editor](compass-ui.md#rust-modules)),
   so ordering is decided natively, and the page draws the `SettingsView`
   each command returns.
@@ -149,15 +149,26 @@ a small store runs what it asks for, and the components only draw.
     (the count of `open`s sent, the last being the one the page waits for), the `session` and
     `revision` of the last view taken and that `view`, the `selected`
     category of the main page, the `recording` of the hotkey, the
-    `updates` status, the `failure` of a command, and `signals` (`closed` and
-    `entered`) for the components.
-  - Events: `open`, `opened` (the first view) and `openFailed`, `view`,
-    `failed`, `stale`, `navigate`, `back`, `move`, `hover`, `activate`,
-    `edit`, `record`, `recordAnswer`, `chord`, `delivered`, `hidden`,
-    `updates`, and the plain actions `clearHistory`, `checkUpdates`,
-    `openFile` and `openLogs`. Effects: `open` (with its `request`, which
-    its answer carries back; it also asks `updateStatus`), `edit`, `commit`,
-    `close`, `record`, `setHotkey` and the actions. Every effect that has a
+    `updates` status with the `updatesSeq` of the snapshot it came from, the
+    `failure` of a command, and `signals` (`closed` and `entered`) for the
+    components. The actions that have an answer keep it in a slot of their
+    own: `check` (the Check now in flight or answered), `install`,
+    `cleared` (Clear history) and `logs` (Open log folder's failure), each
+    with the `visit` (`entered`) it was started in, an `id` from the one
+    counter `actions` where the answer must be told from a later action's,
+    and `pending`; `confirm` is Clear history's armed second click.
+  - Events: `open` (with an optional `page`, which the update button uses
+    to open on `updates`), `opened` (the first view) and `openFailed`,
+    `view`, `failed`, `stale`, `navigate`, `back`, `move`, `hover`,
+    `activate`, `edit`, `record`, `recordAnswer` (with the view Rust
+    returned, or null), `chord`, `orphan`, `delivered`, `hidden`, `updates`
+    (a snapshot), `clearHistory` (with the page's clock, `now`),
+    `confirmExpired`, `cleared`, `checkUpdates`, `checked`, `install`,
+    `installed`, `openFile`, `openLogs` and `logsFailed`. Effects: `open`
+    (with its `request`, which its answer carries back; it also asks
+    `updateStatus`), `edit`, `commit`, `close`, `record`, `setHotkey`,
+    `taken`, `refreshView`, `startConfirm`, `clearHistory`, `checkUpdates`,
+    `install`, `updateStatus`, `openFile` and `openLogs`. Every effect that has a
     session carries the one the page holds.
   - Sessions and revisions: a `view` is taken only if its session is the
     page's and its revision is above the one drawn, so a view that arrives
@@ -219,13 +230,80 @@ a small store runs what it asks for, and the components only draw.
     (`DEFAULT_HOTKEY`), a modifier alone or a bare key is ignored.
     `hotkeyParts` turns the text into the keycaps' labels (`Super` shows as
     `Win`).
-  - `updateText` writes the updater's status as a sentence, or nothing while
-    idle. It is drawn only on the Updates page: a status line where the user
-    went to look, never an announcement elsewhere in the window (user
-    decision, [compass-ui.md](compass-ui.md#rust-modules)).
+  - A combination another program holds (issue #155,
+    [the editor](compass-ui.md#rust-modules)). While the hotkey field
+    listens (from `starting` on), `HotkeyField` feeds a `Release` tracker
+    (`startRelease`, `pressed`, `lifted`): the `code`s whose key-down it saw,
+    the modifiers pressed since the modifier set was last empty, and whether
+    one was released since. A key-up is a candidate, and `lifted` returns it
+    as an `orphan { hotkey, virtualKey }`, only when all hold: its key-down
+    was not seen while listening; `readChord` reads a hotkey from it (a
+    modifier is held); every modifier held at the release went down while
+    listening and none was released since the set was last empty; and its
+    name and its virtual key agree (`virtualKeyOf`, the inverse of the
+    naming tables, compared with the event's `keyCode`; with Num Lock off
+    Numpad1 arrives as `code` Numpad1 and `keyCode` End, so it is not a
+    candidate). The `orphan` event sends a `taken` effect with the session and
+    attempt and does not end recording; Rust answers with a view carrying
+    `hotkey_refused`, or null, which changes nothing. A `delivered` press
+    that arrives after an orphan still wins. Rust, not the page, rules out a
+    key of a combination Compass holds.
+  - The feedback of rows and the update button are pure helpers over the
+    state, so the scenarios cover them. `rowFeedback(state, field)` lists a
+    row's `Feedback { tone, message }`: an error (the field's apply error,
+    else "Not saved yet" while it is `unsaved`; on the hotkey row also
+    `hotkey_refused` and `hotkey_error`), then a warning. The tones are
+    `success`, `info`, `warning` and `error`. `clearFeedback` is Clear
+    history's "History cleared." or its error, `logsFeedback` the log
+    folder's, each only for the visit that started it. `categoryError(state,
+    page)` is true for a page with an error or an unsaved field (General
+    also for `hotkey_error`), never for a warning, `hotkey_refused` or an
+    update.
+    `updateAvailable(status)` is the sentence ("Compass x.y.z is ready to
+    install" or "... is available") for the update button, or null.
+    `updateControl(state)` is the Updates row's one button and its lines:
+    idle is "Check now" (with the check's `latest` outcome as a success line
+    and a failure as an error); checking is that button busy with "Checking
+    for updates"; downloading is busy with the info line "Downloading
+    Compass x.y.z · 42%" and the percent for the bar (no percent while the
+    size is unknown); ready is "Install and restart" with "Compass x.y.z is
+    ready to install."; available is "Download update" (busy while its
+    request is out; it opens the release page) with "Compass x.y.z is
+    available." (user decision 2026-12-12: the version is said by the line,
+    not the button);
+    installing is busy with "Installing Compass x.y.z…". An install error
+    is an error line.
+  - Visits and answers. What an action reports belongs to the visit that
+    started it: `check`, `install`'s error, `cleared` and `logs` carry the
+    `entered` they were started in and are shown only while it is current,
+    so leaving the page forgets them (`enter`, `back` from the main page and
+    `hidden` clear them, and the answer of an action for a page that was
+    left is dropped). A late `checked` is taken only for the current check
+    `id`, and the button stays busy while that check is `pending`, whatever
+    the published phase says (a newer check can start between the phase's
+    `Idle` and the older answer). An `install` error that arrives while
+    another page is shown is kept as unseen and shown on the next visit to
+    Updates. Clear history takes two clicks: `clearHistory { now }` with no
+    `confirm`, or one whose `until` has passed, arms it for `CONFIRM_MS`
+    (3000 ms) and emits `startConfirm`, a timer in `store.ts` that only
+    puts the label back (`confirmExpired`); a click with `now` before
+    `until` sends `clearHistory` and disarms. The deadline decides, not the
+    timer, so a delayed timer cannot stretch the window; `enter`, `hidden`
+    and a view in which history is off disarm it.
+  - Installing is exclusive from the click. `install` records `install: { id,
+    pending }` and emits the effect once; while it is pending the machine
+    ignores the events in `INERT_WHILE_INSTALLING` (`edit`, `record`,
+    `chord`, `orphan`, `delivered`, `clearHistory`, `checkUpdates` and a
+    second `install`), so nothing is accepted that the exit would lose. Its
+    answer clears it: success, or the error of an installation that could not
+    begin, which also emits `refreshView` (`settings_view`): the save the
+    installation tried first may have left a field `unsaved`, and only a
+    fresh view marks it. `hidden` clears it too, since the window has hidden
+    for the setup.
   - `scripts/window/settings.mjs` drives the real window through DevTools:
     the gear, the height, the categories, edits saved on leaving a page,
-    the hotkey recorder and Esc back to the search. It also checks that the
+    the hotkey recorder, Ctrl+, , Clear history's two clicks and Check
+    now's outcome on its row, and Esc back to the search. It also checks that the
     mark stays one node and the surface still across opening and going back,
     that the results return with `page-back`, the line between rows, the
     theme pill's intermediate frames, and that a hand edit of the file
@@ -236,17 +314,23 @@ a small store runs what it asks for, and the components only draw.
   the gate timer (one per show). The window's view is decided in one place,
   `windowView()`: `settings` while the settings view is open, otherwise
   the search's `viewOf`. The settings commands that change something
-  (`settings_open`, `_edit`, `_commit`, `_close`, `_record`, `_set_hotkey`) go
+  (`settings_open`, `_edit`, `_commit`, `_close`, `_record`, `_taken`,
+  `_set_hotkey`, and `install_update`) go
   through one queue (`createSerial`, in `settings.ts`): each is invoked
   once the one before has answered. Tauri runs commands concurrently, so
   without it a `commit` sent on Esc could reach the settings thread before
   the `edit` sent just before it and save the page without that edit, and
-  two edits of a field could land in the wrong order. `syncView` runs after every event of either machine
+  two edits of a field could land in the wrong order; the installation
+  goes behind them so that it finds the page's last edit already sent. The
+  checks, `clear_history` and `open_log_folder` are plain calls whose
+  answers come back as `checked`, `cleared` and `logsFailed`, each with the
+  `id` or visit it was started with. `syncView` runs after every event of either machine
   and sends `set_view` only when that view differs from the last sent, so
   results arriving under Settings change nothing, and leaving it sends the
   search's current view. The `hidden` event goes to both machines, the
-  `compass://options` event to the search, `compass://updates` and
-  `compass://hotkey-recorded` to the settings. A command of the settings
+  `compass://options` event to the search, `compass://updates` (an
+  `UpdateSnapshot`) and `compass://hotkey-recorded` to the settings. A
+  command of the settings
   that fails is a `failed` event, or `stale` when the message is `stale`
   (`api.STALE`). A `probe` command that fails outright is answered as
   `ok`, so that the probe is not left outstanding. A `parse`
@@ -255,10 +339,16 @@ a small store runs what it asks for, and the components only draw.
   `useSyncExternalStore` and handlers call `dispatch`, so none closes over a
   stale state. A `search` command that fails outright becomes a `failed` reply
   so that the query is not left pending. `connect` attaches the shell's events
-  and tells Rust the size the page is in (after a reload, Rust may still hold
-  the previous page's size).
+  (`subscribe` returns `{ detach, ready }`, `ready` resolving when every
+  `listen` has registered), asks `update_status` once they have, so that no
+  snapshot published before the page listened is lost, and tells Rust the
+  size the page is in (after a reload, Rust may still hold the previous
+  page's size).
 - `App.tsx` handles the keys (Up, Down, PgUp, PgDn, Enter, Ctrl+Enter,
-  Ctrl+Shift+C, Esc, Tab, and Backspace with the caret at the start of the
+  Ctrl+Shift+C, Ctrl+, (read from `event.code`, with Ctrl alone: it opens
+  Settings from the search and from the fatal screen, with no machine
+  change, since `open` already exists, and is ignored while Settings is open
+  and on a key repeat), Esc, Tab, and Backspace with the caret at the start of the
   input while there are chips; the input's caret moves are reported too, and
   the `caret` signal puts the caret back after the text changed under it;
   typing while something else has the focus goes to the input), applies the
@@ -362,10 +452,21 @@ a small store runs what it asks for, and the components only draw.
   leaves the window and when the window is shown; otherwise a window that opened
   or grew under a still pointer selected the row beneath it. `Footer` has the
   gear and the three actions (Open, Open folder, Copy path, each with its
-  keys in `Keycap`s) and nothing else: no warning and no
+  keys in `Keycap`s), and beside the gear the update button while an update
+  is ready or available, and nothing else: no warning and no
   note (user decision, issue #21), so nothing in the window says that the
   index is incomplete or still indexing until the Details view (#70). The
-  gear (`GearButton`, named "Settings") opens the settings view. The
+  gear (`GearButton`, named "Settings") opens the settings view. The update
+  button (`UpdateButton`, user decision 2026-12-12, which adds it to "the gear
+  and the three actions only") is 28 px like the gear, grey, a Lucide
+  `download` (user decision 2026-12-12, replacing `circle-arrow-up`), named
+  and titled by `updateAvailable` ("Compass x.y.z is
+  ready to install" or "... is available"); it is drawn only while that is
+  not null, is not a focus stop, and sends `open` with `page: 'updates'`, so
+  Settings opens on the Updates page, and `back` still goes to the main
+  page and then the search. It is the one announcement of an update in the
+  window, with no notification for an automatic find; the keyboard path is
+  Ctrl+, and the arrows and Enter of the Settings pages. The
   actions are buttons (issue #145) that dispatch what their keys do (Open
   dispatches `openSelected`, which does not defer like Enter), name their
   shortcut (`aria-keyshortcuts`), and are disabled when `actionTarget` is
@@ -390,8 +491,9 @@ a small store runs what it asks for, and the components only draw.
   keycap, which gives way under a press (scale 0.96, 150 ms): it stays on
   screen after the click. It is also shown for
   an empty query, once the gate has opened. The same gear is at its bottom
-  left, 16 px from the left and 6 px from the bottom: the settings are the launcher's own and must
-  work with the service down.
+  left, 16 px from the left and 6 px from the bottom, with the update button
+  beside it while there is one: the settings are the launcher's own and must
+  work with the service down, and so must the update.
 - Settings components (issue #23): the view is `SettingsHeader` in the bar's
   place and `SettingsBody` in place of what is below the bar, both drawn by
   `App` in the one tree; it has no footer (user decision). The window keeps
@@ -412,7 +514,13 @@ a small store runs what it asks for, and the components only draw.
     (Search & history) and refresh arrows (Updates & about). They are
     monochrome like the controls (user decision 2026-12-11); the row tint
     alone shows the selection. Hover and focus select a row, as the arrows do
-    (`hover`).
+    (`hover`). Before the chevron a row may carry a 16 px red `circle-alert`
+    when `categoryError` says so (user decisions 2026-12-12): an error that
+    stops something set from being in effect (a field's apply error, an
+    unsaved field, the configured hotkey's `hotkey_error` on General), never
+    a warning or a refused attempt. An update marks no category (user
+    decision 2026-12-12: the footer's update button already shows it). The
+    row's accessible name then gets ", needs attention" (`sr-only`).
   - A sub-page is `SettingRow`s: at least 48 px high, the label (14 px) and
     an optional description (12 px, faint) on the left, the control on the
     right ending 20 px from the edge, where the keycaps of the footer end;
@@ -421,19 +529,45 @@ a small store runs what it asks for, and the components only draw.
     consecutive rows (`.setting-row + .setting-row`), so each control is
     seen with its label; the row is inset by its margin (`mx-5`) rather than
     padded, so the line starts and ends with the text. There is none above
-    the first row, and none before the Updates page's links. A problem is a red 12 px line
-    in the row (`role="alert"`): the apply error of the field, or "Not saved
-    yet" while its edit is `unsaved`; the hotkey row shows `hotkey_error`. The
+    the first row, and none before the Updates page's links. What a row has to
+    say is feedback, user decisions 2026-12-12 (`FeedbackLines`, from
+    `rowFeedback` and the other helpers of `settings.ts`, above): a 12 px
+    line with a 14 px icon, one or more per row, errors first, each with a
+    tone. The icon is 3 px below the top of the 18 px line, which puts its
+    centre on the middle of the first line's capitals (10 px down in Segoe
+    UI Variable at 12 px), not on the line box's. Success and info use the normal text colour and a grey icon
+    (`circle-check`, `info`); warning is `--warning` with `triangle-alert`;
+    error is `--error` with `circle-alert`. A warning or an error is
+    `role="alert"`, the others `role="status"`. The error is the apply error
+    of the field, or "Not saved yet" while its edit is `unsaved`; the hotkey
+    row also shows `hotkey_refused` and `hotkey_error`; a warning is what a
+    field was applied with (the history's load problem). The
     file's `problem` and a failed command are error cards above the page
-    (`Notices`). General has the hotkey, the theme and Start at login (only
-    when the view says `installed`); Search & history has Results per
-    search (1 to 200), Typo tolerance, Remember filter values and a Clear
-    history button, dimmed while history is off; Updates & about has the
-    automatic checks, Check now (dimmed while the updater is not idle,
-    with the status sentence as the row's description), the version, whether
-    the search service answers (the search machine's `service`: Running, Not
-    reachable or Not checked yet; no probe of its own) and two links that open
-    the settings file and the log folder.
+    (`Notices`): they belong to no row. General has the hotkey, the theme and
+    Start at login (only when the view says `installed`); the automatic
+    checks' row is described "A minute after start, then daily." only when
+    `installed`, and has no description otherwise; Search & history
+    has Results per search (1 to 200), Typo tolerance, Remember filter
+    values and a Clear history button; Updates & about has the automatic
+    checks, the Updates row, the version, whether the search service answers
+    (the search machine's `service`: Running, Not reachable or Not checked
+    yet; no probe of its own) and two links that open the settings file and
+    the log folder, with the failure of the log folder's under them.
+  - The Clear history button is `TextButton` with `tone="danger"` (a red
+    box: `--error-surface` fill, `--error-border`, the error text colour,
+    `--error-surface-strong` on hover), dimmed while history is off. The
+    first click arms it and its label reads "Click again to clear" for 3 s;
+    the second sends the clear and the button is busy until Rust answers;
+    the row then says "History cleared." or the error, until the page is
+    left.
+  - The Updates row is one `TextButton` that follows `updateControl`: its
+    label, whether it acts (check or install) or is busy, and its lines. A
+    busy button keeps its width (the label stays, invisible, under a
+    `Spinner`) with `aria-busy` and the busy text for a screen reader, and
+    ignores clicks. While a download runs, a 2 px `ProgressBar` under the
+    lines (`role="progressbar"`, named by the row's label, `aria-valuenow`
+    the percent, not live) fills with the percent, or sweeps when the size is
+    unknown. The row has no description: its lines are the status.
   - Controls (`controls.tsx`): `Switch` (a button with `role="switch"`, 32 by
     18 px; off a transparent track with a 1 px `--control-border` and a muted
     thumb, on the track in the text colour and a thumb in the solid surface's;
@@ -454,10 +588,16 @@ a small store runs what it asks for, and the components only draw.
     32 px button, at least 168 px wide, the same box, the hotkey as `Keycap`s;
     clicking it starts recording, when its border takes the text colour and
     its content is "Press a shortcut"; it ends on blur; the keys are
-    `settings.ts`'s); `TextButton` (the fatal screen's Retry style: 32 px,
-    `bg-chip`, `--r` 11 px, 13 px) and `LinkButton` (12 px, muted, underlined on
+    `settings.ts`'s, and its key-downs and key-ups feed the `Release`
+    tracker that calls `onOrphan`); `TextButton` (the fatal screen's Retry
+    style: 32 px, `bg-chip`, `--r` 11 px, 13 px; it also takes
+    `tone="danger"` and `busy`, the text for a screen reader while a
+    `Spinner` covers the label, which stays and keeps the width) and
+    `LinkButton` (12 px, muted, underlined on
     hover). Every focusable control shows a 2 px outline in `--selection-edge`
-    with `:focus-visible`.
+    with `:focus-visible`. `FeedbackLines` draws the feedback of a row (and
+    the log folder's, under the links), `ProgressBar` the download's bar and
+    `Spinner` the 14 px ring.
 - Icons. `icons/` resolves a row's icon from the file name (`index.ts`): exact
   name, then extension (the longest compound first), then, for folders, the
   folder name, then the generic icon, from `material-icon-theme` (5.40.0).
@@ -477,7 +617,10 @@ a small store runs what it asks for, and the components only draw.
   `scripts/check-icons.ts` checks the lookup and the labels.
 - The interface's own icons (`components/icons.tsx`, issue #23) are Lucide's
   paths (the gear, the back arrow, the chevron, sliders, the magnifier,
-  refresh arrows, minus and plus) inlined on its 24 px grid, as `Icon` draws
+  refresh arrows, minus and plus, and for the feedback `circle-check`,
+  `info`, `triangle-alert`, `circle-alert` and the update button's
+  `download`, its arrow grouped as `.download-arrow` to move on its own)
+  inlined on its 24 px grid, as `Icon` draws
   them, not a dependency; `icons.LICENSE` beside it holds Lucide's ISC
   notice and the MIT one of Feather, which some of its icons derive from, and
   both licences require the notice to be kept. The
@@ -513,9 +656,14 @@ a small store runs what it asks for, and the components only draw.
   settings view added tokens, each set for light and dark, in the
   `prefers-color-scheme` block and in the explicit `data-theme` ones:
   `--control-border` (the box of a control that has no fill: switch off,
-  stepper, hotkey field) and `--segment-pill`.
+  stepper, hotkey field) and `--segment-pill`. The feedback added
+  `--warning` (a desaturated amber: `rgba(122, 90, 30, 1)` light,
+  `rgba(236, 196, 128, 1)` dark, for the text and icon of a warning),
+  exposed to Tailwind as `text-warning`, and `--error-surface-strong` (the
+  danger button's hover).
 - Motion (issue #69) is CSS in `theme.css`, with transitions for state that
-  can change back and keyframes only for content that appears once. What is
+  can change back and keyframes only for content that appears once (and,
+  below, for the update arrow's hop and the busy marks). What is
   seen most often moves least: typing, the completion, chips, notices, stale
   rows, the row tint and hovers change at once. The content below the bar
   fades and drops in from it as the window grows (`expand-in`, 150 ms like
@@ -548,7 +696,13 @@ a small store runs what it asks for, and the components only draw.
     `cubic-bezier(0.2, 0, 0, 1)`). It is a transition, so it turns back if the
     pointer leaves half way, and the gear has six teeth, so it lands on the
     same shape. The back arrow moves 2 px left on hover (150 ms ease-out).
-    Both only where `hover: hover`.
+    The update button's arrow hops on hover (user decision 2026-12-12): it
+    dips 2 px into the tray and comes back (`arrow-hop`, 400 ms, ease-in-out
+    on each 200 ms half, `translate: 0 3px` at the middle, in the icon's 24-unit
+    grid, which is 2 px at 16 px). A keyframe rather than a transition: it is
+    a gesture, played once each time the pointer enters, that ends where it
+    began; a pointer that leaves half way drops it back at once, by at most
+    2 px. All three only where `hover: hover`.
   - A page enters with a fade and 8 px of travel (200 ms ease-out): a
     category page from the right (`page-forward`, from +8 px), the main page
     on the way back from the left (`page-back`, from -8 px). The page it
@@ -576,8 +730,16 @@ a small store runs what it asks for, and the components only draw.
     swap would otherwise land in the frame where the pill's `translate`
     changes and it would jump. The pill transitions only `translate`, so its
     colour still changes at once.
-  - Reduced motion: the pages only fade (`fade-in`), the gear and arrow do
-    not move, and the thumb and the pill jump.
+  - A busy button's `Spinner` is a 14 px ring turning once in 800 ms, linear
+    (`spin`, an endless rotation: it shows that work is going on, not a
+    state that changes back). A download's `ProgressBar` fills with the
+    percent over 150 ms ease-out (`width`), and when the size is unknown its
+    30 % fill sweeps across the track in 1200 ms (`progress-sweep`, ease in
+    and out, endless).
+  - Reduced motion: the pages only fade (`fade-in`), the gear, the back
+    arrow and the update arrow do not move, and the thumb and the pill jump; the progress width does not
+    animate, and the spinner and the unknown-size bar do not move but pulse
+    in opacity only (`pulse`, 1200 ms, to 35 %).
 
 ## The search flow
 
