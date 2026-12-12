@@ -1052,6 +1052,104 @@ fn the_hotkey_the_start_reported_is_not_notified_again_by_the_watchs_first_reloa
     );
 }
 
+fn started_from(name: &str, text: &str) -> (Editor, Fake) {
+    let directory = std::env::temp_dir().join(format!(
+        "compass-ui-editor-start-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    let file = crate::settings::path(&directory);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, text).unwrap();
+    let (settings, problem) = crate::settings::load(&file);
+    std::fs::remove_dir_all(&directory).unwrap();
+    let host = Fake {
+        file: Some(text.to_owned()),
+        registered: vec![settings.hotkey.clone()],
+        ..Fake::default()
+    };
+    let start = Start {
+        file: problem,
+        ..Start::default()
+    };
+    let editor = Editor::new(settings.clone(), Some(settings.hotkey), true, start);
+    (editor, host)
+}
+
+#[test]
+fn the_file_problem_the_start_reported_is_not_notified_again_by_the_watchs_first_reload() {
+    for (name, text, told) in [
+        (
+            "invalid",
+            "{\n",
+            "The settings file is not valid: EOF while parsing",
+        ),
+        (
+            "field",
+            r#"{ "limit": 0 }"#,
+            "In the settings file: limit: must be at least 1",
+        ),
+    ] {
+        let (mut editor, mut host) = started_from(name, text);
+        let seeded = editor.view().problem.unwrap();
+        assert!(seeded.starts_with(told), "{name}: {seeded}");
+        editor.reload(&mut host);
+        editor.reload(&mut host);
+        assert!(host.notes.is_empty(), "{name}: {:?}", host.notes);
+        assert_eq!(editor.view().problem, Some(seeded), "{name}");
+        assert!(host.applied.is_empty(), "{name}");
+        assert_eq!(host.writes, 0, "{name}");
+    }
+
+    let settings = Settings::default();
+    let mut host = Fake {
+        unreadable: true,
+        registered: vec![settings.hotkey.clone()],
+        ..Fake::default()
+    };
+    let start = Start {
+        file: Some(FileProblem::Unreadable("locked".into())),
+        ..Start::default()
+    };
+    let mut editor = Editor::new(settings.clone(), Some(settings.hotkey), true, start);
+    editor.reload(&mut host);
+    assert!(host.notes.is_empty(), "{:?}", host.notes);
+    assert_eq!(
+        editor.view().problem.as_deref(),
+        Some("Cannot read the settings file: locked")
+    );
+}
+
+#[test]
+fn the_watchs_first_reload_applies_a_file_fixed_since_the_start_and_tells_a_new_problem() {
+    let (mut editor, mut host) = started_from("fixed", "{\n");
+    host.file = Some(r#"{ "theme": "dark" }"#.into());
+    editor.reload(&mut host);
+    assert_eq!(host.applied, [Field::Theme]);
+    assert!(host.notes.is_empty(), "{:?}", host.notes);
+    assert_eq!(editor.view().problem, None);
+    assert_eq!(editor.view().settings.theme, Theme::Dark);
+
+    let (mut editor, mut host) = started_from("changed", "{\n");
+    host.file = Some(r#"{ "limit": 0 }"#.into());
+    editor.reload(&mut host);
+    editor.reload(&mut host);
+    assert_eq!(
+        host.notes,
+        ["In the settings file: limit: must be at least 1"]
+    );
+
+    let (mut editor, mut host) = started_from("broken", r#"{ "limit": 0 }"#);
+    host.file = Some("{ not json".into());
+    editor.reload(&mut host);
+    assert_eq!(host.notes.len(), 1, "{:?}", host.notes);
+    assert!(
+        host.notes[0].starts_with("The settings file is not valid: "),
+        "{:?}",
+        host.notes
+    );
+}
+
 #[test]
 fn the_start_notice_names_the_reason_and_what_is_active() {
     let taken = Refusal::Taken("HotKey already registered: HotKey { .. }".into());

@@ -86,6 +86,53 @@ fn a_missing_file_is_created_with_the_defaults() {
 }
 
 #[test]
+fn a_file_problem_is_told_at_start_in_the_words_settings_uses() {
+    let directory = std::env::temp_dir().join(format!(
+        "compass-ui-settings-problem-{}",
+        std::process::id()
+    ));
+    let file = path(&directory);
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+    std::fs::write(&file, "{\n").unwrap();
+    let (settings, problem) = load(&file);
+    assert_eq!(settings, Settings::default());
+    let problem = problem.unwrap();
+    assert!(matches!(problem, FileProblem::Invalid(_)), "{problem:?}");
+    assert!(
+        problem
+            .to_string()
+            .starts_with("The settings file is not valid: EOF while parsing"),
+        "{problem}"
+    );
+    assert_eq!(problem.notice(), format!("{problem}; using the defaults"));
+
+    std::fs::write(&file, r#"{ "limit": 0, "theme": "dark" }"#).unwrap();
+    let (settings, problem) = load(&file);
+    assert_eq!((settings.limit, settings.theme), (50, Theme::Dark));
+    let problem = problem.unwrap();
+    assert_eq!(
+        problem,
+        FileProblem::Fields("limit: must be at least 1".into())
+    );
+    assert_eq!(
+        problem.notice(),
+        "In the settings file: limit: must be at least 1"
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    assert_eq!(
+        FileProblem::Unreadable("Access is denied. (os error 5)".into()).notice(),
+        "Cannot read the settings file: Access is denied. (os error 5); using the defaults"
+    );
+    assert_eq!(
+        FileProblem::Uncreatable("disk full".into()).notice(),
+        "Cannot create the settings file: disk full"
+    );
+}
+
+#[test]
 fn a_write_that_fails_leaves_the_previous_file_whole() {
     let directory =
         std::env::temp_dir().join(format!("compass-ui-settings-write-{}", std::process::id()));
