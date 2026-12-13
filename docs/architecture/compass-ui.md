@@ -373,9 +373,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   `NATIVE_EXIT_DURATION` (150 ms, measured) of it comes back at once, with no
   fade, since the window is still on screen fading out; a fade from nothing
   would blink, and one from an estimate of the level left showed a dip and
-  then a climb. Windows cancelling its fade-out can still leave one or two
-  near-empty frames on such a quick reopen, as it does on a build without
-  the fade (docs/BENCHMARKS.md). The fade stays under reduced motion, since
+  then a climb. Windows cancelling its fade-out can still leave partial
+  or briefly blank frames before the window returns at once, as it does
+  on a build without the fade (docs/BENCHMARKS.md). The fade stays under reduced motion, since
   it moves nothing; without the subclass the window shows at once.
   `ui/scripts/window/opening.mjs` checks it on the desktop.
 - `query_syntax.rs` reads the flags out of the typed text (issue #60). It is

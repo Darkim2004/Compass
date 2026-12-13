@@ -533,9 +533,40 @@ after a reopen the bar can pass through grey. Those frames still count
 towards the motion measurements.
 
 With the hide and reopen, the tint check refused none of 12 recordings
-over other windows (one resize, one full opening run and ten opening runs
-of quick reopens). This tests the sampled references. It cannot rule out a
-change confined to the moving frames.
+over other windows (one resize, one full opening run and the ten below).
+This tests the sampled references. It cannot rule out a change confined
+to the moving frames.
+
+### Cancelling the fade-out
+
+At the usual 14 to 16 ms gap, all 36 quick reopens on each build passed
+even the old check. Each build had three reopens with a single blank
+frame. The two failures in issue #150 did not recur at that gap.
+
+We alternated 4eff2b8 and 3845049 (before the launcher's fade-in), using
+the same fixture and updated scripts. Each recording had two normal
+shows and 12 quick ones (`OPENING_QUICK=12`, `OPENING_INTERRUPTED=0`,
+`OPENING_RESULTS=0`, `OPENING_EXPECT=report`). Longer waits let Windows
+get further into the fade-out before the next launch.
+
+| `OPENING_QUICK_DELAY` (ms) | Measured gap (ms) | Old quick failures, 4eff2b8 | Old quick failures, 3845049 |
+| --- | --- | --- | --- |
+| 0 | 14–16 | 0/36 | 0/36 |
+| 44 | 46–62 | 0/12 | 0/12 |
+| 72 | 76–80 | 1/12 | 1/12 |
+
+Both failures had three frames below 0.6. The levels were 0.57, 0.43,
+0.00 on 4eff2b8 and 0.57, 0.43, 0.43 on the build without a fade-in.
+Both returned at once to full strength. Windows alone can produce this
+pattern. Reanalysis passed all 120 quick reopens.
+
+The check measures the dip containing the minimum, below 0.9 until the
+first frame back at 0.9 or above. It allows 135 ms for the native fade-out
+(up to ten partial frames at 75 Hz) and 27 ms below 0.05 (two refreshes).
+A rise of more than 0.02 above the lowest level so far before that return
+indicates a fade-in. An earlier dip below 0.6 or another fall below 0.9
+after returning also fails. A smaller earlier dip can occur on both builds
+as the window loses focus.
 
 ## Result after the compiled query (2026-11-11)
 
