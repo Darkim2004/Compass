@@ -432,12 +432,15 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   hidden and shown again and reads, for each show, the bar's strength and
   place frame by frame. It runs four kinds of show: normal (half before the
   others), interrupted (hidden about 90 ms into its fade, then shown again),
-  quick (shown 15 ms after a hide, while Windows still fades it out) and the
+  quick (shown about 15 ms after a hide, while Windows still fades it out) and the
   results view (`OPENING_INTERRUPTED`, `OPENING_QUICK` and `OPENING_RESULTS`
-  set their counts). A normal, interrupted or results show passes if it
-  starts faint, fades in and holds; a quick one if it was shown before the
-  hide, comes straight back (at most two near-empty frames, Windows
-  cancelling its fade-out, then at once to nearly full) and holds. Each hide
+  set their counts). `OPENING_QUICK_DELAY` sets the wait in milliseconds
+  before requesting a quick reopen (default 0). A normal, interrupted or
+  results show passes if it starts faint, fades in and holds. A quick one
+  must be visible before the hide and come straight back to nearly full
+  strength and hold. Windows can start fading it out before the cancel.
+  The dip may last up to 135 ms, including at most 27 ms blank. A climb
+  through partial levels or a second deep dip fails the check. Each hide
   but a quick one is checked too: Windows' fade-out after a settled show,
   and an instant hide after an opening caught partly faded in. With window
   animations off (`SPI_GETANIMATION` and `SPI_GETCLIENTAREAANIMATION` both

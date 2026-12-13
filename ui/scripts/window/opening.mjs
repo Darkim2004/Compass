@@ -7,6 +7,7 @@ import { captureRegion, connect, isMatte, MATTE, runPowerShell, sleep, startBack
 const [label = 'opening', out = join(TEST, 'opening', label), cyclesText = '6'] = process.argv.slice(2)
 const CYCLES = Number(cyclesText)
 const QUICK_CYCLES = Number(process.env.OPENING_QUICK ?? 2)
+const QUICK_DELAY = Number(process.env.OPENING_QUICK_DELAY ?? 0)
 const RESULT_CYCLES = Number(process.env.OPENING_RESULTS ?? 2)
 const FFMPEG = process.env.FFMPEG ?? 'ffmpeg'
 const RATE = Number(process.env.OPENING_RATE ?? 75)
@@ -22,7 +23,8 @@ const FIRST_LIMIT = 0.5
 const HOLD = 0.95
 const QUICK_FLOOR = 0.6
 const QUICK_BACK = 0.9
-const QUICK_EMPTY_FRAMES = 2
+const QUICK_DIP_MS = 135
+const QUICK_BLANK_MS = 27
 const INTERRUPTED_CYCLES = Number(process.env.OPENING_INTERRUPTED ?? 2)
 const INTERRUPT_MS = 50
 const EXPECT = process.env.OPENING_EXPECT ?? 'fade'
@@ -117,7 +119,7 @@ async function capture() {
   for (let cycle = 0; cycle < half; cycle++) await reopen('normal', hideWithEscape, 700)
   for (let cycle = 0; cycle < INTERRUPTED_CYCLES; cycle++) await reopen('interrupted', interruptOpening, 700)
   for (let cycle = half; cycle < CYCLES; cycle++) await reopen('normal', hideWithEscape, 700)
-  for (let cycle = 0; cycle < QUICK_CYCLES; cycle++) await reopen('quick', hideWithEscape, 0)
+  for (let cycle = 0; cycle < QUICK_CYCLES; cycle++) await reopen('quick', hideWithEscape, QUICK_DELAY)
   if (RESULT_CYCLES > 0) {
     await p.set(QUERY)
     await p.until((s) => s.expanded && s.status === 'ok' && s.rows.length > 0, 'results')
@@ -294,6 +296,24 @@ function analyse(appearance) {
   return { mask: mask.length, restContrast, trace, settledFrame }
 }
 
+function quickBlink(trace, minimum) {
+  if (trace[minimum].level >= QUICK_BACK) return false
+  let start = minimum
+  while (start > 0 && trace[start - 1].level < QUICK_BACK) start--
+  // Acrylic can dip slightly while Windows starts the hide, before the actual fade-out.
+  if (trace.slice(0, start).some((x) => x.level < QUICK_FLOOR)) return true
+  const back = trace.findIndex((x, i) => i > minimum && x.level >= QUICK_BACK)
+  if (back < 0 || Math.round(trace[back].ms - trace[start].ms) > QUICK_DIP_MS) return true
+  let lowest = Infinity
+  for (let i = start; i < back; i++) {
+    const { level, ms } = trace[i]
+    if (level > lowest + 0.02) return true
+    if (level < 0.05 && Math.round(trace[back].ms - ms) > QUICK_BLANK_MS) return true
+    lowest = Math.min(lowest, level)
+  }
+  return trace.slice(back).some((x) => x.level < QUICK_BACK)
+}
+
 function judge(trace, kind = 'normal') {
   const minimum = trace.reduce((m, x, i) => (x.level < trace[m].level ? i : m), 0)
   const settled = trace.findIndex((x, i) => i >= (kind === 'quick' ? minimum : 0) && x.level > 0.97 && x.offset === 0)
@@ -308,11 +328,7 @@ function judge(trace, kind = 'normal') {
     lowest: Math.min(...trace.map((x) => x.level)),
   }
   if (kind === 'quick') {
-    // Windows cancelling its own fade-out leaves one or two near-empty frames, on main too; a fade would climb back through partial levels.
-    const empty = trace.filter((x) => x.level < QUICK_FLOOR).length
-    const back = trace.slice(minimum + 1).find((x) => x.level >= QUICK_FLOOR)
-    const flash = empty > QUICK_EMPTY_FRAMES || (back !== undefined && back.level < QUICK_BACK)
-    return { ...common, flash, fadeSeen: trace[0].level >= QUICK_BACK, startMs: null }
+    return { ...common, flash: quickBlink(trace, minimum), fadeSeen: trace[0].level >= QUICK_BACK, startMs: null }
   }
   const blinkedOut = trace.slice(0, minimum).some((x) => x.level > 0.6) && trace[minimum].level < 0.3
   const started = trace.findIndex((x) => x.level > 0.05)
@@ -424,7 +440,14 @@ async function selfTest() {
     ['quick: back at once, the Acrylic settling', [0.96, 0.96, 0.75, 0.92, 0.96, 0.97, 0.98], true, 'quick'],
     ['quick: the fade-out cancelled with one empty frame', [0.95, 0.95, 0.87, 0.25, 1.03, 1.07, 1.06, 1], true, 'quick'],
     ['quick: the fade-out cancelled with two empty frames', [0.96, 0.76, 0.33, 0.25, 1.03, 1.07, 1.06], true, 'quick'],
-    ['quick: three empty frames', [0.96, 0.3, 0.2, 0.1, 1, 1], false, 'quick'],
+    ['quick: two partial frames and a blank before the cancel', [0.95, 0.95, 0.95, 0.59, 0.59, 0, 1.09, 1.08], true, 'quick'],
+    ['quick: the fade-out repeats a frame before going lower', [0.95, 0.95, 0.95, 0.35, 0.35, 0.26, 1.05, 1.09], true, 'quick'],
+    ['quick: the native fade-out on a build without a fade-in', [0.95, 0.74, 0.74, 0.98, 0.98, 0.77, 0.57, 0.43, 0.43, 1.09], true, 'quick'],
+    ['quick: three declining partial frames', [0.96, 0.3, 0.2, 0.1, 1, 1], true, 'quick'],
+    ['quick: three blank frames', [0.96, 0, 0, 0, 1, 1], false, 'quick'],
+    ['quick: a partial climb below the old floor', [1, 0.1, 0.4, 1, 1], false, 'quick'],
+    ['quick: a second dip before settling', [1, 0.3, 0.94, 0.1, 1, 1], false, 'quick'],
+    ['quick: another dip after the jump', [1, 0.1, 0.94, 0.7, 1, 1], false, 'quick'],
     ['quick: a fade from where the fade-out got to', [1, 1, 0.85, 0.8, 0.84, 0.9, 0.95, 0.99, 1, 1], false, 'quick'],
     ['quick: a fade from nothing after the hide', [1, 1, 0, 0.2, 0.55, 0.8, 1, 1], false, 'quick'],
     ['quick: a dip, then a fade from a partial level', [1, 0.72, 0.34, 0.74, 0.9, 1, 1], false, 'quick'],
@@ -458,6 +481,13 @@ async function selfTest() {
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${text}`)
   }
   for (const [name, levels, expected, kind, animations] of cases) report(accepted(levels, kind, animations) === expected, `${name}: ${expected ? 'accepted' : 'refused'}`)
+  for (const [level, limit] of [[0, 27], [0.35, 135]]) {
+    for (const ms of [limit, limit + 1]) {
+      const frames = trace([1, level, 1])
+      frames[2].ms = frames[1].ms + ms
+      report(judge(frames, 'quick').flash === (ms > limit), `quick: level ${level} for ${ms} ms, limit ${limit} ms`)
+    }
+  }
   for (const [name, levels, expected, ok] of exits) report(exitOf(levels, expected).ok === ok, `${name}: ${ok ? 'accepted' : 'refused'} as ${expected}`)
   for (const [name, fill, ok] of references) report((matteShare(crop(fill), 0, 200) >= MATTE_SHARE) === ok, `hidden reference, ${name}: ${ok ? 'accepted' : 'refused'}`)
   const green = [18, 92, 18]
