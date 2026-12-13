@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { captureRegion, connect, isMatte, sleep, startBackdrop, TEST, windowRect } from './lib.mjs'
+import { captureRegion, connect, isMatte, sleep, startBackdrop, TEST, tintProblem, warmUpBackdrop, windowRect } from './lib.mjs'
 
 const [label = 'resize', out = join(TEST, 'resize', label), cyclesText = '6'] = process.argv.slice(2)
 const CYCLES = Number(cyclesText)
@@ -60,8 +60,7 @@ async function capture() {
   const need = { x: client.left + inset, y: client.top, width: client.width - 2 * inset, height: expandedHeight + Math.round(BELOW * scale) }
   const region = captureRegion(rect, { scale, pageWidth, expandedHeight, need, what: `resize.mjs (${capacity} rows)` })
   const backdrop = await startBackdrop(region, rect, pid)
-  p.show() // the launcher active again, so that its Acrylic is on
-  await sleep(800)
+  await warmUpBackdrop(p)
 
   const ffmpeg = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
     `ddagrab=output_idx=0:framerate=${RATE}:draw_mouse=0:video_size=${region.w}x${region.h}:offset_x=${region.x}:offset_y=${region.y}`,
@@ -228,6 +227,10 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
   const lookChanged = (frame) =>
     Math.abs(heights[frame] - barHeight) <= 1 ? barDisturbed(frame) > 2 : heights[frame] - painted(frame, heights[frame]) > 2
   const changedBefore = transitions.map((t) => t.firstFrame - 1).filter(lookChanged)
+  const still = new Set([0, barRef, expandedRef, ...transitions.map((t) => t.firstFrame - 1)])
+  for (let g = 0; g < frameCount; g++) if (!measured.has(g) && resting(heights[g])) still.add(g)
+  const tint = tintProblem(still, (g) => left(g, px(28))) ?? tintProblem(still, (g) => right(g, px(28)))
+  if (tint) problems.push(tint)
   const listed = (frames) => `${frames.length} frames (the first ${(times[frames[0]] - times[0]).toFixed(0)} ms into the capture)`
   if (covered.bottom.length) problems.push(`the backdrop was not seen below the window in ${listed(covered.bottom)}`)
   if (covered.inside.length) problems.push(`backdrop green above the measured edge, so something covered the column, in ${listed(covered.inside)}`)
@@ -244,7 +247,7 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
   if (changedBefore.length) {
     problems.push(
       `the still window differs from its first look before ${changedBefore.length} transitions (the first ${(times[changedBefore[0]] - times[0]).toFixed(0)} ms into the capture): ` +
-        'the Acrylic changed what it samples (the windows under it, or at times the green backdrop), or the launcher lost the foreground',
+        'the Acrylic sample or the foreground window may have changed',
     )
   }
   const expected = triggers.map((t) => t.kind).join(' ')
@@ -255,7 +258,7 @@ function analyse({ rows, frameCount, times, left, right, triggers, px, rate }) {
 
 function selfTest() {
   const rows = 500
-  const WINDOW = [40, 40, 48]
+  const WINDOW = [18, 92, 18]
   const BLACK = [0, 0, 0]
   const RED = [220, 0, 0]
   const heights = []
@@ -311,7 +314,9 @@ function selfTest() {
     ['a narrow cover over the edge of the left column only', run(real, (f, y) => (f === EXPANDING && y >= 180 && y < 280 ? RED : undefined), none), false],
     ['the bottom covered for three frames', run(real, (f, y) => (f >= 70 && f < 73 && y >= 470 ? BLACK : undefined)), false],
     ['all green: the launcher behind the backdrop', run(() => 0, none), false],
-    ['the window dimmed from the first collapse on, as when the Acrylic starts sampling the backdrop', run(real, (f, y) => (f >= 90 && y < heights[f] ? [20, 92, 20] : undefined)), false],
+    ['the same terminal tint throughout', run(real, (f, y) => (y < heights[f] ? [44, 52, 48] : undefined)), false],
+    ['a switch to the backdrop after the first expansion', run(real, (f, y) => (f < 30 && y < heights[f] ? [37, 50, 108] : undefined)), false],
+    ['green lost on the right after the last collapse', run(real, none, (f, y) => (f > heights.length - 5 && y < heights[f] ? [44, 52, 48] : undefined)), false],
     ['a frame of an expansion grown before its page painted, as captured: measured as unpainted', run(real, unpainted(heights[EXPANDING] - 60, heights[EXPANDING])), true, (r) => r.transitions[0].maxUnpainted >= 60],
     ['the same flat band stopping short of the edge', run(real, unpainted(heights[EXPANDING] - 60, heights[EXPANDING] - 20)), false],
     ['a collapse pausing three frames half way, as captured: one transition, with the pause in its stalls', pausedFor(3), true, (r) => r.transitions[1].stalls >= 2 && r.transitions[1].to === 56],

@@ -497,6 +497,46 @@ first frame at 0.22 of full strength, settled in 104 ms on average (120 at
 most), with no flash; the two quick reopens dipped to 0.00 for one frame,
 within what the check allows.
 
+## Window checks over green (2026-12-13)
+
+Windows build 26300, 1920×1080 at 75 Hz, 100 %, dark theme, window
+animations on. Release launcher from the tree at 4eff2b8, fixture host,
+DevTools as in DEVELOPMENT.md §4. In each trial a fresh always-on-top
+green window was placed immediately below the launcher. A probe read the
+foreground window, the order of the windows over that area and a pixel
+inside the right end of the bar.
+
+With a terminal over the area, the bar still had the terminal's tint
+(RGB 44,52,48) after 820 ms in 3 of 5 trials. In all five it was green
+(18,92,18) after expanding, collapsing and reopening. With the desktop
+clear it was green at all four readings in 5 of 5 trials. Windows can
+sample an always-on-top window. The readings are consistent with Acrylic
+retaining an earlier sample even after the green window is in place.
+Adding a second, ordinary window below the green one did not guarantee
+its place either. In five trials an ordinary red window rose above the
+non-activating blue test window and took focus on all five hides.
+
+An extra expansion and collapse before recording gave green in five
+trials over the terminal and five over the clear desktop. In the full
+FFmpeg checks, though, one of four recordings still started at RGB
+44,55,49 and turned green later. Both scripts now hide and reopen the bar
+once before recording and check the recording itself.
+
+The green channel has to exceed both others by at least 32, with red
+and blue at least 9 to distinguish the bar from the backdrop and shadow.
+Each channel must stay within 14 of its first reading, the tolerance of
+the resize comparison. The resize check reads halfway down the bar in
+both edge columns at rest. The opening check takes the median of each
+channel over the bar sample at the start, before settled hides and in the
+reference frames for each show and exit. During a fade or immediately
+after a reopen the bar can pass through grey. Those frames still count
+towards the motion measurements.
+
+With the hide and reopen, the tint check refused none of 12 recordings
+over other windows (one resize, one full opening run and ten opening runs
+of quick reopens). This tests the sampled references. It cannot rule out a
+change confined to the moving frames.
+
 ## Result after the compiled query (2026-11-11)
 
 Same machine and benchmark, before and after the query work (trigram

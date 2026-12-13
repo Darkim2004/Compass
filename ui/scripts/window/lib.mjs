@@ -268,6 +268,28 @@ export function captureRegion(rect, { scale, pageWidth, expandedHeight, need, wh
 export const MATTE = [0, 200, 0]
 export const isMatte = (r, g, b) => Math.abs(r - MATTE[0]) <= 12 && Math.abs(g - MATTE[1]) <= 12 && Math.abs(b - MATTE[2]) <= 12
 
+export async function warmUpBackdrop(page) {
+  // Acrylic can keep the old desktop sample even through a resize over the matte.
+  await page.eval("window.__TAURI_INTERNALS__.invoke('hide')")
+  await sleep(400)
+  page.show()
+  await sleep(800)
+}
+
+export function tintProblem(frames, colourAt) {
+  let first
+  for (const frame of frames) {
+    const colour = colourAt(frame)
+    const [r, g, b] = colour
+    if (isMatte(r, g, b) || Math.min(r, b) < 9 || g - Math.max(r, b) < 32) {
+      return `no green Acrylic tint on the bar at frame ${frame} (RGB ${colour})`
+    }
+    first ??= colour
+    if (colour.some((v, i) => Math.abs(v - first[i]) > 14)) return `the bar's tint changed from RGB ${first} to ${colour} at frame ${frame}`
+  }
+  return null
+}
+
 export function startBackdrop(region, rect, launcherPid) {
   const child = spawn(
     'powershell',
