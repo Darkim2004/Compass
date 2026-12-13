@@ -56,6 +56,7 @@ pub struct Catalog {
     pub apps: Vec<App>,
     by_duplicate: HashMap<String, usize>,
     pub problems: Vec<String>,
+    pub failed: Option<String>,
 }
 
 impl Catalog {
@@ -70,6 +71,7 @@ impl Catalog {
             apps,
             by_duplicate,
             problems,
+            failed: None,
         }
     }
 

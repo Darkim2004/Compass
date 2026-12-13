@@ -607,7 +607,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
   it builds at once. It is in a COM apartment only while it builds, so it
   never sits in one without pumping messages; nothing waits for it, and
   until the first build ends the catalog is empty and the launcher works as
-  before.
+  before. A build logs the item problems that are new since the last build
+  that completed (`CatalogReports`, counted per occurrence: a problem that
+  disappears and returns is logged again). A build that aborts (no COM
+  apartment, a panic) sets `Catalog::failed`, is logged once while it
+  lasts, and leaves what the log remembers of the items as it was.
 
   `watch.rs` waits on change notifications for the Start Menus, Quick
   Launch, the desktops, the execution aliases, and `%LOCALAPPDATA%\Packages`,
@@ -685,7 +689,13 @@ TypeScript and Tailwind v4, in the system's WebView2.
     hotkey registered), every notification at its severity, each change of
     whether the service answers, action failures (`action.failed`, with
     their paths), and catalog, tray, border and icon failures. It never
-    records what is typed;
+    records what is typed. A failure that repeats is logged once while it
+    lasts (`compass_log::Recurring`: when first met or when its text
+    changes, and again only after the operation has succeeded once): the
+    window's placement and hide, the WebView2 memory target, the history
+    save and the start of an icon worker. An install whose hide cannot be
+    posted to the UI thread reports that in its own result only, not also
+    in the log;
   - plugins: single-instance (first, so a second launch only shows the
     window), global-shortcut, opener, notification and updater (used from
     Rust only, `update.rs` below, so the page keeps `core:default`); and the

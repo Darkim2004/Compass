@@ -9,6 +9,7 @@ use crate::query_syntax::{self, View};
 use crate::search::{self, LiveOptions, Searcher};
 use compass_core::condition::code;
 use compass_core::Severity;
+use compass_log::Recurring;
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, State, WebviewWindow};
 
@@ -33,6 +34,7 @@ pub(super) struct Bar {
     options: Arc<LiveOptions>,
     home: Option<String>,
     history: Mutex<Option<History>>,
+    save: Mutex<Recurring>,
     folders: Option<Folders>,
 }
 
@@ -61,6 +63,7 @@ impl Bar {
             options,
             home: search::home(),
             history: Mutex::new(history),
+            save: Mutex::new(Recurring::new()),
             folders,
         };
         (bar, problem)
@@ -94,8 +97,17 @@ impl Bar {
             return;
         }
         if let Some(history) = self.history().as_mut() {
-            if let Err(error) = history.record(&uses, unix_now()) {
-                compass_log::warn(&format!("cannot save the history: {error}"));
+            let mut save = self.save.lock().unwrap_or_else(|lock| lock.into_inner());
+            match history.record(&uses, unix_now()) {
+                Ok(()) => {
+                    save.recovered();
+                }
+                Err(error) => {
+                    let line = format!("cannot save the history: {error}");
+                    if save.failed(&line) {
+                        compass_log::warn(&line);
+                    }
+                }
             }
         }
     }
