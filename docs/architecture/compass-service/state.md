@@ -324,8 +324,8 @@ part of their drive letter's unit and are not told apart here.
   database, with nothing kept: a unit kept with live entries and no journal
   (an unconfirmed batch that a scan of another unit copied) is left out of
   the new database rather than saved without a position.
-- `save_scanned(index, scanned, kept, notes, units, scan)` saves a fresh
-  scan (issue #103, [indexing](indexing.md)) from the scan's own index,
+- `save_scanned(index, scanned, kept, notes, units, scan)` saves a scan of
+  units alone ([indexing](indexing.md)) from the scan's own index,
   before it is published: the scanned units as `replace_all` would save
   them, and every other unit left as stored (`save_index_keeping`), so the
   save reads and writes only the scanned units' rows. That equals a whole

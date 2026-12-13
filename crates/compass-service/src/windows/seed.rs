@@ -94,13 +94,14 @@ pub(super) fn scan_units(
     }
     let mut seed = Seed::default();
     let indexed: Vec<Unit> = rebuild.scan.iter().chain(rebuild.keep).cloned().collect();
-    let fresh = !whole
+    let alone = !whole
+        && stands_apart(rebuild.scan, rebuild.keep)
         && shared
             .read()
-            .is_ok_and(|state| fresh(&state.index(), rebuild.scan, rebuild.keep))
+            .is_ok_and(|state| names_fit(&state.index(), rebuild.scan, rebuild.append_limit))
         && persistence.admits_scanned(&rebuild.journals, &indexed, rebuild.scan);
     let mut kept_journals = Vec::new();
-    if fresh {
+    if alone {
         kept_journals = rebuild.journals;
     } else if !whole && !keep(shared, &mut seed, rebuild.keep, rebuild.journals, scope) {
         log::info(&format!("{what} cancelled by stop request"));
@@ -150,11 +151,12 @@ pub(super) fn scan_units(
         seed.finish_unit("");
     }
     let mut prepared = None;
-    if fresh {
-        prepared = prepare_fresh(
+    if alone {
+        prepared = prepare_alone(
             shared,
             &mut seed,
             &mut kept_journals,
+            rebuild.scan,
             rebuild.keep,
             rebuild.append_limit,
             scope,
@@ -225,16 +227,16 @@ pub(super) fn scan_units(
         disturbed: rebuild.disturbed,
     };
     if let Some(prepared) = prepared {
-        let fresh = Fresh {
+        let alone = Alone {
             kept_journals,
             scan: rebuild.scan,
             prepared,
         };
-        return publish_fresh(
+        return publish_alone(
             shared,
             persistence,
             seed,
-            fresh,
+            alone,
             &notes,
             &indexed,
             outcome,
@@ -260,18 +262,26 @@ struct Outcome<'a> {
     disturbed: &'a dyn Fn() -> Vec<(String, Condition)>,
 }
 
-struct Fresh<'a> {
+struct Alone<'a> {
     kept_journals: Vec<VolumeJournal>,
     scan: &'a [Unit],
     prepared: Prepared,
 }
 
 enum Prepared {
-    Append(Vec<(String, Names)>),
+    InPlace {
+        changes: Vec<UnitChange>,
+        names: Vec<(String, Names)>,
+    },
     Copied,
 }
 
-fn fresh(live: &SearchIndex, scan: &[Unit], keep: &[Unit]) -> bool {
+struct UnitChange {
+    upserts: Vec<Entry>,
+    removals: Vec<String>,
+}
+
+fn stands_apart(scan: &[Unit], keep: &[Unit]) -> bool {
     let units: Vec<&Unit> = scan.iter().chain(keep).collect();
     let apart = |unit: &Unit, other: &Unit| {
         unit.roots.iter().all(|root| {
@@ -291,7 +301,6 @@ fn fresh(live: &SearchIndex, scan: &[Unit], keep: &[Unit]) -> bool {
             .iter()
             .enumerate()
             .all(|(at, unit)| units[at + 1..].iter().all(|other| apart(unit, other)))
-        && scan.iter().all(|unit| holds_nothing_of(live, unit))
 }
 
 fn ordinary(root: &Path) -> bool {
@@ -304,24 +313,24 @@ fn ordinary(root: &Path) -> bool {
         && components.all(|component| matches!(component, Component::Normal(_)))
 }
 
-fn holds_nothing_of(live: &SearchIndex, unit: &Unit) -> bool {
-    let named = live
-        .volume_at(&unit.volume.to_string_lossy())
-        .is_some_and(|volume| live.file_count(volume) > 0);
-    !named
-        && unit.roots.iter().all(|root| {
-            !live.holds_any_under(&root.to_string_lossy())
-                && !live
-                    .hidden()
-                    .iter()
-                    .any(|hidden| path_is_under(Path::new(hidden), root))
-        })
+fn old_names(live: &SearchIndex, units: &[Unit]) -> usize {
+    units
+        .iter()
+        .filter_map(|unit| live.volume_at(&unit.volume.to_string_lossy()))
+        .map(|volume| live.file_count(volume))
+        .sum()
 }
 
-fn prepare_fresh(
+// A rescan installs about as many names as it forgets, so both sides have to fit.
+fn names_fit(live: &SearchIndex, scan: &[Unit], append_limit: usize) -> bool {
+    old_names(live, scan).saturating_mul(2) <= append_limit
+}
+
+fn prepare_alone(
     shared: &SharedState,
     seed: &mut Seed,
     kept_journals: &mut Vec<VolumeJournal>,
+    scan: &[Unit],
     kept: &[Unit],
     append_limit: usize,
     scope: &Scope,
@@ -338,10 +347,14 @@ fn prepare_fresh(
     if !going() {
         return None;
     }
-    let rows =
-        read_index(&seed.index).len() + names.iter().map(|(_, names)| names.len()).sum::<usize>();
-    if rows <= append_limit {
-        return Some(Prepared::Append(names));
+    let name_rows = names.iter().map(|(_, names)| names.len()).sum();
+    let live = shared.read().ok()?.index_cell();
+    let changes = changes(&live, &seed.index, scan, name_rows, append_limit, scope);
+    if !going() {
+        return None;
+    }
+    if let Some(changes) = changes {
+        return Some(Prepared::InPlace { changes, names });
     }
     let copying = Instant::now();
     let mut copy = Seed::default();
@@ -356,11 +369,58 @@ fn prepare_fresh(
     }
     *kept_journals = std::mem::take(&mut copy.journals);
     let records = records_of(&seed.index, scope)?;
+    let rows = records.len() + name_rows;
     add_scanned(&copy.index, records, &mut seed.journals, &names);
     write_index(&copy.index).shrink_to_fit();
     seed.index = copy.index;
-    log_added(rows, false, copying);
+    log_added(rows, copying);
     Some(Prepared::Copied)
+}
+
+// None when what differs does not fit the limit, or on a stop request.
+fn changes(
+    live: &IndexCell,
+    scanned: &IndexCell,
+    units: &[Unit],
+    name_rows: usize,
+    limit: usize,
+    scope: &Scope,
+) -> Option<Vec<UnitChange>> {
+    let live = read_index(live);
+    let scanned = read_index(scanned);
+    let mut rows = name_rows + old_names(&live, units);
+    let mut changes = Vec::with_capacity(units.len());
+    for unit in units {
+        let mut change = UnitChange {
+            upserts: Vec::new(),
+            removals: Vec::new(),
+        };
+        let roots: Vec<String> = unit
+            .roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        for entry in scanned.records_under(&roots) {
+            if rows > limit || scope.cancelled() {
+                return None;
+            }
+            if live.record(&entry.path).as_ref() != Some(&entry) {
+                rows += 1;
+                change.upserts.push(entry);
+            }
+        }
+        for entry in live.records_under(&roots) {
+            if rows > limit || scope.cancelled() {
+                return None;
+            }
+            if !scanned.contains_path(&entry.path) {
+                rows += 1;
+                change.removals.push(entry.path);
+            }
+        }
+        changes.push(change);
+    }
+    (rows <= limit).then_some(changes)
 }
 
 fn records_of(cell: &IndexCell, scope: &Scope) -> Option<Vec<Entry>> {
@@ -376,28 +436,24 @@ fn records_of(cell: &IndexCell, scope: &Scope) -> Option<Vec<Entry>> {
 }
 
 #[allow(clippy::too_many_arguments)] // The scan, what it kept, and how to describe it.
-fn publish_fresh(
+fn publish_alone(
     shared: &SharedState,
     persistence: &mut Persistence,
     mut seed: Seed,
-    fresh: Fresh<'_>,
+    alone: Alone<'_>,
     notes: &Notes<'_>,
     units: &[Unit],
     outcome: Outcome<'_>,
     scope: &Scope,
 ) -> Option<Vec<VolumeJournal>> {
-    let Fresh {
+    let Alone {
         kept_journals,
         scan,
         prepared,
-    } = fresh;
+    } = alone;
     if scope.cancelled() {
         return None;
     }
-    let records = match &prepared {
-        Prepared::Append(_) => records_of(&seed.index, scope)?,
-        Prepared::Copied => Vec::new(),
-    };
     let live = shared.read().ok()?.index_cell();
     // Past the save nothing is cancelled: what the store holds is published.
     let persisting = Instant::now();
@@ -418,12 +474,11 @@ fn publish_fresh(
     }
     seed.journals = kept_journals;
     let mut journals = match prepared {
-        Prepared::Append(names) => {
+        Prepared::InPlace { changes, names } => {
             seed.index = Arc::clone(&live);
+            let withheld = outcome.awaiting.clone();
             finish_scan(shared, persistence, seed, notes, false, outcome, |_| {
-                let merging = Instant::now();
-                let rows = records.len() + add_scanned(&live, records, &mut scanned, &names);
-                log_added(rows, true, merging);
+                apply_changes(&live, scan, changes, &withheld, &mut scanned, &names);
             })
         }
         Prepared::Copied => finish_scan(shared, persistence, seed, notes, false, outcome, |_| {}),
@@ -432,32 +487,75 @@ fn publish_fresh(
     Some(journals)
 }
 
+fn apply_changes(
+    cell: &IndexCell,
+    units: &[Unit],
+    changes: Vec<UnitChange>,
+    withheld: &[String],
+    journals: &mut [VolumeJournal],
+    names: &[(String, Names)],
+) {
+    let applying = Instant::now();
+    let (mut upserts, mut removals) = (0, 0);
+    let mut index = write_index(cell);
+    for (unit, change) in units.iter().zip(changes) {
+        if let Some(volume) = index.volume_at(&unit.volume.to_string_lossy()) {
+            index.forget_volume(volume);
+        }
+        if withheld.contains(&unit.key) {
+            for root in &unit.roots {
+                index.delete_subtree(&root.to_string_lossy());
+            }
+        } else {
+            upserts += change.upserts.len();
+            removals += change.removals.len();
+            index.remove_records(&change.removals);
+            index.extend(change.upserts);
+        }
+        for root in &unit.roots {
+            index.reveal(&root.to_string_lossy());
+        }
+    }
+    let installed = install_names(cell, &mut index, journals, names);
+    drop(index);
+    log::info(&format!(
+        "{upserts} entries added or changed, {removals} removed and {installed} names of the \
+         scanned volumes applied to the index in {:.1?}",
+        applying.elapsed()
+    ));
+}
+
 fn add_scanned(
     cell: &IndexCell,
     records: Vec<Entry>,
     journals: &mut [VolumeJournal],
     names: &[(String, Names)],
-) -> usize {
+) {
     let mut index = write_index(cell);
     index.extend(records);
+    install_names(cell, &mut index, journals, names);
+}
+
+fn install_names(
+    cell: &IndexCell,
+    index: &mut SearchIndex,
+    journals: &mut [VolumeJournal],
+    names: &[(String, Names)],
+) -> usize {
     let mut installed = 0;
     for journal in journals.iter_mut() {
         let key = VolumeJournal::volume_key(journal.volume());
         if let Some((_, names)) = names.iter().find(|(volume, _)| *volume == key) {
-            journal.install(&mut index, Arc::clone(cell), names);
+            journal.install(index, Arc::clone(cell), names);
             installed += names.len();
         }
     }
     installed
 }
 
-fn log_added(rows: usize, appended: bool, since: Instant) {
+fn log_added(rows: usize, since: Instant) {
     log::info(&format!(
-        "{rows} entries and names of the scanned volumes added to {} in {:.1?}",
-        match appended {
-            true => "the index",
-            false => "a copy of the others",
-        },
+        "{rows} entries and names of the scanned volumes added to a copy of the others in {:.1?}",
         since.elapsed()
     ));
 }

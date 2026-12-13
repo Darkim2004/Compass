@@ -266,31 +266,67 @@ is neither kept nor scanned, so it is gone from the index and from the
 store. What is staged of a kept unit (issue #39) stays hidden in the seed's
 index; a scanned unit is served as the scan reads it.
 
-A scan of units the live index holds nothing of is *fresh* (`fresh`, issue
-#103): nothing of theirs is in the live index, as records, names on their
-volume, or hidden paths; at least one unit is scanned and one kept; every
-root is a drive letter followed by plain components (no `\\?\`, UNC, `.` or
-`..`, whose identity keys would not match the paths the scan indexes), and
-no root of one unit is inside a root of another; and the store can take the
-scanned volumes alone (`Persistence::admits_scanned`, decided before the
-scan). Then nothing is kept in the seed: the scan goes into an empty index
-and the kept journals stay where they are. Before the drives are confirmed,
-`prepare_fresh` collects the scan's file names (`VolumeJournal::export`) and
-counts them with its records, a hard-linked file once per name. At most
-`APPEND_LIMIT` (200,000) are added later to the live index in place. More
-than that are added at once to a copy of the kept units, built as `keep`
-builds it, outside the locks; the kept units' records come first either
-way, so the order of results is the same. Every step until then asks the
-stop flag. The confirmation then withholds what it withholds from the scan,
-as for any scan, and `publish_fresh` saves the scanned volumes alone
-(`Persistence::save_scanned`) and publishes: the copy as usual, or the
-records and names added under the state's write lock and then the index's
-as the scan is published (`add_scanned`, `VolumeJournal::install`), a
-bounded step with nothing read from the disk. A stop is asked once more
-before the save, and not after it: what the store holds is then published.
-A save that fails is a failed write like any other: the scan is published
-and `retry_snapshot` saves the whole index from the live one, at once when
-the store refused the partial save or was faulty.
+A scan of some units runs **alone**, without copying the others (issues #103
+and #143), when at least one unit is scanned and one kept; every root is a
+drive letter followed by plain components (no `\\?\`, UNC, `.` or `..`,
+whose identity keys would not match the paths the scan indexes); no root of
+one unit is inside a root of another (`stands_apart`); and the store can take
+the scanned volumes alone (`Persistence::admits_scanned`, decided before the
+scan). A volume the index knows names of is also measured first
+(`names_fit`): a rescan forgets about as many names as it installs, so twice
+the old count must fit `APPEND_LIMIT` (200,000). A larger one, such as `C:`
+when its journal is lost, goes the copying way from the start rather than
+scanning into an index of its own and then copying. The check cannot see a
+volume whose last scan had no journal, since no names of it are known: a large
+one is scanned alone and then copied, about 1 s slower on 520,000 entries
+([BENCHMARKS.md](../../BENCHMARKS.md#a-volume-rescanned-without-copying-the-others-2026-12-13)),
+as happens to `C:` when its journal is deleted and it is first scanned before
+the deletion ends. Alone, nothing is kept in the seed: the scan goes into an
+empty index and the kept journals stay where they are.
+
+Before the drives are confirmed, `prepare_alone` collects the scan's file
+names (`VolumeJournal::export`) and works out, under the live index's read
+lock, what differs from it for each scanned unit (`changes`): the records
+the scan has that the index lacks or holds otherwise (`record`), and the
+paths the index holds under the unit's roots that the scan does not
+(`records_under`, `contains_path`). The live records under a unit's roots are
+that unit's alone, since roots do not nest across units and do not change
+while a unit exists (a changed scope is read at start, when nothing of the
+unit is served). No live record belongs to no unit either, since a departure
+removes its own; applying in place would leave such a record, which only a
+copy or a full scan drops. Nothing but the scanner thread writes the live
+index, and it is busy with this scan, so the difference still holds when it
+is applied. A volume the index holds nothing of is the case where everything
+differs.
+
+When what differs, the new names and the old ones are at most `APPEND_LIMIT`
+in all (a hard-linked file counts once per new name, and once among the old
+ones), they are applied to the live index in place. Otherwise a copy of the
+kept units is built as `keep` builds it, outside the locks, and the whole
+scan added to it. Every step until then asks the stop flag between records
+(the pass that marks what lies under a unit's roots, over the whole live
+index and outside the write lock, is not interrupted). The confirmation
+then withholds what it withholds from the scan, as for any scan, and
+`publish_alone` saves the scanned volumes alone (`Persistence::save_scanned`)
+and publishes: the copy as usual, or the changes under the state's write lock
+and then the index's as the scan is published (`apply_changes`), with nothing
+read from the disk. For each scanned unit it forgets the volume's old names,
+then removes and adds what differs and installs the new names; a unit the
+confirmation withheld is instead removed whole (`delete_subtree`), so nothing
+read through a letter that was not confirmed is published. That removal is
+not bounded by `APPEND_LIMIT`: it costs what the unit's departure costs
+(`State::depart`), which a drive that cannot be confirmed usually is about to
+have. Either way what was staged of the unit is served again.
+
+Applying the difference leaves an unchanged record where it was, while a copy
+puts the kept units first: index order (`--no-rank`, and ties in a ranked
+search) therefore depends on which way a scan went. In return, a volume found
+unchanged, the usual case at the 15-minute check, adds no garbage for
+`maybe_compact`. A stop is asked once more before the save, and not after it:
+what the store holds is then published. A save that fails is a failed write
+like any other: the scan is published and `retry_snapshot` saves the whole
+index from the live one, at once when the store refused the partial save or
+was faulty.
 
 An NTFS volume (`seed_ntfs_unit`) goes in two passes. The MFT enumeration is
 noted in the index as files known by ID, with a name-only record for each

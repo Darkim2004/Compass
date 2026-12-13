@@ -438,22 +438,23 @@ they are (`seed::keep`, [indexing](architecture/compass-service/indexing.md)): t
 the live index, and their journals go on from the positions they had. Only
 the scanned units' conditions are settled, and `last_full_scan_unix` is left
 as it was. The names are not published early: the index is served as it was
-until the scan is done, since it has to hold the other units. On the test VM
-copying 1.14 million entries of four volumes took about 2.5 s and the save
-1.7 s, so an exFAT drive of 5,000 files was scanned in 4.3 s while a full
-scan took 34 s (`docs/BENCHMARKS.md`).
+until the scan is done. On the test VM copying 1.14 million entries of four
+volumes took about 2.5 s and the save 1.7 s (`docs/BENCHMARKS.md`).
 
-When the live index holds nothing of the units scanned (a drive that
-arrives, a volume added to the configuration) and every root is a plain
-drive-letter path, none inside another, the others are not copied (issue
-#103, `seed::fresh`), provided the store holds the others as their journals
-do: the scan goes into an empty index, only its own volumes are saved, and
-its records and names are then added to the live index in place, under the
-locks, when there are at most 200,000 of them (`APPEND_LIMIT`), or else to a
-copy of the others built outside them. Everything that takes long or can be
-stopped (the copy, collecting the names) is done before the drive is
-confirmed and the store written; publication then follows at once. The cost
-of connecting a small drive is then about its own scan.
+When every root is a plain drive-letter path, none inside another, and the
+store holds the others as their journals do, the others are not copied
+(issues #103 and #143): the scan goes into an empty index, only its own
+volumes are saved, and what differs from the live index (for a drive that
+arrives, everything; for a rescan that finds nothing changed, nothing) is
+applied to it in place, under the locks. That takes at most 200,000 records
+and names (`APPEND_LIMIT`), the old names counted as one per file; past it a
+copy of the others is built outside the locks. A unit whose drive cannot be
+confirmed is removed whole under the locks, however large, as a departure
+removes it. Everything that takes long or can be stopped (the copy, working
+out what differs) is done before the drive is confirmed and the store
+written; publication then follows at once. The cost of connecting or
+rescanning a small drive is then about its own scan, plus, for a volume the
+index already holds, a pass over the live index outside the write lock.
 
 ### 4.3 Live updates
 
@@ -774,8 +775,10 @@ it is built, which is why the scanner drops the old journals first ([indexing](a
 Incremental `apply_delta` runs under the state's write lock and takes the
 index's write lock inside it; its cost is proportional to the size of the
 change. Saving a finished scan holds the index for reading while the store is
-compared with it. Full scans still rebuild the whole index, so they are not
-constant-time.
+compared with it. A full scan, or a scan that copies the other volumes,
+builds a new index; a scan applied in place ([§4.2](#42-full-scans)) holds the
+write lock for what differs, or for the whole unit when it could not be
+confirmed.
 
 ---
 
@@ -933,13 +936,12 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   measured under 64 GB (300 MB to 12 GB), the 32 MiB journal Compass asks
   for came out at 1 to 4 MiB ([indexing](architecture/compass-service/indexing.md)), so heavy churn while the service is stopped can pass the journal's
   first record, and that volume is scanned at the next start.
-- **A rescan of a volume still copies the others.** A volume the index
-  holds nothing of is scanned on its own ([§4.2](#42-full-scans)), but a
-  scan of one the index already holds (a lost journal, a watched volume due
-  at the 15-minute check, a changed scope) copies the kept volumes into the
-  new index, a cost that grows with everything indexed (about 2.5 s for 1.14
-  million entries), and the save then compares every stored row (issue
-  #143).
+- **A large change still copies the other volumes.** A scan of some volumes
+  is applied to the live index in place only within 200,000 records and names
+  ([§4.2](#42-full-scans)). Past that, and for a rescan of a volume with more
+  than 100,000 known names, the kept volumes are copied into a new index, a
+  cost that grows with everything indexed (about 2.5 s for 1.14 million
+  entries).
 - **Live updates wait for a running scan** to finish (about 10 s
   for a 500k-entry drive, a few seconds for a scan of a small volume). Full
   scans are rare now: the first start, a rebuild, a changed format, or

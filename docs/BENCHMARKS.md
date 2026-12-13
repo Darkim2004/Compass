@@ -1699,3 +1699,50 @@ before) also showed, without tracing which handles were open:
 - 77 files whose last record was a data change without a `Close`: registry
   hives and their logs, event logs, ETW traces, browser and SQLite
   databases. The oldest such record was 20 minutes old.
+
+## A volume rescanned without copying the others (2026-12-13)
+
+Issue #143, on the test VM: `C:` (NTFS with a journal, about 520,000 entries)
+indexed, with 1 GB VHDXs attached: exFAT drives of 109 entries and of 150,304
+entries (no journal, so watched and rescanned every 15 minutes) and an NTFS
+drive of 315 entries. Release builds of `main` (82cd7b3, "old") and of the
+change ("new"), each run as the service with an empty data directory, back to
+back. Times from the service log; searches are `compass --no-rank --limit 5
+f1.txt` in a loop, "incomplete" one that exited 3.
+
+| The 15-minute rescan, nothing to change | Old | New |
+| --- | --- | --- |
+| E: (109 entries): scan | 2.4 s (copy of C: 1.4 s, store 0.97 s) | 4.9 ms (store 0.2 ms) |
+| E: and the 150,304-entry drive: scan | 2.5 s (copy 1.4 s, store 0.98 s) | 334 ms (store 36 ms) |
+| searches incomplete during each | 76 and 81 | 0 and 10 |
+| longest search during each | 14 and 19 ms | 9 and 10 ms |
+
+The pass over the live index that finds nothing to change is inside those
+times: all of the first scan of the new build took 4.9 ms beside 520,000
+records.
+
+A drive's first scan took the same time, one sample each unless two are
+given: 2.3 and 10.4 ms for the 109-entry drive (the section below saw 3 to
+205 ms), 959 and 950 ms for the 150,304-entry one, 11.4 and 10.7 ms (old)
+against 9.6 and 10.7 ms (new) for the NTFS one.
+
+**`C:`'s journal deleted** (NTFS drive attached, two runs each). `C:` is
+scanned while the deletion is still going on, without a journal, then again.
+The first scan took 6.8 and 7.0 s (old), 6.7 and 6.8 s (new, over the limit
+from the start, copied as before). The second took 10.9 s twice (old) and 11.9
+and 12.2 s (new): the first left `C:` without names, so the second was scanned
+alone and only then added to a copy (1,039,339 entries and names, 1.4 s). The
+longest search during these scans was 166 ms (old) and 70 ms (new).
+
+**Resumed against rebuilt** (new build): the NTFS drive's journal was deleted
+and files changed before the service saw it; the rescan was applied in place
+(49 entries added or changed, 32 removed, 333 names, in 0.2 ms) and matched
+the changes. Then, on that drive and on `C:`, files and folders were created,
+deleted, renamed and moved while running, and again while the service was
+stopped. The start resumed both volumes without a scan, and the index matched
+one rebuilt with `compass index rebuild`: every path, files over 1 MiB, files
+modified this month, and the changed folders with sizes, dates and attributes,
+no difference.
+
+Not measured: a rescan changing close to `APPEND_LIMIT`, a compaction during
+publication, and a unit withheld at confirmation.

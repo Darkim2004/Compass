@@ -257,8 +257,6 @@ paths as identity keys). What is staged there, such as a volume read back
 before it is verified, is indexed and changed as any other record, and every
 other operation sees it; only `search` skips it. It does so by node, so a
 candidate under one is never a result and the ranking of the rest stays exact.
-`holds_any_under(path)` says whether the node at `path` has a record or
-any child; false means nothing at or under `path` is indexed.
 
 **Search** (`SearchIndex::search`, which is `search_at` with the current
 time; tests pass their own) runs in four phases:
