@@ -113,6 +113,16 @@ applies it to the folder, and deletes anything there that is not a parked
 volume (a `.partial` left by an interruption, an older schema); it runs at
 start, after each park and at the 15-minute check.
 
+What `list`, `prune` and `remove` log about a file is told once per file and
+operation, not at each pass: the reason for a deletion (the expiry, or "not a
+parked volume"), a deletion that fails, and a departure time that cannot be
+corrected. A module-level `Reports` holds a mark per path and operation with
+the text told; the same text is not told again, a different one is. A
+deletion that succeeds or finds the file gone clears all of the path's marks,
+a restamp that succeeds clears its own, and a complete listing of a folder
+drops the marks of files no longer in it. A listing that failed, or lost an
+entry to a read error, drops nothing.
+
 **`watch.rs`: `WatchSet`** keeps a record per watched root, which outlives
 its watches, and one `notify` watcher (notify 9) per watch.
 

@@ -46,7 +46,13 @@
   that left before the wait started) are retried with backoff (50 ms
   doubling up to about 1.6 s), so one bad connection never ends IPC for the
   life of the process; a failure to create a later instance backs off and
-  retries.
+  retries. The log is not written at each retry: `ListenerReports` keeps one
+  `Recurring` per operation (creating an instance, accepting a client,
+  starting a client handler) and logs a failure of an operation (a warning)
+  only when it is new or its text changes, and, when that operation succeeds
+  again, one info line that it works again. A success of one operation never
+  clears another's failure, so a lasting failure writes one line, not one
+  every 1.6 s.
 - `create_pipe` builds the instance with an explicit ACL ([§7](../../ARCHITECTURE.md#7-security-model)), byte mode,
   64 KiB buffers and `PIPE_REJECT_REMOTE_CLIENTS`. The ACL gives SYSTEM,
   Administrators and the owner full access and Authenticated Users only read
