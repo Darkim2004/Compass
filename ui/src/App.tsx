@@ -11,7 +11,9 @@ import { CATEGORY_ID, SettingsBody, SettingsHeader } from './components/Settings
 import { installMeasuringHook } from './measure'
 import { actionTarget, announcement, emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
 import type { Notice } from './search'
-import { CATEGORIES, isOpen, updateAvailable } from './settings'
+import { keyPress } from './keyPress'
+import { CATEGORIES, isOpen, matchKey, updateAvailable, windowKey } from './settings'
+import type { KeyField } from './settings'
 import {
   changeText,
   connect,
@@ -29,6 +31,13 @@ const ROW_HEIGHT = 40
 const LIST_PADDING = 8
 // The window's 150 ms (`DURATION` in resize.rs) and a little more.
 const LEAVE_MS = 200
+const VK_COMMA = 188
+
+const KEY_ACTIONS: Readonly<Record<KeyField, 'enter' | 'reveal' | 'copyPath'>> = {
+  open_key: 'enter',
+  open_folder_key: 'reveal',
+  copy_path_key: 'copyPath',
+}
 
 interface Below {
   view: 'results' | 'alert'
@@ -102,9 +111,15 @@ function onKeyDown(event: KeyboardEvent, input: HTMLInputElement | null, list: H
     onSettingsKey(event)
     return
   }
-  if (event.code === 'Comma' && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+  if (event.keyCode === VK_COMMA && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
     event.preventDefault()
     if (!event.repeat) openSettings()
+    return
+  }
+  const action = matchKey(getSettings().keys, keyPress(event))
+  if (action !== null) {
+    event.preventDefault()
+    if (!event.repeat) dispatch({ type: KEY_ACTIONS[action] })
     return
   }
   const noCommand = !event.ctrlKey && !event.altKey && !event.metaKey
@@ -125,9 +140,6 @@ function onKeyDown(event: KeyboardEvent, input: HTMLInputElement | null, list: H
     }
     case 'Enter':
       event.preventDefault()
-      if (event.repeat) return
-      if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) dispatch({ type: 'reveal' })
-      else if (noCommand && !event.shiftKey) dispatch({ type: 'enter' })
       return
     case 'Escape':
       event.preventDefault()
@@ -150,11 +162,6 @@ function onKeyDown(event: KeyboardEvent, input: HTMLInputElement | null, list: H
         dispatch({ type: 'unchip' })
       }
       return
-  }
-  if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && (event.code === 'KeyC' || event.key.toLowerCase() === 'c')) {
-    event.preventDefault()
-    if (!event.repeat) dispatch({ type: 'copyPath' })
-    return
   }
   if (input !== null && document.activeElement !== input && noCommand && event.key.length === 1) input.focus()
 }
@@ -276,6 +283,7 @@ export default function App() {
             ghost={ghost(state)}
             activeDescendant={active}
             controls={results ? LIST_ID : undefined}
+            windowKeys={settings.keys}
           />
         )}
         <Logo />
@@ -293,6 +301,7 @@ export default function App() {
                 onSettings={openSettings}
                 update={update}
                 onUpdate={openUpdates}
+                openKey={windowKey(settings.keys, 'open_key')}
               />
             </div>
           )}
@@ -314,6 +323,7 @@ export default function App() {
                 onSettings={openSettings}
                 update={update}
                 onUpdate={openUpdates}
+                keys={settings.keys}
                 actions={footerActions}
                 canAct={below.canAct}
               />

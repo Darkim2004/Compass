@@ -1,3 +1,5 @@
+import { ariaShortcut, keycaps } from '../settings'
+import type { WindowKey } from '../types'
 import { GearButton, UpdateButton } from './Footer'
 import { Keycap } from './Keycap'
 
@@ -8,6 +10,7 @@ interface AlertViewProps {
   onSettings: () => void
   update: string | null
   onUpdate: () => void
+  openKey: WindowKey | null
 }
 
 function sentence(code: string | null): string {
@@ -47,10 +50,10 @@ function UnplugIcon() {
   )
 }
 
-export function AlertView({ code, message, onRetry, onSettings, update, onUpdate }: AlertViewProps) {
+export function AlertView({ code, message, onRetry, onSettings, update, onUpdate, openKey }: AlertViewProps) {
   return (
     <div className="relative flex h-alert shrink-0 flex-col">
-      <AlertBody code={code} message={message} onRetry={onRetry} />
+      <AlertBody code={code} message={message} onRetry={onRetry} openKey={openKey} />
       <div className="absolute bottom-1.5 left-4 flex items-center gap-0.5">
         <GearButton onClick={onSettings} />
         <UpdateButton update={update} onClick={onUpdate} />
@@ -59,7 +62,7 @@ export function AlertView({ code, message, onRetry, onSettings, update, onUpdate
   )
 }
 
-function AlertBody({ code, message, onRetry }: Pick<AlertViewProps, 'code' | 'message' | 'onRetry'>) {
+function AlertBody({ code, message, onRetry, openKey }: Pick<AlertViewProps, 'code' | 'message' | 'onRetry' | 'openKey'>) {
   return (
     <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
       <div
@@ -76,10 +79,19 @@ function AlertBody({ code, message, onRetry }: Pick<AlertViewProps, 'code' | 'me
         type="button"
         tabIndex={-1}
         onClick={onRetry}
-        className="squircle press mt-4 flex h-8 items-center gap-2 bg-chip pr-1.5 pl-3 text-[13px] text-text [--r:11px] hover:bg-selection"
+        aria-keyshortcuts={openKey === null ? undefined : ariaShortcut(openKey.text)}
+        className={`squircle press mt-4 flex h-8 items-center gap-2 bg-chip text-[13px] text-text [--r:11px] hover:bg-selection ${openKey === null ? 'px-3' : 'pr-1.5 pl-3'}`}
       >
         Retry
-        <Keycap>↵</Keycap>
+        {openKey !== null && (
+          <span className="flex items-center gap-0.5">
+            {keycaps(openKey.text).map((cap, at) => (
+              <Keycap key={`${at}-${cap}`} taken={openKey.taken !== null}>
+                {cap}
+              </Keycap>
+            ))}
+          </span>
+        )}
       </button>
     </div>
   )

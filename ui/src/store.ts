@@ -179,7 +179,7 @@ function runSettings(effect: SettingsEffect): void {
       return
     }
     case 'taken':
-      inOrder(() => api.settingsTaken(effect.session, effect.hotkey, effect.virtualKey))
+      inOrder(() => api.settingsTaken(effect.session, effect.field, effect.hotkey, effect.virtualKey))
         .then((view) => {
           if (view !== null) dispatchSettings({ type: 'view', view })
         })
@@ -292,9 +292,16 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
     options: (generation) => dispatch({ type: 'optionsChanged', generation }),
     updates: (snapshot) => dispatchSettings({ type: 'updates', snapshot }),
     hotkeyRecorded: (recorded) => dispatchSettings({ type: 'delivered', recorded }),
+    keys: (snapshot) => dispatchSettings({ type: 'keys', snapshot }),
   })
   // Asked once every listener is in place, so nothing published meanwhile is lost.
-  void ready.then(askUpdateStatus)
+  void ready.then(() => {
+    askUpdateStatus()
+    api
+      .windowKeys()
+      .then((snapshot) => dispatchSettings({ type: 'keys', snapshot }))
+      .catch(api.warnOnce)
+  })
   api.appearance().then(onAppearance).catch(api.warnOnce)
   syncView()
   return detach

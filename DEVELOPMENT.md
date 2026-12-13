@@ -345,6 +345,7 @@ node ui\scripts\window\check-window.mjs
 node ui\scripts\window\settings.mjs
 node ui\scripts\window\check-service.mjs
 node ui\scripts\window\check-actions.mjs
+node ui\scripts\window\keys.mjs
 powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
 ```
 
@@ -408,6 +409,19 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   file's program and an Explorer window on your desktop and closes them
   again**, and uses the clipboard only if it holds plain text (which it puts
   back). Do not run it while the desktop matters.
+- `keys.mjs` checks that the footer names the default window keys when the
+  settings file has none, that the three longest keys still fit the footer,
+  then sets other keys in the file by hand (Shift+Enter, Alt+Down, Ctrl+Tab)
+  and checks that the footer names them, that plain
+  Enter no longer opens, that Alt+Down opens the folder instead of moving,
+  that on a focused chip Enter still removes it while Shift+Enter opens, and
+  that Ctrl+Tab copies the path; then it puts your file back and checks
+  that the footer names your keys again. Like
+  `check-actions.mjs`, **it opens a program and an Explorer window on your
+  desktop**, and uses the clipboard only if it holds plain text. The keys
+  are DevTools events, which never reach WebView2's own browser keys, so
+  whether a key is taken before the page (F5, Ctrl+P) is checked natively on
+  the test VM, not here (none was, 2026-12-13; docs/architecture/ui.md).
 - `bench.mjs` replays typing traces for keystroke-to-paint times, and
   `memory.ps1 [-Label name]` sums the memory of the launcher and the WebView2
   processes below it; see

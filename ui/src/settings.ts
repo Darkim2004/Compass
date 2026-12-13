@@ -1,4 +1,14 @@
-import type { CheckOutcome, Edit, Field, RecordedHotkey, SettingsView, UpdateSnapshot, UpdateStatus } from './types'
+import type {
+  CheckOutcome,
+  Edit,
+  Field,
+  RecordedHotkey,
+  SettingsView,
+  UpdateSnapshot,
+  UpdateStatus,
+  WindowKey,
+  WindowKeys,
+} from './types'
 
 export type Page = 'main' | 'general' | 'search' | 'updates'
 export type SubPage = Exclude<Page, 'main'>
@@ -14,6 +24,16 @@ export const TITLES: Readonly<Record<Page, string>> = {
 
 export const DEFAULT_HOTKEY = 'Alt+Space'
 export const CONFIRM_MS = 3000
+
+export type KeyField = 'open_key' | 'open_folder_key' | 'copy_path_key'
+
+export const KEY_FIELDS: readonly KeyField[] = ['open_key', 'open_folder_key', 'copy_path_key']
+
+export const DEFAULT_KEYS: Readonly<Record<KeyField, string>> = {
+  open_key: 'Enter',
+  open_folder_key: 'Ctrl+Enter',
+  copy_path_key: 'Ctrl+Shift+C',
+}
 
 export type Recording = 'off' | 'starting' | 'on'
 
@@ -48,7 +68,9 @@ export interface SettingsState {
   readonly revision: number
   readonly selected: number
   readonly recording: Recording
+  readonly recordingKey: KeyField | null
   readonly attempt: number
+  readonly keys: WindowKeys | null
   readonly updates: UpdateStatus
   readonly updatesSeq: number
   readonly actions: number
@@ -79,7 +101,11 @@ export type SettingsEvent =
   | { type: 'chord'; hotkey: string }
   | { type: 'orphan'; hotkey: string; virtualKey: number }
   | { type: 'delivered'; recorded: RecordedHotkey }
+  | { type: 'recordKey'; field: KeyField | null }
+  | { type: 'key'; text: string }
+  | { type: 'resetKey' }
   | { type: 'hidden' }
+  | { type: 'keys'; snapshot: WindowKeys }
   | { type: 'updates'; snapshot: UpdateSnapshot }
   | { type: 'clearHistory'; now: number }
   | { type: 'confirmExpired'; until: number }
@@ -99,7 +125,7 @@ export type SettingsEffect =
   | { type: 'close'; session: number }
   | { type: 'record'; session: number; on: boolean; attempt: number }
   | { type: 'setHotkey'; session: number; hotkey: string }
-  | { type: 'taken'; session: number; attempt: number; hotkey: string; virtualKey: number }
+  | { type: 'taken'; session: number; field: Field; hotkey: string; virtualKey: number }
   | { type: 'refreshView'; session: number }
   | { type: 'startConfirm'; ms: number; until: number }
   | { type: 'clearHistory'; id: number }
@@ -125,7 +151,9 @@ export function initialSettings(): SettingsState {
     revision: 0,
     selected: 0,
     recording: 'off',
+    recordingKey: null,
     attempt: 0,
+    keys: null,
     updates: { state: 'idle' },
     updatesSeq: -1,
     actions: 0,
@@ -153,6 +181,9 @@ const INERT_WHILE_INSTALLING: ReadonlySet<SettingsEvent['type']> = new Set<Setti
   'chord',
   'orphan',
   'delivered',
+  'recordKey',
+  'key',
+  'resetKey',
   'clearHistory',
   'checkUpdates',
   'install',
@@ -204,8 +235,23 @@ export function stepSettings(state: SettingsState, event: SettingsEvent): Settin
     case 'record': {
       if (event.on === (state.recording !== 'off')) return just(state)
       const attempt = event.on ? state.attempt + 1 : state.attempt
-      return withSession({ ...state, recording: event.on ? 'starting' : 'off', attempt }, (session) => [
+      return withSession({ ...state, recording: event.on ? 'starting' : 'off', recordingKey: null, attempt }, (session) => [
         { type: 'record', session, on: event.on, attempt },
+      ])
+    }
+    case 'recordKey':
+      if (event.field !== null && (state.page === null || state.session === null || state.recording !== 'off')) {
+        return just(state)
+      }
+      if (event.field === null || state.view?.refused == null) return just({ ...state, recordingKey: event.field })
+      return just({ ...state, recordingKey: event.field, view: { ...state.view, refused: null } })
+    case 'key':
+    case 'resetKey': {
+      const field = state.recordingKey
+      if (field === null) return just(state)
+      const value = event.type === 'key' ? event.text : DEFAULT_KEYS[field]
+      return withSession({ ...state, recordingKey: null }, (session) => [
+        { type: 'edit', session, edit: { field, value } },
       ])
     }
     case 'recordAnswer': {
@@ -218,14 +264,14 @@ export function stepSettings(state: SettingsState, event: SettingsEvent): Settin
       return withSession({ ...state, recording: 'off' }, (session) => [
         { type: 'setHotkey', session, hotkey: event.hotkey },
       ])
-    case 'orphan':
-      if (state.recording === 'off' || state.page === null || state.session === null) return just(state)
+    case 'orphan': {
+      const field: Field | null = state.recordingKey ?? (state.recording === 'off' ? null : 'hotkey')
+      if (field === null || state.page === null || state.session === null) return just(state)
       return {
         state,
-        effects: [
-          { type: 'taken', session: state.session, attempt: state.attempt, hotkey: event.hotkey, virtualKey: event.virtualKey },
-        ],
+        effects: [{ type: 'taken', session: state.session, field, hotkey: event.hotkey, virtualKey: event.virtualKey }],
       }
+    }
     case 'delivered': {
       const { session, attempt, hotkey } = event.recorded
       if (state.recording === 'off' || session !== state.session || attempt !== state.attempt) return just(state)
@@ -234,6 +280,9 @@ export function stepSettings(state: SettingsState, event: SettingsEvent): Settin
     case 'hidden':
       if (state.page === null) return just({ ...state, install: null })
       return just({ ...forget(state), page: null, session: null, recording: 'off', install: null })
+    case 'keys':
+      if (state.keys !== null && event.snapshot.seq <= state.keys.seq) return just(state)
+      return just({ ...state, keys: event.snapshot })
     case 'updates':
       if (event.snapshot.seq <= state.updatesSeq) return just(state)
       return just({ ...state, updates: event.snapshot.status, updatesSeq: event.snapshot.seq })
@@ -318,7 +367,15 @@ function clamp(value: number, low: number, high: number): number {
 const UNSEEN = -1
 
 function forget(state: SettingsState): SettingsState {
-  return { ...state, check: null, cleared: null, confirm: null, logs: null, install: installing(state) ? state.install : null }
+  return {
+    ...state,
+    recordingKey: null,
+    check: null,
+    cleared: null,
+    confirm: null,
+    logs: null,
+    install: installing(state) ? state.install : null,
+  }
 }
 
 function enter(state: SettingsState, page: Page, direction: 'forward' | 'back'): SettingsState {
@@ -341,7 +398,7 @@ function disarmed(state: SettingsState): SettingsState {
 }
 
 function withSession(state: SettingsState, effects: (session: number) => SettingsEffect[]): SettingsStep {
-  if (state.page === null || state.session === null) return just({ ...state, recording: 'off' })
+  if (state.page === null || state.session === null) return just({ ...state, recording: 'off', recordingKey: null })
   return { state, effects: effects(state.session) }
 }
 
@@ -353,6 +410,7 @@ function received(state: SettingsState, view: SettingsView): SettingsStep {
 function back(state: SettingsState): SettingsStep {
   if (state.page === null) return just(state)
   if (state.recording !== 'off') return stepSettings(state, { type: 'record', on: false })
+  if (state.recordingKey !== null) return just({ ...state, recordingKey: null })
   if (state.page === 'main') {
     const closed: SettingsState = {
       ...forget(state),
@@ -374,15 +432,16 @@ export function rowFeedback(state: SettingsState, field: Field): Feedback[] {
   const view = state.view
   if (view === null) return []
   const notes: Feedback[] = []
-  const error = view.errors.find((note) => note.field === field)?.message
-  if (error !== undefined) notes.push({ tone: 'error', message: error })
-  else if (view.unsaved.includes(field)) notes.push({ tone: 'error', message: 'Not saved yet' })
-  if (field === 'hotkey') {
-    if (view.hotkey_refused !== null) notes.push({ tone: 'error', message: view.hotkey_refused })
-    if (view.hotkey_error !== null) notes.push({ tone: 'error', message: view.hotkey_error })
+  const add = (tone: Feedback['tone'], message: string | null | undefined) => {
+    if (message != null && !notes.some((note) => note.message === message)) notes.push({ tone, message })
   }
-  const warning = view.warnings.find((note) => note.field === field)?.message
-  if (warning !== undefined) notes.push({ tone: 'warning', message: warning })
+  const error = view.errors.find((note) => note.field === field)?.message
+  if (error !== undefined) add('error', error)
+  else if (view.unsaved.includes(field)) add('error', 'Not saved yet')
+  if (view.refused?.field === field) add('error', view.refused.message)
+  if (field === 'hotkey') add('error', view.hotkey_error)
+  add('error', takenKey(state, field)?.taken)
+  add('warning', view.warnings.find((note) => note.field === field)?.message)
   return notes
 }
 
@@ -397,8 +456,14 @@ export function logsFeedback(state: SettingsState): Feedback[] {
   return logs === null ? [] : [{ tone: 'error', message: logs.message }]
 }
 
+function takenKey(state: SettingsState, field: Field): WindowKey | null {
+  const key = state.keys?.keys.find((key) => key.field === field)
+  if (key === undefined || key.taken === null || state.view === null) return null
+  return key.text === state.view.settings[key.field as KeyField] ? key : null
+}
+
 const PAGE_FIELDS: Readonly<Record<SubPage, readonly Field[]>> = {
-  general: ['hotkey', 'theme', 'autostart'],
+  general: ['hotkey', 'theme', 'autostart', ...KEY_FIELDS],
   search: ['limit', 'fuzzy', 'history'],
   updates: ['updates'],
 }
@@ -409,7 +474,89 @@ export function categoryError(state: SettingsState, page: SubPage): boolean {
   const fields = PAGE_FIELDS[page]
   const failed = view.errors.some((note) => fields.includes(note.field))
   const unsavedHere = view.unsaved.some((field) => fields.includes(field))
-  return failed || unsavedHere || (page === 'general' && view.hotkey_error !== null)
+  const taken = fields.some((field) => takenKey(state, field) !== null)
+  return failed || unsavedHere || taken || (page === 'general' && view.hotkey_error !== null)
+}
+
+export interface KeyPress {
+  readonly keyCode: number
+  readonly ctrlKey: boolean
+  readonly altKey: boolean
+  readonly shiftKey: boolean
+  readonly metaKey: boolean
+  readonly composing: boolean
+  readonly altGraph: boolean
+}
+
+export function matchKey(keys: WindowKeys | null, press: KeyPress): KeyField | null {
+  if (keys === null || press.composing || press.altGraph || press.metaKey) return null
+  const key = keys.keys.find(
+    (key) =>
+      key.virtual_key === press.keyCode &&
+      key.ctrl === press.ctrlKey &&
+      key.alt === press.altKey &&
+      key.shift === press.shiftKey,
+  )
+  return key === undefined ? null : (key.field as KeyField)
+}
+
+export function windowKey(keys: WindowKeys | null, field: KeyField): WindowKey | null {
+  return keys?.keys.find((key) => key.field === field) ?? null
+}
+
+const PUNCTUATION: Readonly<Record<string, string>> = {
+  Semicolon: ';',
+  Equal: '=',
+  Comma: ',',
+  Minus: '-',
+  Period: '.',
+  Slash: '/',
+  Backquote: '`',
+  BracketLeft: '[',
+  Backslash: '\\',
+  BracketRight: ']',
+  Quote: "'",
+}
+
+const KEYCAPS: Readonly<Record<string, string>> = {
+  ...PUNCTUATION,
+  Enter: '↵',
+  Shift: '⇧',
+  Up: '↑',
+  Down: '↓',
+  Left: '←',
+  Right: '→',
+  PageUp: 'PgUp',
+  PageDown: 'PgDn',
+  Delete: 'Del',
+  Insert: 'Ins',
+  Backspace: 'Bksp',
+  PrintScreen: 'PrtSc',
+  NumpadAdd: 'Num +',
+  NumpadSubtract: 'Num -',
+  NumpadMultiply: 'Num *',
+  NumpadDivide: 'Num /',
+  NumpadDecimal: 'Num .',
+}
+
+export function keycaps(text: string): string[] {
+  return text.split('+').map((part) => KEYCAPS[part] ?? part.replace(/^Numpad(\d)$/, 'Num $1'))
+}
+
+const ARIA_NAMES: Readonly<Record<string, string>> = {
+  ...PUNCTUATION,
+  Ctrl: 'Control',
+  Up: 'ArrowUp',
+  Down: 'ArrowDown',
+  Left: 'ArrowLeft',
+  Right: 'ArrowRight',
+}
+
+export function ariaShortcut(text: string): string {
+  return text
+    .split('+')
+    .map((part) => ARIA_NAMES[part] ?? part)
+    .join('+')
 }
 
 export function updateAvailable(status: UpdateStatus): string | null {
@@ -577,6 +724,18 @@ export function virtualKeyOf(name: string): number | null {
   return NAMED_VIRTUAL_KEYS[name] ?? null
 }
 
+const WINDOW_KEY_NAMES: ReadonlyMap<number, string> = new Map(
+  Object.entries(NAMED_VIRTUAL_KEYS)
+    .filter(([name]) => name !== 'NumpadEnter')
+    .map(([name, keyCode]) => [keyCode, name]),
+)
+
+export function windowKeyName(keyCode: number): string | null {
+  if (keyCode >= 112 && keyCode <= 135) return `F${keyCode - 111}`
+  if (keyCode >= 96 && keyCode <= 105) return `Numpad${keyCode - 96}`
+  return virtualKeyName(keyCode) ?? WINDOW_KEY_NAMES.get(keyCode) ?? null
+}
+
 export interface Chord {
   readonly code: string
   readonly keyCode: number
@@ -585,12 +744,15 @@ export interface Chord {
   readonly altKey: boolean
   readonly shiftKey: boolean
   readonly metaKey: boolean
+  readonly composing?: boolean
+  readonly altGraph?: boolean
 }
 
 export type ChordResult = { kind: 'ignore' } | { kind: 'cancel' } | { kind: 'reset' } | { kind: 'hotkey'; hotkey: string }
 
-export function readChord(chord: Chord): ChordResult {
+export function readChord(chord: Chord, bare = false): ChordResult {
   if (MODIFIERS.includes(chord.key)) return { kind: 'ignore' }
+  if (bare && (chord.composing === true || chord.altGraph === true)) return { kind: 'ignore' }
   const modifiers = [
     chord.metaKey && 'Win',
     chord.ctrlKey && 'Ctrl',
@@ -600,9 +762,11 @@ export function readChord(chord: Chord): ChordResult {
   if (modifiers.length === 0) {
     if (chord.code === 'Escape') return { kind: 'cancel' }
     if (chord.code === 'Backspace' || chord.code === 'Delete') return { kind: 'reset' }
-    return { kind: 'ignore' }
+    if (!bare) return { kind: 'ignore' }
   }
-  const name = (chord.code.startsWith('Numpad') ? null : virtualKeyName(chord.keyCode)) ?? keyName(chord.code)
+  const name = bare
+    ? windowKeyName(chord.keyCode)
+    : ((chord.code.startsWith('Numpad') ? null : virtualKeyName(chord.keyCode)) ?? keyName(chord.code))
   return name === null ? { kind: 'ignore' } : { kind: 'hotkey', hotkey: [...modifiers, name].join('+') }
 }
 
@@ -640,7 +804,7 @@ export interface Lifted {
   readonly orphan: { readonly hotkey: string; readonly virtualKey: number } | null
 }
 
-export function lifted(release: Release, chord: Chord): Lifted {
+export function lifted(release: Release, chord: Chord, bare = false): Lifted {
   if (modifierKey(chord.key) !== null) {
     const held = new Map(release.held)
     held.delete(chord.code)
@@ -652,7 +816,7 @@ export function lifted(release: Release, chord: Chord): Lifted {
   if (wasSeen || release.modifierReleased) return { release: next, orphan: null }
   const heldKeys = new Set(release.held.values())
   if (MODIFIER_FLAGS.some(({ key, held }) => held(chord) && !heldKeys.has(key))) return { release: next, orphan: null }
-  const read = readChord(chord)
+  const read = readChord(chord, bare)
   if (read.kind !== 'hotkey') return { release: next, orphan: null }
   const name = read.hotkey.split('+').pop() ?? ''
   if (virtualKeyOf(name) !== chord.keyCode) return { release: next, orphan: null }

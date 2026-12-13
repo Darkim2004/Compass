@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react'
 import {
   CATEGORIES,
   DEFAULT_HOTKEY,
+  DEFAULT_KEYS,
+  KEY_FIELDS,
   TITLES,
   categoryError,
   clearFeedback,
@@ -9,7 +11,7 @@ import {
   rowFeedback,
   updateControl,
 } from '../settings'
-import type { Page, SettingsEvent, SettingsState, SubPage } from '../settings'
+import type { KeyField, Page, SettingsEvent, SettingsState, SubPage } from '../settings'
 import type { ServiceState } from '../search'
 import type { Theme } from '../types'
 import { FeedbackLines, HotkeyField, LinkButton, Segmented, SettingRow, Stepper, Switch, TextButton } from './controls'
@@ -21,7 +23,7 @@ import { Notices } from './Notices'
 type Send = (event: SettingsEvent) => void
 
 const CATEGORY: Readonly<Record<SubPage, { icon: IconName; summary: string }>> = {
-  general: { icon: 'sliders', summary: 'Hotkey, theme, start at login' },
+  general: { icon: 'sliders', summary: 'Hotkey, shortcuts, theme, start at login' },
   search: { icon: 'search', summary: 'Results, typo tolerance, history' },
   updates: { icon: 'refresh', summary: 'Automatic checks, version, service' },
 }
@@ -103,6 +105,12 @@ function MainPage({ state, send }: { state: SettingsState; send: Send }) {
   )
 }
 
+const KEY_ROWS: Readonly<Record<KeyField, { label: string; description: string }>> = {
+  open_key: { label: 'Open', description: 'Opens the selected result.' },
+  open_folder_key: { label: 'Open folder', description: 'Shows the selected result in its folder.' },
+  copy_path_key: { label: 'Copy path', description: "Copies the selected result's path." },
+}
+
 function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
   const view = state.view
   if (view === null) return null
@@ -126,6 +134,27 @@ function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
           describedBy="hotkey-description"
         />
       </SettingRow>
+      {KEY_FIELDS.map((field) => (
+        <SettingRow
+          key={field}
+          id={field}
+          label={KEY_ROWS[field].label}
+          description={`${KEY_ROWS[field].description} Backspace restores ${DEFAULT_KEYS[field]}.`}
+          feedback={rowFeedback(state, field)}
+        >
+          <HotkeyField
+            bare
+            hotkey={settings[field]}
+            recording={state.recordingKey === field ? 'on' : 'off'}
+            onRecord={(on) => send({ type: 'recordKey', field: on ? field : null })}
+            onHotkey={(text) => send({ type: 'key', text })}
+            onReset={() => send({ type: 'resetKey' })}
+            onOrphan={(hotkey, virtualKey) => send({ type: 'orphan', hotkey, virtualKey })}
+            labelledBy={`${field}-label`}
+            describedBy={`${field}-description`}
+          />
+        </SettingRow>
+      ))}
       <SettingRow id="theme" label="Theme" feedback={rowFeedback(state, 'theme')}>
         <Segmented
           value={settings.theme}

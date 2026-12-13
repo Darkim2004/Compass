@@ -1,4 +1,7 @@
 import { memo } from 'react'
+import { ariaShortcut, keycaps, windowKey } from '../settings'
+import type { KeyField } from '../settings'
+import type { WindowKeys } from '../types'
 import { Icon } from './icons'
 import { Keycap } from './Keycap'
 
@@ -10,14 +13,15 @@ interface FooterProps {
   onUpdate: () => void
   actions: Readonly<Record<Action, () => void>>
   canAct: boolean
+  keys: WindowKeys | null
 }
 
-const BUTTON = 'press squircle h-7 shrink-0 [--r:6px] enabled:hover:bg-selection enabled:hover:text-text'
+const BUTTON = 'press squircle h-7 [--r:6px] enabled:hover:bg-selection enabled:hover:text-text'
 
-const HINTS: ReadonlyArray<{ action: Action; label: string; keys: readonly string[]; shortcut: string }> = [
-  { action: 'open', label: 'Open', keys: ['↵'], shortcut: 'Enter' },
-  { action: 'reveal', label: 'Open folder', keys: ['Ctrl', '↵'], shortcut: 'Control+Enter' },
-  { action: 'copyPath', label: 'Copy path', keys: ['Ctrl', '⇧', 'C'], shortcut: 'Control+Shift+C' },
+const HINTS: ReadonlyArray<{ action: Action; label: string; field: KeyField }> = [
+  { action: 'open', label: 'Open', field: 'open_key' },
+  { action: 'reveal', label: 'Open folder', field: 'open_folder_key' },
+  { action: 'copyPath', label: 'Copy path', field: 'copy_path_key' },
 ]
 
 export function GearButton({ onClick }: { onClick: () => void }) {
@@ -28,7 +32,7 @@ export function GearButton({ onClick }: { onClick: () => void }) {
       aria-label="Settings"
       title="Settings"
       onClick={onClick}
-      className={`${BUTTON} gear-button grid size-7 place-items-center text-muted`}
+      className={`${BUTTON} gear-button grid size-7 shrink-0 place-items-center text-muted`}
     >
       <Icon name="settings" className="gear-icon" />
     </button>
@@ -44,41 +48,55 @@ export function UpdateButton({ update, onClick }: { update: string | null; onCli
       aria-label={update}
       title={update}
       onClick={onClick}
-      className={`${BUTTON} update-button grid size-7 place-items-center text-muted`}
+      className={`${BUTTON} update-button grid size-7 shrink-0 place-items-center text-muted`}
     >
       <Icon name="download" />
     </button>
   )
 }
 
-export const Footer = memo(function Footer({ onSettings, update, onUpdate, actions, canAct }: FooterProps) {
+export const Footer = memo(function Footer({ onSettings, update, onUpdate, actions, canAct, keys }: FooterProps) {
   return (
     <div className="footer-surface flex h-footer shrink-0 items-center gap-2 pr-3 pl-4">
-      <span className="flex items-center gap-0.5">
+      <span className="flex shrink-0 items-center gap-0.5">
         <GearButton onClick={onSettings} />
         <UpdateButton update={update} onClick={onUpdate} />
       </span>
       <span className="flex-1" />
-      <div className="flex shrink-0 items-center text-[12px] text-muted">
-        {HINTS.map(({ action, label, keys, shortcut }) => (
-          <button
-            key={action}
-            type="button"
-            tabIndex={-1}
-            disabled={!canAct}
-            aria-label={label}
-            aria-keyshortcuts={shortcut}
-            onClick={actions[action]}
-            className={`${BUTTON} footer-action flex items-center gap-1.5 px-2`}
-          >
-            {label}
-            <span className="flex items-center gap-0.5">
-              {keys.map((key) => (
-                <Keycap key={key}>{key}</Keycap>
-              ))}
-            </span>
-          </button>
-        ))}
+      <div className="flex min-w-0 items-center text-[12px] text-muted">
+        {HINTS.map(({ action, label, field }) => {
+          const key = windowKey(keys, field)
+          const taken = key?.taken ?? null
+          return (
+            <button
+              key={action}
+              type="button"
+              tabIndex={-1}
+              disabled={!canAct}
+              aria-label={label}
+              aria-keyshortcuts={key === null ? undefined : ariaShortcut(key.text)}
+              aria-describedby={taken === null ? undefined : `${field}-taken`}
+              onClick={actions[action]}
+              className={`${BUTTON} footer-action flex min-w-0 items-center gap-1.5 px-2`}
+            >
+              <span className="min-w-0 truncate">{label}</span>
+              {key !== null && (
+                <span className="flex shrink-0 items-center gap-0.5">
+                  {keycaps(key.text).map((cap, at) => (
+                    <Keycap key={`${at}-${cap}`} taken={taken !== null}>
+                      {cap}
+                    </Keycap>
+                  ))}
+                </span>
+              )}
+              {taken !== null && (
+                <span id={`${field}-taken`} className="sr-only">
+                  {taken}
+                </span>
+              )}
+            </button>
+          )
+        })}
       </div>
     </div>
   )

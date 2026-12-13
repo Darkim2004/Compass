@@ -4,6 +4,7 @@ import type {
   Appearance,
   CheckOutcome,
   Edit,
+  Field,
   ParseView,
   RecordAnswer,
   RecordedHotkey,
@@ -11,6 +12,7 @@ import type {
   ServiceProbe,
   SettingsView,
   UpdateSnapshot,
+  WindowKeys,
   WindowView,
 } from './types'
 
@@ -99,8 +101,13 @@ export function settingsRecord(session: number, on: boolean, attempt: number): P
   return call<RecordAnswer>('settings_record', { session, on, attempt })
 }
 
-export function settingsTaken(session: number, hotkey: string, virtualKey: number): Promise<SettingsView | null> {
-  return call<SettingsView | null>('settings_taken', { session, hotkey, virtualKey })
+export function settingsTaken(
+  session: number,
+  field: Field,
+  hotkey: string,
+  virtualKey: number,
+): Promise<SettingsView | null> {
+  return call<SettingsView | null>('settings_taken', { session, field, hotkey, virtualKey })
 }
 
 export function settingsView(session: number): Promise<SettingsView | null> {
@@ -127,6 +134,10 @@ export function updateStatus(): Promise<UpdateSnapshot> {
   return call<UpdateSnapshot>('update_status')
 }
 
+export function windowKeys(): Promise<WindowKeys> {
+  return call<WindowKeys>('window_keys')
+}
+
 export const STALE = 'stale'
 
 export function open(path: string, query: string | null): Promise<void> {
@@ -150,6 +161,7 @@ export interface Handlers {
   options: (generation: number) => void
   updates: (snapshot: UpdateSnapshot) => void
   hotkeyRecorded: (recorded: RecordedHotkey) => void
+  keys: (snapshot: WindowKeys) => void
 }
 
 interface Listening {
@@ -198,6 +210,7 @@ export function subscribe(handlers: Handlers): Subscription {
     on<number>('compass://options', handlers.options),
     on<UpdateSnapshot>('compass://updates', handlers.updates),
     on<RecordedHotkey>('compass://hotkey-recorded', handlers.hotkeyRecorded),
+    on<WindowKeys>('compass://keys', handlers.keys),
   ]
   return {
     detach: () => listening.forEach(({ off }) => off()),
