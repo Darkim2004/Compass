@@ -201,3 +201,46 @@ fn holds_any_under_is_a_record_or_anything_below_a_path() {
     index.delete_subtree(r"C:\w");
     assert!(!index.holds_any_under(r"C:\w"));
 }
+
+#[test]
+fn a_record_and_the_records_under_a_path() {
+    let mut index = SearchIndex::new(vec![
+        record(r"C:\w"),
+        record(r"C:\w\sub\a.txt"),
+        record(r"C:\other.txt"),
+        record(r"D:\b.txt"),
+    ]);
+    assert_eq!(
+        index.record("c:/W/SUB/a.TXT"),
+        Some(record(r"C:\w\sub\a.txt"))
+    );
+    assert_eq!(index.record(r"C:\w\sub"), None, "a folder with no record");
+    assert_eq!(index.record(r"C:\missing"), None);
+    let under = |index: &SearchIndex, path: &str| {
+        index
+            .records_under(&[path.to_owned()])
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(under(&index, r"c:\W"), [r"C:\w", r"C:\w\sub\a.txt"]);
+    assert_eq!(
+        under(&index, "C:\\"),
+        [r"C:\w", r"C:\w\sub\a.txt", r"C:\other.txt"]
+    );
+    assert!(under(&index, r"C:\missing").is_empty());
+    let nested = [r"C:\w\sub", r"C:\w", r"D:\"].map(str::to_owned);
+    assert_eq!(
+        index.records_under(&nested).count(),
+        3,
+        "nested roots list a record once"
+    );
+
+    index.remove_records(&[r"C:\w".to_owned(), r"C:\missing".to_owned()]);
+    assert_eq!(under(&index, r"C:\w"), [r"C:\w\sub\a.txt"]);
+    index.remove_records(&[r"C:\w\sub\a.txt".to_owned()]);
+    assert_eq!(index.len(), 2);
+    assert!(
+        index.find_node(r"C:\w").is_none(),
+        "nothing left under it, so it is pruned"
+    );
+}
