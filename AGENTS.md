@@ -287,10 +287,13 @@ User decisions (2026-11-24):
   by the condition's severity and code, never by message text, and a `probe`
   uses the existing `Status` request, not a new pipe operation. An invalid
   value or a failed search keeps the last valid query's rows, dimmed, with
-  nothing selected. The footer is the gear and the three actions with their
-  keys only (buttons since issue #145, enabled exactly when their key would
-  act at once, `actionTarget`), plus the update button while an update is
-  ready or available (user decision 2026-12-12); nothing in
+  nothing selected. The footer is the gear and the three actions with the
+  keys in effect only (buttons since issue #145, enabled exactly when their
+  key would act at once, `actionTarget`), plus the update button while an
+  update is ready or available (user decision 2026-12-12). A key another
+  program or Compass's own hotkey holds only turns its keycaps red; its
+  message is an error line on its Settings row (General flagged), never a
+  notification (user decision 2026-12-13, issue #133). Nothing in
   the window says the index is incomplete or still indexing until the Details
   view (#70) exists. Notes about typed flags are info rows above the results,
   not options of the list.
@@ -323,6 +326,12 @@ User decisions (2026-11-24):
   global hook: only a release whose press never reached the page, checked
   by a `RegisterHotKey` probe, is reported, it names the combination held
   at the release, and recording goes on.
+- The window's keys (Open, Open folder, Copy path) are the settings
+  `open_key`, `open_folder_key` and `copy_path_key`, parsed and checked only
+  in `settings/keys.rs` (Rust) and matched by the page by virtual key and
+  modifiers (`matchKey`). User decisions 2026-12-13 (issue #133): their rows
+  are on General, under Hotkey, and any combination is allowed except those
+  that break the search box or that Windows or the window takes first.
 - Shell icons and actions never block the rows or the UI thread.
 - The window grows and shrinks in 150 ms over a page laid out once, at the
   taller height, and a collapse keeps the old rows fading under the edge

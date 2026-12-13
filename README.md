@@ -63,6 +63,8 @@ such as a log, can lag until it is closed (see the size filter in the
 
 Press **Alt+Space** and type to find files, folders and applications. Press
 **Enter** to open the selected result or **Ctrl+Enter** to show it in Explorer.
+These are the defaults; the keys of the window's actions can be changed in
+Settings.
 
 [![Compass demo showing launcher search, filters, and PowerShell](docs/assets/compass-demo.webp)](docs/assets/compass-demo.mp4)
 

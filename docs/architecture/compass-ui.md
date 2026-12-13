@@ -26,7 +26,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   types, [between page and Rust](#between-page-and-rust)) is a Windows test
   module.
 - `settings.rs` reads `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`,
-  `limit`, `autostart`, `fuzzy`, `history`, `updates`), creates it with defaults when missing, takes
+  `limit`, `autostart`, `fuzzy`, `history`, `updates`, `open_key`,
+  `open_folder_key`, `copy_path_key`), creates it with defaults when missing, takes
   the default for a missing or invalid field and returns what is wrong as a
   `FileProblem` (the file cannot be read, is not valid JSON, has invalid
   fields, or is missing and cannot be created). Its `Display` is the words
@@ -65,6 +66,40 @@ TypeScript and Tailwind v4, in the system's WebView2.
     200. `Patch` is the edits that are not yet in the file, laid over a
     `Settings` with `over`: a commit changes only the fields the user touched
     and never writes back a snapshot older than the file.
+  - The window's keys (Open, Open folder, Copy path; issue #133) are flat
+    fields of `Settings`, `open_key`, `open_folder_key` and `copy_path_key`
+    (defaults `Enter`, `Ctrl+Enter`, `Ctrl+Shift+C`), listed in `WINDOW_KEYS`
+    as (`Field`, file name, label). `parse_onto` checks them after reading
+    the fields (`check_window_keys`): an invalid one keeps the key in effect
+    and is reported like any invalid field, and two equal keys keep all
+    three in effect, reported as "open_key and open_folder_key are both
+    Ctrl+Enter".
+- `settings/keys.rs` parses and checks one key and is the only place that
+  does (user decision 2026-12-13). `window_key(text) -> Result<Key, String>`
+  returns the canonical text (`Ctrl+Alt+Shift+Key`, modifiers in that order,
+  read case-insensitively, `Control` for Ctrl, `NumpadEnter` saved as
+  `Enter`), the Windows virtual key and the three modifiers, or the reason
+  for a refusal, worded for a Settings row. A key is told apart by its
+  virtual key and modifiers, as the window receives them: the keypad's Enter
+  is Enter, and with NumLock off the keypad's 1 is End. `duplicate(...)`
+  finds two names for one chord. The refusals are the keys the page needs or
+  Windows takes first (user decision 2026-12-13: anything else is allowed):
+  the Win key; a key that types (letters, digits, Space, punctuation, the
+  keypad's operators) without Ctrl or Alt; a key that moves or edits in the
+  search box (Backspace, Delete, Home, End, PageUp, PageDown, the arrows)
+  without Alt; Tab without Ctrl or with Alt; the box's editing combinations
+  (Ctrl+A, C, V, X, Y, Z, Ctrl+Shift+Z, Ctrl+Shift+V, Ctrl+Insert,
+  Shift+Insert); Ctrl+Comma, which opens Settings; what Windows takes before
+  the window (Alt+Space, Alt+Shift+Space, Alt+F4, Ctrl+Alt+Delete,
+  PrintScreen with any modifiers); Pause with Ctrl, which Windows sends as
+  Break (`VK_CANCEL`), so it would never match; F12 with any modifiers, kept for
+  debuggers; and Alt+Numpad0 to 9 without Ctrl, which type a character by its
+  code. Escape is not a key at all. Enter, the F keys, Insert and Pause may
+  stand alone. The names are A to Z, 0 to 9, F1 to F24, Numpad0 to 9,
+  NumpadAdd, NumpadSubtract, NumpadMultiply, NumpadDivide, NumpadDecimal,
+  Enter, Space, Tab, Backspace, Delete, Insert, Home, End, PageUp, PageDown,
+  Left, Up, Right, Down, Pause, PrintScreen, Semicolon, Equal, Comma, Minus,
+  Period, Slash, Backquote, BracketLeft, Backslash, BracketRight and Quote.
 - `settings/editor.rs` is the `Editor`, the state behind the settings view
   (issue #23). It has no Tauri or Windows type: everything it does to the
   outside goes through the `Host` trait (read and write the file, apply one
@@ -171,7 +206,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     registered; write the file; publish the new one as the accepted shortcut
     (`Host::publish`: the gate, the tray's tooltip, the Show item's text);
     unregister the old one. A refused registration changes nothing and the
-    view carries `hotkey_refused` for the field. A failed write releases the
+    view carries `refused` for the `hotkey` field. A failed write releases the
     new one. A registration that cannot be released goes to `cleanup` and is
     retried at the next change, commit and hide; the handler ignores it. The
     same combination as the active one registers nothing, and the file is
@@ -211,13 +246,41 @@ TypeScript and Tailwind v4, in the system's WebView2.
   - Two messages about the hotkey, so that the main page flags only the one
     that matters. `hotkey_error` is the configured hotkey that cannot be
     registered (`adopt_configured_hotkey`): it stays until the hotkey
-    changes, and it is the one that flags General. `hotkey_refused` is an
+    changes, and it is the one that flags General. `refused` is an
     attempt that did not take: a recorded hotkey `change_hotkey` refuses,
     and a combination `taken` found held by another program (below). It is
+    a `FieldNote` (issue #133: it was `hotkey_refused`, for the hotkey only,
+    and now also carries the refusal of a window key's edit, with that key's
+    field; the hotkey's own use `hotkey`). It is
     cleared by the next `sync` (open, commit, hide), by the start of a
-    recording and by a successful change, so a refused attempt never flags
-    a category, not even in the frame between leaving the page and the
-    commit's view.
+    recording, by a successful change and by the next edit of any field
+    (so a note the page has already dismissed, below, cannot return), so a
+    refused attempt never flags a category, not even in the frame between
+    leaving the page and the commit's view.
+  - The window's keys in the editor (issue #133). `edit()` checks a key's
+    edit (`keys::window_key`, and different from the other two keys as shown,
+    that is, pending over applied; "Ctrl+P is already used for Open."): a
+    refusal is `refused` for that key's field and changes nothing; an accepted edit joins `pending` like any
+    other. `save()` drops all the pending key edits together when the file
+    as merged with them would make two keys equal (a hand edit made while
+    Settings was open; `Patch::take_window_keys`), keeps the other settings
+    of the save, and says it on the row of the changed key, or by a
+    notification when Settings was already closed ("Your shortcut changes
+    were not saved: with the keys in the settings file, Open and Open folder
+    would both be Ctrl+P."). The editor publishes the keys in effect as a
+    `WindowKeys { seq, keys }` snapshot, each `WindowKey { field, text,
+    virtual_key, ctrl, alt, shift, taken }`, through `Host::keys`, only when
+    it differs from the last one and with `seq` plus one (`refresh_keys`).
+    `refresh_keys` runs at the end of `apply_configured` (so after every
+    save, failed write, reload and hotkey change), when the settings thread
+    starts, and on `Message::Shown`, which `window::show` posts, so a key is
+    checked each time the window shows. For each key, `taken` is a message
+    when the key is Compass's own hotkey (the same chord: "<key> is the
+    hotkey that shows Compass.") or when `Host::probe`, the probe of the
+    hotkey field below, finds the combination registered by another program
+    ("<key> is already used by another program or by Windows."), and null
+    otherwise. The page shows it on the key's footer keycaps and on its
+    Settings row, not as a notification (user decision 2026-12-13).
   - A field's problems are two lists, drawn on its row. `errors` is what is
     not in effect: a failed `Host::apply` (or the autostart sync at start).
     `warnings` is what took effect with a problem: `Host::apply` returns
@@ -282,7 +345,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `Host::probe` (`shell/probe.rs`) calls `RegisterHotKey(NULL, 0xB155,
     modifiers | MOD_NOREPEAT, virtual_key)`, a thread hotkey with no window
     and so nothing to pump, on the settings thread, and unregisters it at
-    once. Only `ERROR_HOTKEY_ALREADY_REGISTERED` reports: `hotkey_refused`
+    once. Only `ERROR_HOTKEY_ALREADY_REGISTERED` reports: `refused`
+    (for the field the page names, issue #133: the hotkey's or a key row's)
     is "<combination> is already used by another program or by Windows."
     and the view is returned. It names the combination held at the
     release, which is what the probe established, not proof of what was
@@ -290,7 +354,14 @@ TypeScript and Tailwind v4, in the system's WebView2.
     hotkey gate is untouched; Esc ends it as before. A free combination or
     a probe that fails is logged and says nothing. `settings_record`
     answers `RecordAnswer { recording, view }` so that a refusal cleared at
-    the start of a recording reaches the page.
+    the start of a recording reaches the page. A window key's row records
+    in the page only (no `settings_record`: nothing is diverted from the
+    hotkey gate, so Compass's own hotkey still shows and hides the window
+    while a key row records and cannot be recorded there), and a combination
+    it finds held goes through the same `settings_taken` and probe, which
+    now take the row's field. The same limit applies: a release of a key
+    that Compass's hotkey uses is not reported as taken, whatever its
+    modifiers.
   - Each `View` has a `revision` that grows with every view built, and its
     session; the page keeps the highest it has drawn, so two answers that
     arrive out of order never redraw the older one.
@@ -711,7 +782,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     results or alert, and the fitted expanded and alert heights), by equal
     minimum and maximum sizes
     (`set_fixed_size`), shows and focuses it, fading it in (`fade.rs`,
-    above), and emits `compass://shown`. The
+    above), emits `compass://shown` and posts `Shown` to the settings thread,
+    which checks the window's keys again ([the editor](#rust-modules)). The
     size is set after the move, so that it follows the new monitor's scale,
     and at once (`resize::set_now`), which also stops a growth that was under
     way when the window was hidden. The
@@ -856,11 +928,18 @@ TypeScript and Tailwind v4, in the system's WebView2.
       `RegisterHotKey` probe; `same_key` compares the keys of two parsed
       shortcuts and `same_chord` their modifiers too (`probe::same_chord`);
       `register` turns the plugin's error into a `Refusal`
-      (`probe::refusal`).
+      (`probe::refusal`). The three key fields apply nothing: `Host::keys`
+      replaces the snapshot held in `KeySnapshot` (a `Mutex<WindowKeys>`
+      held only to replace or clone it) and emits `compass://keys` with it.
+      `shell.rs` seeds `KeySnapshot` at setup from the settings read,
+      unprobed (`seq` 0, nothing taken), and the `window_keys` command
+      returns the current one, so the page, which cannot be sure to have
+      been listening when the first event went out, pulls it after
+      subscribing.
     - `SettingsWorker` runs the `Editor` and the `ShellHost` on the
       `compass-settings` thread, fed by an `mpsc` queue of messages (`Open`,
       `Edit`, `Commit`, `Close`, `Record`, `Taken`, `View`, `SetHotkey`, `Flush`,
-      `Unseal`, `Hide`, `Reload`, `OpenFile`), each with a reply channel
+      `Unseal`, `Hide`, `Reload`, `OpenFile`, `Shown`), each with a reply channel
       where the caller wants an answer. `Reload` is sent by the watch of
       the settings file (below), not by a command. The reason is the
       global-shortcut plugin: registering and unregistering post to the main
@@ -888,7 +967,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
       logged, and hand edits then apply when Settings opens.
     - The commands are `settings_open`, `settings_edit`, `settings_commit`,
       `settings_close`, `settings_record`, `settings_taken`, `settings_view` and
-      `settings_set_hotkey` (the session's messages), `clear_history` and
+      `settings_set_hotkey` (the session's messages), `window_keys` (the
+      snapshot above, synchronous, no thread involved), `clear_history` and
       `check_updates` (the tray's actions, now `async` and answering the
       page), `install_update`, `update_status`, `open_settings_file` and
       `open_log_folder` (`actions::reveal` of the log file). The settings
@@ -1146,13 +1226,14 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `set_view` (command) | page to Rust | `{ view }`: `bar`, `results`, `settings` or `alert`. Size the window as the bar alone (56 px), as bar, rows and footer, as the settings view (the same height as the results), or as bar and the fatal screen (272 px); the top stays where `show` put it. The window grows or shrinks to it over 150 ms (`resize.rs`). |
 | `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path, query }`: `query` is the text of the search the row came from, or null. Resolve once the action has worked (the window is then hidden, and the values the search used are recorded in the history); reject with a sentence for the error row. |
 | `open_settings_file` (command) | page to Rust | No payload. Hide the window and open `ui-settings.json` (the Updates page's link; the tray has the same item). It was `open_settings`, the footer's gear, before the settings view. |
-| `settings_open` (command) | page to Rust | No payload. Start a session: the file is read again and applied. Returns a `SettingsView`: `{ session, revision, settings, active_hotkey, hotkey_error, hotkey_refused, unsaved, errors, warnings, problem, installed, version }`. `settings` is what the page shows (the edits not yet in the file laid over what is in effect, with the active hotkey); `hotkey_error` the configured hotkey that cannot be registered and `hotkey_refused` a recorded one that was refused or found taken by another program; `unsaved` the fields whose write failed; `errors` the `{ field, message }` (a `FieldNote`) of fields that could not be applied; `warnings` the same for fields applied with a problem; `problem` what is wrong with the file or its saving; `installed` whether autostart and automatic updates apply. Rejects only if the settings thread is unavailable. |
-| `settings_edit` (command) | page to Rust | `{ session, edit }`, `edit` being `{ field, value }` for `theme` (`system`, `light`, `dark`), `limit` (clamped to 1 to 200), `autostart`, `fuzzy`, `history` or `updates` (booleans). Kept as pending, not yet written (the theme previews at once). Returns the `SettingsView`; rejects with `stale` when `session` is not the latest. |
+| `settings_open` (command) | page to Rust | No payload. Start a session: the file is read again and applied. Returns a `SettingsView`: `{ session, revision, settings, active_hotkey, hotkey_error, refused, unsaved, errors, warnings, problem, installed, version }`. `settings` is what the page shows (the edits not yet in the file laid over what is in effect, with the active hotkey and the three window keys); `hotkey_error` the configured hotkey that cannot be registered and `refused` a `FieldNote` (`{ field, message }`, or null) for a recorded hotkey or window key that was refused or found taken by another program; `unsaved` the fields whose write failed; `errors` the `{ field, message }` (a `FieldNote`) of fields that could not be applied; `warnings` the same for fields applied with a problem; `problem` what is wrong with the file or its saving; `installed` whether autostart and automatic updates apply. Rejects only if the settings thread is unavailable. |
+| `settings_edit` (command) | page to Rust | `{ session, edit }`, `edit` being `{ field, value }` for `theme` (`system`, `light`, `dark`), `limit` (clamped to 1 to 200), `autostart`, `fuzzy`, `history` or `updates` (booleans), or `open_key`, `open_folder_key` or `copy_path_key` (the text of a recorded key, checked by `settings/keys.rs`; a refusal comes back as `refused`). Kept as pending, not yet written (the theme previews at once). Returns the `SettingsView`; rejects with `stale` when `session` is not the latest. |
 | `settings_commit` (command) | page to Rust | `{ session }`. Write and apply what is pending (leaving a page); returns the `SettingsView`, or rejects with `stale`. |
 | `settings_close` (command) | page to Rust | `{ session }`. The page left Settings' main page for the search, or was answered a session it no longer waits for. For the latest session it does what a hide does ([the editor](#rust-modules)); an older session's close changes nothing. |
 | `settings_record` (command) | page to Rust | `{ session, on, attempt }`. Starts or ends the hotkey recorder, so that the accepted shortcut, and a system chord the editor holds for the recording, reaches the page as `compass://hotkey-recorded` instead of toggling the window. Returns a `RecordAnswer { recording, view }`: `recording` is whether recording is on (false when the session is not the open one, when an installation has sealed the editor, and always for `on` false); `view` is the `SettingsView` for the latest session, so that a refusal cleared by a recording's start reaches the page, and null otherwise. `attempt` is the page's own count of recordings, which the event carries back. |
-| `settings_taken` (command) | page to Rust | `{ session, hotkey, virtual_key }`: a key release whose key-down the page never saw while the field listened, with the combination held at the release and the key's virtual key ([the editor](#rust-modules)). Returns the `SettingsView` carrying `hotkey_refused` when the probe found the combination registered by another program, otherwise null (a stale session, a key Compass holds, free, a probe that failed). Recording is not ended. |
-| `settings_set_hotkey` (command) | page to Rust | `{ session, hotkey }`, the text of a recorded shortcut (`Ctrl+Shift+K`). Registers it, saves it and releases the old one ([the editor](#rust-modules)); a refusal is `hotkey_refused` in the returned `SettingsView`. Rejects with `stale`. |
+| `settings_taken` (command) | page to Rust | `{ session, field, hotkey, virtual_key }`, `field` being the row that listens (`hotkey` or a window key's): a key release whose key-down the page never saw while the field listened, with the combination held at the release and the key's virtual key ([the editor](#rust-modules)). Returns the `SettingsView` carrying `refused` when the probe found the combination registered by another program, otherwise null (a stale session, a key Compass holds, free, a probe that failed). Recording is not ended. |
+| `settings_set_hotkey` (command) | page to Rust | `{ session, hotkey }`, the text of a recorded shortcut (`Ctrl+Shift+K`). Registers it, saves it and releases the old one ([the editor](#rust-modules)); a refusal is `refused` (field `hotkey`) in the returned `SettingsView`. Rejects with `stale`. |
+| `window_keys` (command) | page to Rust | No payload. Returns the current `WindowKeys { seq, keys }`: for each of Open, Open folder and Copy path a `WindowKey { field, text, virtual_key, ctrl, alt, shift, taken }`, `taken` being the message of a key that Compass's hotkey or another program holds, or null. Works without a settings session; before the first check of the editor it is the settings read at start, unprobed (`seq` 0). |
 | `settings_view` (command) | page to Rust | `{ session }`. Returns the current `SettingsView` of the session if it is the latest and open, otherwise null; changes nothing. The page asks it after an installation fails, whose save may have left a field `unsaved`. |
 | `clear_history` (command) | page to Rust | No payload. Delete the history of used flag values (the tray's item does the same, logging a failure). Resolves once the file is deleted (or was not there) and rejects with the reason; it works with the history setting off. |
 | `check_updates` (command) | page to Rust | No payload. Check for a new version, never installing and never notifying. Resolves with a `CheckOutcome`: `{ outcome: "latest", version }` (the running one), `{ outcome: "found", version }`, `{ outcome: "failed", message }` or `{ outcome: "busy" }` (another check, the restore, a download or an installation is under way). The phase is also published as `compass://updates`. |
@@ -1165,6 +1246,7 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `compass://options` (event) | Rust to page | The new `generation` (a number) of the search options, sent when a `limit` or `fuzzy` change took effect. It is native, not an answer of a session, so it is never lost when the settings page has closed. |
 | `compass://updates` (event) | Rust to page | The `UpdateSnapshot { seq, status }`, at every change of the updater's phase and of a download's percent. The page keeps the highest `seq`. |
 | `compass://hotkey-recorded` (event) | Rust to page | `RecordedHotkey { session, attempt, hotkey }` (generated into `bindings.ts`): the session and attempt of the recording that was on, and the text of the hotkey pressed, the accepted one or a system chord of the recording. The page takes it as the recorded hotkey if the session and attempt are its own (for the accepted one, "unchanged"). |
+| `compass://keys` (event) | Rust to page | The `WindowKeys` snapshot, whenever the keys in effect or their `taken` messages change (the editor checks at each show and after each save, reload or hotkey change). Native, not a session's answer, so it also reaches the page with Settings closed. The page keeps the highest `seq`. |
 | `compass://results` (event) | Rust to page | `{ seq, generation, status, ... }`, flat; `generation` is that of the options the search ran with. `status` is `ok` (with `entries`, `complete`, `warnings`), `empty` (nothing to search for), `invalid`, `not_running`, `not_responding` or `failed` (each with `message`). An entry is `{ path, name, is_dir, attributes, modified }` (Windows attribute bits; Unix seconds or null). A failure also carries the `severity` and `code` of [§5.1](../ARCHITECTURE.md#51-conditions); the page takes `fatal` for the unreachable service. |
 | `compass://service` (event) | Rust to page | The answer to a `probe`: `{ seq, state: "ok" }`, or `{ seq, state: "down", severity: "fatal", code, message }` with `code` one of `service.not_running`, `service.not_responding`, `service.refused`. Any reply of the service, an error reply included, is `ok`. |
 | `icon://` (URI scheme) | page to Rust | `http://icon.localhost/icon?path=<full path>&size=<px>&v=<modified>`, answered with a PNG or a status ([shell icons](#shell-icons)). |
@@ -1265,6 +1347,23 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   held at the release, not proof of what was pressed: a modifier added while
   the key was down changes it. There is no global hook and nothing is
   injected or swallowed, so the other program still gets its hotkey.
+- The window's keys (issue #133) are checked for another program's
+  registration the same way, so the same limits hold. Only a `RegisterHotKey`
+  owner is found: a program that takes keys with a low-level keyboard hook,
+  or otherwise eats them, is not reported. The check is a sample taken
+  when the window shows and when the keys change, so a program that
+  registers the key later is seen at the next show. The probe registers the
+  combination for an instant, and a press of it at that moment can be lost
+  (the hotkey field's probe has the same limit). While a key row records,
+  Compass's own hotkey still shows and hides the window, so it cannot be
+  recorded there, and a release of any key Compass's hotkey uses is not
+  reported as taken, whatever its modifiers. A key row's recording clears
+  the last refusal in the page only, so the answer of a probe still in
+  flight from the previous recording can bring that refusal back after a
+  quick restart; it is a note and saves nothing. On an AltGr layout,
+  Ctrl+Alt plus a key with an AltGr character is turned into that character
+  by Windows and never matches; `keys.rs` does not know the layout and
+  accepts it (measured in [the page's document](ui.md)).
 - A file the settings view cannot read or parse is not written over: the
   page's edits stay pending, "Not saved" with the reason, until the file is
   readable again.
