@@ -3,15 +3,20 @@ import {
   CATEGORIES,
   categoryError,
   clearFeedback,
+  ariaShortcut,
   CONFIRM_MS,
   createSerial,
   DEFAULT_HOTKEY,
+  DEFAULT_KEYS,
   hotkeyParts,
   initialSettings,
   isOpen,
+  KEY_FIELDS,
+  keycaps,
   keyName,
   lifted,
   logsFeedback,
+  matchKey,
   pressed,
   readChord,
   rowFeedback,
@@ -21,12 +26,14 @@ import {
   updateControl,
   virtualKeyOf,
   type Chord,
+  type KeyField,
+  type KeyPress,
   type Release,
   type SettingsEffect,
   type SettingsEvent,
   type SettingsState,
 } from '../src/settings.ts'
-import type { Settings, SettingsView, UpdateStatus } from '../src/types.ts'
+import type { Settings, SettingsView, UpdateStatus, WindowKeys } from '../src/types.ts'
 
 const SETTINGS: Settings = {
   hotkey: 'Alt+Space',
@@ -36,6 +43,9 @@ const SETTINGS: Settings = {
   fuzzy: true,
   history: true,
   updates: true,
+  open_key: 'Enter',
+  open_folder_key: 'Ctrl+Enter',
+  copy_path_key: 'Ctrl+Shift+C',
 }
 
 function view(session: number, revision: number, change: Partial<Settings> = {}): SettingsView {
@@ -45,7 +55,7 @@ function view(session: number, revision: number, change: Partial<Settings> = {})
     settings: { ...SETTINGS, ...change },
     active_hotkey: 'Alt+Space',
     hotkey_error: null,
-    hotkey_refused: null,
+    refused: null,
     unsaved: [],
     errors: [],
     warnings: [],
@@ -573,7 +583,7 @@ await scenario('a row says what failed, what is not saved and what was applied w
     view: {
       ...view(4, 2),
       hotkey_error: 'Alt+Space is in use, so Compass uses Ctrl+Alt+Space',
-      hotkey_refused: 'Ctrl+K is already used by another program or by Windows.',
+      refused: { field: 'hotkey', message: 'Ctrl+K is already used by another program or by Windows.' },
       unsaved: ['theme'],
       errors: [{ field: 'autostart', message: 'The startup entry could not be written' }],
       warnings: [{ field: 'history', message: "The history couldn't be read, so it starts empty" }],
@@ -597,7 +607,7 @@ await scenario('a row says what failed, what is not saved and what was applied w
 await scenario('a refused combination alone flags nothing: it is said on the page that tried it', () => {
   const d = new Driver()
   d.opened(4)
-  d.send({ type: 'view', view: { ...view(4, 2), hotkey_refused: 'Ctrl+K is already used by another program or by Windows.' } })
+  d.send({ type: 'view', view: { ...view(4, 2), refused: { field: 'hotkey', message: 'Ctrl+K is already used by another program or by Windows.' } } })
   assert.equal(categoryError(d.state, 'general'), false)
 })
 
@@ -622,10 +632,10 @@ await scenario('a combination taken elsewhere is asked about and recording goes 
   d.send({ type: 'navigate', page: 'general' })
   d.send({ type: 'record', on: true })
   assert.deepEqual(d.send({ type: 'orphan', hotkey: 'Ctrl+Alt+F9', virtualKey: 120 }), [
-    { type: 'taken', session: 6, attempt: 1, hotkey: 'Ctrl+Alt+F9', virtualKey: 120 },
+    { type: 'taken', session: 6, field: 'hotkey', hotkey: 'Ctrl+Alt+F9', virtualKey: 120 },
   ], 'also while the host has yet to agree')
   d.send({ type: 'recordAnswer', attempt: 1, allowed: true, view: null })
-  d.send({ type: 'view', view: { ...view(6, 2), hotkey_refused: 'Ctrl+Alt+F9 is already used by another program or by Windows.' } })
+  d.send({ type: 'view', view: { ...view(6, 2), refused: { field: 'hotkey', message: 'Ctrl+Alt+F9 is already used by another program or by Windows.' } } })
   assert.equal(d.state.recording, 'on', 'the answer does not end recording')
   assert.deepEqual(rowFeedback(d.state, 'hotkey'), [
     { tone: 'error', message: 'Ctrl+Alt+F9 is already used by another program or by Windows.' },
@@ -650,7 +660,7 @@ await scenario('our own hotkey delivered after an orphan still becomes the hotke
 await scenario('the answer to a recording carries the view that clears a refusal', () => {
   const d = new Driver()
   d.opened(6)
-  d.send({ type: 'view', view: { ...view(6, 2), hotkey_refused: 'Ctrl+K is already used by another program or by Windows.' } })
+  d.send({ type: 'view', view: { ...view(6, 2), refused: { field: 'hotkey', message: 'Ctrl+K is already used by another program or by Windows.' } } })
   d.send({ type: 'navigate', page: 'general' })
   d.send({ type: 'record', on: true })
   d.send({ type: 'recordAnswer', attempt: 1, allowed: true, view: view(6, 3) })
@@ -780,6 +790,162 @@ await scenario('a hotkey is shown as keycaps', () => {
   assert.deepEqual(hotkeyParts('super+alt+space'), ['Win', 'Alt', 'Space'])
   assert.deepEqual(hotkeyParts('Ctrl + Shift + k'), ['Ctrl', 'Shift', 'K'])
   assert.deepEqual(hotkeyParts(DEFAULT_HOTKEY), ['Alt', 'Space'])
+})
+
+function windowKeys(seq: number, taken: Partial<Record<KeyField, string>> = {}, texts: Partial<Record<KeyField, string>> = {}): WindowKeys {
+  const known: Record<string, number> = { Enter: 13, C: 67, O: 79 }
+  return {
+    seq,
+    keys: KEY_FIELDS.map((field) => {
+      const text = texts[field] ?? DEFAULT_KEYS[field]
+      const parts = text.split('+')
+      return {
+        field,
+        text,
+        virtual_key: known[parts.at(-1) ?? ''] ?? 0,
+        ctrl: parts.includes('Ctrl'),
+        alt: parts.includes('Alt'),
+        shift: parts.includes('Shift'),
+        taken: taken[field] ?? null,
+      }
+    }),
+  }
+}
+
+const press = (keyCode: number, modifiers: Partial<KeyPress> = {}): KeyPress => ({
+  keyCode,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  metaKey: false,
+  composing: false,
+  altGraph: false,
+  ...modifiers,
+})
+
+await scenario('a key row records one key, sends it as an edit and stops; Backspace restores its default', () => {
+  const d = new Driver()
+  d.opened(6)
+  d.send({ type: 'navigate', page: 'general' })
+  d.send({ type: 'recordKey', field: 'open_key' })
+  assert.equal(d.state.recordingKey, 'open_key')
+  assert.deepEqual(d.send({ type: 'key', text: 'Ctrl+O' }), [
+    { type: 'edit', session: 6, edit: { field: 'open_key', value: 'Ctrl+O' } },
+  ])
+  assert.equal(d.state.recordingKey, null)
+  assert.deepEqual(d.send({ type: 'key', text: 'Ctrl+P' }), [], 'nothing once recording is over')
+
+  d.send({ type: 'recordKey', field: 'copy_path_key' })
+  assert.deepEqual(d.send({ type: 'resetKey' }), [
+    { type: 'edit', session: 6, edit: { field: 'copy_path_key', value: 'Ctrl+Shift+C' } },
+  ])
+
+  d.send({ type: 'recordKey', field: 'open_folder_key' })
+  assert.deepEqual(d.send({ type: 'back' }), [], 'Esc ends the recording first')
+  assert.equal(d.state.page, 'general')
+  assert.equal(d.state.recordingKey, null)
+
+  d.send({ type: 'record', on: true })
+  d.send({ type: 'recordKey', field: 'open_key' })
+  assert.equal(d.state.recordingKey, null, 'not while the hotkey records')
+  d.send({ type: 'record', on: false })
+  d.send({ type: 'recordKey', field: 'open_key' })
+  d.send({ type: 'hidden' })
+  assert.equal(d.state.recordingKey, null)
+})
+
+await scenario('a key taken elsewhere while a key row records is asked about for that row', () => {
+  const d = new Driver()
+  d.opened(6)
+  d.send({ type: 'navigate', page: 'general' })
+  assert.deepEqual(d.send({ type: 'orphan', hotkey: 'Ctrl+Shift+C', virtualKey: 67 }), [], 'not while nothing records')
+  d.send({ type: 'recordKey', field: 'copy_path_key' })
+  assert.deepEqual(d.send({ type: 'orphan', hotkey: 'Ctrl+Shift+C', virtualKey: 67 }), [
+    { type: 'taken', session: 6, field: 'copy_path_key', hotkey: 'Ctrl+Shift+C', virtualKey: 67 },
+  ])
+  d.send({
+    type: 'view',
+    view: { ...view(6, 2), refused: { field: 'copy_path_key', message: 'Ctrl+Shift+C is already used by another program or by Windows.' } },
+  })
+  assert.deepEqual(rowFeedback(d.state, 'copy_path_key'), [
+    { tone: 'error', message: 'Ctrl+Shift+C is already used by another program or by Windows.' },
+  ])
+  assert.deepEqual(rowFeedback(d.state, 'hotkey'), [], 'only on the row that recorded')
+
+  d.send({ type: 'keys', snapshot: windowKeys(1, { copy_path_key: 'Ctrl+Shift+C is already used by another program or by Windows.' }) })
+  assert.equal(rowFeedback(d.state, 'copy_path_key').length, 1, 'the same message is said once')
+
+  d.send({ type: 'back' })
+  d.send({ type: 'recordKey', field: 'open_key' })
+  assert.equal(d.state.view?.refused, null, 'a new recording clears the last refusal, as on the hotkey row')
+})
+
+await scenario('the keys in effect arrive in order, and a taken one is said on its row and flags General', () => {
+  const d = new Driver()
+  assert.equal(d.state.keys, null)
+  const message = 'Ctrl+Shift+C is already used by another program or by Windows.'
+  d.send({ type: 'keys', snapshot: windowKeys(1, { copy_path_key: message }) })
+  d.send({ type: 'keys', snapshot: windowKeys(0) })
+  assert.equal(d.state.keys?.seq, 1, 'an older snapshot is ignored')
+  d.opened(6)
+  assert.deepEqual(rowFeedback(d.state, 'copy_path_key'), [{ tone: 'error', message }])
+  assert.equal(categoryError(d.state, 'general'), true)
+
+  d.send({ type: 'view', view: view(6, 2, { copy_path_key: 'Ctrl+Alt+C' }) })
+  assert.deepEqual(rowFeedback(d.state, 'copy_path_key'), [], 'not once another key is shown on the row')
+  assert.equal(categoryError(d.state, 'general'), false)
+
+  d.send({ type: 'keys', snapshot: windowKeys(2, {}, { copy_path_key: 'Ctrl+Alt+C' }) })
+  assert.deepEqual(rowFeedback(d.state, 'copy_path_key'), [])
+})
+
+await scenario('a configured key matches by virtual key and modifiers, never while composing or with AltGr', () => {
+  const keys = windowKeys(1)
+  assert.equal(matchKey(keys, press(13)), 'open_key')
+  assert.equal(matchKey(keys, press(13, { ctrlKey: true })), 'open_folder_key')
+  assert.equal(matchKey(keys, press(67, { ctrlKey: true, shiftKey: true })), 'copy_path_key')
+  assert.equal(matchKey(keys, press(13, { shiftKey: true })), null, 'modifiers must be the same')
+  assert.equal(matchKey(keys, press(13, { composing: true })), null)
+  assert.equal(matchKey(keys, press(67, { ctrlKey: true, shiftKey: true, altGraph: true })), null)
+  assert.equal(matchKey(keys, press(13, { metaKey: true })), null)
+  assert.equal(matchKey(null, press(13)), null, 'nothing before the first snapshot')
+  const remapped = windowKeys(2, {}, { open_key: 'Alt+O' })
+  assert.equal(matchKey(remapped, press(13)), null, 'Enter no longer opens')
+  assert.equal(matchKey(remapped, press(79, { altKey: true })), 'open_key')
+})
+
+await scenario('a key row names keys by virtual key and accepts a key alone', () => {
+  const bare = (code: string, keyCode: number, modifiers: Partial<Chord> = {}, key = code) =>
+    readChord(chord(code, { keyCode, ...modifiers }, key), true)
+  assert.deepEqual(bare('Enter', 13), { kind: 'hotkey', hotkey: 'Enter' })
+  assert.deepEqual(bare('NumpadEnter', 13, { shiftKey: true }, 'Enter'), { kind: 'hotkey', hotkey: 'Shift+Enter' })
+  assert.deepEqual(bare('Numpad1', 35, {}, 'End'), { kind: 'hotkey', hotkey: 'End' }, 'NumLock off: the key is End')
+  assert.deepEqual(bare('Numpad1', 97, { ctrlKey: true }, '1'), { kind: 'hotkey', hotkey: 'Ctrl+Numpad1' })
+  assert.deepEqual(bare('F5', 116), { kind: 'hotkey', hotkey: 'F5' })
+  assert.deepEqual(bare('NumpadAdd', 107, { ctrlKey: true, altKey: true }, '+'), { kind: 'hotkey', hotkey: 'Ctrl+Alt+NumpadAdd' })
+  assert.deepEqual(bare('KeyA', 65, {}, 'a'), { kind: 'hotkey', hotkey: 'A' }, 'the host says why a letter alone is refused')
+  assert.deepEqual(bare('Escape', 27, {}, 'Escape'), { kind: 'cancel' })
+  assert.deepEqual(bare('Backspace', 8, {}, 'Backspace'), { kind: 'reset' })
+  assert.deepEqual(bare('KeyQ', 81, { ctrlKey: true, altKey: true, altGraph: true }, '@'), { kind: 'ignore' })
+  assert.deepEqual(bare('Escape', 27, { ctrlKey: true }, 'Escape'), { kind: 'ignore' })
+  assert.deepEqual(readChord(chord('Enter', { keyCode: 13 }, 'Enter')), { kind: 'ignore' }, 'the hotkey still needs a modifier')
+
+  const step = lifted(startRelease(), chord('F5', { keyCode: 116 }, 'F5'), true)
+  assert.deepEqual(step.orphan, { hotkey: 'F5', virtualKey: 116 }, 'a key alone can be taken too')
+})
+
+await scenario('the footer shows a key the way the bar shows it and names it for assistive technology', () => {
+  assert.deepEqual(keycaps('Ctrl+Shift+C'), ['Ctrl', '⇧', 'C'])
+  assert.deepEqual(keycaps('Enter'), ['↵'])
+  assert.deepEqual(keycaps('Ctrl+Alt+Shift+NumpadMultiply'), ['Ctrl', 'Alt', '⇧', 'Num *'], 'long names get short legends')
+  assert.deepEqual(keycaps('Alt+PageDown'), ['Alt', 'PgDn'])
+  assert.deepEqual(keycaps('Ctrl+Numpad4'), ['Ctrl', 'Num 4'])
+  assert.deepEqual(keycaps('Ctrl+BracketLeft'), ['Ctrl', '['])
+  assert.deepEqual(keycaps('Alt+Down'), ['Alt', '↓'])
+  assert.equal(ariaShortcut('Ctrl+Enter'), 'Control+Enter')
+  assert.equal(ariaShortcut('Ctrl+Shift+C'), 'Control+Shift+C')
+  assert.equal(ariaShortcut('Alt+Up'), 'Alt+ArrowUp')
+  assert.equal(ariaShortcut('Ctrl+Period'), 'Control+.')
 })
 
 console.log('all settings checks passed')

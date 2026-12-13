@@ -15,6 +15,7 @@ interface ChipPopoverProps {
   leaving: boolean
   onRemove: (index: number) => void
   onClose: (to: 'origin' | 'input' | null) => void
+  passes: (event: KeyboardEvent) => boolean
 }
 
 export function splitChip(chip: string): { name: string; value: string } {
@@ -22,7 +23,17 @@ export function splitChip(chip: string): { name: string; value: string } {
   return space < 0 ? { name: chip, value: '' } : { name: chip.slice(0, space), value: chip.slice(space + 1) }
 }
 
-export function ChipPopover({ id, items, left, originX, focusFirst, leaving, onRemove, onClose }: ChipPopoverProps) {
+export function ChipPopover({
+  id,
+  items,
+  left,
+  originX,
+  focusFirst,
+  leaving,
+  onRemove,
+  onClose,
+  passes,
+}: ChipPopoverProps) {
   const panel = useRef<HTMLDivElement>(null)
   const refocus = useRef<number | null>(focusFirst ? 0 : null)
 
@@ -53,6 +64,7 @@ export function ChipPopover({ id, items, left, originX, focusFirst, leaving, onR
   }, [id, onClose, leaving])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (passes(event)) return
     const all = buttons()
     const at = all.indexOf(document.activeElement as HTMLButtonElement)
     switch (event.key) {

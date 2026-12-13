@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
+import { chordOf } from '../keyPress'
 import { hotkeyParts, lifted, pressed, readChord, startRelease } from '../settings'
 import type { Feedback, Recording, Release, Tone } from '../settings'
 import { Icon } from './icons'
@@ -280,6 +281,7 @@ export function HotkeyField({
   onOrphan,
   labelledBy,
   describedBy,
+  bare = false,
 }: {
   hotkey: string
   recording: Recording
@@ -289,6 +291,7 @@ export function HotkeyField({
   onOrphan: (hotkey: string, virtualKey: number) => void
   labelledBy: string
   describedBy?: string
+  bare?: boolean
 }) {
   const listening = recording !== 'off'
   const release = useRef<Release>(startRelease())
@@ -299,9 +302,10 @@ export function HotkeyField({
     if (!listening) return
     event.preventDefault()
     event.stopPropagation()
-    release.current = pressed(release.current, event)
+    const chord = chordOf(event)
+    release.current = pressed(release.current, chord)
     if (event.repeat || recording !== 'on') return
-    const read = readChord(event)
+    const read = readChord(chord, bare)
     if (read.kind === 'cancel') onRecord(false)
     else if (read.kind === 'reset') onReset()
     else if (read.kind === 'hotkey') onHotkey(read.hotkey)
@@ -309,7 +313,7 @@ export function HotkeyField({
   const onKeyUp = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!listening) return
     event.preventDefault()
-    const { release: next, orphan } = lifted(release.current, event)
+    const { release: next, orphan } = lifted(release.current, chordOf(event), bare)
     release.current = next
     if (orphan !== null) onOrphan(orphan.hotkey, orphan.virtualKey)
   }

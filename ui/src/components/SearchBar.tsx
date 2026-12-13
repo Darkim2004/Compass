@@ -3,6 +3,9 @@ import type { KeyboardEvent, Ref } from 'react'
 import { ChipPopover, splitChip } from './ChipPopover'
 import type { HiddenChip } from './ChipPopover'
 import { LogoPlace } from './Logo'
+import { keyPress, modified } from '../keyPress'
+import { matchKey } from '../settings'
+import type { WindowKeys } from '../types'
 
 interface SearchBarProps {
   value: string
@@ -12,6 +15,7 @@ interface SearchBarProps {
   ghost: string | null
   activeDescendant: string | undefined
   controls: string | undefined
+  windowKeys: WindowKeys | null
   ref?: Ref<HTMLInputElement>
 }
 
@@ -115,6 +119,7 @@ export function SearchBar({
   ghost,
   activeDescendant,
   controls,
+  windowKeys,
   ref,
 }: SearchBarProps) {
   const collapsed = useCollapsedChips(chips)
@@ -181,7 +186,10 @@ export function SearchBar({
     else focusInput('start')
   }, [chips, collapsed.hidden, fade.row, focusInput])
 
+  const passes = (event: KeyboardEvent) => modified(event) && matchKey(windowKeys, keyPress(event)) !== null
+
   const onChipKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (passes(event)) return
     const all = stops()
     const at = all.indexOf(document.activeElement as HTMLButtonElement)
     if (at < 0) return
@@ -287,6 +295,7 @@ export function SearchBar({
           leaving={!open}
           onRemove={onRemoveChip}
           onClose={close}
+          passes={passes}
         />
       )}
       <div ref={collapsed.copy} aria-hidden="true" inert className="invisible absolute top-0 left-0 flex gap-1.5">

@@ -21,6 +21,8 @@ export type {
   Theme,
   UpdateSnapshot,
   UpdateStatus,
+  WindowKey,
+  WindowKeys,
   WindowView,
 } from './bindings'
 

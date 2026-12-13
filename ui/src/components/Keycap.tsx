@@ -3,11 +3,11 @@ const GLYPHS: Readonly<Record<string, { label: string; path: string }>> = {
   '⇧': { label: 'Shift', path: 'M6 2.5 2.5 6.25h2V9.5h3V6.25h2Z' },
 }
 
-export function Keycap({ children }: { children: string }) {
+export function Keycap({ children, taken = false }: { children: string; taken?: boolean }) {
   const glyph = GLYPHS[children]
   return (
     <kbd
-      className={`squircle inline-flex h-5 min-w-5 items-center justify-center bg-chip font-sans text-[12px] leading-none text-muted [--r:5px] ${glyph === undefined ? 'px-1.5' : 'px-1'}`}
+      className={`squircle inline-flex h-5 min-w-5 items-center justify-center bg-chip font-sans text-[12px] leading-none [--r:5px] ${taken ? 'text-error' : 'text-muted'} ${glyph === undefined ? 'px-1.5' : 'px-1'}`}
     >
       {glyph === undefined ? (
         <span className="[text-box:trim-both_cap_alphabetic]">{children}</span>
