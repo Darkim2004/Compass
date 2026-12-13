@@ -138,7 +138,12 @@ nor children, nor a file ID (see the pruning rule below). Removing nodes with
 children (directories) is batched: one pass over the nodes works out, for
 each, whether it lies at or below a removed directory (a node's answer is its
 parent's, so each parent chain is walked once; the pass cannot rely on parents
-being numbered before their children). Upserting an existing record whose folded name is unchanged
+being numbered before their children). A scan that applies only what differs
+([indexing](compass-service/indexing.md)) reads the index with `record(path)`
+and `records_under(paths)` (each record once, in index order, however the
+paths nest) and removes with `remove_records(paths)`: the records alone, so
+what is below a removed directory's record stays.
+Upserting an existing record whose folded name is unchanged
 (a metadata refresh, the common journal case) overwrites its slot in place;
 otherwise the old slot is freed and a new one appended. Freed slots stay listed
 in the postings and are skipped at query time. When the garbage (freed slots

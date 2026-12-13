@@ -161,6 +161,35 @@ impl SearchIndex {
             .map(move |slot| self.entry(slot, &mut chain))
     }
 
+    pub fn record(&self, path: &str) -> Option<Entry> {
+        self.entry_at(self.slot_of(path)?)
+    }
+
+    pub fn records_under(&self, paths: &[String]) -> impl Iterator<Item = Entry> + '_ {
+        let roots: Vec<u32> = paths
+            .iter()
+            .filter_map(|path| self.find_node(path))
+            // A registered volume root stays once emptied, and is not worth the pass.
+            .filter(|&node| {
+                node != NONE && {
+                    let node = &self.nodes[node as usize];
+                    node.slot != NONE || node.children > 0
+                }
+            })
+            .collect();
+        let (under, slots) = match roots.is_empty() {
+            true => (Vec::new(), 0),
+            false => (self.at_or_below(&roots), self.slots.len() as u32),
+        };
+        let mut chain = Vec::new();
+        (0..slots)
+            .filter(move |&slot| {
+                let node = self.slots[slot as usize].node;
+                node != NONE && under.get(node as usize) == Some(&true)
+            })
+            .map(move |slot| self.entry(slot, &mut chain))
+    }
+
     pub fn contains_path(&self, path: &str) -> bool {
         self.find_node(path)
             .is_some_and(|node| self.nodes[node as usize].slot != NONE)
@@ -239,6 +268,18 @@ impl SearchIndex {
 
     pub fn delete_subtree(&mut self, path: &str) {
         self.remove_subtrees(&[path.to_owned()]);
+        self.maybe_compact();
+    }
+
+    // Records only: what is below a removed directory's record stays.
+    pub fn remove_records(&mut self, paths: &[String]) {
+        for path in paths {
+            if let Some(slot) = self.slot_of(path) {
+                let node = self.slots[slot as usize].node;
+                self.free_slot(slot);
+                self.prune(node);
+            }
+        }
         self.maybe_compact();
     }
 
@@ -610,11 +651,29 @@ impl SearchIndex {
         if roots.is_empty() {
             return;
         }
+        let doomed = self.at_or_below(&roots);
+        for id in 0..self.nodes.len() as u32 {
+            if !doomed[id as usize] || self.nodes[id as usize].flags & DEAD != 0 {
+                continue;
+            }
+            let slot = self.nodes[id as usize].slot;
+            if slot != NONE {
+                self.free_slot(slot);
+            }
+        }
+        for id in 0..self.nodes.len() as u32 {
+            if doomed[id as usize] {
+                self.prune(id);
+            }
+        }
+    }
+
+    fn at_or_below(&self, roots: &[u32]) -> Vec<bool> {
         const UNKNOWN: u8 = 0;
         const DOOMED: u8 = 1;
         const SPARED: u8 = 2;
         let mut fate = vec![UNKNOWN; self.nodes.len()];
-        for &root in &roots {
+        for &root in roots {
             fate[root as usize] = DOOMED;
         }
         let mut chain = Vec::new();
@@ -636,20 +695,7 @@ impl SearchIndex {
                 fate[node as usize] = verdict;
             }
         }
-        for id in 0..self.nodes.len() as u32 {
-            if fate[id as usize] != DOOMED || self.nodes[id as usize].flags & DEAD != 0 {
-                continue;
-            }
-            let slot = self.nodes[id as usize].slot;
-            if slot != NONE {
-                self.free_slot(slot);
-            }
-        }
-        for id in 0..self.nodes.len() as u32 {
-            if fate[id as usize] == DOOMED {
-                self.prune(id);
-            }
-        }
+        fate.into_iter().map(|verdict| verdict == DOOMED).collect()
     }
 
     fn maybe_compact(&mut self) {
