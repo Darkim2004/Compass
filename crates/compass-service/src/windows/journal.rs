@@ -1,3 +1,4 @@
+use super::changes::{JOURNAL_NON_UNICODE, UNPLACEABLE};
 use super::delta::{rescan_into, Delta};
 use super::metadata::entry_from_path;
 use super::scope::{identity, path_is_under, Scope};
@@ -540,10 +541,13 @@ pub(super) fn record_journal_counts<'a>(
                     let count = journal.unresolved.len() + journal.lost_origins;
                     Condition::warning(
                         code::JOURNAL_UNPLACEABLE,
-                        format!(
-                            "{count} changed entries under {} could not be placed; the next \
-                             periodic scan will reconcile them",
-                            journal.volume.display()
+                        UNPLACEABLE.message(
+                            count,
+                            format_args!(
+                                "{} could not be placed; the next periodic scan will reconcile \
+                                 them",
+                                journal.volume.display()
+                            ),
                         ),
                     )
                     .with_count(u32::try_from(count).unwrap_or(u32::MAX))
@@ -555,10 +559,7 @@ pub(super) fn record_journal_counts<'a>(
                     let count = journal.non_unicode.len();
                     Condition::info(
                         code::SCAN_NON_UNICODE,
-                        format!(
-                            "skipped {count} changed entries with non-Unicode names under {}",
-                            journal.volume.display()
-                        ),
+                        JOURNAL_NON_UNICODE.message(count, journal.volume.display()),
                     )
                     .with_count(u32::try_from(count).unwrap_or(u32::MAX))
                 }),
