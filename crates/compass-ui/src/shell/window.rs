@@ -4,8 +4,9 @@ use crate::fade;
 use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
 use crate::resize;
 use crate::update::HideClaim;
+use compass_log::Recurring;
 use serde::Deserialize;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -104,9 +105,7 @@ pub(super) fn show(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if let Err(error) = place(app, &window) {
-        compass_log::warn(&format!("cannot place the window: {error}"));
-    }
+    log_once(&PLACE, "cannot place the window", place(app, &window));
     set_memory_target(&window, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     if let Some(catalog) = app.try_state::<CatalogHandle>() {
         catalog.refresh_if_stale();
@@ -124,15 +123,13 @@ pub(crate) fn hide_for_install(app: &AppHandle, patience: Duration) -> Result<()
     let claim = Arc::new(HideClaim::default());
     let (done, hidden) = mpsc::sync_channel(1);
     let (handle, callback_claim) = (app.clone(), Arc::clone(&claim));
-    let posted = app.run_on_main_thread(move || {
+    app.run_on_main_thread(move || {
         if callback_claim.claim() {
             let _ = done.send(hide_now(&handle));
         }
-    });
-    if let Err(error) = &posted {
-        compass_log::warn(&format!("cannot hide the window for the update: {error}"));
-    }
-    await_hide(&claim, &hidden, posted.is_ok().then_some(patience))
+    })
+    .map_err(|error| format!("the window could not be reached: {error}"))?;
+    await_hide(&claim, &hidden, Some(patience))
 }
 
 fn await_hide(
@@ -156,9 +153,7 @@ pub(super) fn hide_window(app: &AppHandle) {
     let handle = app.clone();
     // On the UI thread, so it never interleaves with a show or a fade step.
     let _ = app.run_on_main_thread(move || {
-        if let Err(error) = hide_now(&handle) {
-            compass_log::warn(&format!("cannot hide the window: {error}"));
-        }
+        log_once(&HIDE, "cannot hide the window", hide_now(&handle));
     });
 }
 
@@ -184,10 +179,31 @@ fn set_memory_target(window: &WebviewWindow, level: COREWEBVIEW2_MEMORY_USAGE_TA
                 .and_then(|core| core.cast::<ICoreWebView2_19>())
                 .and_then(|core| core.SetMemoryUsageTargetLevel(level))
         };
-        if let Err(error) = result {
-            compass_log::warn(&format!("cannot set the WebView2 memory target: {error}"));
-        }
+        log_once(
+            &MEMORY_TARGET,
+            "cannot set the WebView2 memory target",
+            result,
+        );
     });
+}
+
+static PLACE: Mutex<Recurring> = Mutex::new(Recurring::new());
+static HIDE: Mutex<Recurring> = Mutex::new(Recurring::new());
+static MEMORY_TARGET: Mutex<Recurring> = Mutex::new(Recurring::new());
+
+fn log_once<E: std::fmt::Display>(state: &Mutex<Recurring>, what: &str, outcome: Result<(), E>) {
+    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    match outcome {
+        Ok(()) => {
+            state.recovered();
+        }
+        Err(error) => {
+            let line = format!("{what}: {error}");
+            if state.failed(&line) {
+                compass_log::warn(&line);
+            }
+        }
+    }
 }
 
 fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {

@@ -341,3 +341,78 @@ fn live_catalog_on_this_machine() {
         Some(&notepad.id)
     );
 }
+
+fn with_problems(problems: &[&str]) -> Catalog {
+    Catalog::new(Vec::new(), problems.iter().map(|&p| p.to_owned()).collect())
+}
+
+fn aborted(failure: &str) -> Catalog {
+    Catalog {
+        failed: Some(failure.to_owned()),
+        ..Catalog::default()
+    }
+}
+
+#[test]
+fn unchanged_catalog_problems_are_reported_once() {
+    let mut reports = CatalogReports::default();
+    assert_eq!(
+        reports.report(&with_problems(&["a: gone"])),
+        ["the app catalog skipped 1 item(s): a: gone"]
+    );
+    assert!(reports.report(&with_problems(&["a: gone"])).is_empty());
+}
+
+#[test]
+fn only_the_added_problem_is_reported() {
+    let mut reports = CatalogReports::default();
+    reports.report(&with_problems(&["a: gone"]));
+    assert_eq!(
+        reports.report(&with_problems(&["a: gone", "b: bad"])),
+        ["the app catalog skipped 1 item(s): b: bad"]
+    );
+}
+
+#[test]
+fn a_problem_that_disappears_and_returns_is_reported_again() {
+    let mut reports = CatalogReports::default();
+    reports.report(&with_problems(&["a: gone"]));
+    assert!(reports.report(&with_problems(&[])).is_empty());
+    assert_eq!(
+        reports.report(&with_problems(&["a: gone"])),
+        ["the app catalog skipped 1 item(s): a: gone"]
+    );
+}
+
+#[test]
+fn identical_problems_count_as_separate_occurrences() {
+    let mut reports = CatalogReports::default();
+    reports.report(&with_problems(&["a: gone", "a: gone"]));
+    assert_eq!(
+        reports.report(&with_problems(&["a: gone", "a: gone", "a: gone"])),
+        ["the app catalog skipped 1 item(s): a: gone"]
+    );
+}
+
+#[test]
+fn an_aborted_build_is_reported_once_and_keeps_the_items_told() {
+    let mut reports = CatalogReports::default();
+    reports.report(&with_problems(&["a: gone"]));
+    assert_eq!(
+        reports.report(&aborted("no COM apartment: x")),
+        ["the app catalog could not be built: no COM apartment: x"]
+    );
+    assert!(reports.report(&aborted("no COM apartment: x")).is_empty());
+    assert!(reports.report(&with_problems(&["a: gone"])).is_empty());
+}
+
+#[test]
+fn an_aborted_build_is_reported_again_after_a_build_that_completed() {
+    let mut reports = CatalogReports::default();
+    reports.report(&aborted("building the catalog panicked"));
+    reports.report(&with_problems(&[]));
+    assert_eq!(
+        reports.report(&aborted("building the catalog panicked")),
+        ["the app catalog could not be built: building the catalog panicked"]
+    );
+}

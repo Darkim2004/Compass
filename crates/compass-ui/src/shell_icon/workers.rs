@@ -1,4 +1,5 @@
 use super::{Key, Limits, Lru, Sink, Wanted};
+use compass_log::Recurring;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -171,15 +172,22 @@ enum Outcome {
 fn supervise<E: Extractor>(shared: Arc<Shared<E>>) {
     let mut worker: Option<Worker<E::Bell>> = None;
     let mut next_id = 0;
+    let mut start_failure = Recurring::new();
     while let Some((key, task)) = next_job(&shared) {
         let current = match worker.take() {
             Some(current) => current,
             None => {
                 next_id += 1;
                 match spawn_worker(&shared, next_id) {
-                    Ok(current) => current,
+                    Ok(current) => {
+                        start_failure.recovered();
+                        current
+                    }
                     Err(error) => {
-                        compass_log::warn(&format!("cannot start an icon worker: {error}"));
+                        let line = format!("cannot start an icon worker: {error}");
+                        if start_failure.failed(&line) {
+                            compass_log::warn(&line);
+                        }
                         finish(&shared, key, Outcome::Unavailable);
                         continue;
                     }

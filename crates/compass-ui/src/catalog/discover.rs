@@ -2,6 +2,8 @@ use super::shortcut::Root;
 use super::watch::{self, Watched};
 use super::{alias, build, shortcut, Alias, Catalog, ShellApp, Shortcut, Source};
 use crate::actions::Apartment;
+use compass_log::Recurring;
+use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -263,14 +265,14 @@ pub fn build_now() -> Catalog {
         Ok(apartment) => apartment,
         Err(error) => {
             return Catalog {
-                problems: vec![format!("no COM apartment: {error}")],
+                failed: Some(format!("no COM apartment: {error}")),
                 ..Catalog::default()
             }
         }
     };
     let catalog =
         catch_unwind(AssertUnwindSafe(|| build(&mut Shell::new()))).unwrap_or_else(|_| Catalog {
-            problems: vec!["building the catalog panicked".into()],
+            failed: Some("building the catalog panicked".into()),
             ..Catalog::default()
         });
     drop(apartment);
@@ -387,6 +389,7 @@ impl CatalogHandle {
 
 fn run(shared: &Shared, build: &impl Fn() -> Catalog, first_by: Instant) {
     let mut first = true;
+    let mut reports = CatalogReports::default();
     loop {
         {
             let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -407,18 +410,63 @@ fn run(shared: &Shared, build: &impl Fn() -> Catalog, first_by: Instant) {
             state.building = true;
         }
         let catalog = build();
-        if !catalog.problems.is_empty() {
-            compass_log::warn(&format!(
-                "the app catalog skipped {} item(s): {}",
-                catalog.problems.len(),
-                catalog.problems.join("; ")
-            ));
+        for line in reports.report(&catalog) {
+            compass_log::warn(&line);
         }
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.catalog = Arc::new(catalog);
         state.built = Some(Instant::now());
         state.building = false;
     }
+}
+
+#[derive(Default)]
+struct CatalogReports {
+    items: Vec<String>,
+    build: Recurring,
+}
+
+impl CatalogReports {
+    fn report(&mut self, catalog: &Catalog) -> Vec<String> {
+        if let Some(failure) = &catalog.failed {
+            let line = format!("the app catalog could not be built: {failure}");
+            return if self.build.failed(&line) {
+                vec![line]
+            } else {
+                Vec::new()
+            };
+        }
+        self.build.recovered();
+        let added = added_since(&self.items, &catalog.problems);
+        let lines = if added.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!(
+                "the app catalog skipped {} item(s): {}",
+                added.len(),
+                added.join("; ")
+            )]
+        };
+        self.items = catalog.problems.clone();
+        lines
+    }
+}
+
+fn added_since<'a>(before: &[String], now: &'a [String]) -> Vec<&'a str> {
+    let mut remaining: HashMap<&str, usize> = HashMap::new();
+    for problem in before {
+        *remaining.entry(problem).or_default() += 1;
+    }
+    now.iter()
+        .map(String::as_str)
+        .filter(|problem| match remaining.get_mut(problem) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        })
+        .collect()
 }
 
 #[cfg(test)]
