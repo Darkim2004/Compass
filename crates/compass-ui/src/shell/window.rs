@@ -117,6 +117,9 @@ pub(super) fn show(app: &AppHandle) {
         fade::start(app, fade);
     }
     let _ = window.emit("compass://shown", ());
+    if let Some(worker) = app.try_state::<SettingsWorker>() {
+        worker.shown();
+    }
 }
 
 pub(crate) fn hide_for_install(app: &AppHandle, patience: Duration) -> Result<(), String> {

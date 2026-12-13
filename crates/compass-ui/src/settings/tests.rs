@@ -60,6 +60,61 @@ fn an_invalid_field_is_reported_and_the_others_are_kept() {
 }
 
 #[test]
+fn window_keys_are_written_one_way_and_a_wrong_one_keeps_the_key_in_effect() {
+    let (settings, problem) =
+        parse(r#"{ "open_key": "alt+o", "copy_path_key": "shift+control+x" }"#).unwrap();
+    assert_eq!(problem, None);
+    assert_eq!(
+        (settings.open_key.as_str(), settings.copy_path_key.as_str()),
+        ("Alt+O", "Ctrl+Shift+X")
+    );
+
+    let in_effect = Settings {
+        open_key: "Ctrl+O".into(),
+        ..Settings::default()
+    };
+    let (settings, problem) = parse_onto(
+        r#"{ "open_key": "O", "open_folder_key": 5, "copy_path_key": "Ctrl+Alt+C" }"#,
+        &in_effect,
+    )
+    .unwrap();
+    assert_eq!(settings.open_key, "Ctrl+O");
+    assert_eq!(settings.open_folder_key, "Ctrl+Enter");
+    assert_eq!(settings.copy_path_key, "Ctrl+Alt+C");
+    let problem = problem.unwrap();
+    assert!(
+        problem.contains("open_key: O types in the search box"),
+        "{problem}"
+    );
+    assert!(problem.contains("open_folder_key"), "{problem}");
+}
+
+#[test]
+fn window_keys_that_share_a_combination_all_keep_the_keys_in_effect() {
+    let in_effect = Settings {
+        copy_path_key: "Ctrl+Alt+C".into(),
+        ..Settings::default()
+    };
+    let (settings, problem) = parse_onto(
+        r#"{ "open_key": "Ctrl+NumpadEnter", "copy_path_key": "Ctrl+Shift+X" }"#,
+        &in_effect,
+    )
+    .unwrap();
+    assert_eq!(
+        [
+            settings.open_key.as_str(),
+            settings.open_folder_key.as_str(),
+            settings.copy_path_key.as_str()
+        ],
+        ["Enter", "Ctrl+Enter", "Ctrl+Alt+C"]
+    );
+    assert_eq!(
+        problem.as_deref(),
+        Some("open_key and open_folder_key are both Ctrl+Enter")
+    );
+}
+
+#[test]
 fn a_limit_above_the_maximum_is_capped_and_reported() {
     let (settings, problem) = parse(r#"{ "limit": 5000, "theme": "light" }"#).unwrap();
     assert_eq!(settings.limit, MAX_LIMIT);

@@ -2,7 +2,7 @@ use crate::catalog::discover::CatalogHandle;
 use crate::layout;
 use crate::resize;
 use crate::search::{Answer, LiveOptions, Options, Searcher};
-use crate::settings::editor::{start_notice, Start};
+use crate::settings::editor::{start_notice, Start, WindowKeys};
 use crate::settings::{self, Field, Settings};
 use crate::shell_icon::Icons;
 use crate::update::Updates;
@@ -20,7 +20,7 @@ mod tray;
 mod window;
 
 use commands::Bar;
-use preferences::{HotkeyGate, SettingsWorker};
+use preferences::{HotkeyGate, KeySnapshot, SettingsWorker};
 use tray::{is_installed_copy, register_hotkey, sync_autostart, tray};
 use window::{
     create_window, forbid_resizing, hide_window, remove_border, show, Geometry, WindowView,
@@ -146,6 +146,7 @@ pub fn run() {
             preferences::settings_record,
             preferences::settings_set_hotkey,
             preferences::settings_taken,
+            preferences::window_keys,
             preferences::settings_view,
             preferences::clear_history,
             preferences::check_updates,
@@ -192,6 +193,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         saved: Mutex::new(settings.clone()),
     });
     app.manage(HotkeyGate::default());
+    app.manage(KeySnapshot::new(WindowKeys::unprobed(&settings)));
 
     app.manage(Mutex::new(Geometry {
         view: WindowView::Bar,
