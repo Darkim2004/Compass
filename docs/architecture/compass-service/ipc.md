@@ -47,8 +47,9 @@
   doubling up to about 1.6 s), so one bad connection never ends IPC for the
   life of the process; a failure to create a later instance backs off and
   retries. The log is not written at each retry: `ListenerReports` keeps one
-  `Recurring` per operation (creating an instance, accepting a client,
-  starting a client handler) and logs a failure of an operation (a warning)
+  `Recurring` per operation (creating an instance when none waits, creating
+  the next instance while one waits, accepting a client, starting a client
+  handler) and logs a failure of an operation (a warning)
   only when it is new or its text changes, and, when that operation succeeds
   again, one info line that it works again. A success of one operation never
   clears another's failure, so a lasting failure writes one line, not one

@@ -69,7 +69,7 @@ pub(super) fn pipe_server(
         );
         // The successor must exist before `pipe` is handed over or dropped.
         let next = create_pipe(&pipe_name, false);
-        reports.report(Operation::CreateInstance, anyhow_outcome(&next));
+        reports.report(Operation::CreateSuccessor, anyhow_outcome(&next));
         match accepted {
             Ok(true) => {
                 let state = Arc::clone(&shared);
@@ -110,18 +110,19 @@ fn listener_backoff(failures: &mut u32) {
 #[derive(Clone, Copy)]
 enum Operation {
     CreateInstance,
+    CreateSuccessor,
     AcceptClient,
     StartHandler,
 }
 
 struct ListenerReports {
-    operations: [Recurring; 3],
+    operations: [Recurring; 4],
 }
 
 impl ListenerReports {
     fn new() -> Self {
         Self {
-            operations: [Recurring::new(), Recurring::new(), Recurring::new()],
+            operations: [const { Recurring::new() }; 4],
         }
     }
 
@@ -134,6 +135,10 @@ impl ListenerReports {
             Operation::CreateInstance => {
                 ("cannot create an instance", "can create instances again")
             }
+            Operation::CreateSuccessor => (
+                "cannot create the next instance while one waits",
+                "can create the next instance again",
+            ),
             Operation::AcceptClient => ("cannot accept a client", "can accept clients again"),
             Operation::StartHandler => (
                 "cannot start a client handler",
