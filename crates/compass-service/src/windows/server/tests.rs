@@ -75,3 +75,82 @@ fn rebuild_authorization_works_with_an_identification_level_client() {
     }
     stop_test_server(&name, &stop, server);
 }
+
+fn failure(error: &str) -> Result<(), String> {
+    Err(error.to_owned())
+}
+
+#[test]
+fn a_lasting_spawn_failure_is_logged_once() {
+    let mut reports = ListenerReports::new();
+    let (severity, line) = reports
+        .record(Operation::StartHandler, failure("no threads"))
+        .unwrap();
+    assert_eq!(severity, Severity::Warning);
+    assert_eq!(
+        line,
+        "pipe listener: cannot start a client handler: no threads"
+    );
+    for _ in 0..5 {
+        assert!(reports
+            .record(Operation::StartHandler, failure("no threads"))
+            .is_none());
+    }
+}
+
+#[test]
+fn another_operation_succeeding_does_not_recover_a_spawn_failure() {
+    let mut reports = ListenerReports::new();
+    assert!(reports
+        .record(Operation::StartHandler, failure("no threads"))
+        .is_some());
+    assert!(reports.record(Operation::AcceptClient, Ok(())).is_none());
+    assert!(reports.record(Operation::CreateInstance, Ok(())).is_none());
+    assert!(reports
+        .record(Operation::StartHandler, failure("no threads"))
+        .is_none());
+    let (severity, line) = reports.record(Operation::StartHandler, Ok(())).unwrap();
+    assert_eq!(severity, Severity::Info);
+    assert_eq!(line, "pipe listener: can start client handlers again");
+    assert!(reports.record(Operation::StartHandler, Ok(())).is_none());
+    assert!(reports
+        .record(Operation::StartHandler, failure("no threads"))
+        .is_some());
+}
+
+#[test]
+fn failures_of_two_operations_in_one_iteration_are_both_logged() {
+    let mut reports = ListenerReports::new();
+    let accept = reports
+        .record(Operation::AcceptClient, failure("broken pipe"))
+        .unwrap();
+    let create = reports
+        .record(Operation::CreateInstance, failure("out of memory"))
+        .unwrap();
+    assert_eq!(
+        accept.1,
+        "pipe listener: cannot accept a client: broken pipe"
+    );
+    assert_eq!(
+        create.1,
+        "pipe listener: cannot create an instance: out of memory"
+    );
+    assert!(reports
+        .record(Operation::AcceptClient, failure("broken pipe"))
+        .is_none());
+    assert!(reports
+        .record(Operation::CreateInstance, failure("out of memory"))
+        .is_none());
+}
+
+#[test]
+fn a_changed_error_text_is_logged_again() {
+    let mut reports = ListenerReports::new();
+    assert!(reports
+        .record(Operation::CreateInstance, failure("first"))
+        .is_some());
+    let (_, line) = reports
+        .record(Operation::CreateInstance, failure("second"))
+        .unwrap();
+    assert_eq!(line, "pipe listener: cannot create an instance: second");
+}
