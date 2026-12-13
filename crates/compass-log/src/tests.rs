@@ -57,3 +57,16 @@ fn lines_carry_the_level_and_any_code() {
         "WARN  scan.access_denied cannot read C:\\x: Access is denied"
     );
 }
+
+#[test]
+fn a_recurring_failure_is_told_when_new_or_changed_and_again_after_a_recovery() {
+    let mut recurring = Recurring::new();
+    assert!(!recurring.recovered());
+    assert!(recurring.failed("denied"));
+    assert!(!recurring.failed("denied"));
+    assert!(recurring.failed("in use"));
+    assert!(!recurring.failed("in use"));
+    assert!(recurring.recovered());
+    assert!(!recurring.recovered());
+    assert!(recurring.failed("in use"));
+}
