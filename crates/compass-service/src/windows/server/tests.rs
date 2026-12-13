@@ -144,6 +144,22 @@ fn failures_of_two_operations_in_one_iteration_are_both_logged() {
 }
 
 #[test]
+fn a_replacement_instance_does_not_recover_a_failing_successor() {
+    let mut reports = ListenerReports::new();
+    let successor = || failure("no resources");
+    assert!(reports
+        .record(Operation::CreateSuccessor, successor())
+        .is_some());
+    assert!(reports.record(Operation::AcceptClient, Ok(())).is_none());
+    assert!(reports.record(Operation::CreateInstance, Ok(())).is_none());
+    assert!(reports
+        .record(Operation::CreateSuccessor, successor())
+        .is_none());
+    let (_, line) = reports.record(Operation::CreateSuccessor, Ok(())).unwrap();
+    assert_eq!(line, "pipe listener: can create the next instance again");
+}
+
+#[test]
 fn a_changed_error_text_is_logged_again() {
     let mut reports = ListenerReports::new();
     assert!(reports
