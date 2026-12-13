@@ -21,6 +21,11 @@
 
   The failure is logged before the status is reported, with the `FATAL`
   level; the service never sends a fatal condition in a reply ([§5.1](../../ARCHITECTURE.md#51-conditions)).
+  In the foreground the log mirrors that line to stderr, so `run_host` then
+  returns the `Reported` marker instead of the error, and `main` exits with
+  code 1 without printing it again; an error raised before any `FATAL` line
+  (the Ctrl+C handler, an unsupported platform) is returned and printed as it
+  is.
 - `host` performs the startup sequence in [§4.1](../../ARCHITECTURE.md#41-startup), waits for a stop, and shuts
   down cleanly ([§4.5](../../ARCHITECTURE.md#45-shutdown)).
 
