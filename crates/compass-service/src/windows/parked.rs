@@ -4,7 +4,9 @@ use super::scope::identity;
 use crate::log;
 use anyhow::{anyhow, Context, Result};
 use compass_core::{Checkpoint, Store};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub(super) const MAX_AGE_SECS: i64 = 30 * 24 * 60 * 60;
 pub(super) const BUDGET_BYTES: u64 = 500 * 1024 * 1024;
@@ -59,20 +61,84 @@ pub(super) fn read(path: &Path) -> Result<Parked> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Operation {
+    Reason,
+    Remove,
+    Restamp,
+}
+
+struct Reports {
+    marks: BTreeMap<(PathBuf, Operation), String>,
+}
+
+impl Reports {
+    const fn new() -> Self {
+        Self {
+            marks: BTreeMap::new(),
+        }
+    }
+
+    fn tell(&mut self, path: &Path, operation: Operation, message: &str) -> bool {
+        let key = (path.to_path_buf(), operation);
+        if self.marks.get(&key).is_some_and(|told| told == message) {
+            return false;
+        }
+        self.marks.insert(key, message.to_owned());
+        true
+    }
+
+    fn settle(&mut self, path: &Path, operation: Operation) {
+        self.marks.remove(&(path.to_path_buf(), operation));
+    }
+
+    fn forget(&mut self, path: &Path) {
+        self.marks.retain(|(marked, _), _| marked != path);
+    }
+
+    fn keep_listed(&mut self, folder: &Path, listed: &[PathBuf]) {
+        self.marks
+            .retain(|(marked, _), _| marked.parent() != Some(folder) || listed.contains(marked));
+    }
+}
+
+static REPORTS: Mutex<Reports> = Mutex::new(Reports::new());
+
+fn reports() -> MutexGuard<'static, Reports> {
+    REPORTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn told(path: &Path, operation: Operation, message: &str) -> bool {
+    reports().tell(path, operation, message)
+}
+
 pub(super) fn list(folder: &Path) -> Vec<Parked> {
     let Ok(files) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
     let mut parked = Vec::new();
-    for file in files.flatten() {
+    let mut listed = Vec::new();
+    let mut whole = true;
+    for file in files {
+        let Ok(file) = file else {
+            whole = false;
+            continue;
+        };
         let path = file.path();
+        listed.push(path.clone());
         match read(&path) {
             Ok(volume) if path.extension().is_some_and(|ext| ext == "db") => parked.push(volume),
             Ok(_) | Err(_) => {
-                log::info(&format!("deleting {}: not a parked volume", path.display()));
+                let reason = format!("deleting {}: not a parked volume", path.display());
+                if told(&path, Operation::Reason, &reason) {
+                    log::info(&reason);
+                }
                 remove(&path);
             }
         }
+    }
+    if whole {
+        reports().keep_listed(folder, &listed);
     }
     parked
 }
@@ -116,10 +182,14 @@ pub(super) fn remove_others(folder: &Path, fingerprint: &Fingerprint, keep: &Pat
 }
 
 pub(super) fn remove(path: &Path) {
-    if let Err(error) = std::fs::remove_file(path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            log::warn(&format!("cannot delete {}: {error}", path.display()));
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            let message = format!("cannot delete {}: {error}", path.display());
+            if told(path, Operation::Remove, &message) {
+                log::warn(&message);
+            }
         }
+        Ok(()) | Err(_) => reports().forget(path),
     }
 }
 
@@ -171,19 +241,29 @@ fn prune_with(folder: &Path, now: i64, max_age: i64, budget: u64) -> usize {
         .collect();
     let expiry = expiry(&sizes, now, max_age, budget);
     for &at in &expiry.restamp {
-        if let Err(error) = restamp(&parked[at].path, now) {
-            log::warn(&format!(
-                "cannot correct the departure time of {}: {error:#}",
-                parked[at].path.display()
-            ));
+        let path = &parked[at].path;
+        match restamp(path, now) {
+            Ok(()) => reports().settle(path, Operation::Restamp),
+            Err(error) => {
+                let message = format!(
+                    "cannot correct the departure time of {}: {error:#}",
+                    path.display()
+                );
+                if told(path, Operation::Restamp, &message) {
+                    log::warn(&message);
+                }
+            }
         }
     }
     for &at in &expiry.delete {
         let volume = &parked[at];
-        log::info(&format!(
+        let reason = format!(
             "deleting the parked state of {} ({} bytes, gone since {})",
             volume.checkpoint.volume, volume.bytes, volume.departed_unix
-        ));
+        );
+        if told(&volume.path, Operation::Reason, &reason) {
+            log::info(&reason);
+        }
         remove(&volume.path);
     }
     expiry.delete.len()
