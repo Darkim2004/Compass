@@ -8,6 +8,7 @@ use super::server::pipe_server;
 use super::state::State;
 use super::{pipe_name_from_env, PIPE_NAME, SERVICE_NAME};
 use crate::log;
+use crate::Reported;
 use anyhow::{anyhow, Context, Result};
 use compass_core::condition::code;
 use std::path::PathBuf;
@@ -98,7 +99,14 @@ fn run_host(service_name: Option<&str>, foreground: bool) -> Result<()> {
             Duration::ZERO,
         );
     }
-    result
+    returned_after_fatal(result, foreground)
+}
+
+fn returned_after_fatal(result: Result<()>, foreground: bool) -> Result<()> {
+    match result {
+        Err(_) if foreground => Err(anyhow::Error::new(Reported)),
+        other => other,
+    }
 }
 
 fn host(
