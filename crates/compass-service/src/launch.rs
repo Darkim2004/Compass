@@ -21,6 +21,17 @@ impl std::fmt::Display for NotInstalled {
 
 impl std::error::Error for NotInstalled {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reported;
+
+impl std::fmt::Display for Reported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the error was reported above")
+    }
+}
+
+impl std::error::Error for Reported {}
+
 // The CLI's `after_help` repeats this text: Clap attributes need a literal.
 const SERVICE_COMMAND_USAGE: &str = "install [--no-start] | start | stop | uninstall [--purge]";
 

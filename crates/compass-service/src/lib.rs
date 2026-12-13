@@ -25,7 +25,7 @@ pub use self::windows::startup;
 pub use self::windows::{installed_by_setup, setup_versions, SetupVersions};
 pub use launch::{
     parse_launch_args, parse_service_command, service_launch_arguments, Launch, NotInstalled,
-    ServiceCommand, EXIT_NOT_INSTALLED, EXIT_PREPARE_FAILED, SERVICE_LAUNCH_ARGUMENT,
+    Reported, ServiceCommand, EXIT_NOT_INSTALLED, EXIT_PREPARE_FAILED, SERVICE_LAUNCH_ARGUMENT,
 };
 pub use protocol::{unreachable, Reply, Request, Status, Unreachable};
 
