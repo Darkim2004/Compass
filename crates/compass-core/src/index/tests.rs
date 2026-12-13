@@ -181,28 +181,6 @@ fn a_directory_removed_and_recreated_in_one_batch_is_rebuilt() {
 }
 
 #[test]
-fn holds_any_under_is_a_record_or_anything_below_a_path() {
-    let mut index = SearchIndex::new(vec![record(r"C:\w\sub\a.txt"), record(r"D:\")]);
-    assert!(index.holds_any_under(r"C:\w"));
-    assert!(index.holds_any_under("c:/W/SUB/"));
-    assert!(index.holds_any_under(r"C:\w\sub\a.txt"));
-    assert!(index.holds_any_under(r"D:\"));
-    assert!(!index.holds_any_under(r"C:\other"));
-    assert!(!index.holds_any_under(r"C:\w\sub\a.txt\deeper"));
-    let volume = index.add_volume("E:\\", 5);
-    assert!(
-        !index.holds_any_under("E:\\"),
-        "a registered root alone holds nothing"
-    );
-    index.add_name(volume, 40, 5, "named.txt", true);
-    assert!(index.holds_any_under("E:\\"));
-    index.forget_volume(volume);
-    assert!(!index.holds_any_under("E:\\"));
-    index.delete_subtree(r"C:\w");
-    assert!(!index.holds_any_under(r"C:\w"));
-}
-
-#[test]
 fn a_record_and_the_records_under_a_path() {
     let mut index = SearchIndex::new(vec![
         record(r"C:\w"),

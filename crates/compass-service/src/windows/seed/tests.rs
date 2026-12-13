@@ -132,7 +132,7 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
             disturbed: &Vec::new,
             admitted: &|_| true,
             journal_maker: None,
-            append_limit: APPEND_LIMIT,
+            append_limit: 0,
         },
         false,
         None,
@@ -718,61 +718,18 @@ fn drive_unit(key: &str, volume: &str, root: &str) -> Unit {
 }
 
 #[test]
-fn only_units_the_index_holds_nothing_of_are_scanned_fresh() {
+fn units_are_scanned_alone_only_when_no_path_is_shared() {
     let kept = drive_unit("c:", "C:\\", "C:\\keep");
     let arriving = drive_unit("d:", "D:\\", "D:\\");
-    let live = SearchIndex::new(vec![named("C:\\keep\\a.txt")]);
-    assert!(fresh(
-        &live,
-        std::slice::from_ref(&arriving),
-        std::slice::from_ref(&kept)
-    ));
-    assert!(!fresh(&live, &[], std::slice::from_ref(&kept)));
-    assert!(!fresh(&live, std::slice::from_ref(&arriving), &[]));
+    let one = std::slice::from_ref::<Unit>;
+    assert!(stands_apart(one(&arriving), one(&kept)));
+    assert!(!stands_apart(&[], one(&kept)));
+    assert!(!stands_apart(one(&arriving), &[]));
     let nested_in_one_unit = Unit {
         roots: vec![PathBuf::from("C:\\"), PathBuf::from("C:\\keep")],
         ..kept.clone()
     };
-    assert!(fresh(
-        &live,
-        std::slice::from_ref(&arriving),
-        std::slice::from_ref(&nested_in_one_unit)
-    ));
-
-    let mut held = SearchIndex::new(vec![named("C:\\keep\\a.txt"), named("D:\\old.txt")]);
-    assert!(!fresh(
-        &held,
-        std::slice::from_ref(&arriving),
-        std::slice::from_ref(&kept)
-    ));
-    held.delete_subtree("D:\\old.txt");
-    assert!(fresh(
-        &held,
-        std::slice::from_ref(&arriving),
-        std::slice::from_ref(&kept)
-    ));
-    held.hide("D:\\staged");
-    assert!(!fresh(
-        &held,
-        std::slice::from_ref(&arriving),
-        std::slice::from_ref(&kept)
-    ));
-
-    let mut named_files = SearchIndex::new(vec![named("C:\\keep\\a.txt")]);
-    let volume = named_files.add_volume("D:\\", 5);
-    named_files.add_name(volume, 40, 5, "out-of-scope.txt", true);
-    assert!(!fresh(
-        &named_files,
-        std::slice::from_ref(&arriving),
-        std::slice::from_ref(&kept)
-    ));
-    named_files.forget_volume(volume);
-    assert!(fresh(
-        &named_files,
-        std::slice::from_ref(&arriving),
-        std::slice::from_ref(&kept)
-    ));
-
+    assert!(stands_apart(one(&arriving), one(&nested_in_one_unit)));
     for (scan, keep) in [
         (
             drive_unit("d:", "D:\\", "D:\\"),
@@ -793,14 +750,23 @@ fn only_units_the_index_holds_nothing_of_are_scanned_fresh() {
         (drive_unit("d:", "D:\\", "\\\\?\\D:\\"), kept.clone()),
     ] {
         assert!(
-            !fresh(
-                &live,
-                std::slice::from_ref(&scan),
-                std::slice::from_ref(&keep)
-            ),
+            !stands_apart(one(&scan), one(&keep)),
             "{scan:?} beside {keep:?}"
         );
     }
+}
+
+#[test]
+fn a_volume_whose_old_names_would_not_fit_twice_is_not_scanned_alone() {
+    let unit = drive_unit("d:", "D:\\", "D:\\");
+    let scan = std::slice::from_ref(&unit);
+    let mut live = SearchIndex::new(vec![named("D:\\a.txt")]);
+    assert!(names_fit(&live, scan, 0), "a volume with no names");
+    let volume = live.add_volume("D:\\", 5);
+    live.add_name(volume, 40, 5, "a.txt", true);
+    let names = live.file_count(volume);
+    assert!(names_fit(&live, scan, 2 * names));
+    assert!(!names_fit(&live, scan, 2 * names - 1));
 }
 
 struct FreshCase {
@@ -989,10 +955,11 @@ fn publish_case(
         true => vec![kept_journal],
         false => Vec::new(),
     };
-    let Some(prepared) = prepare_fresh(
+    let Some(prepared) = prepare_alone(
         shared,
         &mut seed,
         &mut kept_journals,
+        std::slice::from_ref(&arriving),
         std::slice::from_ref(&kept),
         append_limit,
         &scope,
@@ -1000,11 +967,11 @@ fn publish_case(
         return (None, persistence);
     };
     cancel.store(stop == Stop::AfterPreparing, Ordering::Relaxed);
-    let journals = publish_fresh(
+    let journals = publish_alone(
         shared,
         &mut persistence,
         seed,
-        Fresh {
+        Alone {
             kept_journals,
             scan: std::slice::from_ref(&arriving),
             prepared,
@@ -1338,4 +1305,306 @@ fn a_unit_the_index_holds_nothing_of_is_scanned_without_copying_the_others() {
         assert_eq!(sorted_tail, expected_tail, "confirmed {confirmed}");
         assert!(!state.status().scan_in_progress);
     }
+}
+
+struct Watched {
+    temp: crate::windows::test_support::TempDir,
+    units: Vec<Unit>,
+}
+
+impl Watched {
+    fn new() -> Self {
+        let temp = crate::windows::test_support::TempDir::new();
+        let (kept, watched) = (temp.0.join("kept"), temp.0.join("watched"));
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::create_dir_all(watched.join("was_dir")).unwrap();
+        for name in ["same.txt", "gone.txt", "grows.txt", "case.txt", "was_file"] {
+            std::fs::write(watched.join(name), "n").unwrap();
+        }
+        std::fs::write(watched.join("was_dir").join("inside.txt"), "n").unwrap();
+        let unit = |key: &str, root: &Path| Unit {
+            key: key.into(),
+            volume: root.to_path_buf(),
+            roots: vec![root.to_path_buf()],
+        };
+        let units = vec![unit("kept", &kept), unit("watched", &watched)];
+        Self { temp, units }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.temp.0.join("watched").join(name)
+    }
+
+    fn change(&self) {
+        std::fs::remove_file(self.path("gone.txt")).unwrap();
+        std::fs::write(self.path("grows.txt"), "longer").unwrap();
+        std::fs::rename(self.path("case.txt"), self.path("Case.txt")).unwrap();
+        std::fs::remove_file(self.path("was_file")).unwrap();
+        std::fs::create_dir(self.path("was_file")).unwrap();
+        std::fs::write(self.path("was_file").join("child.txt"), "n").unwrap();
+        std::fs::remove_dir_all(self.path("was_dir")).unwrap();
+        std::fs::write(self.path("was_dir"), "n").unwrap();
+        std::fs::write(self.path("new.txt"), "n").unwrap();
+    }
+
+    // Indexed, the watched unit scanned after the kept one.
+    fn indexed(&self) -> (SharedState, Persistence) {
+        let cached = named(
+            &self
+                .temp
+                .0
+                .join("kept")
+                .join("cached.txt")
+                .to_string_lossy(),
+        );
+        let shared: SharedState = Arc::new(RwLock::new(State::new(vec![cached])));
+        shared.write().unwrap().set_units(self.units.clone());
+        let mut persistence = Persistence::new(compass_core::Store::in_memory().unwrap());
+        self.scan(&shared, &mut persistence, APPEND_LIMIT, true);
+        (shared, persistence)
+    }
+
+    fn scan(
+        &self,
+        shared: &SharedState,
+        persistence: &mut Persistence,
+        append_limit: usize,
+        confirmed: bool,
+    ) -> bool {
+        let live = shared.read().unwrap().index_cell();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let roots: Vec<PathBuf> = self
+            .units
+            .iter()
+            .flat_map(|unit| unit.roots.clone())
+            .collect();
+        let scope = Scope {
+            roots: &roots,
+            exclusions: &[],
+            cancel: &cancel,
+        };
+        scan_units(
+            shared,
+            persistence,
+            &scope,
+            Rebuild {
+                scan: &self.units[1..],
+                keep: &self.units[..1],
+                journals: Vec::new(),
+                kept_notes: UnitNotes::new(),
+                kept_recovery: Vec::new(),
+                scope_notes: BTreeMap::new(),
+                last_full_scan_unix: None,
+                missing_roots: false,
+                confirmed: &|_| confirmed,
+                fingerprint: &|_| None,
+                disturbed: &Vec::new,
+                admitted: &|_| true,
+                journal_maker: None,
+                append_limit,
+            },
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(!persistence.dirty());
+        let in_place = Arc::ptr_eq(&live, &shared.read().unwrap().index_cell());
+        in_place
+    }
+}
+
+fn sorted_records(shared: &SharedState) -> Vec<Entry> {
+    let mut records: Vec<Entry> = shared.read().unwrap().index().active_entries().collect();
+    records.sort_by(|left, right| left.path.cmp(&right.path));
+    records
+}
+
+fn slots(shared: &SharedState) -> usize {
+    shared.read().unwrap().index().memory_report().slots
+}
+
+#[test]
+fn a_rescan_that_finds_nothing_changed_leaves_the_index_as_it_is() {
+    let watched = Watched::new();
+    let (shared, mut persistence) = watched.indexed();
+    // A kept record after the unit's: a copy of the others would move it before them.
+    let later = watched.units[0].roots[0].join("later.txt");
+    write_index(&shared.read().unwrap().index_cell()).insert(named(&later.to_string_lossy()));
+    let (order, used) = (slot_order(&shared), slots(&shared));
+    assert!(watched.scan(&shared, &mut persistence, APPEND_LIMIT, true));
+    assert_eq!(slot_order(&shared), order);
+    assert_eq!(slots(&shared), used, "no record was added again");
+}
+
+#[test]
+fn a_rescan_applied_in_place_equals_one_rebuilt_with_the_others() {
+    let watched = Watched::new();
+    let (applied, mut applied_store) = watched.indexed();
+    let (rebuilt, mut rebuilt_store) = watched.indexed();
+    watched.change();
+    assert!(watched.scan(&applied, &mut applied_store, APPEND_LIMIT, true));
+    assert!(!watched.scan(&rebuilt, &mut rebuilt_store, 0, true));
+
+    let records = sorted_records(&applied);
+    assert_eq!(records, sorted_records(&rebuilt));
+    assert_eq!(stored(&mut applied_store), stored(&mut rebuilt_store));
+    let is_dir = |name: &str| {
+        let path = watched.path(name).to_string_lossy().into_owned();
+        records
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.is_dir)
+    };
+    assert_eq!(is_dir("gone.txt"), None);
+    assert_eq!(is_dir("case.txt"), None);
+    assert_eq!(is_dir("Case.txt"), Some(false));
+    assert_eq!(is_dir("was_file"), Some(true));
+    assert_eq!(is_dir("was_dir"), Some(false));
+    assert_eq!(is_dir("was_dir\\inside.txt"), None);
+    assert_eq!(is_dir("new.txt"), Some(false));
+}
+
+#[test]
+fn a_rescan_counts_what_it_removes_against_the_limit() {
+    let watched = Watched::new();
+    for (append_limit, in_place) in [(2, false), (4, true)] {
+        let (shared, mut persistence) = watched.indexed();
+        for name in ["same.txt", "gone.txt", "grows.txt"] {
+            std::fs::remove_file(watched.path(name)).unwrap();
+        }
+        assert_eq!(
+            watched.scan(&shared, &mut persistence, append_limit, true),
+            in_place,
+            "limit {append_limit}"
+        );
+        for name in ["same.txt", "gone.txt", "grows.txt"] {
+            std::fs::write(watched.path(name), "n").unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_rescan_that_is_not_confirmed_leaves_nothing_of_the_unit() {
+    let watched = Watched::new();
+    let (shared, mut persistence) = watched.indexed();
+    let root = watched.units[1].roots[0].to_string_lossy().into_owned();
+    shared
+        .read()
+        .unwrap()
+        .index_cell()
+        .write()
+        .unwrap()
+        .hide(&root);
+    assert!(watched.scan(&shared, &mut persistence, APPEND_LIMIT, false));
+    let records = sorted_records(&shared);
+    assert_eq!(records.len(), 1);
+    assert!(records[0].path.ends_with("cached.txt"));
+    assert!(shared.read().unwrap().index().hidden().is_empty());
+}
+
+#[test]
+fn a_rescan_serves_what_was_hidden_of_the_unit_and_of_no_other() {
+    let watched = Watched::new();
+    let (shared, mut persistence) = watched.indexed();
+    let [kept, scanned] = [0, 1].map(|at| watched.units[at].roots[0].to_string_lossy());
+    {
+        let index = shared.read().unwrap().index_cell();
+        let mut index = write_index(&index);
+        index.hide(&kept);
+        index.hide(&scanned);
+    }
+    assert!(watched.scan(&shared, &mut persistence, APPEND_LIMIT, true));
+    assert_eq!(
+        shared.read().unwrap().index().hidden(),
+        [compass_core::path_identity_key(&kept)]
+    );
+}
+
+#[test]
+fn a_rescan_replaces_the_names_of_a_journaled_volume() {
+    let case = fresh_case(usize::MAX, |_| {});
+    let FreshCase {
+        shared,
+        mut persistence,
+        mut journals,
+        ..
+    } = case;
+    journals.truncate(1);
+    let (kept, arriving) = fresh_units();
+    let units = vec![kept.clone(), arriving.clone()];
+    let mut seed = Seed::default();
+    let scanned_journal = journal_in(&seed.index, "D:\\", &[(40, 5, "scan"), (41, 40, "new.txt")]);
+    write_index(&seed.index).extend([named("D:\\scan"), named("D:\\scan\\new.txt")]);
+    seed.journals.push(scanned_journal);
+    seed.finish_unit("d:");
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let roots = vec![PathBuf::from("C:\\"), PathBuf::from("D:\\")];
+    let scope = Scope {
+        roots: &roots,
+        exclusions: &[],
+        cancel: &cancel,
+    };
+    let prepared = prepare_alone(
+        &shared,
+        &mut seed,
+        &mut journals,
+        std::slice::from_ref(&arriving),
+        std::slice::from_ref(&kept),
+        usize::MAX,
+        &scope,
+    )
+    .unwrap();
+    let note_units = no_notes();
+    let notes = Notes {
+        units: &note_units,
+        full_scan_unix: Some(7),
+        recovery: &[],
+    };
+    let journals = publish_alone(
+        &shared,
+        &mut persistence,
+        seed,
+        Alone {
+            kept_journals: journals,
+            scan: std::slice::from_ref(&arriving),
+            prepared,
+        },
+        &notes,
+        &units,
+        Outcome {
+            what: "scan of D:\\",
+            rescan_reason: None,
+            awaiting: Vec::new(),
+            started: Instant::now(),
+            disturbed: &Vec::new,
+        },
+        &scope,
+    )
+    .unwrap();
+    assert!(!persistence.dirty());
+    assert_eq!(
+        slot_order(&shared),
+        [
+            "C:\\keep",
+            "C:\\keep\\twin.txt",
+            "C:\\keep\\c-only.txt",
+            "D:\\scan",
+            "D:\\scan\\new.txt"
+        ]
+    );
+    let case = FreshCase {
+        shared,
+        persistence,
+        journals,
+        appended: true,
+    };
+    let mut names = names_of(&case)[1].clone();
+    names.sort();
+    assert_eq!(
+        names,
+        [(40, 5, "scan".to_owned()), (41, 40, "new.txt".to_owned())]
+    );
+    let mut case = case;
+    let saved = stored(&mut case.persistence);
+    assert_eq!(saved, stored(&mut whole_save(&mut case)));
 }
