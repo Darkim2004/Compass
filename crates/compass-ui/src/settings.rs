@@ -1,11 +1,19 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub mod editor;
+pub mod keys;
 
 pub const FALLBACK_HOTKEYS: [&str; 2] = ["Win+Alt+Space", "Ctrl+Alt+Space"];
 
 pub const MAX_LIMIT: usize = 200;
+
+pub const WINDOW_KEYS: [(Field, &str, &str); 3] = [
+    (Field::OpenKey, "open_key", "Open"),
+    (Field::OpenFolderKey, "open_folder_key", "Open folder"),
+    (Field::CopyPathKey, "copy_path_key", "Copy path"),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -18,6 +26,9 @@ pub struct Settings {
     pub fuzzy: bool,
     pub history: bool,
     pub updates: bool,
+    pub open_key: String,
+    pub open_folder_key: String,
+    pub copy_path_key: String,
 }
 
 impl Default for Settings {
@@ -30,7 +41,31 @@ impl Default for Settings {
             fuzzy: true,
             history: true,
             updates: true,
+            open_key: "Enter".into(),
+            open_folder_key: "Ctrl+Enter".into(),
+            copy_path_key: "Ctrl+Shift+C".into(),
         }
+    }
+}
+
+impl Settings {
+    pub fn window_key(&self, field: Field) -> Option<&str> {
+        match field {
+            Field::OpenKey => Some(&self.open_key),
+            Field::OpenFolderKey => Some(&self.open_folder_key),
+            Field::CopyPathKey => Some(&self.copy_path_key),
+            _ => None,
+        }
+    }
+
+    pub fn set_window_key(&mut self, field: Field, text: &str) {
+        let slot = match field {
+            Field::OpenKey => &mut self.open_key,
+            Field::OpenFolderKey => &mut self.open_folder_key,
+            Field::CopyPathKey => &mut self.copy_path_key,
+            _ => return,
+        };
+        text.clone_into(slot);
     }
 }
 
@@ -64,7 +99,7 @@ impl Theme {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Field {
     Hotkey,
     Theme,
@@ -73,11 +108,14 @@ pub enum Field {
     Fuzzy,
     History,
     Updates,
+    OpenKey,
+    OpenFolderKey,
+    CopyPathKey,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(tag = "field", content = "value", rename_all = "lowercase")]
+#[serde(tag = "field", content = "value", rename_all = "snake_case")]
 pub enum Edit {
     Theme(Theme),
     Limit(usize),
@@ -85,6 +123,20 @@ pub enum Edit {
     Fuzzy(bool),
     History(bool),
     Updates(bool),
+    OpenKey(String),
+    OpenFolderKey(String),
+    CopyPathKey(String),
+}
+
+impl Edit {
+    pub fn window_key(&self) -> Option<(Field, &str)> {
+        match self {
+            Edit::OpenKey(text) => Some((Field::OpenKey, text)),
+            Edit::OpenFolderKey(text) => Some((Field::OpenFolderKey, text)),
+            Edit::CopyPathKey(text) => Some((Field::CopyPathKey, text)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,6 +147,7 @@ pub struct Patch {
     fuzzy: Option<bool>,
     history: Option<bool>,
     updates: Option<bool>,
+    keys: BTreeMap<Field, String>,
 }
 
 impl Patch {
@@ -106,19 +159,30 @@ impl Patch {
             Edit::Fuzzy(on) => self.fuzzy = Some(on),
             Edit::History(on) => self.history = Some(on),
             Edit::Updates(on) => self.updates = Some(on),
+            Edit::OpenKey(text) => self.set_window_key(Field::OpenKey, text),
+            Edit::OpenFolderKey(text) => self.set_window_key(Field::OpenFolderKey, text),
+            Edit::CopyPathKey(text) => self.set_window_key(Field::CopyPathKey, text),
         }
     }
 
+    pub fn set_window_key(&mut self, field: Field, text: String) {
+        self.keys.insert(field, text);
+    }
+
     pub fn over(&self, base: &Settings) -> Settings {
-        Settings {
-            hotkey: base.hotkey.clone(),
+        let mut settings = Settings {
             theme: self.theme.unwrap_or(base.theme),
             limit: self.limit.unwrap_or(base.limit),
             autostart: self.autostart.unwrap_or(base.autostart),
             fuzzy: self.fuzzy.unwrap_or(base.fuzzy),
             history: self.history.unwrap_or(base.history),
             updates: self.updates.unwrap_or(base.updates),
+            ..base.clone()
+        };
+        for (field, text) in &self.keys {
+            settings.set_window_key(*field, text);
         }
+        settings
     }
 
     pub fn fields(&self) -> Vec<Field> {
@@ -132,7 +196,12 @@ impl Patch {
         ]
         .into_iter()
         .filter_map(|(set, field)| set.then_some(field))
+        .chain(self.keys.keys().copied())
         .collect()
+    }
+
+    pub fn take_window_keys(&mut self) -> Vec<Field> {
+        std::mem::take(&mut self.keys).into_keys().collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -227,10 +296,14 @@ pub fn parse_onto(text: &str, in_effect: &Settings) -> Result<(Settings, Option<
             "fuzzy" => settings.fuzzy = source.fuzzy,
             "history" => settings.history = source.history,
             "updates" => settings.updates = source.updates,
+            "open_key" => settings.open_key = source.open_key,
+            "open_folder_key" => settings.open_folder_key = source.open_folder_key,
+            "copy_path_key" => settings.copy_path_key = source.copy_path_key,
             _ => {}
         }
         problems.extend(problem);
     }
+    check_window_keys(&mut settings, in_effect, &mut problems);
     if settings.limit == 0 {
         settings.limit = in_effect.limit;
         problems.push("limit: must be at least 1".into());
@@ -240,6 +313,51 @@ pub fn parse_onto(text: &str, in_effect: &Settings) -> Result<(Settings, Option<
     }
     let problem = (!problems.is_empty()).then(|| problems.join("; "));
     Ok((settings, problem))
+}
+
+fn check_window_keys(settings: &mut Settings, in_effect: &Settings, problems: &mut Vec<String>) {
+    for (field, name, _) in WINDOW_KEYS {
+        let text = settings.window_key(field).unwrap_or_default();
+        match keys::window_key(text) {
+            Ok(key) => settings.set_window_key(field, &key.text),
+            Err(reason) => {
+                problems.push(format!("{name}: {reason}"));
+                settings.set_window_key(field, in_effect.window_key(field).unwrap_or_default());
+            }
+        }
+    }
+    if let Some((first, second, text)) = duplicate_window_key(settings) {
+        let (first, second) = (key_name(first), key_name(second));
+        problems.push(format!("{first} and {second} are both {text}"));
+        for (field, _, _) in WINDOW_KEYS {
+            settings.set_window_key(field, in_effect.window_key(field).unwrap_or_default());
+        }
+    }
+}
+
+pub fn duplicate_window_key(settings: &Settings) -> Option<(Field, Field, String)> {
+    let parsed: Vec<(Field, keys::Key)> = WINDOW_KEYS
+        .iter()
+        .filter_map(|(field, _, _)| {
+            Some((*field, keys::window_key(settings.window_key(*field)?).ok()?))
+        })
+        .collect();
+    let named: Vec<(Field, &keys::Key)> = parsed.iter().map(|(field, key)| (*field, key)).collect();
+    keys::duplicate(&named)
+}
+
+pub fn key_name(field: Field) -> &'static str {
+    WINDOW_KEYS
+        .iter()
+        .find_map(|(key, name, _)| (*key == field).then_some(*name))
+        .unwrap_or_default()
+}
+
+pub fn key_label(field: Field) -> &'static str {
+    WINDOW_KEYS
+        .iter()
+        .find_map(|(key, _, label)| (*key == field).then_some(*label))
+        .unwrap_or_default()
 }
 
 pub fn write(path: &Path, settings: &Settings) -> anyhow::Result<()> {

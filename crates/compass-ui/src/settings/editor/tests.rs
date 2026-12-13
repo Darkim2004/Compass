@@ -22,6 +22,13 @@ struct Fake {
     taken: Vec<String>,
     probe_fails: bool,
     probed: Vec<(String, u32)>,
+    keys: Vec<WindowKeys>,
+}
+
+fn hotkey_refusal(view: &View) -> Option<&str> {
+    let note = view.refused.as_ref()?;
+    assert_eq!(note.field, Field::Hotkey);
+    Some(&note.message)
 }
 
 fn key_of(hotkey: &str) -> String {
@@ -158,6 +165,10 @@ impl Host for Fake {
         self.published.push(hotkey.to_owned());
     }
 
+    fn keys(&mut self, keys: &WindowKeys) {
+        self.keys.push(keys.clone());
+    }
+
     fn notify(&mut self, message: &str) {
         self.notes.push(message.to_owned());
     }
@@ -169,6 +180,32 @@ impl Host for Fake {
 
 fn stored(host: &Fake) -> Settings {
     serde_json::from_str(host.file.as_deref().unwrap()).unwrap()
+}
+
+fn release_probes(host: &Fake) -> Vec<(String, u32)> {
+    let defaults = Settings::default();
+    host.probed
+        .iter()
+        .filter(|(hotkey, _)| {
+            ![
+                &defaults.open_key,
+                &defaults.open_folder_key,
+                &defaults.copy_path_key,
+            ]
+            .contains(&hotkey)
+        })
+        .cloned()
+        .collect()
+}
+
+fn published(host: &Fake) -> Vec<(String, Option<String>)> {
+    host.keys
+        .last()
+        .unwrap()
+        .keys
+        .iter()
+        .map(|key| (key.text.clone(), key.taken.clone()))
+        .collect()
 }
 
 fn started() -> (Editor, Fake) {
@@ -377,20 +414,20 @@ fn a_refused_hotkey_keeps_the_old_one() {
     let session = editor.open(&mut host).session;
     let view = editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
     assert_eq!(
-        view.hotkey_refused.as_deref(),
+        hotkey_refusal(&view),
         Some("Ctrl+K is used by another program.")
     );
     assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
     assert_eq!(stored(&host).hotkey, "Alt+Space");
     let view = editor.set_hotkey(&mut host, session, "Ctrl+bad").unwrap();
     assert_eq!(
-        view.hotkey_refused.as_deref(),
+        hotkey_refusal(&view),
         Some("Ctrl+bad couldn't be registered.")
     );
     host.register_breaks = vec!["Ctrl+L".into()];
     let view = editor.set_hotkey(&mut host, session, "Ctrl+L").unwrap();
     assert_eq!(
-        view.hotkey_refused.as_deref(),
+        hotkey_refusal(&view),
         Some("Ctrl+L couldn't be registered.")
     );
     assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
@@ -402,7 +439,7 @@ fn a_hotkey_that_cannot_be_saved_is_released_or_kept_for_cleanup() {
     let session = editor.open(&mut host).session;
     host.write_fails = true;
     let view = editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
-    assert!(view.hotkey_refused.unwrap().contains("cannot save"));
+    assert!(view.refused.unwrap().message.contains("cannot save"));
     assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
     assert_eq!(host.registered, ["Alt+Space"]);
     host.unregister_fails = vec!["Ctrl+J".into()];
@@ -974,7 +1011,7 @@ fn a_read_between_two_failed_saves_does_not_make_the_failure_new() {
     host.write_fails = true;
     editor.commit(&mut host, session).unwrap();
     let view = editor.set_hotkey(&mut host, session, "Ctrl+K").unwrap();
-    assert!(view.hotkey_refused.is_some());
+    assert!(view.refused.is_some());
     editor.commit(&mut host, session).unwrap();
     assert_eq!(host.logged, ["settings: Not saved: disk full"]);
 
@@ -1084,15 +1121,15 @@ fn a_refused_hotkey_is_said_until_the_page_moves_on_and_the_configured_one_stays
     let view = editor.open(&mut host);
     let session = view.session;
     assert!(view.hotkey_error.is_some());
-    assert_eq!(view.hotkey_refused, None);
+    assert_eq!(view.refused, None);
     let view = editor.set_hotkey(&mut host, session, "Ctrl+J").unwrap();
     assert_eq!(
-        view.hotkey_refused.as_deref(),
+        hotkey_refusal(&view),
         Some("Ctrl+J is used by another program.")
     );
     assert!(view.hotkey_error.is_some());
     let view = editor.commit(&mut host, session).unwrap();
-    assert_eq!(view.hotkey_refused, None, "cleared by the commit");
+    assert_eq!(view.refused, None, "cleared by the commit");
     assert!(
         view.hotkey_error.is_some(),
         "the configured one still is not in effect"
@@ -1100,11 +1137,11 @@ fn a_refused_hotkey_is_said_until_the_page_moves_on_and_the_configured_one_stays
 
     editor.set_hotkey(&mut host, session, "Ctrl+J").unwrap();
     assert_eq!(editor.record(&mut host, session, true), Some(true));
-    assert_eq!(editor.view().hotkey_refused, None, "cleared by a recording");
+    assert_eq!(editor.view().refused, None, "cleared by a recording");
 
     editor.set_hotkey(&mut host, session, "Ctrl+J").unwrap();
     let view = editor.set_hotkey(&mut host, session, "Ctrl+L").unwrap();
-    assert_eq!((view.hotkey_refused, view.hotkey_error), (None, None));
+    assert_eq!((view.refused, view.hotkey_error), (None, None));
 }
 
 #[test]
@@ -1176,18 +1213,18 @@ fn a_combination_another_program_holds_is_named_and_recording_goes_on() {
     assert_eq!(editor.record(&mut host, session, true), Some(true));
     let captured = host.registered.clone();
     let view = editor
-        .taken(&mut host, session, "Ctrl+Alt+F9", 0x78)
+        .taken(&mut host, session, Field::Hotkey, "Ctrl+Alt+F9", 0x78)
         .unwrap();
     assert_eq!(
-        view.hotkey_refused.as_deref(),
+        hotkey_refusal(&view),
         Some("Ctrl+Alt+F9 is already used by another program or by Windows.")
     );
-    assert_eq!(host.probed, [("Ctrl+Alt+F9".to_owned(), 0x78)]);
+    assert_eq!(release_probes(&host), [("Ctrl+Alt+F9".to_owned(), 0x78)]);
     assert_eq!(host.registered, captured, "the captured chords stay held");
     assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
     assert_eq!(editor.record(&mut host, session, false), Some(false));
     assert_eq!(editor.record(&mut host, session, true), Some(true));
-    assert_eq!(editor.view().hotkey_refused, None);
+    assert_eq!(editor.view().refused, None);
 }
 
 #[test]
@@ -1195,25 +1232,40 @@ fn a_free_combination_a_failed_probe_and_a_key_compass_holds_say_nothing() {
     let (mut editor, mut host) = started();
     let session = editor.open(&mut host).session;
     editor.record(&mut host, session, true).unwrap();
-    assert_eq!(editor.taken(&mut host, session, "Ctrl+Alt+F9", 0x78), None);
+    assert_eq!(
+        editor.taken(&mut host, session, Field::Hotkey, "Ctrl+Alt+F9", 0x78),
+        None
+    );
     host.probe_fails = true;
-    assert_eq!(editor.taken(&mut host, session, "Ctrl+Alt+F9", 0x78), None);
+    assert_eq!(
+        editor.taken(&mut host, session, Field::Hotkey, "Ctrl+Alt+F9", 0x78),
+        None
+    );
     host.probe_fails = false;
     host.taken = vec!["Ctrl+Space".into(), "Ctrl+Shift+NumpadEnter".into()];
-    let probes = host.probed.len();
-    assert_eq!(editor.taken(&mut host, session, "Ctrl+Space", 0x20), None);
+    let probes = release_probes(&host).len();
+    assert_eq!(
+        editor.taken(&mut host, session, Field::Hotkey, "Ctrl+Space", 0x20),
+        None
+    );
     editor.set_hotkey(&mut host, session, "Ctrl+Enter").unwrap();
     assert_eq!(
-        editor.taken(&mut host, session, "Ctrl+Shift+NumpadEnter", 0x0D),
+        editor.taken(
+            &mut host,
+            session,
+            Field::Hotkey,
+            "Ctrl+Shift+NumpadEnter",
+            0x0D
+        ),
         None,
         "Enter and the keypad's Enter are one key"
     );
     assert_eq!(
-        host.probed.len(),
+        release_probes(&host).len(),
         probes,
         "a key Compass holds is not probed"
     );
-    assert_eq!(editor.view().hotkey_refused, None);
+    assert_eq!(editor.view().refused, None);
 }
 
 #[test]
@@ -1222,15 +1274,21 @@ fn a_release_outside_the_latest_open_session_says_nothing() {
     host.taken = vec!["Ctrl+Alt+F9".into()];
     let session = editor.open(&mut host).session;
     assert_eq!(
-        editor.taken(&mut host, session + 1, "Ctrl+Alt+F9", 0x78),
+        editor.taken(&mut host, session + 1, Field::Hotkey, "Ctrl+Alt+F9", 0x78),
         None
     );
     editor.flush(&mut host, 1).unwrap();
-    assert_eq!(editor.taken(&mut host, session, "Ctrl+Alt+F9", 0x78), None);
+    assert_eq!(
+        editor.taken(&mut host, session, Field::Hotkey, "Ctrl+Alt+F9", 0x78),
+        None
+    );
     editor.unseal(1);
     editor.close(&mut host, session);
-    assert_eq!(editor.taken(&mut host, session, "Ctrl+Alt+F9", 0x78), None);
-    assert!(host.probed.is_empty());
+    assert_eq!(
+        editor.taken(&mut host, session, Field::Hotkey, "Ctrl+Alt+F9", 0x78),
+        None
+    );
+    assert!(release_probes(&host).is_empty());
 }
 
 fn holding(active: Option<&str>) -> (Editor, Fake) {
@@ -1317,7 +1375,7 @@ fn recording_the_same_native_chord_saves_it_and_keeps_the_registration() {
     let view = editor
         .set_hotkey(&mut host, session, "Ctrl+NumpadEnter")
         .unwrap();
-    assert_eq!((view.hotkey_refused, view.hotkey_error), (None, None));
+    assert_eq!((view.refused, view.hotkey_error), (None, None));
     assert_eq!(view.active_hotkey.as_deref(), Some("Ctrl+Enter"));
     assert_eq!(host.registered, ["Ctrl+Enter"]);
     assert!(host.published.is_empty());
@@ -1491,4 +1549,189 @@ fn an_empty_configured_hotkey_is_named_the_configured_shortcut() {
         );
         assert_eq!(host.registered, ["Alt+Space"]);
     }
+}
+
+fn key_refusal(view: &View) -> Option<(Field, &str)> {
+    view.refused
+        .as_ref()
+        .map(|note| (note.field, note.message.as_str()))
+}
+
+#[test]
+fn a_window_key_is_checked_when_recorded_and_saved_when_the_page_is_left() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    let view = editor
+        .edit(&mut host, session, Edit::OpenKey("ctrl+o".into()))
+        .unwrap();
+    assert_eq!(view.settings.open_key, "Ctrl+O");
+    assert_eq!(key_refusal(&view), None);
+    assert_eq!(stored(&host).open_key, "Enter");
+
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(stored(&host).open_key, "Ctrl+O");
+    assert_eq!(published(&host)[0], ("Ctrl+O".to_owned(), None));
+}
+
+#[test]
+fn a_refused_window_key_is_said_on_its_row_and_changes_nothing() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    let view = editor
+        .edit(&mut host, session, Edit::OpenKey("A".into()))
+        .unwrap();
+    assert_eq!(
+        key_refusal(&view),
+        Some((
+            Field::OpenKey,
+            "A types in the search box; add Ctrl or Alt."
+        ))
+    );
+    assert_eq!(view.settings.open_key, "Enter");
+
+    let view = editor
+        .edit(
+            &mut host,
+            session,
+            Edit::CopyPathKey("Ctrl+NumpadEnter".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        key_refusal(&view),
+        Some((
+            Field::CopyPathKey,
+            "Ctrl+Enter is already used for Open folder."
+        ))
+    );
+    assert_eq!(view.settings.copy_path_key, "Ctrl+Shift+C");
+
+    let view = editor
+        .edit(&mut host, session, Edit::CopyPathKey("Ctrl+Alt+C".into()))
+        .unwrap();
+    assert_eq!(key_refusal(&view), None);
+    assert_eq!(view.settings.copy_path_key, "Ctrl+Alt+C");
+}
+
+#[test]
+fn window_keys_that_would_collide_with_the_file_are_dropped_together() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    editor
+        .edit(&mut host, session, Edit::OpenFolderKey("Ctrl+O".into()))
+        .unwrap();
+    editor
+        .edit(&mut host, session, Edit::CopyPathKey("Ctrl+Alt+C".into()))
+        .unwrap();
+    editor.edit(&mut host, session, Edit::Limit(80)).unwrap();
+    host.file = Some(r#"{ "open_key": "Ctrl+O" }"#.into());
+
+    let view = editor.commit(&mut host, session).unwrap();
+    let saved = stored(&host);
+    assert_eq!(
+        (saved.open_key.as_str(), saved.open_folder_key.as_str()),
+        ("Ctrl+O", "Ctrl+Enter")
+    );
+    assert_eq!(
+        saved.copy_path_key, "Ctrl+Shift+C",
+        "the whole group is dropped"
+    );
+    assert_eq!(saved.limit, 80, "other fields are saved");
+    let (field, message) = key_refusal(&view).unwrap();
+    assert_eq!(field, Field::OpenFolderKey);
+    assert!(
+        message.starts_with("Your shortcut changes were not saved"),
+        "{message}"
+    );
+    assert!(host.notes.is_empty());
+
+    editor
+        .edit(&mut host, session, Edit::OpenFolderKey("Ctrl+P".into()))
+        .unwrap();
+    host.file = Some(r#"{ "open_key": "Ctrl+P" }"#.into());
+    editor.close(&mut host, session);
+    assert_eq!(stored(&host).open_folder_key, "Ctrl+Enter");
+    assert_eq!(host.notes.len(), 1, "told by a notification once hidden");
+    assert!(host.notes[0].contains("Open and Open folder would both be Ctrl+P"));
+}
+
+#[test]
+fn window_keys_are_published_when_they_change_with_what_holds_them() {
+    let (mut editor, mut host) = started();
+    host.taken = vec!["Ctrl+Shift+C".into()];
+    editor.refresh_keys(&mut host);
+    assert_eq!(
+        published(&host),
+        [
+            ("Enter".to_owned(), None),
+            ("Ctrl+Enter".to_owned(), None),
+            (
+                "Ctrl+Shift+C".to_owned(),
+                Some("Ctrl+Shift+C is already used by another program or by Windows.".to_owned())
+            ),
+        ]
+    );
+    assert_eq!(host.keys.last().unwrap().seq, 1);
+    editor.refresh_keys(&mut host);
+    assert_eq!(host.keys.len(), 1, "nothing changed, nothing published");
+
+    let session = editor.open(&mut host).session;
+    editor.set_hotkey(&mut host, session, "Ctrl+Enter").unwrap();
+    let snapshot = host.keys.last().unwrap();
+    assert_eq!(snapshot.seq, 2);
+    assert_eq!(
+        snapshot.keys[1].taken.as_deref(),
+        Some("Ctrl+Enter is the hotkey that shows Compass.")
+    );
+
+    host.taken.clear();
+    editor
+        .edit(&mut host, session, Edit::CopyPathKey("Ctrl+Alt+C".into()))
+        .unwrap();
+    let mut edited = stored(&host);
+    edited.open_key = "Ctrl+O".into();
+    host.file = Some(serde_json::to_string(&edited).unwrap());
+    host.write_fails = true;
+    editor.commit(&mut host, session).unwrap();
+    assert_eq!(
+        published(&host),
+        [
+            ("Ctrl+O".to_owned(), None),
+            (
+                "Ctrl+Enter".to_owned(),
+                Some("Ctrl+Enter is the hotkey that shows Compass.".to_owned())
+            ),
+            ("Ctrl+Shift+C".to_owned(), None),
+        ],
+        "a failed save publishes the keys of the file, not the edit"
+    );
+}
+
+#[test]
+fn any_edit_clears_the_last_refusal() {
+    let (mut editor, mut host) = started();
+    let session = editor.open(&mut host).session;
+    let view = editor
+        .edit(&mut host, session, Edit::OpenKey("A".into()))
+        .unwrap();
+    assert!(key_refusal(&view).is_some());
+    let view = editor.edit(&mut host, session, Edit::Limit(80)).unwrap();
+    assert_eq!(key_refusal(&view), None);
+}
+
+#[test]
+fn a_window_key_another_program_holds_is_said_on_the_row_being_recorded() {
+    let (mut editor, mut host) = started();
+    host.taken = vec!["Ctrl+Alt+F9".into()];
+    let session = editor.open(&mut host).session;
+    let view = editor
+        .taken(&mut host, session, Field::CopyPathKey, "Ctrl+Alt+F9", 0x78)
+        .unwrap();
+    assert_eq!(
+        key_refusal(&view),
+        Some((
+            Field::CopyPathKey,
+            "Ctrl+Alt+F9 is already used by another program or by Windows."
+        ))
+    );
+    assert_eq!(stored(&host).copy_path_key, "Ctrl+Shift+C");
 }

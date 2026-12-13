@@ -1,4 +1,8 @@
-use super::{parse_onto, Edit, Field, FileProblem, Patch, Settings, Theme};
+use super::keys::{window_key, Key};
+use super::{
+    duplicate_window_key, key_label, parse_onto, Edit, Field, FileProblem, Patch, Settings, Theme,
+    WINDOW_KEYS,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -9,13 +13,16 @@ pub const SYSTEM_CHORDS: [&str; 4] = [
     "Win+Alt+Shift+Space",
 ];
 
-const APPLIED_FIELDS: [Field; 6] = [
+const APPLIED_FIELDS: [Field; 9] = [
     Field::Theme,
     Field::Limit,
     Field::Autostart,
     Field::Fuzzy,
     Field::History,
     Field::Updates,
+    Field::OpenKey,
+    Field::OpenFolderKey,
+    Field::CopyPathKey,
 ];
 
 pub trait Host {
@@ -30,6 +37,7 @@ pub trait Host {
     fn unregister(&mut self, hotkey: &str) -> Result<(), String>;
     fn probe(&mut self, hotkey: &str, virtual_key: u32) -> Probe;
     fn publish(&mut self, hotkey: &str);
+    fn keys(&mut self, keys: &WindowKeys);
     fn notify(&mut self, message: &str);
     fn warn(&mut self, message: &str);
 }
@@ -111,7 +119,7 @@ pub struct View {
     pub settings: Settings,
     pub active_hotkey: Option<String>,
     pub hotkey_error: Option<String>,
-    pub hotkey_refused: Option<String>,
+    pub refused: Option<FieldNote>,
     pub unsaved: Vec<Field>,
     pub errors: Vec<FieldNote>,
     pub warnings: Vec<FieldNote>,
@@ -125,6 +133,55 @@ pub struct View {
 pub struct FieldNote {
     pub field: Field,
     pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WindowKey {
+    pub field: Field,
+    pub text: String,
+    pub virtual_key: u32,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub taken: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WindowKeys {
+    pub seq: u64,
+    pub keys: Vec<WindowKey>,
+}
+
+impl WindowKeys {
+    pub fn unprobed(settings: &Settings) -> Self {
+        Self {
+            seq: 0,
+            keys: window_keys(settings, |_| None),
+        }
+    }
+}
+
+fn window_keys(
+    settings: &Settings,
+    mut taken: impl FnMut(&Key) -> Option<String>,
+) -> Vec<WindowKey> {
+    WINDOW_KEYS
+        .iter()
+        .filter_map(|(field, _, _)| {
+            let key = window_key(settings.window_key(*field)?).ok()?;
+            Some(WindowKey {
+                field: *field,
+                taken: taken(&key),
+                text: key.text,
+                virtual_key: key.virtual_key,
+                ctrl: key.ctrl,
+                alt: key.alt,
+                shift: key.shift,
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -158,7 +215,8 @@ pub struct Editor {
     errors: BTreeMap<Field, String>,
     warnings: BTreeMap<Field, String>,
     hotkey_error: Option<String>,
-    hotkey_refused: Option<String>,
+    refused: Option<FieldNote>,
+    keys: Option<WindowKeys>,
     sealed: Option<u64>,
     installed: bool,
 }
@@ -193,7 +251,8 @@ impl Editor {
             errors: start.errors,
             warnings: start.warnings,
             hotkey_error: None,
-            hotkey_refused: None,
+            refused: None,
+            keys: None,
             sealed: None,
             installed,
         };
@@ -218,9 +277,17 @@ impl Editor {
             ));
             return None;
         }
-        self.pending.set(edit);
-        if let Edit::Theme(theme) = edit {
-            host.preview_theme(theme);
+        self.refused = None;
+        if let Some((field, text)) = edit.window_key() {
+            match self.checked_key(field, text) {
+                Ok(text) => self.pending.set_window_key(field, text),
+                Err(message) => self.refuse(field, message),
+            }
+        } else {
+            if let Edit::Theme(theme) = edit {
+                host.preview_theme(theme);
+            }
+            self.pending.set(edit);
         }
         if !self.open {
             self.sync(host);
@@ -329,7 +396,7 @@ impl Editor {
             return None;
         }
         if on && self.open && self.sealed.is_none() {
-            self.hotkey_refused = None;
+            self.refused = None;
             self.capture(host);
             Some(true)
         } else {
@@ -342,6 +409,7 @@ impl Editor {
         &mut self,
         host: &mut impl Host,
         session: u64,
+        field: Field,
         hotkey: &str,
         virtual_key: u32,
     ) -> Option<View> {
@@ -365,9 +433,7 @@ impl Editor {
                 compass_log::info(&format!(
                     "settings: {hotkey} is registered by another program"
                 ));
-                self.hotkey_refused = Some(format!(
-                    "{hotkey} is already used by another program or by Windows."
-                ));
+                self.refuse(field, taken_by_another(hotkey));
                 Some(self.view())
             }
             Probe::Free => {
@@ -416,7 +482,7 @@ impl Editor {
             settings,
             active_hotkey: self.active.clone(),
             hotkey_error: self.hotkey_error.clone(),
-            hotkey_refused: self.hotkey_refused.clone(),
+            refused: self.refused.clone(),
             unsaved: if self.unsaved {
                 self.pending.fields()
             } else {
@@ -471,7 +537,7 @@ impl Editor {
     }
 
     fn save(&mut self, host: &mut impl Host) -> Result<(), Failure> {
-        self.hotkey_refused = None;
+        self.refused = None;
         self.retry_cleanup(host);
         let (base, missing) = match self.base(host) {
             Base::Readable { settings, missing } => (settings, missing),
@@ -479,7 +545,22 @@ impl Editor {
                 return Err(self.keep_unsaved(host, Failure::Read(problem)));
             }
         };
-        let target = self.pending.over(&base);
+        let mut target = self.pending.over(&base);
+        if let Some((first, second, text)) = duplicate_window_key(&target) {
+            let dropped = self.pending.take_window_keys();
+            target = self.pending.over(&base);
+            let message = format!(
+                "Your shortcut changes were not saved: with the keys in the settings file, {} and {} would both be {text}.",
+                key_label(first),
+                key_label(second)
+            );
+            let row = if dropped.contains(&second) {
+                second
+            } else {
+                first
+            };
+            self.tell_dropped_keys(host, row, message);
+        }
         if missing || target != base {
             if let Err(error) = host.write(&target) {
                 self.configured = base;
@@ -553,7 +634,60 @@ impl Editor {
                 }
             }
         }
+        self.refresh_keys(host);
         new
+    }
+
+    pub fn refresh_keys(&mut self, host: &mut impl Host) {
+        let keys = window_keys(&self.applied.clone(), |key| self.key_taken(host, key));
+        if self.keys.as_ref().is_some_and(|last| last.keys == keys) {
+            return;
+        }
+        let snapshot = WindowKeys {
+            seq: self.keys.as_ref().map_or(1, |last| last.seq + 1),
+            keys,
+        };
+        host.keys(&snapshot);
+        self.keys = Some(snapshot);
+    }
+
+    fn key_taken(&self, host: &mut impl Host, key: &Key) -> Option<String> {
+        if self.holds(host, &key.text) {
+            return Some(format!("{} is the hotkey that shows Compass.", key.text));
+        }
+        match host.probe(&key.text, key.virtual_key) {
+            Probe::Taken => Some(taken_by_another(&key.text)),
+            Probe::Free | Probe::Failed(_) => None,
+        }
+    }
+
+    fn checked_key(&self, field: Field, text: &str) -> Result<String, String> {
+        let key = window_key(text).map_err(|reason| format!("{reason}."))?;
+        let shown = self.pending.over(&self.applied);
+        for (other, _, label) in WINDOW_KEYS {
+            let collides = other != field
+                && shown
+                    .window_key(other)
+                    .and_then(|text| window_key(text).ok())
+                    .is_some_and(|other| other.same_chord(&key));
+            if collides {
+                return Err(format!("{} is already used for {label}.", key.text));
+            }
+        }
+        Ok(key.text)
+    }
+
+    fn refuse(&mut self, field: Field, message: String) {
+        self.refused = Some(FieldNote { field, message });
+    }
+
+    fn tell_dropped_keys(&mut self, host: &mut impl Host, row: Field, message: String) {
+        if self.open {
+            host.warn(&format!("settings: {message}"));
+            self.refuse(row, message);
+        } else {
+            host.notify(&message);
+        }
     }
 
     fn adopt_configured_hotkey(&mut self, host: &mut impl Host) {
@@ -591,7 +725,7 @@ impl Editor {
             Ok(id) => id,
             Err(error) => {
                 compass_log::warn(&format!("settings: cannot register {hotkey}: {error}"));
-                self.hotkey_refused = Some(format!("{hotkey} couldn't be registered."));
+                self.refuse(Field::Hotkey, format!("{hotkey} couldn't be registered."));
                 return;
             }
         };
@@ -599,7 +733,7 @@ impl Editor {
         let mut base = match self.base(host) {
             Base::Readable { settings, .. } => settings,
             Base::Unreadable(problem) => {
-                self.hotkey_refused = Some(format!("Not changed: {problem}"));
+                self.refuse(Field::Hotkey, format!("Not changed: {problem}"));
                 return;
             }
         };
@@ -609,7 +743,7 @@ impl Editor {
                     "settings: cannot register {hotkey}: {}",
                     refusal.detail()
                 ));
-                self.hotkey_refused = Some(format!("{}.", refused(hotkey, &refusal)));
+                self.refuse(Field::Hotkey, format!("{}.", refused(hotkey, &refusal)));
                 return;
             }
         }
@@ -620,8 +754,10 @@ impl Editor {
                 if !already {
                     self.release(host, hotkey.to_owned());
                 }
-                self.hotkey_refused =
-                    Some(format!("Not changed: cannot save the settings: {error}"));
+                self.refuse(
+                    Field::Hotkey,
+                    format!("Not changed: cannot save the settings: {error}"),
+                );
                 return;
             }
             self.failure_told = None;
@@ -631,7 +767,7 @@ impl Editor {
             self.replace_active(host, hotkey.to_owned());
         }
         self.hotkey_error = None;
-        self.hotkey_refused = None;
+        self.refused = None;
         self.apply_and_log(host);
     }
 
@@ -711,6 +847,10 @@ impl Editor {
     }
 }
 
+fn taken_by_another(hotkey: &str) -> String {
+    format!("{hotkey} is already used by another program or by Windows.")
+}
+
 fn not_written() -> Failure {
     Failure::Write("the settings file could not be written".into())
 }
@@ -734,6 +874,9 @@ fn same(field: Field, left: &Settings, right: &Settings) -> bool {
         Field::Fuzzy => left.fuzzy == right.fuzzy,
         Field::History => left.history == right.history,
         Field::Updates => left.updates == right.updates,
+        Field::OpenKey | Field::OpenFolderKey | Field::CopyPathKey => {
+            left.window_key(field) == right.window_key(field)
+        }
     }
 }
 
@@ -746,6 +889,9 @@ fn copy(field: Field, from: &Settings, to: &mut Settings) {
         Field::Fuzzy => to.fuzzy = from.fuzzy,
         Field::History => to.history = from.history,
         Field::Updates => to.updates = from.updates,
+        Field::OpenKey | Field::OpenFolderKey | Field::CopyPathKey => {
+            to.set_window_key(field, from.window_key(field).unwrap_or_default());
+        }
     }
 }
 

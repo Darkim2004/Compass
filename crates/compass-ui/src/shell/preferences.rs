@@ -6,7 +6,7 @@ use crate::actions;
 use crate::catalog::watch::{self, Timing, Watched};
 use crate::search::LiveOptions;
 use crate::settings::editor::{
-    Editor, Host, Probe, RecordAnswer, RecordedHotkey, Refusal, Start, View,
+    Editor, Host, Probe, RecordAnswer, RecordedHotkey, Refusal, Start, View, WindowKeys,
 };
 use crate::settings::{self, Edit, Field, Settings, Theme};
 use crate::update::{CheckOutcome, UpdateSnapshot, Updates};
@@ -92,6 +92,25 @@ impl HotkeyGate {
             attempt: recording.attempt,
             hotkey,
         })
+    }
+}
+
+pub(super) struct KeySnapshot(Mutex<WindowKeys>);
+
+impl KeySnapshot {
+    pub(super) fn new(keys: WindowKeys) -> Self {
+        Self(Mutex::new(keys))
+    }
+
+    fn replace(&self, keys: WindowKeys) {
+        *self.0.lock().unwrap_or_else(|lock| lock.into_inner()) = keys;
+    }
+
+    fn current(&self) -> WindowKeys {
+        self.0
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner())
+            .clone()
     }
 }
 
@@ -186,6 +205,7 @@ impl Host for ShellHost {
                     .set_enabled(settings.history);
             }
             Field::Updates => self.app.state::<Updates>().set_automatic(settings.updates),
+            Field::OpenKey | Field::OpenFolderKey | Field::CopyPathKey => {}
         }
         compass_log::info(&format!("settings: {field:?} applied"));
         Ok(warning)
@@ -251,6 +271,20 @@ impl Host for ShellHost {
         }
     }
 
+    fn keys(&mut self, keys: &WindowKeys) {
+        let listed: Vec<String> = keys
+            .keys
+            .iter()
+            .map(|key| match key.taken {
+                Some(_) => format!("{} (taken)", key.text),
+                None => key.text.clone(),
+            })
+            .collect();
+        compass_log::info(&format!("window keys: {}", listed.join(", ")));
+        self.app.state::<KeySnapshot>().replace(keys.clone());
+        let _ = self.app.emit("compass://keys", keys);
+    }
+
     fn notify(&mut self, message: &str) {
         notify(&self.app, Severity::Warning, None, message);
     }
@@ -268,11 +302,12 @@ enum Message {
     Commit(u64, Reply<Option<View>>),
     Close(u64, Reply<()>),
     Record(u64, bool, u64, Reply<RecordAnswer>),
-    Taken(u64, String, u32, Reply<Option<View>>),
+    Taken(u64, Field, String, u32, Reply<Option<View>>),
     View(u64, Reply<Option<View>>),
     SetHotkey(u64, String, Reply<Option<View>>),
     Flush(u64, Reply<Result<(), String>>),
     Unseal(u64),
+    Shown,
     Hide,
     Reload,
     OpenFile,
@@ -308,6 +343,7 @@ impl SettingsWorker {
             .name("compass-settings".into())
             .spawn(move || {
                 let mut session_epoch = 0;
+                editor.refresh_keys(&mut host);
                 for message in messages {
                     handle(&mut editor, &mut host, &mut session_epoch, message);
                 }
@@ -322,6 +358,10 @@ impl SettingsWorker {
 
     pub(super) fn hidden(&self) {
         self.send(Message::Hide);
+    }
+
+    pub(super) fn shown(&self) {
+        self.send(Message::Shown);
     }
 
     pub(super) fn open_file(&self) {
@@ -409,8 +449,8 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
                 view: allowed.map(|_| editor.view()),
             });
         }
-        Message::Taken(session, hotkey, virtual_key, reply) => {
-            let _ = reply.send(editor.taken(host, session, &hotkey, virtual_key));
+        Message::Taken(session, field, hotkey, virtual_key, reply) => {
+            let _ = reply.send(editor.taken(host, session, field, &hotkey, virtual_key));
         }
         Message::View(session, reply) => {
             let _ = reply.send(editor.current(session));
@@ -431,6 +471,7 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
             }
         }
         Message::Unseal(attempt) => editor.unseal(attempt),
+        Message::Shown => editor.refresh_keys(host),
         Message::Hide => {
             gate.record(None);
             editor.hide(host);
@@ -533,12 +574,18 @@ pub(super) async fn settings_record(
 pub(super) async fn settings_taken(
     worker: State<'_, SettingsWorker>,
     session: u64,
+    field: Field,
     hotkey: String,
     virtual_key: u32,
 ) -> Result<Option<View>, String> {
     worker
-        .ask(|reply| Message::Taken(session, hotkey, virtual_key, reply))
+        .ask(|reply| Message::Taken(session, field, hotkey, virtual_key, reply))
         .await
+}
+
+#[tauri::command]
+pub(super) fn window_keys(keys: State<'_, KeySnapshot>) -> WindowKeys {
+    keys.current()
 }
 
 #[tauri::command]

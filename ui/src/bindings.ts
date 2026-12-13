@@ -23,19 +23,23 @@ export type WindowView = "bar" | "results" | "settings" | "alert";
 
 export type Theme = "system" | "light" | "dark";
 
-export type Settings = { hotkey: string, theme: Theme, limit: number, autostart: boolean, fuzzy: boolean, history: boolean, updates: boolean, };
+export type Settings = { hotkey: string, theme: Theme, limit: number, autostart: boolean, fuzzy: boolean, history: boolean, updates: boolean, open_key: string, open_folder_key: string, copy_path_key: string, };
 
-export type Field = "hotkey" | "theme" | "limit" | "autostart" | "fuzzy" | "history" | "updates";
+export type Field = "hotkey" | "theme" | "limit" | "autostart" | "fuzzy" | "history" | "updates" | "open_key" | "open_folder_key" | "copy_path_key";
 
-export type Edit = { "field": "theme", "value": Theme } | { "field": "limit", "value": number } | { "field": "autostart", "value": boolean } | { "field": "fuzzy", "value": boolean } | { "field": "history", "value": boolean } | { "field": "updates", "value": boolean };
+export type Edit = { "field": "theme", "value": Theme } | { "field": "limit", "value": number } | { "field": "autostart", "value": boolean } | { "field": "fuzzy", "value": boolean } | { "field": "history", "value": boolean } | { "field": "updates", "value": boolean } | { "field": "open_key", "value": string } | { "field": "open_folder_key", "value": string } | { "field": "copy_path_key", "value": string };
 
 export type FieldNote = { field: Field, message: string, };
 
-export type SettingsView = { session: number, revision: number, settings: Settings, active_hotkey: string | null, hotkey_error: string | null, hotkey_refused: string | null, unsaved: Array<Field>, errors: Array<FieldNote>, warnings: Array<FieldNote>, problem: string | null, installed: boolean, version: string, };
+export type SettingsView = { session: number, revision: number, settings: Settings, active_hotkey: string | null, hotkey_error: string | null, refused: FieldNote | null, unsaved: Array<Field>, errors: Array<FieldNote>, warnings: Array<FieldNote>, problem: string | null, installed: boolean, version: string, };
 
 export type RecordedHotkey = { session: number, attempt: number, hotkey: string, };
 
 export type RecordAnswer = { recording: boolean, view: SettingsView | null, };
+
+export type WindowKey = { field: Field, text: string, virtual_key: number, ctrl: boolean, alt: boolean, shift: boolean, taken: string | null, };
+
+export type WindowKeys = { seq: number, keys: Array<WindowKey>, };
 
 export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "downloading", version: string, progress: number | null, } | { "state": "ready", version: string, } | { "state": "available", version: string, } | { "state": "installing", version: string, };
 

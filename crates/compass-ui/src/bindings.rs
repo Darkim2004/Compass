@@ -1,6 +1,8 @@
 use crate::query_syntax::{FlagView, View};
 use crate::search::{Row, SearchReply, ServiceReply};
-use crate::settings::editor::{FieldNote, RecordAnswer, RecordedHotkey, View as SettingsView};
+use crate::settings::editor::{
+    FieldNote, RecordAnswer, RecordedHotkey, View as SettingsView, WindowKey, WindowKeys,
+};
 use crate::settings::{Edit, Field, ForcedTheme, Settings, Theme};
 use compass_core::{Condition, Severity};
 use ts_rs::{Config, TS};
@@ -36,6 +38,8 @@ pub fn render() -> String {
         SettingsView::decl(&config),
         RecordedHotkey::decl(&config),
         RecordAnswer::decl(&config),
+        WindowKey::decl(&config),
+        WindowKeys::decl(&config),
         update_status,
         update_snapshot,
         check_outcome,
