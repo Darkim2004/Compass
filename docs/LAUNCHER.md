@@ -78,11 +78,16 @@ could match them: not with `:type`, `:in`, `:path`, `:size`, the dates or
 | --- | --- |
 | Tab | accept the suggestion, or make the flag being typed a chip |
 | Up / Down, PgUp / PgDn | move the selection (the mouse also selects a row when it moves over it) |
-| Enter, or a click | open the selected item, as a double click in Explorer would |
-| Ctrl+Enter | open its folder in Explorer with the item selected |
-| Ctrl+Shift+C | copy its path (Ctrl+C stays a text copy in the box) |
+| Enter by default, or a click | open the selected item, as a double click in Explorer would |
+| Ctrl+Enter by default | open its folder in Explorer with the item selected |
+| Ctrl+Shift+C by default | copy its path (Ctrl+C stays a text copy in the box) |
 | Ctrl+, | open [Settings](#settings) |
 | Esc | clear the text and the chips; on an empty box, hide the bar |
+
+The keys of the three actions can be changed in [Settings](#settings); the
+rest of this page names them by their defaults, and the footer shows the keys
+in effect. A key that Compass's own hotkey or another program holds is shown
+in red in the footer, with the reason on its Settings row.
 
 An action that works hides the bar. One that fails (the file has just been
 deleted, say) leaves it open with the reason in an error row, which goes away with
@@ -103,11 +108,11 @@ their type, as in `Document · Hidden`.
 While an error row shows, the rows of the last valid search stay below it,
 dimmed, under a muted caption, `Results for “query”`. Nothing is selected, so Enter
 opens nothing at first; the arrow keys, PgUp / PgDn and the mouse select a
-row as usual, and then Enter, Ctrl+Enter and Ctrl+Shift+C act on it. A click
-opens the row clicked.
+row as usual, and then Enter, Ctrl+Enter and Ctrl+Shift+C (or the keys you
+set) act on it. A click opens the row clicked.
 
 The footer has a gear that opens [Settings](#settings), and the three actions
-above with their keys: Open, Open folder and Copy path can also be clicked,
+above with their keys in effect: Open, Open folder and Copy path can also be clicked,
 and act on the selected row as their keys do. They are dimmed when there is
 nothing to act on (no row selected, or rows that do not match the text yet).
 While an update is ready to install or available, a grey update button
@@ -125,7 +130,8 @@ or a pipe the launcher does not trust), the window shows a message below the
 bar instead of the results and the footer, whatever is typed, and even when
 applications would match: "Search unavailable", with a sentence saying what
 is wrong and what to do (for a service that is not running, to start it with
-`compass service start` as administrator), and a Retry button. Enter retries at once; the
+`compass service start` as administrator), and a Retry button. The Open key
+(Enter by default) retries at once and the button shows it; the
 arrows and the mouse do nothing there. The window shows the bar first and
 the message after 200 ms, so a service that answers at once never flashes
 it. While the bar is visible the service is tried again every second, and
@@ -159,8 +165,8 @@ from the search, opens Settings in the window, at the size of the results.
 Its first page lists three categories; Up / Down and Enter, or a click, open
 one:
 
-- **General**: the hotkey, the theme, and Start at login (an installed copy
-  only).
+- **General**: the hotkey, the keys of Open, Open folder and Copy path, the
+  theme, and Start at login (an installed copy only).
 - **Search & history**: results per search, typo tolerance, whether to
   remember filter values, and Clear history.
 - **Updates & about**: automatic update checks, the Updates button (Check
@@ -187,6 +193,64 @@ key and let go of the key first. It does not tell when you release a modifier
 before the key, for a combination Windows handles itself, such as Win+E, or
 for a program that also swallows the release; the field then keeps waiting.
 
+Under Hotkey, three rows set the keys of Open, Open folder and Copy path
+(Enter, Ctrl+Enter and Ctrl+Shift+C by default). They are recorded like the
+hotkey: click the row (or press Enter or Space on it) and press the
+combination; Backspace or Delete restores that row's default, and Esc or
+leaving the field stops recording. Unlike the hotkey, a key may be pressed
+alone (Enter, F5). A combination is written as modifiers then one key
+(`Ctrl+Alt+Shift+Key`), and the keys are told apart by Windows' virtual key
+and the modifiers: the keypad's Enter is Enter, and with NumLock off the
+keypad's 1 is End. The three keys must differ. A refused combination is said
+on its row as an error line and nothing changes; an accepted one waits like
+the other edits and is saved when you leave the page or the window hides. These
+are refused:
+
+- the Win key (Windows keeps it) and Esc;
+- a key that types (letters, digits, Space, punctuation and the keypad's
+  operators) without Ctrl or Alt;
+- a key that moves or edits in the box (Backspace, Delete, Home, End,
+  PgUp, PgDn, the arrows) without Alt, and Tab without Ctrl or with Alt;
+- the box's editing combinations (Ctrl+A, C, V, X, Y, Z, Ctrl+Shift+Z,
+  Ctrl+Shift+V, Ctrl+Insert, Shift+Insert) and Ctrl plus the comma key, which
+  opens Settings;
+- what Windows handles before the window (Alt+Space, Alt+Shift+Space, Alt+F4,
+  Ctrl+Alt+Delete, Print Screen with any modifiers, Alt+Tab), and Pause with
+  Ctrl, which Windows turns into Break;
+- F12 with any modifiers (kept for debuggers), and Alt+keypad digits without
+  Ctrl (they type a character by its code).
+
+On a keyboard layout with AltGr (Italian, German and many others), Windows
+reads Ctrl+Alt as AltGr, so Ctrl+Alt plus a key that AltGr turns into a
+character types that character instead (Ctrl+Alt+E is € on both, and
+Ctrl+Alt+Q is @ on German); recording such a key does nothing. Ctrl+Alt
+with any other key works.
+
+If a combination you press is held by another program, the row says so as the
+hotkey row does. If the settings file was edited by hand while Settings was
+open and would make two keys equal when you save, the shortcut changes of
+that save are all dropped together (the other settings are still saved) and
+the row of the key you changed says so; with Settings already closed, a
+notification does ("Your shortcut changes were not saved: with the keys in
+the settings file, Open and Open folder would both be Ctrl+P.").
+
+Each time the window shows, and whenever the keys change, Compass checks
+that each key is free. A key that is Compass's own hotkey is reported as
+"Alt+Space is the hotkey that shows Compass."; one that another program has
+registered (AMD Software: Adrenalin Edition, for instance, holds Ctrl+Shift+C)
+as "Ctrl+Shift+C is already used by another program or by Windows." The key's
+keycaps in the footer then turn red and its Settings row shows the message as
+an error line while the row shows that key, and General is marked on the
+first page. There is no notification. Only programs that register their key
+with Windows are found: one that reads the keyboard with a hook, or
+otherwise swallows the key, is not reported; the check is a sample taken
+when the window shows, so a program that takes the key later is seen at the
+next show; and the check registers the combination for an instant, so a
+press of it at that very moment can be lost. While a key row records,
+Compass's own hotkey still shows and hides the window, so it cannot be
+recorded there, and the release of a key Compass's hotkey uses is not
+reported as taken, whatever its modifiers.
+
 A setting says what is wrong with it, or what happened, on its own row, in
 a line under its label with an icon: a red error (a change that could not
 be applied or saved, "Not saved yet", a shortcut Windows refused), an amber
@@ -197,8 +261,8 @@ again without it. Problems found at start show on their rows, not in
 notifications: the history on Search & history, and the startup entry on
 Start at login, which is tried again the next time Settings opens or saves.
 On the first page a red circled "!" before a category's arrow marks an
-error in it: a change that failed or is not saved yet, or a configured
-hotkey that could not be registered. A refused shortcut you tried while
+error in it: a change that failed or is not saved yet, a configured
+hotkey that could not be registered, or a window key that is taken. A refused shortcut you tried while
 recording and a warning do not mark it, and neither does an update, which
 the update button beside the gear shows.
 
@@ -217,7 +281,10 @@ its default. At start, an invalid field also takes its default, and a file
 that cannot be read or is not valid JSON leaves all the defaults; either
 problem is reported once, in a notification worded as Settings words it.
 Later, an invalid field keeps the value in effect and is reported in a
-notification, or at the top of the page when Settings is open. A deleted file is written again, with the
+notification, or at the top of the page when Settings is open. This holds for
+the three keys too: an invalid one keeps the key in effect, and when two of
+them are equal (`open_key and open_folder_key are both Ctrl+Enter`) all three
+keep the keys in effect. A deleted file is written again, with the
 settings in effect, when Settings next opens or saves or when you choose
 "Open settings file".
 
@@ -241,6 +308,9 @@ the least used first. The tray's "Clear history" deletes it without asking
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `hotkey` | `"Alt+Space"` | Shortcut that shows the bar, such as `Ctrl+Shift+K`; `Win` is accepted for the Windows key. If it cannot be registered, `Win+Alt+Space` and then `Ctrl+Alt+Space` are tried, and a notification says why and which is active, such as "Ctrl+Alt+F9 is used by another program; Ctrl+Alt+Space is active." |
+| `open_key` | `"Enter"` | Key that opens the selected item, written as modifiers then one key joined by `+`, such as `Ctrl+Alt+K` (modifiers Ctrl, Alt, Shift, read in any case; `Control` is accepted for Ctrl; saved as `Ctrl+Alt+Shift+Key`). Key names: A to Z, 0 to 9, F1 to F24, Numpad0 to Numpad9, NumpadAdd, NumpadSubtract, NumpadMultiply, NumpadDivide, NumpadDecimal, Enter (NumpadEnter is accepted and saved as Enter), Space, Tab, Backspace, Delete, Insert, Home, End, PageUp, PageDown, Left, Up, Right, Down, Pause, PrintScreen, Semicolon, Equal, Comma, Minus, Period, Slash, Backquote, BracketLeft, Backslash, BracketRight, Quote. Combinations that [Settings refuses](#settings) are refused here; the three keys must differ. |
+| `open_folder_key` | `"Ctrl+Enter"` | Key that opens the selected item's folder with the item selected; same form as `open_key`. |
+| `copy_path_key` | `"Ctrl+Shift+C"` | Key that copies the selected item's path; same form as `open_key`. |
 | `theme` | `"system"` | `"system"` follows Windows; `"light"` or `"dark"` forces one. |
 | `limit` | `50` | Results asked of the service per search, 1 to 200 (a larger value becomes 200 and is reported). |
 | `autostart` | `true` | Start at your login, hidden in the tray. It applies to your account only, and only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). If you switch Compass off in Task Manager's or Settings' startup apps, it stays off; `false` removes the entry. |

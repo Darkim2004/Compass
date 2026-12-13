@@ -92,14 +92,14 @@ a small store runs what it asks for, and the components only draw.
     held, `isStale` is true and `listedEntries` returns them, dimmed, with
     the selection cleared, so that an Enter meant for the text being fixed
     opens nothing. `move` and `hover` select them as usual, and then Enter,
-    Ctrl+Enter and Ctrl+Shift+C act on the selection; a click opens the row
+    Ctrl+Enter and Ctrl+Shift+C (the keys in effect) act on the selection; a click opens the row
     clicked. A change of the key clears the failure, and the next reply
     replaces the rows.
   - `notices` lists the rows above the results: the action error, then the
     current revision's failure, as errors, then the parse's notes as info
     rows. `emptyMessage` is "No matches" when a reply has no rows and there
     is no failure. The `Shown` rows no longer carry a status or a message.
-  - `actionTarget` is the entry Ctrl+Enter and Ctrl+Shift+C act on at once
+  - `actionTarget` is the entry the Open folder and Copy path keys (Ctrl+Enter and Ctrl+Shift+C by default) act on at once
     (none on the fatal screen, none while the rows are not current unless
     they are settled stale rows, and only a selected row): the footer's
     actions are enabled exactly when it is not null, and `openSelected`
@@ -161,7 +161,8 @@ a small store runs what it asks for, and the components only draw.
     to open on `updates`), `opened` (the first view) and `openFailed`,
     `view`, `failed`, `stale`, `navigate`, `back`, `move`, `hover`,
     `activate`, `edit`, `record`, `recordAnswer` (with the view Rust
-    returned, or null), `chord`, `orphan`, `delivered`, `hidden`, `updates`
+    returned, or null), `chord`, `orphan`, `delivered`, `keys` (a snapshot),
+    `recordKey`, `key`, `resetKey`, `hidden`, `updates`
     (a snapshot), `clearHistory` (with the page's clock, `now`),
     `confirmExpired`, `cleared`, `checkUpdates`, `checked`, `install`,
     `installed`, `openFile`, `openLogs` and `logsFailed`. Effects: `open`
@@ -243,22 +244,60 @@ a small store runs what it asks for, and the components only draw.
     name and its virtual key agree (`virtualKeyOf`, the inverse of the
     naming tables, compared with the event's `keyCode`; with Num Lock off
     Numpad1 arrives as `code` Numpad1 and `keyCode` End, so it is not a
-    candidate). The `orphan` event sends a `taken` effect with the session and
-    attempt and does not end recording; Rust answers with a view carrying
-    `hotkey_refused`, or null, which changes nothing. A `delivered` press
+    candidate). The `orphan` event sends a `taken` effect with the session
+    and the field being recorded, and does not end recording;
+    Rust answers with a view carrying `refused`, or null, which changes
+    nothing. A `delivered` press
     that arrives after an orphan still wins. Rust, not the page, rules out a
     key of a combination Compass holds.
+  - The window's keys (issue #133, [the editor](compass-ui.md#rust-modules)).
+    `SettingsState.keys` holds the `WindowKeys` snapshot (`keys` event: the
+    highest `seq` wins; null until the first one, so before it, only at page
+    load, no keycaps show and no key matches). `matchKey(keys, press)` finds
+    the key whose virtual key (`keyCode`) and exact Ctrl, Alt and Shift
+    equal the press's, and never matches with Win, during IME composition or
+    with AltGr held (`KeyPress`: `keyCode`, the modifiers, `composing`,
+    `altGraph`); it names the `KeyField` (`open_key`, `open_folder_key`,
+    `copy_path_key`) or null. `windowKey(keys, field)` is one key.
+    `keycaps(text)` splits a key's text into the keycaps' labels, short so
+    that three long keys still fit the footer (Enter as `↵`, Shift as `⇧`,
+    the arrows as arrows, punctuation as the character, `PgUp`, `PgDn`,
+    `Del`, `Ins`, `Bksp`, `PrtSc`, the keypad as `Num 4`, `Num *` and so
+    on, other parts as text) and `ariaShortcut(text)` writes
+    it for `aria-keyshortcuts` (Ctrl as Control, `Up` as ArrowUp and so on,
+    punctuation names as the character).
+  - Recording a key row is the page's alone (`recordingKey`, the `KeyField`
+    or null): `recordKey { field }` starts it (a page change, `back` and
+    `hidden` end it; `back` while it is on ends only it, as for the hotkey),
+    and nothing is asked of Rust, so Compass's own hotkey is not diverted.
+    `key { text }` and `resetKey` end it and become an `edit` effect of that
+    field, with the text recorded or the default (`DEFAULT_KEYS`; Backspace
+    or Delete restore it). `readChord(chord, bare)` and `lifted(release,
+    chord, bare)` take a `bare` mode for these rows: a key may stand alone
+    (Enter, F5), and the key is named by its virtual key
+    (`windowKeyName(keyCode)`, the names of `settings/keys.rs`) so that the
+    page's idea of a key is Rust's (`keys.rs` still decides what is
+    accepted). Esc cancels, as on the hotkey row. A refusal comes back as
+    the view's `refused`; starting a key row's recording clears it in the
+    page, as the start of the hotkey's recording does in Rust (Rust clears
+    its own at the next edit or sync, so it does not come back). An orphan
+    release on a key row is a `taken` effect for that row's field, answered
+    like the hotkey's.
   - The feedback of rows and the update button are pure helpers over the
     state, so the scenarios cover them. `rowFeedback(state, field)` lists a
     row's `Feedback { tone, message }`: an error (the field's apply error,
-    else "Not saved yet" while it is `unsaved`; on the hotkey row also
-    `hotkey_refused` and `hotkey_error`), then a warning. The tones are
+    else "Not saved yet" while it is `unsaved`; the view's `refused` on the
+    row of its own `field`, the hotkey's or a window key's; on the hotkey row
+    also `hotkey_error`; on a key row the key's `taken` message while the row
+    shows that key, that is, the key the snapshot judged is the one the view
+    has), then a warning, each message once (recording a held default key
+    makes the refusal and the taken message the same sentence). The tones are
     `success`, `info`, `warning` and `error`. `clearFeedback` is Clear
     history's "History cleared." or its error, `logsFeedback` the log
     folder's, each only for the visit that started it. `categoryError(state,
     page)` is true for a page with an error or an unsaved field (General
-    also for `hotkey_error`), never for a warning, `hotkey_refused` or an
-    update.
+    also for `hotkey_error` and for a taken window key, user decision
+    2026-12-13), never for a warning, `refused` or an update.
     `updateAvailable(status)` is the sentence ("Compass x.y.z is ready to
     install" or "... is available") for the update button, or null.
     `updateControl(state)` is the Updates row's one button and its lines:
@@ -315,7 +354,7 @@ a small store runs what it asks for, and the components only draw.
   `windowView()`: `settings` while the settings view is open, otherwise
   the search's `viewOf`. The settings commands that change something
   (`settings_open`, `_edit`, `_commit`, `_close`, `_record`, `_taken`,
-  `_set_hotkey`, and `install_update`) go
+  `_set_hotkey`, and `install_update`; a key row's edit is a `_edit`) go
   through one queue (`createSerial`, in `settings.ts`): each is invoked
   once the one before has answered. Tauri runs commands concurrently, so
   without it a `commit` sent on Esc could reach the settings thread before
@@ -329,7 +368,10 @@ a small store runs what it asks for, and the components only draw.
   results arriving under Settings change nothing, and leaving it sends the
   search's current view. The `hidden` event goes to both machines, the
   `compass://options` event to the search, `compass://updates` (an
-  `UpdateSnapshot`) and `compass://hotkey-recorded` to the settings. A
+  `UpdateSnapshot`), `compass://hotkey-recorded` and `compass://keys` (a
+  `WindowKeys`) to the settings; `subscribe` also asks `window_keys` once its
+  listeners are registered, as it does `update_status`, and the `keys` event
+  keeps the higher `seq`. A
   command of the settings
   that fails is a `failed` event, or `stale` when the message is `stale`
   (`api.STALE`). A `probe` command that fails outright is answered as
@@ -344,14 +386,37 @@ a small store runs what it asks for, and the components only draw.
   snapshot published before the page listened is lost, and tells Rust the
   size the page is in (after a reload, Rust may still hold the previous
   page's size).
-- `App.tsx` handles the keys (Up, Down, PgUp, PgDn, Enter, Ctrl+Enter,
-  Ctrl+Shift+C, Ctrl+, (read from `event.code`, with Ctrl alone: it opens
+- `App.tsx` handles the keys (Up, Down, PgUp, PgDn, the keys of Open, Open
+  folder and Copy path, Ctrl+, (the comma key's virtual key, `VK_OEM_COMMA`
+  188, with Ctrl alone, so on a layout where the comma is elsewhere it
+  follows the comma key: it opens
   Settings from the search and from the fatal screen, with no machine
   change, since `open` already exists, and is ignored while Settings is open
   and on a key repeat), Esc, Tab, and Backspace with the caret at the start of the
   input while there are chips; the input's caret moves are reported too, and
   the `caret` signal puts the caret back after the text changed under it;
-  typing while something else has the focus goes to the input), applies the
+  typing while something else has the focus goes to the input). The window's
+  three keys (issue #133) are matched on keydown, right after Ctrl+, and
+  before the bar's own keys (arrows, Tab, Escape, Backspace), by `matchKey`
+  over `keyPress(event)` (`ui/src/keyPress.ts`, the adapter from a DOM or
+  React keyboard event to the machine's `KeyPress` and `Chord`: the virtual
+  key `keyCode`, the exact Ctrl, Alt and Shift, never Win, never during IME
+  composition, never with AltGr held). Measured natively on the test VM
+  (2026-12-13, issue #133): the browser keys WebView2 knows (F5, Ctrl+R,
+  Ctrl+F, Ctrl+P, Ctrl+W, Ctrl+Tab, Alt+Left, F7, F11 and 26 others) all
+  reach the page, and its `preventDefault` stops them, so none is refused.
+  On an AltGr layout (Italian, German), left Ctrl+Alt plus a key with an
+  AltGr character arrives as that character with AltGraph set and neither
+  Ctrl nor Alt, and is typed; Ctrl+Alt with any other key arrives as
+  Ctrl+Alt and matches. The AltGr guard therefore costs no Ctrl+Alt key
+  that Windows would deliver as one. The Open key dispatches the existing
+  `enter` (so it still waits for a pending parse and retries on the fatal
+  screen), Open folder `reveal` and Copy path `copyPath`; a key repeat does
+  nothing. Plain Enter no longer opens once Open is remapped (it is only
+  prevented). On a focused filter chip, and in the hidden-chips popover,
+  plain Enter, Space, Delete and Backspace still remove the chip; a
+  configured key pressed with a modifier passes through to its action instead
+  (`SearchBar`'s `passes`). It applies the
   appearance given by the `appearance` command (called at start, because the
   event may fire before the page listens) and the `compass://appearance` event
   (a `data-theme` attribute when a theme is forced, and a `no-backdrop` class
@@ -404,7 +469,8 @@ a small store runs what it asks for, and the components only draw.
   or Backspace removes a chip (the focus goes to the next newer one, or the
   input), and Enter, Space or ↓ on `+N` opens its list with the focus on the
   first ×, where ↑ and ↓ move, Delete, Backspace or Enter remove, and Esc or
-  → go back to `+N`. Esc or Tab return to the input, as does typing, which
+  → go back to `+N`. These chip keys are plain keys: a window key pressed
+  with a modifier on a focused chip, or in the list, goes to its action. Esc or Tab return to the input, as does typing, which
   keeps the key. A focused chip or `+N` has an inset ring in
   `--selection-edge` (at least 3:1 against the chip and the bar). Esc in the
   input closes an open list before the window's Esc; a click outside,
@@ -451,8 +517,12 @@ a small store runs what it asks for, and the components only draw.
   against a known earlier position of the pointer, forgotten when the pointer
   leaves the window and when the window is shown; otherwise a window that opened
   or grew under a still pointer selected the row beneath it. `Footer` has the
-  gear and the three actions (Open, Open folder, Copy path, each with its
-  keys in `Keycap`s), and beside the gear the update button while an update
+  gear and the three actions (Open, Open folder, Copy path, each with the keys
+  in effect in `Keycap`s, from `keycaps` of the snapshot, none before the
+  first snapshot reaches the page; when the keys are too long for the
+  width, the action labels are cut with an ellipsis and the keycaps stay
+  whole, so all three actions and a red keycap stay visible, checked by
+  `ui/scripts/window/keys.mjs`), and beside the gear the update button while an update
   is ready or available, and nothing else: no warning and no
   note (user decision, issue #21), so nothing in the window says that the
   index is incomplete or still indexing until the Details view (#70). The
@@ -469,8 +539,13 @@ a small store runs what it asks for, and the components only draw.
   Ctrl+, and the arrows and Enter of the Settings pages. The
   actions are buttons (issue #145) that dispatch what their keys do (Open
   dispatches `openSelected`, which does not defer like Enter), name their
-  shortcut (`aria-keyshortcuts`), and are disabled when `actionTarget` is
-  null. A search in flight disables them for a frame or two at every
+  shortcut (`aria-keyshortcuts`, from `ariaShortcut`, so it follows the
+  key), and are disabled when `actionTarget` is
+  null. A key that is taken (user decision 2026-12-13: the keycaps only, no
+  notification and no row in the window) shows its `Keycap`s in red
+  (`taken`), and its message is given to assistive technology through
+  `aria-describedby` on the button; the reason is on the key's Settings
+  row. A search in flight disables them for a frame or two at every
   keystroke, so their dimmed look (`.footer-action:disabled`) comes in only
   after 150 ms and goes at once. The gear and the actions share the hover
   tint and the press scale, never take the focus (`tabIndex` -1, and the
@@ -487,8 +562,8 @@ a small store runs what it asks for, and the components only draw.
   a moment."; `service.refused`: "Compass doesn't trust the connection to
   its service."; any other: "Compass couldn't connect to its service. Retry
   in a moment."), up to two lines and selectable, the service's own message
-  as its tooltip, never shown otherwise, and a Retry button with the Enter
-  keycap, which gives way under a press (scale 0.96, 150 ms): it stays on
+  as its tooltip, never shown otherwise, and a Retry button with the Open
+  key's keycaps (Open retries there, as Enter did), which gives way under a press (scale 0.96, 150 ms): it stays on
   screen after the click. It is also shown for
   an empty query, once the gate has opened. The same gear is at its bottom
   left, 16 px from the left and 6 px from the bottom, with the update button
@@ -517,8 +592,8 @@ a small store runs what it asks for, and the components only draw.
     (`hover`). Before the chevron a row may carry a 16 px red `circle-alert`
     when `categoryError` says so (user decisions 2026-12-12): an error that
     stops something set from being in effect (a field's apply error, an
-    unsaved field, the configured hotkey's `hotkey_error` on General), never
-    a warning or a refused attempt. An update marks no category (user
+    unsaved field, the configured hotkey's `hotkey_error` or a taken window
+    key on General), never a warning or a refused attempt. An update marks no category (user
     decision 2026-12-12: the footer's update button already shows it). The
     row's accessible name then gets ", needs attention" (`sr-only`).
   - A sub-page is `SettingRow`s: at least 48 px high, the label (14 px) and
@@ -540,11 +615,16 @@ a small store runs what it asks for, and the components only draw.
     error is `--error` with `circle-alert`. A warning or an error is
     `role="alert"`, the others `role="status"`. The error is the apply error
     of the field, or "Not saved yet" while its edit is `unsaved`; the hotkey
-    row also shows `hotkey_refused` and `hotkey_error`; a warning is what a
+    row also shows `hotkey_error`, and each row the view's `refused` when it
+    is its own, and a key row its key's taken message; a warning is what a
     field was applied with (the history's load problem). The
     file's `problem` and a failed command are error cards above the page
-    (`Notices`): they belong to no row. General has the hotkey, the theme and
-    Start at login (only when the view says `installed`); the automatic
+    (`Notices`): they belong to no row. General has the hotkey, three rows
+    for the window's keys (Open, Open folder, Copy path, each described
+    "Backspace restores <default>.", issue #133; user decision 2026-12-13:
+    on General, under Hotkey), the theme and
+    Start at login (only when the view says `installed`); its summary on the
+    main page reads "Hotkey, shortcuts, theme, start at login"; the automatic
     checks' row is described "A minute after start, then daily." only when
     `installed`, and has no description otherwise; Search & history
     has Results per search (1 to 200), Typo tolerance, Remember filter
@@ -589,7 +669,10 @@ a small store runs what it asks for, and the components only draw.
     clicking it starts recording, when its border takes the text colour and
     its content is "Press a shortcut"; it ends on blur; the keys are
     `settings.ts`'s, and its key-downs and key-ups feed the `Release`
-    tracker that calls `onOrphan`); `TextButton` (the fatal screen's Retry
+    tracker that calls `onOrphan`; `bare` is the window keys' rows, where a
+    key may stand alone, read by `readChord(chord, true)`; the events of
+    `controls.tsx` become chords through `keyPress.ts`'s `chordOf`); `Keycap`
+    takes `taken` and draws its label in the error colour (`text-error`); `TextButton` (the fatal screen's Retry
     style: 32 px, `bg-chip`, `--r` 11 px, 13 px; it also takes
     `tone="danger"` and `busy`, the text for a screen reader while a
     `Spinner` covers the label, which stays and keeps the width) and
