@@ -280,11 +280,10 @@ pub(super) enum Cleared {
 }
 
 impl Cleared {
-    fn kind(&self) -> (u8, &str) {
+    fn kind(&self) -> Option<&str> {
         match self {
-            Cleared::Readable { code, .. } => (0, code),
-            Cleared::Resolved { code, .. } => (1, code),
-            Cleared::Issue(_) => (2, ""),
+            Cleared::Readable { code, .. } | Cleared::Resolved { code, .. } => Some(code),
+            Cleared::Issue(_) => None,
         }
     }
 
@@ -305,10 +304,9 @@ impl Cleared {
 
     fn rest(&self, count: usize) -> String {
         match self {
-            Cleared::Readable { code, .. } => {
-                format!("{count} more paths can be read again ({code})")
+            Cleared::Readable { code, .. } | Cleared::Resolved { code, .. } => {
+                format!("resolved: {count} more {code}")
             }
-            Cleared::Resolved { code, .. } => format!("resolved: {count} more {code}"),
             Cleared::Issue(_) => format!("resolved: {count} more conditions"),
         }
     }

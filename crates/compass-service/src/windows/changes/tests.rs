@@ -193,10 +193,29 @@ fn cleared_lines_are_grouped_by_kind_after_eight() {
     assert_eq!(lines[0], "E:\\0 can be read again");
     assert_eq!(lines[8], "resolved: scan.no_roots");
     assert_eq!(lines[9], "resolved: journal:e:/");
-    assert_eq!(
-        lines[10],
-        "2 more paths can be read again (scan.access_denied)"
-    );
+    assert_eq!(lines[10], "resolved: 2 more scan.access_denied");
+}
+
+#[test]
+fn readable_and_neutral_resolutions_of_one_code_share_its_cap() {
+    let cleared: Vec<Cleared> = (0..6)
+        .flat_map(|at| {
+            [
+                readable(&format!("E:\\back{at}")),
+                Cleared::Resolved {
+                    code: code::SCAN_ACCESS_DENIED.into(),
+                    subject: Some(format!("E:\\unseen{at}")),
+                },
+            ]
+        })
+        .collect();
+    let changes = Changes {
+        appeared: Vec::new(),
+        cleared,
+    };
+    let lines = changes.cleared_lines();
+    assert_eq!(lines.len(), 9, "{lines:#?}");
+    assert_eq!(lines[8], "resolved: 4 more scan.access_denied");
 }
 
 #[test]
