@@ -102,16 +102,19 @@ impl OwnedScope {
     }
 }
 
-pub(super) fn remove_key_subtree<V>(map: &mut BTreeMap<String, V>, key: &str) {
-    map.remove(key);
+pub(super) fn remove_key_subtree<V>(map: &mut BTreeMap<String, V>, key: &str) -> Vec<(String, V)> {
+    let mut removed: Vec<(String, V)> = map.remove_entry(key).into_iter().collect();
     let (lower, upper) = descendant_key_range(key);
     let doomed: Vec<String> = map
         .range(lower..upper)
         .map(|(key, _)| key.clone())
         .collect();
     for key in doomed {
-        map.remove(&key);
+        if let Some(value) = map.remove(&key) {
+            removed.push((key, value));
+        }
     }
+    removed
 }
 
 pub(super) fn identity(path: &Path) -> String {

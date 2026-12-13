@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::entry;
+use crate::windows::changes::{Changes, Cleared};
 use crate::windows::delta::Delta;
 use compass_core::Entry;
 use std::path::Path;
@@ -652,4 +653,318 @@ fn conditions_beyond_the_limit_are_counted_instead_of_listed() {
         status.warnings.last().unwrap(),
         &format!("{} additional warnings omitted", truncated.count)
     );
+}
+
+fn no_journal(volume: &str) -> Condition {
+    Condition::warning(
+        code::SCAN_JOURNAL_UNAVAILABLE,
+        format!("USN unavailable for {volume}; using watcher and periodic scans"),
+    )
+    .with_path(volume)
+}
+
+fn unit_scan(key: &str, conditions: Vec<Condition>) -> (String, UnitScan) {
+    let scan = UnitScan {
+        complete: true,
+        conditions,
+    };
+    (key.to_owned(), scan)
+}
+
+fn scan_e(conditions: Vec<Condition>, unreadable: Vec<Condition>, indexed: &[&str]) -> FullScan {
+    FullScan {
+        index: new_index_cell(SearchIndex::new(
+            indexed.iter().map(|path| entry(path)).collect(),
+        )),
+        unreadable,
+        ..scan_of(&["e:/"], conditions)
+    }
+}
+
+fn units_c_and_e() -> State {
+    let mut state = State::new(Vec::new());
+    state.set_units(two_units());
+    state
+}
+
+fn resolved(code: &str, subject: &str) -> Cleared {
+    Cleared::Resolved {
+        code: code.into(),
+        subject: Some(subject.into()),
+    }
+}
+
+fn readable(path: &str) -> Cleared {
+    Cleared::Readable {
+        code: code::SCAN_ACCESS_DENIED.into(),
+        path: path.into(),
+    }
+}
+
+#[test]
+fn an_unchanged_rescan_of_a_unit_logs_nothing_again() {
+    let mut state = units_c_and_e();
+    let scan = || scan_e(vec![no_journal("E:\\")], vec![denied("E:\\private")], &[]);
+    let first = state.finish_full_scan(scan());
+    assert_eq!(first.appeared, [no_journal("E:\\"), denied("E:\\private")]);
+    assert!(first.cleared.is_empty());
+    assert_eq!(state.finish_full_scan(scan()), Changes::default());
+}
+
+#[test]
+fn two_denials_reported_for_one_path_are_compared_as_the_one_kept() {
+    let mut state = units_c_and_e();
+    let entry_error = |name: &str| {
+        Condition::warning(
+            code::SCAN_ACCESS_DENIED,
+            format!("cannot read an entry of E:\\dir ({name}): Access is denied"),
+        )
+        .with_path("E:\\dir")
+    };
+    let scan = || scan_e(Vec::new(), vec![entry_error("a"), entry_error("b")], &[]);
+    let first = state.finish_full_scan(scan());
+    assert_eq!(first.appeared, [entry_error("b")]);
+    assert_eq!(state.finish_full_scan(scan()), Changes::default());
+}
+
+#[test]
+fn a_partial_scan_settles_only_the_units_it_scanned() {
+    let mut state = units_c_and_e();
+    state.finish_full_scan(FullScan {
+        whole: true,
+        scanned: vec![
+            unit_scan("c:/", vec![no_journal("C:\\")]),
+            unit_scan("e:/", vec![no_journal("E:\\")]),
+        ],
+        unreadable: vec![denied("C:\\w\\private"), denied("E:\\private")],
+        ..finished(true, Vec::new())
+    });
+    let unplaced = Condition::warning(code::JOURNAL_UNPLACEABLE, "3 unplaced");
+    state.set_issue(format!("{JOURNAL_ISSUE}c:/"), Some(unplaced));
+
+    let changes = state.finish_full_scan(scan_e(Vec::new(), Vec::new(), &["E:\\private"]));
+    assert!(changes.appeared.is_empty());
+    assert_eq!(
+        changes.cleared,
+        [
+            resolved(code::SCAN_JOURNAL_UNAVAILABLE, "E:\\"),
+            readable("E:\\private"),
+        ]
+    );
+    assert_eq!(state.recovery(), [denied("C:\\w\\private")]);
+    let codes: Vec<String> = state.conditions().into_iter().map(|c| c.code).collect();
+    assert!(codes.contains(&code::JOURNAL_UNPLACEABLE.to_owned()));
+}
+
+#[test]
+fn a_unit_whose_scan_is_withheld_settles_nothing() {
+    let mut state = units_c_and_e();
+    state.finish_full_scan(scan_e(
+        vec![no_journal("E:\\")],
+        vec![denied("E:\\private")],
+        &[],
+    ));
+    let changes = state.finish_full_scan(FullScan {
+        awaiting: vec!["e:/".into()],
+        ..scan_e(Vec::new(), Vec::new(), &["E:\\private"])
+    });
+    assert_eq!(changes, Changes::default());
+}
+
+#[test]
+fn a_path_under_a_newly_denied_folder_is_not_said_to_be_readable() {
+    let mut state = units_c_and_e();
+    state.finish_full_scan(scan_e(Vec::new(), vec![denied("E:\\parent\\child")], &[]));
+    let changes = state.finish_full_scan(scan_e(
+        Vec::new(),
+        vec![denied("E:\\parent")],
+        &["E:\\parent\\child"],
+    ));
+    assert_eq!(changes.appeared, [denied("E:\\parent")]);
+    assert!(changes.cleared.is_empty());
+}
+
+#[test]
+fn a_denied_folder_that_becomes_a_listing_notice_is_a_change_not_a_recovery() {
+    let mut state = units_c_and_e();
+    state.finish_full_scan(scan_e(Vec::new(), vec![denied("E:\\folder")], &[]));
+    let listing = Condition {
+        severity: Severity::Info,
+        ..denied("E:\\folder")
+    };
+    let changes =
+        state.finish_full_scan(scan_e(vec![listing.clone()], Vec::new(), &["E:\\folder"]));
+    assert_eq!(changes.appeared, [listing]);
+    assert!(changes.cleared.is_empty());
+}
+
+#[test]
+fn a_denied_path_the_scan_no_longer_finds_is_resolved_without_a_claim() {
+    let mut state = units_c_and_e();
+    state.finish_full_scan(scan_e(Vec::new(), vec![denied("E:\\gone")], &[]));
+    let changes = state.finish_full_scan(scan_e(Vec::new(), Vec::new(), &[]));
+    assert_eq!(
+        changes.cleared,
+        [resolved(code::SCAN_ACCESS_DENIED, "E:\\gone")]
+    );
+}
+
+#[test]
+fn roots_that_appear_resolve_the_no_roots_warning() {
+    let mut state = State::new(Vec::new());
+    let no_roots = Condition::warning(code::SCAN_NO_ROOTS, "no scan roots are configured");
+    state.finish_full_scan(finished(false, vec![no_roots]));
+    state.set_units(two_units()[1..].to_vec());
+    let changes = state.finish_full_scan(FullScan {
+        whole: true,
+        ..scan_e(Vec::new(), Vec::new(), &[])
+    });
+    assert_eq!(
+        changes.cleared,
+        [Cleared::Resolved {
+            code: code::SCAN_NO_ROOTS.into(),
+            subject: None,
+        }]
+    );
+}
+
+#[test]
+fn a_scan_resolves_unplaced_journal_entries_but_not_a_journal_reader() {
+    let mut state = units_c_and_e();
+    state.finish_full_scan(scan_e(Vec::new(), Vec::new(), &[]));
+    let unplaced = Condition::warning(code::JOURNAL_UNPLACEABLE, "3 unplaced");
+    let unread = Condition::error(code::JOURNAL_READ_FAILED, "gone");
+    let set = |state: &mut State| {
+        state.set_issue(format!("{JOURNAL_ISSUE}e:/"), Some(unplaced.clone()));
+        state.set_issue(format!("{JOURNAL_READ_ISSUE}e:/"), Some(unread.clone()));
+    };
+    set(&mut state);
+    let withheld = state.finish_full_scan(FullScan {
+        awaiting: vec!["e:/".into()],
+        ..scan_e(Vec::new(), Vec::new(), &[])
+    });
+    assert!(withheld.cleared.is_empty());
+    set(&mut state);
+    let changes = state.finish_full_scan(scan_e(Vec::new(), Vec::new(), &[]));
+    assert_eq!(changes.cleared, [Cleared::Issue("journal:e:/".into())]);
+    assert!(state.conditions().is_empty());
+}
+
+#[test]
+fn only_new_conditions_are_grouped_for_the_log() {
+    let mut state = units_c_and_e();
+    let paths: Vec<String> = (0..20).map(|at| format!("E:\\denied{at}")).collect();
+    let all: Vec<Condition> = paths.iter().map(|path| denied(path)).collect();
+    let first = state.finish_full_scan(scan_e(Vec::new(), all.clone(), &[]));
+    assert_eq!(first.appeared.len(), 20);
+    assert_eq!(aggregated(first.appeared.iter().collect()).len(), 9);
+    let mut more = all;
+    more.push(denied("E:\\denied20"));
+    let second = state.finish_full_scan(scan_e(Vec::new(), more, &[]));
+    assert_eq!(second.appeared, [denied("E:\\denied20")]);
+}
+
+#[test]
+fn a_journal_record_about_a_file_that_stays_unreadable_logs_nothing_again() {
+    let mut state = State::new(Vec::new());
+    let file = Path::new("E:\\locked.txt");
+    let record = |condition: Condition| {
+        let mut delta = Delta::default();
+        delta.remove(file);
+        delta.issue(file, condition);
+        delta.finish()
+    };
+    let first = state.apply_delta(record(denied("E:\\locked.txt")));
+    assert_eq!(first.appeared, [denied("E:\\locked.txt")]);
+    assert_eq!(
+        state.apply_delta(record(denied("E:\\locked.txt"))),
+        Changes::default()
+    );
+    let in_use = Condition::warning(code::SCAN_FAILED, "in use").with_path("E:\\locked.txt");
+    let changed = state.apply_delta(record(in_use.clone()));
+    assert_eq!(changed.appeared, [in_use]);
+    assert!(changed.cleared.is_empty());
+}
+
+#[test]
+fn a_rescan_of_a_newly_denied_parent_says_nothing_of_its_child() {
+    let mut state = State::new(vec![entry("E:\\parent\\child")]);
+    let mut delta = Delta::default();
+    delta.issue(Path::new("E:\\parent\\child"), denied("E:\\parent\\child"));
+    state.apply_delta(delta.finish());
+
+    let mut delta = Delta::default();
+    delta.rescanned(Path::new("E:\\parent"));
+    delta.issue(Path::new("E:\\parent"), denied("E:\\parent"));
+    let changes = state.apply_delta(delta.finish());
+    assert_eq!(changes.appeared, [denied("E:\\parent")]);
+    assert!(changes.cleared.is_empty());
+}
+
+#[test]
+fn only_a_path_the_delta_read_can_be_read_again() {
+    let child = "E:\\parent\\child";
+    let known = || {
+        let mut state = State::new(vec![entry(child)]);
+        let mut delta = Delta::default();
+        delta.issue(Path::new(child), denied(child));
+        state.apply_delta(delta.finish());
+        state
+    };
+
+    let mut stale = known();
+    let mut delta = Delta::default();
+    delta.rescanned(Path::new("E:\\parent"));
+    delta.upsert(entry("E:\\parent\\other"));
+    let changes = stale.apply_delta(delta.finish());
+    assert_eq!(changes.cleared, [resolved(code::SCAN_ACCESS_DENIED, child)]);
+
+    let mut retried = known();
+    let mut delta = Delta::default();
+    delta.upsert(entry(child));
+    let changes = retried.apply_delta(delta.finish());
+    assert_eq!(changes.cleared, [readable(child)]);
+}
+
+#[test]
+fn a_summary_that_only_counts_more_of_the_same_logs_nothing_again() {
+    let mut state = State::new(Vec::new());
+    let first = "cannot read E:\\root\\1\\A: Access is denied";
+    let summary = |count: u32| {
+        let message = match count {
+            1 => first.to_owned(),
+            count => format!("{first} (and {} more)", count - 1),
+        };
+        Condition::warning(code::SCAN_ACCESS_DENIED, message)
+            .with_path("E:\\root")
+            .with_count(count)
+    };
+    let rescan = |condition: Condition| {
+        let mut delta = Delta::default();
+        delta.rescanned(Path::new("E:\\root"));
+        delta.issue(Path::new("E:\\root"), condition);
+        delta.finish()
+    };
+    state.apply_delta(rescan(summary(1)));
+    assert_eq!(state.apply_delta(rescan(summary(2))), Changes::default());
+    assert_eq!(state.recovery()[0].count, 2);
+}
+
+#[test]
+fn a_count_that_alone_changes_is_stored_but_not_logged() {
+    let mut state = State::new(Vec::new());
+    let unplaced = |count: usize, volume: &str| {
+        Condition::warning(
+            code::JOURNAL_UNPLACEABLE,
+            crate::windows::changes::UNPLACEABLE.message(count, volume),
+        )
+        .with_count(count as u32)
+    };
+    let key = format!("{JOURNAL_ISSUE}e:/");
+    assert!(state.set_issue(key.clone(), Some(unplaced(3, "E:\\"))));
+    assert!(!state.set_issue(key.clone(), Some(unplaced(5, "E:\\"))));
+    assert!(!state.set_issue(key.clone(), Some(unplaced(5, "E:\\"))));
+    assert_eq!(state.conditions(), [unplaced(5, "E:\\")]);
+    assert!(state.set_issue(key.clone(), Some(unplaced(5, "F:\\"))));
+    assert!(state.set_issue(key, None));
 }

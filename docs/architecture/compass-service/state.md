@@ -59,8 +59,7 @@ thus leaves silently; for roots listed in `config.json` it is one
 clears those warnings. `finish_full_scan` takes a `FullScan`
 whose `index` is the cell the scan built, which its journals already refer
 to (it holds the units the scan kept as they were), and the outcome of each
-unit it scanned, and logs the scan's conditions as they are aggregated for
-replies, each at its severity and with its code. It settles the path and
+unit it scanned, and logs what changed (below). It settles the path and
 category conditions of the units it scanned and leaves the others' alone;
 a full one (`whole`) settles everything but the watch and store conditions
 and sets `last_full_scan_unix`. Its `unreadable` are the paths the scan
@@ -85,6 +84,50 @@ cached index is still being read, which `publish_cached` clears.
 and logs only real changes: the condition, at its severity and with its code,
 when it appears or changes, and `resolved: <key>` when it clears. (It
 replaced `set_issue` and `set_notice`: a notice is now an info condition.)
+A change of only a condition's count is stored but not logged (user
+decision, issue #166): `changes::alike` compares severity, code, path and
+the message without its count, which `changes::reason` removes only where
+the producer put it: the ` (and N more)` of `delta::summarize`, and the
+four counted messages built by `changes::Counted` (`journal.unplaceable`,
+the journal's and the scan's `scan.non_unicode`, and the scan's
+`metadata is unavailable for N NTFS files`). Any other message is compared
+whole.
+
+**What a scan or a delta logs** (`changes.rs`, issue #166). `finish_full_scan`
+and `apply_delta` compare the conditions they replace with the ones they put
+in, and log the transition, not the conditions they hold; each returns the
+`Changes` it logged. A condition is keyed by its path identity and code,
+whichever map holds it (a unit's scan conditions or `path_issues`: a denied
+folder moving from one to the other is a change, not a recovery), or by its
+unit and code without a path; a key holds a multiset, so identical
+conditions count, and the scan's `unreadable` is compared as the map it
+becomes (one per path). What is new or changed under a key is logged,
+grouped as replies are (`aggregated`, after the comparison, so an unchanged
+scan logs nothing however many conditions it holds). A key that is gone is
+logged as cleared only with evidence for it:
+
+- its owner is vouched for: a scan vouches for the units it scanned whose
+  outcome is not withheld for a probe (`awaiting`), and a whole scan for the
+  unit-less `scan.no_roots`; a delta always does. A path of no unit, or of
+  a unit the scan kept, is dropped silently, as is everything of a withheld
+  unit;
+- the same read reported no blocking condition (`scan.access_denied` or
+  `scan.failed` at any severity, `scan.no_roots`) at the path or above it, or
+  without a path in its unit: a child the scan never reached because its
+  parent is now denied says nothing;
+- the wording follows what was read: `<path> can be read again` for a denied
+  or failed path that the scan's new index holds, or that the delta itself
+  upserted (an index slot left from before is no evidence, and the delta
+  folds the key of an upsert only when a condition there is a candidate);
+  otherwise the neutral `resolved: <code> <path>` (`resolved: <code> <unit>`
+  without a path), removals included, since a removal from the index does
+  not prove the path is gone.
+
+Cleared lines are grouped per code, eight and then a count. Of the
+category conditions a scan drops, only `journal:<unit>` is logged
+(`resolved: <key>`), when its unit is vouched for: a rebuild reconciles the
+entries the journal could not place. `journal-read:` and the others are
+dropped silently; a journal reader recovers only by reading.
 
 What the state derives from the conditions (the rules are in [§5](../../ARCHITECTURE.md#5-completeness-when-results-are-trustworthy)):
 
@@ -149,8 +192,10 @@ condition (issue #51): a removal or a rescan (its `rescanned` list) settles
 the conditions at and under its path, and a file's upsert those of that
 file. A directory's upsert settles nothing, since it reads the directory's
 own metadata, not what is in it, which is what its conditions are about.
-`apply_delta` logs `<path> can be read again` (or `<path> no longer exists`)
-for each denied path it settles. `finish` converts it into `DeltaParts` for
+`apply_delta` logs what changed as a scan does (above): a denied path it
+settles is `<path> can be read again` only if the delta upserted that very
+path, `resolved: <code> <path>` otherwise, and nothing
+under a path the same delta found denied. `finish` converts it into `DeltaParts` for
 application. `rescan_into(path)` reads a path that a watch reported, that a
 journal record moved, or whose denial is retried. It reads the path as a walk of its
 root would reach it (issue #126). `settle_unreached` first reads every folder

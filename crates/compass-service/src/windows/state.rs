@@ -1,3 +1,4 @@
+use super::changes::{alike, diff, settled, Changes, Cleared, Evidence, Tracked};
 use super::delta::DeltaParts;
 use super::drives::Fingerprint;
 use super::scope::{identity, key_is_under, remove_key_subtree};
@@ -15,7 +16,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_REPLY_CONDITIONS: usize = 32;
-const MAX_CONDITIONS_PER_CODE: usize = 8;
+pub(super) const MAX_CONDITIONS_PER_CODE: usize = 8;
 
 pub(super) const WATCH_ISSUE: &str = "watch:";
 pub(super) const JOURNAL_ISSUE: &str = "journal:";
@@ -450,19 +451,31 @@ impl State {
         }
     }
 
-    pub(super) fn set_issue(&mut self, key: impl Into<String>, condition: Option<Condition>) {
+    pub(super) fn set_issue(
+        &mut self,
+        key: impl Into<String>,
+        condition: Option<Condition>,
+    ) -> bool {
         let key = key.into();
         match condition {
             Some(condition) => {
-                if self.issues.get(&key) != Some(&condition) {
+                let told = match self.issues.get(&key) {
+                    Some(old) if *old == condition => return false,
+                    Some(old) => alike(old, &condition),
+                    None => false,
+                };
+                if !told {
                     log::condition(&condition);
-                    self.issues.insert(key, condition);
                 }
+                self.issues.insert(key, condition);
+                !told
             }
             None => {
-                if self.issues.remove(&key).is_some() {
+                let removed = self.issues.remove(&key).is_some();
+                if removed {
                     log::info(&format!("resolved: {key}"));
                 }
+                removed
             }
         }
     }
@@ -499,7 +512,7 @@ impl State {
         );
     }
 
-    pub(super) fn finish_full_scan(&mut self, scan: FullScan) {
+    pub(super) fn finish_full_scan(&mut self, scan: FullScan) -> Changes {
         self.search = scan.index;
         let now = now_unix();
         if scan.whole {
@@ -509,43 +522,49 @@ impl State {
         if scan.rescan_reason.is_some() {
             self.last_rescan_reason = scan.rescan_reason;
         }
-        let found: Vec<&Condition> = scan
+        self.scan_in_progress = false;
+        let scanned: BTreeSet<String> = scan.scanned.iter().map(|(key, _)| key.clone()).collect();
+        let (before, dropped) = self.take_scanned(&scanned, scan.whole);
+        let kept: BTreeMap<String, &Condition> = scan
+            .unreadable
+            .iter()
+            .filter_map(|condition| {
+                Some((path_identity_key(condition.path.as_deref()?), condition))
+            })
+            .collect();
+        let read: Vec<Tracked> = scan
             .scanned
             .iter()
-            .flat_map(|(_, scanned)| &scanned.conditions)
-            .filter(|condition| condition.code != code::SCAN_JOURNAL_CREATED)
+            .flat_map(|(unit, scanned)| tracked_scan(unit, &scanned.conditions))
+            .chain(kept.into_iter().map(|(key, condition)| {
+                let owner = unit_of_key(&self.units, &key).map(str::to_owned);
+                Tracked::at(key, owner, condition.clone())
+            }))
             .collect();
-        for condition in aggregated(found)
-            .iter()
-            .chain(&aggregated(scan.unreadable.iter().collect()))
-        {
-            log::condition(condition);
-        }
-        self.scan_in_progress = false;
-        if scan.whole {
-            self.scans.clear();
-            self.path_issues.clear();
-            self.path_notices.clear();
-            self.issues.retain(|key, _| {
-                key.starts_with(WATCH_ISSUE)
-                    || key.starts_with(MISSING_ISSUE)
-                    || key == PERSIST_ISSUE
-                    || key == CORRUPT_ISSUE
-            });
-        } else {
-            let scanned: BTreeSet<&str> =
-                scan.scanned.iter().map(|(key, _)| key.as_str()).collect();
-            let units = &self.units;
-            let settled =
-                |key: &String| unit_of_key(units, key).is_some_and(|unit| scanned.contains(unit));
-            self.path_issues.retain(|key, _| !settled(key));
-            self.path_notices.retain(|key, _| !settled(key));
-            self.issues.retain(|key, _| {
-                key != PENDING_ISSUE
-                    && (key.starts_with(WATCH_ISSUE)
-                        || !issue_owner(units, key).is_some_and(|unit| scanned.contains(unit)))
-            });
-        }
+        let diff = diff(before, &read);
+        let vouched = |owner: Option<&str>| match owner {
+            Some("") => scan.whole,
+            Some(unit) => scanned.contains(unit) && !scan.awaiting.iter().any(|key| key == unit),
+            None => false,
+        };
+        let mut cleared = {
+            let index = read_index(&self.search);
+            let observed = |_: &str, path: &str| index.contains_path(path);
+            let evidence = Evidence {
+                vouched: &vouched,
+                read: &read,
+                observed: &observed,
+            };
+            settled(diff.gone, &evidence)
+        };
+        cleared.extend(
+            dropped
+                .into_iter()
+                .filter(|key| {
+                    key.starts_with(JOURNAL_ISSUE) && vouched(issue_owner(&self.units, key))
+                })
+                .map(Cleared::Issue),
+        );
         for (key, scanned) in scan.scanned {
             self.awaiting.remove(&key);
             self.scans.insert(key, scanned);
@@ -554,10 +573,51 @@ impl State {
             self.awaiting.insert(key);
         }
         self.add_path_issues(scan.unreadable);
+        let changes = Changes {
+            appeared: diff.appeared,
+            cleared,
+        };
+        changes.log();
+        changes
     }
 
-    pub(super) fn apply_delta(&mut self, delta: DeltaParts) {
-        let unreadable_before = self.unreadable_paths();
+    fn take_scanned(
+        &mut self,
+        scanned: &BTreeSet<String>,
+        whole: bool,
+    ) -> (Vec<Tracked>, Vec<String>) {
+        let units = &self.units;
+        let settled =
+            |key: &str| whole || unit_of_key(units, key).is_some_and(|unit| scanned.contains(unit));
+        let scans = take_where(&mut self.scans, |key| whole || scanned.contains(key));
+        let mut before: Vec<Tracked> = scans
+            .iter()
+            .flat_map(|(unit, scan)| tracked_scan(unit, &scan.conditions))
+            .collect();
+        for (key, condition) in take_where(&mut self.path_issues, settled) {
+            let owner = unit_of_key(units, &key).map(str::to_owned);
+            before.push(Tracked::at(key, owner, condition));
+        }
+        take_where(&mut self.path_notices, settled);
+        let kept = |key: &str| {
+            if whole {
+                key.starts_with(WATCH_ISSUE)
+                    || key.starts_with(MISSING_ISSUE)
+                    || key == PERSIST_ISSUE
+                    || key == CORRUPT_ISSUE
+            } else {
+                key != PENDING_ISSUE
+                    && (key.starts_with(WATCH_ISSUE)
+                        || !issue_owner(units, key).is_some_and(|unit| scanned.contains(unit)))
+            }
+        };
+        let dropped = take_where(&mut self.issues, |key| !kept(key))
+            .into_keys()
+            .collect();
+        (before, dropped)
+    }
+
+    pub(super) fn apply_delta(&mut self, delta: DeltaParts) -> Changes {
         let removed: Vec<String> = delta
             .removals
             .iter()
@@ -568,15 +628,32 @@ impl State {
             .iter()
             .map(|path| path_identity_key(path))
             .collect();
+        let mut before: BTreeMap<String, Condition> = BTreeMap::new();
         for key in removed.iter().chain(&rescanned) {
-            remove_key_subtree(&mut self.path_issues, key);
+            before.extend(remove_key_subtree(&mut self.path_issues, key));
             remove_key_subtree(&mut self.path_notices, key);
         }
         for entry in delta.upserts.iter().filter(|entry| !entry.is_dir) {
             let key = path_identity_key(&entry.path);
-            self.path_issues.remove(&key);
+            before.extend(self.path_issues.remove_entry(&key));
             self.path_notices.remove(&key);
         }
+        for key in delta.path_issues.keys() {
+            if let Some(condition) = self.path_issues.get(key) {
+                before
+                    .entry(key.clone())
+                    .or_insert_with(|| condition.clone());
+            }
+        }
+        let observed: BTreeSet<String> = match before.is_empty() {
+            true => BTreeSet::new(),
+            false => delta
+                .upserts
+                .iter()
+                .map(|entry| path_identity_key(&entry.path))
+                .filter(|key| before.contains_key(key))
+                .collect(),
+        };
         {
             let mut index = write_index(&self.search);
             if !delta.moved.is_empty() {
@@ -584,26 +661,53 @@ impl State {
             }
             index.apply_changes(delta.upserts, &delta.removals);
         }
-        for (key, condition) in delta.path_issues {
-            if self.path_issues.get(&key) != Some(&condition) {
-                log::condition(&condition);
-            }
-            self.path_issues.insert(key, condition);
-        }
+        let read: Vec<Tracked> = delta
+            .path_issues
+            .iter()
+            .map(|(key, condition)| Tracked::at(key.clone(), None, condition.clone()))
+            .collect();
+        let before = before
+            .into_iter()
+            .map(|(key, condition)| Tracked::at(key, None, condition))
+            .collect();
+        let diff = diff(before, &read);
+        let observed = |key: &str, _: &str| observed.contains(key);
+        let evidence = Evidence {
+            vouched: &|_| true,
+            read: &read,
+            observed: &observed,
+        };
+        let changes = Changes {
+            appeared: diff.appeared,
+            cleared: settled(diff.gone, &evidence),
+        };
+        self.path_issues.extend(delta.path_issues);
         self.path_notices.extend(delta.path_notices);
         self.last_update_unix = now_unix();
-        for (key, path) in unreadable_before {
-            if self.path_issues.contains_key(&key) {
-                continue;
-            }
-            let under = |roots: &[String]| roots.iter().any(|root| key_is_under(&key, root));
-            if under(&removed) && !under(&rescanned) {
-                log::info(&format!("{path} no longer exists"));
-            } else {
-                log::info(&format!("{path} can be read again"));
-            }
-        }
+        changes.log();
+        changes
     }
+}
+
+fn take_where<V>(
+    map: &mut BTreeMap<String, V>,
+    taken: impl Fn(&str) -> bool,
+) -> BTreeMap<String, V> {
+    let (gone, kept): (BTreeMap<String, V>, BTreeMap<String, V>) = std::mem::take(map)
+        .into_iter()
+        .partition(|(key, _)| taken(key));
+    *map = kept;
+    gone
+}
+
+fn tracked_scan<'a>(
+    unit: &'a str,
+    conditions: &'a [Condition],
+) -> impl Iterator<Item = Tracked> + 'a {
+    conditions
+        .iter()
+        .filter(|condition| condition.code != code::SCAN_JOURNAL_CREATED)
+        .map(move |condition| Tracked::of_unit(unit, condition.clone()))
 }
 
 fn now_unix() -> Option<i64> {
@@ -620,7 +724,7 @@ fn messages(conditions: &[Condition]) -> Vec<String> {
         .collect()
 }
 
-fn aggregated(conditions: Vec<&Condition>) -> Vec<Condition> {
+pub(super) fn aggregated(conditions: Vec<&Condition>) -> Vec<Condition> {
     let mut groups: Vec<(&str, Severity, usize, Option<usize>)> = Vec::new();
     let mut kept: Vec<Condition> = Vec::new();
     for condition in conditions {

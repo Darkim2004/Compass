@@ -149,13 +149,20 @@ code, so the log says what a client is told, for example
 `warn` and `error` write a bare message; `condition` logs a `Condition` at its
 severity with its code; `fatal(code, message)` is for the process that cannot
 go on. The state logs a condition once, when it appears or changes, and
-`resolved: <key>` when it clears ([index state](state.md)).
+`resolved: <key>` when it clears; a scan or a delta logs the transition of
+the conditions it replaces, with evidence for what it calls resolved
+([index state](state.md)). `Recurring` is for a failure that repeats in a
+loop: `failed(message)` says whether the message is new or changed (the
+caller then logs it) and `recovered()` whether one was outstanding, so a
+lasting failure is logged once, when it starts or changes, and again only
+after a success (the pipe listener's operations, the launcher's window and
+history failures).
 
 ## Subsystems
 
 - [Host lifecycle](host.md): `host.rs`, `config.rs`, `install.rs`, `path_env.rs`, `startup.rs`, `running.rs`, the setup program.
 - [IPC](ipc.md): `client.rs`, `server.rs`, `security.rs`.
-- [Index state](state.md): `state.rs`, `delta.rs`, `scope.rs`, `persistence.rs`.
+- [Index state](state.md): `state.rs`, `changes.rs`, `delta.rs`, `scope.rs`, `persistence.rs`.
 - [Indexing](indexing.md): `units.rs`, `scanner.rs`, `seed.rs`, `journal_creation.rs`, `volume.rs`, `journal.rs`, `metadata.rs`.
 - [Drives and watched roots](drives.md): `drives.rs`, `parked.rs`, `watch.rs`, `removal.rs`.
 

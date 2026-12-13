@@ -1,3 +1,4 @@
+use super::changes::{METADATA_UNAVAILABLE, SCAN_NON_UNICODE};
 use super::drives::Fingerprint;
 use super::journal::VolumeJournal;
 use super::journal_creation::{make_journal, JournalMaker, Made};
@@ -759,11 +760,7 @@ fn seed_ntfs_unit(
             seed.conditions.push(
                 Condition::info(
                     code::SCAN_NON_UNICODE,
-                    format!(
-                        "skipped {skipped} NTFS entries with non-Unicode names (and their \
-                         contents) under {}",
-                        volume.display()
-                    ),
+                    SCAN_NON_UNICODE.message(skipped, volume.display()),
                 )
                 .with_path(volume.display().to_string())
                 .with_count(u32::try_from(skipped).unwrap_or(u32::MAX)),
@@ -892,10 +889,7 @@ fn seed_volume(
         seed.conditions.push(
             Condition::warning(
                 code::SCAN_FAILED,
-                format!(
-                    "metadata is unavailable for {failed} NTFS files under {}",
-                    volume.display()
-                ),
+                METADATA_UNAVAILABLE.message(failed, volume.display()),
             )
             .with_path(volume.display().to_string())
             .with_count(u32::try_from(failed).unwrap_or(u32::MAX)),

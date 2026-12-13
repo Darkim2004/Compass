@@ -1,3 +1,4 @@
+mod changes;
 mod client;
 mod config;
 mod delta;
