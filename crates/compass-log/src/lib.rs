@@ -127,5 +127,28 @@ pub fn condition(condition: &Condition) {
     );
 }
 
+#[derive(Debug, Default)]
+pub struct Recurring {
+    told: Option<String>,
+}
+
+impl Recurring {
+    pub const fn new() -> Self {
+        Self { told: None }
+    }
+
+    pub fn failed(&mut self, message: &str) -> bool {
+        if self.told.as_deref() == Some(message) {
+            return false;
+        }
+        self.told = Some(message.to_owned());
+        true
+    }
+
+    pub fn recovered(&mut self) -> bool {
+        self.told.take().is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests;
