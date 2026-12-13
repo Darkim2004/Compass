@@ -455,16 +455,18 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
 - Both record over a solid green window (`backdrop.ps1`), against which the
   window's edges can be read. The green window is always on top, like the
   launcher, and placed directly under it, so other windows can stay open
-  and change around it; its own area, about 200 px around the window, is
+  and change around it. Its own area, about 200 px around the window, is
   reserved (clicks there land on it). It puts itself back under the
   launcher if another always-on-top window gets between them, and closes
-  when the launcher or the script ends. What the Acrylic samples is not
-  stable (issue #148): the green window or the ordinary windows below it,
-  switching at times after a show or a resize, and only while the launcher
-  has the foreground. So during a run keep what lies under that area still,
-  and not red (`opening.mjs` would miss its red flashes), and click nothing
-  else; with nothing open there the Acrylic is likelier to keep sampling the
-  green. FFmpeg records output 0, the primary monitor, and each show places
+  when the launcher or the script ends. Use Acrylic with transparency
+  effects enabled and keep the launcher in the foreground. Each script
+  hides and reopens it once over the green before recording. This gives
+  Acrylic a chance to refresh a stale sample of the desktop
+  ([measurements](docs/BENCHMARKS.md#window-checks-over-green-2026-12-13)).
+  Both scripts refuse a recording whose bar lacks the green tint or whose
+  tint changes between reference frames. If that happens, check the
+  backdrop setting and rerun with the area behind the launcher clear.
+  FFmpeg records output 0, the primary monitor, and each show places
   the launcher on the monitor under the cursor: start with the cursor on the
   primary monitor and keep it there. Both work at any scaling: their
   PowerShell helpers read and place windows in physical pixels, as FFmpeg
@@ -497,8 +499,9 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   easing's last frames do), for up to eight frames short of the
   bar's or the expanded height and then goes on (counted as its stalls and
   in its time; a longer hold, or a capture ending before the window reaches
-  one of those heights, refuses the run). The problems that refuse a run are kept in
-  `run.json`, so analysing the capture again fails too;
+  one of those heights, refuses the run). The helper's reports are kept in
+  `run.json`. Each analysis checks those reports and the recorded pixels
+  and writes its findings to `summary.json`.
   `node ui/scripts/window/lib.mjs` checks how the
   backdrop's reports are collected. An unrelated always-on-top window over
   the launcher, or one that comes and goes between two of the backdrop's

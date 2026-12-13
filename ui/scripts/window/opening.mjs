@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { captureRegion, connect, isMatte, MATTE, runPowerShell, sleep, startBackdrop, TEST, windowRect } from './lib.mjs'
+import { captureRegion, connect, isMatte, MATTE, runPowerShell, sleep, startBackdrop, TEST, tintProblem, warmUpBackdrop, windowRect } from './lib.mjs'
 
 const [label = 'opening', out = join(TEST, 'opening', label), cyclesText = '6'] = process.argv.slice(2)
 const CYCLES = Number(cyclesText)
@@ -62,8 +62,7 @@ async function capture() {
     what: "opening.mjs's sample of the bar",
   })
   const backdrop = await startBackdrop(region, rect, pid)
-  p.show() // the launcher active again, so that its Acrylic is on
-  await sleep(800)
+  await warmUpBackdrop(p)
 
   const ffmpeg = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
     `ddagrab=output_idx=0:framerate=${RATE}:draw_mouse=0:video_size=${region.w}x${region.h}:offset_x=${region.x}:offset_y=${region.y}`,
@@ -183,15 +182,18 @@ const luminance = (f) => {
   }
   return lum
 }
-const median = (lum) => {
+function median(values, start = 0, stride = 1) {
   const histogram = new Uint32Array(256)
-  for (const v of lum) histogram[Math.min(255, Math.round(v))]++
+  for (let i = start; i < values.length; i += stride) histogram[Math.min(255, Math.round(values[i]))]++
   let seen = 0
   for (let v = 0; v < 256; v++) {
     seen += histogram[v]
-    if (seen * 2 >= lum.length) return v
+    if (seen * 2 >= values.length / stride) return v
   }
   return 255
+}
+function barColour(rgb) {
+  return [0, 1, 2].map((channel) => median(rgb, channel, 3))
 }
 const difference = (f, g) => {
   let total = 0
@@ -223,7 +225,7 @@ const clockOffset = (() => {
   return { value: offsets[Math.floor(offsets.length / 2)], found: edges.length, spread: offsets.length ? offsets[offsets.length - 1] - offsets[0] : NaN }
 })()
 if (clockOffset.found < flashes.length) {
-  console.log(`INVALID found ${clockOffset.found} of the ${flashes.length} red flashes that line the clock up with the video (a reddish window under the backdrop tints the Acrylic)`)
+  console.log(`INVALID found ${clockOffset.found} of the ${flashes.length} red flashes that line the clock up with the video`)
   process.exit(1)
 }
 
@@ -289,7 +291,7 @@ function analyse(appearance) {
     }
     trace.push({ ms: times[f] - times[appearance], level, offset: level > 0.15 ? best : null })
   }
-  return { mask: mask.length, restContrast, trace }
+  return { mask: mask.length, restContrast, trace, settledFrame }
 }
 
 function judge(trace, kind = 'normal') {
@@ -458,6 +460,19 @@ async function selfTest() {
   for (const [name, levels, expected, kind, animations] of cases) report(accepted(levels, kind, animations) === expected, `${name}: ${expected ? 'accepted' : 'refused'}`)
   for (const [name, levels, expected, ok] of exits) report(exitOf(levels, expected).ok === ok, `${name}: ${ok ? 'accepted' : 'refused'} as ${expected}`)
   for (const [name, fill, ok] of references) report((matteShare(crop(fill), 0, 200) >= MATTE_SHARE) === ok, `hidden reference, ${name}: ${ok ? 'accepted' : 'refused'}`)
+  const green = [18, 92, 18]
+  const tints = [
+    ['settled green with text', [green, [20, 92, 20], green], true],
+    ['backdrop alone', [MATTE], false],
+    ['within the backdrop tolerance', [[10, 200, 10]], false],
+    ['a late switch to green', [[44, 52, 48], green], false],
+    ['the bar turns grey after a show', [green, green, [56, 56, 56]], false],
+    ['a different shade of green', [green, [40, 120, 40]], false],
+  ]
+  for (const [name, colours, valid] of tints) {
+    const problem = tintProblem(colours.keys(), (f) => barColour(crop((i) => (i % 5 ? colours[f] : [245, 245, 245]))))
+    report((problem === null) === valid, `bar reference, ${name}: ${valid ? 'accepted' : 'refused'}`)
+  }
 
   const folder = mkdtempSync(join(tmpdir(), 'compass-opening-'))
   try {
@@ -496,6 +511,7 @@ const videoTime = (wall) => wall + clockOffset.value
 const hiddenFrame = frameAt(videoTime(triggers.find((t) => t.kind === 'normal').showAt) - 300)
 const hiddenSteps = Array.from({ length: frameCount }, (_, f) => difference(f, hiddenFrame))
 const runProblems = [...captureProblems]
+const barReferences = new Set([0])
 if (!backdropSeen(hiddenFrame)) runProblems.push(`the backdrop was not seen in the hidden reference frame ${hiddenFrame}, so something covered the bar's place`)
 const HIDDEN_LIMIT = 3
 const EXIT_MS = 300
@@ -511,9 +527,9 @@ function findAppearance(trigger) {
   return undefined
 }
 
-function exitLevels(trigger) {
+function exitLevels(trigger, reference) {
   const hidden = frameAt(videoTime(trigger.showAt) - 60)
-  const shown = difference(frameAt(videoTime(trigger.showAt) + SETTLE_MS - 100), hidden)
+  const shown = difference(reference, hidden)
   const levels = []
   for (let f = frameAt(videoTime(trigger.hideAt) - 40); f < frameCount && times[f] <= videoTime(trigger.hideAt) + EXIT_MS; f++) levels.push(difference(f, hidden) / shown)
   return levels
@@ -523,7 +539,10 @@ const expectedExit = (kind) => (kind === 'interrupted' ? 'interrupted' : windowA
 
 const shows = triggers.map((trigger) => {
   const showVideo = videoTime(trigger.showAt)
-  const levels = trigger.kind === 'quick' ? null : exitLevels(trigger)
+  if (trigger.kind !== 'interrupted') barReferences.add(frameAt(videoTime(trigger.hideAt) - 40))
+  const reference = frameAt(showVideo + SETTLE_MS - 100)
+  barReferences.add(reference)
+  const levels = trigger.kind === 'quick' ? null : exitLevels(trigger, reference)
   const expected = expectedExit(trigger.kind)
   const exit = levels && { ...exitOf(levels, expected), expected, levels: levels.map((v) => v.toFixed(2)).join(' ') }
   const referenceSeen = trigger.kind === 'quick' ? null : backdropSeen(frameAt(showVideo - 60))
@@ -531,6 +550,7 @@ const shows = triggers.map((trigger) => {
   if (appearance === undefined) return { ...trigger, exit, referenceSeen, missing: true }
   const result = analyse(appearance)
   if (result === null) return { ...trigger, exit, referenceSeen, appearance, missing: true }
+  barReferences.add(result.settledFrame)
   const verdict = judge(result.trace, judgedKind(trigger.kind, windowAnimations))
   return {
     ...trigger,
@@ -543,6 +563,8 @@ const shows = triggers.map((trigger) => {
     trace: result.trace.map((x) => `${x.ms.toFixed(0)}ms:${x.level.toFixed(2)}/${x.offset ?? '-'}`).join(' '),
   }
 })
+const tint = tintProblem(barReferences, (f) => barColour(raw.stdout.subarray(f * frameBytes, (f + 1) * frameBytes)))
+if (tint) runProblems.push(tint)
 writeFileSync(join(out, 'summary.json'), JSON.stringify({ label, scale, rate: RATE, region, frameCount, clockOffset, problems: runProblems, shows }, null, 2))
 
 const first = shows.find((s) => s.kind === 'normal' && s.appearance !== undefined)
