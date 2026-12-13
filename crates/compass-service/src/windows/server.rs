@@ -3,9 +3,11 @@ use super::security::{client_is_administrator, security_descriptor};
 use super::state::SharedState;
 use super::{wide, Handle};
 use crate::log;
+use crate::log::Recurring;
 use crate::protocol::{read_request, write_reply};
 use crate::{Reply, Request};
 use anyhow::{anyhow, Context, Result};
+use compass_core::Severity;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,23 +43,33 @@ pub(super) fn pipe_server(
 ) -> Result<()> {
     let mut waiting = Some(create_pipe(&pipe_name, true)?);
     let mut failures = 0u32;
+    let mut reports = ListenerReports::new();
     while !stop.load(Ordering::SeqCst) {
         let pipe = match waiting.take() {
             Some(pipe) => pipe,
-            None => match create_pipe(&pipe_name, false) {
-                Ok(pipe) => pipe,
-                Err(err) => {
-                    listener_backoff(&mut failures, &err);
-                    continue;
+            None => {
+                let created = create_pipe(&pipe_name, false);
+                reports.report(Operation::CreateInstance, anyhow_outcome(&created));
+                match created {
+                    Ok(pipe) => pipe,
+                    Err(_) => {
+                        listener_backoff(&mut failures);
+                        continue;
+                    }
                 }
-            },
+            }
         };
         let accepted = accept_client(&pipe);
         if stop.load(Ordering::SeqCst) {
             break;
         }
+        reports.report(
+            Operation::AcceptClient,
+            io_outcome(&accepted, "connect named pipe client"),
+        );
         // The successor must exist before `pipe` is handed over or dropped.
         let next = create_pipe(&pipe_name, false);
+        reports.report(Operation::CreateInstance, anyhow_outcome(&next));
         match accepted {
             Ok(true) => {
                 let state = Arc::clone(&shared);
@@ -67,37 +79,98 @@ pub(super) fn pipe_server(
                     .spawn(move || {
                         let _ = serve_client(pipe, state, scan);
                     });
+                reports.report(
+                    Operation::StartHandler,
+                    io_outcome(&spawned, "spawn pipe client handler"),
+                );
                 match spawned {
                     Ok(_) => failures = 0,
-                    Err(err) => listener_backoff(
-                        &mut failures,
-                        &anyhow!(err).context("spawn pipe client handler"),
-                    ),
+                    Err(_) => listener_backoff(&mut failures),
                 }
             }
             Ok(false) => drop(pipe),
-            Err(err) => {
+            Err(_) => {
                 drop(pipe);
-                listener_backoff(
-                    &mut failures,
-                    &anyhow!(err).context("connect named pipe client"),
-                );
+                listener_backoff(&mut failures);
             }
         }
         match next {
             Ok(pipe) => waiting = Some(pipe),
-            Err(err) => listener_backoff(&mut failures, &err),
+            Err(_) => listener_backoff(&mut failures),
         }
     }
     Ok(())
 }
 
-fn listener_backoff(failures: &mut u32, error: &anyhow::Error) {
+fn listener_backoff(failures: &mut u32) {
     *failures = failures.saturating_add(1);
-    log::warn(&format!(
-        "pipe listener error (attempt {failures}): {error:#}"
-    ));
     thread::sleep(Duration::from_millis(50u64 << (*failures).min(5)));
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    CreateInstance,
+    AcceptClient,
+    StartHandler,
+}
+
+struct ListenerReports {
+    operations: [Recurring; 3],
+}
+
+impl ListenerReports {
+    fn new() -> Self {
+        Self {
+            operations: [Recurring::new(), Recurring::new(), Recurring::new()],
+        }
+    }
+
+    fn record(
+        &mut self,
+        operation: Operation,
+        outcome: Result<(), String>,
+    ) -> Option<(Severity, String)> {
+        let (failure, recovery) = match operation {
+            Operation::CreateInstance => {
+                ("cannot create an instance", "can create instances again")
+            }
+            Operation::AcceptClient => ("cannot accept a client", "can accept clients again"),
+            Operation::StartHandler => (
+                "cannot start a client handler",
+                "can start client handlers again",
+            ),
+        };
+        let recurring = &mut self.operations[operation as usize];
+        match outcome {
+            Err(error) => {
+                let line = format!("pipe listener: {failure}: {error}");
+                recurring.failed(&line).then_some((Severity::Warning, line))
+            }
+            Ok(()) => recurring
+                .recovered()
+                .then(|| (Severity::Info, format!("pipe listener: {recovery}"))),
+        }
+    }
+
+    fn report(&mut self, operation: Operation, outcome: Result<(), String>) {
+        if let Some((severity, line)) = self.record(operation, outcome) {
+            log::write(severity, None, &line);
+        }
+    }
+}
+
+fn anyhow_outcome<T>(result: &Result<T>) -> Result<(), String> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(err) => Err(format!("{err:#}")),
+    }
+}
+
+fn io_outcome<T>(result: &std::io::Result<T>, context: &str) -> Result<(), String> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(err) => Err(format!("{context}: {err}")),
+    }
 }
 
 fn create_pipe(pipe_name: &str, first_instance: bool) -> Result<Handle> {
