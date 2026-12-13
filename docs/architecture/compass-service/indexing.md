@@ -243,7 +243,10 @@ rename half read, and nothing is outstanding on it (`State::due`).
 
 **`seed.rs`** performs the scans ([§4.2](../../ARCHITECTURE.md#42-full-scans)). `scan_units` takes a `Rebuild`: the
 units to scan, the units to keep as they are with their journals, notes and
-recovery state. It marks the scan in progress and builds a `Seed` (the new
+recovery state. It logs `<scan> started: <reason>`, the reason in full even
+when it repeats a condition just logged, such as `journal.read_failed` or
+`watch.events_lost` (user decision 2026-12-13, issue #166): the line says
+why this scan runs. It marks the scan in progress and builds a `Seed` (the new
 index itself, as an `IndexCell` that the volumes' trees are in from the
 start, plus each scanned unit's outcome, the journals and the denied
 paths). With units to keep (`keep`), the seed starts from their records,
