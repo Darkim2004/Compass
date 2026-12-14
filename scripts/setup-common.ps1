@@ -116,12 +116,13 @@ function Assert-ProbeFound([string]$probe) {
 
 function Invoke-Diskpart([string[]]$commands) {
     $file = Join-Path ([IO.Path]::GetTempPath()) ('compass-diskpart-' + [guid]::NewGuid().ToString('N'))
-    Set-Content -LiteralPath "$file.txt" -Value $commands -Encoding ascii
     try {
+        Set-Content -LiteralPath "$file.txt" -Value $commands -Encoding ascii
         $process = Start-Process diskpart.exe -ArgumentList "/s `"$file.txt`"" -NoNewWindow -PassThru -RedirectStandardOutput "$file.log"
         $null = $process.Handle
         if (-not $process.WaitForExit(120000)) {
             $process.Kill()
+            $null = $process.WaitForExit(10000)
             throw 'diskpart did not finish in 120 s'
         }
         Assert ($process.ExitCode -eq 0) "diskpart exited with code $($process.ExitCode): $((Get-Content -LiteralPath "$file.log") -join ' ')"
