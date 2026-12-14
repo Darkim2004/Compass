@@ -78,6 +78,10 @@ jobs:
         shell: pwsh
         run: ./scripts/release-tag-test.ps1
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target-release'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -87,7 +91,6 @@ jobs:
         working-directory: ui
       - name: Build the setup program
         shell: pwsh
-        # Its own target directory, and no cache: the cache holds only what pull requests use.
         run: ./scripts/build-installer.ps1 -TargetDir target-release
       - name: Smoke test (release)
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target-release/release

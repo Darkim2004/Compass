@@ -21,6 +21,7 @@ jobs:
         shell: pwsh
         run: ./scripts/release-tag.ps1
       - uses: dtolnay/rust-toolchain@stable
+      # No Rust build cache: what this job compiles is signed for the updater.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
