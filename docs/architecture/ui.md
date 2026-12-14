@@ -344,7 +344,8 @@ a small store runs what it asks for, and the components only draw.
     the hotkey recorder, Ctrl+, , Clear history's two clicks and Check
     now's outcome on its row, and Esc back to the search. It also checks that the
     mark stays one node and the surface still across opening and going back,
-    that the results return with `page-back`, the line between rows, the
+    that the results return with `page-back` (after they have collapsed and
+    come back before Settings opened), the line between rows, the
     theme pill's intermediate frames, and that a hand edit of the file
     applies with Settings closed (the search shown) and not while it is open.
 - `store.ts` holds both states, runs the effects of both machines through
@@ -429,9 +430,10 @@ a small store runs what it asks for, and the components only draw.
   a slot holding the `SearchBar` or, while the settings view is open
   (`isOpen`), the `SettingsHeader`, then `Logo` (always at the same child
   index, so its node is kept), then the body: `SettingsBody` or the search's
-  results or alert. When Settings closes, `fromSettings` is set (cleared when
-  the search's view changes) and the results or alert enter with `page-back`;
-  `collapse-out` and `come-back` keep precedence. While the settings view is
+  results or alert. How those enter is one state, `arrival`, written by
+  whichever happened last: the search's view changing (`come-back` when a view
+  returns while still fading out) or Settings opening or closing (`page-back`
+  once it closes). `collapse-out` keeps precedence. While the settings view is
   open the one key listener hands every
   key to `onSettingsKey`: Esc is `back` (it is consumed, so it never reaches
   the search's Esc), and on the main page the arrows move the selection and
@@ -799,7 +801,7 @@ a small store runs what it asks for, and the components only draw.
     swaps at once, as the title does between Settings' pages; the body
     slides in from the right (`page-forward`) when Settings opens, and on the
     way back the search's results or alert enter from the left (`page-back`,
-    in place of `expand-in` and `alert-in`; see `fromSettings` in `App.tsx`).
+    in place of `expand-in` and `alert-in`; see `arrival` in `App.tsx`).
     Going back to the bare bar (only from the fatal screen's gear, with the
     service back meanwhile) drops the settings body at once while the window
     collapses; it is not kept fading under the edge.
