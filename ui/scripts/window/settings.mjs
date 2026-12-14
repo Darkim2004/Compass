@@ -101,6 +101,12 @@ try {
   await sleep(300)
   await p.set('note')
   await p.until((x) => !x.pending && x.rowsRevision === x.revision, 'results for note')
+  // Settings must slide the results in even after they collapsed and came back; a slow frame misses that, so again.
+  await until(
+    (ms) => p.eval(`window.__compass.replay(['', 'note']).then(() => document.querySelector('[role=listbox]')?.closest('.come-back') != null)`, ms),
+    (cameBack) => cameBack,
+    'results that came back while collapsing',
+  )
   let s = await wait((x) => x.gear, 'the footer gear')
   check(s.gear, 'the footer has a settings gear')
   await p.eval(`void (window.__logo = document.querySelector('[data-logo]'))`)

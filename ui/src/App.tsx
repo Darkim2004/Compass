@@ -243,20 +243,18 @@ export default function App() {
   })
   const [seenView, setSeenView] = useState(windowView)
   const [leaving, setLeaving] = useState<Below | null>(null)
-  const [returned, setReturned] = useState(false)
-  const [fromSettings, setFromSettings] = useState(false)
+  const [arrival, setArrival] = useState<'come-back' | 'page-back' | null>(null)
   if (windowView !== seenView) {
     setSeenView(windowView)
     setLeaving(windowView === 'bar' ? lastLive.current : null)
-    setReturned(leaving !== null && leaving.view === windowView)
-    setFromSettings(false)
+    setArrival(leaving !== null && leaving.view === windowView ? 'come-back' : null)
   }
   const settingsOpen = isOpen(settings)
   const update = updateAvailable(settings.updates)
   const [seenSettings, setSeenSettings] = useState(settingsOpen)
   if (settingsOpen !== seenSettings) {
     setSeenSettings(settingsOpen)
-    setFromSettings(!settingsOpen)
+    setArrival(settingsOpen ? null : 'page-back')
   }
   useEffect(() => {
     if (leaving === null) return
@@ -265,8 +263,7 @@ export default function App() {
   }, [leaving])
   const below = live ?? leaving
   const closing = live === null
-  const motion = (enter: string) =>
-    closing ? 'collapse-out' : returned ? 'come-back' : fromSettings ? 'page-back' : enter
+  const motion = (enter: string) => (closing ? 'collapse-out' : (arrival ?? enter))
 
   return (
     <div className="flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)">
