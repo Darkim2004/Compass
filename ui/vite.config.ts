@@ -7,5 +7,6 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  build: { outDir: 'dist', target: 'es2022' },
+  // The page is read once from the launcher's own files, so one chunk past Vite's 500 kB costs no download.
+  build: { outDir: 'dist', target: 'es2022', chunkSizeWarningLimit: 700 },
 })
