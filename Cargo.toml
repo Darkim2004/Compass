@@ -10,3 +10,7 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# One unit made the launcher's crate the slowest step of a release build.
+[profile.release.package.compass-ui]
+codegen-units = 16
+
