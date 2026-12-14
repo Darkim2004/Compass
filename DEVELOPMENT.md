@@ -52,7 +52,7 @@ Optional:
 ## 2. Repository layout
 
 ```
-Cargo.toml              workspace (edition 2021, release: thin LTO, 1 codegen unit, stripped)
+Cargo.toml              workspace (edition 2021, release: thin LTO, 1 codegen unit (16 for compass-ui), stripped)
 crates/
   compass-core/         records, query parsing and matching, SearchIndex, SQLite Store, conditions (portable)
   compass-log/          size-capped rotating log file shared by the service and the launcher (portable)
@@ -149,10 +149,14 @@ it.
 Everything runs on a push to `main`, on the weekly scheduled run, on a manual
 run (Actions, CI, "Run workflow", on any branch), and when a pull request
 changes `ci.yml` or `.github/ci/`, or a path no rule knows. The runs on `main`
-keep the dependency cache warm: `Swatinem/rust-cache` saves it only from
-`main`, pull requests restore it, and GitHub evicts a cache unused for 7
-days. `ci-gate` is the check to require: GitHub counts a job skipped by its
-`if:` as passed, even when the selection failed.
+keep the dependency caches warm: `Swatinem/rust-cache` saves them only from
+`main`, pull requests restore them, and GitHub evicts a cache unused for 7
+days. `windows` and `installer` each have their own (debug in `target`,
+release in `target-release`); the cache holds the dependencies, not the
+workspace crates. The release workflow restores no Rust build cache, since
+what it compiles is signed for the updater. `ci-gate` is the check to require:
+GitHub counts a job skipped by its `if:` as passed, even when the selection
+failed.
 
 Every job has a `timeout-minutes` a little above its slowest run with a cold
 cache (40 for `windows`, 45 for `installer`, 10 to 15 on Ubuntu), so a hung
@@ -160,9 +164,9 @@ test fails the run in minutes; without one GitHub waits 6 hours, billed
 twice on Windows (issue #109). Raise a timeout when a job's normal run
 grows towards it.
 
-Pull requests build release binaries only when packaging changes (thin LTO
-and one codegen unit make it slow). When a change could behave differently in
-release, run it yourself:
+Pull requests build release binaries only when packaging changes (thin LTO,
+and one codegen unit for every crate but the launcher's, make it slow). When a
+change could behave differently in release, run it yourself:
 
 ```powershell
 cargo build --workspace --release
@@ -720,6 +724,15 @@ steps (check, download, signature, tray item, UAC) stay manual (below). A
 launcher cannot run in session 0 to test the opposite case: WebView2 fails
 there ("Invalid window handle", 2026-12-08), from an S4U task and from SSH
 alike.
+
+Both scripts put their fixture folder on an NTFS volume of its own
+(`New-Fixture` in `setup-common.ps1`): a 64 MB VHDX in `%TEMP%`, made by
+`diskpart`, then detached and deleted at the end, after a failure too. The
+first scan of a root reads the whole MFT of its volume, about 53 s on a
+runner's system drive against a moment on that disk. The runners' `D:` cannot
+hold the fixture: it is ReFS since 2026-11-30, where the service has no
+journal to resume from. `diskpart` reads its commands as ASCII, so the
+temporary folder needs an ASCII path (a short name will do).
 
 On the VM, run both in the console session, from an elevated scheduled task
 (`/IT /RL HIGHEST`, below), with their output redirected to a file: from an SSH
