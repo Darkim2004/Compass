@@ -37,6 +37,55 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## The CI installer job (2026-12-14)
+
+The `installer` job set the length of a CI run: 14 min 12 s on `main` (run
+49372923995, image windows-2025-vs2026 20261207, 4 vCPU), of which 10 min
+14 s built the setup with no cache and 2 min 40 s waited for three first scans
+of the setup tests' fixture, a folder on the runner's system drive. Issue #175
+gave the job a cache of its release dependencies (the release workflow still
+restores no Rust build cache), compiled `compass-ui` in 16 codegen units
+instead of one (the service and the CLI keep one), and moved the fixture to a
+64 MB NTFS VHDX of its own.
+
+`build-installer.ps1` on the development machine (12 logical processors),
+`main` and the branch back to back, each from an empty target directory, then
+again with the workspace crates removed, as a cache restore leaves them:
+
+| | Before | After |
+| --- | ---: | ---: |
+| From scratch | 223 s | 145 s |
+| Dependencies built | 153 s | 100 s |
+| `tauri build`'s cargo step, from scratch | 160 s | 88 s |
+| `tauri build`'s cargo step, dependencies built | 111 s | 59 s |
+| `compass-ui.exe` | 17.27 MB | 18.25 MB |
+| Setup program | 7.58 MB | 7.73 MB |
+| First scan of the fixture, VM (setup-test.ps1) | 7.9 s | 0 to 0.3 s |
+| First scan of the fixture, CI runner | 52 to 54 s | pending (pull request run) |
+| CI installer job, no cache | 14 min 12 s | pending (pull request run) |
+| CI installer job, cache restored | | pending (after the merge) |
+
+The scan on the VHDX enumerates 11 MFT records and finishes in 3.2 ms; the
+service creates the volume's change journal there (`scan.journal_created`, 1
+MiB: NTFS caps it on so small a volume), and both setup tests' resume checks
+pass. The CLI and the service are byte for byte the same size; `compass-ui`'s
+16 units cost 0.98 MB (5.6 %).
+
+**Launcher, one codegen unit against 16** (VM, `bench.mjs` and `memory.ps1`
+on the fixture host, A B A B): keystroke to paint p50 31.1 to 31.2 ms and p95
+31.9 to 32.1 ms in all four runs, a burst of 7 keystrokes 119 to 123 ms from
+the first to the final paint, and the same memory (launcher 7.1 to 9.0 MB
+private, the tree 160 to 164 MB). The window is frame-bound on the VM, so
+this rules out a regression the user could see, not a difference in the
+launcher's own code.
+
+**Not changed:** 52 crates are still compiled twice, about a minute on the
+runner. `tauri build` resolves `compass-ui`'s features (serde `rc`,
+serde_json `raw_value`, more windows-sys features), which differ from the CLI's
+and the service's, and the two builds cannot be one: `compass-ui`'s build
+script copies the sidecars, which must exist first. Workspace-wide feature
+unification is nightly-only.
+
 ## The CLI ranked and fuzzy by default (2026-11-19)
 
 Issue #34 made the CLI's searches ranked, and fuzzy where fuzzy applies

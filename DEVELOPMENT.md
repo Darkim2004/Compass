@@ -728,8 +728,9 @@ alike.
 Both scripts put their fixture folder on an NTFS volume of its own
 (`New-Fixture` in `setup-common.ps1`): a 64 MB VHDX in `%TEMP%`, made by
 `diskpart`, then detached and deleted at the end, after a failure too. The
-first scan of a root reads the whole MFT of its volume, about 53 s on a
-runner's system drive against a moment on that disk. The runners' `D:` cannot
+first scan of a root reads the whole MFT of its volume: 52 to 54 s on a
+runner's system drive and 7.9 s on the VM's, against 3 ms on that disk. The
+runners' `D:` cannot
 hold the fixture: it is ReFS since 2026-11-30, where the service has no
 journal to resume from. `diskpart` reads its commands as ASCII, so the
 temporary folder needs an ASCII path (a short name will do).
