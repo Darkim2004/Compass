@@ -244,9 +244,9 @@ Write-Output "Upgrading $oldVersion ($oldFormat) to $newVersion ($newFormat)"
 if ($oldVersion -eq $newVersion) { Write-Output '   the same version: a reinstall over the release, told apart from it by the programs'' hashes' }
 if (-not $resumes) { Write-Output '   the saved index format changed: the upgraded service rebuilds it, and its resume is not checked' }
 
-$fixture = New-Fixture
-$probe = Join-Path $fixture 'compass-setup-probe.txt'
 try {
+    $fixture = New-Fixture
+    $probe = Join-Path $fixture 'compass-setup-probe.txt'
     Test-Upgrade 'silently, from session 0' @('/S') -inSessionZero
     Test-Upgrade 'as the updater does' @('/P', '/UPDATE', '/R')
     Write-Output "PASS: upgrades from $oldVersion to $newVersion, silently from session 0 and as the updater runs the setup"
@@ -256,5 +256,5 @@ catch {
     throw
 }
 finally {
-    Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Fixture
 }

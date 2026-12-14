@@ -7,9 +7,9 @@ $setupPath = (Resolve-Path $Setup).Path
 . (Join-Path $PSScriptRoot 'setup-common.ps1')
 Assert-CleanMachine 'setup-test.ps1' $Disposable
 
-$fixture = New-Fixture
-$probe = Join-Path $fixture 'compass-setup-probe.txt'
 try {
+    $fixture = New-Fixture
+    $probe = Join-Path $fixture 'compass-setup-probe.txt'
     Set-ServiceRoot $fixture
 
     Step 'Silent install'
@@ -112,5 +112,5 @@ catch {
     throw
 }
 finally {
-    Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Fixture
 }

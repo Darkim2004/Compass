@@ -114,11 +114,52 @@ function Assert-ProbeFound([string]$probe) {
     Assert ($paths.Count -eq 1 -and $paths[0] -ieq $probe) "the search found '$($paths -join ', ')', not $probe"
 }
 
+function Invoke-Diskpart([string[]]$commands) {
+    $file = Join-Path ([IO.Path]::GetTempPath()) ('compass-diskpart-' + [guid]::NewGuid().ToString('N'))
+    Set-Content -LiteralPath "$file.txt" -Value $commands -Encoding ascii
+    try {
+        $process = Start-Process diskpart.exe -ArgumentList "/s `"$file.txt`"" -NoNewWindow -PassThru -RedirectStandardOutput "$file.log"
+        $null = $process.Handle
+        if (-not $process.WaitForExit(120000)) {
+            $process.Kill()
+            throw 'diskpart did not finish in 120 s'
+        }
+        Assert ($process.ExitCode -eq 0) "diskpart exited with code $($process.ExitCode): $((Get-Content -LiteralPath "$file.log") -join ' ')"
+    }
+    finally {
+        Remove-Item -LiteralPath "$file.txt", "$file.log" -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# A first scan reads the whole MFT of its root's volume, a minute on a runner's system drive: the fixture gets a volume of its own.
 function New-Fixture {
-    $fixture = Join-Path ([IO.Path]::GetTempPath()) ('compass-setup-' + [guid]::NewGuid().ToString('N'))
+    $script:fixtureImage = Join-Path ([IO.Path]::GetTempPath()) ('compass-setup-' + [guid]::NewGuid().ToString('N') + '.vhdx')
+    Invoke-Diskpart @(
+        "create vdisk file=`"$script:fixtureImage`" maximum=64 type=expandable",
+        "select vdisk file=`"$script:fixtureImage`"",
+        'attach vdisk',
+        'create partition primary',
+        'format fs=ntfs quick label=CompassTest',
+        'assign')
+    $volumes = @(Get-DiskImage -ImagePath $script:fixtureImage | Get-Disk | Get-Partition | Get-Volume |
+        Where-Object { $_.DriveLetter -and $_.FileSystem -eq 'NTFS' })
+    Assert ($volumes.Count -eq 1) "the fixture's disk image has $($volumes.Count) lettered NTFS volumes, not 1"
+    $fixture = "$($volumes[0].DriveLetter):\fixture"
     New-Item -ItemType Directory -Force $fixture | Out-Null
     Set-Content -LiteralPath (Join-Path $fixture 'compass-setup-probe.txt') -Value 'Found through the installed service'
     $fixture
+}
+
+function Remove-Fixture {
+    $image = $script:fixtureImage
+    if (-not $image -or -not (Test-Path -LiteralPath $image)) { return }
+    try {
+        if ((Get-DiskImage -ImagePath $image).Attached) { Dismount-DiskImage -ImagePath $image | Out-Null }
+        Remove-Item -LiteralPath $image -Force
+    }
+    catch {
+        Write-Warning "the fixture's disk image $image is left behind: $_"
+    }
 }
 
 function Set-ServiceRoot([string]$fixture) {
