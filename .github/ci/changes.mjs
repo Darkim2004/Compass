@@ -10,7 +10,7 @@ export const RULES = [
   { match: /^\.github\/(ISSUE_TEMPLATE\/|PULL_REQUEST_TEMPLATE\.md$)/ },
   { match: /^docs\/ARCHITECTURE\.md$/, crates: ['compass-core'] },
   { match: /^(docs\/.*|[^/]+\.md)$/ },
-  { match: /^(\.gitignore|scripts\/dev-env\.ps1|ui\/scripts\/window\/.*)$/ },
+  { match: /^(\.gitignore|scripts\/dev-env\.ps1|scripts\/vm\/.*|ui\/scripts\/window\/.*)$/ },
   { match: /^Cargo\.(toml|lock)$/, crates: 'all', installer: true },
   { match: /^scripts\/smoke-test\.ps1$/, crates: ['compass-cli'] },
   { match: /^scripts\/(build-installer|previous-release|release-tag|release-tag-test|setup-common|setup-test|update-feed|upgrade-test)\.ps1$/, installer: true },

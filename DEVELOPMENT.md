@@ -141,8 +141,9 @@ rename counting as both of its paths.
 Some paths select nothing: the root documents and `docs/` (but
 `docs/ARCHITECTURE.md` selects `compass-core`, whose tests read its
 conditions table), the issue and pull request templates, `.gitignore`,
-`scripts/dev-env.ps1` and the manual window scripts (`ui/scripts/window/`). A
-documentation-only change runs `changes` and the gate only.
+`scripts/dev-env.ps1`, the VM scripts (`scripts/vm/`) and the manual window
+scripts (`ui/scripts/window/`). A documentation-only change runs `changes`
+and the gate only.
 `ui/src/bindings.ts`, generated from the launcher's Rust types, selects
 `compass-ui` as well as the page, so a change to it runs the test that checks
 it.

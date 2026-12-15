@@ -35,7 +35,7 @@ test('the generated payload types run the page and the launcher test that checks
 test('documentation and templates run nothing', () => {
   const docs = ['README.md', 'DEVELOPMENT.md', 'LICENSE.md', 'docs/BENCHMARKS.md', '.github/ISSUE_TEMPLATE/01-bug.yml', '.github/PULL_REQUEST_TEMPLATE.md']
   assert.deepEqual(select(...docs), NOTHING)
-  assert.deepEqual(select('.gitignore', 'scripts/dev-env.ps1', 'ui/scripts/window/resize.mjs'), NOTHING)
+  assert.deepEqual(select('.gitignore', 'scripts/dev-env.ps1', 'scripts/vm/vm.sh', 'scripts/vm/remote.ps1', 'ui/scripts/window/resize.mjs'), NOTHING)
   assert.deepEqual(select(), NOTHING)
 })
 
