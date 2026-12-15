@@ -73,6 +73,7 @@ scripts/
   upgrade-test.ps1      upgrade the latest release with the setup (CI runner or VM only, §6)
   previous-release.ps1  download the latest release's setup and fetch its tag, for upgrade-test.ps1
   setup-common.ps1      what both setup tests share
+  vm/                   vm.sh and remote.ps1: scripts and jobs on the test VM over SSH (§6)
 .github/workflows/      ci.yml (checks), release.yml (the setup, on a version tag)
 .github/ci/             changes.mjs: which CI jobs a change needs, with its tests
 ```
@@ -528,10 +529,10 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   the launcher, or one that comes and goes between two of the backdrop's
   checks (every 100 ms), can still cover the area outside those places.
 
-The window cannot be driven this way over an SSH session, so these scripts run
-on the development machine, not the VM. `resize.mjs` and `opening.mjs` cannot
-run on the test VM at all: FFmpeg's `ddagrab` finds no Direct3D 11 device in
-its session. The real hotkey, real typing, the light theme and other monitors
+The window needs a desktop, which an SSH session lacks: on the test VM, run
+these scripts as a desktop job (`scripts/vm/vm.sh job`, §6). `resize.mjs`
+and `opening.mjs` cannot run on the test VM at all: FFmpeg's `ddagrab` finds
+no Direct3D 11 device in its session. The real hotkey, real typing, the light theme and other monitors
 are checked by hand.
 
 ## 5. Tests
@@ -735,8 +736,8 @@ hold the fixture: it is ReFS since 2026-11-30, where the service has no
 journal to resume from. `diskpart` reads its commands as ASCII, so the
 temporary folder needs an ASCII path (a short name will do).
 
-On the VM, run both in the console session, from an elevated scheduled task
-(`/IT /RL HIGHEST`, below), with their output redirected to a file: from an SSH
+On the VM, run both in the desktop session, as an elevated job
+(`scripts/vm/vm.sh job <name> --elevated`, below): from an SSH
 session the launcher has no desktop and never writes its Run value
 (2026-11-25). `upgrade-test.ps1` needs a git checkout holding the release's
 tag. They run in Windows PowerShell 5.1 as well as in `pwsh`, which
@@ -748,9 +749,9 @@ second run refuses.
   shortcuts) and `"C:\Program Files\Compass\uninstall.exe" /S`. A silent
   uninstall never deletes the data: "Delete the application data" exists only
   on the uninstaller's page.
-- **In the console session** (`schtasks /Create ... /RU <user> /IT /RL HIGHEST`,
-  then `/Run`), since "Run Compass" and `/R` start the launcher with the
-  shell's token, and the pages need a desktop. The pages can be driven
+- **In the desktop session** (an elevated job, below), since "Run Compass"
+  and `/R` start the launcher with the shell's token, and the pages need a
+  desktop. The pages can be driven
   without keystrokes by window messages: UI Automation sees NSIS's Win32
   controls only as panes, so post `WM_COMMAND` (the button's
   `GetDlgCtrlID`, `BN_CLICKED`) to the dialog for buttons, `BM_CLICK` to a
@@ -768,9 +769,9 @@ The updater upgrades with the setup in passive mode (`/P /UPDATE /R`), which
 the silent test above does not cover. On the VM, with two setups built with a
 test key (§8, "The updater key"):
 
-1. Install the older setup, and start its launcher in the console session
-   with `COMPASS_UPDATE_FEED` set to the test feed (a scheduled task with
-   `/IT` that runs `cmd /c set COMPASS_UPDATE_FEED=...&& start "" "C:\Program
+1. Install the older setup, and start its launcher in the desktop session
+   with `COMPASS_UPDATE_FEED` set to the test feed (a job whose script sets
+   `$env:COMPASS_UPDATE_FEED` and runs `Start-Process "C:\Program
    Files\Compass\compass-ui.exe"`), serving the feed from a folder.
 2. Choose "Check for updates" in the tray or Check now on Settings' Updates
    page, or wait a minute (automatic): the log
@@ -795,20 +796,75 @@ reported. The notifications the launcher posted are in the user's
 notification store (`%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`,
 SQLite: `Notification` joined to `NotificationHandler` whose `PrimaryId` is
 `dev.compass.launcher`; copy it with its `-wal` first). With nobody at the
-VM, a launcher started elevated (a task with `/RL HIGHEST /IT`) installs
+VM, a launcher started elevated (by an `--elevated` job) installs
 with no prompt; ending `consent.exe` is not a decline: the launch call
 keeps waiting, so a declined prompt needs a person.
 
 ### Driving a VM over SSH
 
-Windows' OpenSSH server works well for scripted VM tests. The remote default
-shell is `cmd`, which limits a command line to 8191 characters and mangles
-quotes. Instead of passing scripts inline, copy a `.ps1` file over with `scp`
-and run
-`ssh user@vm "powershell -NoProfile -ExecutionPolicy Bypass -File C:\path\script.ps1"`.
-An administrator's SSH session runs with a full (High integrity) token, so the
-live NTFS test and service management work without a UAC prompt.
+Windows' OpenSSH server works well for scripted VM tests, through
+`scripts/vm/vm.sh` (Git Bash). Its remote default shell is `cmd`, which
+rewrites quotes, `%` and `^` and cuts a line at 8191 characters, and an SSH
+session has no desktop. `vm.sh` puts nothing typed on a command line: it
+copies the script, its arguments as data and `scripts/vm/remote.ps1` to a
+folder of their own under `C:\cw\vm` on the VM, and `remote.ps1` starts the
+script with `powershell -File` (`pwsh` with `--pwsh`), so named parameters,
+switches and the exit code behave as on a local command line.
 
+Once, set up an SSH key that the VM accepts for an administrator account,
+the account's automatic sign-in (for desktop jobs), and a host
+alias in `~/.ssh/config`. A VM on Hyper-V's Default Switch answers to
+`<computer name>.mshome.net` whatever address it gets, and `HostKeyAlias`
+keeps its host key under one name. `COMPASS_VM` names another alias.
+
+```
+Host compass-vm
+    HostName <computer name>.mshome.net
+    User <administrator>
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+    HostKeyAlias compass-vm
+```
+
+```bash
+scripts/vm/vm.sh status                # desktop user, execution policy, node, pwsh, git
+scripts/vm/vm.sh run check.ps1 -Name 'a b'
+scripts/vm/vm.sh run - <<'EOF'
+Get-Service CompassIndexService
+EOF
+scripts/vm/vm.sh put target/release/compass.exe 'C:\cw'
+scripts/vm/vm.sh job setup-1 --elevated 'C:\cw\src\scripts\setup-test.ps1' -Setup 'C:\cw\setup.exe' -Disposable
+scripts/vm/vm.sh wait setup-1          # the log's last 40 lines, then the job's exit code
+scripts/vm/vm.sh log setup-1
+```
+
+- `run` runs a script and waits for it, with its output on the SSH session
+  and its exit code as `vm.sh`'s (255 is ssh's own failure; a code outside 0
+  to 254, such as a crash's `0xC0000005`, is printed and returned as 1). It
+  leaves nothing on the VM; a job's folder stays for `wait` and `log`.
+  `C:\cw\vm` belongs to `vm.sh`: keep nothing of your own there. An
+  administrator's SSH session runs with a full (High integrity) token, so the
+  live NTFS test and service management work without a UAC prompt; a host
+  started there also has `SeBackupPrivilege`, which reads past deny ACEs.
+- `job` runs a script as a scheduled task, with its output in
+  `C:\cw\vm\jobs\job-<name>\out.log`: in the SSH account's desktop session
+  (the console, or a Hyper-V enhanced session), with a limited token (the
+  default) or an elevated one (`--elevated`), or as SYSTEM in session 0
+  (`--system`). It goes on without the SSH session, and a process it leaves
+  running (a launcher, a host) does not hold it. A name is used once: pick a
+  new one for each job.
+- `wait <name> [seconds]` (540 by default) returns the job's exit code (as
+  `run` does), 124
+  when it is still running then (wait again), 125 when its task ended without
+  a result (the scheduler's is shown), 143 when it was stopped. `stop` ends
+  the job's script; processes the script started can outlive it.
+- A script is a local file when one exists at that path, otherwise a path on
+  the VM (`C:\...`). A local script is copied alone, as UTF-8 (`vm.sh` adds
+  the BOM Windows PowerShell 5.1 needs), and cannot be named `remote.ps1`. A
+  script that needs the files beside it or a Git checkout (`setup-test.ps1`,
+  `upgrade-test.ps1`) runs by its path on the VM, from a copy of the
+  repository there. `put` copies files and folders into a folder that exists
+  on the VM; `get` copies one back.
 - Copy the sources to a scratch folder on the VM rather than changing a
   checkout there.
 - In Windows PowerShell 5.1, redirect cargo through
@@ -817,8 +873,7 @@ live NTFS test and service management work without a UAC prompt.
   (`Compare-Object`), not a diff program.
 - Compare timings back to back, in the same session: the file cache changes
   them a lot.
-- The VM's address can change between sessions. Keep credentials and
-  addresses out of the repository.
+- Keep credentials and addresses out of the repository.
 
 ## 7. Checking Linux
 
