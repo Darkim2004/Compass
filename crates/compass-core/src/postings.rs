@@ -43,6 +43,23 @@ impl Postings {
         self.bytes.capacity() + self.skips.capacity() * std::mem::size_of::<(u32, u32)>()
     }
 
+    pub(crate) fn used_bytes(&self) -> usize {
+        self.bytes.len() + self.skips.len() * std::mem::size_of::<(u32, u32)>()
+    }
+
+    pub(crate) fn delta_widths(&self) -> [usize; 5] {
+        let mut widths = [0; 5];
+        let mut width = 0;
+        for &byte in &self.bytes {
+            width += 1;
+            if byte & 0x80 == 0 {
+                widths[width - 1] += 1;
+                width = 0;
+            }
+        }
+        widths
+    }
+
     pub(crate) fn shrink_to_fit(&mut self) {
         self.bytes.shrink_to_fit();
         self.skips.shrink_to_fit();

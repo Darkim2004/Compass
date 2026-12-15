@@ -18,6 +18,14 @@ fn ids_round_trip_across_every_delta_width() {
 }
 
 #[test]
+fn delta_widths_count_each_varint_once() {
+    let postings = list(&[1, 200, 20_000, 3_000_000, u32::MAX - 1]);
+    assert_eq!(postings.delta_widths(), [1, 1, 1, 1, 1]);
+    assert_eq!(list(&[5, 6, 7, 8]).delta_widths(), [4, 0, 0, 0, 0]);
+    assert_eq!(Postings::default().delta_widths(), [0; 5]);
+}
+
+#[test]
 fn seeking_jumps_blocks_and_finds_the_next_id() {
     let ids: Vec<u32> = (0..1_000).map(|i| i * 3 + 7).collect();
     let postings = list(&ids);

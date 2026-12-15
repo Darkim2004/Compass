@@ -163,7 +163,20 @@ after a scan does not reserve as much spare memory as the records themselves
 room ahead of a bulk load of known size, with a margin for directories that are
 only ancestors, which need nodes and names too. `memory_report` breaks the heap
 down by part from capacities and hash-table buckets; it leaves out allocator
-overhead, so it is for analysis, not a process total.
+overhead, so it is for analysis, not a process total. `census` (`index/census.rs`)
+goes further, for the ignored measurement tests only (it hashes every name, so
+nothing in the service calls it): for each part, what live entries use, what
+the vectors and lists hold including freed slots, pruned nodes and
+unreferenced name text, and what is allocated; how often names repeat, both in
+the arena (one per live node, a namespace-only node included) and among the
+searchable names (one per live slot, odd names included), exactly and folded;
+how many postings point at freed slots; the postings' list lengths and delta
+widths; and two counts for the redesigns of issue #178: the size of a hash
+table of the arena's distinct spellings, and the postings that one ID per
+distinct folded name would need. `memory_report` and `census` estimate a hash
+table's buckets from its capacity, which hashbrown lowers when removals leave
+tombstones while the buckets stay allocated: after removals they undercount,
+so they are not fit to tune churn by.
 
 `active_entries` builds each record (`Entry`) on demand; `Store::save_entries`
 accepts that iterator directly, `Store::save_index` compares the stored rows
