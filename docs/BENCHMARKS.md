@@ -37,6 +37,113 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Name repetition and memory per part (2026-12-15)
+
+Issue #180: how often names repeat in the index and where its memory goes,
+to decide which of #178's directions are worth doing.
+`SearchIndex::census`
+([compass-core.md](architecture/compass-core.md#searchindex-indexrs-postingsrs))
+counted four indexes, on the commit that added it:
+
+- **VM C:** (the VM's whole system volume), through the real NTFS pipeline
+  (`live_memory_breakdown`, elevated), so with files known by ID and the
+  garbage a scan leaves. The checkpoint holds more than in November (old
+  build scratch in a work folder).
+- **Dev set**: the development machine's usual set (the user profile, both
+  program folders, `ProgramData` and `Windows`), saved by
+  `examples/walk_save.rs` and loaded by `saved_index_census`.
+- **Dev folder**: the development machine's folder of projects, the same way:
+  this repository with its build output, toolchain and cargo registry, and a
+  few other projects. Rust-heavy; it has 3 small `node_modules` folders.
+- **npm tree**: seven starters (Vite with React, Next.js, Angular,
+  Docusaurus, Vue, SvelteKit, Astro), each with its own `npm install`, on
+  the VM: 169 `node_modules` folders, the same way.
+
+A store holds paths only and loads in key order: those three indexes have no
+file IDs and no garbage, and their slot order (so their delta widths) is not
+a scan's.
+
+| | VM C: | Dev set | Dev folder | npm tree |
+| --- | ---: | ---: | ---: | ---: |
+| Entries | 526,081 | 1,356,458 | 363,598 | 98,063 |
+| Index, allocated | 84.1 MiB | 179.5 MiB | 51.7 MiB | 10.9 MiB |
+| Bytes per entry | 168 | 139 | 149 | 117 |
+| Name arena | 14.0 MiB | 33.4 MiB | 8.6 MiB | 1.3 MiB |
+| Average name | 28.0 bytes | 25.8 bytes | 24.9 bytes | 13.8 bytes |
+| Distinct spellings | 216,324 | 755,319 | 225,758 | 34,714 |
+| Names per spelling | 2.43 | 1.80 | 1.61 | 2.82 |
+| Repeated name bytes, of the arena's | 5.68 MiB (40.5%) | 9.37 MiB (28.0%) | 2.87 MiB (33.2%) | 0.72 MiB (55.9%) |
+| The same, of the index | 6.8% | 5.2% | 5.5% | 6.6% |
+| Table of the distinct spellings | 1.25 MiB | 5.00 MiB | 1.25 MiB | 0.31 MiB |
+| Postings with one ID per distinct folded name, against now | 59.4% | 71.8% | 67.0% | 43.6% |
+| Hash tables, allocated beyond their entries | 10.7 MiB (12.7%) | 5.8 MiB (3.2%) | 1.7 MiB (3.3%) | 0.6 MiB (5.1%) |
+
+The arena holds the names of the live nodes, the searchable names are those
+of the live slots; they differ only by the few namespace nodes without a
+record and the odd names (526,093 against 526,081 on the VM). Folding merges
+few spellings: 216,313 distinct searchable spellings fold to 214,550 on the
+VM, 755,319 to 752,923 in the dev set. The table of the distinct spellings is
+what an ID-only hashbrown table of them takes at the end, not the peak of a
+load that builds one. Table sizes are estimated from each table's capacity,
+as `memory_report` does: right for these freshly trimmed indexes, but after
+removals hashbrown's capacity can fall while its buckets stay allocated, so
+they are not fit to tune churn by.
+
+Where the VM's index goes (MiB; live is what live entries use, occupied what
+the vectors and lists hold, allocated their capacity and the tables'
+buckets):
+
+| Part | Live | Occupied | Allocated |
+| --- | ---: | ---: | ---: |
+| Nodes | 16.06 | 16.06 | 16.06 |
+| Record slots | 18.06 | 18.06 | 18.06 |
+| Name arena | 14.04 | 14.04 | 14.04 |
+| Child lookup | 2.01 | 2.01 | 5.00 |
+| File ID lookup | 1.82 | 1.82 | 5.00 |
+| Postings | not attributed | 21.47 | 25.98 |
+
+- **Garbage after a scan:** none. No pruned node, freed slot or unreferenced
+  name byte on the VM after the whole pipeline, and the vectors are trimmed
+  to size, so the only spare capacity is in the hash tables.
+- **Hash tables:** hashbrown keeps a power of two of buckets, at most 7/8
+  full, plus a control byte each, so a table just past a threshold has about
+  half its buckets empty. On the VM the child and file-ID tables (526,093 and
+  476,718 entries, past 458,752) take 5.0 MiB each for about 2 MiB of IDs,
+  and the trigram map (59,219 keys, past 57,344) has 131,072 buckets of
+  65 bytes, 8.1 MiB for 3.6 MiB of entries: 10.7 MiB beyond the entries in
+  all. Part of it is the control bytes and the load-factor reserve any
+  hashbrown table needs, so not all of it could be recovered. The share
+  depends on where each table sits between two powers of two, so it moves in
+  steps as the index grows; the other indexes have no file-ID table, and
+  their trigram maps are fuller.
+- **Postings:** on the VM 85% of the deltas take one byte, 14% two and 1%
+  three (the dev set 81, 18 and 1%; the dev folder, with many hashed build
+  file names, 60, 39 and 1%); skip points are 6 to 9% of the list bytes.
+  Most of the bytes are in lists of 256 to 65,535 postings (the VM: 14.9 of
+  17.9 MiB), and no list reaches 262,144.
+
+What the figures decide:
+
+- **#181 (share repeated names in the arena):** the repeated bytes are the
+  most it can save: 5 to 7% of the index on these four corpora (5.7 MiB on
+  the VM, 9.4 MiB on the dev set), and only if the shared arena is also
+  allocated to size. Building it takes a table of the distinct spellings
+  (0.3 to 5 MiB at the end) and, depending on how it is built, a second arena
+  for a while; the peak is for the implementation to measure. Repetitive
+  trees repeat more (56% in the npm tree) but have short names, so the share
+  of the index stays in that range.
+- **#182 (name-level postings):** one ID per distinct folded name would mean
+  28 to 56% fewer postings by count. Their encoded size and the mapping from
+  names to slots are not measured; the count justifies a prototype at most.
+- **#178 direction 4 (file-ID lookups):** the table takes 5.0 MiB on the VM
+  for 476,718 files. Whether a vector indexed by record number would be
+  smaller depends on how densely each volume uses its record numbers, which
+  was not measured.
+- **#178 direction 5 (slack and garbage):** a scan leaves no garbage and no
+  vector slack; the hash tables are the only memory beyond the entries, 3 to
+  13% of the index, partly unavoidable. Garbage under churn was not
+  measured.
+
 ## The CI installer job (2026-12-14)
 
 The `installer` job set the length of a CI run: 14 min 12 s on `main` (run
