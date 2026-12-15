@@ -166,6 +166,7 @@ try {
   check(s.clear.lines.length === 0, 'the first click only asks for a second', s.clear)
   s = await wait((x) => x.clear?.label === 'Clear history', 'the confirmation to run out', 4500)
   check(s.clear.label === 'Clear history', 'the confirmation runs out after 3 s', s.clear)
+  check(existsSync(HISTORY), 'the first click alone deletes nothing')
   await click('.setting-row:has(#clear-label) button')
   await wait((x) => x.clear?.label === 'Click again to clear', 'the confirmation again')
   await click('.setting-row:has(#clear-label) button')

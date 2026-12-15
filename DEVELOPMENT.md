@@ -365,9 +365,13 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   "Notepad Copy". `-RealCatalog` keeps this machine's catalog instead.
   In every mode the launcher keeps its history of flag values in
   `.tools\ui-test\ui-history.json` (`COMPASS_UI_HISTORY_FILE`, set for the
-  launcher only), emptied at each start, so the checks never read or write
-  your own. Your settings (`%APPDATA%\Compass\ui-settings.json`) are still
-  read. `-Pipe <name>` uses a host that is already running instead (a real index,
+  launcher only), emptied at each start, so the launcher never reads or
+  writes your own (the checks read it only to see that it is unchanged).
+  It refuses, before starting anything, a release launcher built before
+  that variable existed: such a launcher would use your history, and
+  `settings.mjs` would clear it. Your settings
+  (`%APPDATA%\Compass\ui-settings.json`) are still read.
+  `-Pipe <name>` uses a host that is already running instead (a real index,
   for `bench.mjs`), with this machine's catalog; `-Port` changes the DevTools
   port (9333 by default; the scripts read `COMPASS_UI_DEVTOOLS_PORT`).
   `stop.ps1` ends both and waits up to 10 s for each to exit (`start.ps1`

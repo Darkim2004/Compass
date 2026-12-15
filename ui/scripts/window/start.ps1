@@ -100,6 +100,13 @@ function Wait-DevToolsPage([System.Diagnostics.Process]$Launcher, [int]$Port, [i
     }
 }
 
+$release = Join-Path $root 'target\release\compass-ui.exe'
+$image = [IO.File]::ReadAllBytes($release)
+# A launcher built before the variable existed would use, and Clear history would delete, the developer's own history.
+if (-not [Text.Encoding]::ASCII.GetString($image).Contains('COMPASS_UI_HISTORY_FILE')) {
+    throw "$release does not know COMPASS_UI_HISTORY_FILE, so it would use your own history: rebuild it"
+}
+
 $started = [ordered]@{}
 try {
     if ($Pipe -eq '') {
@@ -111,8 +118,8 @@ try {
             -WindowStyle Hidden -PassThru -RedirectStandardOutput "$test\host-out.log" -RedirectStandardError "$test\host-err.log"
         Set-Content -LiteralPath "$test\host.pid" -Value $started['host'].Id -Encoding ascii
     }
-    # A copy, so that a rebuild can replace the executable while it runs.
-    Copy-Item (Join-Path $root 'target\release\compass-ui.exe') "$test\bin\" -Force
+    # A copy, so that a rebuild can replace the executable while it runs: the bytes checked above, not the file again.
+    [IO.File]::WriteAllBytes((Join-Path $test 'bin\compass-ui.exe'), $image)
     Copy-Item (Join-Path $root 'target\release\WebView2Loader.dll') "$test\bin\" -Force -ErrorAction SilentlyContinue
     $env:COMPASS_PIPE_NAME = $Pipe
     $env:COMPASS_UI_STAY_OPEN = '1'
