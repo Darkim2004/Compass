@@ -14,7 +14,7 @@ mod store;
 mod tests;
 
 pub use condition::{conditions_or_legacy, Condition, Severity};
-pub use index::{MemoryReport, NoPath, SearchIndex, VolumeId};
+pub use index::{Census, MemoryReport, NoPath, SearchIndex, VolumeId};
 pub use model::{attribute, Entry, Response, SearchRequest};
 pub use path::{descendant_key_range, path_identity_key};
 pub use rank::Scorer;

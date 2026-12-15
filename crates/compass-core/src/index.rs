@@ -7,8 +7,11 @@ use hashbrown::HashTable;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 
+mod census;
 mod files;
 mod search;
+
+pub use census::Census;
 
 const NONE: u32 = u32::MAX;
 const UNKNOWN_SIZE: u64 = u64::MAX;
@@ -306,13 +309,6 @@ impl SearchIndex {
 
     pub fn memory_report(&self) -> MemoryReport {
         use std::mem::size_of;
-        fn buckets(capacity: usize, bucket: usize) -> usize {
-            if capacity == 0 {
-                0
-            } else {
-                (capacity * 8 / 7).next_power_of_two() * (bucket + 1)
-            }
-        }
         let mut report = MemoryReport {
             entries: self.live,
             slots: self.slots.len(),
@@ -321,19 +317,19 @@ impl SearchIndex {
             slot_structs: self.slots.capacity() * size_of::<Slot>()
                 + self.signatures.capacity() * size_of::<u32>(),
             names: self.names.capacity()
-                + buckets(self.odd_names.capacity(), size_of::<(u32, Box<str>)>())
+                + table_bytes(self.odd_names.capacity(), size_of::<(u32, Box<str>)>())
                 + self
                     .odd_names
                     .values()
                     .map(|name| name.len())
                     .sum::<usize>(),
-            children: buckets(self.children.capacity(), size_of::<u32>()),
+            children: table_bytes(self.children.capacity(), size_of::<u32>()),
             file_ids: self
                 .volumes
                 .iter()
-                .map(|volume| buckets(volume.ids.capacity(), size_of::<u32>()))
+                .map(|volume| table_bytes(volume.ids.capacity(), size_of::<u32>()))
                 .sum(),
-            trigrams: buckets(self.trigrams.capacity(), size_of::<(u64, Postings)>()),
+            trigrams: table_bytes(self.trigrams.capacity(), size_of::<(u64, Postings)>()),
             trigram_count: self.trigrams.len(),
             allocations: 6 + self.odd_names.len() + self.volumes.len(),
             ..MemoryReport::default()
@@ -819,6 +815,14 @@ fn make_room<T>(vector: &mut Vec<T>, additional: usize) {
 fn make_text_room(text: &mut String, additional: usize) {
     if text.capacity() - text.len() < additional {
         text.reserve_exact(additional.max(text.capacity() / 8).max(MIN_GROWTH));
+    }
+}
+
+fn table_bytes(capacity: usize, entry: usize) -> usize {
+    if capacity == 0 {
+        0
+    } else {
+        (capacity * 8 / 7).next_power_of_two() * (entry + 1)
     }
 }
 

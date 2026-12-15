@@ -656,6 +656,8 @@ fn live_memory_breakdown() {
         report.entries
     );
     print_index_report(&report, count);
+    eprintln!();
+    eprintln!("{}", read_index(&index).census());
     drop(tree);
 }
 
