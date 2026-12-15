@@ -376,8 +376,9 @@ Environment rules:
   developer's desktop. Test hotkeys by hand or on the VM; drive the real
   window with `ui/scripts/window/` (DevTools, no keystrokes).
 - Do not install the service on the development machine to run tests; use
-  foreground mode, or the test VM. Ask the user whether the VM is available
-  and for its address (it changes); never store credentials in the
+  foreground mode, or the test VM, driven with `scripts/vm/vm.sh`
+  ([DEVELOPMENT.md §6](DEVELOPMENT.md#driving-a-vm-over-ssh)). Ask the user
+  whether the VM is available; never store credentials or addresses in the
   repository.
 - Sandbox, UAC, firewall, script policy and Application Control fail
   differently: read the error ([troubleshooting](DEVELOPMENT.md#10-troubleshooting)).
