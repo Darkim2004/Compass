@@ -95,7 +95,7 @@ it holds, and full paths are rebuilt only for the records a search returns.
 This is the design Everything uses. It replaced an earlier layout that kept
 every full path twice (once as text, once as a folded `BTreeMap` key), every
 name twice more, and uncompressed postings: about 850 bytes per entry, against
-about 180 now, with each volume's namespace included.
+about 155 now, with each volume's namespace included.
 
 The same tree also serves as the namespace of each NTFS volume, so that the
 service does not keep a second copy of every file name to follow the change
@@ -106,7 +106,8 @@ journal (see "Files known by ID" below).
 | `nodes: Vec<Node>` | One per path component: parent node, name (offset and length in `names`), the record slot ending there (if any), live child count, the next node of the same file (`next_name`), flags (separator before it, trailing separator, directory, pruned, non-Unicode name, unplaced) and the ID of the file the component names (0 for none). 32 bytes (a compile-time assertion pins it; it was 24 before file IDs). A parent does not always have a lower number than its children: a moved directory keeps its number. |
 | `volumes: Vec<Volume>` | One per volume registered with `add_volume`: its root node and root text, and a table (`HashTable<u32>`) from file ID to one node of that file. Empty unless a service registers a volume. |
 | `names: String` | Every component name, end to end. |
-| `slots: Vec<Slot>` | One per record: its node, size, created, modified and attributes, with sentinels for unknown values. 32 bytes. A slot's position (a `u32`) is the record's ID and gives insertion order. |
+| `slots: Vec<Slot>` | One per record: its node and attributes, and its size, created and modified in a 32-bit `Cell` each. 20 bytes (a compile-time assertion pins it; it was 32 with 64-bit values). A cell holds a value from 0 to `u32::MAX - 2` (a size in bytes, or a time in Unix seconds from 1970 to February 2106); `u32::MAX` is unknown and `u32::MAX - 1` is "wide", read from `wide`. Readers go through `Cell::get` (`SearchIndex::decode`), never the raw number, so none mistakes a reserved value for a size or a time. A slot's position (a `u32`) is the record's ID and gives insertion order. |
+| `wide` | The few records with a value that does not fit a cell (a size of `u32::MAX - 1` bytes or more, that is from 2 bytes below 4 GiB; a time before 1970 or past the last inline second of 2106), keyed by slot: the record's three values in full (24 bytes), of which only the wide cells' are read. On a 1.35-million-record development machine, 14 entries, all for sizes. An entry exists exactly for a live slot with a wide cell, so a record without one is read with no lookup. Two reserved values rather than a node flag (as `odd_names` uses) keep the decoding within the slot. A cell that says wide with no entry reads as unknown; a debug assertion catches it in debug builds. |
 | `signatures: Vec<u32>` | One per slot: the length of the name's folded stem (6 bits) and which of 26 character classes occur in it. A fuzzy search rejects most records on these four bytes without reading their names (see Search below). |
 | `odd_names` | The few record names that differ from their last path component, such as a scan root `C:\` (named `C:\` by the walker). A node flag marks those records, so every other name is read without a map lookup. |
 | `children: HashTable<u32>` | Finds a node from its parent and folded name, so a path resolves with one hash lookup per component (hashbrown's `HashTable`, a 4-byte bucket per node). |
@@ -146,7 +147,11 @@ paths nest) and removes with `remove_records(paths)`: the records alone, so
 what is below a removed directory's record stays.
 Upserting an existing record whose folded name is unchanged
 (a metadata refresh, the common journal case) overwrites its slot in place;
-otherwise the old slot is freed and a new one appended. A slot's signature and
+otherwise the old slot is freed and a new one appended. The overwrite adds or
+drops the slot's `wide` entry as the new values require (once all three fit
+a cell or are unknown, none is left behind); a record moved to a new slot
+under its new name (below) takes its entry along; freeing a slot drops it,
+and compaction renumbers the entries with the slots. A slot's signature and
 keys are taken from the name it stores (`append_slot`), so a live slot is
 always listed under exactly the keys of its name: nothing changes the folded
 name of a live slot's record except through a new slot. That includes a move

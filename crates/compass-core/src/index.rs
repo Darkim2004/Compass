@@ -14,8 +14,8 @@ mod search;
 pub use census::Census;
 
 const NONE: u32 = u32::MAX;
-const UNKNOWN_SIZE: u64 = u64::MAX;
-const UNKNOWN_TIME: i64 = i64::MIN;
+const UNKNOWN_CELL: u32 = u32::MAX;
+const WIDE_CELL: u32 = u32::MAX - 1;
 
 const BACKSLASH: u16 = 1 << 0;
 const TRAILING_SLASH: u16 = 1 << 1;
@@ -68,9 +68,65 @@ pub enum NoPath {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct Cell(u32);
+
+impl Cell {
+    fn new<T: TryInto<u32>>(value: Option<T>) -> Self {
+        match value.map(TryInto::try_into) {
+            None => Self(UNKNOWN_CELL),
+            Some(Ok(value)) if value < WIDE_CELL => Self(value),
+            Some(_) => Self(WIDE_CELL),
+        }
+    }
+
+    fn is_wide(self) -> bool {
+        self.0 == WIDE_CELL
+    }
+
+    fn get<T: From<u32>>(self, wide: impl FnOnce() -> Option<T>) -> Option<T> {
+        match self.0 {
+            UNKNOWN_CELL => None,
+            WIDE_CELL => wide(),
+            value => Some(T::from(value)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Slot {
     node: u32,
     attributes: u32,
+    size: Cell,
+    created: Cell,
+    modified: Cell,
+}
+
+const _: () = assert!(std::mem::size_of::<Slot>() == 20);
+
+impl Slot {
+    fn of(node: u32, entry: &Entry) -> (Self, Option<Wide>) {
+        let slot = Self {
+            node,
+            attributes: entry.attributes,
+            size: Cell::new(entry.size),
+            created: Cell::new(entry.created),
+            modified: Cell::new(entry.modified),
+        };
+        let wide = slot.is_wide().then(|| Wide {
+            size: entry.size.unwrap_or_default(),
+            created: entry.created.unwrap_or_default(),
+            modified: entry.modified.unwrap_or_default(),
+        });
+        (slot, wide)
+    }
+
+    fn is_wide(&self) -> bool {
+        self.size.is_wide() || self.created.is_wide() || self.modified.is_wide()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Wide {
     size: u64,
     created: i64,
     modified: i64,
@@ -107,6 +163,7 @@ impl MemoryReport {
 pub struct SearchIndex {
     nodes: Vec<Node>,
     slots: Vec<Slot>,
+    wide: HashMap<u32, Wide>,
     signatures: Vec<u32>,
     names: String,
     odd_names: HashMap<u32, Box<str>>,
@@ -205,14 +262,8 @@ impl SearchIndex {
     fn insert_at(&mut self, entry: Entry) -> u32 {
         let (node, trailing, last) = self.place(&entry.path);
         self.rename(node, last);
+        let (slot, wide) = Slot::of(node, &entry);
         let odd = (entry.name != last).then(|| entry.name.into_boxed_str());
-        let slot = Slot {
-            node,
-            attributes: entry.attributes,
-            size: entry.size.unwrap_or(UNKNOWN_SIZE),
-            created: entry.created.unwrap_or(UNKNOWN_TIME),
-            modified: entry.modified.unwrap_or(UNKNOWN_TIME),
-        };
         let flags = &mut self.nodes[node as usize].flags;
         *flags &= !(TRAILING_SLASH | TRAILING_BACKSLASH | DIRECTORY | ODD_NAME);
         *flags |= trailing | if entry.is_dir { DIRECTORY } else { 0 };
@@ -228,7 +279,16 @@ impl SearchIndex {
                 _ => false,
             };
             if same_name {
-                self.slots[existing as usize] = slot;
+                let old = std::mem::replace(&mut self.slots[existing as usize], slot);
+                match wide {
+                    Some(wide) => {
+                        self.wide.insert(existing, wide);
+                    }
+                    None if old.is_wide() => {
+                        self.wide.remove(&existing);
+                    }
+                    None => {}
+                }
                 if let Some(odd) = odd {
                     self.odd_names.insert(existing, odd);
                 }
@@ -236,11 +296,11 @@ impl SearchIndex {
             }
             self.free_slot(existing);
         }
-        self.append_slot(slot, odd);
+        self.append_slot(slot, odd, wide);
         node
     }
 
-    fn append_slot(&mut self, slot: Slot, odd: Option<Box<str>>) {
+    fn append_slot(&mut self, slot: Slot, odd: Option<Box<str>>, wide: Option<Wide>) {
         let id = u32::try_from(self.slots.len())
             .ok()
             .filter(|&id| id != NONE)
@@ -252,6 +312,9 @@ impl SearchIndex {
         self.live += 1;
         if let Some(odd) = odd {
             self.odd_names.insert(id, odd);
+        }
+        if let Some(wide) = wide {
+            self.wide.insert(id, wide);
         }
         let folded = fold(self.entry_name(id));
         self.signatures.push(stem_signature(&folded));
@@ -265,8 +328,9 @@ impl SearchIndex {
         if self.nodes[record.node as usize].flags & ODD_NAME != 0 {
             return;
         }
+        let wide = self.wide.get(&slot).copied();
         self.free_slot(slot);
-        self.append_slot(record, None);
+        self.append_slot(record, None, wide);
     }
 
     pub fn apply_changes(&mut self, upserts: Vec<Entry>, removed_paths: &[String]) {
@@ -302,6 +366,7 @@ impl SearchIndex {
     pub fn shrink_to_fit(&mut self) {
         self.nodes.shrink_to_fit();
         self.slots.shrink_to_fit();
+        self.wide.shrink_to_fit();
         self.signatures.shrink_to_fit();
         self.names.shrink_to_fit();
         self.odd_names.shrink_to_fit();
@@ -328,6 +393,7 @@ impl SearchIndex {
             nodes: self.nodes.len(),
             node_structs: self.nodes.capacity() * size_of::<Node>(),
             slot_structs: self.slots.capacity() * size_of::<Slot>()
+                + table_bytes(self.wide.capacity(), size_of::<(u32, Wide)>())
                 + self.signatures.capacity() * size_of::<u32>(),
             names: self.names.capacity()
                 + table_bytes(self.odd_names.capacity(), size_of::<(u32, Box<str>)>())
@@ -344,7 +410,10 @@ impl SearchIndex {
                 .sum(),
             trigrams: table_bytes(self.trigrams.capacity(), size_of::<(u64, Postings)>()),
             trigram_count: self.trigrams.len(),
-            allocations: 6 + self.odd_names.len() + self.volumes.len(),
+            allocations: 6
+                + usize::from(self.wide.capacity() > 0)
+                + self.odd_names.len()
+                + self.volumes.len(),
             ..MemoryReport::default()
         };
         for postings in self.trigrams.values() {
@@ -392,12 +461,20 @@ impl SearchIndex {
         Entry {
             path,
             name: self.entry_name(slot).to_owned(),
-            size: (record.size != UNKNOWN_SIZE).then_some(record.size),
-            created: (record.created != UNKNOWN_TIME).then_some(record.created),
-            modified: (record.modified != UNKNOWN_TIME).then_some(record.modified),
+            size: self.decode(slot, record.size, |wide| wide.size),
+            created: self.decode(slot, record.created, |wide| wide.created),
+            modified: self.decode(slot, record.modified, |wide| wide.modified),
             is_dir: self.nodes[record.node as usize].flags & DIRECTORY != 0,
             attributes: record.attributes,
         }
+    }
+
+    fn decode<T: From<u32>>(&self, slot: u32, cell: Cell, field: fn(&Wide) -> T) -> Option<T> {
+        cell.get(|| {
+            let wide = self.wide.get(&slot);
+            debug_assert!(wide.is_some(), "slot {slot} has a wide cell but no values");
+            wide.map(field)
+        })
     }
 
     fn write_path(&self, node: u32, out: &mut String, chain: &mut Vec<u32>) {
@@ -590,6 +667,9 @@ impl SearchIndex {
         if node != NONE && self.nodes[node as usize].slot == slot {
             self.nodes[node as usize].slot = NONE;
         }
+        if self.slots[slot as usize].is_wide() {
+            self.wide.remove(&slot);
+        }
         self.odd_names.remove(&slot);
         self.live -= 1;
         self.garbage += 1;
@@ -745,6 +825,7 @@ impl SearchIndex {
         let mut slots = Vec::with_capacity(self.live);
         let mut signatures = Vec::with_capacity(self.live);
         let mut odd_names = HashMap::new();
+        let mut wide = HashMap::with_capacity(self.wide.len());
         for (old, slot) in self.slots.iter().enumerate() {
             if slot.node == NONE {
                 continue;
@@ -757,6 +838,11 @@ impl SearchIndex {
             if let Some(name) = self.odd_names.remove(&(old as u32)) {
                 odd_names.insert(id, name);
             }
+            if slot.is_wide() {
+                if let Some(values) = self.wide.remove(&(old as u32)) {
+                    wide.insert(id, values);
+                }
+            }
         }
         for volume in &mut self.volumes {
             volume.root = renumber(volume.root);
@@ -767,6 +853,7 @@ impl SearchIndex {
         drop(renumbered);
         self.nodes = nodes;
         self.slots = slots;
+        self.wide = wide;
         self.signatures = signatures;
         self.names = names;
         self.odd_names = odd_names;

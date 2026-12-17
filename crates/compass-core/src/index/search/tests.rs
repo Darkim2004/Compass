@@ -502,7 +502,7 @@ fn every_match(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
                 name,
                 is_dir,
                 attributes: slot.attributes,
-                modified: (slot.modified != crate::index::UNKNOWN_TIME).then_some(slot.modified),
+                modified: index.decode(id, slot.modified, |wide| wide.modified),
                 distance,
                 parent: index.nodes[slot.node as usize].parent,
             },

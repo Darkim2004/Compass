@@ -281,6 +281,231 @@ fn assert_keys_follow_names(index: &SearchIndex) {
     );
 }
 
+fn assert_wide_values_follow_cells(index: &SearchIndex) {
+    let cells: Vec<u32> = (0..index.slots.len() as u32)
+        .filter(|&id| {
+            let slot = &index.slots[id as usize];
+            slot.node != NONE && slot.is_wide()
+        })
+        .collect();
+    let mut values: Vec<u32> = index.wide.keys().copied().collect();
+    values.sort_unstable();
+    assert_eq!(values, cells, "wide values against the live wide cells");
+}
+
+const GIB: u64 = 1 << 30;
+const IN_1960: i64 = -315_619_200;
+const IN_2200: i64 = 7_258_118_400;
+
+fn sized(path: &str, size: Option<u64>, created: Option<i64>, modified: Option<i64>) -> Entry {
+    Entry {
+        size,
+        created,
+        modified,
+        ..record(path)
+    }
+}
+
+fn filtered(index: &SearchIndex, request: SearchRequest) -> Vec<String> {
+    let mut paths: Vec<String> = index
+        .search(&request)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn every_size_and_time_round_trips_exactly() {
+    let edge = u64::from(u32::MAX);
+    let sizes = [
+        None,
+        Some(0),
+        Some(edge - 2),
+        Some(edge - 1),
+        Some(edge),
+        Some(edge + 1),
+        Some(u64::MAX - 1),
+        Some(u64::MAX),
+    ];
+    let edge = i64::from(u32::MAX);
+    let times = [
+        None,
+        Some(i64::MIN),
+        Some(-11_644_473_600),
+        Some(-1),
+        Some(0),
+        Some(edge - 2),
+        Some(edge - 1),
+        Some(edge),
+        Some(i64::MAX / 2),
+        Some(i64::MAX),
+    ];
+    let mut entries = vec![record("C:\\first.txt")];
+    for (s, &size) in sizes.iter().enumerate() {
+        for (c, &created) in times.iter().enumerate() {
+            for (m, &modified) in times.iter().enumerate() {
+                entries.push(sized(
+                    &format!("C:\\r\\{s}-{c}-{m}"),
+                    size,
+                    created,
+                    modified,
+                ));
+            }
+        }
+    }
+    let wide_size = |size: Option<u64>| size.is_some_and(|size| size >= u64::from(u32::MAX) - 1);
+    let wide_time =
+        |time: Option<i64>| time.is_some_and(|time| time < 0 || time >= i64::from(u32::MAX) - 1);
+    let wide = entries
+        .iter()
+        .filter(|entry| {
+            wide_size(entry.size) || wide_time(entry.created) || wide_time(entry.modified)
+        })
+        .count();
+    let mut index = SearchIndex::new(entries.clone());
+    let check = |index: &SearchIndex| {
+        for entry in &entries[1..] {
+            assert_eq!(index.record(&entry.path).as_ref(), Some(entry));
+        }
+        assert_eq!(index.wide.len(), wide, "only the values that do not fit");
+        assert_wide_values_follow_cells(index);
+    };
+    check(&index);
+    let moved = index.slot_of(&entries[1].path);
+    index.remove_records(&["C:\\first.txt".to_owned()]);
+    index.compact();
+    assert_ne!(
+        index.slot_of(&entries[1].path),
+        moved,
+        "compaction renumbered"
+    );
+    check(&index);
+    let mut listed: Vec<Entry> = index.active_entries().collect();
+    listed.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut expected = entries[1..].to_vec();
+    expected.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(listed, expected);
+}
+
+#[test]
+fn size_and_date_filters_read_wide_values() {
+    let in_2020 = Some(1_590_000_000);
+    let index = SearchIndex::new(vec![
+        sized("C:\\big.iso", Some(5 * GIB), in_2020, in_2020),
+        sized("C:\\old.txt", Some(10), Some(IN_1960), None),
+        sized("C:\\future.txt", Some(1), None, Some(IN_2200)),
+        sized("C:\\unknown.txt", None, None, None),
+        sized("C:\\small.txt", Some(100), in_2020, in_2020),
+    ]);
+    let size = |value: &str| SearchRequest {
+        size: Some(value.into()),
+        ..Default::default()
+    };
+    let created = |value: &str| SearchRequest {
+        created: Some(value.into()),
+        ..Default::default()
+    };
+    let modified = |value: &str| SearchRequest {
+        modified: Some(value.into()),
+        ..Default::default()
+    };
+    assert_eq!(filtered(&index, size(">4GiB")), ["C:\\big.iso"]);
+    assert_eq!(
+        filtered(&index, size("<1KiB")),
+        ["C:\\future.txt", "C:\\old.txt", "C:\\small.txt"]
+    );
+    assert_eq!(filtered(&index, created("<1970-01-01")), ["C:\\old.txt"]);
+    assert_eq!(
+        filtered(&index, created(">=1950-01-01")),
+        ["C:\\big.iso", "C:\\old.txt", "C:\\small.txt"]
+    );
+    assert_eq!(
+        filtered(&index, modified(">=2100-01-01")),
+        ["C:\\future.txt"]
+    );
+    assert_eq!(
+        filtered(&index, modified("<2100-01-01")),
+        ["C:\\big.iso", "C:\\small.txt"]
+    );
+}
+
+#[test]
+fn a_wide_modification_time_still_earns_the_recency_bonus() {
+    let index = SearchIndex::new(vec![
+        sized("C:\\a\\plan.txt", Some(1), None, None),
+        sized("C:\\b\\plan.txt", Some(1), None, Some(IN_2200)),
+    ]);
+    let request = SearchRequest {
+        query: Some("plan".into()),
+        rank: true,
+        limit: Some(1),
+        ..Default::default()
+    };
+    let found: Vec<String> = index
+        .search(&request)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    assert_eq!(found, ["C:\\b\\plan.txt"]);
+}
+
+#[test]
+fn wide_values_follow_their_record_through_overwrites_renames_and_compaction() {
+    let mut index = SearchIndex::default();
+    let volume = index.add_volume("C:\\", 5);
+    index.add_name(volume, 10, 5, "first.txt", true);
+    index.add_name(volume, 11, 5, "big.bin", true);
+    index.apply_changes(
+        vec![
+            record("C:\\first.txt"),
+            sized("C:\\big.bin", Some(5 * GIB), None, None),
+        ],
+        &[],
+    );
+    let slot = index.slot_of("C:\\big.bin");
+    for size in [5 * GIB, 100, 6 * GIB] {
+        index.apply_changes(vec![sized("C:\\big.bin", Some(size), None, None)], &[]);
+        assert_eq!(index.slot_of("C:\\big.bin"), slot, "overwritten in place");
+        assert_eq!(index.record("C:\\big.bin").unwrap().size, Some(size));
+        assert_eq!(index.wide.len(), usize::from(size > GIB));
+        assert_wide_values_follow_cells(&index);
+    }
+
+    assert!(index.set_name(volume, 11, 5, "huge.bin", true));
+    let respelled = index.slot_of("C:\\huge.bin");
+    assert_ne!(respelled, slot, "a new slot for the new name");
+    assert_eq!(index.record("C:\\huge.bin").unwrap().size, Some(6 * GIB));
+    assert_wide_values_follow_cells(&index);
+
+    index.remove_records(&["C:\\first.txt".to_owned()]);
+    index.compact();
+    let compacted = index.slot_of("C:\\huge.bin");
+    assert_ne!(compacted, respelled, "compaction renumbered");
+    assert_eq!(
+        index.wide.keys().copied().collect::<Vec<_>>(),
+        [compacted.unwrap()]
+    );
+    assert_eq!(index.record("C:\\huge.bin").unwrap().size, Some(6 * GIB));
+
+    index.remove_records(&["C:\\huge.bin".to_owned()]);
+    assert!(index.wide.is_empty());
+    index.apply_changes(
+        vec![
+            sized("C:\\dir\\a.bin", Some(5 * GIB), None, None),
+            sized("C:\\dir\\b.txt", Some(1), Some(IN_1960), None),
+        ],
+        &[],
+    );
+    assert_eq!(index.wide.len(), 2);
+    index.delete_subtree("C:\\dir");
+    assert!(index.wide.is_empty());
+    assert_wide_values_follow_cells(&index);
+}
+
 fn settle(index: &mut SearchIndex) {
     assert_keys_follow_names(index);
     index.compact();
@@ -457,10 +682,15 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
                 }
                 let is_dir = roll(3) == 0;
                 index.add_name(volume, next_file, parent, &name, true);
+                let size = if next_file.is_multiple_of(3) {
+                    5 * GIB
+                } else {
+                    1
+                };
                 index.apply_changes(
                     vec![Entry {
                         is_dir,
-                        ..record(&path)
+                        ..sized(&path, Some(size), None, None)
                     }],
                     &[],
                 );
@@ -534,6 +764,7 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
             _ => continue,
         }
         assert_keys_follow_names(&index);
+        assert_wide_values_follow_cells(&index);
         if index.garbage < garbage {
             compactions += 1;
         }
