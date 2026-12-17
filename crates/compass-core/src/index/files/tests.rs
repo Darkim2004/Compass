@@ -103,7 +103,8 @@ fn a_renamed_directory_takes_its_names_and_records_along() {
     );
     assert_eq!(
         paths(&index),
-        vec!["C:\\archive\\papers", "C:\\archive\\papers\\a.txt"]
+        vec!["C:\\archive\\papers\\a.txt", "C:\\archive\\papers"],
+        "a record whose name changes takes a new slot"
     );
     assert!(!index.contains_path("C:\\docs\\a.txt"));
     let request = SearchRequest {

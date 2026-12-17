@@ -60,6 +60,18 @@ impl Postings {
         widths
     }
 
+    pub(crate) fn renumber(&mut self, mut renumbered: impl FnMut(u32) -> Option<u32>) {
+        let mut kept = Self {
+            bytes: Vec::with_capacity(self.bytes.len()),
+            skips: Vec::with_capacity(self.skips.len()),
+            ..Self::default()
+        };
+        for id in self.iter().filter_map(&mut renumbered) {
+            kept.push(id);
+        }
+        *self = kept;
+    }
+
     pub(crate) fn shrink_to_fit(&mut self) {
         self.bytes.shrink_to_fit();
         self.skips.shrink_to_fit();
