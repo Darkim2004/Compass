@@ -1,4 +1,4 @@
-use super::{SearchIndex, DIRECTORY, NONE, UNKNOWN_SIZE, UNKNOWN_TIME};
+use super::{Cell, SearchIndex, Wide, DIRECTORY, NONE};
 use crate::filter::{AttributeFilter, DateFilter, NumericFilter};
 use crate::matcher::{extension_of, NameMatcher, Required, StemFilter};
 use crate::postings::Postings;
@@ -304,16 +304,23 @@ impl SearchIndex {
         {
             return None;
         }
-        if filters
-            .size
-            .is_some_and(|filter| slot.size == UNKNOWN_SIZE || !filter.matches(slot.size as f64))
-        {
+        if filters.size.is_some_and(|filter| {
+            !self
+                .decode(id, slot.size, |wide| wide.size)
+                .is_some_and(|size| filter.matches(size as f64))
+        }) {
             return None;
         }
-        let outside = |filter: Option<DateFilter>, time: i64| {
-            filter.is_some_and(|filter| time == UNKNOWN_TIME || !filter.matches(time))
+        let outside = |filter: Option<DateFilter>, cell: Cell, field: fn(&Wide) -> i64| {
+            filter.is_some_and(|filter| {
+                !self
+                    .decode(id, cell, field)
+                    .is_some_and(|time| filter.matches(time))
+            })
         };
-        if outside(filters.created, slot.created) || outside(filters.modified, slot.modified) {
+        if outside(filters.created, slot.created, |wide| wide.created)
+            || outside(filters.modified, slot.modified, |wide| wide.modified)
+        {
             return None;
         }
         if filters
@@ -363,7 +370,7 @@ impl SearchIndex {
             name,
             is_dir,
             attributes: slot.attributes,
-            modified: (slot.modified != UNKNOWN_TIME).then_some(slot.modified),
+            modified: self.decode(id, slot.modified, |wide| wide.modified),
             distance,
             parent: self.nodes[slot.node as usize].parent,
         };

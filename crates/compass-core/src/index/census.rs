@@ -1,4 +1,4 @@
-use super::{node_name, table_bytes, Node, SearchIndex, Slot, DEAD, NONE};
+use super::{node_name, table_bytes, Node, SearchIndex, Slot, Wide, DEAD, NONE};
 use crate::fold;
 use crate::postings::Postings;
 use crate::query::name_keys;
@@ -84,6 +84,7 @@ impl SearchIndex {
         let report = self.memory_report();
         let node = size_of::<Node>();
         let record = size_of::<Slot>() + size_of::<u32>();
+        let wide = self.wide.len() * size_of::<(u32, Wide)>();
         let pruned_nodes = self
             .nodes
             .iter()
@@ -113,8 +114,8 @@ impl SearchIndex {
                 allocated: report.node_structs,
             },
             slots: Usage {
-                live: Some(self.live * record),
-                occupied: self.slots.len() * record,
+                live: Some(self.live * record + wide),
+                occupied: self.slots.len() * record + wide,
                 allocated: report.slot_structs,
             },
             arena: Usage {
