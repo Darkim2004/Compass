@@ -57,8 +57,10 @@ is closed, and rebuilding the index does not reliably refresh them while it
 stays open ([BENCHMARKS.md](BENCHMARKS.md#files-held-open-while-written-2026-12-10)). The index stores each
 folder name once and rebuilds paths only for results, and it also serves as
 the namespace the change journal is followed in, so no name is kept twice. It
-needs about 180 bytes per entry, the namespace included: on a drive with
-510,000 files the service uses about 110 MiB of memory in all (see
+needs about 155 bytes per entry, the namespace included
+([BENCHMARKS.md](BENCHMARKS.md#narrower-record-slots-2026-12-17)); at 180
+bytes per entry, on a drive with 510,000 files, the service used about
+110 MiB of memory in all (see
 [BENCHMARKS.md](BENCHMARKS.md#one-index-for-searching-and-for-the-journal-differential-saves-2026-11-11)).
 
 The live NTFS check can be run from an administrator terminal on an NTFS

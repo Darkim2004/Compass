@@ -963,8 +963,9 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   losslessly.
 - **Clients collect all results in memory** before printing; framing streams
   the reply, but the CLI does not.
-- **Memory.** The index, the volume's namespace included, costs about 180
-  bytes per entry (87.2 MiB for 509,576 entries; the service idles at about
+- **Memory.** The index, the volume's namespace included, costs about 155
+  bytes per entry (78.6 MiB for 531,968 entries, measured in 2026-12; at 180
+  bytes per entry, 87.2 MiB for 509,576 entries, the service idled at about
   110 MiB private on that drive). The `VolumeTree` used to hold another 34.5
   MiB for 422,498 MFT records. The merge of the tree into the index
   (Everything keeps one structure keyed by file reference number) removed that

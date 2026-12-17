@@ -37,6 +37,58 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Narrower record slots (2026-12-17)
+
+Issue #184: a record slot keeps its size and two times in 32 bits each, with
+the values that do not fit in a side table keyed by slot, and shrinks from 32
+to 20 bytes. `main` at 346d844 and the change, back to back, on a copy of the
+dev set's store (1,354,729 records, written by `examples/walk_save.rs`), same
+machine (Ryzen 5 7600X, rustc 1.99.1, release build), two runs each. The
+store holds 14 values that do not fit, all sizes of 4 GiB or more; no time
+falls before 1970 or after 2106.
+
+| Dev set (1,354,729 records) | `main` | Narrower slots |
+| --- | ---: | ---: |
+| Record slots, with the stem signatures (`census`) | 46.51 MiB | 31.01 MiB |
+| Whole index (`memory_report`) | 179.24 MiB | 163.73 MiB |
+| Typing traces, all 1,970 searches, p50 / p95 (`typing_bench --db`) | 2.63 to 2.68 / 11.06 to 11.51 ms | 2.67 to 2.74 / 10.99 to 11.19 ms |
+| One-character searches, p50 | 8.13 to 8.22 ms | 7.54 to 7.61 ms |
+| Filter only, `size >1GiB` (48 hits), p50 | 4.14 to 4.24 ms | 4.11 to 4.18 ms |
+| Filter only, `created <2000-01-01` (52 hits), p50 | 3.85 to 3.91 ms | 4.19 to 4.32 ms |
+| Filter only, `modified >=2026-12-01` (163,266 hits), p50 | 66.9 to 68.5 ms | 68.5 to 69.3 ms |
+| `size >1MiB` and `modified >=2025-01-01` (23,933 hits), p50 | 14.2 to 15.0 ms | 13.2 to 14.0 ms |
+
+- **Memory:** 15.5 MiB less, 12 bytes a record (8.7% of the index); the side
+  table is 14 entries. On the test VM's drive, through the real NTFS pipeline
+  (`live_memory_breakdown`, the change only), the index with its namespace
+  and file-ID tables is 78.6 MiB for 531,968 entries: 155 bytes per entry,
+  against 168 in the census of 2026-12-15 below (526,081 entries).
+- **Searches:** broadly comparable, with small changes both ways. The typing
+  traces return the same results; their overall p50 is 0.04 to 0.06 ms
+  higher, their p95 0.5 ms lower in one run and 0.1 ms higher in the other,
+  and one-character queries are 7 to 8% faster. The filter-only passes were
+  timed by a scratch program calling `SearchIndex::search` over the loaded
+  store (not committed), and every pass returns the same number of results
+  in both builds. The combined size and
+  date pass is 0.9 to 1 ms faster, the size pass equal, and the
+  modification-date pass (163,266 results) 2.3 ms slower in one run and equal
+  in the other. The clear cost is a creation-date filter alone, 0.3 to 0.4 ms
+  (9%) slower over the 1.35M records; not worth another encoding or query
+  path. A first version read the slot again for each filtered value and was
+  0.5 ms slower on the size filter too; decoding from the slot `verify`
+  already holds removed that.
+- **Replay on a real volume:** on the test VM, the installed service watched
+  a folder of sparse files of 5 to 9 GiB, files of 4,294,967,293 and
+  4,294,967,294 bytes and files created in 1960 and modified in 2200. Files
+  were shrunk below 4 GiB, grown past it, renamed, re-dated and created,
+  first while it ran and then while it was stopped (resumed from the saved
+  index and replayed). After each round, every file's size and times equalled
+  the disk's, the size and date filters returned the expected files, and
+  the listing equalled the one after `compass index rebuild` in every size
+  and time. The listings differed only in the attributes of a file created
+  and made sparse in one journal batch; `main` gives the same difference
+  (issue #199).
+
 ## Postings renumbered in compaction (2026-12-17)
 
 Issue #196: compaction renumbers each posting list (decodes it, drops the
