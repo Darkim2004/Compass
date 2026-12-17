@@ -3,7 +3,7 @@ use super::{
     VolumeId, BACKSLASH, DEAD, DIRECTORY, MAX_DEPTH, NONE, NON_UNICODE, NO_FILE, ODD_NAME,
     TRAILING_BACKSLASH, TRAILING_SLASH, UNPLACED,
 };
-use crate::{Entry, FileName, NameVisitor};
+use crate::{fold_eq, Entry, FileName, NameVisitor};
 use anyhow::Result;
 use hashbrown::HashTable;
 use std::collections::HashMap;
@@ -516,6 +516,7 @@ impl SearchIndex {
         unicode: bool,
         volume: VolumeId,
     ) {
+        let name = clip(name);
         self.parent_cache = None;
         if new_parent == node || self.is_within(new_parent, node) {
             self.unplace(node);
@@ -523,6 +524,8 @@ impl SearchIndex {
         }
         let placed = self.nodes[node as usize].flags & UNPLACED == 0;
         let old_parent = self.nodes[node as usize].parent;
+        let own = self.nodes[node as usize].slot;
+        let respelled = !fold_eq(self.name_of(node), name);
         let occupant = self
             .find_child(new_parent, name)
             .filter(|&other| other != node);
@@ -560,6 +563,8 @@ impl SearchIndex {
         }
         if !self.has_path(node) {
             self.remove_under(vec![node]);
+        } else if respelled && own != NONE && self.nodes[node as usize].slot == own {
+            self.respell(own);
         }
     }
 

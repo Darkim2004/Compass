@@ -117,7 +117,7 @@ journal (see "Files known by ID" below).
 bytes per ID instead of 4, with a skip point every 64 IDs (byte offset and the
 preceding ID) so an intersection can seek through a long list instead of
 decoding it. IDs are only appended, in increasing order (removed slots stay
-listed until compaction rebuilds every list, and readers skip them), and a
+listed until compaction renumbers every list, and readers skip them), and a
 cursor's `seek` targets must not decrease between calls. The intersection stops
 consulting lists once at most `enough` candidates are left, so its result is
 then a superset, which callers that verify each candidate save work on.
@@ -129,7 +129,8 @@ use the separators of the first insertion. A path's trailing separator (`/`,
 `C:\`) is recorded in flags and trimmed before resolving, so the record's path
 is rebuilt as given; `/` itself becomes the empty top-level component, the
 parent of every absolute Unix path. A component longer than 65,535 bytes
-(`MAX_NAME`; no file system has names near it) is cut at a character boundary.
+(`MAX_NAME`; no file system has names near it) is cut at a character boundary,
+and its record is searched by the name as cut.
 
 **Updates.** `apply_changes(upserts, removed_paths)` first removes each path
 and its descendants, then inserts upserts. Removing a node without children
@@ -145,16 +146,36 @@ paths nest) and removes with `remove_records(paths)`: the records alone, so
 what is below a removed directory's record stays.
 Upserting an existing record whose folded name is unchanged
 (a metadata refresh, the common journal case) overwrites its slot in place;
-otherwise the old slot is freed and a new one appended. Freed slots stay listed
-in the postings and are skipped at query time. When the garbage (freed slots
+otherwise the old slot is freed and a new one appended. A slot's signature and
+keys are taken from the name it stores (`append_slot`), so a live slot is
+always listed under exactly the keys of its name: nothing changes the folded
+name of a live slot's record except through a new slot. That includes a move
+of the namespace (`set_name`, `place_file`; see below), which can rename a
+node holding a record. Freed slots stay listed in the postings and are skipped
+at query time. When the garbage (freed slots
 plus pruned nodes) is at least 256 and at least the number of live records,
 or when the name text that renames left behind (`name_garbage`) is at least
 1 MiB (`MIN_NAME_GARBAGE`) and half of all name text, `maybe_compact`
-renumbers the live nodes and slots in place and rebuilds the lookups,
+renumbers the live nodes and slots in place and rebuilds the child lookup,
 without copying records out as `Entry` values. Every live node is numbered
 before any is rewritten, because a node can precede its parent. The file-ID
 tables are rewritten to the new numbers without rehashing, since a file's hash
-does not depend on its node.
+does not depend on its node. The live slots keep their order, so each posting
+list is renumbered rather than rebuilt from the names: it is decoded, its freed
+slots dropped, the rest mapped through the table of old to new slot numbers and
+encoded again, still increasing (`Postings::renumber`, which reserves the old
+list's encoded length, enough for such a map); a list left empty is removed.
+The trigram table keeps its keys, so no name is folded and no key is looked
+up per record (the final trim may still resize the table, and the child
+lookup is rebuilt from the names as before). This is what makes the
+invariant above necessary, and the signatures are copied the same way. One
+list is rewritten at a time, and the old one is dropped before the next, so
+old and new lists never coexist in full; each keeps the old list's encoded
+length as its capacity until the compaction ends by trimming the index. The
+lists are renumbered first, so that the table of
+old to new slot numbers (4 bytes per old slot) is gone before the old and new
+vectors coexist; built later, it raised the peak of a compaction by its own
+size ([measurements](../BENCHMARKS.md#postings-renumbered-in-compaction-2026-12-17)).
 
 A scan ends by trimming the index to size (`shrink_to_fit`). A vector that is
 full then grows by an eighth rather than doubling, so the first insertion
@@ -203,7 +224,15 @@ The operations are methods of `SearchIndex`, all in `index/files.rs`:
   cannot have hard links) is renamed or moved by: the node itself moves, and
   everything below it, records included, follows at once, and a node already
   at the new place is merged into (children merged in turn, the record and file
-  ID of the moved node kept where the other has none). `remove_name` and
+  ID of the moved node kept where the other has none). If the move changes the
+  folded name of the moved node's own record (an odd name does not change),
+  the record takes a new slot keyed by the new name (`respell`), as an upsert
+  under another name would, so it is found by its new name at once and moves
+  to the end of the insertion order, the last tie-break of ranked results. A
+  move that keeps the folded name keeps the slot. Replay then clears and
+  indexes the moved directory's records again in the same batch, through the
+  usual flow, so the searches give the same results; the slot freed by the
+  move is one more unit of garbage. `remove_name` and
   `remove_file` forget one name or all of them; `names_of` (first known name
   first; a name whose directory is known only by path is left out),
   `has_name`, `name_count`, `knows_file` (a name, not merely being another

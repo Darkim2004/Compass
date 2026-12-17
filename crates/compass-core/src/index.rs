@@ -236,6 +236,11 @@ impl SearchIndex {
             }
             self.free_slot(existing);
         }
+        self.append_slot(slot, odd);
+        node
+    }
+
+    fn append_slot(&mut self, slot: Slot, odd: Option<Box<str>>) {
         let id = u32::try_from(self.slots.len())
             .ok()
             .filter(|&id| id != NONE)
@@ -243,17 +248,25 @@ impl SearchIndex {
         make_room(&mut self.slots, 1);
         make_room(&mut self.signatures, 1);
         self.slots.push(slot);
-        self.nodes[node as usize].slot = id;
+        self.nodes[slot.node as usize].slot = id;
         self.live += 1;
-        let folded = fold(odd.as_deref().unwrap_or(last));
-        self.signatures.push(stem_signature(&folded));
         if let Some(odd) = odd {
             self.odd_names.insert(id, odd);
         }
+        let folded = fold(self.entry_name(id));
+        self.signatures.push(stem_signature(&folded));
         for gram in name_keys(&folded) {
             self.trigrams.entry(gram).or_default().push(id);
         }
-        node
+    }
+
+    fn respell(&mut self, slot: u32) {
+        let record = self.slots[slot as usize];
+        if self.nodes[record.node as usize].flags & ODD_NAME != 0 {
+            return;
+        }
+        self.free_slot(slot);
+        self.append_slot(record, None);
     }
 
     pub fn apply_changes(&mut self, upserts: Vec<Entry>, removed_paths: &[String]) {
@@ -697,6 +710,8 @@ impl SearchIndex {
     }
 
     fn compact(&mut self) {
+        // First, so that its slot table is gone before the new vectors coexist with the old.
+        self.renumber_postings();
         let mut renumbered = vec![NONE; self.nodes.len()];
         let mut live = 0u32;
         for (old, node) in self.nodes.iter().enumerate() {
@@ -765,13 +780,26 @@ impl SearchIndex {
                 self.key(id);
             }
         }
-        self.trigrams = HashMap::new();
-        for id in 0..self.slots.len() as u32 {
-            for gram in name_keys(&fold(self.entry_name(id))) {
-                self.trigrams.entry(gram).or_default().push(id);
-            }
-        }
         self.shrink_to_fit();
+    }
+
+    fn renumber_postings(&mut self) {
+        let mut live = 0u32;
+        let slot_ids: Vec<u32> = self
+            .slots
+            .iter()
+            .map(|slot| match slot.node {
+                NONE => NONE,
+                _ => {
+                    live += 1;
+                    live - 1
+                }
+            })
+            .collect();
+        self.trigrams.retain(|_, postings| {
+            postings.renumber(|old| Some(slot_ids[old as usize]).filter(|&id| id != NONE));
+            postings.len() > 0
+        });
     }
 }
 

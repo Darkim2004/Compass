@@ -46,6 +46,34 @@ fn seeking_jumps_blocks_and_finds_the_next_id() {
 }
 
 #[test]
+fn renumbering_drops_ids_maps_the_rest_and_keeps_the_skips_right() {
+    let ids: Vec<u32> = (0..1_000)
+        .map(|i| i * 3 + 7)
+        .chain([20_000, 3_000_000, u32::MAX - 1])
+        .collect();
+    let even: Vec<u32> = ids.iter().copied().filter(|id| id % 2 == 0).collect();
+    let mut wide = list(&ids);
+    wide.renumber(|id| (id % 2 == 0).then_some(id));
+    assert_eq!(wide.iter().collect::<Vec<_>>(), even);
+
+    let mut dense = list(&ids);
+    dense.renumber(|id| even.binary_search(&id).ok().map(|rank| rank as u32));
+    let ranks: Vec<u32> = (0..even.len() as u32).collect();
+    assert_eq!(dense.iter().collect::<Vec<_>>(), ranks);
+    assert_eq!(dense.len(), ranks.len());
+    assert_eq!(dense.skips.len(), (ranks.len() - 1) / BLOCK as usize);
+    let mut cursor = dense.iter();
+    for target in [0, 63, 64, 65, 300, 502, 503] {
+        let expected = ranks.iter().copied().find(|&rank| rank >= target);
+        assert_eq!(cursor.seek(target), expected, "seek({target})");
+    }
+
+    dense.renumber(|_| None);
+    assert_eq!((dense.len(), dense.used_bytes()), (0, 0));
+    assert_eq!(dense.iter().next(), None);
+}
+
+#[test]
 fn intersection_keeps_ids_present_in_every_list() {
     let a = list(&[1, 3, 5, 7, 9, 200]);
     let b = list(&[3, 4, 5, 200, 300]);
