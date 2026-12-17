@@ -37,6 +37,50 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Postings renumbered in compaction (2026-12-17)
+
+Issue #196: compaction renumbers each posting list (decodes it, drops the
+freed slots, maps the rest to their new numbers and encodes it again) instead
+of rebuilding every list from the names, and a namespace move that changes a
+record's folded name gives the record a new slot, so that renumbering gives
+the lists a rebuild would. Measured with the churn benchmark of the next
+section, unchanged: `main` at ca994da and the change, back to back, on the
+same two bases and machine (Ryzen 5 7600X, rustc 1.99.1, release build). Each
+cell is the range over the workload's 3 compactions; the heap in MiB, with
+the ratio to the trimmed base:
+
+| Dev set (1,354,729 records) | Rebuild | Cache | Saves |
+| --- | ---: | ---: | ---: |
+| Compaction, rebuilt from the names | 1,142 to 1,176 ms | 1,156 to 1,168 ms | 1,132 to 1,191 ms |
+| Compaction, renumbered | 268 to 290 ms | 275 to 276 ms | 247 to 252 ms |
+| Highest during a compaction, rebuilt | 471.2 (2.40x) | 449.1 (2.30x) | 432.5 (2.22x) |
+| Highest during a compaction, renumbered | 444.6 (2.27x) | 426.8 (2.19x) | 424.9 (2.18x) |
+
+| Generated (1,000,000 records) | Rebuild | Cache | Saves |
+| --- | ---: | ---: | ---: |
+| Compaction, rebuilt from the names | 453 to 470 ms | 481 to 488 ms | 471 to 476 ms |
+| Compaction, renumbered | 122 to 129 ms | 128 ms | 110 to 119 ms |
+| Highest during a compaction, rebuilt | 304.1 (2.55x) | 286.8 (2.42x) | 286.0 (2.43x) |
+| Highest during a compaction, renumbered | 286.8 (2.40x) | 278.6 (2.35x) | 276.7 (2.35x) |
+
+- **The pause:** about 880 ms shorter on the dev set (76%) and 350 ms on
+  the generated base (74%). The timing run of the next section put the
+  other phases of a dev-set compaction at about 130 ms; the renumbering
+  itself was not timed.
+- **Memory:** after each compaction the two builds hold the same records,
+  slots, nodes, trigram keys and heap. The base and the highest heap after a
+  batch are those of the next section's tables. The other batches' p50 and
+  p99 differ by at most 0.13 ms between the two builds, and the slowest of
+  them by at most 1 ms. The peak during a compaction is 8 to 27 MiB lower.
+  Which step sets either peak was not measured. A first ordering, which
+  built the table of old to new slot numbers (4 bytes per old slot) while the
+  old and new vectors coexisted, paused as long but peaked 6 to 8 MiB above
+  the rebuild, so the table is built and dropped first.
+- **Not measured:** namespace moves (no workload moves a folder; each moved
+  folder with a record now leaves one more freed slot), compactions set off
+  by name garbage, and an in-place rewrite of the lists' bytes, which would
+  save one allocation per list.
+
 ## Index churn (2026-12-17)
 
 Issue #188: how much memory the index holds under sustained churn, and how
@@ -129,7 +173,8 @@ What the figures show, for these workloads:
   for it. Almost all of it is the postings rebuild, which folds
   every name again, although compaction keeps the slots in order.
   Renumbering the postings instead is left to a follow-up, which has to
-  show that the result is the same and measure the time saved.
+  show that the result is the same and measure the time saved (done since:
+  see [Postings renumbered in compaction](#postings-renumbered-in-compaction-2026-12-17)).
 - **Growth by an eighth:** no cap was compared. The slowest batch without a
   compaction, which includes the reallocations of the large vectors, took
   14.7 ms, so nothing here asks for one.
