@@ -37,6 +37,113 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Index churn (2026-12-17)
+
+Issue #188: how much memory the index holds under sustained churn, and how
+often and for how long compaction holds the write lock. The ignored test
+`crates/compass-core/tests/churn.rs`
+([DEVELOPMENT.md](../DEVELOPMENT.md#ignored-manual-tests)) drives an index
+the way journal replay does: for each record the namespace call
+(`add_name`, `remove_file`, `remove_name`), and for each batch of 1,000
+records one `apply_changes`, with the batch's upserts merged by path
+identity as the service's delta merges them (a removal cancels an upsert
+queued for the same path). The index is registered as a volume, and every
+record has a file ID. The heap is the bytes requested above a baseline,
+counted by a global allocator in the test binary (a reallocation counts its
+net change), so allocator overhead is left out. It covers the whole
+process, the batch's own records included. A batch whose heap falls by more
+than 4 MiB is taken as a compaction, and its time is that of the whole
+`apply_changes` call. On the two runs published here, a temporary marker at
+the entry of `compact` (not committed) agreed with this rule: 9 compactions
+on each base, each in the batch the rule flagged.
+
+Each workload starts from a fresh base, trimmed as a scan leaves it, with a
+cohort of 50,000 files. It runs until 3 compactions, and the rebuild then
+finishes the cycle under way:
+
+- **Rebuild:** a build tree of 500 folders of 100 files with hashed names,
+  deleted (the files, then their folders) and created again with the same
+  names.
+- **Cache:** a folder of 50,000 files with unique 16-hex-digit names. Each
+  step creates one file and deletes the oldest.
+- **Saves:** 50,000 documents in 100 folders. Each save creates
+  `name.tmp`, deletes the document and renames the temporary file over it.
+  A save is 4 records, so a batch of 1,000 never splits one.
+
+Two bases: generated (1,000,000 records in folders of 20 files, named from
+16 words and 8 extensions, so at most 5,288 trigram keys), and the
+development machine's usual set (1,354,729 records saved by
+`examples/walk_save.rs`: real names with synthetic file IDs, 50,820 trigram
+keys). Ryzen 5 7600X, 32 GB, rustc 1.99.1, release build, the two bases
+back to back. An earlier run of each, which counted a reallocation's old
+and new sizes together, gave the same heap figures and times within 3%.
+Heap in MiB, with the ratio to the base:
+
+| Dev set | Rebuild | Cache | Saves |
+| --- | ---: | ---: | ---: |
+| Records replayed | 4.14 M | 4.22 M | 8.43 M |
+| Records between compactions | 1.34 to 1.40 M | 1.41 M | 2.81 M |
+| Base, trimmed | 196.1 | 195.3 | 194.6 |
+| Highest after a batch | 323.7 (1.65x) | 305.1 (1.56x) | 285.7 (1.47x) |
+| Highest during a compaction | 471.2 (2.40x) | 449.1 (2.30x) | 432.5 (2.22x) |
+| Compaction | 1,115 to 1,160 ms | 1,136 to 1,144 ms | 1,129 to 1,159 ms |
+| Other batches, p50 / p99 / max | 0.90 / 1.59 / 14.7 ms | 0.57 / 0.86 / 11.6 ms | 0.27 / 0.36 / 8.8 ms |
+
+| Generated | Rebuild | Cache | Saves |
+| --- | ---: | ---: | ---: |
+| Base, trimmed | 119.4 | 118.6 | 117.5 |
+| Highest after a batch | 209.1 (1.75x) | 191.7 (1.62x) | 188.8 (1.61x) |
+| Highest during a compaction | 304.1 (2.55x) | 286.8 (2.42x) | 286.0 (2.43x) |
+| Compaction | 441 to 444 ms | 470 to 475 ms | 464 to 472 ms |
+| Other batches, p50 / p99 / max | 0.92 / 1.63 / 12.2 ms | 0.53 / 0.82 / 6.5 ms | 0.25 / 0.37 / 9.4 ms |
+
+- **When compaction runs:** when the garbage (freed slots plus pruned
+  nodes) reaches the number of live records. A replaced file leaves one of
+  each, so compaction runs after about half as many replaced files as there
+  are records: about 700,000 on the dev set.
+- **Where the time goes:** in one earlier run with timing added to
+  `compact` (not committed), the dev set's rebuild spent 1.00 to 1.03 s of
+  its 1.12 to 1.16 s rebuilding the postings from the names. The other
+  phases were renumbering nodes and names (18 ms), slots and file IDs
+  (25 ms), the child lookup (57 to 68 ms) and trimming (17 to 19 ms).
+- **One `remove_under` pass:** the test also removes, 5 times, a folder of
+  1,011 records while its children are still listed, so `apply_changes`
+  makes its pass over every node. The call took 3.6 to 3.8 ms over 1.36 M
+  nodes and 2.4 to 2.5 ms over 1.0 M. The children keep their file IDs, so
+  their nodes stay, and about 5,000 nodes accumulate over the 5 runs.
+
+What the figures show, for these workloads:
+
+- **Memory:** between compactions the heap reaches 1.5 to 1.65 times the
+  trimmed index (1.6 to 1.75 times on the generated base), not twice.
+  During a compaction it reaches 2.2 to 2.4 times for about a second. Which
+  step sets that peak was not measured.
+- **Thresholds:** unchanged. The phases whose work grows with the garbage
+  (renumbering nodes, names and slots, about 45 ms) are a small share of
+  the pause; the postings rebuild over the live records takes about 1.0 s.
+  A lower ratio of garbage to live records would lower the high point
+  between compactions, but would bring pauses of about the same length more
+  often. The name-garbage threshold was not exercised.
+- **The pause:** `apply_changes` takes 1.15 s on 1.4 M records, and holds
+  the write lock throughout, so a search, which needs the read lock, waits
+  for it. Almost all of it is the postings rebuild, which folds
+  every name again, although compaction keeps the slots in order.
+  Renumbering the postings instead is left to a follow-up, which has to
+  show that the result is the same and measure the time saved.
+- **Growth by an eighth:** no cap was compared. The slowest batch without a
+  compaction, which includes the reallocations of the large vectors, took
+  14.7 ms, so nothing here asks for one.
+- **Lazy subtree invalidation:** the pass above is the cost it would
+  address in this case. Moving a directory (the namespace move, then
+  clearing its records) was not measured.
+
+Not measured: compactions set off by name garbage (no workload respells a
+name in place or moves a directory); how long the service holds the lock
+beyond `apply_changes`, and how long readers wait; allocator overhead and
+process memory; the record stream of a real journal (the test reproduces
+the index calls replay makes, not their mix). Three compactions per
+workload are a sample, not a tail.
+
 ## Name repetition and memory per part (2026-12-15)
 
 Issue #180: how often names repeat in the index and where its memory goes,
