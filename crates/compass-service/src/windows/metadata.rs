@@ -2,7 +2,7 @@ use compass_core::Entry;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(super) fn entry_from_path(path: &Path, name: &str, attributes: u32) -> std::io::Result<Entry> {
+pub(super) fn entry_from_path(path: &Path, name: &str) -> std::io::Result<Entry> {
     use std::os::windows::fs::MetadataExt;
     let metadata = std::fs::symlink_metadata(path)?;
     let is_dir = metadata.is_dir();
@@ -13,11 +13,7 @@ pub(super) fn entry_from_path(path: &Path, name: &str, attributes: u32) -> std::
         created: metadata.created().ok().and_then(system_time_seconds),
         modified: metadata.modified().ok().and_then(system_time_seconds),
         is_dir,
-        attributes: if attributes == 0 {
-            metadata.file_attributes()
-        } else {
-            attributes
-        },
+        attributes: metadata.file_attributes(),
     })
 }
 

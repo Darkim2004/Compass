@@ -83,7 +83,9 @@ replay.
   with a rebuilt one on a real volume
   ([checklist](DEVELOPMENT.md#8-checklists-for-common-changes)).
 - Where a moved directory came from comes from the rename's old-name record,
-  never from its ID. USN timestamps are never file times. Only journal read
+  never from its ID. USN timestamps are never file times, and an indexed
+  entry's attributes come from the same read as its size and times, never
+  from a record. Only journal read
   failures force a rescan, of that volume. Vanished files are silent removals.
 - Recovery is per volume (issue #93): each volume resumes, fails and is
   rescanned on its own, and a scan of some volumes keeps the others as they

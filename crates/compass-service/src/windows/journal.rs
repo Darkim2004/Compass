@@ -392,7 +392,7 @@ fn refresh_links(
             delta.remove(&path);
             continue;
         }
-        match entry_from_path(&path, &link.name, change.file_attributes) {
+        match entry_from_path(&path, &link.name) {
             Ok(entry) => delta.upsert(entry),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 delta.remove(&path);
@@ -502,7 +502,7 @@ fn apply_directory_change(
     if !read_files.insert(id) && !entered {
         return;
     }
-    match entry_from_path(&path, &change.name, change.file_attributes) {
+    match entry_from_path(&path, &change.name) {
         Ok(entry) => {
             let is_dir = entry.is_dir;
             if is_dir {
