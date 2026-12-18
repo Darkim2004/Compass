@@ -679,7 +679,13 @@ volume into a new index that already holds the volume's records
 placed are kept, since nothing about the volume changed). An earlier `usn-cursors.json` file is
 no longer written; a leftover one is deleted at start.
 
-**`metadata.rs`**: `entry_from_path` stats a single path into an `Entry`
-(attributes from the journal record when known, otherwise from metadata).
+**`metadata.rs`**: `entry_from_path` stats a single path into an `Entry`.
+The entry's attributes come from the same read as its size and times, never
+from the journal record: replay reads metadata after the buffer's records
+were written, and even the last record can carry older attributes (issue
+#199: a file created and then made sparse or hidden in one buffer kept its
+creation attributes). A record's `DIRECTORY` bit still decides which
+branch handles it. A rebuild takes attributes from file-system queries too
+(the listing, or the file's own record), not from the journal.
 
 Part of [compass-service](README.md); back to the overview: [ARCHITECTURE.md](../../ARCHITECTURE.md)

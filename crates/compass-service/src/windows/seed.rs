@@ -958,7 +958,7 @@ fn seed_volume(
         if scope.cancelled() {
             return false;
         }
-        match entry_from_path(Path::new(&entry.path), &entry.name, 0) {
+        match entry_from_path(Path::new(&entry.path), &entry.name) {
             Ok(enriched) => write_index(&seed.index).insert(enriched),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {

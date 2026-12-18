@@ -1096,6 +1096,68 @@ fn repeated_records_in_one_buffer_read_metadata_once() {
 }
 
 #[test]
+fn attributes_come_from_the_read_not_from_the_records_of_the_buffer() {
+    use std::os::windows::fs::MetadataExt;
+    let temp = TempDir::new();
+    let folder = temp.0.join("folder");
+    let document = temp.0.join("document.txt");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&document, "x").unwrap();
+    let paths = [folder, document];
+    let originals: Vec<std::fs::Permissions> = paths
+        .iter()
+        .map(|path| {
+            let original = std::fs::metadata(path).unwrap().permissions();
+            let mut read_only = original.clone();
+            read_only.set_readonly(true);
+            std::fs::set_permissions(path, read_only).unwrap();
+            original
+        })
+        .collect();
+    let on_disk: Vec<u32> = paths
+        .iter()
+        .map(|path| std::fs::symlink_metadata(path).unwrap().file_attributes())
+        .collect();
+    let carrying = |mut record: UsnChange, attributes: u32| {
+        record.file_attributes = attributes;
+        record
+    };
+    let mut journal = journal_at(&temp.0);
+    let delta = apply_all(
+        &mut journal,
+        std::slice::from_ref(&temp.0),
+        &[
+            directory(60, ROOT_ID, "folder", usn_reason::FILE_CREATE),
+            carrying(
+                directory(60, ROOT_ID, "folder", usn_reason::BASIC_INFO_CHANGE),
+                attribute::DIRECTORY | attribute::HIDDEN,
+            ),
+            carrying(
+                file(61, ROOT_ID, "document.txt", usn_reason::FILE_CREATE),
+                attribute::ARCHIVE,
+            ),
+            carrying(
+                file(61, ROOT_ID, "document.txt", usn_reason::BASIC_INFO_CHANGE),
+                attribute::ARCHIVE | attribute::HIDDEN,
+            ),
+        ],
+    );
+    for (path, original) in paths.iter().zip(originals) {
+        std::fs::set_permissions(path, original).unwrap();
+    }
+    let parts = delta.finish();
+    for (path, attributes) in paths.iter().zip(on_disk) {
+        assert_ne!(attributes & attribute::READONLY, 0, "{}", path.display());
+        assert_eq!(
+            upsert_at(&parts, path).map(|entry| entry.attributes),
+            Some(attributes),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+#[test]
 fn the_records_of_a_moved_directory_follow_it_and_are_indexed_afresh() {
     use crate::test_support::entry;
     use crate::windows::state::{FullScan, State};
@@ -1281,7 +1343,7 @@ fn upsert_at<'a>(parts: &'a crate::windows::delta::DeltaParts, path: &Path) -> O
 }
 
 fn modified(path: &Path) -> Option<i64> {
-    crate::windows::metadata::entry_from_path(path, "", 0)
+    crate::windows::metadata::entry_from_path(path, "")
         .unwrap()
         .modified
 }
