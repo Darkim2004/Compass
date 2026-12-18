@@ -91,7 +91,8 @@ fn every_posting_and_allocated_byte_is_accounted_for() {
         (lists, postings),
         (report.trigram_count, report.trigram_postings)
     );
-    assert_eq!(census.widths.iter().sum::<usize>(), report.trigram_postings);
+    let list_bytes: usize = census.lengths.iter().map(|lists| lists.bytes).sum();
+    assert_eq!(census.layout.bytes(), list_bytes);
     assert_eq!(
         census.live_postings + census.dead_postings,
         report.trigram_postings
@@ -123,7 +124,7 @@ fn list_lengths_fall_in_powers_of_four() {
 #[test]
 fn an_empty_index_has_a_census() {
     let text = SearchIndex::default().census().to_string();
-    assert!(text.contains("delta widths"), "{text}");
+    assert!(text.contains("packed blocks"), "{text}");
 }
 
 #[test]

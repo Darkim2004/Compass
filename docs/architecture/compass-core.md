@@ -95,7 +95,7 @@ it holds, and full paths are rebuilt only for the records a search returns.
 This is the design Everything uses. It replaced an earlier layout that kept
 every full path twice (once as text, once as a folded `BTreeMap` key), every
 name twice more, and uncompressed postings: about 850 bytes per entry, against
-about 155 now, with each volume's namespace included.
+about 143 now, with each volume's namespace included.
 
 The same tree also serves as the namespace of each NTFS volume, so that the
 service does not keep a second copy of every file name to follow the change
@@ -114,10 +114,33 @@ journal (see "Files known by ID" below).
 | `trigrams: HashMap<key, Postings>` | Every distinct 3-character window of each folded name, packed into a `u64` (21 bits per character), mapped to the slots containing it; and, under keys with bit 63 set (`query::name_keys`), the first and the last character of each folded name and whether its extension is an application's (`.exe`, `.lnk`, `.appref-ms`, the name alone, directories included). |
 | `parent_cache` | The parent text and node of the last insertion. Scans insert directory by directory, so most insertions resolve only their last component. |
 
-`Postings` stores increasing slot IDs as variable-length deltas, about 1.5
-bytes per ID instead of 4, with a skip point every 64 IDs (byte offset and the
-preceding ID) so an intersection can seek through a long list instead of
-decoding it. IDs are only appended, in increasing order (removed slots stay
+`Postings` stores increasing slot IDs in blocks of 64, as a patched frame of
+reference (the layout the literature calls OptPFD). Each ID is kept as its
+gap from the one before, less one, so a run of consecutive IDs is all zeros.
+A full block is a width byte, an exception count, the low bits of its 64 gaps
+packed at that width, and, for each gap wider than that, its position and its
+high bits as a variable-length integer. The width is the one that makes the
+block shortest, found exactly from a histogram of the gaps' bit lengths; a
+block whose 64 stored gaps are zero takes its two header bytes. Until a
+list's last block
+holds 64 IDs, its gaps stay variable-length integers: an append writes one,
+and the append that fills the block packs it, so a list is readable after
+every append. Each block after the first has a skip point (its byte offset
+and the preceding ID) so an intersection can seek through a long list instead
+of decoding it. A cursor decodes one block at a time into a buffer of IDs; a
+seek whose target lies in the decoded block skips the skip points, a block of
+width 0 without exceptions is counted out without unpacking, and reading a
+whole list
+(the shortest one of an intersection, the fuzzy overlap counts) goes through
+`Iterator::fold`, a block at a time. On the dev set this is 0.9 bytes per ID,
+skip points included, against 1.3 as variable-length gaps
+([measurements](../BENCHMARKS.md#posting-lists-in-patched-blocks-2026-12-18)).
+User decisions (2026-12-18): blocks of 128 were to be kept only if search
+latency held; they save 5% more of the postings, but a long fuzzy query
+measured 4 to 6% slower than with variable-length gaps, against 0 to 3% for
+blocks of 64, so blocks are 64. No block falls back to variable-length gaps,
+which would have saved 0.2 to 0.3% of the index for a second block format.
+IDs are only appended, in increasing order (removed slots stay
 listed until compaction renumbers every list, and readers skip them), and a
 cursor's `seek` targets must not decrease between calls. The intersection stops
 consulting lists once at most `enough` candidates are left, so its result is
@@ -168,8 +191,10 @@ tables are rewritten to the new numbers without rehashing, since a file's hash
 does not depend on its node. The live slots keep their order, so each posting
 list is renumbered rather than rebuilt from the names: it is decoded, its freed
 slots dropped, the rest mapped through the table of old to new slot numbers and
-encoded again, still increasing (`Postings::renumber`, which reserves the old
-list's encoded length, enough for such a map); a list left empty is removed.
+encoded again, still increasing (`Postings::renumber`, which packs each block
+as soon as it holds 64 IDs and reserves the old list's encoded length; the
+blocks are cut anew, so a list that loses IDs can come out longer, when a
+packed block becomes an unpacked last block); a list left empty is removed.
 The trigram table keeps its keys, so no name is folded and no key is looked
 up per record (the final trim may still resize the table, and the child
 lookup is rebuilt from the names as before). This is what makes the
@@ -196,8 +221,9 @@ the vectors and lists hold including freed slots, pruned nodes and
 unreferenced name text, and what is allocated; how often names repeat, both in
 the arena (one per live node, a namespace-only node included) and among the
 searchable names (one per live slot, odd names included), exactly and folded;
-how many postings point at freed slots; the postings' list lengths and delta
-widths; and two counts for the redesigns of issue #178: the size of a hash
+how many postings point at freed slots; the postings' list lengths and
+layout (header, packed, exception, last-block and skip bytes, and blocks by
+width); and two counts for the redesigns of issue #178: the size of a hash
 table of the arena's distinct spellings, and the postings that one ID per
 distinct folded name would need. `memory_report` and `census` estimate a hash
 table's buckets from its capacity, which hashbrown lowers when removals leave

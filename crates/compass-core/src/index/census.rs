@@ -1,6 +1,6 @@
 use super::{node_name, table_bytes, Node, SearchIndex, Slot, Wide, DEAD, NONE};
 use crate::fold;
-use crate::postings::Postings;
+use crate::postings::{Layout, Postings};
 use crate::query::name_keys;
 use std::collections::HashSet;
 use std::fmt;
@@ -76,7 +76,7 @@ pub struct Census {
     dead_postings: usize,
     name_level_postings: usize,
     lengths: [Lists; LENGTH_BUCKETS],
-    widths: [usize; 5],
+    layout: Layout,
 }
 
 impl SearchIndex {
@@ -159,9 +159,7 @@ impl SearchIndex {
             lists.lists += 1;
             lists.postings += postings.len();
             lists.bytes += bytes;
-            for (total, count) in census.widths.iter_mut().zip(postings.delta_widths()) {
-                *total += count;
-            }
+            census.layout.add(&postings.layout());
             let live = postings
                 .iter()
                 .filter(|&slot| self.slots[slot as usize].node != NONE)
@@ -282,22 +280,30 @@ impl fmt::Display for Census {
                 mib(lists.bytes)
             )?;
         }
-        let deltas: usize = self.widths.iter().sum();
-        let delta_bytes: usize = (1..)
-            .zip(self.widths)
-            .map(|(width, count)| width * count)
-            .sum();
-        let list_bytes: usize = self.lengths.iter().map(|lists| lists.bytes).sum();
-        write!(out, "delta widths:")?;
-        for (width, count) in (1..).zip(self.widths) {
-            write!(out, " {width} byte {:.1}%", percent(count, deltas))?;
-        }
+        let layout = &self.layout;
+        let blocks: usize = layout.widths.iter().sum();
         writeln!(
             out,
-            "; deltas {:.2} MiB, skip points {:.2} MiB",
-            mib(delta_bytes),
-            mib(list_bytes - delta_bytes)
-        )
+            "posting bytes {:.2} MiB: headers {:.2} MiB, packed gaps {:.2} MiB, exceptions \
+             {:.2} MiB, unpacked tails {:.2} MiB, skip points {:.2} MiB",
+            mib(layout.bytes()),
+            mib(layout.header_bytes),
+            mib(layout.packed_bytes),
+            mib(layout.exception_bytes),
+            mib(layout.tail_bytes),
+            mib(layout.skip_bytes)
+        )?;
+        write!(
+            out,
+            "packed blocks: {blocks}, {} exceptions; by width:",
+            layout.exceptions
+        )?;
+        for (width, &count) in layout.widths.iter().enumerate() {
+            if count > 0 {
+                write!(out, " {width}:{:.1}%", percent(count, blocks))?;
+            }
+        }
+        writeln!(out)
     }
 }
 
