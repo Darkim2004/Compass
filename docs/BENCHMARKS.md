@@ -37,6 +37,117 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Posting lists in patched blocks (2026-12-18)
+
+Issue #183: each posting list keeps its IDs in blocks of 64, packed at the
+width that makes the block shortest, with the wider gaps as exceptions
+(patched frame of reference; [the layout](architecture/compass-core.md#searchindex-indexrs-postingsrs)),
+instead of one variable-length integer per ID. `main` at 3cf2915 and the
+change, back to back, on a copy of the dev set's store (1,354,729 records),
+Ryzen 5 7600X, rustc 1.99.1, release build.
+
+**The choice of encoding.** Before the code changed, a scratch estimator (not
+committed) encoded every list in each candidate layout, on the dev set and
+on the test VM's `C:` (536,076 entries, through the real NTFS pipeline, in
+scan order). Saved, of the whole index:
+
+| Candidate | Dev set (index 163.7 MiB) | VM C: (index 79.1 MiB) |
+| --- | ---: | ---: |
+| Frame of reference, blocks of 64, no exceptions | 4.6 MiB (2.8%) | 2.1 MiB (2.6%) |
+| Patched, blocks of 64 (this change) | 13.3 MiB (8.1%) | 6.0 MiB (7.6%) |
+| Patched, 64, a block falling back to variable-length gaps when shorter | 13.7 MiB (8.4%) | 6.2 MiB (7.9%) |
+| The same with blocks of 128 | 15.4 MiB (9.4%) | 6.9 MiB (8.7%) |
+
+Without exceptions, one wide gap sets the width of the other 63, and the
+block is longer than its variable-length gaps in 236,000 of the dev set's
+530,499 blocks. No list was shorter as a bitmap than in the patched layout
+with the fallback (the estimator's comparator). The literature on clustered
+document IDs gives the same order (Pibiri and Venturini, *Techniques for
+Inverted Index Compression*, 2020). The estimate of the implemented layout
+equalled its encoded size on all 50,820 dev-set lists.
+
+| Dev set (1,354,729 records) | `main` | Blocks of 64 | Blocks of 128 |
+| --- | ---: | ---: | ---: |
+| Posting lists, allocated (`census`) | 48.00 MiB | 34.71 MiB | 33.01 MiB |
+| Whole index, allocated (`census`) | 163.73 MiB | 150.44 MiB | 148.74 MiB |
+| Bytes per posting, skip points included | 1.32 | 0.92 | 0.87 |
+| Typing traces, all 1,970 searches, p50 / p95 (`typing_bench --db`) | 2.64 to 2.86 / 11.04 to 11.16 ms | 2.52 to 2.92 / 10.26 to 10.97 ms | |
+| Seek-heavy substring searches, p50 (`manifest`, `resource`, `ation`) | 1.67, 1.54, 0.78 ms | 0.96, 1.06, 0.69 ms | 0.95, 1.02, 0.68 ms |
+| Long ranked typo (`microsfot-windows`, 15 trigrams), p50 | 8.18 to 8.28 ms | 8.27 to 8.41 ms | 8.56 to 8.73 ms |
+| Loading the store | 2.5 to 2.6 s | 2.6 to 2.7 s | |
+
+At blocks of 64, 31% of the dev set's 530,499 full blocks are width 0, with
+their nonzero gaps stored as exceptions; all blocks hold 3.3 million
+exceptions. Of the 30.65 MiB
+the lists use, the packed gaps are 17.28 MiB, the exceptions 7.01, the skip
+points 4.04, the unpacked last blocks 1.30 and the headers 1.01.
+
+- **Searches:** three interleaved runs of each build. Every run of the
+  typing traces returns the same results in both builds. Their slowest
+  queries are `microsoft` and its prefixes (median 14.9 to 15.0 ms, now 11.3
+  to 11.5) and `r` (15.5 to 15.9 ms, now 16.6 to 17.3, which puts the
+  one-character p95 about 1 ms higher). Run alone, `r` is 1.2 ms faster
+  instead (16.1 against 14.8 to 14.9 ms), so the queries before it decide
+  that; it was not looked into further. The substring and typo searches were
+  timed by a scratch program (not committed): ten unranked substrings whose
+  every trigram list holds more than 32 IDs, so the intersection seeks,
+  and four long ranked typos. The substrings are 0 to 43% faster, the typos
+  0 to 5% slower; the 128 column comes from an earlier interleaved run of
+  the same code with the other block size.
+- **The block size:** blocks of 128 save 1.7 MiB more but make the long typo
+  4 to 6% slower than `main` instead of 0 to 3%, so blocks are 64 (user
+  decision: 128 only if search latency held). Decoding a block costs a
+  fixed price whatever the target, so a seek that lands in a new block
+  decodes 64 IDs (about 70 ns, where `main` decoded up to the target);
+  seeks within the decoded block are cheaper than `main`'s (7.3 against
+  10.1 ns, targets one past every fourth ID), and reading a whole list is
+  1.0 ns per ID against 1.3.
+- **The first version** was 30 to 60% slower on the same substrings, and its
+  compactions twice as long: unpacking byte by byte, reading whole lists
+  one ID at a time, packing a block bit by bit and searching every width.
+  Unpacking whole words per width, reading whole lists through
+  `Iterator::fold`, a seek that stays in the decoded block skipping the
+  skip points, exception-free blocks of width 0 counted out, renumbering
+  straight into blocks, an exact cost per width from suffix counts and a
+  bitmask of the exceptions brought it here. Packing a block now takes 118 ns, against 90 ns
+  for its 64 gaps as variable-length integers.
+
+Compactions in the churn benchmark of [Index churn](#index-churn-2026-12-17),
+unchanged, two runs of each build; each cell is the range over the
+workload's 3 compactions, then the highest heap during one:
+
+| | Rebuild | Cache | Saves |
+| --- | ---: | ---: | ---: |
+| Dev set, `main` | 261 to 273 ms, 403.1 MiB | 264 to 268 ms, 385.0 MiB | 243 to 255 ms, 383.1 MiB |
+| Dev set, blocks of 64 | 301 to 327 ms, 382.9 MiB | 295 to 302 ms, 367.9 MiB | 273 to 293 ms, 364.3 MiB |
+| Generated, `main` | 114 to 118 ms, 256.1 MiB | 121 to 125 ms, 247.4 MiB | 105 to 108 ms, 245.4 MiB |
+| Generated, blocks of 64 | 142 to 145 ms, 247.1 MiB | 143 to 151 ms, 240.3 MiB | 130 to 136 ms, 237.1 MiB |
+
+- **The pause:** 25 to 55 ms longer (about 15% on the dev set, 20 to 25%
+  on the generated base), the price of packing every block again. Something
+  else ran during one `main` run's dev-set cache and saves workloads
+  (compactions of 401, 499 and 368 ms): those two cells give the other run.
+  The trimmed base is 13.7 MiB lower on the dev set (180.0 to 166.3 MiB for
+  the rebuild workload) and 4.6 MiB on the generated one, whose 5,288 keys
+  have long, dense lists. The other batches' p50 and p99 are within about
+  0.2 ms, except the dev-set rebuild's p99, 1.42 to 1.58 ms on `main` and
+  1.90 to 2.15 ms with blocks of 64: a block is packed by the append that
+  fills it.
+- **On the test VM** (`live_memory_breakdown`, two runs of each build, the
+  same drive): the index with its namespace and file-ID tables is 73.0 MiB
+  for 536,153 entries, against 79.1 MiB on `main` (143 bytes per entry
+  instead of 155); the postings are 20.2 MiB instead of 26.2 (27.6% of the
+  index instead of 33.2%), the process's private bytes at rest 91.4 to 91.5
+  MiB instead of 99.9 to 100.2, and its peak during the scan 163.4 instead
+  of 176.8 MiB. 37% of that drive's blocks are width 0.
+- **Replay:** the postings are rebuilt when an index is loaded and never
+  stored, so the store, the resume format and replay are unchanged; replay
+  reaches the lists only by appending to them. The elevated live tests
+  (`live_ntfs_*`, `live_journal_buffer_can_end_inside_a_rename`,
+  `live_hard_links_survive_journal_replay`, `live_resume_*`,
+  `live_a_failed_journal_*`) passed on the VM; a resumed index was not
+  compared with a rebuilt one.
+
 ## Narrower record slots (2026-12-17)
 
 Issue #184: a record slot keeps its size and two times in 32 bits each, with
