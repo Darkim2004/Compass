@@ -466,9 +466,7 @@ impl SearchIndex {
     }
 
     fn listed(&self, key: u64) -> Vec<u32> {
-        self.trigrams
-            .get(&key)
-            .map_or_else(Vec::new, |list| list.iter().collect())
+        self.trigrams.get(&key).map_or_else(Vec::new, Postings::ids)
     }
 
     fn required_candidates(&self, required: &Required) -> Option<Vec<u32>> {
@@ -523,10 +521,10 @@ impl SearchIndex {
         let mut shared = vec![0u8; self.slots.len()];
         for gram in &grams {
             if let Some(postings) = self.trigrams.get(gram) {
-                for id in postings.iter() {
+                postings.iter().for_each(|id| {
                     let count = &mut shared[id as usize];
                     *count = count.saturating_add(1);
-                }
+                });
             }
         }
         let needed = minimum_overlap.min(usize::from(u8::MAX)) as u8;
