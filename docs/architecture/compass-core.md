@@ -445,7 +445,7 @@ time; tests pass their own) runs in four phases:
    limit with an exhaustive walk of every live record
    (`results_equal_an_exhaustive_walk_of_every_record`).
 
-   The score is a match class (1000 points each; best first: exact name or
+   The score is a match class (2000 points each; best first: exact name or
    stem, or for an application a stem ending with the query at a word
    start; prefix, word start, one fuzzy edit, substring, two or more edits)
    plus adjustments that together stay below one class (a const assert).
@@ -486,6 +486,95 @@ time; tests pass their own) runs in four phases:
    results that come from elsewhere and are merged with an index's: the
    launcher's application catalog (issue #16). `Scorer::score` gives `None`
    when the name does not match the query.
+
+**Several words** (`NameMatcher::Words`). With `SearchRequest.multi_word`
+(default `false`; the CLI and the launcher set it), a query that is not
+`exact`, has no wildcard and splits on white space into two or more words
+matches word by word. Anything else compiles as before, untrimmed, so a
+single word gives the same results with the flag on or off. Each word
+reserves about 1 KiB of typo-matcher storage, so `validate_query` refuses more
+than 256 words (`MAX_WORDS`, counted without allocating) under the same
+rule, before anything is compiled: the pipe takes query text up to its 4 MiB
+frame.
+
+- *Matching.* A name matches when every word does, in any order. A word
+  matches literally anywhere in the name, extension included (folded unless
+  the search is case-sensitive), or, when the request is fuzzy, the word has
+  three typed characters or more and its folded pattern at most 64, within
+  its own budget (`max_edits`, or `default_max_edits` of the word) as a
+  prefix starting at a word start of the stem (of the name when the word
+  has a dot): `FuzzyMatcher::prefix_distance` runs the bit-vector OSA from
+  position 0 and each word start, for at most `m + k` characters, and keeps
+  the smallest distance of a nonempty prefix. The budget is capped at the
+  word's length. A start stops as soon as more characters absent from the
+  word than the budget have been read: each costs an edit (a swap moves
+  only characters the word has), so no longer prefix can come back within
+  it. The distance is the sum over the words, 0 when all are literal.
+  Words with no typo budget are checked first, so a short word that fails
+  stops the typo work of the others. A non-ASCII name is folded once per
+  record. Before its prefix distance, a word's own screen checks the stored
+  stem signature: at most `k` of its character classes missing and a stem
+  of at least `m − k` characters, with no upper bound, since a prefix can
+  sit in any longer name. A literal hit is checked first, because the
+  screen describes the stem and a literal word can sit in the extension.
+- *Candidates and tiers.* The required trigrams are the union of every
+  word's. With no word fuzzy, the candidates are their intersection and
+  every candidate is walked. With a fuzzy word there are no trigram
+  candidates; when the rarest gram is short enough for a tier
+  (`worth_a_tier`), the tier is the intersection, which holds every match
+  with all words literal, and the rest is walked only while
+  `typos_can_enter`: everything outside the tier needs a typo, and a
+  literal class's floor (Substring − 610) is always above the best fuzzy
+  score (Fuzzy + 340, `best_score_words`). The unranked order and early stop keep the request's
+  `fuzzy` and `rank` rule.
+- *Classes*, best first (`WordsClass`): `Phrase`, the words in query order
+  as exact words separated only by non-alphanumeric characters or a
+  camelCase hump, tried from each exact occurrence of the first word;
+  `ExactWords`; `WordPrefix`; `Substring` (the weakest word's kind, from
+  each word's best occurrence, the earliest on ties); `Fuzzy`, any word
+  with an edit. Word boundaries are those of the single-word word starts,
+  on the original text, so a digit then a capital starts no word
+  (`Q3Report` is a substring match for `report q3`). A word found only
+  inside a folded expansion (`U+0307` from `İ`) is `Substring` with no
+  position.
+- *Bonuses*, added within a class: coverage, up to 60 for the share of the
+  name's characters the words' characters make up, as typed (not folded,
+  so both case modes agree); order (+30) when the
+  words start in query order and adjacency (+30) when, sorted, they do not
+  overlap and only non-alphanumeric characters lie between them, both only
+  when every word has a position; −40 per edit, at most −160; and
+  `EXACT_NAME_BONUS` (40) for a file whose stem or whole name is the
+  phrase alone, separators aside (`Control Panel.lnk`, `ControlPanel.admx`,
+  `q3 report pdf` for `Q3 report.pdf`), once. The phrase is found under the
+  whole name's word boundaries, so a word ending in punctuation is an exact
+  word only where a letter or digit, or the end of the name, follows it:
+  `panel-` is not one before the dot of `Control Panel-.lnk`. The signals
+  add up rather than ordering lexicographically: a 2-edit match that the words cover
+  well can pass a 1-edit one that they cover poorly. The ordinary
+  adjustments (depth, recency, applications, Start Menu, hidden, noisy)
+  apply unchanged; the const assert counts the new bonuses, all below
+  `CLASS_STEP`. `classify_words` folds an ASCII name once, finds
+  occurrences with a substring search, and gives up as soon as the class
+  left cannot beat the floor, as `classify` does; the Phrase ceiling counts
+  the exact-name bonus.
+
+  User decisions (2026-12-19): the exact-name bonus stays inside `Phrase`,
+  worth about five folder levels, so a deep or less relevant copy of a
+  whole name does not automatically outrank a shallower longer phrase;
+  folders get none, as for a single word. Typo semantics are not narrowed
+  for speed (no exact first letter, no required literal word) and no index
+  structure is added for word starts; see the known limit below.
+
+- *Known limit.* A ranked multi-word query with a fuzzy word walks the
+  remaining eligible names when the tier cannot fill the limit, or has no
+  tier at all, and a word without a literal hit costs a screen and a prefix
+  distance there. A typo in every word, or in the first word while typing,
+  then takes about 60 to 120 ms on 1.35 million names, against about 1 to
+  40 ms for words found as typed ([BENCHMARKS.md](../BENCHMARKS.md)). The
+  class screen admits 13 to 60% of names for such words and the prefix
+  distance is latency-bound per character, so cheaper exact filters tried
+  (a joint screen before the name is read, a banded cut, a free-start pass,
+  shared character pairs) gained at most a third or nothing.
 
 Fuzzy matching compares the filename *stem* unless the query contains a dot,
 and defaults to 1 edit for queries of up to five characters, otherwise 2.
