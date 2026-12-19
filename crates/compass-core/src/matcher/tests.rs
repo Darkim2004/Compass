@@ -241,3 +241,268 @@ fn extensions_require_their_dotted_text_when_long_enough() {
         vec![vec![literal(".rs")]]
     );
 }
+
+fn several(query: &str) -> SearchRequest {
+    SearchRequest {
+        query: Some(query.into()),
+        multi_word: true,
+        fuzzy: true,
+        rank: true,
+        ..Default::default()
+    }
+}
+
+fn words_of(request: &SearchRequest) -> NameMatcher {
+    let (matcher, _) = NameMatcher::compile(request).unwrap();
+    assert!(matcher.words().is_some(), "{request:?}");
+    matcher
+}
+
+fn words_distance(request: &SearchRequest, name: &str) -> Option<usize> {
+    words_of(request).distance(name, &mut String::new())
+}
+
+#[test]
+fn several_words_apply_only_to_plain_text_with_two_words_or_more() {
+    let compiled = |request: SearchRequest| NameMatcher::compile(&request).unwrap().0;
+    assert!(compiled(several("report q3")).words().is_some());
+    assert!(compiled(several("  report\tq3 ")).words().is_some());
+    assert!(matches!(
+        compiled(several("report")),
+        NameMatcher::Tolerant { .. }
+    ));
+    assert!(matches!(
+        compiled(several("report ")),
+        NameMatcher::Tolerant { ref query, .. } if query == "report "
+    ));
+    assert!(matches!(
+        compiled(SearchRequest {
+            exact: true,
+            fuzzy: false,
+            ..several("report q3")
+        }),
+        NameMatcher::Exact { .. }
+    ));
+    assert!(matches!(
+        compiled(several("report *.pdf")),
+        NameMatcher::Glob { .. }
+    ));
+    assert!(matches!(
+        compiled(SearchRequest {
+            multi_word: false,
+            ..several("report q3")
+        }),
+        NameMatcher::Tolerant { .. }
+    ));
+    let (_, required) = NameMatcher::compile(&several("Report q3 rep")).unwrap();
+    let mut expected = grams("report");
+    expected.extend(grams("rep"));
+    expected.sort_unstable();
+    expected.dedup();
+    assert_eq!(required.grams, expected);
+}
+
+#[test]
+fn each_word_matches_on_its_own_in_any_order() {
+    let request = several("q3 report");
+    assert_eq!(words_distance(&request, "Annual Report Q3.pdf"), Some(0));
+    assert_eq!(words_distance(&request, "q3report.txt"), Some(0));
+    assert_eq!(words_distance(&request, "Report Q4.pdf"), None);
+    assert_eq!(
+        words_distance(&several("pdf report"), "report.pdf"),
+        Some(0)
+    );
+    assert_eq!(
+        words_distance(&several("contrl panel"), "Control Panel.lnk"),
+        Some(1)
+    );
+    assert_eq!(
+        words_distance(&several("xontrol panel"), "Control Panel.lnk"),
+        Some(1)
+    );
+    assert_eq!(
+        words_distance(&several("blocco ntoe"), "Blocco note.lnk"),
+        Some(1)
+    );
+    assert_eq!(
+        words_distance(&several("panelx control"), "Control Panel.lnk"),
+        Some(1)
+    );
+    assert_eq!(
+        words_distance(&several("ontrl panel"), "Control Panel.lnk"),
+        None,
+        "a typo is tolerated only from a word start"
+    );
+    assert_eq!(
+        words_distance(&several("contrl panle"), "controlPanel.exe"),
+        Some(2)
+    );
+    assert_eq!(
+        words_distance(&several("rx q3"), "Report Q3.pdf"),
+        None,
+        "words under three characters match only literally"
+    );
+    assert_eq!(words_distance(&several("pfd report"), "report.pdf"), None);
+    assert_eq!(
+        words_distance(&several("repotr.pdf q3"), "Q3 report.pdf"),
+        Some(1)
+    );
+}
+
+#[test]
+fn the_budget_is_per_word_and_bounded_by_the_word() {
+    let with = |query: &str, max_edits: Option<usize>| SearchRequest {
+        max_edits,
+        ..several(query)
+    };
+    assert_eq!(
+        words_distance(&with("contrl panle", Some(1)), "Control Panel.lnk"),
+        Some(2)
+    );
+    assert_eq!(
+        words_distance(&with("contrl panle", Some(0)), "Control Panel.lnk"),
+        None
+    );
+    let (matcher, _) = NameMatcher::compile(&with("contrl panle", Some(0))).unwrap();
+    assert!(!matcher.words().unwrap().any_fuzzy);
+    let loose = words_of(&with("abc xyz", Some(usize::MAX)));
+    assert_eq!(loose.distance("q.txt", &mut String::new()), Some(6));
+    assert_eq!(loose.distance(".txt", &mut String::new()), Some(6));
+    assert!(
+        !words_of(&SearchRequest {
+            fuzzy: false,
+            ..several("contrl panle")
+        })
+        .words()
+        .unwrap()
+        .any_fuzzy
+    );
+}
+
+#[test]
+fn words_fold_like_the_rest_and_long_folded_words_match_literally() {
+    assert_eq!(
+        words_distance(&several("\u{307} report"), "\u{130} report.txt"),
+        Some(0)
+    );
+    assert_eq!(
+        words_distance(&several("\u{3c2} report"), "\u{3a3} Report.txt"),
+        Some(0)
+    );
+    let long = "\u{130}".repeat(33);
+    let matcher = words_of(&several(&format!("{long} report")));
+    let words = matcher.words().unwrap();
+    assert!(!words.words[0].is_fuzzy());
+    assert!(words.words[1].is_fuzzy());
+    assert_eq!(
+        matcher.distance(&format!("{long} report.txt"), &mut String::new()),
+        Some(0)
+    );
+    let case = SearchRequest {
+        case_sensitive: true,
+        ..several("Report Q3")
+    };
+    assert_eq!(words_distance(&case, "Report Q3.txt"), Some(0));
+    assert_eq!(words_distance(&case, "report q3.txt"), None);
+}
+
+#[test]
+fn a_long_query_matches_its_words_in_any_order() {
+    let words: Vec<String> = (0..70).map(|i| format!("w{i}x")).collect();
+    let name = words.join("_");
+    let reversed: Vec<&str> = words.iter().rev().map(String::as_str).collect();
+    let request = SearchRequest {
+        fuzzy: false,
+        ..several(&reversed.join(" "))
+    };
+    assert_eq!(words_distance(&request, &name), Some(0));
+    assert_eq!(words_distance(&request, &name.replace("w42x", "w42")), None);
+}
+
+fn oracle_prefix_distance(pattern: &str, budget: usize, target: &str) -> Option<usize> {
+    let pattern = fold(pattern);
+    let mut best = None;
+    for start in std::iter::once(0).chain(word_starts(target)) {
+        let rest: Vec<char> = fold_chars(&target[start..]).collect();
+        for end in 1..=rest.len() {
+            let prefix: String = rest[..end].iter().collect();
+            let distance = strsim::osa_distance(&pattern, &prefix);
+            best = Some(best.map_or(distance, |best: usize| best.min(distance)));
+        }
+    }
+    let best = best?;
+    (best <= budget.min(pattern.chars().count())).then_some(best)
+}
+
+#[test]
+fn a_prefix_distance_equals_an_osa_matrix_over_every_start_and_prefix() {
+    let mut random = Random(0x2545_F491_4F6C_DD1D);
+    let alphabets: [&[char]; 3] = [
+        &['a', 'b', 'c', ' ', 'A', 'B'],
+        &['a', 'b', 'c', 'd', '_', 'D', '1'],
+        &['a', 'b', '\u{e9}', '\u{c9}', '\u{130}', ' ', 'z'],
+    ];
+    let mut matched = 0;
+    for round in 0..20_000 {
+        let alphabet = alphabets[round % alphabets.len()];
+        let mut pattern: String = random
+            .text(alphabet, 7)
+            .chars()
+            .filter(|character| character.is_alphanumeric())
+            .collect();
+        while pattern.chars().count() < 3 {
+            pattern.push('a');
+        }
+        let target = random.text(alphabet, 16);
+        let budget = 1 + (random.next() % 3) as usize;
+        let Some(matcher) = fuzzy(&pattern, budget, false).for_prefixes() else {
+            continue;
+        };
+        let expected = oracle_prefix_distance(&pattern, budget, &target);
+        assert_eq!(
+            matcher.prefix_distance(&target),
+            expected,
+            "{pattern:?} ({budget}) against {target:?}"
+        );
+        matched += usize::from(expected.is_some());
+    }
+    assert!(matched > 2_000);
+    let matcher = fuzzy("contrl", 2, false).for_prefixes().unwrap();
+    assert_eq!(matcher.prefix_distance("control"), Some(1));
+    assert_eq!(matcher.prefix_distance("my control"), Some(1));
+    assert_eq!(matcher.prefix_distance("mycontrol"), None);
+    assert_eq!(matcher.prefix_distance("myControl"), Some(1));
+    assert_eq!(matcher.prefix_distance("cotnrol"), Some(2));
+    assert_eq!(matcher.prefix_distance(""), None);
+}
+
+#[test]
+fn the_prefix_screen_admits_every_prefix_match() {
+    let mut random = Random(0x9E37_79B9_7F4A_7C15 ^ 0xABCD);
+    let alphabet = ['a', 'b', 'c', 'd', 'e', ' ', '-', 'B', '\u{e9}', '.'];
+    let mut admitted = 0;
+    for _ in 0..20_000 {
+        let mut pattern: String = random
+            .text(&alphabet, 8)
+            .chars()
+            .filter(|character| character.is_alphanumeric())
+            .collect();
+        while pattern.chars().count() < 3 {
+            pattern.push('e');
+        }
+        let budget = 1 + (random.next() % 2) as usize;
+        let Some(matcher) = fuzzy(&pattern, budget, false).for_prefixes() else {
+            continue;
+        };
+        let screen = matcher.prefix_filter().unwrap();
+        let name = random.text(&alphabet, 20);
+        if matcher.prefix_distance(&name).is_some() {
+            admitted += 1;
+            assert!(
+                screen.admits(stem_signature(&fold(&name))),
+                "{pattern:?} ({budget}) in {name:?}"
+            );
+        }
+    }
+    assert!(admitted > 1_000);
+}
