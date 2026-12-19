@@ -27,6 +27,21 @@ pub(crate) enum NameMatcher {
         fuzzy: Box<FuzzyMatcher>,
         stems: Option<StemFilter>,
     },
+    Words(Box<Words>),
+}
+
+pub(crate) struct Words {
+    pub(crate) words: Vec<Word>,
+    checks: Vec<usize>,
+    pub(crate) case_sensitive: bool,
+    pub(crate) any_fuzzy: bool,
+    pub(crate) typed: usize,
+}
+
+pub(crate) struct Word {
+    pub(crate) text: String,
+    fuzzy: Option<FuzzyMatcher>,
+    screen: Option<StemFilter>,
 }
 
 impl NameMatcher {
@@ -65,6 +80,12 @@ impl NameMatcher {
                     Required::default(),
                 ),
             });
+        }
+        if request.multi_word && !request.exact {
+            let words: Vec<&str> = query.split_whitespace().collect();
+            if words.len() >= 2 {
+                return Ok(Words::compile(&words, request));
+            }
         }
         let fuzzy =
             request.fuzzy && !(request.rank && query.chars().count() < RANKED_FUZZY_MIN_CHARS);
@@ -170,8 +191,16 @@ impl NameMatcher {
                 matcher.is_match(scratch.as_str())
             }
             Self::Fuzzy(matcher) => return matcher.distance(name),
+            Self::Words(words) => return words.distance(name, signature, typos, scratch),
         };
         matched.then_some(0)
+    }
+
+    pub(crate) fn words(&self) -> Option<&Words> {
+        match self {
+            Self::Words(words) => Some(words),
+            _ => None,
+        }
     }
 
     pub(crate) fn as_fuzzy(&self) -> Option<&FuzzyMatcher> {
@@ -224,6 +253,102 @@ pub(crate) fn contains_folded(name: &str, query: &str, scratch: &mut String) -> 
     }
     fold_into(name, scratch);
     scratch.contains(query)
+}
+
+impl Words {
+    fn compile(words: &[&str], request: &SearchRequest) -> (NameMatcher, Required) {
+        let typed = words.iter().map(|word| word.chars().count()).sum();
+        let mut required = Required::default();
+        let words: Vec<Word> = words
+            .iter()
+            .map(|&word| {
+                required.grams.extend(trigram_keys(&fold(word)));
+                Word::new(word, request)
+            })
+            .collect();
+        let any_fuzzy = words.iter().any(|word| word.fuzzy.is_some());
+        let mut checks: Vec<usize> = (0..words.len()).collect();
+        checks.sort_by_key(|&at| words[at].fuzzy.is_some());
+        let words = Self {
+            words,
+            checks,
+            case_sensitive: request.case_sensitive,
+            any_fuzzy,
+            typed,
+        };
+        (NameMatcher::Words(Box::new(words)), required.normalized())
+    }
+
+    fn distance(
+        &self,
+        name: &str,
+        signature: Option<u32>,
+        typos: bool,
+        scratch: &mut String,
+    ) -> Option<usize> {
+        let folded = !self.case_sensitive && !name.is_ascii();
+        if folded {
+            fold_into(name, scratch);
+        }
+        let mut total = 0;
+        for word in self.checks.iter().map(|&at| &self.words[at]) {
+            let text = word.text.as_str();
+            let literal = if self.case_sensitive {
+                name.contains(text)
+            } else if folded {
+                scratch.contains(text)
+            } else {
+                text.is_ascii() && ascii_contains_folded(name.as_bytes(), text.as_bytes())
+            };
+            if literal {
+                continue;
+            }
+            let fuzzy = word.fuzzy.as_ref().filter(|_| typos)?;
+            if let (Some(screen), Some(signature)) = (&word.screen, signature) {
+                if !screen.admits(signature) {
+                    return None;
+                }
+            }
+            total += fuzzy.prefix_distance(name)?;
+        }
+        Some(total)
+    }
+}
+
+impl Word {
+    fn new(word: &str, request: &SearchRequest) -> Self {
+        let case_sensitive = request.case_sensitive;
+        let fuzzy = (request.fuzzy && word.chars().count() >= RANKED_FUZZY_MIN_CHARS)
+            .then(|| {
+                let max_edits = request.max_edits.unwrap_or_else(|| default_max_edits(word));
+                FuzzyMatcher::new(word, max_edits, case_sensitive)
+            })
+            .and_then(FuzzyMatcher::for_prefixes);
+        Self {
+            text: if case_sensitive {
+                word.to_owned()
+            } else {
+                fold(word)
+            },
+            screen: fuzzy.as_ref().and_then(FuzzyMatcher::prefix_filter),
+            fuzzy,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_fuzzy(&self) -> bool {
+        self.fuzzy.is_some()
+    }
+}
+
+pub(crate) fn word_starts(name: &str) -> impl Iterator<Item = usize> + '_ {
+    let mut previous: Option<char> = None;
+    name.char_indices().filter_map(move |(at, character)| {
+        let before = previous.replace(character)?;
+        let starts = (!before.is_alphanumeric() && character.is_alphanumeric())
+            || (before.is_lowercase() && character.is_uppercase());
+        starts.then_some(at)
+    })
 }
 
 fn ascii_contains_folded(haystack: &[u8], needle: &[u8]) -> bool {
@@ -348,6 +473,14 @@ impl FuzzyMatcher {
     }
 
     pub(crate) fn stem_filter(&self) -> Option<StemFilter> {
+        self.screen(u32::saturating_add)
+    }
+
+    fn prefix_filter(&self) -> Option<StemFilter> {
+        self.screen(|_, _| u32::MAX)
+    }
+
+    fn screen(&self, longest: impl FnOnce(u32, u32) -> u32) -> Option<StemFilter> {
         if self.case_sensitive || self.whole_name {
             return None;
         }
@@ -355,12 +488,69 @@ impl FuzzyMatcher {
         let budget = u32::try_from(self.max_edits).unwrap_or(u32::MAX);
         Some(StemFilter {
             shortest: length.saturating_sub(budget).min(SIGNATURE_LONGEST),
-            longest: length.saturating_add(budget),
+            longest: longest(length, budget),
             classes: self.pattern.iter().fold(0, |classes, &character| {
                 classes | 1 << character_class(character)
             }),
             max_missing: budget,
         })
+    }
+
+    fn for_prefixes(mut self) -> Option<Self> {
+        let length = self.pattern.len();
+        self.max_edits = self.max_edits.min(length);
+        (length <= WORD && self.max_edits > 0).then_some(self)
+    }
+
+    pub(crate) fn prefix_distance(&self, name: &str) -> Option<usize> {
+        let target = if self.whole_name { name } else { stem_of(name) };
+        let length = self.pattern.len();
+        // A character never folds to more characters than its UTF-8 bytes.
+        if target.len() + self.max_edits < length {
+            return None;
+        }
+        let longest = length + self.max_edits;
+        let ascii = target.is_ascii();
+        let mut best = usize::MAX;
+        for start in std::iter::once(0).chain(word_starts(target)) {
+            let rest = &target[start..];
+            if rest.len() + self.max_edits < length {
+                break;
+            }
+            let distance = if ascii {
+                self.prefix_columns(rest.bytes().map(|byte| self.ascii[byte as usize]), longest)
+            } else if self.case_sensitive {
+                self.prefix_columns(rest.chars().map(|character| self.mask(character)), longest)
+            } else {
+                self.prefix_columns(
+                    fold_chars(rest).map(|character| self.mask(character)),
+                    longest,
+                )
+            };
+            best = best.min(distance);
+            if best == 0 {
+                break;
+            }
+        }
+        (best <= self.max_edits).then_some(best)
+    }
+
+    fn prefix_columns(&self, text: impl Iterator<Item = u64>, longest: usize) -> usize {
+        let budget = self.max_edits;
+        let mut absent = 0;
+        // Each character absent from the pattern costs an edit, so a longer prefix cannot recover.
+        let text = text.take(longest).take_while(move |&mask| {
+            absent += usize::from(mask == 0);
+            absent <= budget
+        });
+        let mut best = usize::MAX;
+        for distance in Columns::new(self.pattern.len(), text) {
+            best = best.min(distance);
+            if best == 0 {
+                break;
+            }
+        }
+        best
     }
 
     pub(crate) fn distance(&self, name: &str) -> Option<usize> {
@@ -412,31 +602,7 @@ impl FuzzyMatcher {
 
     fn word_distance(&self, text: impl Iterator<Item = u64>) -> usize {
         let length = self.pattern.len();
-        debug_assert!((1..=WORD).contains(&length));
-        let last = 1u64 << (length - 1);
-        let mut vp = u64::MAX;
-        let mut vn = 0u64;
-        let mut d0 = 0u64;
-        let mut previous = 0u64;
-        let mut distance = length;
-        for matches in text {
-            let swapped = ((!d0 & matches) << 1) & previous;
-            d0 = (((matches & vp).wrapping_add(vp)) ^ vp) | matches | vn | swapped;
-            let hp = vn | !(d0 | vp);
-            let hn = d0 & vp;
-            if hp & last != 0 {
-                distance += 1;
-            }
-            if hn & last != 0 {
-                distance -= 1;
-            }
-            let hp = (hp << 1) | 1;
-            let hn = hn << 1;
-            vp = hn | !(d0 | hp);
-            vn = hp & d0;
-            previous = matches;
-        }
-        distance
+        Columns::new(length, text).fold(length, |_, distance| distance)
     }
 
     fn table_distance(&self, target: &str) -> usize {
@@ -446,6 +612,57 @@ impl FuzzyMatcher {
         } else {
             strsim::osa_distance(&pattern, &fold(target))
         }
+    }
+}
+
+struct Columns<I> {
+    text: I,
+    last: u64,
+    vp: u64,
+    vn: u64,
+    d0: u64,
+    previous: u64,
+    distance: usize,
+}
+
+impl<I: Iterator<Item = u64>> Columns<I> {
+    fn new(length: usize, text: I) -> Self {
+        debug_assert!((1..=WORD).contains(&length));
+        Self {
+            text,
+            last: 1u64 << (length - 1),
+            vp: u64::MAX,
+            vn: 0,
+            d0: 0,
+            previous: 0,
+            distance: length,
+        }
+    }
+}
+
+impl<I: Iterator<Item = u64>> Iterator for Columns<I> {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        let matches = self.text.next()?;
+        let swapped = ((!self.d0 & matches) << 1) & self.previous;
+        self.d0 =
+            (((matches & self.vp).wrapping_add(self.vp)) ^ self.vp) | matches | self.vn | swapped;
+        let hp = self.vn | !(self.d0 | self.vp);
+        let hn = self.d0 & self.vp;
+        if hp & self.last != 0 {
+            self.distance += 1;
+        }
+        if hn & self.last != 0 {
+            self.distance -= 1;
+        }
+        let hp = (hp << 1) | 1;
+        let hn = hn << 1;
+        self.vp = hn | !(self.d0 | hp);
+        self.vn = hp & self.d0;
+        self.previous = matches;
+        Some(self.distance)
     }
 }
 

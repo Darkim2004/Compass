@@ -41,6 +41,7 @@ pub struct SearchRequest {
     pub attributes: Vec<String>,
     pub limit: Option<usize>,
     pub rank: bool,
+    pub multi_word: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]

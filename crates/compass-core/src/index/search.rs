@@ -1,6 +1,6 @@
 use super::{Cell, SearchIndex, Wide, DIRECTORY, NONE};
 use crate::filter::{AttributeFilter, DateFilter, NumericFilter};
-use crate::matcher::{extension_of, NameMatcher, Required, StemFilter};
+use crate::matcher::{extension_of, NameMatcher, Required, StemFilter, Words};
 use crate::postings::Postings;
 use crate::query::{first_key, APPLICATION_KEY};
 use crate::rank::{best_score, unix_now, Match, MatchClass, Ranking};
@@ -141,7 +141,13 @@ impl SearchIndex {
             .or_else(|| matcher.tolerance())
             .and_then(|fuzzy| self.fuzzy_candidates(&fuzzy.folded_query(), fuzzy.max_edits()));
         let narrowed = near.is_some();
-        let candidates = if matcher.as_fuzzy().is_some() {
+        let candidates = if let Some(words) = matcher.words() {
+            if words.any_fuzzy {
+                None
+            } else {
+                self.required_candidates(&required)
+            }
+        } else if matcher.as_fuzzy().is_some() {
             near
         } else if matcher.tolerance().is_some() {
             near.and_then(|near| {
@@ -385,6 +391,9 @@ impl SearchIndex {
         near: bool,
         folders: bool,
     ) -> Option<Tiers<'c>> {
+        if let Some(words) = matcher.words() {
+            return self.words_tiers(words, required, candidates);
+        }
         if let Some(fuzzy) = matcher.tolerance() {
             let rarest = required
                 .grams
@@ -430,6 +439,35 @@ impl SearchIndex {
             first,
             rest: candidates,
             settled: Settled::Above(settled),
+            rest_stems: None,
+        })
+    }
+
+    fn words_tiers<'c>(
+        &self,
+        words: &Words,
+        required: &Required,
+        candidates: Option<&'c [u32]>,
+    ) -> Option<Tiers<'c>> {
+        if !words.any_fuzzy {
+            return None;
+        }
+        let rarest = required
+            .grams
+            .iter()
+            .map(|gram| self.listed_len(*gram))
+            .min()?;
+        if !self.worth_a_tier(rarest) {
+            return None;
+        }
+        let first = self.required_candidates(required)?;
+        Some(Tiers {
+            first: match candidates {
+                Some(list) => intersect_sorted(list, &first),
+                None => first,
+            },
+            rest: candidates,
+            settled: Settled::Typos,
             rest_stems: None,
         })
     }

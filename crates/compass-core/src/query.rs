@@ -28,6 +28,8 @@ impl PathFilter {
     }
 }
 
+const MAX_WORDS: usize = 256;
+
 pub(crate) fn validate_query(request: &SearchRequest) -> Result<()> {
     let query = request.query.as_deref();
     let has_glob = query.is_some_and(contains_glob_meta);
@@ -46,6 +48,13 @@ pub(crate) fn validate_query(request: &SearchRequest) -> Result<()> {
         }
     } else if request.max_edits.is_some() {
         bail!("max_edits can only be set for fuzzy search");
+    }
+    if request.multi_word
+        && !request.exact
+        && !has_glob
+        && query.is_some_and(|query| query.split_whitespace().nth(MAX_WORDS).is_some())
+    {
+        bail!("a query of several words can have at most {MAX_WORDS} words");
     }
     Ok(())
 }
