@@ -37,6 +37,65 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Several words (2026-12-19)
+
+Issue #27: a query of several words matches each word on its own, in any
+order, with its own typo budget ([several words](architecture/compass-core.md#search)).
+`main` at bd33573 and the change, back to back, on a copy of the dev set's
+store (1,354,729 records), Ryzen 5 7600X, rustc 1.99.1, release build,
+`typing_bench --db`, ranked, limit 50. The traces are the same 3,940
+searches in both builds (20 rounds of each keystroke, three runs each,
+interleaved), 420 of them with two words or more.
+
+| Dev set (1,354,729 records) | `main` | Several words |
+| --- | ---: | ---: |
+| Typing traces, all searches, p50 / p95 | 2.74 to 2.83 / 11.32 to 11.44 ms | 1.55 to 1.60 / 12.00 to 12.06 ms |
+| Their keystrokes with two words or more, p50 / p95 | | 0.17 to 0.18 / 16.4 to 16.8 ms |
+| `visual code`, `control panel`, `con pan`, p50 | | 0.13, 0.23, 0.24 ms |
+| `microsoft e` (about 115,000 matches), p50 | | 40.5 ms |
+| `report q3` (a short word, no tier to fill the limit), p50 | | 40.6 ms |
+| `q3 v2` (no trigram: every name read), p50 | | 36.3 ms |
+| `zqxj wvut` (two typo words, no match), p50 | | 64.3 ms |
+| `taks manager`, `notpad exe`, `contrl panle`, `googel chrome`, p50 | | 86.7, 100.4, 108.1, 115.7 ms |
+| 50 keystrokes of 8 queries with a typo in the first word, p50 | | 41 above 20 ms, 40 above 50 ms, at most 118.6 ms |
+
+- **Results:** every single-word search of the traces returns exactly what
+  `main` returns, and with `--no-multi-word` every search does (the dumps
+  are byte-identical when taken back to back; the recency bonus makes dumps
+  taken far apart differ). No per-record state was added, so memory is
+  unchanged.
+- **Where the time goes:** words found as typed use their trigrams and are
+  fast. A word that may hold a typo has no trigram candidates, so when the
+  names holding every word as typed cannot fill the limit, the rest of the
+  index is walked and each name needs a literal check per word, the word's
+  class screen on the stored signature, and for 13 to 60% of names (what
+  the screen admits for common letters) a prefix distance from every word
+  start, which succeeds on 0.06 to 1% of them. Without the prefix distance
+  the same walks take 41 to 48 ms; a name walk with literal checks alone,
+  36 ms. The typing traces' `microsoft e` is the slowest keystroke (the
+  traces' p99, 41 ms) because about 115,000 names contain both words and
+  each is classified.
+- **Kept, exact:** the ranking gives up on a name as soon as its class
+  cannot beat the heap's floor and finds word occurrences with a substring
+  search over the name folded once (`microsoft e` 98 to 41 ms); words with
+  no typo budget are checked first (`report q3` 131 to 41 ms); a prefix
+  distance stops at a start once it has read more characters absent from the
+  word than its budget (`contrl panle` 134 to 108 ms, `notpad exe` 124 to
+  100, `zqxj wvut` 77 to 64).
+- **Tried and dropped:** every word's screen checked on the signature
+  before the name is read, an optimistic stand-in for per-word trigram
+  cursors (no cursor cost, the literal case ignored): 85 to 118 ms became 61
+  to 98 ms (`zqxj wvut` 34), not worth threading cursors through the walk.
+  A cut on characters outside the band of positions an alignment within
+  budget allows: 3 to 4% slower. A free-start pass over the whole stem as a
+  lower bound: no gain, and 25% slower on `micosoft edge`, because the
+  bit-vector distance is bound by the latency of each column. A count of the
+  word's character pairs present in the name: its bound, (m − 1) − 3k, is 0
+  or less for every word of 4 to 7 characters at the default budgets. With
+  the user, typo rules were kept as they are (no exact first letter, no
+  required literal word) and no word-start index was added: the slow cases
+  are a known limit ([ARCHITECTURE.md §9](ARCHITECTURE.md#9-known-limits-and-direction)).
+
 ## Posting lists in patched blocks (2026-12-18)
 
 Issue #183: each posting list keeps its IDs in blocks of 64, packed at the
