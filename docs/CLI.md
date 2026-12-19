@@ -9,8 +9,8 @@ Use `compass` in PowerShell, Command Prompt or scripts. See the
 ## Searching
 
 ```text
-compass [QUERY] [OPTIONS]
-compass search [QUERY] [OPTIONS]
+compass [QUERY...] [OPTIONS]
+compass search [QUERY...] [OPTIONS]
 ```
 
 Running `compass` with no arguments prints the built-in help. `compass search`
@@ -37,6 +37,26 @@ Typos are tolerated by default only where they make sense: not for a
 wildcard pattern, an exact name, or a search without a query, which match as
 they always did. Asking for `--fuzzy` explicitly with any of these is an
 error.
+
+**Several words.** A query of two or more words separated by spaces, quoted
+or not (`compass report q3` or `compass 'report q3'`), finds the names that
+contain every word, in any order: `report q3` finds `Q3 report final.pdf` and
+`report-q3.xlsx`. Each word matches on its own:
+
+- as typed, anywhere in the name, extension included;
+- or, from 3 characters on and unless typos are off (`--no-fuzzy`, or
+  `--no-rank` without `--fuzzy`), within its own typo budget (1 edit up to
+  five characters, 2 beyond, or `--max-edits`). A
+  word with typos is compared with the beginnings of the name's words (after
+  a character that is not a letter or digit, or at a camelCase hump), in the
+  name without its extension unless the word contains a dot: `contrl panel`
+  finds `Control Panel.lnk` and `myControlPanel.dll`, but not
+  `mycontrolpanel.dll`.
+
+`--no-multi-word` matches the query as one piece of text, spaces included, as
+before. A wildcard pattern, `--exact` and a single word are not affected. A
+query of several words can have at most 256 words; a longer one is refused
+(exit 2) unless it is matched as one piece.
 
 Wildcard syntax:
 
@@ -103,10 +123,36 @@ dropped, so a flood of equal or noisy matches cannot push a better one out.
 Remaining ties go to the shorter name, then the shallower path (fewer
 components), then the order of the index.
 
+With several words, match quality also comes first, best to worst:
+- the words in the query's order as a phrase, with only spaces, punctuation
+  or a camelCase hump between them (`q3 report` in `Annual Q3 report.pdf`,
+  `control panel` in `ControlPanel.admx`);
+- every word a whole word of the name;
+- every word at the start of a word;
+- a word inside a word;
+- a word with typos.
+
+Within a tier, the adjustments above apply, and also:
+
+- a file whose name, or name without extension, is nothing but the phrase
+  (`Control Panel.lnk`, `ControlPanel.admx`, `q3 report pdf` for
+  `Q3 report.pdf`) gets the small bonus of a file whose full name is the
+  query, worth about five folder levels, so a copy deep in the tree does not
+  outrank everything else; folders get none;
+- the more of the name the words cover, the higher it ranks, and words in
+  the query's order and next to each other rank higher;
+- each typo lowers a result, up to four typos.
+
+These add up instead of ranking one after another, so a name with two typos
+that the words cover well can rank above one with a single typo that they
+cover poorly.
+
 A ranked fuzzy search also matches names that merely contain the query,
-because unranked fuzzy matching (`--no-rank --fuzzy`) compares whole names
-without extension, so `disc` would miss `Discord` (three edits away). A name
-matches if it contains the query or is within the edit limit. Ranked, a query
+because unranked fuzzy matching (`--no-rank --fuzzy`) of a query matched as
+one piece compares whole names without extension, so `disc` would miss
+`Discord` (three edits away). With several words, each word is compared with
+the beginnings of the name's words, ranked or not. A name matches if it
+contains the query or is within the edit limit. Ranked, a query
 is fuzzy only from three characters on; a shorter one matches as a plain
 substring, because one edit away from one or two characters is nearly every
 short name. `--no-rank --fuzzy` has no such minimum. For the same reason
@@ -262,13 +308,14 @@ which is sent to the service. The table lists every field.
 
 | CLI option | `SearchRequest` field | Accepted values | Default |
 | --- | --- | --- | --- |
-| `QUERY` (positional) | `query` | text, wildcard pattern, or fuzzy text | none (match every name) |
+| `QUERY...` (positional) | `query` | text, wildcard pattern, or fuzzy text; several words are joined with single spaces | none (match every name) |
 | `--path PATTERN` | `path` | full-path substring or wildcard pattern | none |
 | `--under DIR` (alias `--in`) | `under` | directory path, absolute or relative; a leading `~` is your profile folder | none (all indexed roots) |
 | `--exact` | `exact` | flag; cannot be used with `--fuzzy` | off |
 | `--case-sensitive` (alias `--case`) | `case_sensitive` | flag | off (case-insensitive) |
 | `--fuzzy`, `--no-fuzzy` | `fuzzy` | flags; tolerate typos, or not. An explicit `--fuzzy` requires a query without wildcards | on for ranked plain text; off for a wildcard, `--exact`, no query or `--no-rank` |
-| `--max-edits N` | `max_edits` | `0`, `1`, `2`; requires fuzzy matching | 1 for queries of ≤5 characters, else 2 |
+| `--max-edits N` | `max_edits` | `0`, `1`, `2`; requires fuzzy matching; with several words, per word | 1 for queries (or words) of ≤5 characters, else 2 |
+| `--no-multi-word` | `multi_word` | flag; match the query as one piece of text instead of word by word (see [Several words](#how-the-query-matches-a-name)) | word by word |
 | `--type LIST` (alias `--ext`) | `extensions` | comma-separated, e.g. `pdf,docx` | none (any extension) |
 | `--size EXPR` | `size` | e.g. `'>10MiB'`, `'<=500KB'` | none |
 | `--created EXPR` | `created` | e.g. `'>=2026-01-01'`, RFC 3339 timestamp, `today`, `yesterday`, `7d`, `2w`, `3m` | none |
@@ -396,6 +443,20 @@ foreground mode) are rescanned at every start and every 15 minutes. If results e
 wrong, an administrator can force a fresh scan with `compass index rebuild`.
 
 ## Changes to search options
+
+### Changed 2026-12-19
+
+A query of several words matches word by word (see
+[Several words](#how-the-query-matches-a-name)):
+
+- Unquoted words are one query: `compass report q3` used to be a usage error
+  (exit 2) and now searches for both words.
+- A quoted query with spaces finds names containing every word, in any order,
+  so it may find more names and exit with 0 where it used to exit with 1.
+  `--no-multi-word` gives the old match.
+- The request has a new field, `multi_word` (default `false`, the old match),
+  which the CLI sets unless `--no-multi-word` is given. An older service
+  ignores it and matches the whole text as before.
 
 ### Changed 2026-11-19
 

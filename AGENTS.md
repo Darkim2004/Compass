@@ -58,8 +58,9 @@ service and the CLI.
 - What a typed value means (kind aliases and categories, relative dates,
   `~`, when fuzzy applies by default) is decided once, in
   `compass_core::input`, for the CLI and the launcher alike, never in one
-  client. User decisions: the CLI is ranked and fuzzy by default
-  (`--no-rank`, `--no-fuzzy`), files only; a category and explicit
+  client. User decisions: the CLI is ranked, fuzzy and multi-word by
+  default (`--no-rank`, `--no-fuzzy`, `--no-multi-word`), files only; a
+  category and explicit
   extensions intersect, and an empty intersection sends no request (exit 1),
   never `extensions: []`.
 - Ranking: all weights are constants at the top of `rank.rs`; the top `limit`
@@ -68,6 +69,14 @@ service and the CLI.
   folders get no exact-name or recency bonus; ties go to shorter name, then
   shallower path, then lower slot; a ranked query is fuzzy only from 3
   characters. Keep the differential ranking test passing.
+- Several words ([several words](docs/architecture/compass-core.md#search)).
+  User decisions (2026-12-19, issue #27): each word matches on its own, in
+  any order, literally or within its own typo budget as a prefix at a word
+  start; the multi-word signals add up within a class; a file whose stem or
+  name is the phrase alone gets the exact-name bonus inside `Phrase`, never
+  a class of its own, and folders get none. Typo semantics are not narrowed
+  for speed and no word-start index is added: a typo in every word may walk
+  every name (a documented known limit).
 
 **The index as each volume's namespace**
 ([the search index](docs/architecture/compass-core.md#searchindex-indexrs-postingsrs)). Read

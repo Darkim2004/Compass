@@ -39,4 +39,12 @@ extension, it sends nothing: the CLI prints an empty, complete reply with the
 `query.extensions_excluded` condition and exits 1. The launcher's names
 `--in`, `--case` and `--attributes` are aliases.
 
+Since 2026-12-19 (issue #27) the query is every positional argument, joined
+with single spaces (none gives no query, one empty argument an empty one,
+so `--exact ""` still looks up an empty name), and `multi_word` is set
+unless `--no-multi-word` is given; the request's own default stays
+`false`. Before, a second positional argument was a usage error. The
+reserved-word dispatch is unchanged: `compass status report` is still the
+status usage error, and `compass search status report` searches.
+
 Back to the overview: [ARCHITECTURE.md](../ARCHITECTURE.md)

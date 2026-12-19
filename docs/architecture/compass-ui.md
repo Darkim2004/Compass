@@ -478,9 +478,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
     validation, with the typed extensions, before the plan becomes `NoMatch`.
   - Repeats: `:type` and `:attributes` combine; any other flag repeated is
     `query.flag_repeated` and the last counts (`:fuzzy` and `:no-fuzzy` are
-    one setting). `:exact` turns fuzzy off, typed or from the setting;
-    otherwise `fuzzy` is the typed switch or the setting through
-    `fuzzy_by_default`.
+    one setting, as are `:multi-word` and `:no-multi-word`). `:exact` turns
+    fuzzy off, typed or from the setting; otherwise `fuzzy` is the typed
+    switch or the setting through `fuzzy_by_default`. `multi_word` is the
+    typed switch or the setting; the core decides when it applies.
   - Drafts: a draft name, a value flag without a value, or a value that
     fails its check while it is the word being typed (no white space after
     it) is left out of the request, with its `problem`. Once white space
@@ -559,8 +560,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   the parse's notes are added to the reply's conditions. `Searcher` is the
   one worker thread and its waiting jobs: the newest search and the newest
   probe, a search first. A search job reads `LiveOptions` once, when it
-  starts (the `limit` and `fuzzy` in effect, a `Copy` pair under one lock,
-  with a `generation`), never field by field, and its `SearchReply` carries
+  starts (the `limit`, `fuzzy` and `multi_word` in effect, a `Copy` value
+  under one lock, with a `generation`), never field by field, and its `SearchReply` carries
   that generation. `LiveOptions::update` raises the generation only when a
   value changed; the page drops an answer made with older options
   ([the search state](ui.md)). `parse` reads the options once too. `probe` sends `Request::Status` through
@@ -571,7 +572,12 @@ TypeScript and Tailwind v4, in the system's WebView2.
   request may quote it, so an error reply only counts as an answer. `merge`
   scores the service's rows never above the row before them (`previous`),
   so the service's order survives a recency bonus that the time of scoring
-  moved by a point.
+  moved by a point. An app is scored as a shortcut named after it in the
+  public Start Menu (`Programs\<name>.lnk`, then each of its `keys`, then
+  each word of its name), so it earns the application and Start Menu
+  bonuses on the index's scale. The `.lnk` is part of the scored name, so
+  with several words `firefox lnk` finds a catalog-only Firefox; this is
+  inherited from single-word scoring and pinned by a test.
 - `actions.rs` is what a result can be asked to do: `open` (`ShellExecuteExW`
   with the default verb and the item's folder as working directory; "Open
   with" when nothing is associated; a cancelled prompt is not an error),

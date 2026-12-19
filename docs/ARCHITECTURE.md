@@ -963,6 +963,13 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   losslessly.
 - **Clients collect all results in memory** before printing; framing streams
   the reply, but the CLI does not.
+- **A multi-word query with typos can walk every name.** When the names
+  holding every word as typed cannot fill the limit, a ranked multi-word
+  query with a fuzzy word checks the remaining names one by one, so a typo
+  in every word (or in the first one, while the rest is typed) takes about
+  60 to 120 ms on 1.35 million names. Narrowing the typo rules or adding a
+  word-start index was declined for now (user decision 2026-12-19,
+  [several words](architecture/compass-core.md#search)).
 - **Memory.** The index, the volume's namespace included, costs about 143
   bytes per entry (73.0 MiB for 536,153 entries, measured in 2026-12; at 180
   bytes per entry, 87.2 MiB for 509,576 entries, the service idled at about

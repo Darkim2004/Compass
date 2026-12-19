@@ -12,8 +12,11 @@ bar has an Acrylic background.
 Type to search. The search is ranked and covers files and folders, with the
 best match first (exact names, then prefixes and word starts; applications
 and their Start Menu shortcuts get a bonus). From 3 characters it also tolerates typos, so `notpead` finds
-`notepad.exe`; a query with `*`, `?`, `[` or `{` is a wildcard pattern and is
-matched as typed. The window opens below the bar as soon as there is text and
+`notepad.exe`. Several words find the names containing every word, in any
+order, each with its own typo tolerance: `report q3` finds `Q3 report.pdf`
+and `code visual` finds Visual Studio Code (see the
+[CLI reference](CLI.md#how-the-query-matches-a-name)). A query with `*`, `?`,
+`[` or `{` is a wildcard pattern and is matched as typed. The window opens below the bar as soon as there is text and
 shows up to 8 rows; the list scrolls up to `limit` results. Each row has the
 file's icon, its name, its folder and its type (Application, PDF, Folder and
 so on); applications and shortcuts are shown without `.exe`, `.lnk`, `.url` or
@@ -35,6 +38,7 @@ categories, relative dates and `~` are read the same way.
 | `:exact` | `--exact` | nothing; whole names only, without typos |
 | `:case` | `:case-sensitive`, `--case`, `--case-sensitive` | nothing |
 | `:fuzzy`, `:no-fuzzy` | `--fuzzy`, `--no-fuzzy` | nothing; turn typo tolerance on or off for this search |
+| `:multi-word`, `:no-multi-word` | `--multi-word`, `--no-multi-word` | nothing; match several words each on its own, in any order, or the text as one piece, for this search (the CLI has only `--no-multi-word`, since word by word is its default) |
 | `:size` | `--size` | `>10MB`, as `--size` |
 | `:created`, `:modified` | `--created`, `--modified` | `today`, `yesterday`, `7d`, `2w`, `3m`, or a comparison such as `>=2026-01-15` |
 | `:attributes` | `:attr`, `--attributes`, `--attr` | `hidden,!system`, as `--attr` |
@@ -167,8 +171,8 @@ one:
 
 - **General**: the hotkey, the keys of Open, Open folder and Copy path, the
   theme, and Start at login (an installed copy only).
-- **Search & history**: results per search, typo tolerance, whether to
-  remember filter values, and Clear history.
+- **Search & history**: results per search, typo tolerance, words in any
+  order, whether to remember filter values, and Clear history.
 - **Updates & about**: automatic update checks, the Updates button (Check
   now, then Install and restart), the version, whether the search service
   answers, and links that open the settings file and the log folder.
@@ -176,11 +180,11 @@ one:
 Esc or the back arrow goes up one level, and from the first page back to the
 search, with its text and results as they were. A page's changes are saved
 and applied when you leave it (Esc, the back arrow, or the window hiding), all
-at once: the theme shows as soon as you choose it, and a new result limit or
-typo tolerance searches the current text again. A change that cannot be saved
-stays on the page, marked "Not saved yet", and is tried again at the next
-save. To change the hotkey, click its field and press the new shortcut (a
-key with at least one of Ctrl, Alt, Shift and Win, Alt+Space and its
+at once: the theme shows as soon as you choose it, and a new result limit,
+typo tolerance or words in any order searches the current text again. A
+change that cannot be saved stays on the page, marked "Not saved yet", and is
+tried again at the next save. To change the hotkey, click its field and press
+the new shortcut (a key with at least one of Ctrl, Alt, Shift and Win, Alt+Space and its
 combinations such as Alt+Shift+Space included); it applies and is saved at
 once. Esc cancels, and Backspace restores Alt+Space. If Windows refuses the
 shortcut, the field says so ("Ctrl+K is used by another program." or "Ctrl+K
@@ -315,6 +319,7 @@ the least used first. The tray's "Clear history" deletes it without asking
 | `limit` | `50` | Results asked of the service per search, 1 to 200 (a larger value becomes 200 and is reported). |
 | `autostart` | `true` | Start at your login, hidden in the tray. It applies to your account only, and only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). If you switch Compass off in Task Manager's or Settings' startup apps, it stays off; `false` removes the entry. |
 | `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. `:fuzzy` and `:no-fuzzy` override it for one search. |
+| `multi_word` | `true` | Match plain query text of two or more words word by word: names containing every word, in any order. `false` matches the text as one piece, spaces included. `:multi-word` and `:no-multi-word` override it for one search. |
 | `history` | `true` | Remember the values used with `:type`, `:kind` and `:in`, to suggest them first. `false` neither records nor reads the history, and leaves its file alone. |
 | `updates` | `true` | Check for a new version a minute after the launcher starts and then daily, and download it in the background (an installed copy only). `false` checks only when you choose "Check for updates" in the tray or Check now in Settings. See [Updates](#updates). |
 

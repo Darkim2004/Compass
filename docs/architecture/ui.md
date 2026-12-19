@@ -118,7 +118,7 @@ a small store runs what it asks for, and the components only draw.
     selected entry by path and the scroll; Esc clears a non-empty text, then
     hides; `wantsRetry` says when the same query is sent again and
     `retryDelay` after how long ([the search flow](#the-search-flow)).
-  - Options (issue #23): `limit` and `fuzzy` are part of the request, so
+  - Options (issue #23): `limit`, `fuzzy` and `multi_word` are part of the request, so
     changing them makes the same text a different search. Rust raises a
     generation and sends `compass://options` (native, so a commit made as the
     window hid is not lost), and every reply carries the generation it ran
@@ -629,8 +629,8 @@ a small store runs what it asks for, and the components only draw.
     main page reads "Hotkey, shortcuts, theme, start at login"; the automatic
     checks' row is described "A minute after start, then daily." only when
     `installed`, and has no description otherwise; Search & history
-    has Results per search (1 to 200), Typo tolerance, Remember filter
-    values and a Clear history button; Updates & about has the automatic
+    has Results per search (1 to 200), Typo tolerance, Words in any order,
+    Remember filter values and a Clear history button; Updates & about has the automatic
     checks, the Updates row, the version, whether the search service answers
     (the search machine's `service`: Running, Not reachable or Not checked
     yet; no probe of its own) and two links that open the settings file and
@@ -885,7 +885,11 @@ a small store runs what it asks for, and the components only draw.
      (`chorme` for "Google Chrome"). Such a word can match only by a typo:
      a word containing the query would make the name contain it. It also
      scores at least as well as any of its duplicates among the rows: `wt`
-     (an alias) gives Terminal.
+     (an alias) gives Terminal. A query of several words scores the name
+     word by word, as the index does (`code visual` finds Visual Studio
+     Code); the `.lnk` of that shortcut name is text like any other, so
+     `firefox lnk` finds a catalog-only Firefox (inherited, pinned by a
+     test).
    - **Order:** a row that verifiably is an app shown is dropped, and the app
      takes its place. The rows keep the service's order; an app comes before
      a row with the same score. The list is cut to `limit`.
