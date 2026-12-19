@@ -20,7 +20,7 @@ pub(crate) fn fold_chars(value: &str) -> impl Iterator<Item = char> + '_ {
     })
 }
 
-pub(crate) fn fold(value: &str) -> String {
+pub fn fold(value: &str) -> String {
     if value.is_ascii() {
         value.to_ascii_lowercase()
     } else {
