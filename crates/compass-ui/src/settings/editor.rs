@@ -13,11 +13,12 @@ pub const SYSTEM_CHORDS: [&str; 4] = [
     "Win+Alt+Shift+Space",
 ];
 
-const APPLIED_FIELDS: [Field; 9] = [
+const APPLIED_FIELDS: [Field; 10] = [
     Field::Theme,
     Field::Limit,
     Field::Autostart,
     Field::Fuzzy,
+    Field::MultiWord,
     Field::History,
     Field::Updates,
     Field::OpenKey,
@@ -872,6 +873,7 @@ fn same(field: Field, left: &Settings, right: &Settings) -> bool {
         Field::Limit => left.limit == right.limit,
         Field::Autostart => left.autostart == right.autostart,
         Field::Fuzzy => left.fuzzy == right.fuzzy,
+        Field::MultiWord => left.multi_word == right.multi_word,
         Field::History => left.history == right.history,
         Field::Updates => left.updates == right.updates,
         Field::OpenKey | Field::OpenFolderKey | Field::CopyPathKey => {
@@ -887,6 +889,7 @@ fn copy(field: Field, from: &Settings, to: &mut Settings) {
         Field::Limit => to.limit = from.limit,
         Field::Autostart => to.autostart = from.autostart,
         Field::Fuzzy => to.fuzzy = from.fuzzy,
+        Field::MultiWord => to.multi_word = from.multi_word,
         Field::History => to.history = from.history,
         Field::Updates => to.updates = from.updates,
         Field::OpenKey | Field::OpenFolderKey | Field::CopyPathKey => {

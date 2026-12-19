@@ -238,6 +238,7 @@ pub struct SearchReply {
 pub struct Options {
     pub limit: usize,
     pub fuzzy: bool,
+    pub multi_word: bool,
 }
 
 pub struct LiveOptions {
@@ -278,6 +279,7 @@ impl Options {
             today: chrono::Local::now().date_naive(),
             home,
             fuzzy: self.fuzzy,
+            multi_word: self.multi_word,
             limit: self.limit,
         }
     }

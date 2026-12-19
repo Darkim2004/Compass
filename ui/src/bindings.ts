@@ -23,11 +23,11 @@ export type WindowView = "bar" | "results" | "settings" | "alert";
 
 export type Theme = "system" | "light" | "dark";
 
-export type Settings = { hotkey: string, theme: Theme, limit: number, autostart: boolean, fuzzy: boolean, history: boolean, updates: boolean, open_key: string, open_folder_key: string, copy_path_key: string, };
+export type Settings = { hotkey: string, theme: Theme, limit: number, autostart: boolean, fuzzy: boolean, multi_word: boolean, history: boolean, updates: boolean, open_key: string, open_folder_key: string, copy_path_key: string, };
 
-export type Field = "hotkey" | "theme" | "limit" | "autostart" | "fuzzy" | "history" | "updates" | "open_key" | "open_folder_key" | "copy_path_key";
+export type Field = "hotkey" | "theme" | "limit" | "autostart" | "fuzzy" | "multi_word" | "history" | "updates" | "open_key" | "open_folder_key" | "copy_path_key";
 
-export type Edit = { "field": "theme", "value": Theme } | { "field": "limit", "value": number } | { "field": "autostart", "value": boolean } | { "field": "fuzzy", "value": boolean } | { "field": "history", "value": boolean } | { "field": "updates", "value": boolean } | { "field": "open_key", "value": string } | { "field": "open_folder_key", "value": string } | { "field": "copy_path_key", "value": string };
+export type Edit = { "field": "theme", "value": Theme } | { "field": "limit", "value": number } | { "field": "autostart", "value": boolean } | { "field": "fuzzy", "value": boolean } | { "field": "multi_word", "value": boolean } | { "field": "history", "value": boolean } | { "field": "updates", "value": boolean } | { "field": "open_key", "value": string } | { "field": "open_folder_key", "value": string } | { "field": "copy_path_key", "value": string };
 
 export type FieldNote = { field: Field, message: string, };
 

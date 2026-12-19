@@ -203,6 +203,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     let options = Arc::new(LiveOptions::new(Options {
         limit: settings.limit,
         fuzzy: settings.fuzzy,
+        multi_word: settings.multi_word,
     }));
     app.manage(Arc::clone(&options));
     let mut start = Start {

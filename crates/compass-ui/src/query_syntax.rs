@@ -20,6 +20,8 @@ pub enum Field {
     Created,
     Modified,
     Attributes,
+    MultiWord,
+    NoMultiWord,
 }
 
 pub struct FlagSpec {
@@ -89,6 +91,16 @@ pub const FLAGS: &[FlagSpec] = &[
         names: &["attributes", "attr"],
         value: true,
     },
+    FlagSpec {
+        field: Field::MultiWord,
+        names: &["multi-word"],
+        value: false,
+    },
+    FlagSpec {
+        field: Field::NoMultiWord,
+        names: &["no-multi-word"],
+        value: false,
+    },
 ];
 
 impl Field {
@@ -109,6 +121,7 @@ pub struct Context<'a> {
     pub today: NaiveDate,
     pub home: Option<&'a str>,
     pub fuzzy: bool,
+    pub multi_word: bool,
     pub limit: usize,
 }
 
@@ -249,6 +262,7 @@ struct Values {
     exact: bool,
     case: bool,
     fuzzy: Option<bool>,
+    multi_word: Option<bool>,
     size: Option<String>,
     created: Option<String>,
     modified: Option<String>,
@@ -314,7 +328,12 @@ fn check(field: Field, value: &str, context: &Context) -> Result<String, String>
             })?;
             Ok(date)
         }
-        Field::Exact | Field::Case | Field::Fuzzy | Field::NoFuzzy => {
+        Field::Exact
+        | Field::Case
+        | Field::Fuzzy
+        | Field::NoFuzzy
+        | Field::MultiWord
+        | Field::NoMultiWord => {
             unreachable!("switches take no value")
         }
     }
@@ -399,6 +418,8 @@ pub fn parse(text: &str, context: &Context, settled: bool) -> Parsed {
                         Field::Case => values.case = true,
                         Field::Fuzzy => values.fuzzy = Some(true),
                         Field::NoFuzzy => values.fuzzy = Some(false),
+                        Field::MultiWord => values.multi_word = Some(true),
+                        Field::NoMultiWord => values.multi_word = Some(false),
                         _ => unreachable!("value flags are handled below"),
                     }
                     flags.push(Flag {
@@ -477,10 +498,10 @@ pub fn parse(text: &str, context: &Context, settled: bool) -> Parsed {
 }
 
 fn note_repeat(field: Field, seen: &mut Vec<Field>, repeated: &mut Vec<Field>) {
-    let slot = if field == Field::NoFuzzy {
-        Field::Fuzzy
-    } else {
-        field
+    let slot = match field {
+        Field::NoFuzzy => Field::Fuzzy,
+        Field::NoMultiWord => Field::MultiWord,
+        other => other,
     };
     if matches!(slot, Field::Type | Field::Attributes) {
         return;
@@ -512,7 +533,12 @@ fn set(field: Field, resolved: String, values: &mut Values) {
         Field::Size => values.size = Some(resolved),
         Field::Created => values.created = Some(resolved),
         Field::Modified => values.modified = Some(resolved),
-        Field::Exact | Field::Case | Field::Fuzzy | Field::NoFuzzy => {}
+        Field::Exact
+        | Field::Case
+        | Field::Fuzzy
+        | Field::NoFuzzy
+        | Field::MultiWord
+        | Field::NoMultiWord => {}
     }
 }
 
@@ -545,6 +571,7 @@ fn plan(query: String, values: Values, context: &Context, notes: &mut Vec<Condit
         attributes: values.attributes,
         limit: Some(context.limit),
         rank: true,
+        multi_word: values.multi_word.unwrap_or(context.multi_word),
     };
     request.fuzzy = !request.exact
         && values
