@@ -217,6 +217,19 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
         />
       </SettingRow>
       <SettingRow
+        id="multi_word"
+        label="Words in any order"
+        description="Finds names containing every typed word, in any order."
+        feedback={rowFeedback(state, 'multi_word')}
+      >
+        <Switch
+          checked={settings.multi_word}
+          onChange={(on) => send({ type: 'edit', edit: { field: 'multi_word', value: on } })}
+          labelledBy="multi_word-label"
+          describedBy="multi_word-description"
+        />
+      </SettingRow>
+      <SettingRow
         id="history"
         label="Remember filter values"
         description="Suggests the :type, :kind and :in values you use most."

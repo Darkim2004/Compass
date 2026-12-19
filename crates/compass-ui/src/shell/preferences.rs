@@ -195,6 +195,9 @@ impl Host for ShellHost {
             Field::Theme => self.set_theme(settings.theme),
             Field::Limit => self.update_options(|options| options.limit = settings.limit),
             Field::Fuzzy => self.update_options(|options| options.fuzzy = settings.fuzzy),
+            Field::MultiWord => {
+                self.update_options(|options| options.multi_word = settings.multi_word)
+            }
             Field::Autostart => autostart(settings.autostart)?,
             Field::History => {
                 warning = self.app.state::<Bar>().set_history(settings.history);
