@@ -16,7 +16,10 @@ mod update_check;
     after_help = "Management (administrator terminal): compass service install [--no-start] | start | stop | uninstall [--purge]\nStatus: compass status\nRebuild: compass index rebuild\nUse compass search <query> to search for a reserved command name.\nQuote wildcard patterns and comparisons in PowerShell."
 )]
 struct Args {
-    query: Option<String>,
+    #[arg(
+        help = "Words to find, each on its own and in any order (one quoted argument works too)"
+    )]
+    query: Vec<String>,
     #[arg(long)]
     path: Option<String>,
     #[arg(
@@ -37,6 +40,11 @@ struct Args {
     fuzzy: bool,
     #[arg(long, help = "Match only the typed text, without typos")]
     no_fuzzy: bool,
+    #[arg(
+        long,
+        help = "Match the query as one piece of text instead of word by word"
+    )]
+    no_multi_word: bool,
     #[arg(long, conflicts_with = "no_fuzzy", value_parser = clap::value_parser!(u8).range(0..=2))]
     max_edits: Option<u8>,
     #[arg(
@@ -194,7 +202,7 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
     let extensions = input::extensions(category, &args.extensions);
     let note = extensions.condition(category, &args.extensions);
     let mut request = SearchRequest {
-        query: args.query,
+        query: (!args.query.is_empty()).then(|| args.query.join(" ")),
         path: args.path,
         under,
         exact: args.exact,
@@ -213,6 +221,7 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
         attributes: args.attributes,
         limit: args.limit,
         rank: !args.no_rank,
+        multi_word: !args.no_multi_word,
     };
     request.fuzzy = args.fuzzy || (!args.no_fuzzy && input::fuzzy_by_default(&request));
     compass_core::SearchIndex::new(Vec::new()).search(&request)?;
