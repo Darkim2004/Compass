@@ -75,7 +75,13 @@ pub fn merge(rows: Vec<Row>, catalog: &Catalog, scorer: &Scorer, limit: usize) -
         .into_iter()
         .map(|row| {
             let score = scorer
-                .score(&row.path, row.is_dir, row.attributes, row.modified)
+                .score(
+                    &row.path,
+                    &row.name,
+                    row.is_dir,
+                    row.attributes,
+                    row.modified,
+                )
                 .unwrap_or(previous)
                 .min(previous);
             previous = score;
@@ -91,8 +97,8 @@ pub fn merge(rows: Vec<Row>, catalog: &Catalog, scorer: &Scorer, limit: usize) -
     let mut apps: HashMap<usize, i32> = HashMap::new();
     for (index, app) in catalog.apps.iter().enumerate() {
         let score_name = |name: &str| {
-            let name = name.replace(['\\', '/'], " ");
-            scorer.score(&format!("{START_MENU}\\{name}.lnk"), false, 0, None)
+            let name = format!("{}.lnk", name.replace(['\\', '/'], " "));
+            scorer.score(&format!("{START_MENU}\\{name}"), &name, false, 0, None)
         };
         let names = std::iter::once(&app.name).chain(&app.keys);
         let score = names

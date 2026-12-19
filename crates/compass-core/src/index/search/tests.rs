@@ -1,6 +1,6 @@
 use crate::index::tests::record;
 use crate::index::{SearchIndex, NONE};
-use crate::{fold, Entry, SearchRequest};
+use crate::{fold, Entry, Found, SearchRequest};
 
 #[test]
 fn under_follows_the_tree_and_case_sensitive_under_compares_text() {
@@ -435,7 +435,13 @@ fn ranked_results_equal_a_full_score_and_sort_of_every_match() {
                     .iter()
                     .map(|entry| {
                         scorer
-                            .score(&entry.path, entry.is_dir, entry.attributes, entry.modified)
+                            .score(
+                                &entry.path,
+                                &entry.name,
+                                entry.is_dir,
+                                entry.attributes,
+                                entry.modified,
+                            )
                             .unwrap_or_else(|| panic!("{} does not score", entry.path))
                     })
                     .collect();
@@ -525,6 +531,148 @@ fn every_match(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
         found.truncate(limit);
     }
     found
+}
+
+struct Probe {
+    paths: std::collections::HashSet<String>,
+    also: Vec<String>,
+}
+
+impl Probe {
+    fn new(index: &SearchIndex) -> Self {
+        let paths: Vec<String> = index
+            .active_entries()
+            .map(|entry| entry.path)
+            .step_by(7)
+            .collect();
+        let mut also: Vec<String> = paths
+            .iter()
+            .step_by(3)
+            .map(|path| path.to_lowercase())
+            .collect();
+        also.extend(paths.iter().cloned());
+        also.push("C:\\nowhere\\file.txt".into());
+        Self {
+            paths: paths.into_iter().collect(),
+            also,
+        }
+    }
+
+    fn expected(&self, all: &[String]) -> std::collections::BTreeSet<String> {
+        all.iter()
+            .filter(|path| self.paths.contains(*path))
+            .cloned()
+            .collect()
+    }
+}
+
+fn admitted(
+    index: &SearchIndex,
+    request: SearchRequest,
+    probe: &Probe,
+) -> std::collections::BTreeSet<String> {
+    let request = SearchRequest {
+        limit: Some(1),
+        also: probe.also.clone(),
+        ..request
+    };
+    let found = index.find_at(&request, NOW).unwrap();
+    assert!(found.entries.len() <= 1);
+    let scorer = crate::Scorer::new(&request).unwrap();
+    found
+        .also
+        .into_iter()
+        .filter(|entry| {
+            !request.rank
+                || scorer
+                    .score(
+                        &entry.path,
+                        &entry.name,
+                        entry.is_dir,
+                        entry.attributes,
+                        None,
+                    )
+                    .is_some()
+        })
+        .map(|entry| entry.path)
+        .collect()
+}
+
+#[test]
+fn the_paths_to_report_too_meet_every_filter_and_skip_hidden_or_unknown_ones() {
+    let mut index = SearchIndex::new(vec![
+        Entry {
+            size: Some(10),
+            ..record("C:\\work\\report.txt")
+        },
+        Entry {
+            size: Some(5_000),
+            ..record("C:\\work\\big report.txt")
+        },
+        record("C:\\other\\report.txt"),
+        record("C:\\work\\staged\\report.txt"),
+        record("C:\\work\\notes.txt"),
+    ]);
+    index.hide("C:\\work\\staged");
+    let also: Vec<String> = [
+        "C:\\work\\report.txt",
+        "c:\\WORK\\REPORT.TXT",
+        "C:\\work\\big report.txt",
+        "C:\\other\\report.txt",
+        "C:\\work\\staged\\report.txt",
+        "C:\\work\\notes.txt",
+        "C:\\work\\gone.txt",
+    ]
+    .map(String::from)
+    .into();
+    let request = SearchRequest {
+        query: Some("report".into()),
+        under: Some("C:\\work".into()),
+        size: Some("<1k".into()),
+        rank: true,
+        limit: Some(1),
+        also,
+        ..Default::default()
+    };
+    let found = index.find(&request).unwrap();
+    let paths = |entries: &[Entry]| -> Vec<String> {
+        entries.iter().map(|entry| entry.path.clone()).collect()
+    };
+    assert_eq!(paths(&found.entries), ["C:\\work\\report.txt"]);
+    assert_eq!(paths(&found.also), ["C:\\work\\report.txt"]);
+
+    let missing_root = SearchRequest {
+        under: Some("C:\\nowhere".into()),
+        ..request.clone()
+    };
+    assert_eq!(index.find(&missing_root).unwrap(), Found::default());
+
+    let too_many = SearchRequest {
+        also: vec![String::new(); crate::query::MAX_ALSO + 1],
+        ..request
+    };
+    assert!(index.find(&too_many).is_err());
+}
+
+#[test]
+fn a_unc_path_scores_its_empty_prefix_components_as_the_index_ranks_them() {
+    let index = SearchIndex::new(vec![
+        record("\\\\host\\share\\note.txt"),
+        record("C:\\a\\b\\note.txt"),
+    ]);
+    let request = SearchRequest {
+        query: Some("note".into()),
+        rank: true,
+        ..Default::default()
+    };
+    let found = searched(&index, &request);
+    assert_eq!(found, ["C:\\a\\b\\note.txt", "\\\\host\\share\\note.txt"]);
+    let scorer = crate::Scorer::new(&request).unwrap();
+    let score = |path: &str| scorer.score(path, "note.txt", false, 0, None).unwrap();
+    assert_eq!(
+        score("C:\\a\\b\\note.txt") - score("\\\\host\\share\\note.txt"),
+        crate::rank::DEPTH_PENALTY
+    );
 }
 
 fn searched(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
@@ -863,6 +1011,7 @@ fn results_equal_an_exhaustive_walk_of_every_record() {
     ];
     for seed in 1..=4u64 {
         let index = random_index(seed);
+        let probe = Probe::new(&index);
         let mut checked = 0;
         for (query, glob) in literals
             .iter()
@@ -915,6 +1064,11 @@ fn results_equal_an_exhaustive_walk_of_every_record() {
                                 );
                                 checked += 1;
                             }
+                            assert_eq!(
+                                admitted(&index, request.clone(), &probe),
+                                probe.expected(&all),
+                                "seed {seed}, {request:?}"
+                            );
                         }
                     }
                 }

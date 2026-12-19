@@ -15,9 +15,9 @@ mod tests;
 
 pub use condition::{conditions_or_legacy, Condition, Severity};
 pub use index::{Census, MemoryReport, NoPath, SearchIndex, VolumeId};
-pub use model::{attribute, Entry, Response, SearchRequest};
+pub use model::{attribute, Entry, Found, Response, SearchRequest};
 pub use path::{descendant_key_range, path_identity_key};
-pub use rank::Scorer;
+pub use rank::{Scorer, CLASS_STEP, MIN_CLASS_GAP};
 pub use store::{
     not_as_kept, store_fault, Checkpoint, ExportedVolume, FileName, Kept, LeftOut, NameVisitor,
     NotAsKept, Recovery, Store, StoreFault, VolumeChange, VolumeImage, SCHEMA_VERSION,

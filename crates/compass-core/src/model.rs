@@ -42,6 +42,8 @@ pub struct SearchRequest {
     pub limit: Option<usize>,
     pub rank: bool,
     pub multi_word: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -53,6 +55,14 @@ pub struct Response {
     pub indexing: bool,
     #[serde(default)]
     pub conditions: Vec<Condition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    pub entries: Vec<Entry>,
+    pub also: Vec<Entry>,
 }
 
 impl Response {
@@ -63,6 +73,7 @@ impl Response {
             warnings: Vec::new(),
             indexing: false,
             conditions: Vec::new(),
+            also: Vec::new(),
         }
     }
 

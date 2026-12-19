@@ -9,8 +9,10 @@ fn a_search_from_an_older_client_is_unranked_and_a_ranked_one_round_trips() {
     };
     assert!(!request.rank);
     assert_eq!(request.limit, Some(5));
+    assert!(request.also.is_empty());
     let ranked = SearchRequest {
         rank: true,
+        also: vec!["C:\\a\\one.txt".into()],
         ..*request
     };
     let text = serde_json::to_string(&Request::Search(Box::new(ranked.clone()))).unwrap();
@@ -61,16 +63,67 @@ fn frames(mut bytes: &[u8]) -> Vec<&[u8]> {
 fn chunk_frames_are_the_json_of_the_chunk_message() {
     let entries = vec![entry("C:\\a\\one.txt"), entry("C:\\b\\\"two\".txt")];
     let mut bytes = Vec::new();
-    write_search_chunks(&mut bytes, &entries).unwrap();
+    write_search_chunks(&mut bytes, ENTRIES_PREFIX, &entries).unwrap();
     let expected = serde_json::to_vec(&WireReply::SearchChunk {
         entries: entries.clone(),
+        also: Vec::new(),
     })
     .unwrap();
     assert_eq!(frames(&bytes), vec![expected.as_slice()]);
 
     let mut bytes = Vec::new();
-    write_search_chunks(&mut bytes, &[]).unwrap();
-    assert!(bytes.is_empty());
+    write_search_chunks(&mut bytes, ALSO_PREFIX, &entries).unwrap();
+    let expected = serde_json::to_vec(&WireReply::SearchChunk {
+        entries: Vec::new(),
+        also: entries.clone(),
+    })
+    .unwrap();
+    assert_eq!(frames(&bytes), vec![expected.as_slice()]);
+
+    for prefix in [ENTRIES_PREFIX, ALSO_PREFIX] {
+        let mut bytes = Vec::new();
+        write_search_chunks(&mut bytes, prefix, &[]).unwrap();
+        assert!(bytes.is_empty());
+    }
+}
+
+#[test]
+fn the_extra_entries_fill_frames_of_their_own_after_the_ranked_ones() {
+    let big = |tag: usize| entry(&format!("C:\\{tag}\\{}", "x".repeat(1024 * 1024)));
+    let sent = compass_core::Response {
+        also: (10..15).map(big).collect(),
+        ..compass_core::Response::new(vec![entry("C:\\a\\one.txt")])
+    };
+    let mut bytes = Vec::new();
+    write_reply(&mut bytes, &Reply::Search(sent.clone())).unwrap();
+    let frames = frames(&bytes);
+    // Start, the ranked chunk, extra chunks of 3 + 2 entries, end.
+    assert_eq!(frames.len(), 5);
+    assert!(frames.iter().all(|frame| frame.len() <= MAX_MESSAGE));
+    let Reply::Search(received) = read_reply_frames(&mut std::io::Cursor::new(bytes)).unwrap()
+    else {
+        panic!("expected search");
+    };
+    assert_eq!(received, sent);
+}
+
+#[derive(Deserialize)]
+enum OldWireReply {
+    SearchChunk { entries: Vec<Entry> },
+}
+
+#[test]
+fn an_older_client_reads_extra_chunks_as_empty_and_a_newer_one_reads_old_chunks() {
+    let mut bytes = Vec::new();
+    write_search_chunks(&mut bytes, ALSO_PREFIX, &[entry("C:\\a\\one.txt")]).unwrap();
+    let OldWireReply::SearchChunk { entries } = serde_json::from_slice(frames(&bytes)[0]).unwrap();
+    assert!(entries.is_empty());
+
+    let old = br#"{"SearchChunk":{"entries":[]}}"#;
+    let WireReply::SearchChunk { entries, also } = serde_json::from_slice(old).unwrap() else {
+        panic!("expected a chunk");
+    };
+    assert!(entries.is_empty() && also.is_empty());
 }
 
 #[test]
@@ -94,8 +147,12 @@ fn chunks_fill_frames_up_to_the_limit_and_never_beyond() {
     assert_eq!(response.entries, entries);
 
     let huge = entry(&"y".repeat(MAX_MESSAGE));
-    assert!(write_search_chunks(&mut Vec::new(), std::slice::from_ref(&huge)).is_err());
-    assert!(write_search_chunks(&mut Vec::new(), &[entry("C:\\ok"), huge]).is_err());
+    assert!(
+        write_search_chunks(&mut Vec::new(), ENTRIES_PREFIX, std::slice::from_ref(&huge)).is_err()
+    );
+    assert!(
+        write_search_chunks(&mut Vec::new(), ENTRIES_PREFIX, &[entry("C:\\ok"), huge]).is_err()
+    );
 }
 
 #[test]
@@ -109,6 +166,7 @@ fn completeness_indexing_and_conditions_round_trip_and_an_older_start_frame_lack
             compass_core::condition::code::INDEX_LOADING,
             "scanning",
         )],
+        also: Vec::new(),
     };
     let mut bytes = Vec::new();
     write_reply(&mut bytes, &Reply::Search(sent.clone())).unwrap();

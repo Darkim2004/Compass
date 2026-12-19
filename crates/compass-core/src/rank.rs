@@ -4,13 +4,13 @@ use std::collections::BinaryHeap;
 use crate::matcher::{extension_of, stem_of, word_starts, FuzzyMatcher, NameMatcher, Words};
 use crate::{attribute, fold_chars, fold_eq, Entry};
 
-const CLASS_STEP: i32 = 2000;
+pub const CLASS_STEP: i32 = 2000;
 const EXACT_NAME_BONUS: i32 = 40;
 const APPLICATION_BONUS: i32 = 100;
 const START_MENU_BONUS: i32 = 160;
 const RECENCY_BONUS: i32 = 60;
 const RECENT_DAYS: f64 = 365.0;
-const DEPTH_PENALTY: i32 = 8;
+pub(crate) const DEPTH_PENALTY: i32 = 8;
 const MAX_DEPTH_PENALTY: i32 = 160;
 const HIDDEN_OR_SYSTEM_PENALTY: i32 = 150;
 const NOISY_PENALTY: i32 = 300;
@@ -20,20 +20,21 @@ const ADJACENCY_BONUS: i32 = 30;
 const EDIT_PENALTY: i32 = 40;
 const MAX_EDIT_PENALTY: i32 = 160;
 
-const _: () = assert!(
-    EXACT_NAME_BONUS
-        + APPLICATION_BONUS
-        + START_MENU_BONUS
-        + RECENCY_BONUS
-        + COVERAGE_BONUS
-        + ORDER_BONUS
-        + ADJACENCY_BONUS
-        + MAX_DEPTH_PENALTY
-        + HIDDEN_OR_SYSTEM_PENALTY
-        + NOISY_PENALTY
-        + MAX_EDIT_PENALTY
-        < CLASS_STEP
-);
+const CLASS_SPREAD: i32 = EXACT_NAME_BONUS
+    + APPLICATION_BONUS
+    + START_MENU_BONUS
+    + RECENCY_BONUS
+    + COVERAGE_BONUS
+    + ORDER_BONUS
+    + ADJACENCY_BONUS
+    + MAX_DEPTH_PENALTY
+    + HIDDEN_OR_SYSTEM_PENALTY
+    + NOISY_PENALTY
+    + MAX_EDIT_PENALTY;
+
+const _: () = assert!(CLASS_SPREAD < CLASS_STEP);
+
+pub const MIN_CLASS_GAP: i32 = CLASS_STEP - CLASS_SPREAD;
 
 const BEST_TYPO_SCORE: i32 = best_score(MatchClass::Typo, true);
 
@@ -337,15 +338,16 @@ impl Scorer {
     pub fn score(
         &self,
         path: &str,
+        name: &str,
         is_dir: bool,
         attributes: u32,
         modified: Option<i64>,
     ) -> Option<i32> {
-        let mut components: Vec<&str> = path
-            .split(['\\', '/'])
-            .filter(|component| !component.is_empty())
-            .collect();
-        let name = components.pop()?;
+        // As the index places them: empty components (a UNC prefix) are ancestors too.
+        let ancestors = path
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .skip(1);
         let distance = self
             .matcher
             .distance_with(name, None, true, &mut String::new())?;
@@ -360,7 +362,7 @@ impl Scorer {
                 distance,
                 parent: 0,
             },
-            || components.iter().rev().copied(),
+            || ancestors,
         );
         ranking
             .best

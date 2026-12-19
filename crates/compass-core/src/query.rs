@@ -30,7 +30,12 @@ impl PathFilter {
 
 const MAX_WORDS: usize = 256;
 
+pub(crate) const MAX_ALSO: usize = 1000;
+
 pub(crate) fn validate_query(request: &SearchRequest) -> Result<()> {
+    if request.also.len() > MAX_ALSO {
+        bail!("a search can name at most {MAX_ALSO} paths to report too");
+    }
     let query = request.query.as_deref();
     let has_glob = query.is_some_and(contains_glob_meta);
     if request.fuzzy {
