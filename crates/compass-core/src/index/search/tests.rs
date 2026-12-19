@@ -554,6 +554,117 @@ fn a_match_in_two_tiers_is_offered_once() {
     assert_eq!(searched(&index, &request), ["C:\\a.exe", "C:\\a.txt"]);
 }
 
+fn several_words(query: &str, limit: Option<usize>) -> SearchRequest {
+    SearchRequest {
+        query: Some(query.into()),
+        fuzzy: true,
+        rank: true,
+        multi_word: true,
+        limit,
+        ..Default::default()
+    }
+}
+
+fn names(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
+    index
+        .search_at(request, NOW)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect()
+}
+
+fn with_filler(paths: &[&str], filler: usize) -> SearchIndex {
+    let mut records: Vec<Entry> = paths.iter().map(|path| record(path)).collect();
+    records.extend((0..filler).map(|i| record(&format!("C:\\f\\zz{i}.txt"))));
+    SearchIndex::new(records)
+}
+
+#[test]
+fn several_words_rank_by_class_with_and_without_a_tier() {
+    let paths = [
+        "C:\\a\\Control Panel.lnk",
+        "C:\\a\\xcontrl xpanel.txt",
+        "C:\\a\\contrl-panelling.txt",
+        "C:\\a\\panel contrl notes.txt",
+        "C:\\a\\contrl panel.txt",
+        "C:\\a\\contrl.txt",
+    ];
+    let expected = [
+        "contrl panel.txt",
+        "panel contrl notes.txt",
+        "contrl-panelling.txt",
+        "xcontrl xpanel.txt",
+        "Control Panel.lnk",
+    ];
+    for filler in [0, 40] {
+        let index = with_filler(&paths, filler);
+        for limit in 1..=7 {
+            assert_eq!(
+                names(&index, &several_words("contrl panel", Some(limit))),
+                expected[..limit.min(expected.len())],
+                "filler {filler}, limit {limit}"
+            );
+        }
+        let typed = SearchRequest {
+            extensions: vec!["txt".into()],
+            ..several_words("contrl panel", None)
+        };
+        assert_eq!(names(&index, &typed), expected[..4], "filler {filler}");
+    }
+}
+
+#[test]
+fn short_words_and_typos_in_every_word_rank_by_class_then_bonus() {
+    let index = with_filler(
+        &[
+            "C:\\a\\aq3v2.txt",
+            "C:\\a\\Q3 notes v2.pdf",
+            "C:\\a\\v2 q3.txt",
+            "C:\\a\\q3-v2.txt",
+            "C:\\a\\q3.txt",
+        ],
+        20,
+    );
+    assert_eq!(
+        names(&index, &several_words("q3 v2", None)),
+        ["q3-v2.txt", "v2 q3.txt", "Q3 notes v2.pdf", "aq3v2.txt"]
+    );
+    assert_eq!(
+        names(&index, &several_words("q3 v2", Some(1))),
+        ["q3-v2.txt"]
+    );
+    let index = with_filler(
+        &[
+            "C:\\a\\Control Panel.txt",
+            "C:\\a\\control panle.txt",
+            "C:\\a\\panle contrl.txt",
+            "C:\\a\\Contrl.txt",
+        ],
+        40,
+    );
+    for limit in [None, Some(1), Some(2)] {
+        let expected = ["panle contrl.txt", "control panle.txt", "Control Panel.txt"];
+        assert_eq!(
+            names(&index, &several_words("contrl panle", limit)),
+            expected[..limit.unwrap_or(3)],
+            "limit {limit:?}"
+        );
+    }
+}
+
+#[test]
+fn unranked_several_words_keep_the_order_of_their_mode() {
+    let index = SearchIndex::new(vec![record("C:\\z-q3-v2.txt"), record("C:\\a-q3-v2.txt")]);
+    let unranked = |fuzzy| SearchRequest {
+        rank: false,
+        fuzzy,
+        ..several_words("q3 v2", Some(1))
+    };
+    assert_eq!(names(&index, &unranked(true)), ["a-q3-v2.txt"]);
+    assert_eq!(names(&index, &unranked(false)), ["z-q3-v2.txt"]);
+}
+
 #[test]
 fn an_invalid_filter_is_an_error_even_under_a_missing_folder() {
     let index = SearchIndex::new(vec![record("C:\\Work\\a.rs")]);
@@ -581,7 +692,13 @@ fn random_index(seed: u64) -> SearchIndex {
         "ς",
         "Temp",
     ];
-    const NAMES: [&str; 34] = [
+    const NAMES: [&str; 40] = [
+        "Q3 report final.pdf",
+        "ControlPanel.exe",
+        "control_panel.lnk",
+        "Annual Report Q3.docx",
+        "q3-v2.txt",
+        "beta alpha.txt",
         "a.exe",
         "A.txt",
         "Alpha.lnk",
@@ -691,8 +808,39 @@ fn random_index(seed: u64) -> SearchIndex {
 #[test]
 fn results_equal_an_exhaustive_walk_of_every_record() {
     let literals = [
-        "a", "e", "x", "q", "1", "\u{130}", "ab", "qz", "AB", "", "alpha", "alpah", "report",
-        "repotr", "notes", "beta", "setup", "fooBar", "foo e",
+        "a",
+        "e",
+        "x",
+        "q",
+        "1",
+        "\u{130}",
+        "ab",
+        "qz",
+        "AB",
+        "",
+        "alpha",
+        "alpah",
+        "report",
+        "repotr",
+        "notes",
+        "beta",
+        "setup",
+        "fooBar",
+        "foo e",
+        "e foo",
+        "report q3",
+        "q3 report",
+        "rep q",
+        "repotr q3",
+        "Report Q3",
+        "alpha beta",
+        "beta alpah",
+        "a b",
+        "q3 v2",
+        "x \u{130}",
+        "alpah exe",
+        "contrl panle",
+        "panel control",
     ];
     let globs = [
         "*",
@@ -721,7 +869,10 @@ fn results_equal_an_exhaustive_walk_of_every_record() {
             .map(|query| (*query, false))
             .chain(globs.iter().map(|query| (*query, true)))
         {
-            for case_sensitive in [false, true] {
+            let several = query.split_whitespace().count() > 1;
+            for (case_sensitive, multi_word) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
                 for (fuzzy, rank) in [(false, true), (true, true), (false, false)] {
                     if fuzzy && (glob || query.is_empty()) {
                         continue;
@@ -736,8 +887,21 @@ fn results_equal_an_exhaustive_walk_of_every_record() {
                                 kind: kind.into(),
                                 extensions,
                                 limit: None,
+                                multi_word,
                                 ..Default::default()
                             };
+                            if multi_word && !several {
+                                let alone = SearchRequest {
+                                    multi_word: false,
+                                    ..request.clone()
+                                };
+                                assert_eq!(
+                                    searched(&index, &request),
+                                    searched(&index, &alone),
+                                    "seed {seed}, {request:?}"
+                                );
+                                continue;
+                            }
                             let all = every_match(&index, &request);
                             for limit in
                                 [Some(0), Some(1), Some(2), Some(3), Some(10), Some(50), None]

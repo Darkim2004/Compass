@@ -135,14 +135,299 @@ fn classification_gives_up_once_only_weaker_classes_remain() {
         classify("my disc.iso", "disc", false, false, None, 0, needed),
         None
     );
+    let exact = MatchClass::Exact.weight();
     assert_eq!(
-        classify("disc", "disc", false, false, None, 0, Some(5_040)),
+        classify(
+            "disc",
+            "disc",
+            false,
+            false,
+            None,
+            0,
+            Some(exact + EXACT_NAME_BONUS)
+        ),
         Some((MatchClass::Exact, true))
     );
     assert_eq!(
-        classify("disc.iso", "disc", false, false, None, 0, Some(5_001)),
+        classify("disc.iso", "disc", false, false, None, 0, Some(exact + 1)),
         None
     );
+}
+
+fn words_class(query: &str, name: &str, case_sensitive: bool) -> (WordsClass, i32) {
+    let request = crate::SearchRequest {
+        query: Some(query.into()),
+        multi_word: true,
+        fuzzy: true,
+        rank: true,
+        case_sensitive,
+        ..Default::default()
+    };
+    let (matcher, _) = NameMatcher::compile(&request).unwrap();
+    let distance = matcher
+        .distance(name, &mut String::new())
+        .unwrap_or_else(|| panic!("{query:?} does not match {name:?}"));
+    classify_words(
+        name,
+        matcher.words().unwrap(),
+        distance,
+        true,
+        None,
+        &mut WordsScratch::default(),
+    )
+    .unwrap()
+}
+
+fn words_kind(query: &str, name: &str) -> WordsClass {
+    words_class(query, name, false).0
+}
+
+#[test]
+fn several_words_are_classified_from_a_phrase_to_typos() {
+    assert_eq!(
+        words_kind("q3 report", "Annual Q3 report.pdf"),
+        WordsClass::Phrase
+    );
+    assert_eq!(
+        words_kind("q3 report", "Q3_Report.docx"),
+        WordsClass::Phrase
+    );
+    assert_eq!(words_kind("report q3", "ReportQ3.txt"), WordsClass::Phrase);
+    assert_eq!(
+        words_kind("report q3", "Q3 Annual Report.pdf"),
+        WordsClass::ExactWords
+    );
+    assert_eq!(
+        words_kind("report q3", "Q3Report.txt"),
+        WordsClass::Substring,
+        "a digit then a capital starts no word, as for one word"
+    );
+    assert_eq!(
+        words_kind("rep q3", "Report Q3.pdf"),
+        WordsClass::WordPrefix
+    );
+    assert_eq!(
+        words_kind("port q3", "Report Q3.pdf"),
+        WordsClass::Substring
+    );
+    assert_eq!(words_kind("repotr q3", "Report Q3.pdf"), WordsClass::Fuzzy);
+}
+
+#[test]
+fn order_adjacency_and_coverage_are_added_within_a_class() {
+    let coverage = |typed: f64, length: f64| (60.0 * typed / length).round() as i32;
+    assert_eq!(
+        words_class("report q3", "Report Q3.pdf", false),
+        (
+            WordsClass::Phrase,
+            coverage(8.0, 13.0) + 60 + EXACT_NAME_BONUS
+        )
+    );
+    assert_eq!(
+        words_class("q3 report", "Report Q3.pdf", false),
+        (
+            WordsClass::ExactWords,
+            coverage(8.0, 13.0) + ADJACENCY_BONUS
+        )
+    );
+    assert_eq!(
+        words_class("report q3", "Report x Q3.pdf", false),
+        (WordsClass::ExactWords, coverage(8.0, 15.0) + ORDER_BONUS)
+    );
+    assert_eq!(
+        words_class("re report", "report.txt", false),
+        (WordsClass::WordPrefix, coverage(8.0, 10.0)),
+        "overlapping words are neither in order nor adjacent"
+    );
+    assert_eq!(
+        words_class("repotr q3", "Report Q3.pdf", false),
+        (WordsClass::Fuzzy, coverage(8.0, 13.0) - EDIT_PENALTY)
+    );
+    let fuzzy = |distance| {
+        let (matcher, _) = NameMatcher::compile(&crate::SearchRequest {
+            query: Some("ab cd".into()),
+            multi_word: true,
+            ..Default::default()
+        })
+        .unwrap();
+        classify_words(
+            "ab cd",
+            matcher.words().unwrap(),
+            distance,
+            true,
+            None,
+            &mut WordsScratch::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(fuzzy(3), (WordsClass::Fuzzy, 48 - 120));
+    assert_eq!(fuzzy(4), (WordsClass::Fuzzy, 48 - MAX_EDIT_PENALTY));
+    assert_eq!(fuzzy(5), (WordsClass::Fuzzy, 48 - MAX_EDIT_PENALTY));
+    assert_eq!(
+        fuzzy(usize::MAX),
+        (WordsClass::Fuzzy, 48 - MAX_EDIT_PENALTY)
+    );
+}
+
+#[test]
+fn coverage_can_outweigh_an_edit_because_the_signals_add_up() {
+    let short = words_class("contrl panle", "Contol Pane", false);
+    let long = words_class(
+        "contrl panle",
+        "my control panle settings archive.txt",
+        false,
+    );
+    assert_eq!(short, (WordsClass::Fuzzy, 60 - 2 * EDIT_PENALTY));
+    assert_eq!(long, (WordsClass::Fuzzy, 18 - EDIT_PENALTY));
+    assert!(short.1 > long.1, "two edits above one by coverage");
+}
+
+#[test]
+fn a_word_found_only_inside_a_folded_character_has_no_position() {
+    assert_eq!(
+        words_class("\u{307} report", "\u{130} report.txt", false),
+        (
+            WordsClass::Substring,
+            (60.0_f64 * 7.0 / 12.0).round() as i32
+        )
+    );
+    assert_eq!(
+        words_class("\u{3c3}\u{3bf} report", "\u{3a3}\u{39f} Report.txt", false).0,
+        WordsClass::Phrase
+    );
+}
+
+#[test]
+fn coverage_counts_the_words_as_typed_whatever_the_case_sensitivity() {
+    let folded = words_class("\u{130} rap", "\u{130} rap.txt", false);
+    assert_eq!(folded, words_class("\u{130} rap", "\u{130} rap.txt", true));
+    let coverage = (60.0_f64 * 4.0 / 9.0).round() as i32;
+    assert_eq!(
+        folded,
+        (
+            WordsClass::Phrase,
+            coverage + ORDER_BONUS + ADJACENCY_BONUS + EXACT_NAME_BONUS
+        )
+    );
+}
+
+#[test]
+fn case_counts_in_word_classes_when_the_search_is_case_sensitive() {
+    let name = "REPORT q3 report x q3";
+    assert_eq!(
+        words_class("report q3", name, true).0,
+        WordsClass::ExactWords
+    );
+    assert_eq!(words_class("report q3", name, false).0, WordsClass::Phrase);
+}
+
+#[test]
+fn a_file_made_of_the_words_alone_gets_the_exact_name_bonus() {
+    let placed = |typed: f64, length: f64| {
+        (60.0 * typed / length).round() as i32 + ORDER_BONUS + ADJACENCY_BONUS
+    };
+    let whole = |typed, length| (WordsClass::Phrase, placed(typed, length) + EXACT_NAME_BONUS);
+    let query = "control panel";
+    assert_eq!(
+        words_class(query, "Control Panel.lnk", false),
+        whole(12.0, 17.0)
+    );
+    assert_eq!(
+        words_class(query, "ControlPanel.admx", false),
+        whole(12.0, 17.0)
+    );
+    assert_eq!(
+        words_class(query, "_control_panel_.txt", false),
+        whole(12.0, 19.0)
+    );
+    assert_eq!(
+        words_class("q3 report pdf", "Q3 report.pdf", false),
+        whole(11.0, 13.0)
+    );
+    assert_eq!(
+        words_class(query, "FirewallControlPanel.dll", false),
+        (WordsClass::Phrase, placed(12.0, 24.0))
+    );
+    assert_eq!(
+        words_class(query, "Control Panel Settings.lnk", false),
+        (WordsClass::Phrase, placed(12.0, 26.0))
+    );
+    let (matcher, _) = NameMatcher::compile(&crate::SearchRequest {
+        query: Some(query.into()),
+        multi_word: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let words = matcher.words().unwrap();
+    let classify = |file: bool, needed: Option<i32>| {
+        classify_words(
+            "Control Panel.lnk",
+            words,
+            0,
+            file,
+            needed,
+            &mut WordsScratch::default(),
+        )
+    };
+    assert_eq!(
+        classify(false, None),
+        Some((WordsClass::Phrase, placed(12.0, 17.0))),
+        "a folder gets no exact-name bonus"
+    );
+    let needed = WordsClass::Phrase.weight() + placed(12.0, 17.0) + 1;
+    assert_eq!(
+        classify(true, Some(needed)),
+        Some(whole(12.0, 17.0)),
+        "the bonus is counted before giving up"
+    );
+    assert_eq!(classify(false, Some(needed)), None);
+}
+
+#[test]
+fn the_exact_name_bonus_gives_way_to_six_more_levels() {
+    let (matcher, _) = NameMatcher::compile(&crate::SearchRequest {
+        query: Some("control panel".into()),
+        multi_word: true,
+        rank: true,
+        fuzzy: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let best = |deeper: usize| {
+        let mut ranking = Ranking::new(&matcher, None, 0);
+        let candidates = [
+            ("control panel.txt", vec!["folder"; 1 + deeper]),
+            ("my control panel.txt", vec!["folder"]),
+        ];
+        for (slot, (name, ancestors)) in candidates.iter().enumerate() {
+            ranking.offer(
+                Match {
+                    slot: slot as u32,
+                    name,
+                    is_dir: false,
+                    attributes: 0,
+                    modified: None,
+                    distance: 0,
+                    parent: slot as u32,
+                },
+                || ancestors.iter().copied(),
+            );
+        }
+        ranking.best.into_sorted_vec()[0].0.slot
+    };
+    assert_eq!(best(0), 0);
+    assert_eq!(best(5), 0);
+    assert_eq!(best(6), 1);
+}
+
+#[test]
+fn a_literal_class_always_ends_above_the_best_typo() {
+    let worst_literal = WordsClass::Substring.weight()
+        - MAX_DEPTH_PENALTY
+        - HIDDEN_OR_SYSTEM_PENALTY
+        - NOISY_PENALTY;
+    assert!(worst_literal > best_score_words(WordsClass::Fuzzy, true));
+    assert!(best_score_words(WordsClass::Fuzzy, true) < WordsClass::Substring.weight());
 }
 
 #[test]
