@@ -45,8 +45,12 @@ struct Options {
     db: Option<String>,
     pipe: bool,
     rounds: usize,
-    limit: usize,
+    limit: Option<usize>,
     dump: Option<String>,
+    multi_word: bool,
+    rank: bool,
+    fuzzy: bool,
+    queries: Option<Vec<String>>,
 }
 
 fn options() -> Result<Options> {
@@ -54,8 +58,12 @@ fn options() -> Result<Options> {
         db: None,
         pipe: false,
         rounds: 10,
-        limit: 50,
+        limit: Some(50),
         dump: None,
+        multi_word: true,
+        rank: true,
+        fuzzy: false,
+        queries: None,
     };
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -63,8 +71,18 @@ fn options() -> Result<Options> {
             "--db" => options.db = Some(arguments.next().context("--db needs a path")?),
             "--pipe" => options.pipe = true,
             "--rounds" => options.rounds = arguments.next().context("--rounds needs N")?.parse()?,
-            "--limit" => options.limit = arguments.next().context("--limit needs N")?.parse()?,
+            "--limit" => {
+                options.limit = Some(arguments.next().context("--limit needs N")?.parse()?);
+            }
+            "--no-limit" => options.limit = None,
             "--dump" => options.dump = Some(arguments.next().context("--dump needs a path")?),
+            "--no-multi-word" => options.multi_word = false,
+            "--no-rank" => options.rank = false,
+            "--fuzzy" => options.fuzzy = true,
+            "--queries" => {
+                let list = arguments.next().context("--queries needs a,b,c")?;
+                options.queries = Some(list.split(',').map(str::to_owned).collect());
+            }
             other => bail!("unknown argument {other:?}"),
         }
     }
@@ -74,19 +92,23 @@ fn options() -> Result<Options> {
     Ok(options)
 }
 
-fn search_request(query: &str, limit: usize) -> SearchRequest {
+fn search_request(query: &str, options: &Options) -> SearchRequest {
     let mut request = SearchRequest {
         query: Some(query.to_owned()),
-        rank: true,
+        rank: options.rank,
         kind: "any".into(),
-        limit: Some(limit),
+        limit: options.limit,
+        multi_word: options.multi_word,
         ..Default::default()
     };
-    request.fuzzy = compass_core::input::fuzzy_by_default(&request);
+    request.fuzzy = options.fuzzy || compass_core::input::fuzzy_by_default(&request);
     request
 }
 
-fn keystrokes() -> Vec<String> {
+fn keystrokes(options: &Options) -> Vec<String> {
+    if let Some(queries) = &options.queries {
+        return queries.clone();
+    }
     TRACES
         .iter()
         .flat_map(|trace| {
@@ -109,11 +131,11 @@ fn run(
     options: &Options,
     mut search: impl FnMut(&SearchRequest) -> Result<(Vec<Entry>, bool)>,
 ) -> Result<Samples> {
-    let keystrokes = keystrokes();
+    let keystrokes = keystrokes(options);
     let mut samples = Samples::default();
     for round in 0..=options.rounds {
         for query in &keystrokes {
-            let request = search_request(query, options.limit);
+            let request = search_request(query, options);
             let started = Instant::now();
             let (entries, complete) = search(&request)?;
             let elapsed = started.elapsed();
@@ -147,10 +169,18 @@ fn ms(duration: Duration) -> String {
 fn report(label: &str, options: &Options, samples: &Samples) {
     let searches: usize = samples.times.values().map(Vec::len).sum();
     println!(
-        "\n== {label}: {searches} searches ({} queries x {} rounds), limit {}{}",
+        "\n== {label}: {searches} searches ({} queries x {} rounds), limit {}, {}{}{}",
         samples.times.len(),
         options.rounds,
-        options.limit,
+        options
+            .limit
+            .map_or("none".to_owned(), |limit| limit.to_string()),
+        if options.rank { "ranked" } else { "unranked" },
+        if options.multi_word {
+            ""
+        } else {
+            ", no multi-word"
+        },
         if samples.incomplete > 0 {
             format!(", {} replies marked incomplete", samples.incomplete)
         } else {
@@ -163,19 +193,26 @@ fn report(label: &str, options: &Options, samples: &Samples) {
     );
     let mut all: Vec<Duration> = Vec::new();
     let wildcard = |query: &str| query.contains(['*', '?', '[', '{']);
+    let several = |query: &str| !wildcard(query) && query.split_whitespace().count() > 1;
+    enum Row {
+        Length(usize, usize),
+        Glob,
+        Words,
+    }
     let rows = BUCKETS
         .iter()
-        .map(|&(low, high, name)| (Some((low, high)), name))
-        .chain([(None, "glob")]);
-    for (lengths, name) in rows {
+        .map(|&(low, high, name)| (Row::Length(low, high), name))
+        .chain([(Row::Glob, "glob"), (Row::Words, "words")]);
+    for (row, name) in rows {
         let mut times: Vec<Duration> = samples
             .times
             .iter()
-            .filter(|(query, _)| match lengths {
-                Some((low, high)) => {
+            .filter(|(query, _)| match row {
+                Row::Length(low, high) => {
                     !wildcard(query) && (low..=high).contains(&query.chars().count())
                 }
-                None => wildcard(query),
+                Row::Glob => wildcard(query),
+                Row::Words => several(query),
             })
             .flat_map(|(_, times)| times.iter().copied())
             .collect();
@@ -191,7 +228,22 @@ fn report(label: &str, options: &Options, samples: &Samples) {
             ms(percentile(&times, 0.99)),
             ms(*times.last().unwrap())
         );
-        all.extend(times);
+        if !matches!(row, Row::Words) {
+            all.extend(times);
+        }
+    }
+    if options.queries.is_some() {
+        for (query, times) in &samples.times {
+            let mut times = times.clone();
+            times.sort();
+            println!(
+                "{query:?}: p50 {} ms, p95 {} ms, max {} ms, {} results",
+                ms(percentile(&times, 0.50)),
+                ms(percentile(&times, 0.95)),
+                ms(*times.last().unwrap()),
+                samples.results.get(query).map_or(0, Vec::len)
+            );
+        }
     }
     all.sort();
     println!(
