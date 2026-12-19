@@ -572,6 +572,7 @@ fn plan(query: String, values: Values, context: &Context, notes: &mut Vec<Condit
         limit: Some(context.limit),
         rank: true,
         multi_word: values.multi_word.unwrap_or(context.multi_word),
+        also: Vec::new(),
     };
     request.fuzzy = !request.exact
         && values

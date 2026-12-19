@@ -390,12 +390,14 @@ impl State {
 
     pub(super) fn query(&self, request: &SearchRequest) -> Result<Response> {
         let conditions = self.conditions();
+        let found = self.index().find(request)?;
         Ok(Response {
-            entries: self.index().search(request)?,
+            entries: found.entries,
             complete: self.complete(),
             warnings: messages(&conditions),
             indexing: self.indexing(),
             conditions,
+            also: found.also,
         })
     }
 

@@ -99,6 +99,8 @@ enum WireReply {
     },
     SearchChunk {
         entries: Vec<Entry>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<Entry>,
     },
     SearchEnd,
 }
@@ -135,22 +137,27 @@ pub(crate) fn write_reply(stream: &mut impl Write, reply: &Reply) -> Result<()> 
                     conditions: response.conditions.clone(),
                 },
             )?;
-            write_search_chunks(stream, &response.entries)?;
+            write_search_chunks(stream, ENTRIES_PREFIX, &response.entries)?;
+            write_search_chunks(stream, ALSO_PREFIX, &response.also)?;
             write_frame(stream, &WireReply::SearchEnd)
         }
         other => write_frame(stream, &WireReply::Single(other.clone())),
     }
 }
 
-const CHUNK_PREFIX: &[u8] = br#"{"SearchChunk":{"entries":["#;
+const ENTRIES_PREFIX: &[u8] = br#"{"SearchChunk":{"entries":["#;
+const ALSO_PREFIX: &[u8] = br#"{"SearchChunk":{"entries":[],"also":["#;
 const CHUNK_SUFFIX: &[u8] = b"]}}";
 
-fn write_search_chunks(stream: &mut impl Write, entries: &[Entry]) -> Result<()> {
+fn write_search_chunks(stream: &mut impl Write, prefix: &[u8], entries: &[Entry]) -> Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
     let mut frame = Vec::with_capacity(64 * 1024);
-    frame.extend_from_slice(CHUNK_PREFIX);
+    frame.extend_from_slice(prefix);
     for entry in entries {
         let start = frame.len();
-        let first = start == CHUNK_PREFIX.len();
+        let first = start == prefix.len();
         if !first {
             frame.push(b',');
         }
@@ -164,14 +171,14 @@ fn write_search_chunks(stream: &mut impl Write, entries: &[Entry]) -> Result<()>
         let moved = frame.split_off(start);
         frame.extend_from_slice(CHUNK_SUFFIX);
         write_payload(stream, &frame)?;
-        frame.truncate(CHUNK_PREFIX.len());
+        frame.truncate(prefix.len());
         let moved_without_comma = &moved[1..];
         frame.extend_from_slice(moved_without_comma);
         if frame.len() + CHUNK_SUFFIX.len() > MAX_MESSAGE {
             bail!("a search entry exceeds the IPC frame limit");
         }
     }
-    if frame.len() > CHUNK_PREFIX.len() {
+    if frame.len() > prefix.len() {
         frame.extend_from_slice(CHUNK_SUFFIX);
         write_payload(stream, &frame)?;
     }
@@ -211,13 +218,15 @@ pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
                     warnings,
                     indexing,
                     conditions,
+                    also: Vec::new(),
                 });
             }
-            WireReply::SearchChunk { entries } => {
+            WireReply::SearchChunk { entries, also } => {
                 let Some(response) = search.as_mut() else {
                     bail!("received a search chunk before its start frame");
                 };
                 response.entries.extend(entries);
+                response.also.extend(also);
             }
             WireReply::SearchEnd => {
                 let Some(response) = search.take() else {

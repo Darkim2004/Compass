@@ -336,6 +336,7 @@ fn json_carries_the_conditions_and_text_and_exit_codes_are_unchanged() {
             "cannot scan C:\\w\\private: Access is denied",
         )
         .with_path("C:\\w\\private")],
+        also: Vec::new(),
     };
 
     let mut json = Vec::new();

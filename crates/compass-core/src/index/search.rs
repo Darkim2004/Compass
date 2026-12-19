@@ -7,9 +7,11 @@ use crate::rank::{best_score, unix_now, Match, MatchClass, Ranking};
 use crate::{
     build_glob, compare_names, contains_glob_meta, fold, fold_chars, fold_eq, is_under,
     normalize_extensions, normalize_path, parse_attribute_filter, parse_date_filter, parse_kind,
-    parse_size_filter, trigram_keys, validate_query, Entry, EntryKind, PathFilter, SearchRequest,
+    parse_size_filter, trigram_keys, validate_query, Entry, EntryKind, Found, PathFilter,
+    SearchRequest,
 };
 use anyhow::Result;
+use std::collections::HashSet;
 
 const ENOUGH_CANDIDATES: usize = 32;
 
@@ -124,18 +126,54 @@ impl SearchIndex {
         self.search_at(request, unix_now())
     }
 
+    pub fn find(&self, request: &SearchRequest) -> Result<Found> {
+        self.find_at(request, unix_now())
+    }
+
     pub(crate) fn search_at(&self, request: &SearchRequest, now: i64) -> Result<Vec<Entry>> {
+        Ok(self.find_at(request, now)?.entries)
+    }
+
+    fn find_at(&self, request: &SearchRequest, now: i64) -> Result<Found> {
         validate_query(request)?;
         let mut filters = self.filters(request)?;
         let (matcher, required) = NameMatcher::compile(request)?;
         if let Some(root) = request.under.as_deref().filter(|_| !request.case_sensitive) {
             let Some(node) = self.find_node(root) else {
-                return Ok(Vec::new());
+                return Ok(Found::default());
             };
             filters.under_node = Some(node);
         }
         filters.stems = matcher.as_fuzzy().and_then(|fuzzy| fuzzy.stem_filter());
+        let also = self.admit(&request.also, &filters, &matcher);
+        let entries = self.ranked_or_matched(request, &filters, &matcher, &required, now);
+        Ok(Found { entries, also })
+    }
 
+    fn admit(&self, paths: &[String], filters: &Filters<'_>, matcher: &NameMatcher) -> Vec<Entry> {
+        let mut scratch = Scratch::default();
+        let mut seen = HashSet::new();
+        let mut admitted = Vec::new();
+        for id in paths.iter().filter_map(|path| self.slot_of(path)) {
+            if seen.insert(id)
+                && self
+                    .verify(id, filters, matcher, true, &mut scratch)
+                    .is_some()
+            {
+                admitted.push(self.entry(id, &mut scratch.chain));
+            }
+        }
+        admitted
+    }
+
+    fn ranked_or_matched(
+        &self,
+        request: &SearchRequest,
+        filters: &Filters<'_>,
+        matcher: &NameMatcher,
+        required: &Required,
+        now: i64,
+    ) -> Vec<Entry> {
         let near = matcher
             .as_fuzzy()
             .or_else(|| matcher.tolerance())
@@ -145,17 +183,17 @@ impl SearchIndex {
             if words.any_fuzzy {
                 None
             } else {
-                self.required_candidates(&required)
+                self.required_candidates(required)
             }
         } else if matcher.as_fuzzy().is_some() {
             near
         } else if matcher.tolerance().is_some() {
             near.and_then(|near| {
-                let contained = self.required_candidates(&required)?;
+                let contained = self.required_candidates(required)?;
                 Some(merge_sorted(&contained, &near))
             })
         } else {
-            self.required_candidates(&required)
+            self.required_candidates(required)
         };
         let candidates = match candidates {
             None if !filters.extensions.is_empty() => {
@@ -166,11 +204,11 @@ impl SearchIndex {
 
         let mut pass = Pass {
             index: self,
-            filters: &filters,
-            matcher: &matcher,
+            filters,
+            matcher,
             ranking: request
                 .rank
-                .then(|| Ranking::new(&matcher, request.limit, now)),
+                .then(|| Ranking::new(matcher, request.limit, now)),
             matched: Vec::new(),
             stop_at: if request.fuzzy || request.rank {
                 None
@@ -181,8 +219,8 @@ impl SearchIndex {
         };
         let tiers = if request.rank {
             self.tiers(
-                &matcher,
-                &required,
+                matcher,
+                required,
                 candidates.as_deref(),
                 narrowed,
                 filters.kind == Some(EntryKind::Directory),
@@ -204,7 +242,7 @@ impl SearchIndex {
         } = pass;
         let chain = &mut scratch.chain;
         if let Some(ranking) = ranking {
-            return Ok(ranking.finish(|id| self.entry(id, chain)));
+            return ranking.finish(|id| self.entry(id, chain));
         }
         let mut results: Vec<Entry> = if request.fuzzy {
             let mut ranked: Vec<_> = matched
@@ -230,7 +268,7 @@ impl SearchIndex {
         if let Some(limit) = request.limit {
             results.truncate(limit);
         }
-        Ok(results)
+        results
     }
 
     fn filters<'r>(&self, request: &'r SearchRequest) -> Result<Filters<'r>> {

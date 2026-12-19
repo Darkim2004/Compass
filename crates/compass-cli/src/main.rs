@@ -222,6 +222,7 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
         limit: args.limit,
         rank: !args.no_rank,
         multi_word: !args.no_multi_word,
+        also: Vec::new(),
     };
     request.fuzzy = args.fuzzy || (!args.no_fuzzy && input::fuzzy_by_default(&request));
     compass_core::SearchIndex::new(Vec::new()).search(&request)?;

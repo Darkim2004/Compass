@@ -236,7 +236,7 @@ fn file(path: &str) -> Row {
 fn service(query: &str, paths: &[&str]) -> Vec<Row> {
     let scorer = scorer(query);
     let mut rows: Vec<Row> = paths.iter().map(|path| file(path)).collect();
-    rows.sort_by_key(|row| Reverse(scorer.score(&row.path, false, 0, None).unwrap()));
+    rows.sort_by_key(|row| Reverse(scorer.score(&row.path, &row.name, false, 0, None).unwrap()));
     rows
 }
 
