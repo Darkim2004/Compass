@@ -54,6 +54,8 @@ fn flag_names_in_the_tables_order() {
     assert_eq!(completed(":e").as_deref(), Some("xact "));
     assert_eq!(completed(":un").as_deref(), Some("der "));
     assert_eq!(completed(":no").as_deref(), Some("-fuzzy "));
+    assert_eq!(completed(":mu").as_deref(), Some("lti-word "));
+    assert_eq!(completed(":no-m").as_deref(), Some("ulti-word "));
     assert_eq!(completed(":type"), None);
     assert_eq!(completed(":)"), None);
     assert_eq!(completed("report"), None);

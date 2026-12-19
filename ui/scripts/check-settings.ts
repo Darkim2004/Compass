@@ -41,6 +41,7 @@ const SETTINGS: Settings = {
   limit: 50,
   autostart: true,
   fuzzy: true,
+  multi_word: true,
   history: true,
   updates: true,
   open_key: 'Enter',

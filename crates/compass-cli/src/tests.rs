@@ -172,6 +172,33 @@ fn searches_are_ranked_and_fuzzy_by_default() {
 }
 
 #[test]
+fn several_unquoted_words_are_one_query_matched_word_by_word() {
+    let request = sent(&["report", "q3"]);
+    assert_eq!(request.query.as_deref(), Some("report q3"));
+    assert!(request.multi_word && request.rank && request.fuzzy);
+    assert_eq!(sent(&["report q3"]), request);
+    assert_eq!(sent(&["report", "--limit", "5", "q3"]).query, request.query);
+    assert_eq!(
+        sent(&["status", "report"]).query.as_deref(),
+        Some("status report"),
+        "the words left after `compass search`"
+    );
+    assert!(!sent(&["report", "q3", "--no-multi-word"]).multi_word);
+    assert!(
+        sent(&["*.pdf"]).multi_word,
+        "the core ignores it for wildcards"
+    );
+    assert_eq!(sent(&["--type", "iso"]).query, None);
+    let empty = sent(&["", "--exact"]);
+    assert_eq!(empty.query.as_deref(), Some(""));
+    assert!(empty.exact);
+    let words = vec!["a"; 257];
+    assert!(search(&words[..256]).is_ok());
+    assert!(search(&words).is_err(), "at most 256 words");
+    assert!(search(&[&words[..], &["--no-multi-word"]].concat()).is_ok());
+}
+
+#[test]
 fn contradictory_or_misplaced_switches_are_refused() {
     for arguments in [
         &["x", "--fuzzy", "--no-fuzzy"][..],

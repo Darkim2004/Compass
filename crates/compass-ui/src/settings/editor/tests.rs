@@ -232,11 +232,15 @@ fn an_edit_is_written_and_applied_only_when_the_page_is_left() {
     let session = editor.open(&mut host).session;
     let view = editor.edit(&mut host, session, Edit::Fuzzy(false)).unwrap();
     assert!(!view.settings.fuzzy);
+    let view = editor
+        .edit(&mut host, session, Edit::MultiWord(false))
+        .unwrap();
+    assert!(!view.settings.multi_word);
     assert_eq!((host.writes, host.applied.len()), (0, 0));
     editor.commit(&mut host, session).unwrap();
     assert_eq!(host.writes, 1);
-    assert!(!stored(&host).fuzzy);
-    assert_eq!(host.applied, [Field::Fuzzy]);
+    assert!(!stored(&host).fuzzy && !stored(&host).multi_word);
+    assert_eq!(host.applied, [Field::Fuzzy, Field::MultiWord]);
 }
 
 #[test]

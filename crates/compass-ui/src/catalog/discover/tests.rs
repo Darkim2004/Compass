@@ -243,6 +243,7 @@ fn live_results_on_this_machine() {
     const OPTIONS: crate::search::Options = crate::search::Options {
         limit: 50,
         fuzzy: true,
+        multi_word: true,
     };
     let catalog = build_now();
     let queries =
