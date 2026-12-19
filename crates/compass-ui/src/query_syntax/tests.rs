@@ -7,6 +7,7 @@ fn context() -> Context<'static> {
         today: NaiveDate::from_ymd_opt(2026, 11, 19).unwrap(),
         home: Some(HOME),
         fuzzy: true,
+        multi_word: true,
         limit: 50,
     }
 }
@@ -33,6 +34,7 @@ fn plain(query: &str) -> SearchRequest {
         kind: "any".into(),
         limit: Some(50),
         rank: true,
+        multi_word: true,
         ..SearchRequest::default()
     }
 }
@@ -109,6 +111,7 @@ fn flags_take_both_forms_and_every_alias() {
             attributes: vec!["hidden".into(), "!system".into()],
             limit: Some(50),
             rank: true,
+            multi_word: true,
             ..SearchRequest::default()
         }
     );
@@ -156,6 +159,8 @@ fn chips_read_back_as_the_same_flag() {
         "--case-sensitive",
         ":kind Folder",
         ":no-fuzzy",
+        ":multi-word",
+        "--no-multi-word",
     ] {
         let flags = parsed(text).flags;
         assert_eq!(flags.len(), 1, "{text}");
@@ -189,6 +194,35 @@ fn switches_and_fuzzy() {
     assert!(fuzzy("report", &context()));
     assert!(!fuzzy("report", &off));
     assert!(matches!(parsed("*.rs :fuzzy").plan, Plan::Invalid(_)));
+}
+
+#[test]
+fn multi_word_follows_the_setting_and_the_switches() {
+    let off = Context {
+        multi_word: false,
+        ..context()
+    };
+    let multi_word = |text: &str, context: &Context| match parse(text, context, false).plan {
+        Plan::Search { request, .. } => request.multi_word,
+        other => panic!("{other:?}"),
+    };
+    assert!(multi_word("visual code", &context()));
+    assert!(!multi_word("visual code", &off));
+    assert!(!multi_word("visual code :no-multi-word", &context()));
+    assert!(multi_word("visual code :multi-word", &off));
+    assert!(multi_word("visual code :no-multi-word :multi-word", &off));
+    let repeated = parsed("x :multi-word :no-multi-word");
+    assert_eq!(
+        repeated
+            .notes
+            .iter()
+            .map(|note| note.message.as_str())
+            .collect::<Vec<_>>(),
+        [":multi-word is given more than once; the last one counts."]
+    );
+    let words = vec!["a"; 257].join(" ");
+    assert!(matches!(parsed(&words).plan, Plan::Invalid(_)));
+    assert!(!multi_word(&format!("{words} :no-multi-word"), &context()));
 }
 
 #[test]

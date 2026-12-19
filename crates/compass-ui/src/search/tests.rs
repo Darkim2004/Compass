@@ -6,6 +6,7 @@ fn context() -> Context<'static> {
         today: chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap(),
         home: Some("C:\\Users\\A"),
         fuzzy: true,
+        multi_word: true,
         limit: 50,
     }
 }
@@ -371,6 +372,26 @@ fn a_typo_in_one_word_of_an_app_name_finds_it() {
 }
 
 #[test]
+fn several_words_find_an_app_in_any_order() {
+    let catalog = Catalog::new(
+        vec![
+            app("Visual Studio Code", "Microsoft.VisualStudioCode", &[], &[]),
+            app("Firefox", "Mozilla.Firefox", &[], &[]),
+        ],
+        Vec::new(),
+    );
+    let apps = |query: &str| -> Vec<String> {
+        merge(Vec::new(), &catalog, &scorer(query), 50)
+            .into_iter()
+            .map(|row| row.name)
+            .collect()
+    };
+    assert_eq!(apps("visual code"), ["Visual Studio Code"]);
+    assert_eq!(apps("code visual"), ["Visual Studio Code"]);
+    assert_eq!(apps("firefox lnk"), ["Firefox"]);
+}
+
+#[test]
 fn file_searches_are_told_from_app_names() {
     for query in ["notepad.exe", "report.PDF", "node.js", "*.rs", "a?c"] {
         assert!(is_file_search(query), "{query}");
@@ -568,19 +589,23 @@ fn live_options_count_a_generation_only_for_a_change() {
     let live = LiveOptions::new(Options {
         limit: 50,
         fuzzy: true,
+        multi_word: true,
     });
     assert_eq!(live.get().1, 0);
     assert_eq!(live.update(|options| options.limit = 50), None);
     assert_eq!(live.update(|options| options.limit = 10), Some(1));
     assert_eq!(live.update(|options| options.fuzzy = false), Some(2));
+    assert_eq!(live.update(|options| options.multi_word = true), None);
+    assert_eq!(live.update(|options| options.multi_word = false), Some(3));
     assert_eq!(
         live.get(),
         (
             Options {
                 limit: 10,
-                fuzzy: false
+                fuzzy: false,
+                multi_word: false
             },
-            2
+            3
         )
     );
 }
