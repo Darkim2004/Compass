@@ -17,7 +17,11 @@ mod frecency;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod history;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod json_file;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod layout;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod opened;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod query_syntax;
 #[cfg(windows)]

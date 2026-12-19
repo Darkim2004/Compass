@@ -1,4 +1,4 @@
-use crate::frecency;
+use crate::{frecency, json_file};
 use compass_core::path_identity_key;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -12,7 +12,7 @@ const VERSION: u32 = 1;
 
 const PATH_KEY: &str = "in";
 
-const FIXTURE_VARIABLE: &str = "COMPASS_UI_HISTORY_FILE";
+pub const FIXTURE_VARIABLE: &str = "COMPASS_UI_HISTORY_FILE";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Used {
@@ -51,15 +51,8 @@ fn path_from(fixture: Option<OsString>, local: Option<OsString>) -> Option<PathB
 pub fn clear(live: Option<&mut History>, file: Option<&std::path::Path>) -> std::io::Result<()> {
     match (live, file) {
         (Some(history), _) => history.clear(),
-        (None, Some(file)) => delete(file),
+        (None, Some(file)) => json_file::delete(file),
         (None, None) => Ok(()),
-    }
-}
-
-fn delete(path: &std::path::Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
     }
 }
 
@@ -88,9 +81,9 @@ impl History {
     }
 
     pub fn load(path: PathBuf) -> (Self, Option<String>) {
-        let read = match std::fs::read_to_string(&path) {
-            Ok(text) => parse(&text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        let read = match json_file::read(&path) {
+            Ok(Some(text)) => parse(&text),
+            Ok(None) => Ok(BTreeMap::new()),
             Err(error) => Err(error.to_string()),
         };
         match read {
@@ -174,7 +167,7 @@ impl History {
 
     pub fn clear(&mut self) -> std::io::Result<()> {
         if let Some(path) = &self.path {
-            delete(path)?;
+            json_file::delete(path)?;
         }
         self.values.clear();
         Ok(())
@@ -184,22 +177,11 @@ impl History {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let file = File {
             version: VERSION,
             values: self.values.clone(),
         };
-        let mut text = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
-        text.push('\n');
-        let mut temporary = path.as_os_str().to_owned();
-        temporary.push(".tmp");
-        let temporary = PathBuf::from(temporary);
-        std::fs::write(&temporary, text)?;
-        std::fs::rename(&temporary, path).inspect_err(|_| {
-            let _ = std::fs::remove_file(&temporary);
-        })
+        json_file::save(path, &file)
     }
 }
 
