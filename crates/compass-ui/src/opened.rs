@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 pub const CAP: usize = 500;
 
@@ -17,7 +18,7 @@ const SAME_QUERY: f64 = 1.0;
 const LONGER_QUERY: f64 = 0.6;
 const SHORTER_QUERY: f64 = 0.4;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Item {
     Path(String),
@@ -74,6 +75,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -96,6 +98,20 @@ impl Snapshot {
                 }),
             })
             .collect()
+    }
+}
+
+#[derive(Default)]
+pub struct Shared(Mutex<Arc<Snapshot>>);
+
+impl Shared {
+    pub fn current(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.0.lock().unwrap_or_else(|lock| lock.into_inner()))
+    }
+
+    pub fn publish(&self, snapshot: Snapshot) {
+        let snapshot = Arc::new(snapshot);
+        *self.0.lock().unwrap_or_else(|lock| lock.into_inner()) = snapshot;
     }
 }
 
@@ -215,9 +231,9 @@ impl Opened {
         }
     }
 
-    pub fn record(&mut self, item: Item, query: Option<&str>, now: i64) -> std::io::Result<()> {
+    pub fn record(&mut self, item: Item, query: Option<&str>, now: i64) -> bool {
         if !item.is_valid() {
-            return Ok(());
+            return false;
         }
         let identity = item.identity();
         let index = match self
@@ -257,7 +273,7 @@ impl Opened {
             }
         }
         trim(&mut self.items, now);
-        self.save()
+        true
     }
 
     pub fn clear(&mut self) -> std::io::Result<()> {
@@ -268,7 +284,7 @@ impl Opened {
         Ok(())
     }
 
-    fn save(&self) -> std::io::Result<()> {
+    pub fn save(&self) -> std::io::Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
         };

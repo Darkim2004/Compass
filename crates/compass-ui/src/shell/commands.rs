@@ -4,14 +4,16 @@ use crate::actions;
 use crate::catalog::discover::CatalogHandle;
 use crate::completion::{self, Sources};
 use crate::folders::Folders;
+use crate::frecency::unix_now;
 use crate::history::{self, History};
-use crate::query_syntax::{self, View};
+use crate::opened::{self, Item, Opened, Snapshot};
+use crate::query_syntax::{self, Plan, View};
 use crate::search::{self, LiveOptions, Searcher};
 use compass_core::condition::code;
 use compass_core::Severity;
 use compass_log::Recurring;
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 #[tauri::command]
 pub(super) fn hide(window: WebviewWindow) {
@@ -33,13 +35,31 @@ const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 pub(super) struct Bar {
     options: Arc<LiveOptions>,
     home: Option<String>,
-    history: Mutex<Option<History>>,
+    histories: Mutex<Histories>,
+    opened: Arc<opened::Shared>,
     save: Mutex<Recurring>,
     folders: Option<Folders>,
 }
 
-fn load_history() -> (History, Option<String>) {
-    match history::default_path() {
+#[derive(Default)]
+struct Histories {
+    values: Option<History>,
+    opened: Option<Opened>,
+    revision: u64,
+}
+
+impl Histories {
+    fn snapshot(&self) -> Snapshot {
+        self.opened
+            .as_ref()
+            .map(Opened::snapshot)
+            .unwrap_or_default()
+    }
+}
+
+fn load_histories(histories: &mut Histories) -> Option<String> {
+    let now = unix_now();
+    let (values, values_problem) = match history::default_path() {
         Some(path) => {
             compass_log::info(&format!("history read from {}", path.display()));
             History::load(path)
@@ -48,15 +68,35 @@ fn load_history() -> (History, Option<String>) {
             compass_log::warn("LOCALAPPDATA is not set: the history is kept in memory only");
             (History::empty(), None)
         }
-    }
+    };
+    let (opened, opened_problem) = match opened::default_path() {
+        Some(path) => Opened::load(path, now),
+        None => (Opened::empty(), None),
+    };
+    histories.values = Some(values);
+    histories.opened = Some(opened);
+    let problems: Vec<String> = [values_problem, opened_problem]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!problems.is_empty()).then(|| problems.join(" "))
+}
+
+pub(super) struct Chosen {
+    item: Option<Item>,
+    query: Option<String>,
+    token: u64,
 }
 
 impl Bar {
-    pub(super) fn start(options: Arc<LiveOptions>, history_on: bool) -> (Self, Option<String>) {
-        let (history, problem) = match history_on.then(load_history) {
-            Some((history, problem)) => (Some(history), problem),
-            None => (None, None),
-        };
+    pub(super) fn start(
+        options: Arc<LiveOptions>,
+        opened: Arc<opened::Shared>,
+        history_on: bool,
+    ) -> (Self, Option<String>) {
+        let mut histories = Histories::default();
+        let problem = history_on.then(|| load_histories(&mut histories)).flatten();
+        opened.publish(histories.snapshot());
         let folders = Folders::start()
             .inspect_err(|error| {
                 compass_log::warn(&format!("folder suggestions are unavailable: {error}"));
@@ -65,80 +105,140 @@ impl Bar {
         let bar = Self {
             options,
             home: search::home(),
-            history: Mutex::new(history),
+            histories: Mutex::new(histories),
+            opened,
             save: Mutex::new(Recurring::new()),
             folders,
         };
         (bar, problem)
     }
 
-    fn history(&self) -> std::sync::MutexGuard<'_, Option<History>> {
-        self.history.lock().unwrap_or_else(|lock| lock.into_inner())
+    fn histories(&self) -> std::sync::MutexGuard<'_, Histories> {
+        self.histories
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner())
     }
 
     pub(super) fn set_history(&self, on: bool) -> Option<String> {
-        let mut history = self.history();
-        if !on {
-            *history = None;
+        let mut histories = self.histories();
+        if on == histories.values.is_some() {
             return None;
         }
-        if history.is_some() {
-            return None;
-        }
-        let (loaded, problem) = load_history();
-        *history = Some(loaded);
+        histories.revision += 1;
+        let problem = if on {
+            load_histories(&mut histories)
+        } else {
+            histories.values = None;
+            histories.opened = None;
+            None
+        };
+        self.opened.publish(histories.snapshot());
         problem
     }
 
-    fn remember(&self, text: &str) {
-        if self.history().is_none() {
-            return;
-        }
+    fn token(&self) -> Option<u64> {
+        let histories = self.histories();
+        histories.values.is_some().then_some(histories.revision)
+    }
+
+    fn remember(&self, chosen: Chosen) {
         let context = self.options.get().0.context(self.home.as_deref());
-        let uses = query_syntax::used_values(&query_syntax::parse(text, &context, false));
-        if uses.is_empty() {
+        let parsed = chosen
+            .query
+            .as_deref()
+            .map(|text| query_syntax::parse(text, &context, false));
+        let values = parsed
+            .as_ref()
+            .map(query_syntax::used_values)
+            .unwrap_or_default();
+        let plain = parsed.as_ref().and_then(|parsed| match &parsed.plan {
+            Plan::Search { request, .. } => request.query.clone(),
+            _ => None,
+        });
+        let now = unix_now();
+        let mut histories = self.histories();
+        if histories.revision != chosen.token {
             return;
         }
-        if let Some(history) = self.history().as_mut() {
-            let mut save = self.save.lock().unwrap_or_else(|lock| lock.into_inner());
-            match history.record(&uses, unix_now()) {
-                Ok(()) => {
-                    save.recovered();
-                }
-                Err(error) => {
-                    let line = format!("cannot save the history: {error}");
-                    if save.failed(&line) {
-                        compass_log::warn(&line);
-                    }
+        let Histories {
+            values: history,
+            opened,
+            ..
+        } = &mut *histories;
+        let mut saved = Vec::new();
+        let mut recorded = None;
+        if let (Some(opened), Some(item)) = (opened.as_mut(), chosen.item) {
+            if opened.record(item, plain.as_deref(), now) {
+                self.opened.publish(opened.snapshot());
+                recorded = Some(opened);
+            }
+        }
+        if let (Some(history), false) = (history.as_mut(), values.is_empty()) {
+            saved.push(history.record(&values, now));
+        }
+        if let Some(opened) = recorded {
+            saved.push(opened.save());
+        }
+        let mut save = self.save.lock().unwrap_or_else(|lock| lock.into_inner());
+        match saved.into_iter().find_map(Result::err) {
+            None => {
+                save.recovered();
+            }
+            Some(error) => {
+                let line = format!("cannot save the history: {error}");
+                if save.failed(&line) {
+                    compass_log::warn(&line);
                 }
             }
         }
     }
 
     pub(super) fn clear_history(&self) -> Result<(), String> {
-        let mut history = self.history();
-        match history::clear(history.as_mut(), history::default_path().as_deref()) {
-            Ok(()) => {
-                compass_log::info("history cleared");
-                Ok(())
-            }
-            Err(error) => {
-                compass_log::warn(&format!("cannot delete the history: {error}"));
-                Err(format!("The history couldn't be deleted: {error}"))
-            }
+        let mut histories = self.histories();
+        histories.revision += 1;
+        let values = history::clear(
+            histories.values.as_mut(),
+            history::default_path().as_deref(),
+        );
+        let opened = opened::clear(histories.opened.as_mut(), opened::default_path().as_deref());
+        self.opened.publish(histories.snapshot());
+        let mut problems = Vec::new();
+        if let Err(error) = values {
+            compass_log::warn(&format!("cannot delete the history: {error}"));
+            problems.push(format!("The history couldn't be deleted: {error}"));
+        }
+        if let Err(error) = opened {
+            compass_log::warn(&format!(
+                "cannot delete the history of opened items: {error}"
+            ));
+            problems.push(format!(
+                "The history of opened items couldn't be deleted: {error}"
+            ));
+        }
+        if problems.is_empty() {
+            compass_log::info("history cleared");
+            Ok(())
+        } else {
+            Err(problems.join(" "))
         }
     }
 }
 
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+pub(super) fn refresh_searches(app: &AppHandle) {
+    let generation = app.state::<Arc<LiveOptions>>().refresh();
+    let _ = app.emit("compass://options", generation);
+}
+
+pub(super) fn clear_history(app: &AppHandle) -> Result<(), String> {
+    let cleared = app.state::<Bar>().clear_history();
+    refresh_searches(app);
+    cleared
 }
 
 impl Sources for Bar {
     fn recent(&self, key: &str) -> Vec<String> {
-        self.history()
+        self.histories()
+            .values
             .as_ref()
             .map(|history| history.ranked(key, unix_now()))
             .unwrap_or_default()
@@ -161,26 +261,45 @@ pub(super) async fn parse(
     Ok(View::new(&text, parsed, completion))
 }
 
-async fn act(
-    window: WebviewWindow,
+struct Act {
     action: fn(&str) -> anyhow::Result<()>,
     path: String,
+    row: String,
     query: Option<String>,
-) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || action(&path))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| {
-            let message = format!("{error:#}");
-            compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
-            message
-        })?;
-    hide_window(window.app_handle());
-    if let Some(query) = query {
-        let app = window.app_handle().clone();
-        tauri::async_runtime::spawn_blocking(move || app.state::<Bar>().remember(&query));
+}
+
+async fn act(window: WebviewWindow, act: Act) -> Result<(), String> {
+    let app = window.app_handle().clone();
+    let item = chosen_item(&window, &act.row);
+    let worker = app.clone();
+    let token = tauri::async_runtime::spawn_blocking(move || {
+        let token = worker.state::<Bar>().token();
+        (act.action)(&act.path).map(|()| token)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| {
+        let message = format!("{error:#}");
+        compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
+        message
+    })?;
+    hide_window(&app);
+    if let Some(token) = token {
+        let query = act.query;
+        tauri::async_runtime::spawn_blocking(move || {
+            app.state::<Bar>().remember(Chosen { item, query, token });
+        });
     }
     Ok(())
+}
+
+fn chosen_item(window: &WebviewWindow, row: &str) -> Option<Item> {
+    if !actions::is_app(row) {
+        return Some(Item::Path(row.to_owned()));
+    }
+    let catalog = window.try_state::<CatalogHandle>()?.current();
+    let app = catalog.by_launch_name(&row[crate::search::APPS_FOLDER.len()..])?;
+    Some(Item::App(app.id.clone()))
 }
 
 #[tauri::command]
@@ -189,7 +308,13 @@ pub(super) async fn open(
     path: String,
     query: Option<String>,
 ) -> Result<(), String> {
-    act(window, actions::open, path, query).await
+    let act_on = Act {
+        action: actions::open,
+        row: path.clone(),
+        path,
+        query,
+    };
+    act(window, act_on).await
 }
 
 #[tauri::command]
@@ -198,6 +323,7 @@ pub(super) async fn reveal(
     path: String,
     query: Option<String>,
 ) -> Result<(), String> {
+    let row = path.clone();
     let path = match app_program(&window, &path) {
         AppProgram::NotAnApp => path,
         AppProgram::Program(program) => program,
@@ -210,7 +336,13 @@ pub(super) async fn reveal(
             return Err("This app is no longer in the Start menu.".into());
         }
     };
-    act(window, actions::reveal, path, query).await
+    let act_on = Act {
+        action: actions::reveal,
+        path,
+        row,
+        query,
+    };
+    act(window, act_on).await
 }
 
 #[tauri::command]
@@ -219,11 +351,18 @@ pub(super) async fn copy_path(
     path: String,
     query: Option<String>,
 ) -> Result<(), String> {
+    let row = path.clone();
     let path = match app_program(&window, &path) {
         AppProgram::Program(program) => program,
         _ => path,
     };
-    act(window, actions::copy_path, path, query).await
+    let act_on = Act {
+        action: actions::copy_path,
+        path,
+        row,
+        query,
+    };
+    act(window, act_on).await
 }
 
 enum AppProgram {

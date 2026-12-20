@@ -241,16 +241,23 @@ fn service(query: &str, paths: &[&str]) -> Vec<Row> {
 }
 
 fn merged(query: &str, paths: &[&str], limit: usize) -> Vec<String> {
-    merge(service(query, paths), &catalog(), &scorer(query), limit)
-        .into_iter()
-        .map(|row| {
-            if row.app {
-                format!("app {}", row.name)
-            } else {
-                row.path
-            }
-        })
-        .collect()
+    merge(
+        service(query, paths),
+        Vec::new(),
+        &catalog(),
+        &scorer(query),
+        &Lifts::default(),
+        limit,
+    )
+    .into_iter()
+    .map(|row| {
+        if row.app {
+            format!("app {}", row.name)
+        } else {
+            row.path
+        }
+    })
+    .collect()
 }
 
 #[test]
@@ -279,7 +286,14 @@ fn an_app_takes_the_place_of_its_verified_duplicates_only() {
 
 #[test]
 fn an_app_row_launches_through_the_apps_folder() {
-    let rows = merge(Vec::new(), &catalog(), &scorer("settings"), 50);
+    let rows = merge(
+        Vec::new(),
+        Vec::new(),
+        &catalog(),
+        &scorer("settings"),
+        &Lifts::default(),
+        50,
+    );
     assert_eq!(
         rows,
         [Row {
@@ -325,7 +339,14 @@ fn files_without_evidence_stay_files() {
 fn an_empty_catalog_changes_nothing() {
     let rows = service("notepad", &[NOTEPAD_ALIAS, "C:\\Windows\\notepad.exe"]);
     assert_eq!(
-        merge(rows.clone(), &Catalog::default(), &scorer("notepad"), 50),
+        merge(
+            rows.clone(),
+            Vec::new(),
+            &Catalog::default(),
+            &scorer("notepad"),
+            &Lifts::default(),
+            50
+        ),
         rows
     );
 }
@@ -355,10 +376,17 @@ fn the_rows_keep_their_order_and_the_limit_holds() {
 #[test]
 fn a_typo_in_one_word_of_an_app_name_finds_it() {
     let apps = |query: &str| -> Vec<String> {
-        merge(Vec::new(), &catalog(), &scorer(query), 50)
-            .into_iter()
-            .map(|row| row.name)
-            .collect()
+        merge(
+            Vec::new(),
+            Vec::new(),
+            &catalog(),
+            &scorer(query),
+            &Lifts::default(),
+            50,
+        )
+        .into_iter()
+        .map(|row| row.name)
+        .collect()
     };
     assert_eq!(apps("chorme"), ["Google Chrome"]);
     assert_eq!(apps("gogle"), ["Google Chrome"]);
@@ -381,14 +409,203 @@ fn several_words_find_an_app_in_any_order() {
         Vec::new(),
     );
     let apps = |query: &str| -> Vec<String> {
-        merge(Vec::new(), &catalog, &scorer(query), 50)
-            .into_iter()
-            .map(|row| row.name)
-            .collect()
+        merge(
+            Vec::new(),
+            Vec::new(),
+            &catalog,
+            &scorer(query),
+            &Lifts::default(),
+            50,
+        )
+        .into_iter()
+        .map(|row| row.name)
+        .collect()
     };
     assert_eq!(apps("visual code"), ["Visual Studio Code"]);
     assert_eq!(apps("code visual"), ["Visual Studio Code"]);
     assert_eq!(apps("firefox lnk"), ["Firefox"]);
+}
+
+const NOW: i64 = 1_800_000_000;
+
+fn lifts_after(opens: &[(Item, Option<&str>)], typed: &str) -> Lifts {
+    let mut opened = opened::Opened::empty();
+    for (item, query) in opens {
+        opened.record(item.clone(), *query, NOW);
+    }
+    Lifts::new(&opened.snapshot().weights(Some(typed), NOW))
+}
+
+#[test]
+fn a_pick_crosses_a_match_class_and_uses_do_not() {
+    let catalog = Catalog::new(
+        vec![
+            app(
+                "Phone Link",
+                "Microsoft.YourPhone_8wekyb3d8bbwe!App",
+                &[],
+                &[],
+            ),
+            app("Adobe Photoshop 2025", "com.adobe.photoshop", &[], &[]),
+        ],
+        Vec::new(),
+    );
+    let photoshop = Item::App(path_identity_key("com.adobe.photoshop"));
+    let first = |opens: &[(Item, Option<&str>)]| {
+        let lifts = lifts_after(opens, "ph");
+        merge(Vec::new(), Vec::new(), &catalog, &scorer("ph"), &lifts, 50)[0]
+            .name
+            .clone()
+    };
+    assert_eq!(first(&[]), "Phone Link");
+    let used = vec![(photoshop.clone(), None); 100];
+    assert_eq!(lifts_after(&used, "ph").of(&photoshop), USE_MAX);
+    assert_eq!(first(&used), "Phone Link");
+    assert_eq!(
+        first(&[(photoshop.clone(), Some("ph"))]),
+        "Adobe Photoshop 2025"
+    );
+    assert_eq!(first(&[(photoshop, Some("PH "))]), "Adobe Photoshop 2025");
+}
+
+#[test]
+fn a_remembered_file_outside_the_rows_comes_back_only_through_also() {
+    let query = "report";
+    let rows = service(query, &["C:\\report.txt", "C:\\a\\report-2025.txt"]);
+    let far = "C:\\Deep\\Er\\annual report.docx";
+    let lifts = lifts_after(&[(Item::Path(far.into()), Some(query))], query);
+    let shown = |extras: Vec<Row>| -> Vec<String> {
+        merge(
+            rows.clone(),
+            extras,
+            &Catalog::default(),
+            &scorer(query),
+            &lifts,
+            2,
+        )
+        .into_iter()
+        .map(|row| row.path)
+        .collect()
+    };
+    assert_eq!(
+        shown(Vec::new()),
+        ["C:\\report.txt", "C:\\a\\report-2025.txt"]
+    );
+    let reported = "c:/deep/er/annual report.docx".replace('/', "\\");
+    assert_eq!(
+        shown(vec![file(&reported), file("C:\\report.txt")]),
+        ["C:\\report.txt", reported.as_str()]
+    );
+}
+
+#[test]
+fn an_extra_keeps_its_own_score_whatever_came_before() {
+    let scorer = scorer("report");
+    let score = |row: &Row| scorer.score(&row.path, &row.name, false, 0, None).unwrap();
+    let row = file("C:\\report.txt");
+    let low = file("C:\\x\\myreport.txt");
+    let high = file("C:\\x\\report2.txt");
+    assert!(score(&low) + 1 < score(&high) && score(&high) < score(&row));
+    let lift = score(&row) - score(&high) + 1;
+    let lifts = Lifts(HashMap::from([(
+        Item::Path(path_identity_key(&high.path)),
+        lift,
+    )]));
+    let shown = merge(
+        vec![row],
+        vec![low, high.clone()],
+        &Catalog::default(),
+        &scorer,
+        &lifts,
+        1,
+    );
+    assert_eq!(shown, [high]);
+}
+
+#[test]
+fn the_paths_asked_for_are_the_lifted_ones_that_fit() {
+    let long = |letter: char| format!("C:\\{}\\x.txt", letter.to_string().repeat(400 * 1024));
+    let weight = |item: Item, uses: f64| Weight {
+        item,
+        uses,
+        picks: 0.0,
+    };
+    let weights = [
+        weight(Item::Path(long('a')), 1.0),
+        weight(Item::Path(long('b')), 3.0),
+        weight(Item::App("chrome".into()), 5.0),
+        weight(Item::Path(long('c')), 2.0),
+        weight(Item::Path("C:\\faded.txt".into()), 0.0),
+    ];
+    let lifts = Lifts::new(&weights);
+    assert_eq!(also_paths(&weights, &lifts), [long('b'), long('c')]);
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % bound as u64) as usize
+    }
+}
+
+#[test]
+fn the_lifted_top_limit_is_exact() {
+    let query = "note";
+    let scorer = scorer(query);
+    let names = [
+        "note", "Notes", "notebook", "my note", "keynote", "nte", "denote", "notepad", "note 2",
+        "x-note", "ntoe",
+    ];
+    let folders = ["C:\\", "C:\\a\\", "C:\\a\\b\\c\\", "D:\\work\\"];
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    for _ in 0..500 {
+        let mut candidates: Vec<(i32, i32, Row)> = (0..1 + random.below(40))
+            .filter_map(|index| {
+                let name = names[random.below(names.len())];
+                let folder = folders[random.below(folders.len())];
+                let row = file(&format!("{folder}{name} {index}.txt"));
+                let score = scorer.score(&row.path, &row.name, false, 0, None)?;
+                let lift = match random.below(3) {
+                    0 => 1 + random.below((PICK_MAX + USE_MAX) as usize) as i32,
+                    _ => 0,
+                };
+                Some((score, lift, row))
+            })
+            .collect();
+        candidates.sort_by_key(|&(score, _, _)| Reverse(score));
+        let limit = random.below(11);
+        let rows: Vec<Row> = candidates
+            .iter()
+            .take(limit)
+            .map(|(_, _, row)| row.clone())
+            .collect();
+        let mut extras: Vec<&(i32, i32, Row)> =
+            candidates.iter().filter(|(_, lift, _)| *lift > 0).collect();
+        extras.sort_by_key(|&&(_, lift, _)| Reverse(lift));
+        let lifts = Lifts(
+            extras
+                .iter()
+                .map(|(_, lift, row)| (Item::Path(path_identity_key(&row.path)), *lift))
+                .collect(),
+        );
+        let extras = extras.into_iter().map(|(_, _, row)| row.clone()).collect();
+        let lifted: HashMap<&str, i32> = candidates
+            .iter()
+            .map(|(score, lift, row)| (row.path.as_str(), score + lift))
+            .collect();
+        let shown = merge(rows, extras, &Catalog::default(), &scorer, &lifts, limit);
+        let distinct: HashSet<&str> = shown.iter().map(|row| row.path.as_str()).collect();
+        assert_eq!(distinct.len(), shown.len());
+        let shown: Vec<i32> = shown.iter().map(|row| lifted[row.path.as_str()]).collect();
+        let mut expected: Vec<i32> = lifted.values().copied().collect();
+        expected.sort_by_key(|&score| Reverse(score));
+        expected.truncate(limit);
+        assert_eq!(shown, expected);
+    }
 }
 
 #[test]
