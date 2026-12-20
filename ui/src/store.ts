@@ -304,6 +304,7 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
     results: (reply) => dispatch({ type: 'reply', reply }),
     service: (probe) => dispatch({ type: 'service', probe }),
     options: (generation) => dispatch({ type: 'optionsChanged', generation }),
+    reparse: () => dispatch({ type: 'reparse' }),
     updates: (snapshot) => dispatchSettings({ type: 'updates', snapshot }),
     hotkeyRecorded: (recorded) => dispatchSettings({ type: 'delivered', recorded }),
     keys: (snapshot) => dispatchSettings({ type: 'keys', snapshot }),

@@ -163,6 +163,7 @@ export interface Handlers {
   results: (reply: SearchReply) => void
   service: (probe: ServiceProbe) => void
   options: (generation: number) => void
+  reparse: () => void
   updates: (snapshot: UpdateSnapshot) => void
   hotkeyRecorded: (recorded: RecordedHotkey) => void
   keys: (snapshot: WindowKeys) => void
@@ -212,6 +213,7 @@ export function subscribe(handlers: Handlers): Subscription {
     on<SearchReply>('compass://results', handlers.results),
     on<ServiceProbe>('compass://service', handlers.service),
     on<number>('compass://options', handlers.options),
+    on<null>('compass://reparse', handlers.reparse),
     on<UpdateSnapshot>('compass://updates', handlers.updates),
     on<RecordedHotkey>('compass://hotkey-recorded', handlers.hotkeyRecorded),
     on<WindowKeys>('compass://keys', handlers.keys),
