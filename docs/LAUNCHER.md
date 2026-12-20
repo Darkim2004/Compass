@@ -162,7 +162,7 @@ A conversion between two other currencies goes through the euro.
   once.
 - **Currency conversion** in Settings (the `currency` setting) turns it off:
   nothing is downloaded and currency text gets no answer; `rates.json` is
-  kept.
+  kept, and a download already under way finishes but is not used.
 
 ## Keyboard shortcuts
 
@@ -270,9 +270,9 @@ one:
 Esc or the back arrow goes up one level, and from the first page back to the
 search, with its text and results as they were. A page's changes are saved
 and applied when you leave it (Esc, the back arrow, or the window hiding), all
-at once: the theme shows as soon as you choose it, and a new result limit,
-typo tolerance, words in any order or currency conversion searches the
-current text again. A
+at once: the theme shows as soon as you choose it, a new result limit,
+typo tolerance or words in any order searches the current text again, and
+currency conversion reads it again, keeping its results. A
 change that cannot be saved stays on the page, marked "Not saved yet", and is
 tried again at the next save. To change the hotkey, click its field and press
 the new shortcut (a key with at least one of Ctrl, Alt, Shift and Win, Alt+Space and its

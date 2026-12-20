@@ -41,7 +41,8 @@ a small store runs what it asks for, and the components only draw.
     `hover`, `click`, `enter`, `openSelected` (the footer's Open), `reveal`,
     `copyPath`, `escape`, `tab`, `unchip`, `removeChip`, `actionFailed`,
     `copied` (a calculation's answer is on the clipboard),
-    `optionsChanged` (the generation of the search options, below).
+    `optionsChanged` (the generation of the search options, below),
+    `reparse` (the `currency` setting changed, below).
   - Effects: `parse` (text, number, settled), `search` (text, seq,
     settled), `probe` (seq), `startGate` (session, ms), `setView`, `open`,
     `reveal`, `copyPath` (path, epoch and the text of the search the row came
@@ -170,13 +171,23 @@ a small store runs what it asks for, and the components only draw.
     typed it is only remembered. The re-search happens while Settings is
     still open: the window stays as it is and the results are fresh when
     the user returns.
-  - `scripts/check-search.ts` drives it through 61 scenarios under plain Node;
+  - Currency (issue #206): `reparse` parses the text again and nothing
+    else; the key, the revision, the reply in flight, the rows and the
+    selection stay, so only the answer can change, and a changed key (an
+    answer gained or lost by `100 usd in eur=`) goes the usual way. Its
+    parse is marked `reparse`, and a parse of the same text that supersedes
+    it (an `optionsChanged` saved with it) keeps the mark. While it is out,
+    an Enter that waits for it is dropped, never redirected, when the parse
+    changes what Enter does (copy an answer or open a row), and when a
+    refresh of the same revision loses the selected row. A deferred Enter
+    on an unchanged key opens the selected row, for any parse.
+  - `scripts/check-search.ts` drives it through 64 scenarios under plain Node;
     its driver answers each parse as Rust parses plain text, or with the flags
     a scenario gives.
 - `settings.ts` is the settings view's machine (issue #23), beside
   `search.ts` and alike in kind: `stepSettings(state, event)` returns the new
   state and effects, with no React, Tauri or DOM import, and
-  `scripts/check-settings.ts` drives it through 43 scenarios under plain
+  `scripts/check-settings.ts` drives it through 50 scenarios under plain
   Node. It holds no draft: Rust does ([the editor](compass-ui.md#rust-modules)),
   so ordering is decided natively, and the page draws the `SettingsView`
   each command returns.
