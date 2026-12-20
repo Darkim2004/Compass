@@ -1496,7 +1496,7 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   is within its operands' rounding error is taken as 0 before any later
   operation, so magnifying it afterwards gives 0: `(1-0.9999999999999999)*100000000000000`
   shows 0. A conversion takes one number, not an expression. Currency
-  conversion is not supported yet.
+  conversion is not supported yet (issue #206).
 - Only `:type`, `:kind` and `:in` have completion and history; `:modified`
   and the other value flags suggest nothing.
 
