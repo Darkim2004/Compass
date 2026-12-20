@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { connect, check, finish, runPowerShell, sleep, windowRect, TEST } from './lib.mjs'
+import { connect, check, finish, runPowerShell, sleep, windowRect } from './lib.mjs'
 
 const FILE = join(process.env.APPDATA ?? '', 'Compass', 'ui-settings.json')
 const SHOTS = process.argv[2] ?? null
@@ -8,6 +8,7 @@ const EXPECT = process.env.FESTIVE_EXPECT ?? 'christmas'
 const original = existsSync(FILE) ? readFileSync(FILE, 'utf8') : null
 const base = original === null ? {} : JSON.parse(original)
 const BULBS = 9
+const MOTION = { name: 'prefers-reduced-motion', value: 'no-preference' }
 const LONGEST = {
   open_key: 'Ctrl+Alt+Shift+NumpadMultiply',
   open_folder_key: 'Ctrl+Alt+Shift+NumpadSubtract',
@@ -71,7 +72,11 @@ async function shot(name) {
     $b = New-Object System.Drawing.Bitmap ${frame.right - frame.left}, ${frame.bottom - frame.top}
     $g = [System.Drawing.Graphics]::FromImage($b)
     $g.CopyFromScreen(${frame.left}, ${frame.top}, 0, 0, $b.Size)
-    $b.Save('${file}')`)
+    $b.Save(${quoted(file)})`)
+}
+
+function quoted(text) {
+  return `'${text.replaceAll("'", "''")}'`
 }
 
 function writeSettings(change) {
@@ -121,6 +126,7 @@ const footerBoxes = () =>
   }).join(' ')`)
 
 async function checkChristmas() {
+  await p.send('Emulation.setEmulatedMedia', { features: [MOTION] })
   await p.eval(`window.__festiveStarts = 0
     if (!window.__festiveListening) {
       window.__festiveListening = true
@@ -132,6 +138,8 @@ async function checkChristmas() {
   check(s.lights && s.logo && s.bar && s.footer === null, 'the bar shows the lights, the snow on the mark and the snow along its edge', s)
   await shot('bar')
 
+  await sleep(1000)
+  await p.eval('window.__festiveStarts = 0')
   await hideAndShow()
   s = await settledLook((x) => x.starts >= BULBS && x.playing === 0, 'the bulbs lit after a show', 2000)
   check(s.starts === BULBS && s.dim === 0, 'a show lights every bulb once and leaves them lit and still', s)
@@ -196,10 +204,10 @@ async function checkChristmas() {
   await sleep(150)
   s = await look()
   check(s.starts === before && s.playing === 0 && s.dim === 0, 'with reduced motion the bulbs are simply lit', s)
-  await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] })
+  await p.send('Emulation.setEmulatedMedia', { features: [MOTION, { name: 'forced-colors', value: 'active' }] })
   s = await p.set('note').then(look)
   check(!s.lights && !s.logo && !s.bar && !s.footer && !s.snowman, 'high contrast shows no decoration', s)
-  await p.send('Emulation.setEmulatedMedia', { features: [] })
+  await p.send('Emulation.setEmulatedMedia', { features: [MOTION] })
   await p.set('')
 
   writeSettings({ seasonal: false })
@@ -220,24 +228,27 @@ async function checkChristmas() {
   }
   writeSettings({})
   await sleep(1500)
-
-  const host = join(TEST, 'host.pid')
-  if (existsSync(host)) {
-    ps(`Stop-Process -Id ${readFileSync(host, 'utf8').trim()} -Force -ErrorAction SilentlyContinue`)
-    await p.set('notes again')
-    await p.until((x) => x.view === 'alert', 'the fatal screen', 8000)
-    s = await settledLook((x) => !x.bar, 'the fatal screen decorated')
-    check(s.lights && s.logo && !s.bar && s.footer === null, 'the fatal screen keeps the lights and the snow on the mark only', s)
-    await shot('alert')
-  }
 }
 
+async function checkAlert() {
+  await hideAndShow()
+  await p.set('notes again')
+  await p.until((x) => x.view === 'alert', 'the fatal screen', 8000)
+  const s = await settledLook((x) => !x.bar, 'the fatal screen decorated')
+  check(s.season === 'christmas', 'the season is Christmas', s.season)
+  check(s.lights && s.logo && !s.bar && s.footer === null, 'the fatal screen keeps the lights and the snow on the mark only', s)
+  await shot('alert')
+}
+
+const CHECKS = { christmas: checkChristmas, none: checkNone, alert: checkAlert }
+if (!(EXPECT in CHECKS)) throw new Error(`FESTIVE_EXPECT must be christmas, none or alert, not ${EXPECT}`)
 try {
-  if (EXPECT === 'none') await checkNone()
-  else await checkChristmas()
+  await CHECKS[EXPECT]()
 } finally {
-  if (original === null) rmSync(FILE, { force: true })
-  else writeFileSync(FILE, original)
+  if (EXPECT === 'christmas') {
+    if (original === null) rmSync(FILE, { force: true })
+    else writeFileSync(FILE, original)
+  }
   await p.send('Emulation.setEmulatedMedia', { features: [] }).catch(() => {})
 }
 p.close()

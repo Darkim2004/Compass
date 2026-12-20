@@ -355,9 +355,13 @@ node ui\scripts\window\keys.mjs
 powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
 ```
 
-`festive.mjs` needs a launcher started with a date inside the Christmas look
-(below), so it has a run of its own, last because it ends with the test host
-stopped:
+`festive.mjs` needs launchers of its own, one per mode (below):
+
+| `COMPASS_UI_TODAY` | `start.ps1` | `FESTIVE_EXPECT` | Checks |
+| --- | --- | --- | --- |
+| `2026-12-24` | | (unset) | the look in the bar, results, Settings and the switch |
+| `2026-12-24` | `-Pipe \\.\pipe\Compass.FestiveNoHost` | `alert` | the fatal screen's look, with no host |
+| `2026-12-29` | | `none` | nothing festive outside the season |
 
 ```powershell
 $env:COMPASS_UI_TODAY = '2026-12-24'
@@ -464,14 +468,15 @@ Remove-Item Env:COMPASS_UI_TODAY
   a long accented query (measured in the input's font) and the chips, the
   results view, the footer's boxes with the longest keys and a 28 px
   stand-in for the update button with and without the season, Settings,
-  reduced motion, forced colors, the switch turned off and on by a hand edit
-  of the settings file while Settings is closed, and the fatal screen
-  (which stops the test host, so run it last). With a folder it saves
-  screenshots (bar, long query, results, Settings, light and dark, the
-  fatal screen). With `FESTIVE_EXPECT=none`, against a launcher started with
-  a date outside the season, it checks that nothing festive shows. Like
-  `keys.mjs` and `settings.mjs`, it edits
-  `%APPDATA%\Compass\ui-settings.json` and puts it back.
+  reduced motion, forced colors, and the switch turned off and on by a hand
+  edit of the settings file while Settings is closed; like `keys.mjs` and
+  `settings.mjs`, it edits `%APPDATA%\Compass\ui-settings.json` and puts it
+  back. With `FESTIVE_EXPECT=alert`, against a launcher started on a pipe
+  nobody serves, it checks the fatal screen's look; with
+  `FESTIVE_EXPECT=none`, against a launcher started with a date outside the
+  season, that nothing festive shows. These two only read. With a folder it
+  saves screenshots (bar, long query, results, Settings, light and dark, the
+  fatal screen).
 - `bench.mjs` replays typing traces for keystroke-to-paint times, and
   `memory.ps1 [-Label name]` sums the memory of the launcher and the WebView2
   processes below it; see
