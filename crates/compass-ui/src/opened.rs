@@ -102,16 +102,24 @@ impl Snapshot {
 }
 
 #[derive(Default)]
-pub struct Shared(Mutex<Arc<Snapshot>>);
+pub struct Shared(Mutex<(Arc<Snapshot>, Option<u64>)>);
 
 impl Shared {
-    pub fn current(&self) -> Arc<Snapshot> {
-        Arc::clone(&self.0.lock().unwrap_or_else(|lock| lock.into_inner()))
+    fn published(&self) -> std::sync::MutexGuard<'_, (Arc<Snapshot>, Option<u64>)> {
+        self.0.lock().unwrap_or_else(|lock| lock.into_inner())
     }
 
-    pub fn publish(&self, snapshot: Snapshot) {
+    pub fn current(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.published().0)
+    }
+
+    pub fn token(&self) -> Option<u64> {
+        self.published().1
+    }
+
+    pub fn publish(&self, snapshot: Snapshot, token: Option<u64>) {
         let snapshot = Arc::new(snapshot);
-        *self.0.lock().unwrap_or_else(|lock| lock.into_inner()) = snapshot;
+        *self.published() = (snapshot, token);
     }
 }
 

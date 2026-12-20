@@ -321,9 +321,10 @@ remembered this way is found even when it is not among the results asked of
 the service (`limit`), provided the index still holds it and the search's
 filters admit it. An empty search box shows nothing, not recent items.
 
-The tray's "Clear history" deletes both files without asking (so does
-deleting them; if it cannot, only the log says so), and the `history`
-setting turns both off.
+The tray's "Clear history" deletes both files without asking (if it cannot,
+only the log says so), and the `history` setting turns both off. Deleting
+the files by hand works only with the launcher stopped: a running launcher
+keeps both in memory and writes them back at the next action.
 
 | Field | Default | Meaning |
 | --- | --- | --- |

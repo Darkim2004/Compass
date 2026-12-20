@@ -573,8 +573,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   (`frecency::score`) and picks (the sum over its picks of frecency times
   1.0 for the same query, 0.6 when the pick's query is longer and starts
   with this one, 0.4 when it is shorter and this one starts with it,
-  RustyFiles' factors). `Shared` holds the published `Arc<Snapshot>` behind
-  a lock that guards no I/O, so the search worker never waits for a save.
+  RustyFiles' factors). `Shared` holds the published `Arc<Snapshot>` and the
+  history's token behind a lock that guards no I/O, so neither the search
+  worker nor an action waits for a load, save or delete.
 - `search.rs` runs a search ([the search flow](ui.md#the-search-flow)). `run` parses the text
   (`query_syntax::parse`, with today's local date and the profile folder),
   turns a plan that sends nothing into its outcome (`Empty`, `Invalid`, or an
@@ -892,16 +893,21 @@ TypeScript and Tailwind v4, in the system's WebView2.
     an app row, `reveal` and `copy_path` act on the app's program (`AppProgram`),
     and `reveal` of a packaged app, which has none, or of an app no longer in
     the catalog is an error;
-    `act` takes the history's token before the action runs (the `revision`,
-    or none while `history` is off), and when the action worked records,
+    `act` reads the history's token from `opened::Shared` when the command
+    starts, before the action is queued (the `revision`, or none while
+    `history` is off, published with every change of either), and when the
+    action worked records,
     on a blocking thread (`Bar::remember`), the row's item (an app row by
     its catalog ID, nothing if the app is gone; a file or folder by the
     row's path, not the program an app's reveal or copy acted on) with the
     pick of the search's plain query, and the values that search used,
     logging only the fact of a failed save, never the text. It records
-    nothing when the token changed meanwhile: a Clear history, or the
-    setting switched off or on, while an action was running is not undone
-    by it. The opened items are published before either file is saved. An
+    nothing when the token is no longer the `revision`, compared under the
+    mutation lock: a Clear history, or the setting switched off or on,
+    while an action was running is not undone by it. The opened items are
+    published before either file is saved. The completion's recent values
+    take that lock with `try_lock`: a parse that meets a save or delete
+    goes without them. An
     "Open with" chooser or a UAC prompt that the user cancels counts as a
     use and a pick, as it counts for the flag values: Compass cannot tell
     it from an item opened by mistake and closed at once either. The
