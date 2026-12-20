@@ -83,8 +83,8 @@ after the text, the way a flag completion is: `2*21` shows ` = 42`, and
 `10 km in mi` shows ` = 6.21371192237 mi`. The file search still runs as
 typed and the Open key still opens the selected row. Tab replaces the text
 with the answer (`42`, `6.21371192237 mi`), so a calculation can go on
-(`42/2=`). Tab acts only while the faint answer is visible: not while the
-text is being parsed, nor with the caret away from the end. An answer is
+(`42/2=`). The answer stays wherever the caret is, and Tab acts from
+anywhere in the text, but not while new text is being parsed. An answer is
 computed only for text with no flags, chips included.
 
 Text ending in `=` that has an answer is a calculation alone: nothing is

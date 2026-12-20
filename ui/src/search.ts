@@ -223,15 +223,18 @@ export function selectedEntry(state: SearchState): Entry | null {
 }
 
 function ghostView(state: SearchState): ParseView | null {
-  if (state.parsing !== null || state.view === null) return null
-  if (state.caret !== null && state.caret !== state.text.length) return null
-  return state.view
+  return state.parsing === null ? state.view : null
+}
+
+function caretAtEnd(state: SearchState): boolean {
+  return state.caret === null || state.caret === state.text.length
 }
 
 export function ghost(state: SearchState): string | null {
   const view = ghostView(state)
   if (view === null) return null
-  return view.completion ?? view.answer?.ghost ?? null
+  if (view.completion !== null) return caretAtEnd(state) ? view.completion : null
+  return view.answer?.ghost ?? null
 }
 
 export function shownAnswer(state: SearchState): Answer | null {
