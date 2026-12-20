@@ -28,9 +28,10 @@ running it.
   launcher's start-at-login entry of every signed-in user, and keeps the
   index, the configuration and the logs in `%ProgramData%\Compass` and the
   users' launcher settings. Tick **Delete the application data** to also
-  delete `%ProgramData%\Compass` and your own launcher settings, history and
-  logs (other users' are never touched). A user who was signed out keeps a
-  start-at-login entry for a program that no longer exists: Windows skips it
+  delete `%ProgramData%\Compass` and your own launcher settings, history,
+  exchange rates and logs (other users' are never touched). A user who was
+  signed out keeps a start-at-login entry for a program that no longer
+  exists: Windows skips it
   silently at sign-in and lists it in Startup apps as "We couldn't find this
   app"; reinstalling Compass makes it work again, unless that list has turned
   it off in the meantime.
@@ -139,7 +140,7 @@ administrator terminal:
 | `compass service install --no-start` | install and configure, but do not start, so you can write `config.json` first (it still starts automatically at the next boot) |
 | `compass service start` / `stop` | start or stop the service |
 | `compass service uninstall` | remove the service; the programs in `C:\Program Files\Compass` (and their `PATH` entry) and the data in `%ProgramData%\Compass` (index, configuration, logs) are kept |
-| `compass service uninstall --purge` | remove the service, the programs, their `PATH` entry and all its data; close the running launchers and remove their start-at-login entry for every signed-in user; delete your own launcher settings, history and logs (other users' are kept) |
+| `compass service uninstall --purge` | remove the service, the programs, their `PATH` entry and all its data; close the running launchers and remove their start-at-login entry for every signed-in user; delete your own launcher settings, history, exchange rates and logs (other users' are kept) |
 | `compass index rebuild` | discard the current index and rescan everything; it prints ``Rebuild started; `compass status` shows its progress.`` once the service has accepted it |
 | `compass status` | show index status (no elevation needed) |
 
