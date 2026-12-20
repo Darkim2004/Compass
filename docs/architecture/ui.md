@@ -670,7 +670,9 @@ a small store runs what it asks for, and the components only draw.
     checks' row is described "A minute after start, then daily." only when
     `installed`, and has no description otherwise; Search & history
     has Results per search (1 to 200), Typo tolerance, Words in any order,
-    Remember what you open and a Clear history button; Updates & about has the automatic
+    Currency conversion (issue #206), Remember what you open and a Clear
+    history button (its summary: "Results, typo tolerance, currency,
+    history"); Updates & about has the automatic
     checks, the Updates row, the version, whether the search service answers
     (the search machine's `service`: Running, Not reachable or Not checked
     yet; no probe of its own) and two links that open the settings file and
