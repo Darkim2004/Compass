@@ -39,9 +39,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   to 200 (`MAX_LIMIT`: the list is plain DOM, not virtualized); a larger
   value becomes 200 and is reported. `fuzzy` (default
   true) is typo tolerance for plain query text of 3 characters or more.
-  `history` (default true) turns the history of used flag values on
-  (`history.rs`); off, nothing is read or recorded and the history file is
-  left alone. `autostart` applies to an installed copy only. An unreadable
+  `history` (default true) turns on both histories: the flag values used
+  (`history.rs`) and the items opened (`opened.rs`); off, nothing is read,
+  recorded or lifted, and both files are left alone. `autostart` applies to an installed copy only. An unreadable
   file leaves every default in place and says why; the missing file is
   created so that "Open settings file" has something to open. The module also normalizes
   hotkeys (`Win`, `Windows` and `Meta` become `Super` for the parser), lists the
@@ -550,8 +550,31 @@ TypeScript and Tailwind v4, in the system's WebView2.
   success, and with no live history (the setting off) it deletes the file
   alone. A value is recorded when an action runs on a row of a
   search that used it (`shell/commands.rs`), never per keystroke. `frecency.rs` is its
-  own unit so that the history of opened items (#65) reuses it; the two
-  histories keep separate files (decision of 2026-11-19).
+  own unit so that the history of opened items reuses it; the two
+  histories keep separate files (decision of 2026-11-19). `json_file.rs` is
+  the file mechanics both share: a read that tells a missing file from an
+  unreadable one, an atomic save through a `.tmp` beside the file, removed
+  when the save fails, and a delete that removes a leftover `.tmp` first.
+- `opened.rs` keeps the items opened from the results (issue #65; user
+  decisions 2026-12-19, recorded on the issue):
+  `%LOCALAPPDATA%\Compass\ui-opened.json`, or `<COMPASS_UI_HISTORY_FILE>.opened.json`,
+  so the one variable keeps the window scripts away from both of the
+  developer's files. Per item, a path by `path_identity_key` (the latest
+  spelling kept) or an app by its catalog `App.id` (never a name), a use
+  count with its last time, and up to 8 picks: the folded plain query it
+  was chosen for (whitespace collapsed, at most 64 characters, so a longer
+  one or a filter-only search records no pick), each with a count and a
+  time. 500 items; the lowest frecency goes first (ties: the older), on
+  load as on record. Loading, saving and clearing behave as `history.rs`
+  does, and the load problem shares the History row. `record` changes
+  memory only and says whether it did; the caller saves (`save`), so the
+  search can see a change before its file is written. `Snapshot` is an
+  immutable copy of the items; `weights(query, now)` gives each its uses
+  (`frecency::score`) and picks (the sum over its picks of frecency times
+  1.0 for the same query, 0.6 when the pick's query is longer and starts
+  with this one, 0.4 when it is shorter and this one starts with it,
+  RustyFiles' factors). `Shared` holds the published `Arc<Snapshot>` behind
+  a lock that guards no I/O, so the search worker never waits for a save.
 - `search.rs` runs a search ([the search flow](ui.md#the-search-flow)). `run` parses the text
   (`query_syntax::parse`, with today's local date and the profile folder),
   turns a plan that sends nothing into its outcome (`Empty`, `Invalid`, or an
@@ -572,7 +595,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
   request may quote it, so an error reply only counts as an answer. `merge`
   scores the service's rows never above the row before them (`previous`),
   so the service's order survives a recency bonus that the time of scoring
-  moved by a point. An app is scored as a shortcut named after it in the
+  moved by a point; the rows the service adds from `also` are scored on
+  their own. Each item gets its lift (`Lifts`, from the snapshot the job
+  took with its options; the constants are at the top of `search.rs`, and
+  [the search flow](ui.md#the-search-flow) gives the curves, the recovery
+  through `also` and why the top `limit` stays exact). An app is scored as a shortcut named after it in the
   public Start Menu (`Programs\<name>.lnk`, then each of its `keys`, then
   each word of its name), so it earns the application and Start Menu
   bonuses on the index's scale. The `.lnk` is part of the scored name, so
@@ -848,9 +875,13 @@ TypeScript and Tailwind v4, in the system's WebView2.
     out as `compass://results`; if the worker thread cannot start, a
     notification says searching is unavailable); `parse` (asynchronous, off
     the UI thread) returns the `View` of a text with its completion, from the
-    managed `Bar` (the same `LiveOptions`, the profile folder, the history
-    unless `history` is off, kept behind a `Mutex` so that the setting can
-    drop it or load it again (`set_history`), and the folder lister, absent
+    managed `Bar` (the same `LiveOptions`, the profile folder, both
+    histories unless `history` is off, kept with a `revision` behind one
+    `Mutex` under which they are also loaded, saved and deleted, so that the
+    setting can drop them or load them again (`set_history`) and a clear and
+    a record stay in order; the `opened::Shared` the `Searcher` reads, which
+    the `Bar` publishes after every change of the opened items in memory and
+    before any file is written; and the folder lister, absent
     when its thread cannot start: no folder suggestions); `probe` asks the `Searcher`
     whether the service answers (answered as `compass://service`);
     `set_view` resizes the window between the bar, the bar plus rows and
@@ -861,12 +892,29 @@ TypeScript and Tailwind v4, in the system's WebView2.
     an app row, `reveal` and `copy_path` act on the app's program (`AppProgram`),
     and `reveal` of a packaged app, which has none, or of an app no longer in
     the catalog is an error;
-    when it worked and the page named the search's text, the values that
-    search used are recorded in the history (`Bar::remember`), on a blocking
-    thread, logging only the fact of a failed save, never the text; the tray's
-    "Clear history" (disabled when `history` is off) deletes it and logs a
-    failure, having nowhere to show it (`Bar::clear_history`, which the
-    page's `clear_history` command also runs and whose failure it returns);
+    `act` takes the history's token before the action runs (the `revision`,
+    or none while `history` is off), and when the action worked records,
+    on a blocking thread (`Bar::remember`), the row's item (an app row by
+    its catalog ID, nothing if the app is gone; a file or folder by the
+    row's path, not the program an app's reveal or copy acted on) with the
+    pick of the search's plain query, and the values that search used,
+    logging only the fact of a failed save, never the text. It records
+    nothing when the token changed meanwhile: a Clear history, or the
+    setting switched off or on, while an action was running is not undone
+    by it. The opened items are published before either file is saved. An
+    "Open with" chooser or a UAC prompt that the user cancels counts as a
+    use and a pick, as it counts for the flag values: Compass cannot tell
+    it from an item opened by mistake and closed at once either. The
+    tray's "Clear history" (disabled when `history` is off) deletes both
+    files and logs a failure, having nowhere to show it; it runs
+    `commands::clear_history` on a blocking thread, which the page's
+    `clear_history` command also runs and whose failure it returns. That
+    clears both (`Bar::clear_history`: each store empties only if its own
+    delete worked, and the error names what failed), raises the
+    `revision`, publishes, and then raises the search generation
+    (`LiveOptions::refresh`, sent as `compass://options`), so a reply ranked
+    with the old history is dropped and the page searches again; switching
+    `history` does the same;
     `open_settings_file` is the tray's "Open settings file" and the link of
     the same name on the Updates page: it hides the
     window and asks the settings thread (`OpenFile`, queued behind the
@@ -928,9 +976,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
       `compass://appearance`, which is also the preview); `limit` and `fuzzy`
       (`LiveOptions::update`, and `compass://options` with the new generation
       only when a value changed); `autostart` (`autostart`, the installed
-      copy only, as at start); `history` (`Bar::set_history`, which drops the
-      history or loads it again, a load problem being the apply's warning,
-      and the tray's Clear history item is enabled or not); `updates`
+      copy only, as at start); `history` (`Bar::set_history`, which drops
+      both histories or loads them again, a load problem being the apply's
+      warning, then `refresh_searches`, and the tray's Clear history item is
+      enabled or not); `updates`
       (`Updates::set_automatic`). `notify` is `shell::notify` (each line
       logged, then shown); `warn` only logs. `Host::probe` is `shell/probe.rs`'s
       `RegisterHotKey` probe; `same_key` compares the keys of two parsed
@@ -1232,7 +1281,7 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `parse` (command) | page to Rust | `{ text, settled }`. Returns the `View` of [the launcher's Rust modules](#rust-modules) (`query_syntax.rs`): `status` (`search` with its `key`, `nothing`, `no_match`, `invalid` with its `message`), `flags` (UTF-16 `start` and `end`, `chip`, `finished`, `draft`, `problem`), `notes` and `completion`. |
 | `probe` (command) | page to Rust | `{ seq }`. Ask whether the service answers, with `Request::Status` and the same 2 s deadline as a search. Returns at once; the answer comes as `compass://service` with the same `seq`. A probe overtaken before it started is never answered; a waiting search runs first. |
 | `set_view` (command) | page to Rust | `{ view }`: `bar`, `results`, `settings` or `alert`. Size the window as the bar alone (56 px), as bar, rows and footer, as the settings view (the same height as the results), or as bar and the fatal screen (272 px); the top stays where `show` put it. The window grows or shrinks to it over 150 ms (`resize.rs`). |
-| `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path, query }`: `query` is the text of the search the row came from, or null. Resolve once the action has worked (the window is then hidden, and the values the search used are recorded in the history); reject with a sentence for the error row. |
+| `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path, query }`: `query` is the text of the search the row came from, or null. Resolve once the action has worked (the window is then hidden, and the row's item, with the pick of the search's plain query, and the values the search used are recorded in the histories); reject with a sentence for the error row. |
 | `open_settings_file` (command) | page to Rust | No payload. Hide the window and open `ui-settings.json` (the Updates page's link; the tray has the same item). It was `open_settings`, the footer's gear, before the settings view. |
 | `settings_open` (command) | page to Rust | No payload. Start a session: the file is read again and applied. Returns a `SettingsView`: `{ session, revision, settings, active_hotkey, hotkey_error, refused, unsaved, errors, warnings, problem, installed, version }`. `settings` is what the page shows (the edits not yet in the file laid over what is in effect, with the active hotkey and the three window keys); `hotkey_error` the configured hotkey that cannot be registered and `refused` a `FieldNote` (`{ field, message }`, or null) for a recorded hotkey or window key that was refused or found taken by another program; `unsaved` the fields whose write failed; `errors` the `{ field, message }` (a `FieldNote`) of fields that could not be applied; `warnings` the same for fields applied with a problem; `problem` what is wrong with the file or its saving; `installed` whether autostart and automatic updates apply. Rejects only if the settings thread is unavailable. |
 | `settings_edit` (command) | page to Rust | `{ session, edit }`, `edit` being `{ field, value }` for `theme` (`system`, `light`, `dark`), `limit` (clamped to 1 to 200), `autostart`, `fuzzy`, `history` or `updates` (booleans), or `open_key`, `open_folder_key` or `copy_path_key` (the text of a recorded key, checked by `settings/keys.rs`; a refusal comes back as `refused`). Kept as pending, not yet written (the theme previews at once). Returns the `SettingsView`; rejects with `stale` when `session` is not the latest. |
@@ -1243,7 +1292,7 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `settings_set_hotkey` (command) | page to Rust | `{ session, hotkey }`, the text of a recorded shortcut (`Ctrl+Shift+K`). Registers it, saves it and releases the old one ([the editor](#rust-modules)); a refusal is `refused` (field `hotkey`) in the returned `SettingsView`. Rejects with `stale`. |
 | `window_keys` (command) | page to Rust | No payload. Returns the current `WindowKeys { seq, keys }`: for each of Open, Open folder and Copy path a `WindowKey { field, text, virtual_key, ctrl, alt, shift, taken }`, `taken` being the message of a key that Compass's hotkey or another program holds, or null. Works without a settings session; before the first check of the editor it is the settings read at start, unprobed (`seq` 0). |
 | `settings_view` (command) | page to Rust | `{ session }`. Returns the current `SettingsView` of the session if it is the latest and open, otherwise null; changes nothing. The page asks it after an installation fails, whose save may have left a field `unsaved`. |
-| `clear_history` (command) | page to Rust | No payload. Delete the history of used flag values (the tray's item does the same, logging a failure). Resolves once the file is deleted (or was not there) and rejects with the reason; it works with the history setting off. |
+| `clear_history` (command) | page to Rust | No payload. Delete the history of used flag values and that of opened items (the tray's item does the same, logging a failure), then search again. Resolves once both files are deleted (or were not there) and rejects with the reason, naming which failed; it works with the history setting off. |
 | `check_updates` (command) | page to Rust | No payload. Check for a new version, never installing and never notifying. Resolves with a `CheckOutcome`: `{ outcome: "latest", version }` (the running one), `{ outcome: "found", version }`, `{ outcome: "failed", message }` or `{ outcome: "busy" }` (another check, the restore, a download or an installation is under way). The phase is also published as `compass://updates`. |
 | `install_update` (command) | page to Rust | `{ version }`, the version the page showed as `ready` or `available`. For `available` it opens the release page; for `ready` it runs the installation of [update.rs](#rust-modules) (save the settings, verify, hide, start the setup); once the setup has started the launcher exits, so there is no answer. Rejects with the reason when the installation could not begin: the settings could not be saved, the cache is bad, the window did not hide. It resolves for a declined UAC prompt and for a request that found the phase no longer `ready` for that version. A failure after the window hid is a notification, not a rejection. |
 | `update_status` (command) | page to Rust | Returns the `UpdateSnapshot { seq, status }`; `status` is `{ state }` with `idle`, `checking`, `downloading` (with `version` and `progress`, a percent or null), `ready`, `available` or `installing` (with `version`). |

@@ -231,8 +231,8 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
       </SettingRow>
       <SettingRow
         id="history"
-        label="Remember filter values"
-        description="Suggests the :type, :kind and :in values you use most."
+        label="Remember what you open"
+        description="Ranks what you open higher next time, and suggests the :type, :kind and :in values you use most."
         feedback={rowFeedback(state, 'history')}
       >
         <Switch
@@ -244,8 +244,8 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
       </SettingRow>
       <SettingRow
         id="clear"
-        label="Remembered values"
-        description="Forget every value remembered so far."
+        label="History"
+        description="Forget the items and values remembered so far."
         feedback={clearFeedback(state)}
       >
         <TextButton

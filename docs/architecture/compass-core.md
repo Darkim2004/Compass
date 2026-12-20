@@ -1,7 +1,7 @@
 # `compass-core`: records, search and storage
 
 `crates/compass-core/src/lib.rs` only declares the modules and re-exports the
-public items. The data model (`Entry`, `SearchRequest`, `Response`, `attribute`)
+public items. The data model (`Entry`, `SearchRequest`, `Response`, `Found`, `attribute`)
 is in `model.rs`, query validation and the path filter in `query.rs`, path
 identity and case folding in `path.rs`, the size, date and attribute filters in
 `filter.rs`, and the SQLite store in `store.rs` (the types and the small
@@ -41,6 +41,18 @@ clients and services interoperate, and an older service ignores it.)
 Filters are carried as *strings* (`">10MiB"`, `">=2026-01-01"`) and parsed by
 the index, so the CLI and service always agree on their meaning.
 
+`also` is a list of paths the client wants reported too, when the request
+admits them (empty by default and left out of the JSON when empty, so a
+request without it is what an older peer sends). The launcher lifts the items
+the user opened in its own merge of the service's results with its
+application catalog, never inside the service's score; for the merged top
+`limit` to be exact, each lifted item must be a candidate, also one outside
+the service's top `limit`. So it names its remembered paths here and reads
+nothing from disk for them: a stalled drive cannot block a search, and a path
+the index no longer covers is never shown. At most 1,000 (`MAX_ALSO` in
+`query.rs`); more is the usual invalid-query error of `validate_query`. The
+CLI never sets it.
+
 A plain query is a case-insensitive filename substring; fuzzy matching and
 ranking are opt-in. `SearchRequest` and `Response` are shared by the CLI and
 the service, so they are a compatibility contract: the CLI behaviour and exit
@@ -56,7 +68,12 @@ severity and a stable code ([§5.1](../ARCHITECTURE.md#51-conditions); `#[serde(
 replies). `warnings` stays, holding the conditions' messages, for clients that
 predate conditions; `Response::conditions()` returns the conditions, or one
 legacy warning (code `legacy`) per message when a reply has only `warnings`
-(`conditions_or_legacy`).
+(`conditions_or_legacy`). `also` holds the entries among the request's `also`
+that it admits, in the order given, besides `entries`, whose meaning and
+`limit` are unchanged (`#[serde(default)]`, left out when empty, so an older
+client never sees it). Unknown paths and repeats (by slot) are skipped, and
+nothing ranks or limits it. `SearchIndex::find` returns the two lists as a
+`Found { entries, also }`, which `State::query` turns into the `Response`.
 
 **`condition.rs`** defines the vocabulary of [§5.1](../ARCHITECTURE.md#51-conditions): `Severity` (info, warning,
 error, fatal, ordered; a severity a newer peer invents deserializes as
@@ -328,17 +345,27 @@ where it is has to be asked of the file system.
 added under it later, out of `search` until `reveal(path)` (`hidden` lists the
 paths as identity keys). What is staged there, such as a volume read back
 before it is verified, is indexed and changed as any other record, and every
-other operation sees it; only `search` skips it. It does so by node, so a
-candidate under one is never a result and the ranking of the rest stays exact.
+other operation sees it; only `search` (and `find`, below) skips it. It does
+so by node, so a candidate under one is never a result and the ranking of the
+rest stays exact.
 
-**Search** (`SearchIndex::search`, which is `search_at` with the current
-time; tests pass their own) runs in four phases:
+**Search** (`SearchIndex::find`, which is `find_at` with the current time;
+tests pass their own) runs in four phases. `search` is `find(..).entries`.
+Both lists of a `Found` come from the one setup of phase 1, so the paths of
+`also` are checked with exactly the search's filters, folding, kind,
+extensions, `--path`, size, dates, attributes, name matcher (typos included)
+and staged subtrees. `admit` looks each path up with `slot_of` (folded, as
+every path is) and runs the `verify` of phase 3 on that slot, with no
+candidates and no ranking. A path the index does not hold, a slot already
+seen and a record that fails the verify are skipped, and the entries come
+back in the order the paths were given.
 
 1. **Validate and parse.** `validate_query` rejects contradictory options
-   (fuzzy without a query, fuzzy with wildcards or `--exact`, and so on). Size,
+   (fuzzy without a query, fuzzy with wildcards or `--exact`, and so on) and
+   more than `MAX_ALSO` paths in `also`. Size,
    date, kind, attribute, extension and path filters are parsed once. A
    case-insensitive `--under` is resolved to its node once (no node means no
-   results).
+   results, `also` included).
 2. **Pick candidates** (a superset of the answer):
    - *substring* and *exact* queries: intersect the postings of every query
      trigram, shortest list first (any missing trigram means no results),
@@ -448,7 +475,8 @@ time; tests pass their own) runs in four phases:
    The score is a match class (2000 points each; best first: exact name or
    stem, or for an application a stem ending with the query at a word
    start; prefix, word start, one fuzzy edit, substring, two or more edits)
-   plus adjustments that together stay below one class (a const assert).
+   plus adjustments that together stay below one class (a const assert on
+   `CLASS_SPREAD`, the most they can add up to).
    A word start is after a character that is not a letter or digit, or at a
    camelCase hump (a lowercase letter followed by an uppercase one).
    Bonuses: an exact whole name over an exact stem (`disc` before
@@ -482,10 +510,21 @@ time; tests pass their own) runs in four phases:
    every match; keep it passing.
 
    `Scorer` scores one path at a time on the same scale, from the path's
-   text (the name is its last component, the others the ancestors), for
-   results that come from elsewhere and are merged with an index's: the
+   text and the entry's own name (`score(path, name, is_dir, attributes,
+   modified)`; the components of the path before the last are the ancestors),
+   for results that come from elsewhere and are merged with an index's: the
    launcher's application catalog (issue #16). `Scorer::score` gives `None`
-   when the name does not match the query.
+   when the name does not match the query. The ancestors are counted as the
+   index places them, empty components included (a UNC path has two empty
+   ones above the server name, and a drive root such as `C:\` has no
+   ancestor), so a path scores as the service ranks it.
+
+   `CLASS_STEP` (the 2000 points between classes) and `MIN_CLASS_GAP`
+   (`CLASS_STEP` minus `CLASS_SPREAD`: the least two entries of adjacent
+   classes can differ by) are exported, read-only, for the launcher's own
+   bonuses. It asserts that its bonus for uses stays below `MIN_CLASS_GAP`, so
+   uses never cross a match class, while a pick may (user decision, issue
+   #65).
 
 **Several words** (`NameMatcher::Words`). With `SearchRequest.multi_word`
 (default `false`; the CLI and the launcher set it), a query that is not

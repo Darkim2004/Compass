@@ -292,6 +292,18 @@ User decisions (2026-11-24):
   of used values is `%LOCALAPPDATA%\Compass\ui-history.json`, on by default
   (`history`), cleared from the tray, 200 values per flag, recorded only when
   an action runs on a result.
+- Opened items (issue #65, user decisions 2026-12-15 and 2026-12-19):
+  `ui-opened.json` beside the flag history, under the same `history`
+  setting and Clear history, recorded on Open, Open folder and Copy path:
+  per item its uses and its picks (the plain query it was chosen for; the
+  same letters count 1, a longer query starting with them 0.6, a shorter one
+  they start with 0.4), both faded by `frecency::score`. Lifts live only in
+  the launcher's merge, never in the service's score, and are never
+  negative; picks may cross match classes (one fresh pick about one class,
+  capped at three), uses may not (`USE_MAX < MIN_CLASS_GAP`). Every lifted
+  item is a candidate: the remembered paths go in the Search request's
+  `also`, which the service checks against the request; the launcher reads
+  nothing from disk for them. An empty box shows only the bar.
 - Errors and the unreachable service (user decisions, 2026-11-21): a service
   that cannot be reached is the fatal screen, whatever is typed and even when
   apps would match (the launcher has no apps-only answer); the page decides

@@ -304,7 +304,9 @@ compass '*.log' --json                             # paths plus size, dates, att
 ## Option reference
 
 The CLI turns its options into a `SearchRequest` (defined in `compass-core`),
-which is sent to the service. The table lists every field.
+which is sent to the service. The table lists every field the CLI sets; the
+request has one more, `also` (paths to report beside the results, for the
+launcher), which the CLI never sets, so `--json` never shows it.
 
 | CLI option | `SearchRequest` field | Accepted values | Default |
 | --- | --- | --- | --- |

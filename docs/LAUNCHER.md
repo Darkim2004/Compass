@@ -172,7 +172,7 @@ one:
 - **General**: the hotkey, the keys of Open, Open folder and Copy path, the
   theme, and Start at login (an installed copy only).
 - **Search & history**: results per search, typo tolerance, words in any
-  order, whether to remember filter values, and Clear history.
+  order, whether to remember what you open, and Clear history.
 - **Updates & about**: automatic update checks, the Updates button (Check
   now, then Install and restart), the version, whether the search service
   answers, and links that open the settings file and the log folder.
@@ -273,7 +273,7 @@ the update button beside the gear shows.
 Clear history is a red button that asks twice: the first click changes its
 label to "Click again to clear", and a second click within 3 seconds deletes
 the history; otherwise the label goes back. The row then says "History
-cleared." or why the file could not be deleted, until you leave the page. It
+cleared." or why a file could not be deleted, until you leave the page. It
 is dimmed while the history is off.
 
 Settings are stored in `%APPDATA%\Compass\ui-settings.json`, created with the
@@ -300,14 +300,30 @@ the window (the window's edges not locked, an invalid DevTools port). It
 never records what you type. If "Open log folder" cannot open it, the page
 says why under the links, until you leave it.
 
-The launcher's history, `%LOCALAPPDATA%\Compass\ui-history.json`, is a
-separate file: it keeps the values you used with `:type`, `:kind` and `:in`,
+The launcher's history is two separate files in `%LOCALAPPDATA%\Compass`.
+`ui-history.json` keeps the values you used with `:type`, `:kind` and `:in`,
 each with how often and when it was last used, so that completion offers them
-first. A value is recorded when you open, show or copy a result of a search
-that used it, not as you type. It keeps at most 200 values per flag, dropping
-the least used first. The tray's "Clear history" deletes it without asking
-(so does deleting the file; if it cannot, only the log says so), and the
-`history` setting turns it off.
+first; at most 200 values per flag, the least used dropped first.
+`ui-opened.json` keeps the files, folders and apps you opened, showed or
+copied from the results, each with how often and when, and the letters you
+had typed when you chose it; at most 500 items, the least used dropped first.
+Both are recorded when you open, show or copy a result, not as you type, and
+both fade: a use counts half as much after 30 days without another. A
+chooser ("Open with") or a permission prompt that you cancel still counts.
+
+What you chose comes higher the next time you type the same letters, or
+letters that begin or extend them, even above a closer match: once you open
+Adobe Photoshop after typing `ph`, it comes before Phone Link, whose name
+starts with those letters. Choosing it again lifts it further, within a
+limit. How often you use an item counts too, but only among matches about as
+close: frequent use alone never puts an item above a closer match. An item
+remembered this way is found even when it is not among the results asked of
+the service (`limit`), provided the index still holds it and the search's
+filters admit it. An empty search box shows nothing, not recent items.
+
+The tray's "Clear history" deletes both files without asking (so does
+deleting them; if it cannot, only the log says so), and the `history`
+setting turns both off.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -320,7 +336,7 @@ the least used first. The tray's "Clear history" deletes it without asking
 | `autostart` | `true` | Start at your login, hidden in the tray. It applies to your account only, and only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). If you switch Compass off in Task Manager's or Settings' startup apps, it stays off; `false` removes the entry. |
 | `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. `:fuzzy` and `:no-fuzzy` override it for one search. |
 | `multi_word` | `true` | Match plain query text of two or more words word by word: names containing every word, in any order. `false` matches the text as one piece, spaces included. `:multi-word` and `:no-multi-word` override it for one search. |
-| `history` | `true` | Remember the values used with `:type`, `:kind` and `:in`, to suggest them first. `false` neither records nor reads the history, and leaves its file alone. |
+| `history` | `true` | Remember the items you open from the results, to rank them higher, and the values used with `:type`, `:kind` and `:in`, to suggest them first. `false` neither records nor reads either history, and leaves their files alone. |
 | `updates` | `true` | Check for a new version a minute after the launcher starts and then daily, and download it in the background (an installed copy only). `false` checks only when you choose "Check for updates" in the tray or Check now in Settings. See [Updates](#updates). |
 
 ## Updates

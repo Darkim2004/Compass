@@ -4,10 +4,15 @@ import { connect, check, finish, settled, sleep, until, TEST } from './lib.mjs'
 
 const FILE = join(process.env.APPDATA ?? '', 'Compass', 'ui-settings.json')
 const HISTORY = join(TEST, 'ui-history.json')
+const OPENED = `${HISTORY}.opened.json`
 const PERSONAL = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Compass', 'ui-history.json') : null
+const PERSONAL_OPENED = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Compass', 'ui-opened.json') : null
 const SHOTS = process.argv[2] ?? null
 const original = existsSync(FILE) ? readFileSync(FILE, 'utf8') : null
-const personal = PERSONAL && existsSync(PERSONAL) ? readFileSync(PERSONAL) : null
+const readOrNull = (file) => (file && existsSync(file) ? readFileSync(file) : null)
+const same = (before, now) => (before === null ? now === null : now !== null && before.equals(now))
+const personal = readOrNull(PERSONAL)
+const personalOpened = readOrNull(PERSONAL_OPENED)
 const saved = () => JSON.parse(readFileSync(FILE, 'utf8'))
 
 const p = await connect()
@@ -161,6 +166,7 @@ try {
   const plainText = await p.eval(`getComputedStyle(document.body).color`)
   check(s.clear?.color !== plainText, 'Clear history is drawn in the error colour', [s.clear?.color, plainText])
   writeFileSync(HISTORY, JSON.stringify({ version: 1, values: {} }))
+  writeFileSync(OPENED, JSON.stringify({ version: 1, items: [] }))
   await click('.setting-row:has(#clear-label) button')
   s = await wait((x) => x.clear?.label === 'Click again to clear', 'the confirmation')
   check(s.clear.lines.length === 0, 'the first click only asks for a second', s.clear)
@@ -176,10 +182,9 @@ try {
     'the second click clears and says so, with an icon',
     s.clear,
   )
-  check(!existsSync(HISTORY), 'the history file is gone')
-  const personalNow = PERSONAL && existsSync(PERSONAL) ? readFileSync(PERSONAL) : null
-  const untouched = personal === null ? personalNow === null : personalNow !== null && personal.equals(personalNow)
-  check(untouched, "the developer's own history is left as it was", PERSONAL)
+  check(!existsSync(HISTORY) && !existsSync(OPENED), 'both history files are gone')
+  check(same(personal, readOrNull(PERSONAL)), "the developer's own history is left as it was", PERSONAL)
+  check(same(personalOpened, readOrNull(PERSONAL_OPENED)), "the developer's own opened items are left as they were", PERSONAL_OPENED)
   await shot('search-cleared')
 
   await press('Escape')

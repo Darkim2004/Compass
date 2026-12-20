@@ -630,7 +630,7 @@ a small store runs what it asks for, and the components only draw.
     checks' row is described "A minute after start, then daily." only when
     `installed`, and has no description otherwise; Search & history
     has Results per search (1 to 200), Typo tolerance, Words in any order,
-    Remember filter values and a Clear history button; Updates & about has the automatic
+    Remember what you open and a Clear history button; Updates & about has the automatic
     checks, the Updates row, the version, whether the search service answers
     (the search machine's `service`: Running, Not reachable or Not checked
     yet; no probe of its own) and two links that open the settings file and
@@ -890,9 +890,51 @@ a small store runs what it asks for, and the components only draw.
      Code); the `.lnk` of that shortcut name is text like any other, so
      `firefox lnk` finds a catalog-only Firefox (inherited, pinned by a
      test).
+   - **Opened items (issue #65):** the merge also runs, with an empty
+     catalog when apps are not shown, whenever the history of opened items
+     lifts something for this query. `run` takes the published snapshot of
+     that history ([`opened.rs`](compass-ui.md#rust-modules)) and weighs each
+     item for the plain query: its uses, and its picks (the times it was
+     chosen after typing letters: the same letters count fully, a longer
+     query starting with them 0.6, a shorter one they start with 0.4, each
+     faded by `frecency::score`). Its lift is
+     `min(150 × ln(1 + uses), 400)` plus
+     `min(3750 × ln(1 + picks), 3 × CLASS_STEP)`: one fresh pick with the
+     same letters is 2,599, a class and a little more, so Photoshop chosen
+     after typing `ph` comes before Phone Link, which matches by its start;
+     three are 5,199, and a single pick 30 days old 1,520. The use part
+     stays below `MIN_CLASS_GAP` (asserted at compile time), so uses only
+     reorder close matches and never pass a better match class (user
+     decisions 2026-12-19). A lift is added to an item's score in the merge
+     only, never in the service, whose pruning and tiers stay as they are.
+   - **Recovery:** every remembered path with a lift is named in the
+     request's `also`, highest lift first, within 1 MiB of JSON
+     (`ALSO_BUDGET`; none when the typed text is over 256 KiB, so the
+     request stays under the pipe's 4 MiB), and the service reports those
+     its index holds and the request admits
+     ([the search](compass-core.md#search)). They join the rows as
+     candidates, deduplicated by path identity and scored on their own: the
+     clamp that keeps the service's order applies to its ranked rows only,
+     since a supplement scored after them would otherwise take a lower
+     row's score. Every lifted item is then a candidate (every catalog app,
+     every lifted path the request admits) and lifts only raise, so the
+     merged top `limit` is exact: an item with no lift that belongs in it
+     has at most `limit − 1` items above it in the merged order, and every
+     item above it in the service's order is still above it, so it was in
+     the service's own top `limit`. The launcher reads nothing from disk for
+     this: a stalled drive cannot hold a search back, and a path the index
+     no longer covers, or the request does not admit, is not shown.
+     Candidates are what the published index and catalog hold, so a deleted
+     file or an uninstalled app leaves the results once those reflect it;
+     its record stays until the caps or Clear history remove it. Known
+     limits: paths past the budget are not recovered; an app matched only
+     through a duplicate among the rows is no candidate when that row is
+     outside the service's top `limit`; when several rows map to one app,
+     fewer than `limit` rows may remain.
    - **Order:** a row that verifiably is an app shown is dropped, and the app
-     takes its place. The rows keep the service's order; an app comes before
-     a row with the same score. The list is cut to `limit`.
+     takes its place. The list is sorted by lifted score; an app comes before
+     a row with the same score, and rows of the same score keep the service's
+     order, the supplement after them. The list is cut to `limit`.
    - **App rows:** an app row has `app: true`, the path
      `shell:AppsFolder\<launch name>` and the display name. Its icon comes
      from that shell item, and Enter starts it through the Shell's app list
