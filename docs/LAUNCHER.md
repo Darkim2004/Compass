@@ -131,7 +131,7 @@ fails, an error row says why.
 | Time | `ms`, `s`, `min`, `h`, `d`, `wk` |
 | Data | `B` (`byte`, `bytes`), `KB`, `MB`, `GB`, `TB`, `PB` (powers of 1000), `KiB`, `MiB`, `GiB`, `TiB`, `PiB` (powers of 1024), as the CLI's `--size`; no single-letter `K`, `M`, `G` or `T`, which would clash with `m` and `t` |
 
-Currency conversion is not supported yet.
+Currency conversion is not supported yet ([#206](https://github.com/Darkim2004/Compass/issues/206)).
 
 ## Keyboard shortcuts
 
