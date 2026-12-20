@@ -35,7 +35,12 @@ export interface SearchState {
   readonly full: string
   readonly key: string
   readonly settled: boolean
-  readonly parsing: { readonly seq: number; readonly full: string; readonly settled: boolean } | null
+  readonly parsing: {
+    readonly seq: number
+    readonly full: string
+    readonly settled: boolean
+    readonly reparse: boolean
+  } | null
   readonly lastParse: number
   readonly view: ParseView | null
   readonly finish: boolean
@@ -90,6 +95,7 @@ export type SearchEvent =
   | { type: 'gate'; session: number }
   | { type: 'retryNow' }
   | { type: 'optionsChanged'; generation: number }
+  | { type: 'reparse' }
 
 export type ActionKind = 'open' | 'reveal' | 'copyPath'
 
@@ -319,6 +325,8 @@ function stepIn(state: SearchState, event: SearchEvent): Step {
       return retryNow(state)
     case 'optionsChanged':
       return optionsChanged(state, event.generation)
+    case 'reparse':
+      return state.full.trim() === '' ? just(state) : parse(state, true)
     case 'move':
       return move(state, event.delta)
     case 'hover':
@@ -384,10 +392,16 @@ function retryNow(state: SearchState): Step {
   return searches(state.key) ? send(next) : probe(next)
 }
 
-function parse(state: SearchState): Step {
+function parse(state: SearchState, reparse = false): Step {
   const seq = state.lastParse + 1
+  const pending = state.parsing
+  const inherited = pending !== null && pending.reparse && pending.full === state.full
   return {
-    state: { ...state, lastParse: seq, parsing: { seq, full: state.full, settled: state.settled } },
+    state: {
+      ...state,
+      lastParse: seq,
+      parsing: { seq, full: state.full, settled: state.settled, reparse: reparse || inherited },
+    },
     effects: [{ type: 'parse', text: state.full, seq, settled: state.settled }],
   }
 }
@@ -417,7 +431,9 @@ function input(state: SearchState, chips: readonly string[], text: string, caret
 function parsed(state: SearchState, seq: number, view: ParseView): Step {
   const parsing = state.parsing
   if (parsing === null || parsing.seq !== seq) return just(state)
-  let next: SearchState = { ...state, parsing: null, view }
+  const redirected = parsing.reparse && (calculation(state.view) === null) !== (calculation(view) === null)
+  const deferred = redirected ? null : state.deferredEnter
+  let next: SearchState = { ...state, parsing: null, view, deferredEnter: deferred }
 
   const chipped = chipFlags(next, view, state.finish)
   next = { ...next, finish: false }
@@ -436,7 +452,6 @@ function parsed(state: SearchState, seq: number, view: ParseView): Step {
 
   const planned = replan(next, keyOf(view), view)
   const answer = calculation(view)
-  const deferred = state.deferredEnter
   if (answer !== null && deferred !== null) {
     const resolved: SearchState = { ...planned.state, deferredEnter: null }
     const wanted =
@@ -453,9 +468,9 @@ function parsed(state: SearchState, seq: number, view: ParseView): Step {
 function replan(state: SearchState, key: string, view: ParseView | null): Step {
   if (key === state.key) {
     const deferred = state.deferredEnter
-    const top = state.shown?.entries[0]
-    if (deferred !== null && rowsAreCurrent(state) && deferred.revision === state.revision && deferred.session === state.session && top) {
-      return act(state, 'open', top.path)
+    const selected = selectedEntry(state)
+    if (deferred !== null && rowsAreCurrent(state) && deferred.revision === state.revision && deferred.session === state.session && selected) {
+      return act(state, 'open', selected.path)
     }
     return just(state)
   }
@@ -616,10 +631,12 @@ function reply(state: SearchState, message: Reply): Step {
 
   let selected = first
   let signals = state.signals
+  let carried = deferredEnter
   if (refresh) {
     const path = previous.entries[state.selected]?.path
     const moved = path === undefined ? -1 : entries.findIndex((entry) => entry.path === path)
     if (moved >= 0) selected = moved
+    else if (path !== undefined && state.parsing?.reparse === true) carried = null
   } else {
     signals = { ...signals, scrollTop: signals.scrollTop + 1 }
   }
@@ -640,7 +657,7 @@ function reply(state: SearchState, message: Reply): Step {
   const next: SearchState = {
     ...state,
     awaiting: null,
-    deferredEnter,
+    deferredEnter: carried,
     selected,
     signals,
     retryDelay,

@@ -206,7 +206,7 @@ impl Host for ShellHost {
                     .state::<Arc<CurrencyRates>>()
                     .set_enabled(settings.currency)
                 {
-                    refresh_searches(&self.app);
+                    let _ = self.app.emit("compass://reparse", ());
                 }
             }
             Field::History => {
