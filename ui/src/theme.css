@@ -291,11 +291,11 @@ body {
     opacity: 0;
   }
 
-  .festive-lights[data-play] .bulb-glass {
+  .festive-lights[data-play]:not([data-off]) .bulb-glass {
     animation: bulb-on 200ms ease-out calc(var(--i) * 50ms) backwards;
   }
 
-  .festive-lights[data-play] .bulb-glow {
+  .festive-lights[data-play]:not([data-off]) .bulb-glow {
     animation: glow-on 200ms ease-out calc(var(--i) * 50ms) backwards;
   }
 
@@ -605,8 +605,8 @@ body {
       animation: none;
     }
 
-    .festive-lights[data-play] .bulb-glass,
-    .festive-lights[data-play] .bulb-glow {
+    .festive-lights[data-play]:not([data-off]) .bulb-glass,
+    .festive-lights[data-play]:not([data-off]) .bulb-glow {
       animation: none;
     }
 
