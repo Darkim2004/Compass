@@ -105,8 +105,10 @@ fails, an error row says why.
   read. The answer uses the separator the numbers used when they used only one
   kind; with none, or both, it uses the decimal separator of the Windows
   region (`,` only if the region says so).
-- Digits: 12 significant digits, no trailing zeros, no digit grouping; whole
-  numbers below 10^15 are shown in full. There is no answer for a division by
+- Digits: 12 significant digits, no trailing zeros, no digit grouping; once
+  an answer reaches 12 digits before the separator it is rounded to a whole
+  number and shown in full (`123456789012345.625+0` is `123456789012346`).
+  There is no answer for a division by
   zero, a result that is not a number, a result of 10^15 or more, or a
   nonzero result below 10^-12. A sum or difference that is only rounding
   error of its operands is 0: `0.1+0.2-0.3` is 0, while

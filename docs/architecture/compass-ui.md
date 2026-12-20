@@ -553,8 +553,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `--size` units.
   - `answer.rs`: `answer(text, region)` trims the text, takes a final `=` as
     `alone`, tries the calculator and then the conversion, and formats the
-    value: 12 significant digits without trailing zeros or digit grouping,
-    whole numbers below `1e15` in full, no answer at `1e15` or more, for a
+    value: 12 significant digits without trailing zeros or digit grouping;
+    from 12 integer digits (`1e11`) it is rounded to a whole number shown in
+    full, since the units digit is then within the 12 and f64 holds it
+    exactly up to `1e15`; no answer at `1e15` or more, for a
     nonzero value below `1e-12`, for a division by zero or for a result that
     is not a number. The decimal separator is the one the text used when it
     used only one kind, otherwise `region_decimal()`: the Windows region's

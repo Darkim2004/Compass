@@ -29,6 +29,7 @@ let settleTimer: number | undefined
 let gateTimer: number | undefined
 let settleView: SearchState['view'] = null
 let sentView: WindowView | null = null
+const copiesInOrder = createSerial()
 
 export function getState(): SearchState {
   return state
@@ -140,13 +141,16 @@ function run(effect: Effect): void {
       return
     }
     case 'copyAnswer': {
-      const { epoch } = effect
-      api
-        .copyAnswer(effect.value)
-        .then(() => dispatch({ type: 'copied', epoch }))
-        .catch((error: unknown) => {
+      const { epoch, value } = effect
+      void copiesInOrder(async () => {
+        if (state.actionEpoch !== epoch) return
+        try {
+          await api.copyAnswer(value)
+          dispatch({ type: 'copied', epoch })
+        } catch (error: unknown) {
           dispatch({ type: 'actionFailed', epoch, message: api.errorMessage(error) })
-        })
+        }
+      })
       return
     }
   }

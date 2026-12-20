@@ -434,14 +434,12 @@ function parsed(state: SearchState, seq: number, view: ParseView): Step {
   const planned = replan(next, keyOf(view), view)
   const answer = calculation(view)
   const deferred = state.deferredEnter
-  if (
-    answer !== null &&
-    deferred !== null &&
-    deferred.revision === state.revision &&
-    deferred.session === state.session &&
-    viewOf(planned.state) !== 'alert'
-  ) {
-    const copy = copyAnswer(planned.state, answer.value)
+  if (answer !== null && deferred !== null) {
+    const resolved: SearchState = { ...planned.state, deferredEnter: null }
+    const wanted =
+      deferred.revision === state.revision && deferred.session === state.session && viewOf(resolved) !== 'alert'
+    if (!wanted) return { state: resolved, effects: planned.effects }
+    const copy = copyAnswer(resolved, answer.value)
     return { state: copy.state, effects: [...planned.effects, ...copy.effects] }
   }
   if (!reparse) return planned

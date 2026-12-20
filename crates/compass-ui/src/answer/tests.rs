@@ -64,10 +64,18 @@ fn rounds_to_twelve_significant_digits() {
 }
 
 #[test]
-fn shows_whole_numbers_in_full_below_ten_to_the_fifteenth() {
+fn from_twelve_integer_digits_rounds_to_a_whole_number_shown_in_full() {
     assert_eq!(
         shown("123456789012*1000+345", '.').as_deref(),
         Some("123456789012345")
+    );
+    assert_eq!(
+        shown("123456789012345.625+0", '.').as_deref(),
+        Some("123456789012346")
+    );
+    assert_eq!(
+        shown("99999999999.6+0", '.').as_deref(),
+        Some("99999999999.6")
     );
     assert_eq!(
         shown("99999999999999+1", '.').as_deref(),
