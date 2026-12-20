@@ -744,6 +744,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `action.failed` | error | Raised by the launcher: opening, revealing or copying a result failed. |
 | `update.available` | info | Raised by the launcher and the CLI: the update feed names a newer release ([the launcher's Rust modules](architecture/compass-ui.md#rust-modules), `update.rs`; [compass-cli](architecture/compass-cli.md)). The launcher shows a ready or available update in its window (the update button and the Updates page) and logs it; it notifies only when the check came from the tray, saying it is ready to install, or, for a copy the setup program does not own, where to get it. `compass status` adds it to the status's conditions. Never makes anything incomplete. |
 | `update.failed` | error | Raised by the launcher: a check, download or installation of an update the user asked for from the tray failed, or an installation failed after the window hid for the setup, whoever asked for it. A Check now that fails is shown on the Updates page, not notified, and an installation that fails before the window hides is shown there too. An automatic check or download that fails is only logged, as a warning, and retried the next day. A declined UAC prompt is not a failure. |
+| `rates.failed` | warning | Raised by the launcher: downloading the exchange rates for currency conversions failed, or gave rates that are invalid or older than those held ([the launcher's Rust modules](architecture/compass-ui.md#rust-modules), `rates.rs`). Only logged, for the first failure after a success or a start; retried after 15 minutes. Never shown in the window, never makes anything incomplete. |
 
 ---
 
@@ -820,6 +821,15 @@ kept deliberately small:
   elevation before the setup runs ([the launcher's Rust modules](architecture/compass-ui.md#rust-modules), `update.rs`). The private key is
   a secret of the release job only (`release.yml`); losing it would leave
   installed copies unable to update.
+- **Exchange rates.** For currency conversions the launcher also downloads
+  the European Central Bank's daily reference rates over HTTPS (at most
+  64 KiB, every 12 hours, unless the `currency` setting is off). They are
+  data only: parsed as one day's rates, checked (codes, positive finite
+  rates, at least ten currencies) and kept in the user's
+  `%LOCALAPPDATA%\Compass\rates.json`; nothing in them is run, and the
+  request carries no query or other user data
+  ([the launcher's Rust modules](architecture/compass-ui.md#rust-modules),
+  `rates.rs`).
 
 ---
 

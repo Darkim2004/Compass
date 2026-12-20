@@ -530,9 +530,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
   regard to case; a link counts as a folder when it leads to one, an entry
   that cannot be read is left out, and a trailing separator does not make a
   second cache entry (`folder_path`, except for a root).
-- `calc.rs`, `units.rs` and `answer.rs` answer a text that is arithmetic or a
-  unit conversion (issue #24), for the bar's ghost. They are pure and run
-  inside the `parse` command; the page never computes an answer.
+- `calc.rs`, `units.rs`, `currency.rs` and `answer.rs` answer a text that is
+  arithmetic, a unit conversion (issue #24) or a currency conversion (issue
+  #206), for the bar's ghost. They are pure and run inside the `parse`
+  command; the page never computes an answer.
   - `calc.rs` is a recursive-descent evaluator in `f64`: `+ - * /`, `^`
     (right-associative, above a sign, so `-2^2` is `-4`), `×` and `÷`,
     parentheses and signs, at most 100 characters. It gives an answer only
@@ -550,9 +551,30 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `<number> <unit> in|to <unit>` from the right, so `10 in in cm` works;
     different dimensions or an unknown unit give nothing. Data units are
     decimal (`KB` is 1000 bytes) and binary (`KiB` is 1024), the CLI's
-    `--size` units.
-  - `answer.rs`: `answer(text, region)` trims the text, takes a final `=` as
-    `alone`, tries the calculator and then the conversion, and formats the
+    `--size` units. `split` is that right-to-left cut of `in|to <target>`,
+    shared with `currency.rs`.
+  - `currency.rs` (user decisions 2026-12-20): `Rates` is one ECB day, its
+    date and each currency's rate per euro (the euro itself is implied,
+    never stored). `Rates::new` is the one check, for a download and for the
+    saved file alike: at least ten currencies (a floor, never the ECB's
+    current membership), each code three ASCII capitals other than `EUR`,
+    each rate finite and above 0. `parse_ecb` reads the ECB's
+    `eurofxref-daily.xml` with `quick-xml`: exactly one `Cube time=` group,
+    every rate inside it, no code twice, and that group and the document
+    closed before the end, so a cut download is refused. `accept` refuses a
+    day older than the one held and takes the same day again (the ECB
+    corrects a day's rates under the same date). `convert` parses
+    `<amount> <currency> in|to <currency>`: a sign, an optional symbol
+    (`€ $ £ ¥` for EUR USD GBP JPY), one number (`calc::number`), then a
+    code or symbol glued or spaced, exactly one currency on the left; codes
+    match in any case among the table's and `EUR`. The value is
+    `amount / from * to` through the euro, the amount itself for one
+    currency on both sides. `Converted::decimals` is the minor unit: 0 for
+    JPY, KRW and ISK, else 2.
+  - `answer.rs`: `answer(text, region, exchange)` trims the text, takes a
+    final `=` as `alone`, tries the calculator, then the unit conversion,
+    then, with an `Exchange` (the rates held and today's date, `None` when
+    off or nothing is held), the currency conversion, and formats the
     value: 12 significant digits without trailing zeros or digit grouping;
     from 12 integer digits (`1e11`) it is rounded to a whole number shown in
     full, which f64 holds exactly below `1e15`; no answer at `1e15` or more,
@@ -565,7 +587,46 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `ghost` is the text shown after the input (` = 42`, or ` 42` when
     `alone`; no leading space when the text ends in one) and the `value` is
     what Tab puts in the box and what is copied: the number, with the
-    target's canonical symbol for a conversion.
+    target's canonical symbol for a conversion. Money (`money`) has its own
+    rounding: the minor unit's decimals, or, below 1, enough for three
+    significant digits (at most 14); a value that rounds up to 1 (`0.9996`)
+    is written again with the minor unit's (`1.00`). No answer below
+    `1e-12`, nor when the rounded value reaches `1e15`; `-0` is `0.00`. When
+    the rates' date is more than 7 days before today, the ghost alone ends
+    with ` (rates of 18 Dec)` (with the year when it is not this year's), so
+    Tab and the copy keep only the amount and its code. `parse` gives today
+    as the local date at each parse.
+- `rates.rs` holds the exchange rates (issue #206; user decisions
+  2026-12-20). `CurrencyRates`, managed by Tauri, is a `Mutex` over what is
+  held (`on`, the rates, when they were downloaded and when a download last
+  failed) and a `Condvar`; the lock is memory only, released before any
+  disk, HTTP or logging. `current()` gives the rates only while `on`. One
+  thread, `compass-rates`, reads `%LOCALAPPDATA%\Compass\rates.json` (the
+  download time in Unix seconds, the date, the rates; checked by
+  `Rates::new`, and an unreadable or invalid file is logged and ignored),
+  then loops on `next(on, fetched, failed, now)`, pure and tested with the
+  times as arguments: off waits; a failure under 15 minutes old waits out
+  the rest; otherwise a download is due when none was made or the last is
+  12 hours old or more, or in the future (the clock set back); every wait
+  is at most an hour, so a sleep or a clock change is noticed. The download
+  is `reqwest` (the version and features `tauri-plugin-updater` builds,
+  with the Windows system proxy; rustls' `ring` provider installed as the
+  process default when none is, as the updater does), HTTPS only, 30 s,
+  the body read in chunks up to 64 KiB. `finish` takes its outcome: rates
+  that parse and that `accept` takes are published and `fetched` set
+  before they are saved, so a save that fails is only a warning and the
+  rates are used anyway; anything else sets `failed`, keeps what is held,
+  and is logged as `rates.failed` only when the attempt before had not
+  failed. Publication is only the cell: an answer on screen keeps the rates
+  it was parsed with until the next edit; an event re-parsing the text was
+  tried in review and dropped, because re-searching resets the selection
+  and an Enter deferred over that search opened the first row instead of
+  the selected one. `set_enabled` (from `preferences.rs`, `Field::Currency`)
+  wakes the thread and says whether `on` changed; only then does `apply`
+  call `refresh_searches`, so switching off drops a currency answer on
+  screen at once, the copy of `100 usd in eur=` included, and switching on
+  brings it back. A download already under way when the switch goes off
+  finishes and is kept, never shown while off.
 - `history.rs` and `frecency.rs` keep the flag values used (issue #63):
   `%LOCALAPPDATA%\Compass\ui-history.json` (per machine, not roaming; user
   decision of 2026-11-19), or the file `COMPASS_UI_HISTORY_FILE` names (the
@@ -1495,8 +1556,14 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   guess), no `e` notation and no functions. A difference below `1e-12` that
   is within its operands' rounding error is taken as 0 before any later
   operation, so magnifying it afterwards gives 0: `(1-0.9999999999999999)*100000000000000`
-  shows 0. A conversion takes one number, not an expression. Currency
-  conversion is not supported yet (issue #206).
+  shows 0. A conversion takes one number, not an expression, currencies
+  included.
+- Currencies are the ECB's: the euro and the 29 it publishes, at its daily
+  reference rates (no intraday rates, none on its holidays). New rates, and
+  the date note once a day passes, reach an answer already on screen only at
+  the next edit; the switch re-parses at once. A download of a day older
+  than the one held (a stale cache on the way) is refused like a failure
+  and tried again after 15 minutes, until a current one comes.
 - Only `:type`, `:kind` and `:in` have completion and history; `:modified`
   and the other value flags suggest nothing.
 

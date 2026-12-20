@@ -312,7 +312,19 @@ User decisions (2026-11-24):
   replaces the text with it. A decimal separator is the one the numbers used,
   else the Windows region's. The fatal screen still wins, a calculation
   included. The answer comes from Rust with the parse (`answer.rs`); the page
-  never computes it. Currency conversion is a follow-up, not part of it.
+  never computes it.
+- Currency conversion (issue #206, user decisions 2026-12-20): the ECB's
+  daily reference rates only, downloaded by the launcher (never the
+  service) over HTTPS, on by default with the `currency` setting: at start
+  when the held rates are 12 hours old or more, then every 12 hours, a
+  failure retried after 15 minutes; off downloads nothing, gives no answer
+  and keeps `rates.json`. The newest rates held always answer; older than 7
+  days, the ghost alone adds their date. ISO codes in any case and
+  `€ $ £ ¥`, before or after one amount; the answer shows the ISO code,
+  rounded to the minor units (0 for JPY, KRW, ISK) with at least three
+  significant digits below 1. New rates are used from the next parse and
+  never re-parse on their own (a re-search resets the selection); only a
+  change of the switch re-parses.
 - Errors and the unreachable service (user decisions, 2026-11-21): a service
   that cannot be reached is the fatal screen, whatever is typed and even when
   apps would match (the launcher has no apps-only answer); the page decides

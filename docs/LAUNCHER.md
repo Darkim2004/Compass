@@ -131,7 +131,38 @@ fails, an error row says why.
 | Time | `ms`, `s`, `min`, `h`, `d`, `wk` |
 | Data | `B` (`byte`, `bytes`), `KB`, `MB`, `GB`, `TB`, `PB` (powers of 1000), `KiB`, `MiB`, `GiB`, `TiB`, `PiB` (powers of 1024), as the CLI's `--size`; no single-letter `K`, `M`, `G` or `T`, which would clash with `m` and `t` |
 
-Currency conversion is not supported yet ([#206](https://github.com/Darkim2004/Compass/issues/206)).
+### Currencies
+
+`100 usd in eur` shows ` = 93.42 EUR`, with the European Central Bank's
+daily reference rates: the euro and the 29 currencies the ECB publishes
+([its list](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html)).
+A conversion between two other currencies goes through the euro.
+
+- Form: `<amount> <currency> in <currency>` or `to`, the currency glued or
+  spaced, with an optional sign; one amount, not an expression
+  (`(10+5) usd in eur` has no answer). Currencies are their ISO codes in any
+  case (`usd`, `Chf`), and `€`, `$`, `£` and `¥` stand for EUR, USD, GBP and
+  JPY, before or after the amount (`$10 in eur`, `10€ to gbp`,
+  `5 chf in $`). The answer ends with the target's ISO code.
+- Rounding: the currency's minor units, 2 decimals (0 for JPY, KRW and ISK),
+  and at least three significant digits below 1: `9.34 EUR`, `17287 JPY`,
+  `0.0000934 EUR`. The decimal separator and the bounds are the calculator's
+  above; there is no digit grouping.
+- Rates: downloaded over HTTPS from the ECB when the launcher starts and the
+  rates it holds are 12 hours old or more, then every 12 hours while it runs;
+  a failed download is tried again after 15 minutes. The ECB publishes them
+  on its working days, around 16:00 CET. They are kept in
+  `%LOCALAPPDATA%\Compass\rates.json` and used offline; when they date from
+  more than 7 days ago, the answer says so after the amount (` = 93.42 EUR
+  (rates of 18 Dec)`), while Tab and the copy take only `93.42 EUR`. With no
+  rates yet (the first start offline), currency text has no answer and is
+  searched.
+- New rates and the date note reach an answer already on screen at the next
+  edit of the text; switching the `currency` setting off or on changes it at
+  once.
+- **Currency conversion** in Settings (the `currency` setting) turns it off:
+  nothing is downloaded and currency text gets no answer; `rates.json` is
+  kept.
 
 ## Keyboard shortcuts
 
@@ -230,7 +261,8 @@ one:
 - **General**: the hotkey, the keys of Open, Open folder and Copy path, the
   theme, and Start at login (an installed copy only).
 - **Search & history**: results per search, typo tolerance, words in any
-  order, whether to remember what you open, and Clear history.
+  order, currency conversion, whether to remember what you open, and Clear
+  history.
 - **Updates & about**: automatic update checks, the Updates button (Check
   now, then Install and restart), the version, whether the search service
   answers, and links that open the settings file and the log folder.
@@ -239,7 +271,8 @@ Esc or the back arrow goes up one level, and from the first page back to the
 search, with its text and results as they were. A page's changes are saved
 and applied when you leave it (Esc, the back arrow, or the window hiding), all
 at once: the theme shows as soon as you choose it, and a new result limit,
-typo tolerance or words in any order searches the current text again. A
+typo tolerance, words in any order or currency conversion searches the
+current text again. A
 change that cannot be saved stays on the page, marked "Not saved yet", and is
 tried again at the next save. To change the hotkey, click its field and press
 the new shortcut (a key with at least one of Ctrl, Alt, Shift and Win, Alt+Space and its
@@ -395,6 +428,7 @@ keeps both in memory and writes them back at the next action.
 | `autostart` | `true` | Start at your login, hidden in the tray. It applies to your account only, and only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). If you switch Compass off in Task Manager's or Settings' startup apps, it stays off; `false` removes the entry. |
 | `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. `:fuzzy` and `:no-fuzzy` override it for one search. |
 | `multi_word` | `true` | Match plain query text of two or more words word by word: names containing every word, in any order. `false` matches the text as one piece, spaces included. `:multi-word` and `:no-multi-word` override it for one search. |
+| `currency` | `true` | Answer currency conversions such as `10 usd in eur`, with the European Central Bank's daily rates, downloaded every 12 hours (see [Currencies](#currencies)). `false` downloads nothing and gives currency text no answer; the saved rates are kept. |
 | `history` | `true` | Remember the items you open from the results, to rank them higher, and the values used with `:type`, `:kind` and `:in`, to suggest them first. `false` neither records nor reads either history, and leaves their files alone. |
 | `updates` | `true` | Check for a new version a minute after the launcher starts and then daily, and download it in the background (an installed copy only). `false` checks only when you choose "Check for updates" in the tray or Check now in Settings. See [Updates](#updates). |
 
