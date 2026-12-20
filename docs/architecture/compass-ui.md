@@ -504,7 +504,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
     parses back to the same flag), the notes, the completion, and a `key`
     (the request serialized) that is the same for texts planning the same
     search. `used_values` gives the history what a search applied;
-    `completing` says what the last word is being typed as.
+    `completing` says what the last word is being typed as. It also carries
+    the `answer` (`{ value, ghost }`) that `answer.rs` computed for the text:
+    `View::new` drops it when the parse has flags, drafts included, so an
+    answer and a completion never meet, and an answer that is `alone` (the
+    text ends in `=`) makes the plan `nothing`, a calculation with no search.
 - `completion.rs` completes that last word (issue #62): a flag name (the
   bar's names in table order, then the aliases, with a space after), the last
   extension of a `:type` list (used ones first, then every category's,
@@ -526,6 +530,40 @@ TypeScript and Tailwind v4, in the system's WebView2.
   regard to case; a link counts as a folder when it leads to one, an entry
   that cannot be read is left out, and a trailing separator does not make a
   second cache entry (`folder_path`, except for a root).
+- `calc.rs`, `units.rs` and `answer.rs` answer a text that is arithmetic or a
+  unit conversion (issue #24), for the bar's ghost. They are pure and run
+  inside the `parse` command; the page never computes an answer.
+  - `calc.rs` is a recursive-descent evaluator in `f64`: `+ - * /`, `^`
+    (right-associative, above a sign, so `-2^2` is `-4`), `×` and `÷`,
+    parentheses and signs, at most 100 characters. It gives an answer only
+    when the text has at least one operator between two values (a sign is not
+    one), so `42`, `-5` and `7-zip` have none. `number` reads `.` or `,` as
+    the one decimal separator of a number and reports which kinds the text
+    used (`Separators`). `add` is the one sum and difference: a result below
+    `1e-12` that is within a few units in the last place of its larger
+    operand is rounding residue and becomes 0, so `0.1+0.2-0.3` is 0 while
+    `10000000000000-9999999999999` stays 1.
+  - `units.rs` is one static table: each unit's names (the canonical symbol
+    first), its dimension, its factor to the dimension's base unit and, for
+    temperatures, an offset. A conversion goes through the base unit with
+    `calc::add`, so 32 °F is exactly 0 °C. `convert` parses
+    `<number> <unit> in|to <unit>` from the right, so `10 in in cm` works;
+    different dimensions or an unknown unit give nothing. Data units are
+    decimal (`KB` is 1000 bytes) and binary (`KiB` is 1024), the CLI's
+    `--size` units.
+  - `answer.rs`: `answer(text, region)` trims the text, takes a final `=` as
+    `alone`, tries the calculator and then the conversion, and formats the
+    value: 12 significant digits without trailing zeros or digit grouping,
+    whole numbers below `1e15` in full, no answer at `1e15` or more, for a
+    nonzero value below `1e-12`, for a division by zero or for a result that
+    is not a number. The decimal separator is the one the text used when it
+    used only one kind, otherwise `region_decimal()`: the Windows region's
+    (`GetLocaleInfoEx` with `LOCALE_SDECIMAL`, read at every parse), `,` only
+    if the region says so, and `.` on other systems or on a failure. The
+    `ghost` is the text shown after the input (` = 42`, or ` 42` when
+    `alone`; no leading space when the text ends in one) and the `value` is
+    what Tab puts in the box and what is copied: the number, with the
+    target's canonical symbol for a conversion.
 - `history.rs` and `frecency.rs` keep the flag values used (issue #63):
   `%LOCALAPPDATA%\Compass\ui-history.json` (per machine, not roaming; user
   decision of 2026-11-19), or the file `COMPASS_UI_HISTORY_FILE` names (the
@@ -875,7 +913,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `fuzzy`, which the settings view changes while it runs; the answer goes
     out as `compass://results`; if the worker thread cannot start, a
     notification says searching is unavailable); `parse` (asynchronous, off
-    the UI thread) returns the `View` of a text with its completion, from the
+    the UI thread) returns the `View` of a text with its completion and its
+    answer (`answer::answer` with `region_decimal()`), from the
     managed `Bar` (the same `LiveOptions`, the profile folder, both
     histories unless `history` is off, kept with a `revision` behind one
     `Mutex` under which they are also loaded, saved and deleted, so that the
@@ -892,7 +931,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
     the window when it worked, or reject with the reason when it did not; for
     an app row, `reveal` and `copy_path` act on the app's program (`AppProgram`),
     and `reveal` of a packaged app, which has none, or of an app no longer in
-    the catalog is an error;
+    the catalog is an error; `copy_answer` puts a calculation's answer on the
+    clipboard (`actions::copy_text`, the function `copy_path` also uses) on a
+    blocking thread and rejects with the reason; it does not hide the window
+    (the page does, once the copy has worked and nothing has changed), is not
+    a pipe operation and records nothing in the histories;
     `act` reads the history's token from `opened::Shared` when the command
     starts, before the action is queued (the `revision`, or none while
     `history` is off, published with every change of either), and when the
@@ -1284,10 +1327,11 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `hide` (command) | page to Rust | No payload. Hide the window (and emit `compass://hidden`). |
 | `appearance` (command) | page to Rust | Returns `{ theme, backdrop }`: `theme` is `light`, `dark` or null to follow Windows. It is the theme in effect, which the settings view can change. |
 | `search` (command) | page to Rust | `{ text, seq, settled }`: the full text, parsed again by the worker as the page's parse saw it (`settled` absent means false). Returns at once; the answer comes as `compass://results` with the same `seq`. A request overtaken before it started is never answered. |
-| `parse` (command) | page to Rust | `{ text, settled }`. Returns the `View` of [the launcher's Rust modules](#rust-modules) (`query_syntax.rs`): `status` (`search` with its `key`, `nothing`, `no_match`, `invalid` with its `message`), `flags` (UTF-16 `start` and `end`, `chip`, `finished`, `draft`, `problem`), `notes` and `completion`. |
+| `parse` (command) | page to Rust | `{ text, settled }`. Returns the `View` of [the launcher's Rust modules](#rust-modules) (`query_syntax.rs`): `status` (`search` with its `key`, `nothing`, `no_match`, `invalid` with its `message`), `flags` (UTF-16 `start` and `end`, `chip`, `finished`, `draft`, `problem`), `notes`, `completion` and `answer` (`{ value, ghost }` or null: the answer of an arithmetic or conversion text with no flags; with `status` `nothing` it is a calculation). |
 | `probe` (command) | page to Rust | `{ seq }`. Ask whether the service answers, with `Request::Status` and the same 2 s deadline as a search. Returns at once; the answer comes as `compass://service` with the same `seq`. A probe overtaken before it started is never answered; a waiting search runs first. |
 | `set_view` (command) | page to Rust | `{ view }`: `bar`, `results`, `settings` or `alert`. Size the window as the bar alone (56 px), as bar, rows and footer, as the settings view (the same height as the results), or as bar and the fatal screen (272 px); the top stays where `show` put it. The window grows or shrinks to it over 150 ms (`resize.rs`). |
 | `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path, query }`: `query` is the text of the search the row came from, or null. Resolve once the action has worked (the window is then hidden, and the row's item, with the pick of the search's plain query, and the values the search used are recorded in the histories); reject with a sentence for the error row. |
+| `copy_answer` (command) | page to Rust | `{ value }`. Put the text on the clipboard; it does not hide the window. Resolves once copied; rejects with the reason (logged as `action.failed`). |
 | `open_settings_file` (command) | page to Rust | No payload. Hide the window and open `ui-settings.json` (the Updates page's link; the tray has the same item). It was `open_settings`, the footer's gear, before the settings view. |
 | `settings_open` (command) | page to Rust | No payload. Start a session: the file is read again and applied. Returns a `SettingsView`: `{ session, revision, settings, active_hotkey, hotkey_error, refused, unsaved, errors, warnings, problem, installed, version }`. `settings` is what the page shows (the edits not yet in the file laid over what is in effect, with the active hotkey and the three window keys); `hotkey_error` the configured hotkey that cannot be registered and `refused` a `FieldNote` (`{ field, message }`, or null) for a recorded hotkey or window key that was refused or found taken by another program; `unsaved` the fields whose write failed; `errors` the `{ field, message }` (a `FieldNote`) of fields that could not be applied; `warnings` the same for fields applied with a problem; `problem` what is wrong with the file or its saving; `installed` whether autostart and automatic updates apply. Rejects only if the settings thread is unavailable. |
 | `settings_edit` (command) | page to Rust | `{ session, edit }`, `edit` being `{ field, value }` for `theme` (`system`, `light`, `dark`), `limit` (clamped to 1 to 200), `autostart`, `fuzzy`, `history` or `updates` (booleans), or `open_key`, `open_folder_key` or `copy_path_key` (the text of a recorded key, checked by `settings/keys.rs`; a refusal comes back as `refused`). Kept as pending, not yet written (the theme previews at once). Returns the `SettingsView`; rejects with `stale` when `session` is not the latest. |
@@ -1442,7 +1486,15 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   and the keystroke-to-paint numbers on the VM's index (#32, #45).
 - The ghost completion shows only while the input's text fits in the bar:
   the copy under the input does not follow its sideways scroll, so past that
-  width the completion falls outside and is clipped.
+  width the completion falls outside and is clipped. The answer's ghost is
+  clipped the same way.
+- The calculator has no thousands separators, no `x` or `%` operator (`x`
+  would answer file names such as `1920x1080`; modulo or percent would be a
+  guess), no `e` notation and no functions. A difference below `1e-12` that
+  is within its operands' rounding error is taken as 0 before any later
+  operation, so magnifying it afterwards gives 0: `(1-0.9999999999999999)*100000000000000`
+  shows 0. A conversion takes one number, not an expression. Currency
+  conversion is not supported yet.
 - Only `:type`, `:kind` and `:in` have completion and history; `:modified`
   and the other value flags suggest nothing.
 

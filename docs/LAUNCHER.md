@@ -76,13 +76,68 @@ could match them: not with `:type`, `:in`, `:path`, `:size`, the dates or
 `:attributes`, nor with `:kind dir` or a category other than `app`.
 `:kind app` shows the apps and the files with an application's extension.
 
+## Calculations and conversions
+
+An arithmetic expression or a unit conversion gets an answer, shown faintly
+after the text, the way a flag completion is: `2*21` shows ` = 42`, and
+`10 km in mi` shows ` = 6.21371192237 mi`. The file search still runs as
+typed and the Open key still opens the selected row. Tab replaces the text
+with the answer (`42`, `6.21371192237 mi`), so a calculation can go on
+(`42/2=`). Tab acts only while the faint answer is visible: not while the
+text is being parsed, nor with the caret away from the end. An answer is
+computed only for text with no flags, chips included.
+
+Text ending in `=` that has an answer is a calculation alone: nothing is
+searched, the window stays at the bar's height, and the answer is shown
+without the `=` sign (`2*21=` shows ` 42`). The Open key copies the answer to
+the clipboard and hides the bar; Open folder and Copy path do nothing. Without
+an answer (`checksum=`, `1/0=`) the text is searched as typed. If the copy
+fails, an error row says why.
+
+- Arithmetic: `+ - * /`, `^` (power, right to left, above a sign: `-2^2` is
+  `-4`, `2^3^2` is `512`), `×` and `÷` for `*` and `/`, parentheses and
+  signs. An answer needs at least one operator between two values, so `42`,
+  `-5`, `(5)`, `7-zip` and `*.psd` have none. `x` and `%` are not operators
+  (`1920x1080` stays a file name); there are no functions and no `e`
+  notation. At most 100 characters.
+- Decimal separators: `.` and `,` both read as the decimal separator, at most
+  one in a number; `1.000,5` has no answer, and thousands separators are not
+  read. The answer uses the separator the numbers used when they used only one
+  kind; with none, or both, it uses the decimal separator of the Windows
+  region (`,` only if the region says so).
+- Digits: 12 significant digits, no trailing zeros, no digit grouping; whole
+  numbers below 10^15 are shown in full. There is no answer for a division by
+  zero, a result that is not a number, a result of 10^15 or more, or a
+  nonzero result below 10^-12. A sum or difference that is only rounding
+  error of its operands is 0: `0.1+0.2-0.3` is 0, while
+  `10000000000000-9999999999999` is 1.
+- Conversions: `<number> <unit> in <unit>` or `to`, the unit glued or spaced
+  (`10km in mi`, `10 km to mi`), in any case, with an optional sign before the
+  number; one number, not an expression. The answer ends with the target's
+  symbol, as listed first below, and that whole text is what Tab and the copy
+  use. Units of different kinds, an unknown unit or a result out of the bounds
+  above (`1 PB to B`) have no answer.
+
+| Kind | Units (symbol first, then other accepted names) |
+| --- | --- |
+| Length | `mm`, `cm`, `m`, `km`, `in` (`inch`, `inches`), `ft` (`foot`, `feet`), `yd`, `mi` (`mile`, `miles`), `nmi` |
+| Mass | `mg`, `g`, `kg`, `t`, `oz`, `lb` (`lbs`), `st` |
+| Temperature | `°C` (`c`, `celsius`), `°F` (`f`, `fahrenheit`), `K` (`kelvin`) |
+| Volume | `ml`, `cl`, `dl`, `L` (`l`, `litre`, `liter`), `m3` (`m³`), `floz`, `pt`, `qt`, `gal` (US fluid ounce, pint, quart and gallon) |
+| Area | `mm2`, `cm2`, `m2`, `km2` (each also with `²`), `ha`, `ac` (`acre`, `acres`), `ft2`, `in2`, `mi2` (also with `²`) |
+| Speed | `m/s`, `km/h` (`kmh`, `kph`), `mph`, `kn` (`knot`, `knots`), `ft/s` |
+| Time | `ms`, `s`, `min`, `h`, `d`, `wk` |
+| Data | `B` (`byte`, `bytes`), `KB`, `MB`, `GB`, `TB`, `PB` (powers of 1000), `KiB`, `MiB`, `GiB`, `TiB`, `PiB` (powers of 1024), as the CLI's `--size`; no single-letter `K`, `M`, `G` or `T`, which would clash with `m` and `t` |
+
+Currency conversion is not supported yet.
+
 ## Keyboard shortcuts
 
 | Key | Action |
 | --- | --- |
-| Tab | accept the suggestion, or make the flag being typed a chip |
+| Tab | accept the suggestion, or put the [answer](#calculations-and-conversions) in the box, or make the flag being typed a chip |
 | Up / Down, PgUp / PgDn | move the selection (the mouse also selects a row when it moves over it) |
-| Enter by default, or a click | open the selected item, as a double click in Explorer would |
+| Enter by default, or a click | open the selected item, as a double click in Explorer would; on a [calculation](#calculations-and-conversions) (text ending in `=` with an answer) the key copies the answer instead |
 | Ctrl+Enter by default | open its folder in Explorer with the item selected |
 | Ctrl+Shift+C by default | copy its path (Ctrl+C stays a text copy in the box) |
 | Ctrl+, | open [Settings](#settings) |
@@ -93,7 +148,7 @@ rest of this page names them by their defaults, and the footer shows the keys
 in effect. A key that Compass's own hotkey or another program holds is shown
 in red in the footer, with the reason on its Settings row.
 
-An action that works hides the bar. One that fails (the file has just been
+An action that works hides the bar, a copied answer included. One that fails (the file has just been
 deleted, say) leaves it open with the reason in an error row, which goes away with
 the next query. Enter pressed before the results arrive opens the first one
 when they do, unless you move the selection or change the text first.
@@ -134,7 +189,8 @@ or a pipe the launcher does not trust), the window shows a message below the
 bar instead of the results and the footer, whatever is typed, and even when
 applications would match: "Search unavailable", with a sentence saying what
 is wrong and what to do (for a service that is not running, to start it with
-`compass service start` as administrator), and a Retry button. The Open key
+`compass service start` as administrator), and a Retry button. A calculation
+does not bypass it. The Open key
 (Enter by default) retries at once and the button shows it; the
 arrows and the mouse do nothing there. The window shows the bar first and
 the message after 200 ms, so a service that answers at once never flashes

@@ -40,14 +40,18 @@ a small store runs what it asks for, and the components only draw.
     (the fatal screen's Retry or Enter), `move` (arrows, PgUp, PgDn),
     `hover`, `click`, `enter`, `openSelected` (the footer's Open), `reveal`,
     `copyPath`, `escape`, `tab`, `unchip`, `removeChip`, `actionFailed`,
+    `copied` (a calculation's answer is on the clipboard),
     `optionsChanged` (the generation of the search options, below).
   - Effects: `parse` (text, number, settled), `search` (text, seq,
     settled), `probe` (seq), `startGate` (session, ms), `setView`, `open`,
     `reveal`, `copyPath` (path, epoch and the text of the search the row came
-    from, for the history) and `hide`.
+    from, for the history), `copyAnswer` (the answer's value and the epoch)
+    and `hide`.
   - The window's view (issue #21), `viewOf(state)`: `alert` when the service
     is `down` and the `gate` is open, whatever is typed; else `results` when
-    the key is not empty; else `bar`. The exported `step` appends a `setView`
+    the key is not empty or an action error is held (a failed copy of an
+    answer must show its row, not vanish in the bar-only window; typing
+    clears it); else `bar`. The exported `step` appends a `setView`
     effect whenever an event changes the view; `store.ts` does not run it
     itself but decides the window's view from both machines (below), since
     the settings view covers whatever the search shows. The gate is closed by `shown`
@@ -72,7 +76,8 @@ a small store runs what it asks for, and the components only draw.
     follows becomes a chip, its `chip` text appended to the chips in the
     order typed and its span removed from the input; the caret moves with the
     text. So the flag being typed or edited stays text, and pasted flags are
-    all chipped. `tab` accepts the completion (`ghost`, shown only with the
+    all chipped. `tab` puts a shown answer in the box (`shownAnswer`, below),
+    else accepts the completion (`ghost`, shown only with the
     caret at the end) and chips the flag ending the text; with nothing to
     complete it chips that flag, or settles a draft at the end. `unchip`
     (Backspace at the start of the input) turns the last chip back into text
@@ -87,6 +92,28 @@ a small store runs what it asks for, and the components only draw.
     rows of the last valid query stay as stale rows); an empty intersection
     is an empty `ok` whose notes are shown as info rows over the muted "No
     matches" row.
+  - Answers (issue #24): the parse's `answer` (computed in Rust, never on the
+    page; only for a text with no flags, so it never meets a completion) is
+    shown as the ghost, under the completion's guards (`ghost`: no parse
+    pending, caret at the end of the text).
+    `shownAnswer` is the answer while its ghost is visible, so Tab and the
+    input's description act only on what the user sees; `tab` replaces the
+    text with the answer's value, which lets a calculation go on. The file
+    search runs as typed, and the Open key opens the selected row. A text
+    ending in `=` with an answer plans `nothing` (a `calculation(view)`): no
+    search, the bar-height window, and the Open key emits `copyAnswer` with
+    a fresh `actionEpoch`; `store.ts` calls the `copy_answer` command and
+    dispatches `copied` or `actionFailed` with that epoch. `copied` with the
+    current epoch while the window is visible emits `hide`. `actionEpoch` is
+    raised by every change of the full text and by `hidden` as well as by
+    each action, so a copy that ends after the text changed or the window hid
+    neither hides nor reports. A failed copy sets `actionError`. Open folder
+    and Copy path have no target on a calculation. An Enter pressed while its
+    parse is pending is a deferred Enter, and `parsed` turns it into the copy
+    when the new view is a calculation, the deferred Enter matches the
+    revision and session and the view is not the alert; on the alert it is
+    dropped, since the fatal screen wins over a calculation (the Open key
+    retries there).
   - Stale rows (issue #21): while the current revision has a non-fatal
     failure (an invalid value, or a search the service failed) and rows are
     held, `isStale` is true and `listedEntries` returns them, dimmed, with
@@ -113,7 +140,12 @@ a small store runs what it asks for, and the components only draw.
     (or when the parse answers with the same key) and
     is dropped by a changed text, Esc, hiding, moving the selection (a
     selection key counts even with nowhere to go: the user is choosing a row
-    themselves), or a failed request; a reply to a new revision selects the first row, while a
+    themselves), or a failed request. A reply (`ok`, `empty` or `failed`)
+    consumes or clears it only when no parse is pending: while one is, the
+    reply keeps it and opens nothing, so an Enter pressed after typing
+    belongs to the parse that arrives, never to the top row of the text
+    before (typing `a`, then `b`, and pressing Enter before the parse
+    answered used to open the top row of `a`). A reply to a new revision selects the first row, while a
     refresh of the same revision (the rerun on show, the retry) keeps the
     selected entry by path and the scroll; Esc clears a non-empty text, then
     hides; `wantsRetry` says when the same query is sent again and
@@ -132,7 +164,7 @@ a small store runs what it asks for, and the components only draw.
     typed it is only remembered. The re-search happens while Settings is
     still open: the window stays as it is and the results are fresh when
     the user returns.
-  - `scripts/check-search.ts` drives it through 53 scenarios under plain Node;
+  - `scripts/check-search.ts` drives it through 60 scenarios under plain Node;
     its driver answers each parse as Rust parses plain text, or with the flags
     a scenario gives.
 - `settings.ts` is the settings view's machine (issue #23), beside
@@ -480,9 +512,11 @@ a small store runs what it asks for, and the components only draw.
   chip wider than its room scrolls sideways, without a scrollbar, with a fade
   over the hidden edge (`--fade-start`, `--fade-end`). The input is named "Search files and apps" whatever the
   placeholder, and described by a visually hidden hint listing the chips and
-  what Tab completes (`aria-autocomplete="both"`). The ghost
+  what Tab completes (`aria-autocomplete="both"`), or, while an answer is
+  shown, "Tab puts 42 in the box." The ghost
   completion is a copy of the input's text, invisible, followed by the
-  completion in the faint colour, laid under the input in the same font. `ResultList` is the
+  completion (or the answer's ghost, ` = 42`) in the faint colour, laid under
+  the input in the same font, `aria-hidden`. `ResultList` is the
   plain DOM list, named "Results" (or "Results for “…”" while its rows are
   stale), with the muted row "No matches" before it, outside the listbox,
   which holds options only. `Notices` draws the
@@ -494,9 +528,9 @@ a small store runs what it asks for, and the components only draw.
   `--info` blue on `--info-surface` and `--info-border`, a circled "i") for
   each note of the parse. A long message wraps, and its text is selectable.
   The cards carry no live role: one visually hidden `role="status"` region
-  in `App`, always present, says `announcement` (`search.ts`): the
-  messages, then "No matches" or the count of current rows ("12 results",
-  English plural rules). `StaleCaption` is the muted line "Results for
+  in `App`, always present, says `announcement` (`search.ts`): the shown
+  answer ("= 42"), the messages, then "No matches" or the count of current rows ("12 results",
+  English plural rules); in the bar view it says the answer alone. `StaleCaption` is the muted line "Results for
   “…”" above stale rows; `ResultRow` draws a stale row one text token down
   (name muted, path and type faint) with its icon at 55 % opacity, unless
   selected, so its text keeps 4.5:1. `ResultRow` is a 40 px row; selected,
@@ -955,7 +989,7 @@ a small store runs what it asks for, and the components only draw.
    becomes the rows shown (and "No matches" when empty) and marks the
    service `ok`. Any other status leaves the rows as they are, as stale rows
    when the failure is not fatal, records the failure for the revision, and
-   clears the selection and a deferred Enter. A fatal failure (by severity,
+   clears the selection and a deferred Enter (when no parse is pending). A fatal failure (by severity,
    or by status for a reply without one) marks the service `down`, and with
    the gate open the window shows the fatal screen; any other failure is an
    error row above the stale rows, and a `failed` reply also marks the

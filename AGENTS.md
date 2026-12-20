@@ -304,6 +304,14 @@ User decisions (2026-11-24):
   item is a candidate: the remembered paths go in the Search request's
   `also`, which the service checks against the request; the launcher reads
   nothing from disk for them. An empty box shows only the bar.
+- Calculations and conversions (issue #24, user decisions 2026-12-20): an
+  answer is shown as a ghost after the text, the file search runs as typed
+  and the Open key opens the row; text ending in `=` with an answer is a
+  calculation alone (no search) whose Open key copies the answer, and Tab
+  replaces the text with it. A decimal separator is the one the numbers used,
+  else the Windows region's. The fatal screen still wins, a calculation
+  included. The answer comes from Rust with the parse (`answer.rs`); the page
+  never computes it. Currency conversion is a follow-up, not part of it.
 - Errors and the unreachable service (user decisions, 2026-11-21): a service
   that cannot be reached is the fatal screen, whatever is typed and even when
   apps would match (the launcher has no apps-only answer); the page decides
