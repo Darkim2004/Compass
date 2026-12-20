@@ -115,6 +115,18 @@ fn refuses_a_bad_rate_or_code() {
 }
 
 #[test]
+fn refuses_a_row_with_a_currency_or_a_rate_alone() {
+    let no_rate = DAILY.replace("currency='USD' rate='1.0704'", "currency='USD'");
+    assert_ne!(no_rate, DAILY);
+    assert!(parse_ecb(&no_rate).is_err(), "a currency without its rate");
+    let body = entries(10) + "<Cube rate='18.9'/>";
+    assert!(
+        parse_ecb(&daily("2026-12-18", &body)).is_err(),
+        "a rate without its currency"
+    );
+}
+
+#[test]
 fn never_takes_rates_older_than_those_held() {
     let held = rates();
     let at = |date: &str| parse_ecb(&daily(date, &entries(10))).unwrap();

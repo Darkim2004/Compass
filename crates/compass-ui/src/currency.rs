@@ -84,7 +84,6 @@ pub fn parse_ecb(xml: &str) -> Result<Rates, String> {
             Ok(Event::End(_)) => {
                 if feed.open == Some(depth) {
                     feed.open = None;
-                    feed.closed = true;
                 }
                 depth = depth.saturating_sub(1);
             }
@@ -98,7 +97,7 @@ pub fn parse_ecb(xml: &str) -> Result<Rates, String> {
             }
         }
     }
-    if depth != 0 || !feed.closed {
+    if depth != 0 {
         return Err("the rates end before their document does".into());
     }
     let date = feed.date.ok_or("the rates have no date")?;
@@ -109,7 +108,6 @@ pub fn parse_ecb(xml: &str) -> Result<Rates, String> {
 struct Feed {
     date: Option<NaiveDate>,
     open: Option<usize>,
-    closed: bool,
     per_euro: BTreeMap<String, f64>,
 }
 
@@ -127,15 +125,13 @@ impl Feed {
             self.date = Some(date);
             if opens {
                 self.open = Some(depth);
-            } else {
-                self.closed = true;
             }
             return Ok(());
         }
-        let (Some(code), Some(rate)) =
-            (attribute(element, "currency")?, attribute(element, "rate")?)
-        else {
-            return Ok(());
+        let (code, rate) = match (attribute(element, "currency")?, attribute(element, "rate")?) {
+            (Some(code), Some(rate)) => (code, rate),
+            (None, None) => return Ok(()),
+            _ => return Err("a rate row lacks its currency or its rate".into()),
         };
         if self.open.is_none() {
             return Err(format!("the rate of {code} is outside the day's rates"));
