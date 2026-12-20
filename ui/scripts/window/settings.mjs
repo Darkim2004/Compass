@@ -136,7 +136,7 @@ try {
   check(s.fuzzy !== null && s.limit !== null, 'the search page shows its controls', s)
   const lines = await p.eval(`[...document.querySelectorAll('.setting-row')].map((row) => getComputedStyle(row).borderTopWidth)`)
   check(
-    lines.length === 5 && lines[0] === '0px' && lines.slice(1).every((width) => width === '1px'),
+    lines.length === 6 && lines[0] === '0px' && lines.slice(1).every((width) => width === '1px'),
     'a line separates each setting from the one above it',
     lines,
   )

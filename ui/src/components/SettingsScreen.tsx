@@ -232,7 +232,7 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
       <SettingRow
         id="currency"
         label="Currency conversion"
-        description="Converts amounts such as 10 usd in eur with the European Central Bank's daily rates, downloaded every 12 hours."
+        description="Converts amounts such as 10 usd in eur with rates downloaded from the European Central Bank."
         feedback={rowFeedback(state, 'currency')}
       >
         <Switch
