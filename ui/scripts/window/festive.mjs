@@ -5,8 +5,10 @@ import { connect, check, finish, runPowerShell, sleep, windowRect } from './lib.
 const FILE = join(process.env.APPDATA ?? '', 'Compass', 'ui-settings.json')
 const SHOTS = process.argv[2] ?? null
 const EXPECT = process.env.FESTIVE_EXPECT ?? 'christmas'
-const original = existsSync(FILE) ? readFileSync(FILE, 'utf8') : null
-const base = original === null ? {} : JSON.parse(original)
+const CHECKS = { christmas: checkChristmas, none: checkNone, alert: checkAlert }
+if (!Object.hasOwn(CHECKS, EXPECT)) throw new Error(`FESTIVE_EXPECT must be christmas, none or alert, not ${EXPECT}`)
+let base = {}
+let backup = null
 const BULBS = 9
 const MOTION = { name: 'prefers-reduced-motion', value: 'no-preference' }
 const LONGEST = {
@@ -126,6 +128,9 @@ const footerBoxes = () =>
   }).join(' ')`)
 
 async function checkChristmas() {
+  const text = existsSync(FILE) ? readFileSync(FILE, 'utf8') : null
+  base = text === null ? {} : JSON.parse(text)
+  backup = { text }
   await p.send('Emulation.setEmulatedMedia', { features: [MOTION] })
   await p.eval(`window.__festiveStarts = 0
     if (!window.__festiveListening) {
@@ -240,14 +245,12 @@ async function checkAlert() {
   await shot('alert')
 }
 
-const CHECKS = { christmas: checkChristmas, none: checkNone, alert: checkAlert }
-if (!(EXPECT in CHECKS)) throw new Error(`FESTIVE_EXPECT must be christmas, none or alert, not ${EXPECT}`)
 try {
   await CHECKS[EXPECT]()
 } finally {
-  if (EXPECT === 'christmas') {
-    if (original === null) rmSync(FILE, { force: true })
-    else writeFileSync(FILE, original)
+  if (backup !== null) {
+    if (backup.text === null) rmSync(FILE, { force: true })
+    else writeFileSync(FILE, backup.text)
   }
   await p.send('Emulation.setEmulatedMedia', { features: [] }).catch(() => {})
 }
