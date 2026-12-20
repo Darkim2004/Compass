@@ -355,6 +355,18 @@ node ui\scripts\window\keys.mjs
 powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
 ```
 
+`festive.mjs` needs a launcher started with a date inside the Christmas look
+(below), so it has a run of its own, last because it ends with the test host
+stopped:
+
+```powershell
+$env:COMPASS_UI_TODAY = '2026-12-24'
+powershell -ExecutionPolicy Bypass -File ui\scripts\window\start.ps1
+node ui\scripts\window\festive.mjs
+powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
+Remove-Item Env:COMPASS_UI_TODAY
+```
+
 - `start.ps1` builds a small fixture tree under `.tools\ui-test` (a hidden
   file, an application with a Start Menu shortcut, some 60 notes, a
   `node_modules` folder), starts a foreground host on it with its own pipe
@@ -444,6 +456,22 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   are DevTools events, which never reach WebView2's own browser keys, so
   whether a key is taken before the page (F5, Ctrl+P) is checked natively on
   the test VM, not here (none was, 2026-12-13; docs/architecture/ui.md).
+- `festive.mjs [shots folder]` checks the Christmas look (issue #204). The
+  launcher must be started with `COMPASS_UI_TODAY=YYYY-MM-DD` (read once at
+  start) set to a date from 22 to 28 December, as above. It checks the
+  season, the bar, two shows that each light the nine bulbs once and leave
+  them lit and still, the bulbs' and their glow's bottom against the top of
+  a long accented query (measured in the input's font) and the chips, the
+  results view, the footer's boxes with the longest keys and a 28 px
+  stand-in for the update button with and without the season, Settings,
+  reduced motion, forced colors, the switch turned off and on by a hand edit
+  of the settings file while Settings is closed, and the fatal screen
+  (which stops the test host, so run it last). With a folder it saves
+  screenshots (bar, long query, results, Settings, light and dark, the
+  fatal screen). With `FESTIVE_EXPECT=none`, against a launcher started with
+  a date outside the season, it checks that nothing festive shows. Like
+  `keys.mjs` and `settings.mjs`, it edits
+  `%APPDATA%\Compass\ui-settings.json` and puts it back.
 - `bench.mjs` replays typing traces for keystroke-to-paint times, and
   `memory.ps1 [-Label name]` sums the memory of the launcher and the WebView2
   processes below it; see

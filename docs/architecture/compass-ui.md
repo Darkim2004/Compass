@@ -19,14 +19,15 @@ TypeScript and Tailwind v4, in the system's WebView2.
 ## Rust modules
 
 - `main.rs` chooses `shell::run` on Windows. In release builds it uses the
-  Windows GUI subsystem (no console). `layout`, `search`, `settings` and the
-  catalog's pure parts have no Tauri or Windows types and compile everywhere,
+  Windows GUI subsystem (no console). `layout`, `search`, `settings`,
+  `season`, `appearance` and the catalog's pure parts have no Tauri or
+  Windows types and compile everywhere,
   so their tests also run on Linux; `actions`, `shell`, `shell_icon`, `update` and
   `catalog::discover` are `cfg(windows)`, and `bindings` (the page's payload
   types, [between page and Rust](#between-page-and-rust)) is a Windows test
   module.
 - `settings.rs` reads `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`,
-  `limit`, `autostart`, `fuzzy`, `history`, `updates`, `open_key`,
+  `seasonal`, `limit`, `autostart`, `fuzzy`, `history`, `updates`, `open_key`,
   `open_folder_key`, `copy_path_key`), creates it with defaults when missing, takes
   the default for a missing or invalid field and returns what is wrong as a
   `FileProblem` (the file cannot be read, is not valid JSON, has invalid
@@ -37,7 +38,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   from` line). The editor words its own reads through the same type, so the
   start and a later read of the same file say the same thing. `limit` is 1
   to 200 (`MAX_LIMIT`: the list is plain DOM, not virtualized); a larger
-  value becomes 200 and is reported. `fuzzy` (default
+  value becomes 200 and is reported. `seasonal` (default true) allows the
+  Christmas look (`season.rs` and `appearance.rs`, below). `fuzzy` (default
   true) is typo tolerance for plain query text of 3 characters or more.
   `history` (default true) turns on both histories: the flag values used
   (`history.rs`) and the items opened (`opened.rs`); off, nothing is read,
@@ -74,6 +76,20 @@ TypeScript and Tailwind v4, in the system's WebView2.
     and is reported like any invalid field, and two equal keys keep all
     three in effect, reported as "open_key and open_folder_key are both
     Ctrl+Enter".
+- `season.rs` (pure, compiled everywhere) decides the season of a date:
+  `season(today)` is `Season::Christmas` from 22 to 28 December inclusive, any
+  year, by the local date, else `None` (issue #204; user decision
+  2026-12-20). `fixed_today` reads `COMPASS_UI_TODAY` (`YYYY-MM-DD`), a test
+  hook that replaces the date: it is read once at start, and an invalid value
+  is logged once and ignored.
+- `appearance.rs` (pure) holds the look. `Appearance { seq, theme, backdrop,
+  season }` is the payload of the `appearance` command and of
+  `compass://appearance`. `Look` keeps it with the `seasonal` switch and the
+  fixed date; `set_theme`, `set_seasonal` and `refresh(today)` return a new
+  snapshot, with `seq` raised by one, only when the theme or the season
+  changed (one counter for both, so the page can drop a snapshot older than
+  one it holds), and `None` otherwise. The backdrop never changes after
+  start.
 - `settings/keys.rs` parses and checks one key and is the only place that
   does (user decision 2026-12-13). `window_key(text) -> Result<Key, String>`
   returns the canonical text (`Ctrl+Alt+Shift+Key`, modifiers in that order,
@@ -883,9 +899,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
   `compass-settings-watch`, on the settings file's folder (names and writes,
   no subtree; `shell/preferences.rs`).
 - `shell.rs` builds the application and owns its behaviour. `shell.rs` itself
-  holds the start (`run`, `setup`, the log, `notify`, the startup
-  `Appearance`, now behind a `Mutex` since the theme can change while it
-  runs); `shell/window.rs` the window (creation, placement, the
+  holds the start (`run`, `setup`, the log, `notify`, the startup `Look`,
+  behind a `Mutex` since the theme and the season can change while it
+  runs, and `change_look`, below); `shell/window.rs` the window (creation,
+  placement, the
   Win32 subclass, show, hide, `set_view`); `shell/tray.rs` the hotkey's first
   registration, the tray, autostart and the settings file's opening;
   `shell/preferences.rs` the settings thread, the hotkey gate and the
@@ -964,6 +981,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
     to drive the page from outside (DEVELOPMENT.md); they also set
     `COMPASS_UI_CATALOG_FOLDER` (the fixture catalog, `catalog/` above) and
     `COMPASS_UI_HISTORY_FILE` (a history of their own, `history.rs` above).
+    `COMPASS_UI_TODAY` (`YYYY-MM-DD`, `season::TODAY_VARIABLE`) replaces
+    today's date for the season, so `festive.mjs` can show the Christmas look
+    in any month; it is read once at start.
     For the same scripts, `COMPASS_UI_DEVTOOLS_PORT` opens WebView2's DevTools on that port: the
     window is created at setup (`"create": false` in `tauri.conf.json`) from
     its configuration, with wry's default browser arguments
@@ -974,6 +994,16 @@ TypeScript and Tailwind v4, in the system's WebView2.
     as well: the page draws in software, and the GPU process, the largest
     share of the resident tree, shrinks from 58 to 74 MB to 13 MB (issue #4,
     BENCHMARKS.md);
+  - the look (issue #204): `change_look(app, change)` locks the `Mutex<Look>`
+    (`appearance.rs` above), applies the change with today's local date and
+    emits `compass://appearance` with the new snapshot when it returns one.
+    It is called by `window::show` before `compass://shown`, so the season
+    follows the date at each show and not while the window stays open (a
+    window left open over midnight keeps its look until the next show); by
+    the theme's apply and preview in `shell/preferences.rs`; and by the
+    `seasonal` field's apply. Setup builds the `Look` from the settings, the
+    backdrop, the fixed date (`fixed_today`, which logs an invalid
+    `COMPASS_UI_TODAY` once) and today's date;
   - the commands of [between page and Rust](#between-page-and-rust): `search` hands the page's text to the `Searcher`
     started at setup with the shared `LiveOptions` (the settings' `limit` and
     `fuzzy`, which the settings view changes while it runs; the answer goes
@@ -1087,8 +1117,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
       next one's ([the page's state machine](ui.md)).
     - `ShellHost` is the `Host` of the `Editor`. A write also tells
       `SettingsFile` what was saved. Applying a field: the theme
-      (`set_theme`: the `Appearance` state, the window's theme, and
-      `compass://appearance`, which is also the preview); `limit` and `fuzzy`
+      (`set_theme`: the window's theme and `change_look`, which is also the
+      preview); `seasonal` (`change_look` with `Look::set_seasonal` and
+      today's date: the look is applied and the event sent when the season
+      in effect changes); `limit` and `fuzzy`
       (`LiveOptions::update`, and `compass://options` with the new generation
       only when a value changed); `autostart` (`autostart`, the installed
       copy only, as at start); `history` (`Bar::set_history`, which drops
@@ -1391,7 +1423,7 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | Name | Direction | Payload and meaning |
 | --- | --- | --- |
 | `hide` (command) | page to Rust | No payload. Hide the window (and emit `compass://hidden`). |
-| `appearance` (command) | page to Rust | Returns `{ theme, backdrop }`: `theme` is `light`, `dark` or null to follow Windows. It is the theme in effect, which the settings view can change. |
+| `appearance` (command) | page to Rust | Returns the `Appearance { seq, theme, backdrop, season }`: `theme` is `light`, `dark` or null to follow Windows, `season` is `christmas` or null. It is the look in effect, which the settings view and the date can change; `seq` rises by one with each change of theme or season, and the page applies a snapshot only if its `seq` is above the last it applied. |
 | `search` (command) | page to Rust | `{ text, seq, settled }`: the full text, parsed again by the worker as the page's parse saw it (`settled` absent means false). Returns at once; the answer comes as `compass://results` with the same `seq`. A request overtaken before it started is never answered. |
 | `parse` (command) | page to Rust | `{ text, settled }`. Returns the `View` of [the launcher's Rust modules](#rust-modules) (`query_syntax.rs`): `status` (`search` with its `key`, `nothing`, `no_match`, `invalid` with its `message`), `flags` (UTF-16 `start` and `end`, `chip`, `finished`, `draft`, `problem`), `notes`, `completion` and `answer` (`{ value, ghost }` or null: the answer of an arithmetic or conversion text with no flags; with `status` `nothing` it is a calculation). |
 | `probe` (command) | page to Rust | `{ seq }`. Ask whether the service answers, with `Request::Status` and the same 2 s deadline as a search. Returns at once; the answer comes as `compass://service` with the same `seq`. A probe overtaken before it started is never answered; a waiting search runs first. |
@@ -1400,7 +1432,7 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `copy_answer` (command) | page to Rust | `{ value }`. Put the text on the clipboard; it does not hide the window. Resolves once copied; rejects with the reason (logged as `action.failed`). |
 | `open_settings_file` (command) | page to Rust | No payload. Hide the window and open `ui-settings.json` (the Updates page's link; the tray has the same item). It was `open_settings`, the footer's gear, before the settings view. |
 | `settings_open` (command) | page to Rust | No payload. Start a session: the file is read again and applied. Returns a `SettingsView`: `{ session, revision, settings, active_hotkey, hotkey_error, refused, unsaved, errors, warnings, problem, installed, version }`. `settings` is what the page shows (the edits not yet in the file laid over what is in effect, with the active hotkey and the three window keys); `hotkey_error` the configured hotkey that cannot be registered and `refused` a `FieldNote` (`{ field, message }`, or null) for a recorded hotkey or window key that was refused or found taken by another program; `unsaved` the fields whose write failed; `errors` the `{ field, message }` (a `FieldNote`) of fields that could not be applied; `warnings` the same for fields applied with a problem; `problem` what is wrong with the file or its saving; `installed` whether autostart and automatic updates apply. Rejects only if the settings thread is unavailable. |
-| `settings_edit` (command) | page to Rust | `{ session, edit }`, `edit` being `{ field, value }` for `theme` (`system`, `light`, `dark`), `limit` (clamped to 1 to 200), `autostart`, `fuzzy`, `history` or `updates` (booleans), or `open_key`, `open_folder_key` or `copy_path_key` (the text of a recorded key, checked by `settings/keys.rs`; a refusal comes back as `refused`). Kept as pending, not yet written (the theme previews at once). Returns the `SettingsView`; rejects with `stale` when `session` is not the latest. |
+| `settings_edit` (command) | page to Rust | `{ session, edit }`, `edit` being `{ field, value }` for `theme` (`system`, `light`, `dark`), `limit` (clamped to 1 to 200), `autostart`, `seasonal`, `fuzzy`, `history` or `updates` (booleans), or `open_key`, `open_folder_key` or `copy_path_key` (the text of a recorded key, checked by `settings/keys.rs`; a refusal comes back as `refused`). Kept as pending, not yet written (the theme previews at once). Returns the `SettingsView`; rejects with `stale` when `session` is not the latest. |
 | `settings_commit` (command) | page to Rust | `{ session }`. Write and apply what is pending (leaving a page); returns the `SettingsView`, or rejects with `stale`. |
 | `settings_close` (command) | page to Rust | `{ session }`. The page left Settings' main page for the search, or was answered a session it no longer waits for. For the latest session it does what a hide does ([the editor](#rust-modules)); an older session's close changes nothing. |
 | `settings_record` (command) | page to Rust | `{ session, on, attempt }`. Starts or ends the hotkey recorder, so that the accepted shortcut, and a system chord the editor holds for the recording, reaches the page as `compass://hotkey-recorded` instead of toggling the window. Returns a `RecordAnswer { recording, view }`: `recording` is whether recording is on (false when the session is not the open one, when an installation has sealed the editor, and always for `on` false); `view` is the `SettingsView` for the latest session, so that a refusal cleared by a recording's start reaches the page, and null otherwise. `attempt` is the page's own count of recordings, which the event carries back. |
@@ -1415,7 +1447,7 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `open_log_folder` (command) | page to Rust | No payload. Show the launcher's log file in Explorer; rejects with the reason, which the page shows under the links. |
 | `compass://shown` (event) | Rust to page | No payload. The window was just shown: focus the input and select the query, search it again. |
 | `compass://hidden` (event) | Rust to page | No payload. The window was hidden by any route: stop retrying, drop a deferred Enter. |
-| `compass://appearance` (event) | Rust to page | The same `{ theme, backdrop }`, sent at startup and whenever the theme changes (a preview in the settings view included). |
+| `compass://appearance` (event) | Rust to page | The same `Appearance`, sent at startup and whenever the theme or the season changes (a preview in the settings view, each show of the window and the `seasonal` switch included). |
 | `compass://options` (event) | Rust to page | The new `generation` (a number) of the search options, sent when a `limit` or `fuzzy` change took effect. It is native, not an answer of a session, so it is never lost when the settings page has closed. |
 | `compass://reparse` (event) | Rust to page | No payload. The `currency` setting changed: parse the text again (its answer may go or come), without searching the same query again. |
 | `compass://updates` (event) | Rust to page | The `UpdateSnapshot { seq, status }`, at every change of the updater's phase and of a download's percent. The page keeps the highest `seq`. |
@@ -1544,6 +1576,9 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
 - Autostart is registered only for an installed copy, under `%ProgramFiles%`
   (`compass service install`) or `%LOCALAPPDATA%\Programs`, and only once the
   user has started the launcher there.
+- The Christmas look follows the date at each show of the window, not while
+  it stays open, and the `seasonal` switch has no live preview: it applies
+  when the Settings page is left.
 - Not checked by hand: Ctrl+Shift+C in the real window (the clipboard round
   trip is an ignored Rust test), "Open with" for a file with no program, a
   cancelled elevation prompt, revealing a folder or a drive root, a shell

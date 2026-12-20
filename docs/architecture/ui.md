@@ -187,7 +187,7 @@ a small store runs what it asks for, and the components only draw.
 - `settings.ts` is the settings view's machine (issue #23), beside
   `search.ts` and alike in kind: `stepSettings(state, event)` returns the new
   state and effects, with no React, Tauri or DOM import, and
-  `scripts/check-settings.ts` drives it through 50 scenarios under plain
+  `scripts/check-settings.ts` drives it through 51 scenarios under plain
   Node. It holds no draft: Rust does ([the editor](compass-ui.md#rust-modules)),
   so ordering is decided natively, and the page draws the `SettingsView`
   each command returns.
@@ -397,6 +397,10 @@ a small store runs what it asks for, and the components only draw.
     come back before Settings opened), the line between rows, the
     theme pill's intermediate frames, and that a hand edit of the file
     applies with Settings closed (the search shown) and not while it is open.
+  - `scripts/window/festive.mjs [shots folder]` checks the Christmas look
+    (issue #204) in the real window; it needs a launcher started with
+    `COMPASS_UI_TODAY` inside the season ([the development
+    guide](../../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)).
 - `store.ts` holds both states, runs the effects of both machines through
   `api.ts` and owns the retry timer (armed with `retryDelay`, 1 to 30 s), the
   settle timer (armed once per parse that leaves a draft with a problem) and
@@ -467,18 +471,26 @@ a small store runs what it asks for, and the components only draw.
   plain Enter, Space, Delete and Backspace still remove the chip; a
   configured key pressed with a modifier passes through to its action instead
   (`SearchBar`'s `passes`). It applies the
-  appearance given by the `appearance` command (called at start, because the
-  event may fire before the page listens) and the `compass://appearance` event
-  (a `data-theme` attribute when a theme is forced, and a `no-backdrop` class
-  when there is no Acrylic, which makes the page paint a solid surface; the
-  swap puts a `theme-swap` class on the root for one frame, which switches
-  every transition off, since a theme chosen in Settings changes all the
-  colours at once and each would otherwise fade), and
-  turns the state's counters into focus and scrolling.
+  appearance given by the `appearance` command (asked once every listener is
+  registered, because the event may fire before the page listens) and the
+  `compass://appearance` event. `connect` in `store.ts` applies a snapshot
+  only if its `seq` is above the last one applied (it starts at -1, so the
+  first, 0, is taken), from the event and the command alike, so a command
+  answer that arrives after a newer event never puts the older look back.
+  It is a `data-theme` attribute when a theme is forced, a `data-season`
+  attribute while a season is on (`christmas`; each is removed when not) and
+  a `no-backdrop` class when there is no Acrylic, which makes the page paint
+  a solid surface. The swap puts a `theme-swap` class on the root for one
+  frame, which switches every transition off, since a theme chosen in
+  Settings changes all the colours at once and each would otherwise fade.
+  `App` also turns the state's counters into focus and scrolling.
   `App` renders one tree: the surface (`bg-tint`, never keyed or animated),
   a slot holding the `SearchBar` or, while the settings view is open
   (`isOpen`), the `SettingsHeader`, then `Logo` (always at the same child
-  index, so its node is kept), then the body: `SettingsBody` or the search's
+  index, so its node is kept) and, after it, the Christmas decorations of
+  the slot (`Festive.tsx`, below: `BarSnow` and `Lights` before the bar,
+  `LogoSnow` after the mark, each a sibling that leaves the nodes of the
+  bar and of `Logo` as they are), then the body: `SettingsBody` or the search's
   results or alert. How those enter is one state, `arrival`, written by
   whichever happened last: the search's view changing (`come-back` when a view
   returns while still fading out) or Settings opening or closing (`page-back`
@@ -504,6 +516,24 @@ a small store runs what it asks for, and the components only draw.
   `SettingsHeader` leave for it, so their layouts are as they were with the
   icon inside them. `App` draws `Logo` once, after the bar's slot whichever
   bar is in it, so React keeps its node when the view changes.
+  `Festive.tsx` (issue #204) draws the Christmas look, all of it
+  `aria-hidden`, `pointer-events-none` and absolutely placed, so no shared
+  size changes and the bar's and the footer's layouts are as they were:
+  `Lights`, a wire with three swags and nine bulbs at the top right of the
+  slot; `LogoSnow`, a snow cap over the mark's rim, a sibling of `Logo`;
+  `BarSnow`, an 8 px drift along the slot's bottom edge, shown only in the bar view
+  with Settings closed and fading in 150 ms as the results go and come
+  (`bar-snow`); `FooterSnow`, a 6 px drift along the footer's bottom edge;
+  and `Snowman`, 24 by 30 px, in the footer's spacer (`snowman-room`, a
+  container), hidden by an `@container (width < 32px)` rule so that it never
+  takes the room of the buttons and keys. The bar snow, the footer's snow and
+  the snowman belong to the bar and results views; the lights and the mark's
+  snow are in the slot, so Settings and the fatal screen keep them. `Lights`
+  is keyed by the search state's `session`, so each show mounts it anew and
+  plays the bulbs once: `data-play` for its first 700 ms (`LIGHTS_MS`) runs
+  `bulb-on` and `glow-on`, 200 ms per bulb, 50 ms apart (about 600 ms in
+  all), and the resting style is lit. `data-off` (the window is hidden) holds
+  the bulbs dim, so the next show does not begin from a lit frame.
   `SearchBar` is the 56 px bar: the place for the mark, the chips, and the input. The
   chips are a row of their own before the input, because spans drawn over an
   input lose the caret's place once they have padding: each is a 28 px
@@ -675,9 +705,12 @@ a small store runs what it asks for, and the components only draw.
     (`Notices`): they belong to no row. General has the hotkey, three rows
     for the window's keys (Open, Open folder, Copy path, each described
     "Backspace restores <default>.", issue #133; user decision 2026-12-13:
-    on General, under Hotkey), the theme and
+    on General, under Hotkey), the theme, Seasonal decorations (issue #204;
+    a switch, described "Christmas lights and snow from 22 to 28 December.",
+    applied when the page is left like the other switches, with no live
+    preview) and
     Start at login (only when the view says `installed`); its summary on the
-    main page reads "Hotkey, shortcuts, theme, start at login"; the automatic
+    main page reads "Hotkey, shortcuts, theme, decorations, start at login"; the automatic
     checks' row is described "A minute after start, then daily." only when
     `installed`, and has no description otherwise; Search & history
     has Results per search (1 to 200), Typo tolerance, Words in any order,
@@ -798,7 +831,15 @@ a small store runs what it asks for, and the components only draw.
   `--warning` (a desaturated amber: `rgba(122, 90, 30, 1)` light,
   `rgba(236, 196, 128, 1)` dark, for the text and icon of a warning),
   exposed to Tailwind as `text-warning`, and `--error-surface-strong` (the
-  danger button's hover).
+  danger button's hover). The Christmas look added `--snow`, `--snow-edge`,
+  `--wire`, the four bulb colours `--bulb-red`, `--bulb-gold`, `--bulb-green`
+  and `--bulb-blue`, and `--twig`, set for light and dark in the same four
+  blocks, and `--coal`, `--carrot` and `--scarf` once, since the snowman's
+  hat, nose and scarf are the same in both. `.festive` is `display: none`
+  unless `:root[data-season="christmas"]`. The lights (`.festive-lights`) use
+  `visibility` instead: displaying them again would restart the bulbs, so
+  turning the switch on, or leaving high contrast, in the middle of a show
+  shows them lit. Under `forced-colors: active` every decoration is hidden.
 - Motion (issue #69) is CSS in `theme.css`, with transitions for state that
   can change back and keyframes only for content that appears once (and,
   below, for the update arrow's hop and the busy marks). What is
@@ -868,6 +909,13 @@ a small store runs what it asks for, and the components only draw.
     swap would otherwise land in the frame where the pill's `translate`
     changes and it would jump. The pill transitions only `translate`, so its
     colour still changes at once.
+  - The Christmas look (issue #204) follows the same rule: the lights
+    come on once each time the window is shown and then stay still (`bulb-on`
+    and `glow-on`, each bulb from dim to lit in 200 ms ease-out, 50 ms after
+    the one before, set by `--i`; keyframes, since they play once per show
+    and rest lit), and the snow only lies, with nothing falling. The bar's snow
+    fades over 150 ms, like the window, as the results come or go
+    (`.bar-snow`, a transition: it can change back).
   - A busy button's `Spinner` is a 14 px ring turning once in 800 ms, linear
     (`spin`, an endless rotation: it shows that work is going on, not a
     state that changes back). A download's `ProgressBar` fills with the
@@ -877,7 +925,8 @@ a small store runs what it asks for, and the components only draw.
   - Reduced motion: the pages only fade (`fade-in`), the gear, the back
     arrow and the update arrow do not move, and the thumb and the pill jump; the progress width does not
     animate, and the spinner and the unknown-size bar do not move but pulse
-    in opacity only (`pulse`, 1200 ms, to 35 %).
+    in opacity only (`pulse`, 1200 ms, to 35 %); the bulbs do not play and
+    are simply lit.
 
 ## The search flow
 
