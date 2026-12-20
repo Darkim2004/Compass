@@ -38,7 +38,9 @@ fn app(id: &str) -> Item {
 }
 
 fn open(opened: &mut Opened, item: Item, query: Option<&str>, now: i64) {
-    opened.record(item, query, now).unwrap();
+    if opened.record(item, query, now) {
+        opened.save().unwrap();
+    }
 }
 
 fn weight(opened: &Opened, item: &Item, query: Option<&str>, now: i64) -> (f64, f64) {
@@ -331,7 +333,8 @@ fn a_failed_save_is_returned_and_memory_is_still_updated() {
     std::fs::create_dir_all(&temp.0).unwrap();
     std::fs::write(temp.0.join("Compass"), "a file").unwrap();
     let (mut opened, _) = Opened::load(temp.file(), NOW);
-    assert!(opened.record(app("aumid:x"), None, NOW).is_err());
+    assert!(opened.record(app("aumid:x"), None, NOW));
+    assert!(opened.save().is_err());
     assert!(!opened.snapshot().is_empty());
 }
 

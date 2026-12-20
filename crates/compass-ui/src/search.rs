@@ -1,11 +1,15 @@
 use crate::catalog::Catalog;
+use crate::frecency;
+use crate::opened::{self, Item, Snapshot, Weight};
 use crate::query_syntax::{self, Context, Plan};
 use compass_core::condition::code;
-use compass_core::{Condition, Entry, Scorer, SearchRequest, Severity};
+use compass_core::{
+    path_identity_key, Condition, Entry, Scorer, SearchRequest, Severity, CLASS_STEP, MIN_CLASS_GAP,
+};
 use compass_service::{Reply, Request, Unreachable};
 use serde::Serialize;
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -13,6 +17,18 @@ pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
 const START_MENU: &str = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs";
 
 const REPLY_DEADLINE: Duration = Duration::from_secs(2);
+
+const USE_WEIGHT: f64 = 150.0;
+const USE_MAX: i32 = 400;
+const PICK_WEIGHT: f64 = 3750.0;
+const PICK_MAX: i32 = 3 * CLASS_STEP;
+
+const _: () = assert!(USE_MAX < MIN_CLASS_GAP);
+
+const ALSO_BUDGET: usize = 1 << 20;
+// JSON escapes a character into at most six, so the rest of the request stays
+// well under the pipe's 4 MiB with the paths added.
+const ALSO_MAX_TEXT: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "Entry"))]
@@ -64,35 +80,109 @@ fn words(name: &str) -> impl Iterator<Item = &str> {
     words.into_iter()
 }
 
-pub fn merge(rows: Vec<Row>, catalog: &Catalog, scorer: &Scorer, limit: usize) -> Vec<Row> {
-    if catalog.apps.is_empty() {
+#[derive(Debug, Default)]
+pub struct Lifts(HashMap<Item, i32>);
+
+impl Lifts {
+    pub fn new(weights: &[Weight]) -> Self {
+        Self(
+            weights
+                .iter()
+                .map(|weight| (weight.item.identity(), lift(weight)))
+                .filter(|&(_, lift)| lift > 0)
+                .collect(),
+        )
+    }
+
+    fn of(&self, item: &Item) -> i32 {
+        self.0.get(item).copied().unwrap_or(0)
+    }
+
+    fn of_path(&self, path: &str) -> i32 {
+        self.of(&Item::Path(path_identity_key(path)))
+    }
+}
+
+fn lift(weight: &Weight) -> i32 {
+    let curve = |amount: f64, scale: f64, max: i32| ((scale * amount.ln_1p()) as i32).clamp(0, max);
+    curve(weight.uses, USE_WEIGHT, USE_MAX) + curve(weight.picks, PICK_WEIGHT, PICK_MAX)
+}
+
+fn also_paths(weights: &[Weight], lifts: &Lifts) -> Vec<String> {
+    let mut paths: Vec<(i32, &str)> = weights
+        .iter()
+        .filter_map(|weight| match &weight.item {
+            Item::Path(path) => Some((lifts.of_path(path), path.as_str())),
+            Item::App(_) => None,
+        })
+        .filter(|&(lift, _)| lift > 0)
+        .collect();
+    paths.sort_by_key(|&(lift, _)| Reverse(lift));
+    let mut budget = ALSO_BUDGET;
+    paths
+        .into_iter()
+        .filter(|(_, path)| {
+            let cost = serde_json::to_string(path).map_or(usize::MAX, |text| text.len() + 1);
+            let fits = cost <= budget;
+            if fits {
+                budget -= cost;
+            }
+            fits
+        })
+        .map(|(_, path)| path.to_owned())
+        .collect()
+}
+
+pub fn merge(
+    rows: Vec<Row>,
+    extras: Vec<Row>,
+    catalog: &Catalog,
+    scorer: &Scorer,
+    lifts: &Lifts,
+    limit: usize,
+) -> Vec<Row> {
+    if catalog.apps.is_empty() && lifts.0.is_empty() {
         return rows;
     }
+    let app_of = |row: &Row| {
+        if row.is_dir {
+            None
+        } else {
+            catalog.index_of(&row.path)
+        }
+    };
+    let score_of = |row: &Row| {
+        scorer.score(
+            &row.path,
+            &row.name,
+            row.is_dir,
+            row.attributes,
+            row.modified,
+        )
+    };
+    let mut seen: HashSet<String> = HashSet::new();
     // Never increasing, so the service's order is kept even where the time
     // of scoring moved a recency bonus by a point.
     let mut previous = i32::MAX;
-    let rows: Vec<(i32, Row, Option<usize>)> = rows
+    let mut rows: Vec<(i32, Row, Option<usize>)> = rows
         .into_iter()
         .map(|row| {
-            let score = scorer
-                .score(
-                    &row.path,
-                    &row.name,
-                    row.is_dir,
-                    row.attributes,
-                    row.modified,
-                )
-                .unwrap_or(previous)
-                .min(previous);
+            let score = score_of(&row).unwrap_or(previous).min(previous);
             previous = score;
-            let app = if row.is_dir {
-                None
-            } else {
-                catalog.index_of(&row.path)
-            };
+            seen.insert(path_identity_key(&row.path));
+            let app = app_of(&row);
             (score, row, app)
         })
         .collect();
+    for row in extras {
+        let Some(score) = score_of(&row) else {
+            continue;
+        };
+        if seen.insert(path_identity_key(&row.path)) {
+            let app = app_of(&row);
+            rows.push((score, row, app));
+        }
+    }
 
     let mut apps: HashMap<usize, i32> = HashMap::new();
     for (index, app) in catalog.apps.iter().enumerate() {
@@ -116,31 +206,36 @@ pub fn merge(rows: Vec<Row>, catalog: &Catalog, scorer: &Scorer, limit: usize) -
         }
     }
 
-    enum Item {
+    enum Shown {
         App(usize),
         Row(Row),
     }
     type Order = (Reverse<i32>, u8, usize, usize);
-    let mut items: Vec<(Order, Item)> = apps
+    let mut shown: Vec<(Order, Shown)> = apps
         .iter()
         .map(|(&index, &score)| {
-            let length = catalog.apps[index].name.chars().count();
-            ((Reverse(score), 0, length, index), Item::App(index))
+            let app = &catalog.apps[index];
+            let score = score.saturating_add(lifts.of(&Item::App(app.id.clone())));
+            let length = app.name.chars().count();
+            ((Reverse(score), 0, length, index), Shown::App(index))
         })
         .collect();
-    items.extend(
+    shown.extend(
         rows.into_iter()
             .enumerate()
             .filter(|(_, (_, _, app))| app.is_none_or(|index| !apps.contains_key(&index)))
-            .map(|(order, (score, row, _))| ((Reverse(score), 1, order, 0), Item::Row(row))),
+            .map(|(order, (score, row, _))| {
+                let score = score.saturating_add(lifts.of_path(&row.path));
+                ((Reverse(score), 1, order, 0), Shown::Row(row))
+            }),
     );
-    items.sort_by_key(|(order, _)| *order);
-    items
+    shown.sort_by_key(|(order, _)| *order);
+    shown
         .into_iter()
         .take(limit)
-        .map(|(_, item)| match item {
-            Item::Row(row) => row,
-            Item::App(index) => {
+        .map(|(_, shown)| match shown {
+            Shown::Row(row) => row,
+            Shown::App(index) => {
                 let app = &catalog.apps[index];
                 Row {
                     path: format!("{APPS_FOLDER}{}", app.launch_name),
@@ -273,6 +368,12 @@ impl LiveOptions {
         *generation += 1;
         Some(*generation)
     }
+
+    pub fn refresh(&self) -> u64 {
+        let mut current = self.current.lock().unwrap_or_else(|lock| lock.into_inner());
+        current.1 += 1;
+        current.1
+    }
 }
 
 pub fn home() -> Option<String> {
@@ -317,19 +418,32 @@ pub(crate) fn run(
     settled: bool,
     options: Options,
     catalog: &Catalog,
+    opened: &Snapshot,
     service: &mut ServiceLog,
 ) -> Outcome {
     let home = home();
     let parsed = query_syntax::parse(text, &options.context(home.as_deref()), settled);
-    let (request, apps, notes) = match plan(parsed) {
+    let (mut request, apps, notes) = match plan(parsed) {
         Ok(planned) => planned,
         Err(outcome) => return outcome,
     };
     let limit = options.limit;
-    let scorer = if apps {
+    let weights = opened.weights(request.query.as_deref(), frecency::unix_now());
+    let lifts = Lifts::new(&weights);
+    let scorer = if apps || !lifts.0.is_empty() {
         Scorer::new(&request).ok()
     } else {
         None
+    };
+    if scorer.is_some() && text.len() <= ALSO_MAX_TEXT {
+        request.also = also_paths(&weights, &lifts);
+    }
+    let shown_catalog;
+    let catalog = if apps {
+        catalog
+    } else {
+        shown_catalog = Catalog::default();
+        &shown_catalog
     };
     let request = Request::Search(Box::new(request));
     let reply = compass_service::request_with_timeout(request, REPLY_DEADLINE);
@@ -339,9 +453,10 @@ pub(crate) fn run(
             let mut conditions = response.conditions();
             conditions.extend(notes);
             let rows = response.entries.into_iter().map(Row::from).collect();
+            let extras = response.also.into_iter().map(Row::from).collect();
             Outcome::Ok {
                 entries: match &scorer {
-                    Some(scorer) => merge(rows, catalog, scorer, limit),
+                    Some(scorer) => merge(rows, extras, catalog, scorer, &lifts, limit),
                     None => rows,
                 },
                 complete: response.complete,
@@ -488,6 +603,7 @@ impl Searcher {
     pub fn start(
         options: Arc<LiveOptions>,
         catalog: impl Fn() -> Arc<Catalog> + Send + 'static,
+        opened: Arc<opened::Shared>,
         deliver: impl Fn(Answer) + Send + 'static,
     ) -> std::io::Result<Self> {
         let mut service = ServiceLog::default();
@@ -495,10 +611,18 @@ impl Searcher {
             move |job| match job {
                 Job::Search { seq, text, settled } => {
                     let (options, generation) = options.get();
+                    let outcome = run(
+                        &text,
+                        settled,
+                        options,
+                        &catalog(),
+                        &opened.current(),
+                        &mut service,
+                    );
                     Answer::Search(SearchReply {
                         seq,
                         generation,
-                        outcome: run(&text, settled, options, &catalog(), &mut service),
+                        outcome,
                     })
                 }
                 Job::Probe { seq } => Answer::Service(probe(seq, &mut service)),

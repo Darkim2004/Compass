@@ -1,4 +1,4 @@
-use super::commands::Bar;
+use super::commands;
 use super::preferences::{on_hotkey, parse_shortcut, HotkeyGate, SettingsWorker, TrayItems};
 use super::window::{hide_window, show};
 use super::{notify, probe, SettingsFile};
@@ -91,8 +91,11 @@ pub(super) fn tray(
             "show" => show(app),
             "settings" => open_settings(app),
             "clear_history" => {
-                // A failure is logged; the tray has nowhere to show it.
-                let _ = app.state::<Bar>().clear_history();
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    // A failure is logged; the tray has nowhere to show it.
+                    let _ = commands::clear_history(&app);
+                });
             }
             "update" => Updates::choose(app),
             "quit" => app.exit(0),

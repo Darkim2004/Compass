@@ -255,6 +255,7 @@ fn live_results_on_this_machine() {
             false,
             OPTIONS,
             &Catalog::default(),
+            &Default::default(),
             &mut Default::default(),
         ) {
             for (rank, row) in entries.iter().enumerate().take(6) {
@@ -267,7 +268,14 @@ fn live_results_on_this_machine() {
             }
         }
         println!("== {query}");
-        match crate::search::run(query, false, OPTIONS, &catalog, &mut Default::default()) {
+        match crate::search::run(
+            query,
+            false,
+            OPTIONS,
+            &catalog,
+            &Default::default(),
+            &mut Default::default(),
+        ) {
             crate::search::Outcome::Ok { entries, .. } => {
                 for (rank, row) in entries.iter().enumerate() {
                     if row.app {

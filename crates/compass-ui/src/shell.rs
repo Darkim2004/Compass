@@ -210,7 +210,9 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         file: file_problem,
         ..Start::default()
     };
-    let (bar, history_problem) = Bar::start(Arc::clone(&options), settings.history);
+    let opened = Arc::new(crate::opened::Shared::default());
+    let (bar, history_problem) =
+        Bar::start(Arc::clone(&options), Arc::clone(&opened), settings.history);
     app.manage(bar);
     if let Some(problem) = history_problem {
         compass_log::warn(&problem);
@@ -237,6 +239,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
                 .map(CatalogHandle::current)
                 .unwrap_or_default()
         },
+        opened,
         move |answer| {
             let _ = match answer {
                 Answer::Search(reply) => page.emit("compass://results", reply),

@@ -1,4 +1,4 @@
-use super::commands::Bar;
+use super::commands::{self, refresh_searches, Bar};
 use super::tray::{autostart, open_settings, open_settings_path};
 use super::window::toggle;
 use super::{notify, probe, Appearance, SettingsFile};
@@ -201,6 +201,7 @@ impl Host for ShellHost {
             Field::Autostart => autostart(settings.autostart)?,
             Field::History => {
                 warning = self.app.state::<Bar>().set_history(settings.history);
+                refresh_searches(&self.app);
                 let _ = self
                     .app
                     .state::<TrayItems>()
@@ -613,7 +614,7 @@ pub(super) async fn settings_set_hotkey(
 
 #[tauri::command]
 pub(super) async fn clear_history(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<Bar>().clear_history())
+    tauri::async_runtime::spawn_blocking(move || commands::clear_history(&app))
         .await
         .map_err(|error| error.to_string())?
 }
