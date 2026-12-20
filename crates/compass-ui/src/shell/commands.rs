@@ -1,7 +1,7 @@
 use super::window::hide_window;
-use super::Appearance;
 use crate::actions;
 use crate::answer;
+use crate::appearance::{Appearance, Look};
 use crate::catalog::discover::CatalogHandle;
 use crate::completion::{self, Sources};
 use crate::folders::Folders;
@@ -422,8 +422,10 @@ fn app_program(window: &WebviewWindow, path: &str) -> AppProgram {
 }
 
 #[tauri::command]
-pub(super) fn appearance(appearance: tauri::State<'_, Mutex<Appearance>>) -> Appearance {
-    *appearance.lock().unwrap_or_else(|lock| lock.into_inner())
+pub(super) fn appearance(look: tauri::State<'_, Mutex<Look>>) -> Appearance {
+    look.lock()
+        .unwrap_or_else(|lock| lock.into_inner())
+        .current()
 }
 
 #[cfg(test)]

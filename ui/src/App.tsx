@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { AlertView } from './components/AlertView'
+import { BarSnow, Lights, LogoSnow } from './components/Festive'
 import { Footer } from './components/Footer'
 import { Notices, StaleCaption, staleCaption } from './components/Notices'
 import { LIST_ID, ResultList } from './components/ResultList'
@@ -74,11 +75,13 @@ const footerActions = {
   copyPath: () => dispatch({ type: 'copyPath' }),
 }
 
-function applyAppearance({ theme, backdrop }: Appearance) {
+function applyAppearance({ theme, backdrop, season }: Appearance) {
   const root = document.documentElement
   root.classList.add('theme-swap')
   if (theme) root.dataset.theme = theme
   else delete root.dataset.theme
+  if (season) root.dataset.season = season
+  else delete root.dataset.season
   root.classList.toggle('no-backdrop', !backdrop)
   void root.offsetHeight
   requestAnimationFrame(() => root.classList.remove('theme-swap'))
@@ -278,6 +281,8 @@ export default function App() {
   return (
     <div className="flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)">
       <div className="relative shrink-0">
+        <BarSnow shown={windowView === 'bar' && !settingsOpen} />
+        <Lights key={state.session} lit={state.visible} />
         {settings.page !== null ? (
           <SettingsHeader page={settings.page} send={sendSettings} />
         ) : (
@@ -295,6 +300,7 @@ export default function App() {
           />
         )}
         <Logo />
+        <LogoSnow />
       </div>
       {settingsOpen ? (
         <SettingsBody state={settings} send={sendSettings} service={state.service} />

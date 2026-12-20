@@ -38,6 +38,7 @@ import type { Settings, SettingsView, UpdateStatus, WindowKeys } from '../src/ty
 const SETTINGS: Settings = {
   hotkey: 'Alt+Space',
   theme: 'system',
+  seasonal: true,
   limit: 50,
   autostart: true,
   fuzzy: true,
@@ -613,6 +614,15 @@ await scenario('a currency conversion that is not saved flags the Search page', 
   assert.deepEqual(rowFeedback(d.state, 'currency'), [{ tone: 'error', message: 'Not saved yet' }])
   assert.equal(categoryError(d.state, 'search'), true)
   assert.equal(categoryError(d.state, 'general'), false)
+})
+
+await scenario('seasonal decorations not saved flag the General page', () => {
+  const d = new Driver()
+  d.opened(4)
+  d.send({ type: 'view', view: { ...view(4, 2, { seasonal: false }), unsaved: ['seasonal'] } })
+  assert.deepEqual(rowFeedback(d.state, 'seasonal'), [{ tone: 'error', message: 'Not saved yet' }])
+  assert.equal(categoryError(d.state, 'general'), true)
+  assert.equal(categoryError(d.state, 'search'), false)
 })
 
 await scenario('a refused combination alone flags nothing: it is said on the page that tried it', () => {

@@ -4,6 +4,8 @@
 mod actions;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod answer;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod appearance;
 #[cfg(all(test, windows))]
 mod bindings;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -36,6 +38,8 @@ mod rates;
 mod resize;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod search;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod season;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
 #[cfg(windows)]

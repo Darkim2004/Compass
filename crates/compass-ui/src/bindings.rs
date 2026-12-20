@@ -1,6 +1,8 @@
 use crate::answer::Answer;
+use crate::appearance::Appearance;
 use crate::query_syntax::{FlagView, View};
 use crate::search::{Row, SearchReply, ServiceReply};
+use crate::season::Season;
 use crate::settings::editor::{
     FieldNote, RecordAnswer, RecordedHotkey, View as SettingsView, WindowKey, WindowKeys,
 };
@@ -18,7 +20,7 @@ const HEADER: &str = "\
 
 pub fn render() -> String {
     let config = Config::new().with_large_int("number");
-    let [appearance, window_view, update_status, update_snapshot, check_outcome] =
+    let [window_view, update_status, update_snapshot, check_outcome] =
         crate::shell::payload_declarations(&config);
     let declarations = [
         Severity::decl(&config),
@@ -30,7 +32,8 @@ pub fn render() -> String {
         Answer::decl(&config),
         View::decl(&config),
         ForcedTheme::decl(&config),
-        appearance,
+        Season::decl(&config),
+        Appearance::decl(&config),
         window_view,
         Theme::decl(&config),
         Settings::decl(&config),

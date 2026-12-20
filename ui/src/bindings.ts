@@ -19,17 +19,19 @@ export type ParseView = { flags: Array<FlagView>, notes: Array<Condition>, compl
 
 export type ForcedTheme = "light" | "dark";
 
-export type Appearance = { theme: ForcedTheme | null, backdrop: boolean, };
+export type Season = "christmas";
+
+export type Appearance = { seq: number, theme: ForcedTheme | null, backdrop: boolean, season: Season | null, };
 
 export type WindowView = "bar" | "results" | "settings" | "alert";
 
 export type Theme = "system" | "light" | "dark";
 
-export type Settings = { hotkey: string, theme: Theme, limit: number, autostart: boolean, fuzzy: boolean, multi_word: boolean, currency: boolean, history: boolean, updates: boolean, open_key: string, open_folder_key: string, copy_path_key: string, };
+export type Settings = { hotkey: string, theme: Theme, seasonal: boolean, limit: number, autostart: boolean, fuzzy: boolean, multi_word: boolean, currency: boolean, history: boolean, updates: boolean, open_key: string, open_folder_key: string, copy_path_key: string, };
 
-export type Field = "hotkey" | "theme" | "limit" | "autostart" | "fuzzy" | "multi_word" | "currency" | "history" | "updates" | "open_key" | "open_folder_key" | "copy_path_key";
+export type Field = "hotkey" | "theme" | "seasonal" | "limit" | "autostart" | "fuzzy" | "multi_word" | "currency" | "history" | "updates" | "open_key" | "open_folder_key" | "copy_path_key";
 
-export type Edit = { "field": "theme", "value": Theme } | { "field": "limit", "value": number } | { "field": "autostart", "value": boolean } | { "field": "fuzzy", "value": boolean } | { "field": "multi_word", "value": boolean } | { "field": "currency", "value": boolean } | { "field": "history", "value": boolean } | { "field": "updates", "value": boolean } | { "field": "open_key", "value": string } | { "field": "open_folder_key", "value": string } | { "field": "copy_path_key", "value": string };
+export type Edit = { "field": "theme", "value": Theme } | { "field": "seasonal", "value": boolean } | { "field": "limit", "value": number } | { "field": "autostart", "value": boolean } | { "field": "fuzzy", "value": boolean } | { "field": "multi_word", "value": boolean } | { "field": "currency", "value": boolean } | { "field": "history", "value": boolean } | { "field": "updates", "value": boolean } | { "field": "open_key", "value": string } | { "field": "open_folder_key", "value": string } | { "field": "copy_path_key", "value": string };
 
 export type FieldNote = { field: Field, message: string, };
 

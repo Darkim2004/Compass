@@ -1,3 +1,4 @@
+use super::change_look;
 use super::preferences::{HotkeyGate, SettingsWorker};
 use crate::catalog::discover::CatalogHandle;
 use crate::fade;
@@ -116,6 +117,7 @@ pub(super) fn show(app: &AppHandle) {
     if let Some(fade) = fade {
         fade::start(app, fade);
     }
+    change_look(app, |look, today| look.refresh(today));
     let _ = window.emit("compass://shown", ());
     if let Some(worker) = app.try_state::<SettingsWorker>() {
         worker.shown();

@@ -13,8 +13,9 @@ pub const SYSTEM_CHORDS: [&str; 4] = [
     "Win+Alt+Shift+Space",
 ];
 
-const APPLIED_FIELDS: [Field; 11] = [
+const APPLIED_FIELDS: [Field; 12] = [
     Field::Theme,
+    Field::Seasonal,
     Field::Limit,
     Field::Autostart,
     Field::Fuzzy,
@@ -871,6 +872,7 @@ fn same(field: Field, left: &Settings, right: &Settings) -> bool {
     match field {
         Field::Hotkey => left.hotkey == right.hotkey,
         Field::Theme => left.theme == right.theme,
+        Field::Seasonal => left.seasonal == right.seasonal,
         Field::Limit => left.limit == right.limit,
         Field::Autostart => left.autostart == right.autostart,
         Field::Fuzzy => left.fuzzy == right.fuzzy,
@@ -888,6 +890,7 @@ fn copy(field: Field, from: &Settings, to: &mut Settings) {
     match field {
         Field::Hotkey => to.hotkey = from.hotkey.clone(),
         Field::Theme => to.theme = from.theme,
+        Field::Seasonal => to.seasonal = from.seasonal,
         Field::Limit => to.limit = from.limit,
         Field::Autostart => to.autostart = from.autostart,
         Field::Fuzzy => to.fuzzy = from.fuzzy,

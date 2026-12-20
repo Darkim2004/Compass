@@ -1,7 +1,7 @@
 use super::commands::{self, refresh_searches, Bar};
 use super::tray::{autostart, open_settings, open_settings_path};
 use super::window::toggle;
-use super::{notify, probe, Appearance, SettingsFile};
+use super::{change_look, notify, probe, SettingsFile};
 use crate::actions;
 use crate::catalog::watch::{self, Timing, Watched};
 use crate::rates::CurrencyRates;
@@ -153,18 +153,12 @@ impl ShellHost {
         let Some(window) = self.app.get_webview_window("main") else {
             return;
         };
-        let appearance = {
-            let state = self.app.state::<Mutex<Appearance>>();
-            let mut appearance = state.lock().unwrap_or_else(|lock| lock.into_inner());
-            appearance.theme = theme.forced();
-            *appearance
-        };
         let _ = window.set_theme(match theme {
             Theme::System => None,
             Theme::Light => Some(tauri::Theme::Light),
             Theme::Dark => Some(tauri::Theme::Dark),
         });
-        let _ = window.emit("compass://appearance", appearance);
+        change_look(&self.app, |look, _| look.set_theme(theme.forced()));
     }
 
     fn update_options(&self, change: impl FnOnce(&mut crate::search::Options)) {
@@ -194,6 +188,9 @@ impl Host for ShellHost {
         match field {
             Field::Hotkey => {}
             Field::Theme => self.set_theme(settings.theme),
+            Field::Seasonal => change_look(&self.app, |look, today| {
+                look.set_seasonal(settings.seasonal, today)
+            }),
             Field::Limit => self.update_options(|options| options.limit = settings.limit),
             Field::Fuzzy => self.update_options(|options| options.fuzzy = settings.fuzzy),
             Field::MultiWord => {
