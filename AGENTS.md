@@ -305,8 +305,9 @@ User decisions (2026-11-24):
   `also`, which the service checks against the request; the launcher reads
   nothing from disk for them. An empty box shows only the bar.
 - Calculations and conversions (issue #24, user decisions 2026-12-20): an
-  answer is shown as a ghost after the text, the file search runs as typed
-  and the Open key opens the row; text ending in `=` with an answer is a
+  answer is shown as a ghost after the text wherever the caret is (a
+  completion still needs the caret at the end), the file search runs as
+  typed and the Open key opens the row; text ending in `=` with an answer is a
   calculation alone (no search) whose Open key copies the answer, and Tab
   replaces the text with it. A decimal separator is the one the numbers used,
   else the Windows region's. The fatal screen still wins, a calculation

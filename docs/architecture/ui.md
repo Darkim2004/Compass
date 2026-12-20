@@ -94,8 +94,9 @@ a small store runs what it asks for, and the components only draw.
     matches" row.
   - Answers (issue #24): the parse's `answer` (computed in Rust, never on the
     page; only for a text with no flags, so it never meets a completion) is
-    shown as the ghost, under the completion's guards (`ghost`: no parse
-    pending, caret at the end of the text).
+    shown as the ghost while no parse is pending, wherever the caret is: it
+    follows the whole text. The completion alone also needs the caret at
+    the end, since it completes the word there (user decision 2026-12-20).
     `shownAnswer` is the answer while its ghost is visible, so Tab and the
     input's description act only on what the user sees; `tab` replaces the
     text with the answer's value, which lets a calculation go on. The file
