@@ -13,7 +13,9 @@ export type ServiceProbe = { seq: number, } & ({ "state": "ok" } | { "state": "d
 
 export type FlagView = { start: number, end: number, chip: string, finished: boolean, draft: boolean, problem: string | null, };
 
-export type ParseView = { flags: Array<FlagView>, notes: Array<Condition>, completion: string | null, } & ({ "status": "search", key: string, } | { "status": "nothing" } | { "status": "no_match" } | { "status": "invalid", message: string, });
+export type Answer = { value: string, ghost: string, };
+
+export type ParseView = { flags: Array<FlagView>, notes: Array<Condition>, completion: string | null, answer: Answer | null, } & ({ "status": "search", key: string, } | { "status": "nothing" } | { "status": "no_match" } | { "status": "invalid", message: string, });
 
 export type ForcedTheme = "light" | "dark";
 

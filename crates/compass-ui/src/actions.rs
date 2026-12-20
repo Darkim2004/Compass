@@ -95,13 +95,13 @@ pub fn reveal(path: &str) -> Result<()> {
         .map_err(|error| because(&context, &error))
 }
 
-pub fn copy_path(path: &str) -> Result<()> {
-    let context = format!("Cannot copy {path} to the clipboard");
-    let Some(text) = clipboard_text(path) else {
-        bail!("{context}: the path contains a NUL character.");
+pub fn copy_text(text: &str) -> Result<()> {
+    let context = format!("Cannot copy {text} to the clipboard");
+    let Some(wide_text) = clipboard_text(text) else {
+        bail!("{context}: it contains a NUL character.");
     };
     // Built before the clipboard is emptied, so a failure keeps what the user had on it.
-    let memory = GlobalText::new(&text).map_err(|error| because(&context, &error))?;
+    let memory = GlobalText::new(&wide_text).map_err(|error| because(&context, &error))?;
     let _clipboard = Clipboard::open().map_err(|error| {
         if error.code() == HRESULT::from_win32(ERROR_ACCESS_DENIED.0) {
             anyhow!("{context}: another program is using the clipboard.")
@@ -298,8 +298,8 @@ fn working_directory(path: &str) -> Option<&Path> {
     Path::new(path).parent()
 }
 
-fn clipboard_text(path: &str) -> Option<Vec<u16>> {
-    (!path.contains('\0')).then(|| wide(path))
+fn clipboard_text(text: &str) -> Option<Vec<u16>> {
+    (!text.contains('\0')).then(|| wide(text))
 }
 
 fn wide(text: &str) -> Vec<u16> {

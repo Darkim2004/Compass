@@ -2,8 +2,12 @@
 
 #[cfg(windows)]
 mod actions;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod answer;
 #[cfg(all(test, windows))]
 mod bindings;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod calc;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod catalog;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -34,6 +38,8 @@ mod settings;
 mod shell;
 #[cfg(windows)]
 mod shell_icon;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod units;
 #[cfg(windows)]
 mod update;
 

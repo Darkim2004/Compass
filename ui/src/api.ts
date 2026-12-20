@@ -152,6 +152,10 @@ export function copyPath(path: string, query: string | null): Promise<void> {
   return call<void>('copy_path', { path, query })
 }
 
+export function copyAnswer(value: string): Promise<void> {
+  return call<void>('copy_answer', { value })
+}
+
 export interface Handlers {
   appearance: (appearance: Appearance) => void
   shown: () => void

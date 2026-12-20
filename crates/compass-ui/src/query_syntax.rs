@@ -1,3 +1,4 @@
+use crate::answer::Answer;
 use crate::search::is_file_search;
 use chrono::NaiveDate;
 use compass_core::condition::code;
@@ -660,6 +661,7 @@ pub struct View {
     pub flags: Vec<FlagView>,
     pub notes: Vec<Condition>,
     pub completion: Option<String>,
+    pub answer: Option<Answer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -684,9 +686,17 @@ pub struct FlagView {
 }
 
 impl View {
-    pub fn new(text: &str, parsed: Parsed, completion: Option<String>) -> Self {
+    pub fn new(
+        text: &str,
+        parsed: Parsed,
+        completion: Option<String>,
+        answer: Option<Answer>,
+    ) -> Self {
         let utf16 = |at: usize| text[..at].encode_utf16().count();
+        let answer = answer.filter(|_| parsed.flags.is_empty());
+        let alone = answer.as_ref().is_some_and(|answer| answer.alone);
         let plan = match parsed.plan {
+            _ if alone => ViewPlan::Nothing,
             Plan::Nothing => ViewPlan::Nothing,
             Plan::NoMatch => ViewPlan::NoMatch,
             Plan::Invalid(message) => ViewPlan::Invalid { message },
@@ -711,6 +721,7 @@ impl View {
             flags,
             notes: parsed.notes,
             completion,
+            answer,
         }
     }
 }

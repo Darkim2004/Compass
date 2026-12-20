@@ -1,6 +1,7 @@
 use super::window::hide_window;
 use super::Appearance;
 use crate::actions;
+use crate::answer;
 use crate::catalog::discover::CatalogHandle;
 use crate::completion::{self, Sources};
 use crate::folders::Folders;
@@ -271,7 +272,20 @@ pub(super) async fn parse(
     let context = bar.options.get().0.context(bar.home.as_deref());
     let parsed = query_syntax::parse(&text, &context, settled);
     let completion = completion::complete(&text, bar.home.as_deref(), bar.inner());
-    Ok(View::new(&text, parsed, completion))
+    let answer = answer::answer(&text, answer::region_decimal());
+    Ok(View::new(&text, parsed, completion, answer))
+}
+
+#[tauri::command]
+pub(super) async fn copy_answer(value: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || actions::copy_text(&value))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| {
+            let message = format!("{error:#}");
+            compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
+            message
+        })
 }
 
 struct Act {
@@ -367,7 +381,7 @@ pub(super) async fn copy_path(
         _ => path,
     };
     let act_on = Act {
-        action: actions::copy_path,
+        action: actions::copy_text,
         path,
         row,
         query,

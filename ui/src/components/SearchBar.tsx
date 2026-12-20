@@ -13,6 +13,7 @@ interface SearchBarProps {
   chips: readonly string[]
   onRemoveChip: (index: number) => void
   ghost: string | null
+  answer: string | null
   activeDescendant: string | undefined
   controls: string | undefined
   windowKeys: WindowKeys | null
@@ -77,12 +78,19 @@ function useCollapsedChips(chips: readonly string[]) {
   return { bar, copy, hidden }
 }
 
-function inputHint(chips: readonly string[], hidden: number, value: string, ghost: string | null): string {
+function inputHint(
+  chips: readonly string[],
+  hidden: number,
+  value: string,
+  ghost: string | null,
+  answer: string | null,
+): string {
   const parts: string[] = []
   if (chips.length > 0) parts.push(`Filters: ${chips.join(', ')}.`)
   if (hidden > 0) parts.push(`${hidden} more are listed under +${hidden}.`)
   if (chips.length > 0) parts.push('Left arrow at the start moves to the filters.')
-  if (ghost !== null) parts.push(`Tab completes ${(value.split(/\s/).pop() ?? '') + ghost.trimEnd()}.`)
+  if (answer !== null) parts.push(`Tab puts ${answer} in the box.`)
+  else if (ghost !== null) parts.push(`Tab completes ${(value.split(/\s/).pop() ?? '') + ghost.trimEnd()}.`)
   return parts.join(' ')
 }
 
@@ -117,6 +125,7 @@ export function SearchBar({
   chips,
   onRemoveChip,
   ghost,
+  answer,
   activeDescendant,
   controls,
   windowKeys,
@@ -124,7 +133,7 @@ export function SearchBar({
 }: SearchBarProps) {
   const collapsed = useCollapsedChips(chips)
   const fade = useEdgeFade(`${chips.length}:${collapsed.hidden}`)
-  const hint = inputHint(chips, collapsed.hidden, value, ghost)
+  const hint = inputHint(chips, collapsed.hidden, value, ghost, answer)
   const older = chips.slice(0, collapsed.hidden)
   const more = useRef<HTMLButtonElement>(null)
   const input = useRef<HTMLInputElement | null>(null)

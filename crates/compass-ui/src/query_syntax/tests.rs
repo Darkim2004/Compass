@@ -1,4 +1,5 @@
 use super::*;
+use crate::answer::answer;
 
 const HOME: &str = "C:\\Users\\A";
 
@@ -542,7 +543,7 @@ fn the_end_of_the_text_is_completed_as_a_name_or_a_value() {
 
 #[test]
 fn the_page_gets_utf16_spans_and_a_key_per_request() {
-    let view = |text: &str| View::new(text, parsed(text), None);
+    let view = |text: &str| View::new(text, parsed(text), None, None);
     let text = "caf\u{e9} \u{1f600} :type pdf";
     let shown = view(text);
     assert_eq!((shown.flags[0].start, shown.flags[0].end), (8, 17));
@@ -571,6 +572,28 @@ fn the_page_gets_utf16_spans_and_a_key_per_request() {
             }],
             "notes": [],
             "completion": null,
+            "answer": null,
         })
+    );
+}
+
+#[test]
+fn an_answer_alone_plans_no_search_and_flags_drop_it() {
+    let view = |text: &str| View::new(text, parsed(text), None, answer(text, '.'));
+    let beside = view("2*21");
+    assert!(matches!(beside.plan, ViewPlan::Search { .. }));
+    assert_eq!(beside.answer.unwrap().ghost, " = 42");
+    let alone = view("2*21=");
+    assert_eq!(alone.plan, ViewPlan::Nothing);
+    assert_eq!(alone.answer.unwrap().value, "42");
+    assert!(matches!(view("checksum=").plan, ViewPlan::Search { .. }));
+    for text in ["2*21 :kind file", "2*21= :kind file", "2*21 :", "2*21= :ty"] {
+        let flagged = view(text);
+        assert_eq!(flagged.answer, None, "{text}");
+        assert_ne!(flagged.plan, ViewPlan::Nothing, "{text}");
+    }
+    assert_eq!(
+        serde_json::to_value(view("2*21=")).unwrap()["answer"],
+        serde_json::json!({ "value": "42", "ghost": " 42" })
     );
 }

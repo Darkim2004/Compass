@@ -16,6 +16,7 @@ import {
   rowsAreCurrent,
   selectedEntry,
   SETTLE_MS,
+  shownAnswer,
   settleDelay,
   step,
   viewOf,
@@ -50,8 +51,8 @@ const HOST_FAILED: Body = { status: 'failed', message: 'x' }
 function plainParse(full: string): ParseView {
   const key = full.trim()
   return key === ''
-    ? { status: 'nothing', flags: [], notes: [], completion: null }
-    : { status: 'search', key, flags: [], notes: [], completion: null }
+    ? { status: 'nothing', flags: [], notes: [], completion: null, answer: null }
+    : { status: 'search', key, flags: [], notes: [], completion: null, answer: null }
 }
 
 function flagIn(full: string, flag: string, options: Partial<FlagView> = {}): FlagView {
@@ -625,7 +626,7 @@ scenario('down with a query that sends nothing: the probe keeps checking', () =>
   d.send({ type: 'gate', session: d.state.session })
   d.send({ type: 'retry' })
   d.send(down(d.state.lastProbe))
-  d.type('a :size >1XB', () => ({ status: 'invalid', message: 'bad size', flags: [], notes: [], completion: null }))
+  d.type('a :size >1XB', () => ({ status: 'invalid', message: 'bad size', flags: [], notes: [], completion: null, answer: null }))
   assert.equal(viewOf(d.state), 'alert')
   assert.equal(wantsProbe(d.state), true)
 })
@@ -908,8 +909,8 @@ function flagParse(
     key = key.split(/\s+/).filter(Boolean).sort().join(' ')
     const plan: ParseView =
       key === ''
-        ? { status: 'nothing', flags: [], notes: [], completion: null }
-        : { status: 'search', key, flags: [], notes: [], completion: null }
+        ? { status: 'nothing', flags: [], notes: [], completion: null, answer: null }
+        : { status: 'search', key, flags: [], notes: [], completion: null, answer: null }
     return { ...plan, flags: found, completion }
   }
 }
@@ -967,6 +968,7 @@ scenario('an invalid value is an error row over stale rows, an empty intersectio
     flags: [],
     notes: [],
     completion: null,
+    answer: null,
   })
   const before = d.state.lastSeq
   assert.deepEqual(searches(d.type('a :size >1XB ', invalid)), [])
@@ -983,6 +985,7 @@ scenario('an invalid value is an error row over stale rows, an empty intersectio
     flags: [],
     notes: [{ severity: 'info', code: 'query.extensions_excluded', message: note, count: 1 }],
     completion: null,
+    answer: null,
   })
   assert.deepEqual(searches(d.type('a :kind image :type pdf', noMatch)), [])
   assert.deepEqual(d.paths, [])
@@ -1022,6 +1025,7 @@ scenario('a draft with a problem settles after the pause, then shows it', () => 
     flags: [],
     notes: [],
     completion: null,
+    answer: null,
   }))
   assert.deepEqual(notices(d.state), [{ kind: 'error', message: ':modified >=2026-: invalid date' }])
   assert.equal(settleDelay(d.state), null, 'settled once')
@@ -1100,6 +1104,148 @@ scenario('an action names the text of the search its row came from', () => {
   d.ok(d.seq, A)
   const action = actionOf(d.send({ type: 'enter' }), 'open')
   assert.equal(action.query, 'report :type pdf')
+})
+
+const ANSWERS: Readonly<Record<string, string>> = { '2*21': '42', '3*21': '63' }
+
+function calcParse(full: string): ParseView {
+  const trimmed = full.trim()
+  const alone = trimmed.endsWith('=')
+  const value = ANSWERS[alone ? trimmed.slice(0, -1).trim() : trimmed]
+  if (value === undefined) return plainParse(full)
+  if (!alone) return { ...plainParse(full), answer: { value, ghost: ` = ${value}` } }
+  return { status: 'nothing', flags: [], notes: [], completion: null, answer: { value, ghost: ` ${value}` } }
+}
+
+const copies = (effects: Effect[]) => effects.filter((e) => e.type === 'copyAnswer').map((e) => ('value' in e ? e.value : ''))
+
+function copyOf(effects: Effect[]): number {
+  const copy = effects.find((e) => e.type === 'copyAnswer')
+  if (copy === undefined || copy.type !== 'copyAnswer') throw new Error('expected a copy of the answer')
+  return copy.epoch
+}
+
+scenario('an answer shows beside the search, and Tab puts it in the box', () => {
+  const d = new Driver()
+  assert.equal(searches(d.type('2*21', calcParse)).length, 1, 'the text is searched as typed')
+  assert.equal(ghost(d.state), ' = 42')
+  assert.equal(shownAnswer(d.state)?.value, '42')
+  d.ok(d.seq, A)
+  assert.equal(announcement(d.state), '= 42 3 results')
+  assert.deepEqual(opens(d.send({ type: 'enter' })), [A[0]], 'the Open key still opens the row')
+  d.type('2*21', calcParse, 2)
+  assert.equal(ghost(d.state), null, 'only with the caret at the end')
+  assert.equal(shownAnswer(d.state), null)
+  d.send({ type: 'tab' })
+  assert.equal(d.state.text, '2*21', 'Tab does not replace an answer it does not show')
+  d.type('2*21', calcParse)
+  const caret = d.state.signals.caret
+  const effects = d.send({ type: 'tab' })
+  assert.equal(d.state.text, '42')
+  assert.equal(d.state.signals.caret, caret + 1, 'the caret goes to the end')
+  assert.deepEqual(effects, [{ type: 'parse', text: '42', seq: d.state.lastParse, settled: false }])
+})
+
+scenario('a calculation alone searches nothing and the Open key copies its answer', () => {
+  const d = new Driver()
+  d.send({ type: 'shown' })
+  assert.equal(searches(d.type('2*21=', calcParse)).length, 0)
+  assert.equal(viewOf(d.state), 'bar')
+  assert.equal(ghost(d.state), ' 42')
+  assert.equal(announcement(d.state), '= 42')
+  const effects = d.send({ type: 'enter' })
+  assert.deepEqual(copies(effects), ['42'])
+  assert.deepEqual(d.send({ type: 'copied', epoch: copyOf(effects) }), [{ type: 'hide' }])
+  assert.deepEqual(d.send({ type: 'reveal' }), [], 'the other keys do nothing on a calculation')
+  assert.deepEqual(d.send({ type: 'copyPath' }), [])
+})
+
+scenario('an Enter pressed before a calculation parses copies it, whatever the old search answers', () => {
+  const late = (old: (d: Driver, seq: number) => void) => {
+    const d = new Driver()
+    d.type('2*21', calcParse)
+    const seq = d.seq
+    const typed = d.send({ type: 'input', text: '2*21=' })
+    d.send({ type: 'enter' })
+    const before = d.effects.length
+    old(d, seq)
+    assert.notEqual(d.state.deferredEnter, null, 'the old reply leaves the Enter to the parse')
+    const effects = d.parsed(typed, calcParse)
+    assert.deepEqual(copies(effects), ['42'])
+    assert.deepEqual(opens(d.effects.slice(before)), [])
+  }
+  late((d, seq) => d.ok(seq, ['C:\\2x21.txt']))
+  late((d, seq) => d.reply(seq, { status: 'empty' }))
+  late((d, seq) => d.reply(seq, FAILED.failed))
+  const d = new Driver()
+  d.type('2*21', calcParse)
+  const seq = d.seq
+  const typed = d.send({ type: 'input', text: '2*21=' })
+  d.send({ type: 'enter' })
+  assert.deepEqual(copies(d.parsed(typed, calcParse)), ['42'])
+  assert.deepEqual(opens(d.ok(seq, ['C:\\2x21.txt'])), [], 'a reply after the parse is not awaited')
+})
+
+scenario('an Enter typed ahead opens a row of the new search, not of the one before', () => {
+  const d = new Driver()
+  d.type('a')
+  const seq = d.seq
+  const typed = d.send({ type: 'input', text: 'ab' })
+  d.send({ type: 'enter' })
+  assert.deepEqual(opens(d.ok(seq, A)), [])
+  d.parsed(typed)
+  assert.deepEqual(opens(d.ok(d.seq, AB)), [AB[0]])
+})
+
+scenario('a copy that ends after the text changed or the window hid does nothing', () => {
+  const d = new Driver()
+  d.send({ type: 'shown' })
+  d.type('2*21=', calcParse)
+  const first = copyOf(d.send({ type: 'enter' }))
+  d.type('3*21=', calcParse)
+  assert.deepEqual(d.send({ type: 'copied', epoch: first }), [])
+  d.send({ type: 'actionFailed', epoch: first, message: 'held' })
+  assert.equal(d.state.actionError, null)
+  assert.equal(viewOf(d.state), 'bar')
+  const second = copyOf(d.send({ type: 'enter' }))
+  d.send({ type: 'hidden' })
+  d.send({ type: 'shown' })
+  assert.deepEqual(d.send({ type: 'copied', epoch: second }), [])
+  d.send({ type: 'actionFailed', epoch: second, message: 'held' })
+  assert.equal(d.state.actionError, null)
+})
+
+scenario('a copy that fails shows its reason under the bar', () => {
+  const d = new Driver()
+  d.send({ type: 'shown' })
+  d.type('2*21=', calcParse)
+  const epoch = copyOf(d.send({ type: 'enter' }))
+  assert.deepEqual(d.send({ type: 'actionFailed', epoch, message: 'another program is using the clipboard' }), [
+    { type: 'setView', view: 'results' },
+  ])
+  assert.deepEqual(notices(d.state), [{ kind: 'error', message: 'another program is using the clipboard' }])
+  d.type('3*21=', calcParse)
+  assert.equal(viewOf(d.state), 'bar', 'typing clears it')
+})
+
+scenario('the fatal screen wins over a calculation, typed or waiting for its parse', () => {
+  const d = downOnShow()
+  d.send({ type: 'gate', session: d.state.session })
+  d.type('2*21=', calcParse)
+  assert.equal(viewOf(d.state), 'alert')
+  assert.deepEqual(copies(d.send({ type: 'enter' })), [], 'the Open key retries instead')
+  const e = new Driver()
+  e.send({ type: 'shown' })
+  e.type('2*21', calcParse)
+  const typed = e.send({ type: 'input', text: '2*21=' })
+  e.send({ type: 'enter' })
+  e.reply(e.seq, FAILED.not_running)
+  e.send({ type: 'gate', session: e.state.session })
+  assert.equal(viewOf(e.state), 'alert')
+  const effects = e.parsed(typed, calcParse)
+  assert.deepEqual(copies(effects), [])
+  assert.equal(e.state.deferredEnter, null, 'the Enter is dropped')
+  assert.equal(viewOf(e.state), 'alert')
 })
 
 scenario('parent paths and the middle-ellipsis split', () => {
