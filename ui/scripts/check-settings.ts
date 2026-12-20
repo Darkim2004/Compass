@@ -42,6 +42,7 @@ const SETTINGS: Settings = {
   autostart: true,
   fuzzy: true,
   multi_word: true,
+  currency: true,
   history: true,
   updates: true,
   open_key: 'Enter',
@@ -603,6 +604,15 @@ await scenario('a row says what failed, what is not saved and what was applied w
   assert.equal(categoryError(d.state, 'general'), true)
   assert.equal(categoryError(d.state, 'search'), false, 'a warning does not flag its category')
   assert.equal(categoryError(d.state, 'updates'), false)
+})
+
+await scenario('a currency conversion that is not saved flags the Search page', () => {
+  const d = new Driver()
+  d.opened(4)
+  d.send({ type: 'view', view: { ...view(4, 2, { currency: false }), unsaved: ['currency'] } })
+  assert.deepEqual(rowFeedback(d.state, 'currency'), [{ tone: 'error', message: 'Not saved yet' }])
+  assert.equal(categoryError(d.state, 'search'), true)
+  assert.equal(categoryError(d.state, 'general'), false)
 })
 
 await scenario('a refused combination alone flags nothing: it is said on the page that tried it', () => {

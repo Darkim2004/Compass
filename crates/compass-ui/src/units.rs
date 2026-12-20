@@ -113,12 +113,8 @@ static UNITS: &[Unit] = &[
 ];
 
 pub fn convert(text: &str) -> Option<Converted> {
-    let (rest, target) = text.trim().rsplit_once(char::is_whitespace)?;
-    let (quantity, connector) = rest.trim_end().rsplit_once(char::is_whitespace)?;
-    if !is_connector(connector) {
-        return None;
-    }
-    let (value, separators, source) = parse_quantity(quantity.trim())?;
+    let (quantity, target) = split(text)?;
+    let (value, separators, source) = parse_quantity(quantity)?;
     let source = find(source)?;
     let target = find(target)?;
     if source.dimension != target.dimension {
@@ -129,6 +125,12 @@ pub fn convert(text: &str) -> Option<Converted> {
         separators,
         unit: target.names[0],
     })
+}
+
+pub fn split(text: &str) -> Option<(&str, &str)> {
+    let (rest, target) = text.trim().rsplit_once(char::is_whitespace)?;
+    let (quantity, connector) = rest.trim_end().rsplit_once(char::is_whitespace)?;
+    is_connector(connector).then(|| (quantity.trim(), target))
 }
 
 fn is_connector(word: &str) -> bool {

@@ -9,6 +9,7 @@ use crate::frecency::unix_now;
 use crate::history::{self, History};
 use crate::opened::{self, Item, Opened, Snapshot};
 use crate::query_syntax::{self, Plan, View};
+use crate::rates::CurrencyRates;
 use crate::search::{self, LiveOptions, Searcher};
 use compass_core::condition::code;
 use compass_core::Severity;
@@ -266,13 +267,19 @@ impl Sources for Bar {
 #[tauri::command]
 pub(super) async fn parse(
     bar: State<'_, Bar>,
+    rates: State<'_, Arc<CurrencyRates>>,
     text: String,
     settled: bool,
 ) -> Result<View, String> {
     let context = bar.options.get().0.context(bar.home.as_deref());
     let parsed = query_syntax::parse(&text, &context, settled);
     let completion = completion::complete(&text, bar.home.as_deref(), bar.inner());
-    let answer = answer::answer(&text, answer::region_decimal());
+    let held = rates.current();
+    let exchange = held.as_deref().map(|rates| answer::Exchange {
+        rates,
+        today: chrono::Local::now().date_naive(),
+    });
+    let answer = answer::answer(&text, answer::region_decimal(), exchange);
     Ok(View::new(&text, parsed, completion, answer))
 }
 

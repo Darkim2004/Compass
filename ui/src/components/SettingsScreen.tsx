@@ -24,7 +24,7 @@ type Send = (event: SettingsEvent) => void
 
 const CATEGORY: Readonly<Record<SubPage, { icon: IconName; summary: string }>> = {
   general: { icon: 'sliders', summary: 'Hotkey, shortcuts, theme, start at login' },
-  search: { icon: 'search', summary: 'Results, typo tolerance, history' },
+  search: { icon: 'search', summary: 'Results, typo tolerance, currency, history' },
   updates: { icon: 'refresh', summary: 'Automatic checks, version, service' },
 }
 
@@ -227,6 +227,19 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
           onChange={(on) => send({ type: 'edit', edit: { field: 'multi_word', value: on } })}
           labelledBy="multi_word-label"
           describedBy="multi_word-description"
+        />
+      </SettingRow>
+      <SettingRow
+        id="currency"
+        label="Currency conversion"
+        description="Converts amounts such as 10 usd in eur with the European Central Bank's daily rates, downloaded every 12 hours."
+        feedback={rowFeedback(state, 'currency')}
+      >
+        <Switch
+          checked={settings.currency}
+          onChange={(on) => send({ type: 'edit', edit: { field: 'currency', value: on } })}
+          labelledBy="currency-label"
+          describedBy="currency-description"
         />
       </SettingRow>
       <SettingRow

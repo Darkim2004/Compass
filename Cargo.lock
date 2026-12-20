@@ -701,6 +701,8 @@ dependencies = [
  "minisign-verify",
  "png",
  "quick-xml",
+ "reqwest",
+ "rustls",
  "semver",
  "serde",
  "serde_json",

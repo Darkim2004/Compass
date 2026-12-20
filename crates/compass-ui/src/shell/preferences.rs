@@ -4,6 +4,7 @@ use super::window::toggle;
 use super::{notify, probe, Appearance, SettingsFile};
 use crate::actions;
 use crate::catalog::watch::{self, Timing, Watched};
+use crate::rates::CurrencyRates;
 use crate::search::LiveOptions;
 use crate::settings::editor::{
     Editor, Host, Probe, RecordAnswer, RecordedHotkey, Refusal, Start, View, WindowKeys,
@@ -199,6 +200,15 @@ impl Host for ShellHost {
                 self.update_options(|options| options.multi_word = settings.multi_word)
             }
             Field::Autostart => autostart(settings.autostart)?,
+            Field::Currency => {
+                if self
+                    .app
+                    .state::<Arc<CurrencyRates>>()
+                    .set_enabled(settings.currency)
+                {
+                    refresh_searches(&self.app);
+                }
+            }
             Field::History => {
                 warning = self.app.state::<Bar>().set_history(settings.history);
                 refresh_searches(&self.app);
