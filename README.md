@@ -64,7 +64,8 @@ such as a log, can lag until it is closed (see the size filter in the
 Press **Alt+Space** and type to find files, folders and applications. Press
 **Enter** to open the selected result or **Ctrl+Enter** to show it in Explorer.
 These are the defaults; the keys of the window's actions can be changed in
-Settings.
+Settings. The bar also answers calculations and unit conversions (`2*21`,
+`10 km in mi`; [details](docs/LAUNCHER.md#calculations-and-conversions)).
 
 The launcher remembers what you open from it and the filter values you use,
 on this computer only (`%LOCALAPPDATA%\Compass`), to rank and suggest them.
