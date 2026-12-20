@@ -39,7 +39,7 @@ fn only_full_paths_are_acted_on() {
     }
     let error = open("C:\\a\0b").unwrap_err().to_string();
     assert!(error.ends_with("contains a NUL character."), "{error}");
-    let error = copy_path("C:\\a\0b").unwrap_err().to_string();
+    let error = copy_text("C:\\a\0b").unwrap_err().to_string();
     assert!(error.ends_with("contains a NUL character."), "{error}");
 }
 
@@ -111,10 +111,10 @@ fn the_apartment_is_left_as_it_was_found() {
 
 #[test]
 #[ignore = "replaces what is on the clipboard"]
-fn copy_path_puts_the_text_on_the_clipboard() {
+fn copy_text_puts_the_text_on_the_clipboard() {
     use windows::Win32::System::DataExchange::GetClipboardData;
     let path = "C:\\Users\\Public\\caf\u{e9}.txt";
-    copy_path(path).unwrap();
+    copy_text(path).unwrap();
     let _clipboard = Clipboard::open().unwrap();
     // SAFETY: the clipboard is open on this thread; the text handle is
     // valid while it stays open, and is read up to its NUL.

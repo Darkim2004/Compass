@@ -1,6 +1,7 @@
 import type { SearchReply } from './bindings'
 
 export type {
+  Answer,
   Appearance,
   CheckOutcome,
   Condition,

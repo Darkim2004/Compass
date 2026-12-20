@@ -1,3 +1,4 @@
+use crate::answer::Answer;
 use crate::query_syntax::{FlagView, View};
 use crate::search::{Row, SearchReply, ServiceReply};
 use crate::settings::editor::{
@@ -26,6 +27,7 @@ pub fn render() -> String {
         SearchReply::decl(&config),
         ServiceReply::decl(&config),
         FlagView::decl(&config),
+        Answer::decl(&config),
         View::decl(&config),
         ForcedTheme::decl(&config),
         appearance,

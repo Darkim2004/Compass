@@ -138,6 +138,7 @@ pub fn run() {
             commands::open,
             commands::reveal,
             commands::copy_path,
+            commands::copy_answer,
             preferences::open_settings_file,
             preferences::settings_open,
             preferences::settings_edit,

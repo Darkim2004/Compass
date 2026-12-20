@@ -1,4 +1,4 @@
-import type { Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe, WindowView } from './types'
+import type { Answer, Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe, WindowView } from './types'
 
 export interface Shown {
   readonly revision: number
@@ -85,6 +85,7 @@ export type SearchEvent =
   | { type: 'unchip' }
   | { type: 'removeChip'; index: number }
   | { type: 'actionFailed'; epoch: number; message: string }
+  | { type: 'copied'; epoch: number }
   | { type: 'service'; probe: ServiceProbe }
   | { type: 'gate'; session: number }
   | { type: 'retryNow' }
@@ -99,6 +100,7 @@ export type Effect =
   | { type: 'startGate'; session: number; ms: number }
   | { type: 'setView'; view: WindowView }
   | { type: ActionKind; path: string; epoch: number; query: string | null }
+  | { type: 'copyAnswer'; value: string; epoch: number }
   | { type: 'hide' }
 
 export interface Step {
@@ -170,9 +172,11 @@ function searches(key: string): boolean {
   return key.startsWith('search:')
 }
 
-export function viewOf(state: Pick<SearchState, 'service' | 'gate' | 'key'>): Exclude<WindowView, 'settings'> {
+export function viewOf(
+  state: Pick<SearchState, 'service' | 'gate' | 'key' | 'actionError'>,
+): Exclude<WindowView, 'settings'> {
   if (state.service === 'down' && state.gate) return 'alert'
-  return state.key === '' ? 'bar' : 'results'
+  return state.key === '' && state.actionError === null ? 'bar' : 'results'
 }
 
 export function rowsAreCurrent(state: SearchState): boolean {
@@ -218,10 +222,25 @@ export function selectedEntry(state: SearchState): Entry | null {
   return state.shown?.entries[state.selected] ?? null
 }
 
-export function ghost(state: SearchState): string | null {
+function ghostView(state: SearchState): ParseView | null {
   if (state.parsing !== null || state.view === null) return null
   if (state.caret !== null && state.caret !== state.text.length) return null
-  return state.view.completion
+  return state.view
+}
+
+export function ghost(state: SearchState): string | null {
+  const view = ghostView(state)
+  if (view === null) return null
+  return view.completion ?? view.answer?.ghost ?? null
+}
+
+export function shownAnswer(state: SearchState): Answer | null {
+  const view = ghostView(state)
+  return view === null || view.completion !== null ? null : view.answer
+}
+
+function calculation(view: ParseView | null): Answer | null {
+  return view !== null && view.status === 'nothing' ? view.answer : null
 }
 
 export function wantsRetry(state: SearchState): boolean {
@@ -235,8 +254,12 @@ export function wantsRetry(state: SearchState): boolean {
 const plural = new Intl.PluralRules('en')
 
 export function announcement(state: SearchState): string {
-  if (viewOf(state) !== 'results') return ''
-  const parts = notices(state).map((notice) => notice.message)
+  const answer = shownAnswer(state)
+  const said = answer === null ? [] : [`= ${answer.value}`]
+  const view = viewOf(state)
+  if (view === 'bar') return said.join(' ')
+  if (view !== 'results') return ''
+  const parts = [...said, ...notices(state).map((notice) => notice.message)]
   const empty = emptyMessage(state)
   const shown = state.shown
   if (empty !== null) parts.push(empty)
@@ -284,7 +307,7 @@ function stepIn(state: SearchState, event: SearchEvent): Step {
     case 'shown':
       return shown(state)
     case 'hidden':
-      return just({ ...state, visible: false, deferredEnter: null, gate: false })
+      return just({ ...state, visible: false, deferredEnter: null, gate: false, actionEpoch: state.actionEpoch + 1 })
     case 'service':
       return serviceAnswer(state, event.probe)
     case 'gate':
@@ -318,6 +341,8 @@ function stepIn(state: SearchState, event: SearchEvent): Step {
       return event.epoch === state.actionEpoch
         ? just({ ...state, actionError: event.message })
         : just(state)
+    case 'copied':
+      return event.epoch === state.actionEpoch && state.visible ? { state, effects: [{ type: 'hide' }] } : just(state)
   }
 }
 
@@ -371,7 +396,15 @@ function input(state: SearchState, chips: readonly string[], text: string, caret
     const same = text === state.text && chips === state.chips && caret === state.caret
     return just(same ? state : base)
   }
-  const next: SearchState = { ...base, full, settled: false, finish: false, actionError: null, deferredEnter: null }
+  const next: SearchState = {
+    ...base,
+    full,
+    settled: false,
+    finish: false,
+    actionError: null,
+    actionEpoch: state.actionEpoch + 1,
+    deferredEnter: null,
+  }
   if (full.trim() === '') {
     return replan({ ...next, parsing: null, view: null }, '', null)
   }
@@ -399,6 +432,18 @@ function parsed(state: SearchState, seq: number, view: ParseView): Step {
   }
 
   const planned = replan(next, keyOf(view), view)
+  const answer = calculation(view)
+  const deferred = state.deferredEnter
+  if (
+    answer !== null &&
+    deferred !== null &&
+    deferred.revision === state.revision &&
+    deferred.session === state.session &&
+    viewOf(planned.state) !== 'alert'
+  ) {
+    const copy = copyAnswer(planned.state, answer.value)
+    return { state: copy.state, effects: [...planned.effects, ...copy.effects] }
+  }
   if (!reparse) return planned
   const again = parse(planned.state)
   return { state: again.state, effects: [...planned.effects, ...again.effects] }
@@ -473,6 +518,11 @@ function chipFlags(
 
 function tab(state: SearchState): Step {
   if (state.parsing !== null) return just({ ...state, finish: true })
+  const answer = shownAnswer(state)
+  if (answer !== null) {
+    const next = input(state, state.chips, answer.value, null)
+    return { ...next, state: { ...next.state, signals: { ...next.state.signals, caret: next.state.signals.caret + 1 } } }
+  }
   const completion = ghost(state)
   if (completion !== null) {
     const text = state.text + completion
@@ -539,16 +589,17 @@ function reply(state: SearchState, message: Reply): Step {
     return state.parsing === null ? send(state) : just({ ...state, awaiting: null })
   }
   const revision = awaiting.revision
+  const deferredEnter = state.parsing === null ? null : state.deferredEnter
 
   if (message.status === 'empty') {
-    return just({ ...state, awaiting: null, deferredEnter: null, selected: -1, failure: null, shown: null })
+    return just({ ...state, awaiting: null, deferredEnter, selected: -1, failure: null, shown: null })
   }
   if (message.status !== 'ok') {
     const fatal = isFatal(message)
     const failed: SearchState = {
       ...state,
       awaiting: null,
-      deferredEnter: null,
+      deferredEnter,
       selected: -1,
       retryDelay: RETRY_MIN_MS,
       failure: { revision, status: message.status, code: message.code ?? null, message: message.message, fatal },
@@ -588,7 +639,7 @@ function reply(state: SearchState, message: Reply): Step {
   const next: SearchState = {
     ...state,
     awaiting: null,
-    deferredEnter: null,
+    deferredEnter,
     selected,
     signals,
     retryDelay,
@@ -598,7 +649,7 @@ function reply(state: SearchState, message: Reply): Step {
     shown: { revision, text: state.full, entries, complete: message.complete, warnings, indexing },
   }
 
-  const deferred = state.deferredEnter
+  const deferred = state.parsing === null ? state.deferredEnter : null
   const top = entries[0]
   if (deferred !== null && deferred.revision === revision && deferred.session === state.session && top) {
     return act(next, 'open', top.path)
@@ -637,6 +688,8 @@ function click(state: SearchState, index: number): Step {
 
 function enter(state: SearchState): Step {
   if (viewOf(state) === 'alert') return retryNow(state)
+  const answer = state.parsing === null ? calculation(state.view) : null
+  if (answer !== null) return copyAnswer(state, answer.value)
   if (rowsAreCurrent(state) || (state.parsing === null && isStale(state))) {
     const entry = selectedEntry(state)
     return entry ? act(state, 'open', entry.path) : just(state)
@@ -664,6 +717,14 @@ function act(state: SearchState, kind: ActionKind, path: string): Step {
   return {
     state: { ...state, actionEpoch: epoch, actionError: null, deferredEnter: null },
     effects: [{ type: kind, path, epoch, query: state.shown?.text ?? null }],
+  }
+}
+
+function copyAnswer(state: SearchState, value: string): Step {
+  const epoch = state.actionEpoch + 1
+  return {
+    state: { ...state, actionEpoch: epoch, actionError: null, deferredEnter: null },
+    effects: [{ type: 'copyAnswer', value, epoch }],
   }
 }
 

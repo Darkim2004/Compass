@@ -9,7 +9,17 @@ import { forgetPointer, rowId } from './components/ResultRow'
 import { SearchBar } from './components/SearchBar'
 import { CATEGORY_ID, SettingsBody, SettingsHeader } from './components/SettingsScreen'
 import { installMeasuringHook } from './measure'
-import { actionTarget, announcement, emptyMessage, ghost, isStale, listedEntries, notices, viewOf } from './search'
+import {
+  actionTarget,
+  announcement,
+  emptyMessage,
+  ghost,
+  isStale,
+  listedEntries,
+  notices,
+  shownAnswer,
+  viewOf,
+} from './search'
 import type { Notice } from './search'
 import { keyPress } from './keyPress'
 import { CATEGORIES, isOpen, matchKey, updateAvailable, windowKey } from './settings'
@@ -278,6 +288,7 @@ export default function App() {
             chips={state.chips}
             onRemoveChip={removeChip}
             ghost={ghost(state)}
+            answer={shownAnswer(state)?.value ?? null}
             activeDescendant={active}
             controls={results ? LIST_ID : undefined}
             windowKeys={settings.keys}

@@ -99,7 +99,7 @@ function run(effect: Effect): void {
           api.warnOnce(error)
           const plain = text.trim()
           const plan = plain === '' ? { status: 'nothing' as const } : { status: 'search' as const, key: plain }
-          dispatch({ type: 'parsed', seq, view: { ...plan, flags: [], notes: [], completion: null } })
+          dispatch({ type: 'parsed', seq, view: { ...plan, flags: [], notes: [], completion: null, answer: null } })
         })
       return
     }
@@ -137,6 +137,16 @@ function run(effect: Effect): void {
       api[effect.type](effect.path, effect.query).catch((error: unknown) => {
         dispatch({ type: 'actionFailed', epoch, message: api.errorMessage(error) })
       })
+      return
+    }
+    case 'copyAnswer': {
+      const { epoch } = effect
+      api
+        .copyAnswer(effect.value)
+        .then(() => dispatch({ type: 'copied', epoch }))
+        .catch((error: unknown) => {
+          dispatch({ type: 'actionFailed', epoch, message: api.errorMessage(error) })
+        })
       return
     }
   }
