@@ -623,10 +623,13 @@ TypeScript and Tailwind v4, in the system's WebView2.
   and an Enter deferred over that search opened the first row instead of
   the selected one. `set_enabled` (from `preferences.rs`, `Field::Currency`)
   wakes the thread and says whether `on` changed; only then does `apply`
-  call `refresh_searches`, so switching off drops a currency answer on
-  screen at once, the copy of `100 usd in eur=` included, and switching on
-  brings it back. A download already under way when the switch goes off
-  finishes and is kept, never shown while off.
+  send `compass://reparse`, which parses the text again without a new
+  search, so switching off drops a currency answer on screen at once, the
+  copy of `100 usd in eur=` included, and switching on brings it back,
+  while the rows and the selection stay (`refresh_searches` would search
+  the same query again under a new revision, and an Enter pressed meanwhile
+  would open the first row). A download already under way when the switch
+  goes off finishes and is kept, never shown while off.
 - `history.rs` and `frecency.rs` keep the flag values used (issue #63):
   `%LOCALAPPDATA%\Compass\ui-history.json` (per machine, not roaming; user
   decision of 2026-11-19), or the file `COMPASS_UI_HISTORY_FILE` names (the
@@ -1414,6 +1417,7 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `compass://hidden` (event) | Rust to page | No payload. The window was hidden by any route: stop retrying, drop a deferred Enter. |
 | `compass://appearance` (event) | Rust to page | The same `{ theme, backdrop }`, sent at startup and whenever the theme changes (a preview in the settings view included). |
 | `compass://options` (event) | Rust to page | The new `generation` (a number) of the search options, sent when a `limit` or `fuzzy` change took effect. It is native, not an answer of a session, so it is never lost when the settings page has closed. |
+| `compass://reparse` (event) | Rust to page | No payload. The `currency` setting changed: parse the text again (its answer may go or come), without searching the same query again. |
 | `compass://updates` (event) | Rust to page | The `UpdateSnapshot { seq, status }`, at every change of the updater's phase and of a download's percent. The page keeps the highest `seq`. |
 | `compass://hotkey-recorded` (event) | Rust to page | `RecordedHotkey { session, attempt, hotkey }` (generated into `bindings.ts`): the session and attempt of the recording that was on, and the text of the hotkey pressed, the accepted one or a system chord of the recording. The page takes it as the recorded hotkey if the session and attempt are its own (for the accepted one, "unchanged"). |
 | `compass://keys` (event) | Rust to page | The `WindowKeys` snapshot, whenever the keys in effect or their `taken` messages change (the editor checks at each show and after each save, reload or hotkey change). Native, not a session's answer, so it also reaches the page with Settings closed. The page keeps the highest `seq`. |
@@ -1563,7 +1567,10 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   the date note once a day passes, reach an answer already on screen only at
   the next edit; the switch re-parses at once. A download of a day older
   than the one held (a stale cache on the way) is refused like a failure
-  and tried again after 15 minutes, until a current one comes.
+  and tried again after 15 minutes, until a current one comes; so rates
+  held with a day in the future (a hand-damaged `rates.json` or a bad
+  feed) refuse every download until the ECB reaches that day, unless
+  `rates.json` is deleted with the launcher stopped.
 - Only `:type`, `:kind` and `:in` have completion and history; `:modified`
   and the other value flags suggest nothing.
 
