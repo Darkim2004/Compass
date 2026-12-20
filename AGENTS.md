@@ -328,6 +328,20 @@ User decisions (2026-11-24):
   is not searched again; a conversion ending in `=` that loses its answer
   is searched), and an Enter waiting for that parse is dropped rather than
   sent to another action or row.
+- Christmas look (issue #204, user decisions 2026-12-20): automatic from 22
+  to 28 December by the local date (`season.rs`), decided in Rust and sent
+  in `Appearance` (`appearance.rs`; the page only sets `data-season`, and
+  applies a snapshot only if its `seq` is newer); it follows the date at each
+  show, not while the window stays open. The bar alone has the lights in the
+  top right corner, snow along its bottom edge and snow on the compass mark;
+  with results the lights stay, the snow moves to the window's bottom edge
+  and a snowman stands near the gear; Settings and the fatal screen keep only
+  the lights and the mark's snow. The lights come on once at each show, bulb
+  after bulb, then stay still (reduced motion: simply lit); the snow only
+  lies, nothing falls. Decorations are absolutely placed and never change a
+  shared size. The Seasonal decorations switch on General (`seasonal`, on by
+  default) has no live preview. `COMPASS_UI_TODAY` is a test hook only;
+  check the look with `ui/scripts/window/festive.mjs`.
 - Errors and the unreachable service (user decisions, 2026-11-21): a service
   that cannot be reached is the fatal screen, whatever is typed and even when
   apps would match (the launcher has no apps-only answer); the page decides

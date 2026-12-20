@@ -232,6 +232,23 @@ the results return without retyping once it answers. The gear at the bottom
 left of the message opens Settings, which work without the service; the
 update button sits beside it while an update is ready or available.
 
+## Christmas look
+
+From 22 to 28 December, by your computer's date, the window wears a
+Christmas look: a string of lights at the top right corner, snow on the
+compass mark, and snow lying along the bottom edge of the bar. With results
+shown, the snow moves to the bottom edge of the window and a small snowman
+stands near the gear (it is left out when the buttons and keys leave it no
+room). Settings and the "Search unavailable" message keep the lights and the
+mark's snow.
+
+The lights come on once each time the window is shown, bulb after bulb, and
+then stay still; the snow only lies, nothing falls. With reduced motion the
+lights are simply lit, and in high contrast mode nothing is drawn. The look
+follows the date when the window is shown, not while it stays open. The
+**Seasonal decorations** switch under General turns it off (see
+[Settings](#settings)).
+
 ## Building and starting the launcher
 
 To build it you need Node.js 24 in addition to Rust. From the repository
@@ -259,7 +276,7 @@ Its first page lists three categories; Up / Down and Enter, or a click, open
 one:
 
 - **General**: the hotkey, the keys of Open, Open folder and Copy path, the
-  theme, and Start at login (an installed copy only).
+  theme, Seasonal decorations, and Start at login (an installed copy only).
 - **Search & history**: results per search, typo tolerance, words in any
   order, currency conversion, whether to remember what you open, and Clear
   history.
@@ -270,7 +287,8 @@ one:
 Esc or the back arrow goes up one level, and from the first page back to the
 search, with its text and results as they were. A page's changes are saved
 and applied when you leave it (Esc, the back arrow, or the window hiding), all
-at once: the theme shows as soon as you choose it, a new result limit,
+at once: the theme shows as soon as you choose it (the decorations, like the
+other switches, apply when the page is left), a new result limit,
 typo tolerance or words in any order searches the current text again, and
 currency conversion reads it again: an unchanged search keeps its results,
 while a conversion ending in `=` is searched once its answer goes and stops
@@ -426,6 +444,7 @@ keeps both in memory and writes them back at the next action.
 | `open_folder_key` | `"Ctrl+Enter"` | Key that opens the selected item's folder with the item selected; same form as `open_key`. |
 | `copy_path_key` | `"Ctrl+Shift+C"` | Key that copies the selected item's path; same form as `open_key`. |
 | `theme` | `"system"` | `"system"` follows Windows; `"light"` or `"dark"` forces one. |
+| `seasonal` | `true` | Show the [Christmas look](#christmas-look) from 22 to 28 December. `false` never shows it. |
 | `limit` | `50` | Results asked of the service per search, 1 to 200 (a larger value becomes 200 and is reported). |
 | `autostart` | `true` | Start at your login, hidden in the tray. It applies to your account only, and only to an installed copy (under `%ProgramFiles%` or `%LOCALAPPDATA%\Programs`). If you switch Compass off in Task Manager's or Settings' startup apps, it stays off; `false` removes the entry. |
 | `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. `:fuzzy` and `:no-fuzzy` override it for one search. |
