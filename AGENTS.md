@@ -324,9 +324,10 @@ User decisions (2026-11-24):
   rounded to the minor units (0 for JPY, KRW, ISK) with at least three
   significant digits below 1. New rates are used from the next parse and
   never re-parse on their own (a re-search resets the selection); only a
-  change of the switch re-parses (`compass://reparse`, never a new search),
-  and an Enter waiting for that parse is dropped rather than sent to
-  another action or row.
+  change of the switch re-parses (`compass://reparse`: an unchanged query
+  is not searched again; a conversion ending in `=` that loses its answer
+  is searched), and an Enter waiting for that parse is dropped rather than
+  sent to another action or row.
 - Errors and the unreachable service (user decisions, 2026-11-21): a service
   that cannot be reached is the fatal screen, whatever is typed and even when
   apps would match (the launcher has no apps-only answer); the page decides

@@ -272,7 +272,9 @@ search, with its text and results as they were. A page's changes are saved
 and applied when you leave it (Esc, the back arrow, or the window hiding), all
 at once: the theme shows as soon as you choose it, a new result limit,
 typo tolerance or words in any order searches the current text again, and
-currency conversion reads it again, keeping its results. A
+currency conversion reads it again: an unchanged search keeps its results,
+while a conversion ending in `=` is searched once its answer goes and stops
+being searched when it comes back. A
 change that cannot be saved stays on the page, marked "Not saved yet", and is
 tried again at the next save. To change the hotkey, click its field and press
 the new shortcut (a key with at least one of Ctrl, Alt, Shift and Win, Alt+Space and its
