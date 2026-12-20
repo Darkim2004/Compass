@@ -44,6 +44,23 @@ const ghostAfter = async (text) => {
   return s.ghost
 }
 
+{
+  p.show()
+  await sleep(300)
+  await p.set('')
+  let s = await p.set('2*21')
+  s = await p.until((x) => !x.parsing && x.text === '2*21' && x.ghost !== null, 'the answer of 2*21')
+  check(s.ghost === ' = 42' && s.view === 'results', 'an expression shows its answer beside the search, which runs as typed', { ghost: s.ghost, view: s.view })
+  await p.key('Tab')
+  s = await p.until((x) => !x.parsing && x.text === '42', 'Tab on the answer')
+  check(s.text === '42', 'Tab puts the answer in the box', { text: s.text })
+  await p.set('')
+  s = await p.set('3*7=')
+  s = await p.until((x) => !x.parsing && x.text === '3*7=' && x.ghost !== null, 'the answer of 3*7=')
+  check(s.ghost === ' 21' && s.view === 'bar', 'a calculation alone searches nothing and shows its answer in the bar', { ghost: s.ghost, view: s.view })
+  await p.set('')
+}
+
 const formats = ps(`Add-Type -AssemblyName System.Windows.Forms; ([System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ',')`)
 const textOnly = formats === '' || formats.split(',').every((f) => /Text|Locale|OEM|^System\.String$|^CanIncludeInClipboardHistory$|^CanUploadToCloudClipboard$/i.test(f))
 if (textOnly) {
@@ -69,17 +86,6 @@ if (textOnly) {
     ps(`Set-Clipboard -Value 'compass-check-sentinel'`)
     p.show()
     await sleep(300)
-    await p.set('')
-    s = await p.set('2*21')
-    s = await p.until((x) => !x.parsing && x.text === '2*21' && x.ghost !== null, 'the answer of 2*21')
-    check(s.ghost === ' = 42' && s.view === 'results', 'an expression shows its answer beside the search, which runs as typed', { ghost: s.ghost, view: s.view })
-    await p.key('Tab')
-    s = await p.until((x) => !x.parsing && x.text === '42', 'Tab on the answer')
-    check(s.text === '42', 'Tab puts the answer in the box', { text: s.text })
-    await p.set('')
-    s = await p.set('3*7=')
-    s = await p.until((x) => !x.parsing && x.text === '3*7=' && x.ghost !== null, 'the answer of 3*7=')
-    check(s.ghost === ' 21' && s.view === 'bar', 'a calculation alone searches nothing and shows its answer in the bar', { ghost: s.ghost, view: s.view })
     await p.set('')
     await p.type('2*21=')
     await p.key('Enter')
