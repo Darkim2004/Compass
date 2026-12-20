@@ -103,7 +103,7 @@ if (textOnly) {
     else ps(`Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${before}')))`)
   }
 } else {
-  console.log('skip copy path: the clipboard holds', formats)
+  console.log('skip the copies of the path and of an answer: the clipboard holds', formats)
 }
 
 const recording = historyOn()
