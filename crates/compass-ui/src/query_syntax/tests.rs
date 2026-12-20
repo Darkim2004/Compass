@@ -579,7 +579,7 @@ fn the_page_gets_utf16_spans_and_a_key_per_request() {
 
 #[test]
 fn an_answer_alone_plans_no_search_and_flags_drop_it() {
-    let view = |text: &str| View::new(text, parsed(text), None, answer(text, '.'));
+    let view = |text: &str| View::new(text, parsed(text), None, answer(text, '.', None));
     let beside = view("2*21");
     assert!(matches!(beside.plan, ViewPlan::Search { .. }));
     assert_eq!(beside.answer.unwrap().ghost, " = 42");

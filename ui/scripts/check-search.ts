@@ -1183,6 +1183,33 @@ scenario('an Enter pressed before a calculation parses copies it, whatever the o
   assert.deepEqual(opens(d.ok(seq, ['C:\\2x21.txt'])), [], 'a reply after the parse is not awaited')
 })
 
+scenario('switching currency conversion off drops a currency answer on screen, not a calculation', () => {
+  let converting = true
+  const moneyParse = (full: string): ParseView => {
+    if (full.trim() !== '100 usd in eur=') return calcParse(full)
+    if (!converting) return plainParse(full)
+    return { status: 'nothing', flags: [], notes: [], completion: null, answer: { value: '93.42 EUR', ghost: ' 93.42 EUR' } }
+  }
+  const d = new Driver()
+  d.send({ type: 'shown' })
+  assert.equal(searches(d.type('100 usd in eur=', moneyParse)).length, 0)
+  assert.equal(ghost(d.state), ' 93.42 EUR')
+  converting = false
+  const again = d.parsed(d.send({ type: 'optionsChanged', generation: 1 }), moneyParse)
+  assert.equal(ghost(d.state), null, 'the answer goes at once, with no edit')
+  assert.equal(shownAnswer(d.state), null)
+  assert.equal(searches(again).length, 1, 'the text is searched instead')
+  assert.deepEqual(copies(d.send({ type: 'enter' })), [], 'the Open key copies nothing')
+  assert.deepEqual(copies(d.send({ type: 'tab' })), [])
+  assert.equal(d.state.text, '100 usd in eur=', 'Tab puts nothing in the box')
+  const calc = new Driver()
+  calc.send({ type: 'shown' })
+  calc.type('2*21=', moneyParse)
+  calc.parsed(calc.send({ type: 'optionsChanged', generation: 1 }), moneyParse)
+  assert.equal(ghost(calc.state), ' 42', 'a calculation keeps its answer')
+  assert.deepEqual(copies(calc.send({ type: 'enter' })), ['42'])
+})
+
 scenario('an Enter typed ahead opens a row of the new search, not of the one before', () => {
   const d = new Driver()
   d.type('a')

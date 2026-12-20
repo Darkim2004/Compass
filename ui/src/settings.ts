@@ -464,7 +464,7 @@ function takenKey(state: SettingsState, field: Field): WindowKey | null {
 
 const PAGE_FIELDS: Readonly<Record<SubPage, readonly Field[]>> = {
   general: ['hotkey', 'theme', 'autostart', ...KEY_FIELDS],
-  search: ['limit', 'fuzzy', 'multi_word', 'history'],
+  search: ['limit', 'fuzzy', 'multi_word', 'currency', 'history'],
   updates: ['updates'],
 }
 

@@ -34,6 +34,9 @@ tauri-plugin-notification = "2.8.1"
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "system-proxy"] }
 # update.rs: the version the updater builds.
 semver = "1"
+# rates.rs: the HTTP client and TLS provider the updater builds, with its system proxy.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 windows-version = "0.1"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # COM, the Shell and the clipboard (actions.rs, shell_icon.rs, the catalog): the version Tauri builds.

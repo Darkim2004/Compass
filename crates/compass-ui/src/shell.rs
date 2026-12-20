@@ -1,5 +1,6 @@
 use crate::catalog::discover::CatalogHandle;
 use crate::layout;
+use crate::rates::CurrencyRates;
 use crate::resize;
 use crate::search::{Answer, LiveOptions, Options, Searcher};
 use crate::settings::editor::{start_notice, Start, WindowKeys};
@@ -219,6 +220,13 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         compass_log::warn(&problem);
         start.warnings.insert(Field::History, problem);
     }
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    let rates = Arc::new(CurrencyRates::new(
+        settings.currency,
+        local_app_data.as_deref(),
+    ));
+    app.manage(Arc::clone(&rates));
+    CurrencyRates::start(rates);
 
     let window = create_window(app)?;
     let catalog = match CatalogHandle::start() {

@@ -12,6 +12,8 @@ mod calc;
 mod catalog;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod completion;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod currency;
 #[cfg(windows)]
 mod fade;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -28,6 +30,8 @@ mod layout;
 mod opened;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod query_syntax;
+#[cfg(windows)]
+mod rates;
 #[cfg(windows)]
 mod resize;
 #[cfg_attr(not(windows), allow(dead_code))]

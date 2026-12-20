@@ -142,6 +142,7 @@ pub mod code {
 
     pub const UPDATE_AVAILABLE: &str = "update.available";
     pub const UPDATE_FAILED: &str = "update.failed";
+    pub const RATES_FAILED: &str = "rates.failed";
 
     pub const ALL: &[&str] = &[
         SCAN_ACCESS_DENIED,
@@ -176,6 +177,7 @@ pub mod code {
         ACTION_FAILED,
         UPDATE_AVAILABLE,
         UPDATE_FAILED,
+        RATES_FAILED,
     ];
 }
 

@@ -36,6 +36,9 @@ fn missing_fields_take_their_defaults() {
     let (settings, problem) = parse(r#"{ "multi_word": false }"#).unwrap();
     assert_eq!((settings.multi_word, problem), (false, None));
     assert!(Settings::default().multi_word);
+    let (settings, problem) = parse(r#"{ "currency": false }"#).unwrap();
+    assert_eq!((settings.currency, problem), (false, None));
+    assert!(Settings::default().currency);
     let (settings, problem) = parse(r#"{ "history": false }"#).unwrap();
     assert_eq!((settings.history, problem), (false, None));
     assert!(Settings::default().history);
