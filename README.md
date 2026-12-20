@@ -66,6 +66,11 @@ Press **Alt+Space** and type to find files, folders and applications. Press
 These are the defaults; the keys of the window's actions can be changed in
 Settings.
 
+The launcher remembers what you open from it and the filter values you use,
+on this computer only (`%LOCALAPPDATA%\Compass`), to rank and suggest them.
+Clear history forgets them, and the history setting turns this off
+([details](docs/LAUNCHER.md#settings)).
+
 [![Compass demo showing launcher search, filters, and PowerShell](docs/assets/compass-demo.webp)](docs/assets/compass-demo.mp4)
 
 See the [launcher guide](docs/LAUNCHER.md) for search filters, keyboard

@@ -918,7 +918,9 @@ a small store runs what it asks for, and the components only draw.
      since a supplement scored after them would otherwise take a lower
      row's score. Every lifted item is then a candidate (every catalog app,
      every lifted path the request admits) and lifts only raise, so the
-     merged top `limit` is exact: an item with no lift that belongs in it
+     merged top `limit` is exact, up to ties and given the same base scores
+     (the launcher's recency bonus can differ from the service's by a
+     point): an item with no lift that belongs in it
      has at most `limit − 1` items above it in the merged order, and every
      item above it in the service's order is still above it, so it was in
      the service's own top `limit`. The launcher reads nothing from disk for
@@ -930,7 +932,10 @@ a small store runs what it asks for, and the components only draw.
      limits: paths past the budget are not recovered; an app matched only
      through a duplicate among the rows is no candidate when that row is
      outside the service's top `limit`; when several rows map to one app,
-     fewer than `limit` rows may remain.
+     fewer than `limit` rows may remain; a row replaced by its verified app
+     shows with the app's own history only, since an app and a file are
+     separate items (a pick of `Code.exe` in `cod :type exe` does not lift
+     the Visual Studio Code app row).
    - **Order:** a row that verifiably is an app shown is dropped, and the app
      takes its place. The list is sorted by lifted score; an app comes before
      a row with the same score, and rows of the same score keep the service's

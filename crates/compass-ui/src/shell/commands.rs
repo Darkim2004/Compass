@@ -12,7 +12,7 @@ use crate::search::{self, LiveOptions, Searcher};
 use compass_core::condition::code;
 use compass_core::Severity;
 use compass_log::Recurring;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 #[tauri::command]
@@ -55,6 +55,14 @@ impl Histories {
             .map(Opened::snapshot)
             .unwrap_or_default()
     }
+
+    fn token(&self) -> Option<u64> {
+        self.values.is_some().then_some(self.revision)
+    }
+
+    fn publish(&self, shared: &opened::Shared) {
+        shared.publish(self.snapshot(), self.token());
+    }
 }
 
 fn load_histories(histories: &mut Histories) -> Option<String> {
@@ -96,7 +104,7 @@ impl Bar {
     ) -> (Self, Option<String>) {
         let mut histories = Histories::default();
         let problem = history_on.then(|| load_histories(&mut histories)).flatten();
-        opened.publish(histories.snapshot());
+        histories.publish(&opened);
         let folders = Folders::start()
             .inspect_err(|error| {
                 compass_log::warn(&format!("folder suggestions are unavailable: {error}"));
@@ -132,13 +140,12 @@ impl Bar {
             histories.opened = None;
             None
         };
-        self.opened.publish(histories.snapshot());
+        histories.publish(&self.opened);
         problem
     }
 
     fn token(&self) -> Option<u64> {
-        let histories = self.histories();
-        histories.values.is_some().then_some(histories.revision)
+        self.opened.token()
     }
 
     fn remember(&self, chosen: Chosen) {
@@ -169,7 +176,7 @@ impl Bar {
         let mut recorded = None;
         if let (Some(opened), Some(item)) = (opened.as_mut(), chosen.item) {
             if opened.record(item, plain.as_deref(), now) {
-                self.opened.publish(opened.snapshot());
+                self.opened.publish(opened.snapshot(), Some(chosen.token));
                 recorded = Some(opened);
             }
         }
@@ -201,7 +208,7 @@ impl Bar {
             history::default_path().as_deref(),
         );
         let opened = opened::clear(histories.opened.as_mut(), opened::default_path().as_deref());
-        self.opened.publish(histories.snapshot());
+        histories.publish(&self.opened);
         let mut problems = Vec::new();
         if let Err(error) = values {
             compass_log::warn(&format!("cannot delete the history: {error}"));
@@ -237,7 +244,13 @@ pub(super) fn clear_history(app: &AppHandle) -> Result<(), String> {
 
 impl Sources for Bar {
     fn recent(&self, key: &str) -> Vec<String> {
-        self.histories()
+        // A save or delete holds the lock: this parse goes without recent values.
+        let histories = match self.histories.try_lock() {
+            Ok(histories) => histories,
+            Err(TryLockError::Poisoned(lock)) => lock.into_inner(),
+            Err(TryLockError::WouldBlock) => return Vec::new(),
+        };
+        histories
             .values
             .as_ref()
             .map(|history| history.ranked(key, unix_now()))
@@ -271,18 +284,15 @@ struct Act {
 async fn act(window: WebviewWindow, act: Act) -> Result<(), String> {
     let app = window.app_handle().clone();
     let item = chosen_item(&window, &act.row);
-    let worker = app.clone();
-    let token = tauri::async_runtime::spawn_blocking(move || {
-        let token = worker.state::<Bar>().token();
-        (act.action)(&act.path).map(|()| token)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| {
-        let message = format!("{error:#}");
-        compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
-        message
-    })?;
+    let token = app.state::<Bar>().token();
+    tauri::async_runtime::spawn_blocking(move || (act.action)(&act.path))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| {
+            let message = format!("{error:#}");
+            compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
+            message
+        })?;
     hide_window(&app);
     if let Some(token) = token {
         let query = act.query;
@@ -394,3 +404,6 @@ fn app_program(window: &WebviewWindow, path: &str) -> AppProgram {
 pub(super) fn appearance(appearance: tauri::State<'_, Mutex<Appearance>>) -> Appearance {
     *appearance.lock().unwrap_or_else(|lock| lock.into_inner())
 }
+
+#[cfg(test)]
+mod tests;
