@@ -130,13 +130,15 @@ src/
   `input::fuzzy_by_default` decides), after one uncounted round, and reports
   percentiles by query length (wildcards in a row of their own) and overall,
   the slowest queries and the best results of each full query. Run it with
-  `cargo run --release -p compass-service --example typing_bench -- [--db PATH] [--pipe] [--rounds N] [--limit N] [--dump FILE]`:
-  `--db PATH` loads a saved index in process and times `SearchIndex::search`
+  `cargo run --release -p compass-service --example typing_bench -- [--db PATH] [--pipe] [--rounds N] [--limit N] [--dump FILE] [--also N]`:
+  `--db PATH` loads a saved index in process and times `SearchIndex::find`
   alone (use a *copy* of the service's `index.db`: opening a store may write
   to it); `--pipe` times the whole round trip to the running service (the
   default pipe, or `COMPASS_PIPE_NAME`), one connection per search; `--dump`
   writes every result of every query, to compare two builds run back to back
-  (the recency bonus moves with the clock). Results:
+  (the recency bonus moves with the clock); `--also N` (with `--db`) names N
+  paths spread over the index in every request's `also`, as the launcher's
+  remembered items. Results:
   [BENCHMARKS.md](../../BENCHMARKS.md).
 - **`examples/walk_save.rs`** `NEW_DB ROOT...` walks the roots with `std::fs` and
   saves what it finds as entries of a new store (it refuses a file that exists,

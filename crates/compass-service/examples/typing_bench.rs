@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use compass_core::{Entry, SearchRequest, Store};
+use compass_core::{Entry, SearchIndex, SearchRequest, Store};
 use compass_service::{Reply, Request};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -51,6 +51,8 @@ struct Options {
     rank: bool,
     fuzzy: bool,
     queries: Option<Vec<String>>,
+    also: usize,
+    also_paths: Vec<String>,
 }
 
 fn options() -> Result<Options> {
@@ -64,6 +66,8 @@ fn options() -> Result<Options> {
         rank: true,
         fuzzy: false,
         queries: None,
+        also: 0,
+        also_paths: Vec::new(),
     };
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -83,6 +87,7 @@ fn options() -> Result<Options> {
                 let list = arguments.next().context("--queries needs a,b,c")?;
                 options.queries = Some(list.split(',').map(str::to_owned).collect());
             }
+            "--also" => options.also = arguments.next().context("--also needs N")?.parse()?,
             other => bail!("unknown argument {other:?}"),
         }
     }
@@ -102,6 +107,7 @@ fn search_request(query: &str, options: &Options) -> SearchRequest {
         ..Default::default()
     };
     request.fuzzy = options.fuzzy || compass_core::input::fuzzy_by_default(&request);
+    request.also = options.also_paths.clone();
     request
 }
 
@@ -301,22 +307,46 @@ fn dump(path: &str, samples: &Samples) -> Result<()> {
     std::fs::write(path, text).with_context(|| format!("cannot write {path}"))
 }
 
+fn spread_paths(index: &SearchIndex, count: usize) -> Result<Vec<String>> {
+    const SPREAD: usize = 20;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let request = SearchRequest {
+        query: Some("e".into()),
+        kind: "any".into(),
+        limit: Some(count * SPREAD),
+        ..Default::default()
+    };
+    Ok(index
+        .search(&request)?
+        .into_iter()
+        .step_by(SPREAD)
+        .take(count)
+        .map(|entry| entry.path)
+        .collect())
+}
+
 fn main() -> Result<()> {
-    let options = options()?;
+    let mut options = options()?;
     let mut shown = None;
-    if let Some(path) = &options.db {
+    if let Some(path) = options.db.clone() {
         let started = Instant::now();
-        let index = Store::open(path)?.load_index()?;
+        let index = Store::open(&path)?.load_index()?;
         println!(
             "loaded {} entries from {path} in {:.1} s",
             index.len(),
             started.elapsed().as_secs_f64()
         );
-        let samples = run(
-            "core (SearchIndex::search, in process)",
-            &options,
-            |request| Ok((index.search(request)?, true)),
-        )?;
+        options.also_paths = spread_paths(&index, options.also)?;
+        let label = format!(
+            "core (SearchIndex::find, in process, {} paths in also, {} bytes of JSON)",
+            options.also_paths.len(),
+            serde_json::to_string(&options.also_paths)?.len()
+        );
+        let samples = run(&label, &options, |request| {
+            Ok((index.find(request)?.entries, true))
+        })?;
         shown = Some(samples);
     }
     if options.pipe {

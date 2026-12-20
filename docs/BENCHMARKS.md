@@ -37,6 +37,36 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Items opened from the launcher (2026-12-20)
+
+Issue #65: the launcher names its remembered paths in the request's `also`,
+and the service checks each against the request
+([the search](architecture/compass-core.md#search)). The same copy of the
+dev set's store (1,356,458 records), Ryzen 5 7600X, rustc 1.99.1, release
+build, `typing_bench --db`, ranked, limit 50, now timing
+`SearchIndex::find`. `--also N` names N paths spread over the index (every
+20th result of an unranked `e`), as a launcher whose store is full sends
+them whatever is typed. 0 and 500 paths interleaved, three runs each.
+
+| Dev set (1,356,458 records) | No paths | 500 paths |
+| --- | ---: | ---: |
+| Typing traces, all searches (3,940), p50 / p95 | 1.54 to 1.58 / 10.77 to 10.89 ms | 1.79 to 2.00 / 11.23 to 11.63 ms |
+| Their one-character keystrokes, p50 / p95 | 7.81 to 8.09 / 16.09 to 16.23 ms | 8.27 to 8.55 / 16.53 to 17.23 ms |
+| `notepad.exe` (none of the paths admitted), p50, 200 rounds | 3.10 to 3.18 ms | 3.52 to 3.67 ms (1,000 paths: 3.73 to 3.89) |
+| `e` (all 500 admitted, each becoming an entry), p50, 200 rounds | 4.64 to 4.65 ms | 5.07 to 5.25 ms (1,000 paths: 5.52 to 5.69) |
+
+- **The service:** a path costs about 1 µs, admitted or not (a folded
+  lookup of its slot, then the verify a candidate gets), so 500 add about
+  0.4 to 0.6 ms to any search; the ranked walk is unchanged.
+- **The launcher**, measured with a scratch test (not kept) on a full store
+  (500 items, 8 picks each), 300 apps, 50 rows and 100 paths admitted:
+  weighing the items for the query and their lifts 0.13 ms, packing `also`
+  0.08 ms, the merge 0.32 ms against 0.24 ms for the same rows and apps with
+  no lifts. Publishing the store after a record copies it in 0.13 ms.
+- **Not measured:** the round trip through the pipe, since no running
+  service of this build had a real index; the 500 paths add 58 KB of JSON
+  to the request.
+
 ## Several words (2026-12-19)
 
 Issue #27: a query of several words matches each word on its own, in any
