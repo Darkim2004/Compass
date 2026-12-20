@@ -26,6 +26,20 @@
   --compass-dial: #202020;
   --control-border: rgba(0, 0, 0, 0.44);
   --segment-pill: #ffffff;
+  --snow: #ffffff;
+  --snow-edge: rgba(92, 116, 148, 0.5);
+  --wire: rgba(38, 64, 46, 0.7);
+  --bulb-red: #e0353b;
+  --bulb-gold: #eea21a;
+  --bulb-green: #1f9a52;
+  --bulb-blue: #2e7de6;
+  --twig: #7a5232;
+}
+
+:root {
+  --coal: #262626;
+  --carrot: #f07c1a;
+  --scarf: #d63a3a;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -55,6 +69,14 @@
     --compass-dial: none;
     --control-border: rgba(255, 255, 255, 0.38);
     --segment-pill: rgba(255, 255, 255, 0.14);
+    --snow: #f2f6fb;
+    --snow-edge: rgba(196, 212, 232, 0.45);
+    --wire: rgba(176, 196, 180, 0.6);
+    --bulb-red: #ff5d62;
+    --bulb-gold: #ffc44f;
+    --bulb-green: #42d17f;
+    --bulb-blue: #5ea5ff;
+    --twig: #a57d56;
   }
 }
 
@@ -84,6 +106,14 @@
   --compass-dial: #202020;
   --control-border: rgba(0, 0, 0, 0.44);
   --segment-pill: #ffffff;
+  --snow: #ffffff;
+  --snow-edge: rgba(92, 116, 148, 0.5);
+  --wire: rgba(38, 64, 46, 0.7);
+  --bulb-red: #e0353b;
+  --bulb-gold: #eea21a;
+  --bulb-green: #1f9a52;
+  --bulb-blue: #2e7de6;
+  --twig: #7a5232;
 }
 
 :root[data-theme="dark"] {
@@ -112,6 +142,14 @@
   --compass-dial: none;
   --control-border: rgba(255, 255, 255, 0.38);
   --segment-pill: rgba(255, 255, 255, 0.14);
+  --snow: #f2f6fb;
+  --snow-edge: rgba(196, 212, 232, 0.45);
+  --wire: rgba(176, 196, 180, 0.6);
+  --bulb-red: #ff5d62;
+  --bulb-gold: #ffc44f;
+  --bulb-green: #42d17f;
+  --bulb-blue: #5ea5ff;
+  --twig: #a57d56;
 }
 
 @theme inline {
@@ -186,6 +224,93 @@ body {
 
   .results-scroll {
     scrollbar-width: none;
+  }
+
+  .festive {
+    display: none;
+  }
+
+  .festive-lights {
+    visibility: hidden;
+  }
+
+  :root[data-season="christmas"] .festive {
+    display: block;
+  }
+
+  /* Hidden, not undisplayed: displaying it again would restart the bulbs. */
+  :root[data-season="christmas"] .festive-lights {
+    visibility: visible;
+  }
+
+  @media (forced-colors: active) {
+    :root[data-season="christmas"] .festive {
+      display: none;
+    }
+
+    :root[data-season="christmas"] .festive-lights {
+      visibility: hidden;
+    }
+  }
+
+  .festive-snow {
+    fill: var(--snow);
+    stroke: var(--snow-edge);
+  }
+
+  .festive-wire {
+    stroke: var(--wire);
+  }
+
+  .festive-cap {
+    fill: var(--wire);
+  }
+
+  .festive-twig {
+    fill: none;
+    stroke: var(--twig);
+  }
+
+  .festive-coal {
+    fill: var(--coal);
+  }
+
+  .festive-carrot {
+    fill: var(--carrot);
+  }
+
+  .festive-scarf {
+    fill: var(--scarf);
+  }
+
+  .festive-lights[data-off] .bulb-glass {
+    opacity: 0.3;
+  }
+
+  .festive-lights[data-off] .bulb-glow {
+    opacity: 0;
+  }
+
+  .festive-lights[data-play] .bulb-glass {
+    animation: bulb-on 200ms ease-out calc(var(--i) * 50ms) backwards;
+  }
+
+  .festive-lights[data-play] .bulb-glow {
+    animation: glow-on 200ms ease-out calc(var(--i) * 50ms) backwards;
+  }
+
+  .bar-snow {
+    transition: opacity 150ms ease-out;
+  }
+
+  .snowman-room {
+    container-type: inline-size;
+  }
+
+  @container (width < 32px) {
+    .snowman {
+      visibility: hidden;
+    }
   }
 
   .popover-scroll {
@@ -480,6 +605,11 @@ body {
       animation: none;
     }
 
+    .festive-lights[data-play] .bulb-glass,
+    .festive-lights[data-play] .bulb-glow {
+      animation: none;
+    }
+
     .switch-thumb,
     .segmented-pill,
     .progress-fill {
@@ -516,6 +646,18 @@ body {
 @keyframes pulse {
   50% {
     opacity: 0.35;
+  }
+}
+
+@keyframes bulb-on {
+  from {
+    opacity: 0.3;
+  }
+}
+
+@keyframes glow-on {
+  from {
+    opacity: 0;
   }
 }
 

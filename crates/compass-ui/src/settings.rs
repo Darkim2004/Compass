@@ -21,6 +21,7 @@ pub const WINDOW_KEYS: [(Field, &str, &str); 3] = [
 pub struct Settings {
     pub hotkey: String,
     pub theme: Theme,
+    pub seasonal: bool,
     pub limit: usize,
     pub autostart: bool,
     pub fuzzy: bool,
@@ -38,6 +39,7 @@ impl Default for Settings {
         Self {
             hotkey: "Alt+Space".into(),
             theme: Theme::System,
+            seasonal: true,
             limit: 50,
             autostart: true,
             fuzzy: true,
@@ -107,6 +109,7 @@ impl Theme {
 pub enum Field {
     Hotkey,
     Theme,
+    Seasonal,
     Limit,
     Autostart,
     Fuzzy,
@@ -124,6 +127,7 @@ pub enum Field {
 #[serde(tag = "field", content = "value", rename_all = "snake_case")]
 pub enum Edit {
     Theme(Theme),
+    Seasonal(bool),
     Limit(usize),
     Autostart(bool),
     Fuzzy(bool),
@@ -150,6 +154,7 @@ impl Edit {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Patch {
     theme: Option<Theme>,
+    seasonal: Option<bool>,
     limit: Option<usize>,
     autostart: Option<bool>,
     fuzzy: Option<bool>,
@@ -164,6 +169,7 @@ impl Patch {
     pub fn set(&mut self, edit: Edit) {
         match edit {
             Edit::Theme(theme) => self.theme = Some(theme),
+            Edit::Seasonal(on) => self.seasonal = Some(on),
             Edit::Limit(limit) => self.limit = Some(limit.clamp(1, MAX_LIMIT)),
             Edit::Autostart(on) => self.autostart = Some(on),
             Edit::Fuzzy(on) => self.fuzzy = Some(on),
@@ -184,6 +190,7 @@ impl Patch {
     pub fn over(&self, base: &Settings) -> Settings {
         let mut settings = Settings {
             theme: self.theme.unwrap_or(base.theme),
+            seasonal: self.seasonal.unwrap_or(base.seasonal),
             limit: self.limit.unwrap_or(base.limit),
             autostart: self.autostart.unwrap_or(base.autostart),
             fuzzy: self.fuzzy.unwrap_or(base.fuzzy),
@@ -202,6 +209,7 @@ impl Patch {
     pub fn fields(&self) -> Vec<Field> {
         [
             (self.theme.is_some(), Field::Theme),
+            (self.seasonal.is_some(), Field::Seasonal),
             (self.limit.is_some(), Field::Limit),
             (self.autostart.is_some(), Field::Autostart),
             (self.fuzzy.is_some(), Field::Fuzzy),
@@ -307,6 +315,7 @@ pub fn parse_onto(text: &str, in_effect: &Settings) -> Result<(Settings, Option<
         match name.as_str() {
             "hotkey" => settings.hotkey = source.hotkey,
             "theme" => settings.theme = source.theme,
+            "seasonal" => settings.seasonal = source.seasonal,
             "limit" => settings.limit = source.limit,
             "autostart" => settings.autostart = source.autostart,
             "fuzzy" => settings.fuzzy = source.fuzzy,

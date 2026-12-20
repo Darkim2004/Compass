@@ -23,7 +23,7 @@ import { Notices } from './Notices'
 type Send = (event: SettingsEvent) => void
 
 const CATEGORY: Readonly<Record<SubPage, { icon: IconName; summary: string }>> = {
-  general: { icon: 'sliders', summary: 'Hotkey, shortcuts, theme, start at login' },
+  general: { icon: 'sliders', summary: 'Hotkey, shortcuts, theme, decorations, start at login' },
   search: { icon: 'search', summary: 'Results, typo tolerance, currency, history' },
   updates: { icon: 'refresh', summary: 'Automatic checks, version, service' },
 }
@@ -161,6 +161,19 @@ function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
           options={THEMES}
           onChange={(theme) => send({ type: 'edit', edit: { field: 'theme', value: theme } })}
           labelledBy="theme-label"
+        />
+      </SettingRow>
+      <SettingRow
+        id="seasonal"
+        label="Seasonal decorations"
+        description="Christmas lights and snow from 22 to 28 December."
+        feedback={rowFeedback(state, 'seasonal')}
+      >
+        <Switch
+          checked={settings.seasonal}
+          onChange={(on) => send({ type: 'edit', edit: { field: 'seasonal', value: on } })}
+          labelledBy="seasonal-label"
+          describedBy="seasonal-description"
         />
       </SettingRow>
       {view.installed && (

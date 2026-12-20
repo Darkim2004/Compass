@@ -1,14 +1,16 @@
+use crate::appearance::{Appearance, Look};
 use crate::catalog::discover::CatalogHandle;
 use crate::layout;
 use crate::rates::CurrencyRates;
 use crate::resize;
 use crate::search::{Answer, LiveOptions, Options, Searcher};
+use crate::season;
 use crate::settings::editor::{start_notice, Start, WindowKeys};
 use crate::settings::{self, Field, Settings};
 use crate::shell_icon::Icons;
 use crate::update::Updates;
+use chrono::NaiveDate;
 use compass_core::Severity;
-use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
@@ -32,18 +34,10 @@ const HIDDEN_ARGUMENT: &str = compass_service::startup::HIDDEN_ARGUMENT;
 const WINDOWS_11_BUILD: u32 = 22000;
 const STAY_OPEN_VARIABLE: &str = "COMPASS_UI_STAY_OPEN";
 
-#[derive(Clone, Copy, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-struct Appearance {
-    theme: Option<settings::ForcedTheme>,
-    backdrop: bool,
-}
-
 #[cfg(test)]
-pub(crate) fn payload_declarations(config: &ts_rs::Config) -> [String; 5] {
+pub(crate) fn payload_declarations(config: &ts_rs::Config) -> [String; 4] {
     use ts_rs::TS;
     [
-        Appearance::decl(config),
         WindowView::decl(config),
         crate::update::UpdateStatus::decl(config),
         crate::update::UpdateSnapshot::decl(config),
@@ -52,6 +46,28 @@ pub(crate) fn payload_declarations(config: &ts_rs::Config) -> [String; 5] {
 }
 
 pub(crate) use window::hide_for_install;
+
+fn change_look(app: &AppHandle, change: impl FnOnce(&mut Look, NaiveDate) -> Option<Appearance>) {
+    let Some(look) = app.try_state::<Mutex<Look>>() else {
+        return;
+    };
+    let today = chrono::Local::now().date_naive();
+    let changed = change(
+        &mut look.lock().unwrap_or_else(|lock| lock.into_inner()),
+        today,
+    );
+    if let Some(appearance) = changed {
+        let _ = app.emit("compass://appearance", appearance);
+    }
+}
+
+fn fixed_today() -> Option<NaiveDate> {
+    let value = std::env::var(season::TODAY_VARIABLE).ok();
+    season::fixed_today(value.as_deref()).unwrap_or_else(|problem| {
+        compass_log::warn(&problem);
+        None
+    })
+}
 
 pub(crate) fn flush_settings(app: &AppHandle, attempt: u64) -> Result<(), String> {
     match app.try_state::<SettingsWorker>() {
@@ -278,17 +294,20 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
             compass_log::warn(&format!("cannot remove the window border: {error}"));
         }
     }
-    let appearance = Appearance {
-        theme: settings.theme.forced(),
+    let look = Look::new(
+        settings.theme.forced(),
         backdrop,
-    };
+        settings.seasonal,
+        fixed_today(),
+        chrono::Local::now().date_naive(),
+    );
     window.set_theme(match settings.theme {
         settings::Theme::System => None,
         settings::Theme::Light => Some(tauri::Theme::Light),
         settings::Theme::Dark => Some(tauri::Theme::Dark),
     })?;
-    app.manage(Mutex::new(appearance));
-    let _ = window.emit("compass://appearance", appearance);
+    let _ = window.emit("compass://appearance", look.current());
+    app.manage(Mutex::new(look));
 
     let (active, refusal) = register_hotkey(app, &settings.hotkey);
     if let Some(active) = &active {

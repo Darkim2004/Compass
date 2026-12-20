@@ -294,8 +294,14 @@ function syncSettle(): void {
 }
 
 export function connect(onAppearance: (appearance: api.Appearance) => void): () => void {
+  let appliedLook = -1
+  const applyNewer = (appearance: api.Appearance) => {
+    if (appearance.seq <= appliedLook) return
+    appliedLook = appearance.seq
+    onAppearance(appearance)
+  }
   const { detach, ready } = api.subscribe({
-    appearance: onAppearance,
+    appearance: applyNewer,
     shown: () => dispatch({ type: 'shown' }),
     hidden: () => {
       dispatchSettings({ type: 'hidden' })
@@ -316,8 +322,8 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
       .windowKeys()
       .then((snapshot) => dispatchSettings({ type: 'keys', snapshot }))
       .catch(api.warnOnce)
+    api.appearance().then(applyNewer).catch(api.warnOnce)
   })
-  api.appearance().then(onAppearance).catch(api.warnOnce)
   syncView()
   return detach
 }
