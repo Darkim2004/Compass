@@ -1248,6 +1248,25 @@ scenario('the fatal screen wins over a calculation, typed or waiting for its par
   assert.equal(viewOf(e.state), 'alert')
 })
 
+scenario('a calculation drops an Enter the fatal screen took, with the same empty key', () => {
+  const d = new Driver()
+  d.send({ type: 'shown' })
+  d.type('2*21=', calcParse)
+  const typed = d.send({ type: 'input', text: '3*21=' })
+  d.send({ type: 'enter' })
+  assert.notEqual(d.state.deferredEnter, null)
+  d.send(down(d.state.lastProbe))
+  d.send({ type: 'gate', session: d.state.session })
+  assert.equal(viewOf(d.state), 'alert')
+  assert.deepEqual(copies(d.parsed(typed, calcParse)), [])
+  assert.equal(d.state.deferredEnter, null, 'the Enter is dropped')
+  d.send({ type: 'retry' })
+  d.send({ type: 'service', probe: { seq: d.state.lastProbe, state: 'ok' } })
+  assert.equal(viewOf(d.state), 'bar')
+  const again = d.send({ type: 'optionsChanged', generation: 1 })
+  assert.deepEqual(copies(d.parsed(again, calcParse)), [], 'a later parse copies nothing nobody asked for')
+})
+
 scenario('parent paths and the middle-ellipsis split', () => {
   assert.equal(parentPath('C:\\Users\\me\\a.txt'), 'C:\\Users\\me')
   assert.equal(parentPath('C:\\a.txt'), 'C:\\')

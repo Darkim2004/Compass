@@ -103,17 +103,22 @@ a small store runs what it asks for, and the components only draw.
     ending in `=` with an answer plans `nothing` (a `calculation(view)`): no
     search, the bar-height window, and the Open key emits `copyAnswer` with
     a fresh `actionEpoch`; `store.ts` calls the `copy_answer` command and
-    dispatches `copied` or `actionFailed` with that epoch. `copied` with the
+    dispatches `copied` or `actionFailed` with that epoch. The copies run one
+    at a time, in the order of their effects (a `createSerial` of their own,
+    not the settings' one), and a queued copy whose epoch is no longer the
+    state's is skipped: the clipboard retries a busy clipboard, so two copies
+    run side by side could write the older answer last. `copied` with the
     current epoch while the window is visible emits `hide`. `actionEpoch` is
     raised by every change of the full text and by `hidden` as well as by
     each action, so a copy that ends after the text changed or the window hid
     neither hides nor reports. A failed copy sets `actionError`. Open folder
     and Copy path have no target on a calculation. An Enter pressed while its
-    parse is pending is a deferred Enter, and `parsed` turns it into the copy
-    when the new view is a calculation, the deferred Enter matches the
-    revision and session and the view is not the alert; on the alert it is
+    parse is pending is a deferred Enter. A parse whose view is a
+    calculation always resolves it: into the copy when it matches the
+    revision and session and the view is not the alert, otherwise it is
     dropped, since the fatal screen wins over a calculation (the Open key
-    retries there).
+    retries there) and a later parse of the same text, with the same empty
+    key, must not copy what nobody asked for.
   - Stale rows (issue #21): while the current revision has a non-fatal
     failure (an invalid value, or a search the service failed) and rows are
     held, `isStale` is true and `listedEntries` returns them, dimmed, with
@@ -164,7 +169,7 @@ a small store runs what it asks for, and the components only draw.
     typed it is only remembered. The re-search happens while Settings is
     still open: the window stays as it is and the results are fresh when
     the user returns.
-  - `scripts/check-search.ts` drives it through 60 scenarios under plain Node;
+  - `scripts/check-search.ts` drives it through 61 scenarios under plain Node;
     its driver answers each parse as Rust parses plain text, or with the flags
     a scenario gives.
 - `settings.ts` is the settings view's machine (issue #23), beside

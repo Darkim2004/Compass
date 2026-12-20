@@ -113,15 +113,13 @@ static UNITS: &[Unit] = &[
 ];
 
 pub fn convert(text: &str) -> Option<Converted> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let [quantity @ .., connector, target] = words.as_slice() else {
-        return None;
-    };
-    if quantity.is_empty() || !is_connector(connector) {
+    let (rest, target) = text.trim().rsplit_once(char::is_whitespace)?;
+    let (quantity, connector) = rest.trim_end().rsplit_once(char::is_whitespace)?;
+    if !is_connector(connector) {
         return None;
     }
-    let (value, separators, source) = parse_quantity(&quantity.join(" "))?;
-    let source = find(&source)?;
+    let (value, separators, source) = parse_quantity(quantity.trim())?;
+    let source = find(source)?;
     let target = find(target)?;
     if source.dimension != target.dimension {
         return None;
@@ -137,7 +135,7 @@ fn is_connector(word: &str) -> bool {
     word.eq_ignore_ascii_case("in") || word.eq_ignore_ascii_case("to")
 }
 
-fn parse_quantity(text: &str) -> Option<(f64, Separators, String)> {
+fn parse_quantity(text: &str) -> Option<(f64, Separators, &str)> {
     let (negative, unsigned) = match text.chars().next()? {
         '-' => (true, &text[1..]),
         '+' => (false, &text[1..]),
@@ -145,7 +143,7 @@ fn parse_quantity(text: &str) -> Option<(f64, Separators, String)> {
     };
     let (value, separators, rest) = calc::number(unsigned)?;
     let value = if negative { -value } else { value };
-    Some((value, separators, rest.trim().to_string()))
+    Some((value, separators, rest.trim()))
 }
 
 fn find(name: &str) -> Option<&'static Unit> {
@@ -157,9 +155,12 @@ fn find(name: &str) -> Option<&'static Unit> {
 }
 
 fn between(value: f64, source: &Unit, target: &Unit) -> Option<f64> {
-    let base = calc::add(value * source.factor, source.offset)?;
-    let shifted = calc::add(base, -target.offset)?;
-    let result = shifted / target.factor;
+    let result = if std::ptr::eq(source, target) {
+        value
+    } else {
+        let base = calc::add(value * source.factor, source.offset)?;
+        calc::add(base, -target.offset)? / target.factor
+    };
     result.is_finite().then_some(result)
 }
 

@@ -20,7 +20,13 @@ fn assert_converts(text: &str, expected: f64, unit: &str) {
 
 #[test]
 fn connector_and_case_do_not_matter() {
-    for text in ["10 km in mi", "10km to mi", "10 KM IN MI", "10 km To mi"] {
+    for text in [
+        "10 km in mi",
+        "10km to mi",
+        "10 KM IN MI",
+        "10 km To mi",
+        " 10\tkm   in  mi ",
+    ] {
         assert_converts(text, 6.213711922373339, "mi");
     }
 }
@@ -35,6 +41,7 @@ fn temperatures_use_their_offsets() {
     let freezing = converted("32 f in c");
     assert_eq!(freezing.value, 0.0);
     assert_eq!(freezing.unit, "°C");
+    assert_eq!(converted("0.000000000001 c in °C").value, 1e-12);
     assert_converts("-40 c in f", -40.0, "°F");
     assert_converts("100 °C in °F", 212.0, "°F");
     assert_converts("100 °c in °f", 212.0, "°F");
@@ -92,6 +99,12 @@ fn what_is_not_a_conversion_is_none() {
     ] {
         assert_eq!(convert(text), None, "{text:?}");
     }
+    let endless = format!("1{} km in km", "0".repeat(400));
+    assert_eq!(
+        convert(&endless),
+        None,
+        "a number past f64 is not converted"
+    );
 }
 
 #[test]
@@ -108,8 +121,9 @@ fn no_name_is_in_two_entries() {
 fn every_unit_converts_into_itself() {
     for unit in UNITS {
         for name in unit.names {
-            let text = format!("1 {name} in {}", unit.names[0]);
-            assert_converts(&text, 1.0, unit.names[0]);
+            let text = format!("5 {name} in {}", unit.names[0]);
+            let same = converted(&text);
+            assert_eq!((same.value, same.unit), (5.0, unit.names[0]), "{text}");
         }
     }
 }
