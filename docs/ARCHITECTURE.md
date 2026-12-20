@@ -101,9 +101,9 @@ sequenceDiagram
     Client->>Client: verify pipe owner is SYSTEM/Administrators
     Client->>Server: [len][JSON request]
     Server->>State: read lock
-    State->>Index: search(request)
-    Index-->>State: matching entries
-    State-->>Server: Response {entries, complete, indexing, conditions}
+    State->>Index: find(request)
+    Index-->>State: matching entries, and the also ones
+    State-->>Server: Response {entries, also, complete, indexing, conditions}
     Server-->>Client: SearchStart, SearchChunk..., SearchEnd frames
     Client-->>CLI: Reply::Search(Response)
     CLI->>CLI: print paths, warning messages to stderr, exit 0/1/3
@@ -118,11 +118,16 @@ sequenceDiagram
 3. **`compass_service::request`** opens the pipe, checks that it really belongs
    to the service, and writes the request as one length-prefixed JSON frame.
 4. **The server thread** for that connection takes a *read* lock on the shared
-   `State` and calls `State::query`, which runs `SearchIndex::search` and
+   `State` and calls `State::query`, which runs `SearchIndex::find` and
    attaches the index's current completeness and conditions ([§5.1](#51-conditions)).
+   `find` is the search plus the paths the request names in `also` (the
+   launcher's remembered items; the CLI never sets it), which it reports
+   beside the ranked entries when the index holds them and the request admits
+   them, checked with the search's own filters ([compass-core](architecture/compass-core.md#search)).
 5. **The reply is streamed as frames**, so a huge result set never needs to fit
    in one 4 MiB message. Each entry is serialized once, straight into the frame
-   being filled.
+   being filled. The `also` entries follow the ranked ones in chunks of their
+   own, which an older client reads as empty.
 6. **The CLI prints** one path per line (or JSON, or NUL-separated), writes
    warnings to stderr, and exits with `0` (matches), `1` (no matches), `2`
    (error) or `3` (the index is incomplete, so results may be missing).
@@ -273,7 +278,7 @@ scanned, for a probe that positively finds its volume (`Scanner::hold_changed`,
 out to be gone, whatever the live state says is due (`unloaded`), so a
 volume that moved to another letter resumes there, and publishes the rest
 **staged** (user decision, 2026-11-29):
-their roots are hidden (`SearchIndex::hide`, which `search` skips while
+their roots are hidden (`SearchIndex::hide`, which `search` and `find` skip while
 every other operation sees the records, so the ranking stays exact), and
 each is served only once its own journal has caught up, whatever another
 journal did, and its letter is checked again to hold the volume saved

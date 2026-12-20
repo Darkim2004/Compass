@@ -126,7 +126,9 @@ try {
     # WebView2 no longer applies WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS over wry's arguments, so the launcher opens the port itself.
     $env:COMPASS_UI_DEVTOOLS_PORT = "$Port"
     $history = Join-Path $test 'ui-history.json'
-    if (Test-Path -LiteralPath $history) { Remove-Item -LiteralPath $history -Force }
+    foreach ($file in $history, "$history.opened.json") {
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+    }
     # Only the launcher gets it: a launcher started later from this session must keep the real history.
     $ownHistory = $env:COMPASS_UI_HISTORY_FILE
     $env:COMPASS_UI_HISTORY_FILE = $history

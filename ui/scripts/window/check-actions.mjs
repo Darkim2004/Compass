@@ -4,8 +4,15 @@ import { join } from 'node:path'
 
 const readOrNull = (file) => (file && existsSync(file) ? readFileSync(file) : null)
 const HISTORY = join(TEST, 'ui-history.json')
+const OPENED = `${HISTORY}.opened.json`
 const personal = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Compass', 'ui-history.json') : null
+const personalOpened = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Compass', 'ui-opened.json') : null
 const personalBefore = readOrNull(personal)
+const personalOpenedBefore = readOrNull(personalOpened)
+const picksOf = (path) =>
+  (JSON.parse(readOrNull(OPENED) ?? '{}').items ?? [])
+    .find((used) => used.item?.path?.toLowerCase() === path.toLowerCase())
+    ?.picks?.map((pick) => pick.query) ?? []
 const typesUsed = () => JSON.parse(readOrNull(HISTORY) ?? '{}').values?.type ?? []
 const timesUsed = (value) => typesUsed().find((used) => used.value === value)?.count ?? 0
 const historyOn = () => {
@@ -96,6 +103,12 @@ if (recording) {
     txtAfter = timesUsed('txt')
   }
   check(txtAfter === txtBefore + 1, 'the action records its :type value in the fixture history', { txtBefore, txtAfter })
+  let picks = picksOf(notes)
+  for (let i = 0; i < 100 && !picks.includes('notes'); i++) {
+    await sleep(50)
+    picks = picksOf(notes)
+  }
+  check(picks.includes('notes'), 'the action records the item with the plain query it was chosen for', picks)
   const ghost = await ghostAfter('x :type t')
   check(ghost === 'xt', 'the value used comes first in the completion', ghost)
 }
@@ -117,6 +130,10 @@ for (const id of fresh) ps(`$p = Get-Process -Id ${id} -ErrorAction SilentlyCont
 const personalAfter = readOrNull(personal)
 const untouched = personalBefore === null ? personalAfter === null : personalAfter !== null && personalBefore.equals(personalAfter)
 check(untouched, "the developer's own history is left as it was", personal)
+const personalOpenedAfter = readOrNull(personalOpened)
+const openedUntouched =
+  personalOpenedBefore === null ? personalOpenedAfter === null : personalOpenedAfter !== null && personalOpenedBefore.equals(personalOpenedAfter)
+check(openedUntouched, "the developer's own opened items are left as they were", personalOpened)
 p.close()
 finish()
 setTimeout(() => process.exit(), 200)

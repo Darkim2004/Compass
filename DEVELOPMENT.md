@@ -365,8 +365,9 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   "Notepad Copy". `-RealCatalog` keeps this machine's catalog instead.
   In every mode the launcher keeps its history of flag values in
   `.tools\ui-test\ui-history.json` (`COMPASS_UI_HISTORY_FILE`, set for the
-  launcher only), emptied at each start, so the launcher never reads or
-  writes your own (the checks read it only to see that it is unchanged).
+  launcher only) and its opened items in `ui-history.json.opened.json`
+  beside it, both emptied at each start, so the launcher never reads or
+  writes your own (the checks read them only to see that they are unchanged).
   It refuses, before starting anything, a release launcher built before
   that variable existed: such a launcher would use your history, and
   `settings.mjs` would clear it. Your settings
@@ -413,7 +414,7 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   Esc back to the search. It changes the current account's settings file and
   puts it back at the end. Clear history deletes the launcher's history, the
   one `start.ps1` gives it, and the check makes sure your own
-  `ui-history.json` is left as it was. With a folder it also saves a
+  `ui-history.json` is left as it was (and `ui-opened.json` with it). With a folder it also saves a
   screenshot of each page.
 - `check-service.mjs` stops and restarts the fixture host, and runs a fake
   server that accepts and never replies, to check the fatal screen (service
@@ -427,7 +428,8 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
   back). Do not run it while the desktop matters. Its reveal runs on a search
   with `:type txt` and checks the round trip of the history: the action
   records the value, which then comes first in the completion of `:type t`,
-  and your own `ui-history.json` is left as it was. It skips that part when
+  and the file with the plain query it was chosen for, and your own
+  `ui-history.json` and `ui-opened.json` are left as they were. It skips that part when
   the history is off in your `ui-settings.json`.
 - `keys.mjs` checks that the footer names the default window keys when the
   settings file has none, that the three longest keys still fit the footer,

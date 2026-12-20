@@ -95,6 +95,18 @@ src/
     filled, which is closed just under the limit), then `SearchEnd`; any
     other reply is one `Single` frame. `read_reply_frames` rejects
     out-of-order frames.
+  - `Response.also` (the entries a request's `also` names that it admits) goes
+    in `SearchChunk` frames of its own after the entry chunks, with `entries`
+    empty (`{"SearchChunk":{"entries":[],"also":[...]}}`), filled and closed
+    by the same logic (`write_search_chunks` takes the frame's prefix), and
+    none at all when it is empty; the reader extends `response.also` with each
+    chunk's. `SearchChunk.also` is `#[serde(default)]` and left out when
+    empty, so an older client reads such a chunk as one with no entries, and a
+    newer one reads an older chunk with no `also`: an older service ignores
+    the request's `also`, and an older client never sees the reply's. The
+    entry chunks themselves are unchanged. `State::query` fills it from
+    `SearchIndex::find`, in the same read lock and over the same index as the
+    ranked entries.
   - `Unreachable` (`NotRunning`: the pipe does not exist; `NotResponding`:
     no answer within the deadline; `Refused`: something that is not the
     Compass service holds the pipe) tells clients why a request reached no
