@@ -113,8 +113,18 @@ replay.
   gives (`scan.journal_created`, info), also after a deletion while running.
   Only on the volume the polls saw on the letter, opened by its GUID and
   checked by serial on the same handle (fixed, NTFS, writable), never through
-  a letter; only when every root of the unit is that volume's own folder (no
-  junction or mounted-folder root); an active journal is never changed.
+  a letter; only when every root of the unit is that volume's own folder; an
+  active journal is never changed. A root that is a link is another unit and
+  does not stop its drive's journal (user decision 2026-12-21).
+- Roots that are links (issue #211, user decisions 2026-12-21): a listed root
+  that is a junction, a symbolic link or a mounted folder, or lies under one,
+  even on the same volume, is a unit of its own: walked without file IDs,
+  watched, scanned every 15 minutes and at each start, never resumed; its
+  drive keeps its journal and restarts. A file ID never enters the tree of
+  a volume it does not come from. A path belongs to the innermost unit
+  (`unit_of`), a unit is read only through its own scope (`UnitScope`), and
+  what changes at or above a nested root in the drive has that root scanned
+  again (`unsettled_by`).
 - Watched roots (issue #99): what a watch reports of itself (lost changes,
   or its end) goes to the root's record in `WatchSet`, which outlives the
   watch; the root says so at once (`watch.events_lost`) and only a walk made

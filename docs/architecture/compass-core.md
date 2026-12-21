@@ -786,9 +786,11 @@ the caller chooses.
   transaction, so the stale rows of a subtree left out for the first time
   never count toward `MAX_DOOMED_KEYS` and never set off the rewrite of the
   rest; the index's records there are then skipped as the table is compared.
-  Kept and left-out subtrees must be disjoint (compared by identity key, so
-  case and a trailing separator change nothing): a save given overlapping
-  ones fails before it writes anything. The noted entry count and name bytes
+  A left-out subtree may be inside a kept one only at or below one of the
+  folders saved as usual there, and a kept one is never inside a left-out one
+  (`KeptKeys::clash_with`, compared by identity key, so case and a trailing
+  separator change nothing): a save given others fails before it writes
+  anything. The noted entry count and name bytes
   leave out the records left out, so they are allocation hints for what the
   live index saved; kept rows absent from the index are not counted.
   With kept subtrees, only the rows outside them are read and compared
