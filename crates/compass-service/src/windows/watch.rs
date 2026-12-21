@@ -2,10 +2,10 @@ use super::journal::VolumeJournal;
 use super::removal::{Arm, Cell as RootCell, Guard, Phase, Unguarded};
 use super::scope::{identity, path_eq, path_is_under};
 use super::state::{SharedState, WATCH_ISSUE};
+use super::units::Unit;
 use crate::log;
 use compass_core::condition::code;
 use compass_core::Condition;
-use compass_windows::volume_root;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -579,6 +579,21 @@ impl WatchSet {
         }
     }
 
+    pub(super) fn rewatch(&mut self, root: &Path) {
+        if let Some(root) = self
+            .roots
+            .iter_mut()
+            .find(|watched| path_eq(&watched.path, root))
+        {
+            root.unwatch();
+            root.cell.retire_current();
+            // A guard is kept: it may have been told of a removal.
+            if root.guard.is_none() {
+                root.unguarded = false;
+            }
+        }
+    }
+
     pub(super) fn leaving(&self, roots: &[PathBuf]) -> bool {
         self.roots
             .iter()
@@ -841,19 +856,19 @@ fn events_lost(root: &Path, reason: &str) -> Condition {
 }
 
 pub(super) fn watch_targets(
-    roots: &[PathBuf],
+    units: &[Unit],
     journals: &[VolumeJournal],
     ntfs_enabled: bool,
 ) -> Vec<PathBuf> {
-    roots
+    units
         .iter()
-        .filter(|root| {
+        .filter(|unit| {
             !ntfs_enabled
-                || !journals.iter().any(|journal| {
-                    volume_root(root).is_ok_and(|volume| path_eq(&volume, journal.volume()))
-                })
+                || !journals
+                    .iter()
+                    .any(|journal| VolumeJournal::volume_key(journal.volume()) == unit.key)
         })
-        .cloned()
+        .flat_map(|unit| unit.roots.iter().cloned())
         .collect()
 }
 

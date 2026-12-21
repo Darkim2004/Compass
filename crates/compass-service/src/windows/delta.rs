@@ -1,4 +1,4 @@
-use super::scope::{identity, path_eq, remove_key_subtree, Scope};
+use super::scope::{identity, path_eq, path_is_under, remove_key_subtree, Scope};
 use compass_core::condition::code;
 use compass_core::{path_identity_key, Condition, Entry, Severity, VolumeId};
 use compass_windows::{unreadable, ScanResult};
@@ -11,6 +11,7 @@ pub(super) struct Delta {
     removals: Vec<String>,
     moved: Vec<(VolumeId, u64)>,
     rescanned: Vec<String>,
+    rebound: Vec<String>,
     upserts: BTreeMap<String, Entry>,
     path_issues: BTreeMap<String, Condition>,
     path_notices: BTreeMap<String, Condition>,
@@ -66,13 +67,22 @@ impl Delta {
         self.path_notices.insert(identity(path), condition);
     }
 
-    pub(super) fn removed(&self) -> Removed {
-        Removed(
-            self.removals
-                .iter()
-                .map(|path| path_identity_key(path).trim_end_matches('/').to_owned())
-                .collect(),
-        )
+    pub(super) fn rebinds(&mut self, path: &Path, scope: &Scope) {
+        if scope
+            .exclusions
+            .iter()
+            .any(|excluded| path_is_under(excluded, path))
+        {
+            self.rebound.push(path.to_string_lossy().into_owned());
+        }
+    }
+
+    pub(super) fn removed(&self) -> Covered {
+        Covered::by(&self.removals)
+    }
+
+    pub(super) fn rebound(&self) -> Covered {
+        Covered::by(&self.rebound)
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -96,9 +106,18 @@ impl Delta {
     }
 }
 
-pub(super) struct Removed(HashSet<String>);
+pub(super) struct Covered(HashSet<String>);
 
-impl Removed {
+impl Covered {
+    fn by(paths: &[String]) -> Self {
+        Self(
+            paths
+                .iter()
+                .map(|path| path_identity_key(path).trim_end_matches('/').to_owned())
+                .collect(),
+        )
+    }
+
     pub(super) fn covers(&self, path: &Path) -> bool {
         if self.0.is_empty() {
             return false;

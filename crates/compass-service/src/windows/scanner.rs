@@ -4,10 +4,10 @@ use super::journal::VolumeJournal;
 use super::persistence::{Persistence, UnitNote, UnitNotes};
 use super::scope::{identity, path_is_under, OwnedScope};
 use super::state::{SharedState, State, REPLAY_ISSUE};
-use super::units::{exclusions_of, unit_of, Unit};
+use super::units::{own_exclusions, unit_of, Unit};
 use super::watch::{WatchSet, WatchSignal};
 use anyhow::{Context, Result};
-use compass_windows::{query_usn_cursor, volume_root};
+use compass_windows::query_usn_cursor;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,15 +52,10 @@ pub(super) fn start_scanner(
     let (mut watches, watch_rx) = WatchSet::new(data_directory.clone());
     let (attached, units) = Attached::start(roots, ntfs_enabled);
     let roots: Vec<PathBuf> = units.iter().flat_map(|unit| unit.roots.clone()).collect();
-    let initial_targets: Vec<PathBuf> = roots
+    let initial_targets: Vec<PathBuf> = units
         .iter()
-        .filter(|root| {
-            !ntfs_enabled
-                || volume_root(root)
-                    .and_then(|volume| query_usn_cursor(&volume))
-                    .is_err()
-        })
-        .cloned()
+        .filter(|unit| !ntfs_enabled || !unit.is_drive() || query_usn_cursor(&unit.volume).is_err())
+        .flat_map(|unit| unit.roots.clone())
         .collect();
     watches.sync(&initial_targets, &shared);
     if let Ok(mut state) = shared.write() {
@@ -183,7 +178,7 @@ fn now_unix() -> i64 {
 
 const RESUME_FORMAT: u32 = 3;
 
-fn scope_note(unit: &Unit, exclusions: &[PathBuf], ntfs_enabled: bool) -> String {
+fn scope_note(unit: &Unit, units: &[Unit], exclusions: &[PathBuf], ntfs_enabled: bool) -> String {
     let list = |paths: &mut dyn Iterator<Item = &PathBuf>| {
         let mut keys: Vec<String> = paths.map(|path| identity(path)).collect();
         keys.sort();
@@ -192,11 +187,12 @@ fn scope_note(unit: &Unit, exclusions: &[PathBuf], ntfs_enabled: bool) -> String
     format!(
         "format {RESUME_FORMAT}\nntfs {ntfs_enabled}\nroots\n{}\nexclusions\n{}",
         list(&mut unit.roots.iter()),
-        list(&mut exclusions_of(unit, exclusions).into_iter())
+        list(&mut own_exclusions(unit, units, exclusions).iter())
     )
 }
 
 fn unit_notes(
+    noted: &[Unit],
     units: &[Unit],
     exclusions: &[PathBuf],
     ntfs_enabled: bool,
@@ -204,14 +200,14 @@ fn unit_notes(
     journals: &[VolumeJournal],
 ) -> UnitNotes {
     let due = state.due();
-    units
+    noted
         .iter()
         .map(|unit| {
             let journaled = journals.iter().any(|journal| {
                 VolumeJournal::volume_key(journal.volume()) == unit.key && !journal.has_unresolved()
             });
             let note = UnitNote {
-                scope: scope_note(unit, exclusions, ntfs_enabled),
+                scope: scope_note(unit, units, exclusions, ntfs_enabled),
                 resumable: ntfs_enabled && journaled && !due.covers(&unit.key),
                 volume: state.fingerprint(&unit.key).cloned(),
             };
@@ -389,7 +385,7 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
             &scanner.shared,
             &mut journals,
             units,
-            |state, journals| unit_notes(units, exclusions, ntfs_enabled, state, journals),
+            |state, journals| unit_notes(units, units, exclusions, ntfs_enabled, state, journals),
         );
     }
 }

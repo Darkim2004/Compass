@@ -88,12 +88,13 @@ fn is_gap(condition: &Condition) -> bool {
 fn unit_of_key<'a>(units: &'a [Unit], key: &str) -> Option<&'a str> {
     units
         .iter()
-        .find(|unit| {
+        .filter(|unit| {
             unit.roots
                 .iter()
                 .any(|root| key_is_under(key, &identity(root)))
         })
         .map(|unit| unit.key.as_str())
+        .max_by_key(|unit| unit.len())
 }
 
 fn issue_owner<'a>(units: &'a [Unit], key: &str) -> Option<&'a str> {
@@ -631,9 +632,22 @@ impl State {
             .map(|path| path_identity_key(path))
             .collect();
         let mut before: BTreeMap<String, Condition> = BTreeMap::new();
-        for key in removed.iter().chain(&rescanned) {
+        for key in &removed {
             before.extend(remove_key_subtree(&mut self.path_issues, key));
             remove_key_subtree(&mut self.path_notices, key);
+        }
+        for key in &rescanned {
+            let owner = unit_of_key(&self.units, key);
+            let was_read =
+                |(below, _): &(String, Condition)| unit_of_key(&self.units, below) == owner;
+            let (gone, nested): (Vec<_>, Vec<_>) = remove_key_subtree(&mut self.path_issues, key)
+                .into_iter()
+                .partition(was_read);
+            before.extend(gone);
+            self.path_issues.extend(nested);
+            let mut nested = remove_key_subtree(&mut self.path_notices, key);
+            nested.retain(|notice| !was_read(notice));
+            self.path_notices.extend(nested);
         }
         for entry in delta.upserts.iter().filter(|entry| !entry.is_dir) {
             let key = path_identity_key(&entry.path);

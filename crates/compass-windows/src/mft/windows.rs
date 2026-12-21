@@ -1,9 +1,9 @@
 use super::NtfsEntry;
 use crate::ffi::{
-    file_reference, get_u32, get_u64, last_error, open_path, open_volume, record_name, volume_root,
-    DeviceIoControl, FileIdDescriptor, GetFinalPathNameByHandleW, GetLastError, MftEnumData,
-    OpenFileById, OwnedHandle, QueryFileLayoutInput, BUFFER_SIZE, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_ID_TYPE, FSCTL_ENUM_USN_DATA, FSCTL_QUERY_FILE_LAYOUT, INVALID_HANDLE_VALUE, SHARE_ALL,
+    file_reference, final_path, get_u32, get_u64, last_error, open_path, open_volume, record_name,
+    volume_root, DeviceIoControl, FileIdDescriptor, GetLastError, MftEnumData, OpenFileById,
+    OwnedHandle, QueryFileLayoutInput, BUFFER_SIZE, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_TYPE,
+    FSCTL_ENUM_USN_DATA, FSCTL_QUERY_FILE_LAYOUT, INVALID_HANDLE_VALUE, SHARE_ALL, VOLUME_NAME_DOS,
 };
 use crate::usn::{parse_records, Record};
 use crate::walk::{entry_from_metadata, strict_os_string};
@@ -309,23 +309,8 @@ pub fn path_from_file_reference(volume_path: &Path, id: u64) -> Result<PathBuf> 
         return Err(last_error("OpenFileById"));
     }
     let handle = OwnedHandle(handle);
-    let mut buffer = vec![0u16; 512];
-    loop {
-        let length = unsafe {
-            GetFinalPathNameByHandleW(handle.0, buffer.as_mut_ptr(), buffer.len() as u32, 0)
-        } as usize;
-        if length == 0 {
-            return Err(last_error("GetFinalPathNameByHandleW"));
-        }
-        if length < buffer.len() {
-            buffer.truncate(length);
-            break;
-        }
-        // Too small: the return value is the size needed, with the NUL.
-        buffer.resize(length, 0);
-    }
-    let text = String::from_utf16(&buffer)
-        .map_err(|_| anyhow!("file ID {id} resolves to a non-Unicode path"))?;
+    let text = final_path(handle.0, VOLUME_NAME_DOS)
+        .with_context(|| format!("the path of file ID {id}"))?;
     let path = text
         .strip_prefix(r"\\?\")
         .filter(|path| !path.starts_with(r"UNC\"))

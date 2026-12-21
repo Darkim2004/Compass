@@ -250,6 +250,8 @@ const NAME_CHANGES: u32 = usn_reason::FILE_CREATE
     | usn_reason::RENAME_NEW_NAME
     | usn_reason::HARD_LINK_CHANGE;
 
+const BINDING_CHANGES: u32 = NAME_CHANGES | usn_reason::REPARSE_POINT_CHANGE;
+
 fn apply_usn_change(
     journal: &mut VolumeJournal,
     change: &UsnChange,
@@ -304,6 +306,7 @@ fn apply_record(
         }
         for link in links {
             if let Ok(path) = journal.tree.link_path(&link, &journal.volume) {
+                delta.rebinds(&path, scope);
                 if scope.contains(&path) {
                     delta.remove(&path);
                 }
@@ -451,6 +454,10 @@ fn apply_directory_change(
         },
         None => journal.tree.known_path(id),
     };
+    let rebinds = change.reason & BINDING_CHANGES != 0;
+    if let Some(previous) = previous.as_ref().filter(|_| rebinds) {
+        delta.rebinds(previous, scope);
+    }
     let arrived = renamed && previous.is_none();
     journal.tree.insert(
         id,
@@ -474,6 +481,9 @@ fn apply_directory_change(
     };
     journal.non_unicode.remove(&id);
     journal.unresolved.remove(&id);
+    if rebinds {
+        delta.rebinds(&path, scope);
+    }
     if origin_lost && arrived {
         journal.lost_origins += 1;
     }

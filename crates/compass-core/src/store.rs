@@ -106,9 +106,8 @@ impl KeyRanges {
         })
     }
 
-    fn overlaps(&self, other: &KeyRanges) -> bool {
-        self.0.iter().any(|(key, _, _)| other.holds(key))
-            || other.0.iter().any(|(key, _, _)| self.holds(key))
+    fn hold_any(&self, other: &KeyRanges) -> bool {
+        other.0.iter().any(|(key, _, _)| self.holds(key))
     }
 }
 
@@ -133,6 +132,10 @@ impl KeptKeys {
 
     fn holds(&self, key: &str) -> bool {
         self.roots.holds(key) && !self.inside.holds(key)
+    }
+
+    fn clash_with(&self, left_out: &KeyRanges) -> bool {
+        left_out.hold_any(&self.roots) || left_out.0.iter().any(|(key, _, _)| self.holds(key))
     }
 }
 

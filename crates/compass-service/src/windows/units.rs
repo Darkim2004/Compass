@@ -1,6 +1,8 @@
-use super::scope::{identity, path_eq, path_is_under};
+use super::parked::is_drive_key;
+use super::scope::{identity, path_eq, path_is_under, Scope};
 use compass_windows::volume_root;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Unit {
@@ -13,10 +15,52 @@ impl Unit {
     pub(super) fn contains(&self, path: &Path) -> bool {
         self.roots.iter().any(|root| path_is_under(path, root))
     }
+
+    pub(super) fn is_drive(&self) -> bool {
+        is_drive_key(&self.key)
+    }
+
+    pub(super) fn is_on(&self, drive: &Path) -> bool {
+        volume_root(&self.volume).is_ok_and(|letter| path_eq(&letter, drive))
+    }
+}
+
+pub(super) struct UnitScope<'a> {
+    unit: &'a Unit,
+    exclusions: Vec<PathBuf>,
+    cancel: &'a AtomicBool,
+}
+
+impl<'a> UnitScope<'a> {
+    pub(super) fn of(unit: &'a Unit, units: &[Unit], whole: &Scope<'a>) -> Self {
+        Self {
+            unit,
+            exclusions: own_exclusions(unit, units, whole.exclusions),
+            cancel: whole.cancel,
+        }
+    }
+
+    pub(super) fn scope(&self) -> Scope<'_> {
+        Scope {
+            roots: &self.unit.roots,
+            exclusions: &self.exclusions,
+            cancel: self.cancel,
+        }
+    }
 }
 
 pub(super) fn units_of(roots: &[PathBuf]) -> Vec<Unit> {
-    group(roots, |root| volume_root(root).ok())
+    group(roots, |root| {
+        volume_root(root).ok().filter(|_| !through_a_link(root))
+    })
+}
+
+fn through_a_link(root: &Path) -> bool {
+    // Rebuilt from its components: with a trailing separator a link is followed.
+    let named: PathBuf = root.components().collect();
+    named.ancestors().any(|folder| {
+        std::fs::symlink_metadata(folder).is_ok_and(|found| found.file_type().is_symlink())
+    })
 }
 
 fn group(roots: &[PathBuf], volume_of: impl Fn(&Path) -> Option<PathBuf>) -> Vec<Unit> {
@@ -35,11 +79,16 @@ fn group(roots: &[PathBuf], volume_of: impl Fn(&Path) -> Option<PathBuf>) -> Vec
     units
 }
 
-pub(super) fn unit_of<'a>(units: &'a [Unit], path: &Path) -> Option<&'a Unit> {
-    units.iter().find(|unit| unit.contains(path))
+pub(super) fn nested_in<'a>(
+    unit: &'a Unit,
+    units: &'a [Unit],
+) -> impl Iterator<Item = &'a Unit> + 'a {
+    units
+        .iter()
+        .filter(move |other| other.key != unit.key && unit.contains(&other.volume))
 }
 
-pub(super) fn owner_of<'a>(units: &'a [Unit], path: &Path) -> Option<&'a Unit> {
+pub(super) fn unit_of<'a>(units: &'a [Unit], path: &Path) -> Option<&'a Unit> {
     units
         .iter()
         .filter(|unit| unit.contains(path))
@@ -62,6 +111,14 @@ pub(super) fn exclusions_of<'a>(unit: &Unit, exclusions: &'a [PathBuf]) -> Vec<&
                 .iter()
                 .any(|root| path_is_under(excluded, root) || path_is_under(root, excluded))
         })
+        .collect()
+}
+
+pub(super) fn own_exclusions(unit: &Unit, units: &[Unit], exclusions: &[PathBuf]) -> Vec<PathBuf> {
+    exclusions_of(unit, exclusions)
+        .into_iter()
+        .chain(nested_in(unit, units).flat_map(|nested| &nested.roots))
+        .cloned()
         .collect()
 }
 

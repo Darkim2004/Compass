@@ -187,7 +187,7 @@ impl Scanner {
                     ));
                     journals.push(journal);
                     self.parked_unit_resumed = true;
-                    let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
+                    let targets = watch_targets(&self.units, journals, self.ntfs_enabled);
                     self.watches.sync(&targets, &self.shared);
                 }
                 Err(why) => {
@@ -234,11 +234,21 @@ impl Scanner {
     }
 
     pub(super) fn depart(&mut self, volume: &Path, journals: &mut Vec<VolumeJournal>) {
-        let key = identity(volume);
-        let Some(at) = self.units.iter().position(|unit| unit.key == key) else {
-            return;
-        };
-        let unit = self.units.remove(at);
+        let before = self.units.clone();
+        let (links, drive): (Vec<&Unit>, Vec<&Unit>) = before
+            .iter()
+            .filter(|unit| unit.is_on(volume))
+            .partition(|unit| !unit.is_drive());
+        for unit in links.into_iter().chain(drive) {
+            self.unit_departs(unit, &before, journals);
+        }
+        let targets = watch_targets(&self.units, journals, self.ntfs_enabled);
+        self.watches.sync(&targets, &self.shared);
+    }
+
+    fn unit_departs(&mut self, unit: &Unit, before: &[Unit], journals: &mut Vec<VolumeJournal>) {
+        let key = unit.key.clone();
+        self.units.retain(|known| known.key != key);
         self.coverage.roots.retain(|root| !unit.contains(root));
         self.unreachable_journals.remove(&key);
         self.unverified.remove(&key);
@@ -251,10 +261,11 @@ impl Scanner {
             .iter()
             .position(|journal| VolumeJournal::volume_key(journal.volume()) == key)
             .map(|at| journals.remove(at));
-        let missing = self.attached.leave(&unit);
+        let missing = self.attached.leave(unit);
         let note = match (&journal, self.shared.read()) {
             (Some(journal), Ok(state)) => unit_notes(
-                std::slice::from_ref(&unit),
+                std::slice::from_ref(unit),
+                before,
                 &self.coverage.exclusions,
                 self.ntfs_enabled,
                 &state,
@@ -266,9 +277,9 @@ impl Scanner {
                 .persistence
                 .saved_note(&key)
                 .filter(|note| {
+                    let exclusions = &self.coverage.exclusions;
                     note.resumable
-                        && note.scope
-                            == scope_note(&unit, &self.coverage.exclusions, self.ntfs_enabled)
+                        && note.scope == scope_note(unit, before, exclusions, self.ntfs_enabled)
                 })
                 .cloned(),
             _ => None,
@@ -289,18 +300,16 @@ impl Scanner {
         let stored = started.elapsed();
         let removed = match self.shared.write() {
             Ok(mut state) => {
-                let removed = state.depart(&unit, journal.map(|j| j.volume_id()), missing);
+                let removed = state.depart(unit, journal.map(|j| j.volume_id()), missing);
                 self.persistence.report(&mut state);
                 removed
             }
             Err(_) => 0,
         };
-        let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
-        self.watches.sync(&targets, &self.shared);
         log::info(&format!(
             "{} was disconnected; its {removed} entries left the index in {:.1?} \
              (the store in {stored:.1?}){}",
-            volume.display(),
+            unit.volume.display(),
             started.elapsed(),
             if parked {
                 "; kept to resume from if it comes back"
@@ -315,41 +324,46 @@ impl Scanner {
         volume: &Path,
         journals: &mut Vec<VolumeJournal>,
     ) -> Option<Plan> {
-        let key = identity(volume);
-        if self.units.iter().any(|unit| unit.key == key) {
+        if self.units.iter().any(|unit| unit.is_on(volume)) {
             return self.remounted(volume, journals);
         }
-        let unit = self.attached.join(volume)?;
-        self.coverage.roots.extend(unit.roots.iter().cloned());
-        self.units.push(unit.clone());
-        match self.resume_parked(&unit) {
-            Ok(journal) => {
-                log::info(&format!(
-                    "{} was connected; resumed from where it was parked",
-                    volume.display()
-                ));
-                journals.push(journal);
-                self.parked_unit_resumed = true;
-                let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
-                self.watches.sync(&targets, &self.shared);
-                None
-            }
-            Err(why) => {
-                log::info(&format!(
-                    "{} was connected; it is scanned{}",
-                    volume.display(),
-                    why.map(|why| format!(" ({why})")).unwrap_or_default()
-                ));
-                if let Ok(mut state) = self.shared.write() {
-                    state.arrive(unit);
+        let joined = self.attached.join(volume);
+        let roots = joined.iter().flat_map(|unit| unit.roots.iter().cloned());
+        self.coverage.roots.extend(roots);
+        self.units.extend(joined.iter().cloned());
+        let mut scan = BTreeSet::new();
+        for unit in &joined {
+            match self.resume_parked(unit) {
+                Ok(journal) => {
+                    log::info(&format!(
+                        "{} was connected; resumed from where it was parked",
+                        unit.volume.display()
+                    ));
+                    journals.push(journal);
+                    self.parked_unit_resumed = true;
                 }
-                Some(Plan::Units(BTreeSet::from([key])))
+                Err(why) => {
+                    log::info(&format!(
+                        "{} was connected; it is scanned{}",
+                        unit.volume.display(),
+                        why.map(|why| format!(" ({why})")).unwrap_or_default()
+                    ));
+                    if let Ok(mut state) = self.shared.write() {
+                        state.arrive(unit.clone());
+                    }
+                    scan.insert(unit.key.clone());
+                }
             }
         }
+        if scan.len() < joined.len() {
+            let targets = watch_targets(&self.units, journals, self.ntfs_enabled);
+            self.watches.sync(&targets, &self.shared);
+        }
+        (!scan.is_empty()).then_some(Plan::Units(scan))
     }
 
     fn resume_parked(&mut self, unit: &Unit) -> std::result::Result<VolumeJournal, Option<String>> {
-        if !self.ntfs_enabled {
+        if !self.ntfs_enabled || !unit.is_drive() {
             return Err(None);
         }
         let journal = query_usn_journal(&unit.volume).map_err(|_| None)?;
@@ -363,8 +377,8 @@ impl Scanner {
                 now_unix(),
             )
             .ok_or(None)?;
-        if let Some(why) = parked_refusal(unit, &parked, &journal, &now, &self.coverage.exclusions)
-        {
+        let scope = scope_note(unit, &self.units, &self.coverage.exclusions, true);
+        if let Some(why) = parked_refusal(unit, &parked, &journal, &now, &scope) {
             return Err(Some(why.to_owned()));
         }
         if !self.attached.holds(&unit.volume) {
@@ -547,38 +561,44 @@ impl Scanner {
     }
 
     fn remounted(&mut self, volume: &Path, journals: &[VolumeJournal]) -> Option<Plan> {
-        let key = identity(volume);
-        if self.unverified.contains_key(&key) {
-            return None;
-        }
-        let unit = self.units.iter().find(|unit| unit.key == key)?.clone();
-        let scan = Some(Plan::Units(BTreeSet::from([key.clone()])));
+        let back: Vec<Unit> = self
+            .units
+            .iter()
+            .filter(|unit| unit.is_on(volume) && !self.unverified.contains_key(&unit.key))
+            .cloned()
+            .collect();
+        let scan: BTreeSet<String> = back
+            .into_iter()
+            .filter(|unit| self.has_to_be_scanned(unit, journals))
+            .map(|unit| unit.key)
+            .collect();
+        (!scan.is_empty()).then_some(Plan::Units(scan))
+    }
+
+    fn has_to_be_scanned(&mut self, unit: &Unit, journals: &[VolumeJournal]) -> bool {
         let journal = journals
             .iter()
-            .find(|journal| VolumeJournal::volume_key(journal.volume()) == key);
+            .find(|journal| VolumeJournal::volume_key(journal.volume()) == unit.key);
         if let Some(journal) = journal {
-            self.unreachable_journals.remove(&key);
+            self.unreachable_journals.remove(&unit.key);
             let continues =
                 query_usn_journal(&unit.volume).is_ok_and(|current| journal.continued_by(&current));
-            return match continues {
-                true => None,
-                false => {
-                    log::info(&format!(
-                        "{} is back, but its change journal does not hold every change \
-                         since; it is scanned",
-                        volume.display()
-                    ));
-                    scan
-                }
-            };
+            if !continues {
+                log::info(&format!(
+                    "{} is back, but its change journal does not hold every change \
+                     since; it is scanned",
+                    unit.volume.display()
+                ));
+            }
+            return !continues;
         }
         log::info(&format!(
             "{} may have been away; it is watched anew and scanned",
-            volume.display()
+            unit.volume.display()
         ));
         for root in &unit.roots {
             self.watches.rearm(root);
         }
-        scan
+        true
     }
 }

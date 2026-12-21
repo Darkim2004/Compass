@@ -1,8 +1,10 @@
+use super::watched::unsettled_by;
 use super::{Plan, Scanner, MAX_JOURNAL_READS_PER_POLL};
 use crate::log;
 use crate::windows::journal::{record_journal_counts, replay_journal, Interrupted, VolumeJournal};
 use crate::windows::persistence::commit_delta;
 use crate::windows::state::{JOURNAL_READ_ISSUE, REPLAY_ISSUE};
+use crate::windows::units::UnitScope;
 use compass_core::condition::code;
 use compass_core::Condition;
 use compass_windows::volume_identity;
@@ -55,11 +57,7 @@ impl Scanner {
         if let Some(unit) = self.units.iter().find(|unit| unit.key == key) {
             self.persistence.keep(unit, &self.units);
         }
-        if let Ok(mut state) = self.shared.write() {
-            state.await_probe(&key);
-        }
-        self.held.insert(key);
-        self.next_drive_poll = Instant::now();
+        self.await_probe(&key);
     }
 
     pub(super) fn journal_failed(
@@ -114,6 +112,7 @@ impl Scanner {
             })
             .collect();
         let mut failures = Vec::new();
+        let mut unsettled = Vec::new();
         for _ in 0..MAX_JOURNAL_READS_PER_POLL {
             if scope.cancelled() || !pending.contains(&true) {
                 break;
@@ -133,7 +132,13 @@ impl Scanner {
                         .collect(),
                     Err(_) => HashSet::new(),
                 };
-                let (delta, moved) = match replay_journal(journal, &scope, &denied) {
+                let key = VolumeJournal::volume_key(journal.volume());
+                let Some(unit) = self.units.iter().find(|unit| unit.key == key) else {
+                    pending[at] = false;
+                    continue;
+                };
+                let own = UnitScope::of(unit, &self.units, &scope);
+                let (delta, moved) = match replay_journal(journal, &own.scope(), &denied) {
                     Ok(read) => read,
                     Err(error) if error.is::<Interrupted>() => return Ok(true),
                     Err(error) => {
@@ -147,6 +152,7 @@ impl Scanner {
                     pending[at] = false;
                     continue;
                 }
+                unsettled.extend(unsettled_by(&delta, unit, &self.units));
                 commit_delta(
                     &self.shared,
                     &mut self.persistence,
@@ -157,6 +163,7 @@ impl Scanner {
                 pending[at] = moved;
             }
         }
+        self.scan_again(unsettled);
         let failed: Vec<usize> = failures.iter().map(|(at, _)| *at).collect();
         self.caught_up = caught_up(
             journals

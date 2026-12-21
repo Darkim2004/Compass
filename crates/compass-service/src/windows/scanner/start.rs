@@ -146,7 +146,11 @@ pub(super) fn plan_start(
         if stopping() {
             return None;
         }
-        if !ntfs_enabled || here.contains(&unit.key) || plan.unverified.contains(&unit.key) {
+        if !ntfs_enabled
+            || !unit.is_drive()
+            || here.contains(&unit.key)
+            || plan.unverified.contains(&unit.key)
+        {
             continue;
         }
         let Found::Mounted(found) = (probe.found)(&unit.volume) else {
@@ -163,7 +167,8 @@ pub(super) fn plan_start(
         else {
             continue;
         };
-        if let Some(why) = parked_refusal(unit, &parked, &journal, &found, exclusions) {
+        let scope = scope_note(unit, units, exclusions, true);
+        if let Some(why) = parked_refusal(unit, &parked, &journal, &found, &scope) {
             log::info(&format!(
                 "{} is back, but not resumed from where it was parked: {why}",
                 unit.volume.display()
@@ -198,11 +203,15 @@ pub(super) fn plan_start(
         let found = (probe.found)(&unit.volume);
         let resumable = match &saved {
             _ if !ntfs_enabled => Err("the foreground host does not resume"),
+            _ if !unit.is_drive() => Err("it is not followed through a change journal"),
             None => Err("nothing was saved that a start can carry on from"),
             _ if !here.contains(&unit.key) => {
                 Err("its volume could not be told to be the one saved")
             }
-            Some(saved) => start_resumable(saved, unit, exclusions, probe),
+            Some(saved) => {
+                let scope = scope_note(unit, units, exclusions, true);
+                start_resumable(saved, unit, &scope, probe)
+            }
         };
         match resumable {
             Ok(()) => {
@@ -231,14 +240,14 @@ pub(super) fn plan_start(
 fn start_resumable(
     saved: &Saved,
     unit: &Unit,
-    exclusions: &[PathBuf],
+    scope: &str,
     probe: &StartProbe<'_>,
 ) -> std::result::Result<(), &'static str> {
     let note = saved
         .units
         .get(&unit.key)
         .ok_or("it was not indexed before")?;
-    if note.scope != scope_note(unit, exclusions, true) {
+    if note.scope != scope {
         return Err("its roots, its exclusions or the version changed");
     }
     if !note.resumable {
@@ -304,13 +313,13 @@ pub(super) fn parked_refusal(
     parked: &parked::Parked,
     journal: &UsnJournal,
     now: &VolumeIdentity,
-    exclusions: &[PathBuf],
+    scope: &str,
 ) -> Option<&'static str> {
     let cursor = UsnCursor {
         journal_id: parked.checkpoint.journal_id,
         next_usn: parked.checkpoint.next_usn,
     };
-    if parked_note_on(parked, unit).scope != scope_note(unit, exclusions, true) {
+    if parked_note_on(parked, unit).scope != scope {
         Some(if parked.checkpoint.volume == unit.key {
             "its roots, its exclusions or the version changed"
         } else {
@@ -429,7 +438,7 @@ impl Scanner {
                 }
                 continue;
             }
-            let note = scope_note(unit, &self.coverage.exclusions, true);
+            let note = scope_note(unit, &self.units, &self.coverage.exclusions, true);
             match resume_unit(
                 &mut self.persistence,
                 &saved,
@@ -508,20 +517,14 @@ impl Scanner {
             .iter()
             .map(|journal| VolumeJournal::volume_key(journal.volume()))
             .collect();
-        let kept: Vec<Unit> = self
-            .units
-            .iter()
-            .filter(|unit| resumed.contains(&unit.key))
-            .cloned()
-            .collect();
         let recovery: Vec<Condition> = saved
             .recovery
             .into_iter()
             .filter(|condition| {
-                condition
-                    .path
-                    .as_deref()
-                    .is_some_and(|path| unit_of(&kept, Path::new(path)).is_some())
+                condition.path.as_deref().is_some_and(|path| {
+                    unit_of(&self.units, Path::new(path))
+                        .is_some_and(|unit| resumed.contains(&unit.key))
+                })
             })
             .collect();
         log::info(&format!(
@@ -530,7 +533,7 @@ impl Scanner {
             self.units.len(),
             started.elapsed()
         ));
-        let targets = watch_targets(&self.coverage.roots, &journals, self.ntfs_enabled);
+        let targets = watch_targets(&self.units, &journals, self.ntfs_enabled);
         self.watches.sync(&targets, &self.shared);
         if let Ok(mut state) = self.shared.write() {
             state.resume(saved.full_scan_unix, recovery, &resumed);

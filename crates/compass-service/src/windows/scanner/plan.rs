@@ -6,7 +6,7 @@ use crate::windows::persistence::UnitNotes;
 use crate::windows::removal::final_path;
 use crate::windows::scope::path_eq;
 use crate::windows::seed::{scan_units, Rebuild, APPEND_LIMIT};
-use crate::windows::units::{unit_of, Unit};
+use crate::windows::units::{nested_in, unit_of, Unit};
 use crate::windows::watch::watch_targets;
 use compass_windows::{create_usn_journal, mount, Mount};
 use std::cell::RefCell;
@@ -107,15 +107,22 @@ impl Scanner {
         let exclusions = &self.coverage.exclusions;
         let (kept_notes, kept_recovery, last_full_scan_unix) = match self.shared.read() {
             Ok(state) => (
-                unit_notes(&keep, exclusions, self.ntfs_enabled, &state, &kept_journals),
+                unit_notes(
+                    &keep,
+                    &self.units,
+                    exclusions,
+                    self.ntfs_enabled,
+                    &state,
+                    &kept_journals,
+                ),
                 state
                     .recovery()
                     .into_iter()
                     .filter(|condition| {
-                        condition
-                            .path
-                            .as_deref()
-                            .is_some_and(|path| unit_of(&keep, Path::new(path)).is_some())
+                        condition.path.as_deref().is_some_and(|path| {
+                            unit_of(&self.units, Path::new(path))
+                                .is_some_and(|unit| !plan.covers(&unit.key))
+                        })
                     })
                     .collect(),
                 state.status().last_full_scan_unix,
@@ -127,11 +134,11 @@ impl Scanner {
             .map(|unit| {
                 (
                     unit.key.clone(),
-                    scope_note(unit, exclusions, self.ntfs_enabled),
+                    scope_note(unit, &self.units, exclusions, self.ntfs_enabled),
                 )
             })
             .collect();
-        let during = watch_targets(&self.coverage.roots, &kept_journals, self.ntfs_enabled);
+        let during = watch_targets(&self.units, &kept_journals, self.ntfs_enabled);
         self.watches.sync(&during, &self.shared);
         let walked: Vec<PathBuf> = scan.iter().flat_map(|unit| unit.roots.clone()).collect();
         let mut walk = self.watches.begin_walk(&walked, &self.shared);
@@ -204,7 +211,7 @@ impl Scanner {
             self.held.extend(unconfirmed);
             self.next_drive_poll = Instant::now();
         }
-        let targets = watch_targets(&self.coverage.roots, &journals, self.ntfs_enabled);
+        let targets = watch_targets(&self.units, &journals, self.ntfs_enabled);
         self.watches.sync_after(&targets, walk, &self.shared);
         Some(journals)
     }
@@ -220,18 +227,29 @@ impl Scanner {
                 .collect();
             *scan = (asked_nothing || !keys.is_empty()).then_some(Plan::Units(keys));
         }
+        if let Some(Plan::Units(keys)) = scan.as_mut() {
+            let nested: Vec<String> = self
+                .units
+                .iter()
+                .filter(|unit| keys.contains(&unit.key))
+                .flat_map(|unit| nested_in(unit, &self.units))
+                .map(|unit| unit.key.clone())
+                .collect();
+            keys.extend(nested);
+        }
         let Some(plan) = scan.as_ref() else {
             return;
+        };
+        let must_wait = |unit: &Unit| {
+            self.held.contains(&unit.key)
+                || self.attached.missed(&unit.volume)
+                || self.watches.leaving(&unit.roots)
         };
         let (waiting, rest): (Vec<&Unit>, Vec<&Unit>) = self
             .units
             .iter()
             .filter(|unit| plan.covers(&unit.key))
-            .partition(|unit| {
-                self.held.contains(&unit.key)
-                    || self.attached.missed(&unit.volume)
-                    || self.watches.leaving(&unit.roots)
-            });
+            .partition(|unit| must_wait(unit) || nested_in(unit, &self.units).any(must_wait));
         if !waiting.is_empty() {
             let rest: BTreeSet<String> = rest.into_iter().map(|unit| unit.key.clone()).collect();
             let waiting: Vec<String> = waiting.into_iter().map(|unit| unit.key.clone()).collect();
