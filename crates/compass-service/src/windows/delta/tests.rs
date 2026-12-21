@@ -133,6 +133,45 @@ fn rescanning_a_path_below_a_folder_that_became_a_junction_removes_it() {
 }
 
 #[test]
+fn a_walk_whose_start_was_refused_settles_only_what_a_link_above_settles() {
+    use crate::windows::test_support::{junction, TempDir};
+    use std::sync::atomic::AtomicBool;
+
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    let outside = temp.0.join("outside");
+    std::fs::create_dir_all(root.join("plain").join("denied")).unwrap();
+    std::fs::create_dir_all(outside.join("denied")).unwrap();
+    junction(&root.join("hop"), &outside);
+    let roots = vec![root.clone()];
+    let cancel = AtomicBool::new(false);
+    let scope = Scope {
+        roots: &roots,
+        exclusions: &[],
+        cancel: &cancel,
+    };
+    for (above, replace, removed) in [
+        ("plain", false, false),
+        ("plain", true, false),
+        ("hop", false, true),
+        ("hop", true, true),
+    ] {
+        let path = root.join(above).join("denied");
+        let refused = ScanResult {
+            start_refused: true,
+            ..ScanResult::default()
+        };
+        let mut delta = Delta::default();
+        take_walk(&path, refused, replace, &scope, &mut delta);
+        let parts = delta.finish();
+        let path = path.to_string_lossy().into_owned();
+        assert!(parts.rescanned.is_empty(), "{above}: {:?}", parts.rescanned);
+        assert!(parts.upserts.is_empty() && parts.path_issues.is_empty());
+        assert_eq!(parts.removals.contains(&path), removed, "{above} {replace}");
+    }
+}
+
+#[test]
 fn the_link_above_a_path_stops_at_the_deepest_root() {
     use crate::windows::test_support::{junction, TempDir};
     use std::sync::atomic::AtomicBool;
