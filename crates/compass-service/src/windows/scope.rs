@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use compass_core::{descendant_key_range, path_identity_key};
 use compass_windows::{
     scan_below_root, scan_each, scan_each_with_refs, scan_with_cancel, FileRef, ScanResult,
@@ -33,19 +33,24 @@ impl Scope<'_> {
 
     pub(super) fn walk_from(&self, start: &Path) -> Result<ScanResult> {
         if self.is_root(start) {
-            self.walk(&[start.to_path_buf()])
-        } else {
-            scan_below_root(start, self.exclusions, self.cancel)
+            return self.walk(&[start.to_path_buf()]);
         }
+        let root = self
+            .root_above(start)
+            .with_context(|| format!("{} is under no configured root", start.display()))?;
+        scan_below_root(root, start, self.exclusions, self.cancel)
     }
 
-    pub(super) fn link_above(&self, path: &Path) -> std::io::Result<Option<PathBuf>> {
-        let Some(root) = self
-            .roots
+    fn root_above(&self, path: &Path) -> Option<&Path> {
+        self.roots
             .iter()
             .filter(|root| path_is_under(path, root))
             .max_by_key(|root| identity(root).len())
-        else {
+            .map(PathBuf::as_path)
+    }
+
+    pub(super) fn link_above(&self, path: &Path) -> std::io::Result<Option<PathBuf>> {
+        let Some(root) = self.root_above(path) else {
             return Ok(None);
         };
         let root = identity(root);

@@ -6,9 +6,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use compass_core::condition::code;
-use compass_core::{Condition, Entry};
+use compass_core::{path_identity_key, Condition, Entry};
 #[cfg(not(windows))]
 use walkdir::WalkDir;
 
@@ -18,6 +18,7 @@ pub struct ScanResult {
     pub warnings: Vec<Condition>,
     pub notices: Vec<Condition>,
     pub cancelled: bool,
+    pub start_refused: bool,
 }
 
 pub fn scan(roots: &[PathBuf], exclusions: &[PathBuf]) -> Result<ScanResult> {
@@ -56,29 +57,47 @@ pub fn scan_each_with_refs(
     cancel: &AtomicBool,
     sink: impl FnMut(Entry, Option<FileRef>),
 ) -> Result<ScanResult> {
-    scan_starts(roots, true, exclusions, cancel, sink)
+    scan_starts(roots, None, exclusions, cancel, sink)
 }
 
 pub fn scan_below_root(
+    root: &Path,
     start: &Path,
     exclusions: &[PathBuf],
     cancel: &AtomicBool,
 ) -> Result<ScanResult> {
+    let (root, start) = (lexical_absolute(root), lexical_absolute(start));
+    let (above, rest) = split_at(&root, &start);
+    ensure!(
+        identity(&above) == identity(&root) && !rest.as_os_str().is_empty(),
+        "{} is not below {}",
+        start.display(),
+        root.display()
+    );
     let mut entries = Vec::new();
-    let mut result = scan_starts(
-        &[start.to_path_buf()],
-        false,
-        exclusions,
-        cancel,
-        |entry, _| entries.push(entry),
-    )?;
+    let mut result = scan_starts(&[start], Some(&root), exclusions, cancel, |entry, _| {
+        entries.push(entry)
+    })?;
     result.entries = entries;
     Ok(result)
 }
 
+fn identity(path: &Path) -> String {
+    path_identity_key(&path.to_string_lossy())
+}
+
+fn split_at<'a>(root: &Path, start: &'a Path) -> (PathBuf, &'a Path) {
+    let mut components = start.components();
+    let above = components
+        .by_ref()
+        .take(root.components().count())
+        .collect();
+    (above, components.as_path())
+}
+
 fn scan_starts(
     starts: &[PathBuf],
-    follow_start_links: bool,
+    below: Option<&Path>,
     exclusions: &[PathBuf],
     cancel: &AtomicBool,
     mut sink: impl FnMut(Entry, Option<FileRef>),
@@ -94,23 +113,10 @@ fn scan_starts(
             continue;
         }
         #[cfg(windows)]
-        let finished = windows::walk_root(
-            &start,
-            follow_start_links,
-            &exclusions,
-            cancel,
-            &mut result,
-            &mut sink,
-        );
+        let finished =
+            windows::walk_from(&start, below, &exclusions, cancel, &mut result, &mut sink);
         #[cfg(not(windows))]
-        let finished = walk_root(
-            &start,
-            follow_start_links,
-            &exclusions,
-            cancel,
-            &mut result,
-            &mut sink,
-        );
+        let finished = walk_from(&start, below, &exclusions, cancel, &mut result, &mut sink);
         if !finished {
             result.cancelled = true;
             return Ok(result);
@@ -120,17 +126,17 @@ fn scan_starts(
 }
 
 #[cfg(not(windows))]
-fn walk_root(
-    root: &Path,
-    follow_link: bool,
+fn walk_from(
+    start: &Path,
+    below: Option<&Path>,
     exclusions: &[PathBuf],
     cancel: &AtomicBool,
     result: &mut ScanResult,
     sink: &mut dyn FnMut(Entry, Option<FileRef>),
 ) -> bool {
-    let mut walker = WalkDir::new(root)
+    let mut walker = WalkDir::new(start)
         .follow_links(false)
-        .follow_root_links(follow_link)
+        .follow_root_links(below.is_none())
         .into_iter()
         .filter_entry(|entry| !is_excluded(&lexical_absolute(entry.path()), exclusions));
     while let Some(item) = walker.next() {

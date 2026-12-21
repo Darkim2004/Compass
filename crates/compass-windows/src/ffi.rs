@@ -1,6 +1,7 @@
 use crate::walk::strict_os_string;
 use anyhow::{anyhow, ensure, Context, Result};
 use std::ffi::c_void;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
@@ -36,6 +37,15 @@ pub(crate) const BUFFER_SIZE: usize = 1024 * 1024;
 pub(crate) const SHARE_ALL: u32 = 7;
 pub(crate) const ERROR_INVALID_FUNCTION: i32 = 1;
 pub(crate) const ERROR_NOT_SUPPORTED: i32 = 50;
+
+pub(crate) const FILE_LIST_DIRECTORY: u32 = 0x0001;
+pub(crate) const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+const SYNCHRONIZE: u32 = 0x0010_0000;
+const OBJ_CASE_INSENSITIVE: u32 = 0x0040;
+const OBJ_DONT_REPARSE: u32 = 0x1000;
+const FILE_DIRECTORY_FILE: u32 = 0x0001;
+const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0020;
+const FILE_OPEN_FOR_BACKUP_INTENT: u32 = 0x4000;
 
 const fn ctl_code(function: u32, method: u32) -> u32 {
     (FILE_DEVICE_FILE_SYSTEM << 16) | (function << 2) | method
@@ -97,6 +107,42 @@ extern "system" {
         file_system: *mut u16,
         file_system_len: u32,
     ) -> i32;
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtOpenFile(
+        handle: *mut Handle,
+        access: u32,
+        object: *const ObjectAttributes,
+        status: *mut IoStatusBlock,
+        share: u32,
+        options: u32,
+    ) -> i32;
+    fn RtlNtStatusToDosError(status: i32) -> u32;
+}
+
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *const u16,
+}
+
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    root: Handle,
+    name: *const UnicodeString,
+    attributes: u32,
+    security_descriptor: *mut c_void,
+    security_quality: *mut c_void,
+}
+
+#[repr(C)]
+struct IoStatusBlock {
+    status: usize,
+    information: usize,
 }
 
 // FILE_ID_DESCRIPTOR: its union is 16 bytes (FILE_ID_128), the 64-bit
@@ -220,6 +266,50 @@ pub(crate) fn open_handle(path: &str, access: u32, flags: u32) -> Result<OwnedHa
     } else {
         Ok(OwnedHandle(handle))
     }
+}
+
+pub(crate) fn open_directory_below(root: &fs::File, relative: &str) -> io::Result<fs::File> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    let wide: Vec<u16> = relative.encode_utf16().collect();
+    let length =
+        u16::try_from(size_of_val(wide.as_slice())).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let name = UnicodeString {
+        length,
+        maximum_length: length,
+        buffer: wide.as_ptr(),
+    };
+    let object = ObjectAttributes {
+        length: size_of::<ObjectAttributes>() as u32,
+        root: root.as_raw_handle().cast(),
+        name: &name,
+        attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        security_descriptor: null_mut(),
+        security_quality: null_mut(),
+    };
+    let mut handle = null_mut();
+    let mut result = IoStatusBlock {
+        status: 0,
+        information: 0,
+    };
+    // SAFETY: `root` is open, and `object`, `name` and the text it points to
+    // outlive the synchronous call, which writes only `handle` and `result`.
+    let status = unsafe {
+        NtOpenFile(
+            &mut handle,
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            &object,
+            &mut result,
+            SHARE_ALL,
+            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT,
+        )
+    };
+    if status < 0 {
+        // SAFETY: a plain translation of a status code.
+        let error = unsafe { RtlNtStatusToDosError(status) };
+        return Err(io::Error::from_raw_os_error(error as i32));
+    }
+    // SAFETY: the call succeeded, so `handle` is open and owned by nobody else.
+    Ok(unsafe { fs::File::from_raw_handle(handle.cast()) })
 }
 
 pub(crate) fn file_reference(handle: Handle) -> Result<u64> {
