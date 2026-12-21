@@ -1,7 +1,7 @@
 use super::plan::unsettled_reason;
 use super::{Plan, Scanner};
 use crate::log;
-use crate::windows::delta::{rescan_into, settle_unreached, Delta};
+use crate::windows::delta::{replace_into, rescan_into, settle_unreached, Delta};
 use crate::windows::drives::Change;
 use crate::windows::journal::VolumeJournal;
 use crate::windows::persistence::commit_delta;
@@ -255,8 +255,7 @@ fn watched_delta(changed_paths: &[PathBuf], scope: &Scope) -> Option<Delta> {
             }
             Ok(_) => {}
         }
-        delta.remove(&path);
-        rescan_into(&path, scope, &mut delta);
+        replace_into(&path, scope, &mut delta);
     }
     Some(delta)
 }

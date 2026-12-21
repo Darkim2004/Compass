@@ -1,7 +1,7 @@
 use super::scope::{identity, path_eq, remove_key_subtree, Scope};
 use compass_core::condition::code;
 use compass_core::{path_identity_key, Condition, Entry, Severity, VolumeId};
-use compass_windows::unreadable;
+use compass_windows::{unreadable, ScanResult};
 use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -143,6 +143,14 @@ pub(super) fn settle_unreached(path: &Path, scope: &Scope, delta: &mut Delta) ->
 }
 
 pub(super) fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
+    read_into(path, false, scope, delta);
+}
+
+pub(super) fn replace_into(path: &Path, scope: &Scope, delta: &mut Delta) {
+    read_into(path, true, scope, delta);
+}
+
+fn read_into(path: &Path, replace: bool, scope: &Scope, delta: &mut Delta) {
     if settle_unreached(path, scope, delta) {
         return;
     }
@@ -151,27 +159,7 @@ pub(super) fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
         return;
     }
     match scope.walk_from(path) {
-        Ok(result) if result.cancelled => {}
-        Ok(result) => {
-            if !scope.is_root(path)
-                && result
-                    .entries
-                    .iter()
-                    .any(|entry| !entry.is_dir && path_eq(Path::new(&entry.path), path))
-            {
-                delta.remove(path);
-            }
-            delta.rescanned(path);
-            for entry in result.entries {
-                delta.upsert(entry);
-            }
-            if let Some(summary) = summarize(path, &result.warnings) {
-                delta.issue(path, summary);
-            }
-            if let Some(summary) = summarize(path, &result.notices) {
-                delta.notice(path, summary);
-            }
-        }
+        Ok(result) => take_walk(path, result, replace, scope, delta),
         Err(err) => delta.issue(
             path,
             Condition::warning(
@@ -180,6 +168,31 @@ pub(super) fn rescan_into(path: &Path, scope: &Scope, delta: &mut Delta) {
             )
             .with_path(path.display().to_string()),
         ),
+    }
+}
+
+fn take_walk(path: &Path, result: ScanResult, replace: bool, scope: &Scope, delta: &mut Delta) {
+    if result.cancelled {
+        return;
+    }
+    if result.start_refused {
+        // Nothing was read, so what is known of the path is settled only by a link above it.
+        settle_unreached(path, scope, delta);
+        return;
+    }
+    let is_leaf = |entry: &Entry| !entry.is_dir && path_eq(Path::new(&entry.path), path);
+    if replace || (!scope.is_root(path) && result.entries.iter().any(is_leaf)) {
+        delta.remove(path);
+    }
+    delta.rescanned(path);
+    for entry in result.entries {
+        delta.upsert(entry);
+    }
+    if let Some(summary) = summarize(path, &result.warnings) {
+        delta.issue(path, summary);
+    }
+    if let Some(summary) = summarize(path, &result.notices) {
+        delta.notice(path, summary);
     }
 }
 
