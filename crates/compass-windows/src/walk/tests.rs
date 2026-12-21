@@ -34,6 +34,21 @@ impl Drop for TempTree {
     }
 }
 
+#[cfg(windows)]
+fn make_junction(link: &Path, target: &Path) {
+    let output = std::process::Command::new("cmd.exe")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("run mklink to create a test junction");
+    assert!(
+        output.status.success(),
+        "could not create test junction: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn scan_prunes_exclusions_and_keeps_other_metadata() {
     let temp = TempTree::new();
@@ -125,7 +140,6 @@ fn scan_does_not_follow_symlinks_and_can_exclude_them() {
 fn a_root_that_is_a_junction_is_walked_without_the_targets_file_reference() {
     use super::{scan_each_with_refs, FileRef};
     use crate::file_reference_number;
-    use std::process::Command;
     use std::sync::atomic::AtomicBool;
 
     let temp = TempTree::new();
@@ -133,17 +147,7 @@ fn a_root_that_is_a_junction_is_walked_without_the_targets_file_reference() {
     let junction = temp.path().join("junction");
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("a.txt"), "a").unwrap();
-    let output = Command::new("cmd.exe")
-        .args(["/C", "mklink", "/J"])
-        .arg(&junction)
-        .arg(&target)
-        .output()
-        .expect("run mklink to create a test junction");
-    assert!(
-        output.status.success(),
-        "could not create test junction: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    make_junction(&junction, &target);
 
     let mut seen: Vec<(String, Option<FileRef>)> = Vec::new();
     scan_each_with_refs(
@@ -163,7 +167,6 @@ fn a_root_that_is_a_junction_is_walked_without_the_targets_file_reference() {
 #[test]
 fn a_start_below_a_root_that_is_a_link_is_an_entry_not_walked() {
     use super::{scan_below_root, scan_with_cancel};
-    use std::process::Command;
     use std::sync::atomic::AtomicBool;
 
     const REPARSE_POINT: u32 = 0x400;
@@ -176,20 +179,10 @@ fn a_start_below_a_root_that_is_a_link_is_an_entry_not_walked() {
     fs::create_dir_all(&plain).unwrap();
     fs::write(target.join("a.txt"), "a").unwrap();
     fs::write(plain.join("b.txt"), "b").unwrap();
-    let output = Command::new("cmd.exe")
-        .args(["/C", "mklink", "/J"])
-        .arg(&junction)
-        .arg(&target)
-        .output()
-        .expect("run mklink to create a test junction");
-    assert!(
-        output.status.success(),
-        "could not create test junction: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    make_junction(&junction, &target);
     let cancel = AtomicBool::new(false);
 
-    let below = scan_below_root(&junction, &[], &cancel).unwrap();
+    let below = scan_below_root(temp.path(), &junction, &[], &cancel).unwrap();
     assert_eq!(below.entries.len(), 1, "{:?}", below.entries);
     let link = &below.entries[0];
     assert_eq!(Path::new(&link.path), junction);
@@ -211,7 +204,7 @@ fn a_start_below_a_root_that_is_a_link_is_an_entry_not_walked() {
         paths.sort();
         paths
     };
-    let below = scan_below_root(&plain, &[], &cancel).unwrap();
+    let below = scan_below_root(temp.path(), &plain, &[], &cancel).unwrap();
     let root = scan_with_cancel(std::slice::from_ref(&plain), &[], &cancel).unwrap();
     assert!(below.entries.iter().any(|entry| entry.name == "b.txt"));
     assert_eq!(paths(&below), paths(&root));
@@ -232,7 +225,7 @@ fn a_start_below_a_root_that_is_a_symlink_is_an_entry_not_walked() {
     symlink(&target, &alias).unwrap();
     let cancel = AtomicBool::new(false);
 
-    let below = scan_below_root(&alias, &[], &cancel).unwrap();
+    let below = scan_below_root(temp.path(), &alias, &[], &cancel).unwrap();
     assert_eq!(below.entries.len(), 1, "{:?}", below.entries);
     assert_eq!(Path::new(&below.entries[0].path), alias);
     assert!(!below.entries[0].is_dir);
@@ -244,8 +237,6 @@ fn a_start_below_a_root_that_is_a_symlink_is_an_entry_not_walked() {
 #[cfg(windows)]
 #[test]
 fn scan_prunes_and_does_not_follow_excluded_junctions() {
-    use std::process::Command;
-
     let temp = TempTree::new();
     let root = temp.path().join("root");
     let target = temp.path().join("target");
@@ -253,17 +244,7 @@ fn scan_prunes_and_does_not_follow_excluded_junctions() {
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("secret.txt"), "secret").unwrap();
-    let output = Command::new("cmd.exe")
-        .args(["/C", "mklink", "/J"])
-        .arg(&junction)
-        .arg(&target)
-        .output()
-        .expect("run mklink to create a test junction");
-    assert!(
-        output.status.success(),
-        "could not create test junction: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    make_junction(&junction, &target);
 
     let result = scan(std::slice::from_ref(&root), &[]).unwrap();
     let paths = result
@@ -405,20 +386,13 @@ fn each_directory_entry_arrives_before_its_contents() {
 #[test]
 fn a_junction_read_by_id_is_not_a_directory() {
     use super::{scan_each_with_refs, FileIdReader};
-    use std::process::Command;
     use std::sync::atomic::AtomicBool;
 
     let temp = TempTree::new();
     let root = temp.path().join("root");
     let target = root.join("target");
     fs::create_dir_all(&target).unwrap();
-    let output = Command::new("cmd.exe")
-        .args(["/C", "mklink", "/J"])
-        .arg(root.join("junction"))
-        .arg(&target)
-        .output()
-        .expect("run mklink to create a test junction");
-    assert!(output.status.success(), "could not create test junction");
+    make_junction(&root.join("junction"), &target);
     let mut ids = std::collections::HashMap::new();
     scan_each_with_refs(
         std::slice::from_ref(&root),
@@ -556,4 +530,188 @@ fn scan_skips_non_unicode_native_names_with_a_notice() {
         .iter()
         .any(|notice| notice.message.contains("non-Unicode")));
     assert!(result.warnings.is_empty());
+}
+
+#[cfg(windows)]
+fn rename(from: &Path, to: &Path) {
+    for _ in 0..100 {
+        if fs::rename(from, to).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    fs::rename(from, to).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_directory_replaced_between_its_listing_and_its_open_never_leads_through_a_link() {
+    type Replace = fn(&Path, &Path);
+    let cases: [(&str, &str, Replace, &[&str]); 5] = [
+        (
+            "a junction to a directory outside",
+            "a.txt",
+            |queued, outside| make_junction(queued, &outside.join("other")),
+            &["P", "a.txt", "root"],
+        ),
+        (
+            "a junction to the directory itself, moved outside",
+            "a.txt",
+            |queued, outside| make_junction(queued, &outside.join("moved")),
+            &["P", "a.txt", "root"],
+        ),
+        (
+            "a junction above the queued directory",
+            "b.txt",
+            |queued, outside| make_junction(queued, &outside.join("other")),
+            &["P", "Q", "a.txt", "b.txt", "root"],
+        ),
+        (
+            "a file",
+            "a.txt",
+            |queued, _| fs::write(queued, "").unwrap(),
+            &["P", "a.txt", "root"],
+        ),
+        (
+            "another ordinary directory, which is listed",
+            "a.txt",
+            |queued, _| {
+                fs::create_dir(queued).unwrap();
+                fs::write(queued.join("new.txt"), "").unwrap();
+            },
+            &["P", "a.txt", "new.txt", "root"],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, trigger, replace, expected) in cases {
+        let temp = TempTree::new();
+        let root = temp.path().join("root");
+        let outside = temp.path().join("outside");
+        let queued = root.join("P");
+        fs::create_dir_all(queued.join("Q")).unwrap();
+        fs::create_dir_all(outside.join("other").join("Q")).unwrap();
+        fs::write(root.join("a.txt"), "").unwrap();
+        fs::write(queued.join("b.txt"), "").unwrap();
+        fs::write(queued.join("Q").join("c.txt"), "").unwrap();
+        fs::write(outside.join("other").join("secret.txt"), "").unwrap();
+        fs::write(outside.join("other").join("Q").join("deep.txt"), "").unwrap();
+
+        let mut names = Vec::new();
+        let result = super::scan_each(
+            std::slice::from_ref(&root),
+            &[],
+            &std::sync::atomic::AtomicBool::new(false),
+            |entry| {
+                if entry.name == trigger {
+                    rename(&queued, &outside.join("moved"));
+                    replace(&queued, &outside);
+                }
+                names.push(entry.name);
+            },
+        )
+        .unwrap();
+        names.sort_unstable();
+        if names != expected || !result.warnings.is_empty() {
+            wrong.push((what, names, result.warnings));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_start_is_found_below_its_root_however_the_root_is_spelled() {
+    use super::{identity, scan_below_root, split_at};
+    use std::sync::atomic::AtomicBool;
+
+    let start = Path::new("/w/STRA\u{1E9E}E/Reports/2026");
+    let (above, rest) = split_at(Path::new("/w/stra\u{DF}e"), start);
+    assert_eq!(identity(&above), identity(Path::new("/w/stra\u{DF}e")));
+    assert_eq!(rest, Path::new("Reports/2026"));
+
+    let temp = TempTree::new();
+    let root = temp.path().join("Data");
+    let reports = root.join("Reports");
+    fs::create_dir_all(&reports).unwrap();
+    fs::write(reports.join("in.txt"), "").unwrap();
+    let cancel = AtomicBool::new(false);
+    #[cfg(windows)]
+    let reports = temp.path().join("DATA").join("Reports");
+    let result = scan_below_root(&root, &reports, &[], &cancel).unwrap();
+    let paths: Vec<PathBuf> = result
+        .entries
+        .iter()
+        .map(|entry| PathBuf::from(&entry.path))
+        .collect();
+    assert_eq!(paths, [reports.clone(), reports.join("in.txt")]);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    for not_above in [&temp.path().join("Dat"), &reports] {
+        assert!(scan_below_root(not_above, &reports, &[], &cancel).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_start_behind_a_link_below_its_root_is_refused() {
+    let temp = TempTree::new();
+    let root = temp.path().join("root");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(outside.join("b")).unwrap();
+    fs::write(outside.join("b").join("secret.txt"), "").unwrap();
+    make_junction(&root.join("hop"), &outside);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let result = super::scan_below_root(&root, &root.join("hop").join("b"), &[], &cancel).unwrap();
+    assert!(result.start_refused);
+    assert!(result.entries.is_empty(), "{:?}", result.entries);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+}
+
+#[cfg(windows)]
+struct ListingDenied(PathBuf);
+
+#[cfg(windows)]
+impl ListingDenied {
+    const EVERYONE: &'static str = "*S-1-1-0";
+
+    fn on(directory: &Path) -> Self {
+        let denied = Self(directory.to_path_buf());
+        denied.icacls("/deny", &format!("{}:(RD)", Self::EVERYONE));
+        denied
+    }
+
+    fn icacls(&self, change: &str, whom: &str) {
+        let output = std::process::Command::new("icacls.exe")
+            .arg(&self.0)
+            .args([change, whom])
+            .output();
+        assert!(output.is_ok_and(|output| output.status.success()));
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ListingDenied {
+    fn drop(&mut self) {
+        self.icacls("/remove:d", Self::EVERYONE);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_start_is_walked_below_a_root_that_denies_its_own_listing() {
+    let temp = TempTree::new();
+    let root = temp.path().join("root");
+    let child = root.join("child");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(child.join("in.txt"), "").unwrap();
+    let _denied = ListingDenied::on(&root);
+    assert!(fs::read_dir(&root).is_err());
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let result = super::scan_below_root(&root, &child, &[], &cancel).unwrap();
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    let names: Vec<&str> = result
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(names, ["child", "in.txt"]);
 }
