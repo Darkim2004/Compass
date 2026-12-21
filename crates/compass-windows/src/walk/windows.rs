@@ -1,9 +1,9 @@
 use super::{FileRef, ScanResult};
 use crate::ffi::{
-    information, open_path, volume_root, DeviceIoControl, FileIdDescriptor, FileInformation,
-    FileTime, Handle, OpenFileById, OwnedHandle, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_TYPE, FSCTL_READ_FILE_USN_DATA, INVALID_HANDLE_VALUE,
-    SHARE_ALL,
+    information, open_directory_below, open_path, volume_root, DeviceIoControl, FileIdDescriptor,
+    FileInformation, FileTime, Handle, OpenFileById, OwnedHandle, ERROR_INVALID_FUNCTION,
+    ERROR_NOT_SUPPORTED, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_TYPE, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FSCTL_READ_FILE_USN_DATA, INVALID_HANDLE_VALUE, SHARE_ALL,
 };
 use crate::usn::parse_records;
 use anyhow::Result;
@@ -12,22 +12,24 @@ use std::ffi::c_void;
 use std::fs;
 use std::io;
 use std::mem::size_of;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const FILE_LIST_DIRECTORY: u32 = 0x0001;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const NAME_SURROGATE: u32 = 0x2000_0000;
 const FILE_ATTRIBUTE_TAG_INFO: u32 = 9;
 const FILE_ID_BOTH_DIRECTORY_INFO: u32 = 10;
-const LISTED_HEADER: usize = 104;
+const FILE_FULL_DIRECTORY_INFO: u32 = 14;
+const FILE_FULL_DIRECTORY_RESTART_INFO: u32 = 15;
 const LISTING_BUFFER: usize = 64 * 1024;
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 const ERROR_NO_MORE_FILES: i32 = 18;
 const ERROR_INVALID_PARAMETER: i32 = 87;
+const ERROR_DIRECTORY: i32 = 267;
+const ERROR_REPARSE_POINT_ENCOUNTERED: i32 = 4395;
 const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
 
 #[link(name = "kernel32")]
@@ -42,6 +44,38 @@ extern "system" {
 
 fn unix_seconds(filetime: i64) -> i64 {
     (filetime - UNIX_EPOCH_FILETIME) / 10_000_000
+}
+
+struct Listing {
+    first: u32,
+    next: u32,
+    id_at: Option<usize>,
+    header: usize,
+}
+
+const WITH_IDS: Listing = Listing {
+    first: FILE_ID_BOTH_DIRECTORY_INFO,
+    next: FILE_ID_BOTH_DIRECTORY_INFO,
+    id_at: Some(96),
+    header: 104,
+};
+
+const WITHOUT_IDS: Listing = Listing {
+    first: FILE_FULL_DIRECTORY_RESTART_INFO,
+    next: FILE_FULL_DIRECTORY_INFO,
+    id_at: None,
+    header: 68,
+};
+
+struct Anchor {
+    handle: fs::File,
+    base: usize,
+}
+
+impl Anchor {
+    fn open(&self, path: &str) -> io::Result<fs::File> {
+        open_directory_below(&self.handle, &path[self.base..])
+    }
 }
 
 struct Directory {
@@ -64,12 +98,14 @@ impl ListedDirectory {
     fn entry(
         self,
         path: &str,
-        id: u64,
+        id: Option<u64>,
         own: Option<(u64, u32, FileStat)>,
         root_serial: Option<u32>,
     ) -> (Entry, Option<FileRef>) {
         let (created, modified, attributes) = match own {
-            Some((own_id, serial, stat)) if own_id == id && Some(serial) == root_serial => {
+            Some((own_id, serial, stat))
+                if id.map_or(true, |id| own_id == id) && Some(serial) == root_serial =>
+            {
                 (stat.created, stat.modified, stat.attributes)
             }
             _ => (
@@ -87,7 +123,10 @@ impl ListedDirectory {
             is_dir: true,
             attributes,
         };
-        (entry, self.parent.map(|parent| FileRef { id, parent }))
+        let file = id
+            .zip(self.parent)
+            .map(|(id, parent)| FileRef { id, parent });
+        (entry, file)
     }
 }
 
@@ -98,25 +137,44 @@ struct Listed<'a> {
     size: u64,
     created: i64,
     modified: i64,
-    id: u64,
+    id: Option<u64>,
 }
 
 enum ListError {
-    Unsupported,
+    Unsupported(io::Error),
     Io(io::Error),
 }
 
-fn open_directory(path: &str) -> io::Result<fs::File> {
+fn open_directory(path: impl AsRef<Path>, access: u32) -> io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     fs::OpenOptions::new()
-        .access_mode(FILE_LIST_DIRECTORY)
+        .access_mode(access)
         .share_mode(SHARE_ALL)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
 }
 
+fn is_link_refusal(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_REPARSE_POINT_ENCOUNTERED)
+}
+
+fn is_replaced(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || error.raw_os_error() == Some(ERROR_DIRECTORY)
+        || is_link_refusal(error)
+}
+
+fn is_share(root: &Path) -> bool {
+    matches!(
+        root.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    )
+}
+
 fn list_directory(
     handle: &fs::File,
+    listing: &Listing,
     buffer: &mut [u64],
     each: &mut dyn FnMut(Listed<'_>) -> bool,
 ) -> std::result::Result<bool, ListError> {
@@ -127,7 +185,7 @@ fn list_directory(
         let ok = unsafe {
             GetFileInformationByHandleEx(
                 handle.as_raw_handle() as Handle,
-                FILE_ID_BOTH_DIRECTORY_INFO,
+                if first { listing.first } else { listing.next },
                 buffer.as_mut_ptr().cast(),
                 size as u32,
             )
@@ -141,7 +199,7 @@ fn list_directory(
                 Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)
                     if first =>
                 {
-                    Err(ListError::Unsupported)
+                    Err(ListError::Unsupported(error))
                 }
                 _ => Err(ListError::Io(error)),
             };
@@ -155,7 +213,7 @@ fn list_directory(
                 || ListError::Io(io::Error::other("truncated directory listing record"));
             let record = bytes
                 .get(offset..)
-                .filter(|record| record.len() >= LISTED_HEADER)
+                .filter(|record| record.len() >= listing.header)
                 .ok_or_else(truncated)?;
             let u32_at =
                 |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().expect("four bytes"));
@@ -163,7 +221,7 @@ fn list_directory(
                 |at: usize| i64::from_le_bytes(record[at..at + 8].try_into().expect("eight bytes"));
             let next = u32_at(0) as usize;
             let name = record
-                .get(LISTED_HEADER..LISTED_HEADER + u32_at(60) as usize)
+                .get(listing.header..listing.header + u32_at(60) as usize)
                 .ok_or_else(truncated)?;
             let listed = Listed {
                 name,
@@ -172,7 +230,7 @@ fn list_directory(
                 size: i64_at(40) as u64,
                 created: i64_at(8),
                 modified: i64_at(24),
-                id: i64_at(96) as u64,
+                id: listing.id_at.map(|at| i64_at(at) as u64),
             };
             if !each(listed) {
                 return Ok(false);
@@ -219,9 +277,9 @@ fn guards(directory: &str, exclusions: &[String]) -> bool {
         .any(|excluded| excluded.starts_with(&prefix))
 }
 
-pub(super) fn walk_root(
-    root: &Path,
-    follow_link: bool,
+pub(super) fn walk_from(
+    start: &Path,
+    below: Option<&Path>,
     exclusions: &[PathBuf],
     cancel: &AtomicBool,
     result: &mut ScanResult,
@@ -231,34 +289,34 @@ pub(super) fn walk_root(
     if cancel.load(Ordering::Relaxed) {
         return false;
     }
-    let metadata = match fs::symlink_metadata(root) {
+    let metadata = match fs::symlink_metadata(start) {
         Ok(metadata) => metadata,
         Err(error) => {
             result.warnings.push(super::unreadable(
-                format!("cannot scan {}: {error}", root.display()),
-                Some(root),
+                format!("cannot scan {}: {error}", start.display()),
+                Some(start),
                 Some(&error),
             ));
             return true;
         }
     };
-    let name = root.file_name().unwrap_or(root.as_os_str());
-    let (Some(root_text), Some(name)) = (
-        super::strict_os_string(root.as_os_str()),
+    let name = start.file_name().unwrap_or(start.as_os_str());
+    let (Some(start_text), Some(name)) = (
+        super::strict_os_string(start.as_os_str()),
         super::strict_os_string(name),
     ) else {
         result.notices.push(super::non_unicode_notice(
             metadata.is_dir(),
-            root.parent().unwrap_or(root),
+            start.parent().unwrap_or(start),
         ));
         return true;
     };
     let listable = metadata.is_dir()
-        || (follow_link
+        || (below.is_none()
             && metadata.file_type().is_symlink()
-            && fs::metadata(root).is_ok_and(|target| target.is_dir()));
-    let entry = super::entry_from_metadata(root_text.clone(), name, &metadata);
-    let mut unopened_root = if metadata.is_dir() && root.parent().is_some() {
+            && fs::metadata(start).is_ok_and(|target| target.is_dir()));
+    let entry = super::entry_from_metadata(start_text.clone(), name, &metadata);
+    let mut unopened_start = if metadata.is_dir() && start.parent().is_some() {
         Some(entry)
     } else {
         sink(entry, None);
@@ -268,6 +326,29 @@ pub(super) fn walk_root(
         return true;
     }
 
+    let base = match below {
+        Some(root) => start_text.len() - super::split_at(root, start).1.as_os_str().len(),
+        None => join(&start_text, "").len(),
+    };
+    let anchorable = !is_share(below.unwrap_or(start));
+    let root = below
+        .filter(|_| anchorable)
+        .map(|root| open_directory(root, FILE_READ_ATTRIBUTES));
+    let mut anchor = match root.transpose() {
+        Ok(handle) => handle.map(|handle| Anchor { handle, base }),
+        Err(error) => {
+            if let Some(entry) = unopened_start {
+                sink(entry, None);
+            }
+            result.warnings.push(super::unreadable(
+                format!("cannot scan {}: {error}", start.display()),
+                Some(start),
+                Some(&error),
+            ));
+            return true;
+        }
+    };
+
     let lowered: Vec<String> = exclusions
         .iter()
         .filter_map(|excluded| super::strict_os_string(excluded.as_os_str()))
@@ -276,8 +357,8 @@ pub(super) fn walk_root(
     // Eight-byte units keep the records aligned.
     let mut buffer = vec![0u64; LISTING_BUFFER / 8];
     let mut pending = vec![Directory {
-        guarded: guards(&root_text, &lowered),
-        path: root_text,
+        guarded: guards(&start_text, &lowered),
+        path: start_text,
         id: None,
         depth: 0,
         listed: None,
@@ -288,7 +369,7 @@ pub(super) fn walk_root(
             return false;
         }
         let report = |error: io::Error, result: &mut ScanResult| {
-            if directory.depth == 0 || error.kind() != io::ErrorKind::NotFound {
+            if directory.depth == 0 || !is_replaced(&error) {
                 result.warnings.push(super::unreadable(
                     format!("cannot scan {}: {error}", directory.path),
                     Some(Path::new(&directory.path)),
@@ -297,14 +378,22 @@ pub(super) fn walk_root(
             }
         };
         let deferred = directory.listed.take();
-        let handle = match open_directory(&directory.path) {
+        let opened = match &anchor {
+            Some(anchor) => anchor.open(&directory.path),
+            None => open_directory(&directory.path, FILE_LIST_DIRECTORY),
+        };
+        let handle = match opened {
             Ok(handle) => handle,
+            Err(error) if directory.depth == 0 && anchor.is_some() && is_link_refusal(&error) => {
+                result.start_refused = true;
+                return true;
+            }
             Err(error) => {
-                if let Some(entry) = unopened_root.take() {
+                if let Some(entry) = unopened_start.take() {
                     sink(entry, None);
                 }
-                if let (Some(listed), Some(id)) = (deferred, directory.id) {
-                    let (entry, file) = listed.entry(&directory.path, id, None, None);
+                if let Some(listed) = deferred {
+                    let (entry, file) = listed.entry(&directory.path, directory.id, None, None);
                     sink(entry, file);
                 }
                 report(error, result);
@@ -312,18 +401,18 @@ pub(super) fn walk_root(
             }
         };
         let raw = handle.as_raw_handle() as Handle;
-        if let Some(entry) = unopened_root.take() {
+        if let Some(entry) = unopened_start.take() {
             sink(entry, own_file_ref(raw));
         }
         let own = information(raw).ok();
         if directory.depth == 0 {
             root_serial = own.as_ref().map(|info| info.volume);
         }
-        if let (Some(listed), Some(id)) = (deferred, directory.id) {
+        if let Some(listed) = deferred {
             let own = own
                 .as_ref()
                 .map(|info| (info.index(), info.volume, info.stat()));
-            let (entry, file) = listed.entry(&directory.path, id, own, root_serial);
+            let (entry, file) = listed.entry(&directory.path, directory.id, own, root_serial);
             sink(entry, file);
         }
         let own_id = directory
@@ -354,7 +443,7 @@ pub(super) fn walk_root(
                     subdirectories.push(Directory {
                         guarded: directory.guarded && guards(&path, &lowered),
                         path,
-                        id: Some(listed.id),
+                        id: listed.id,
                         depth: directory.depth + 1,
                         listed: Some(ListedDirectory {
                             name,
@@ -376,104 +465,32 @@ pub(super) fn walk_root(
                         is_dir: false,
                         attributes: listed.attributes,
                     },
-                    own_id.map(|parent| FileRef {
-                        id: listed.id,
-                        parent,
-                    }),
+                    listed
+                        .id
+                        .zip(own_id)
+                        .map(|(id, parent)| FileRef { id, parent }),
                 );
                 true
             };
-            list_directory(&handle, &mut buffer, &mut each)
+            match list_directory(&handle, &WITH_IDS, &mut buffer, &mut each) {
+                Err(ListError::Unsupported(_)) => {
+                    list_directory(&handle, &WITHOUT_IDS, &mut buffer, &mut each)
+                }
+                listed => listed,
+            }
         };
-        drop(handle);
         match listed {
             Ok(true) => {}
             Ok(false) => return false,
-            Err(ListError::Io(error)) => report(error, result),
-            Err(ListError::Unsupported) => {
-                match list_with_metadata_reads(
-                    &directory,
-                    exclusions,
-                    &lowered,
-                    cancel,
-                    result,
-                    sink,
-                    &mut subdirectories,
-                ) {
-                    Ok(true) => {}
-                    Ok(false) => return false,
-                    Err(error) => report(error, result),
-                }
-            }
+            Err(ListError::Unsupported(error) | ListError::Io(error)) => report(error, result),
+        }
+        if anchorable && anchor.is_none() {
+            anchor = Some(Anchor { handle, base });
         }
         // Popped from the end, so reversed to keep listing order.
         pending.extend(subdirectories.into_iter().rev());
     }
     true
-}
-
-fn list_with_metadata_reads(
-    directory: &Directory,
-    exclusions: &[PathBuf],
-    lowered: &[String],
-    cancel: &AtomicBool,
-    result: &mut ScanResult,
-    sink: &mut dyn FnMut(Entry, Option<FileRef>),
-    subdirectories: &mut Vec<Directory>,
-) -> io::Result<bool> {
-    for item in fs::read_dir(&directory.path)? {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(false);
-        }
-        let item = match item {
-            Ok(item) => item,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                result.warnings.push(super::unreadable(
-                    format!("cannot scan {}: {error}", directory.path),
-                    Some(Path::new(&directory.path)),
-                    Some(&error),
-                ));
-                continue;
-            }
-        };
-        let path = item.path();
-        let is_dir = item.file_type().is_ok_and(|kind| kind.is_dir());
-        let (Some(path_text), Some(name)) = (
-            super::strict_os_string(path.as_os_str()),
-            super::strict_os_string(&item.file_name()),
-        ) else {
-            result.notices.push(super::non_unicode_notice(
-                is_dir,
-                Path::new(&directory.path),
-            ));
-            continue;
-        };
-        if directory.guarded && super::is_excluded(&path, exclusions) {
-            continue;
-        }
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                if is_dir {
-                    subdirectories.push(Directory {
-                        guarded: directory.guarded && guards(&path_text, lowered),
-                        path: path_text.clone(),
-                        id: None,
-                        depth: directory.depth + 1,
-                        listed: None,
-                    });
-                }
-                sink(super::entry_from_metadata(path_text, name, &metadata), None);
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => result.warnings.push(super::unreadable(
-                format!("metadata unavailable for {}: {error}", path.display()),
-                Some(&path),
-                Some(&error),
-            )),
-        }
-    }
-    Ok(true)
 }
 
 fn is_walked_directory(attributes: u32, reparse_tag: u32) -> bool {
