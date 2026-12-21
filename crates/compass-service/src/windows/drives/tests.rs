@@ -123,6 +123,8 @@ fn an_unclear_letter_and_a_guid_that_cannot_be_read_change_nothing() {
     assert!(monitor.confirms(Path::new("E:\\")));
     assert!(monitor.observe(mounted(&[])).is_empty());
     assert!(!monitor.confirms(Path::new("E:\\")));
+    let share = Path::new("\\\\server\\share\\folder");
+    assert!(monitor.confirms(share) && monitor.holds(share));
 }
 
 #[test]

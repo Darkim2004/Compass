@@ -10,41 +10,42 @@ fn the_scope_note_tells_apart_what_is_indexed_but_not_how_it_is_spelled() {
         volume: PathBuf::from("C:\\"),
         roots: roots.iter().map(PathBuf::from).collect(),
     };
-    let paths = |paths: &[&str]| -> Vec<PathBuf> { paths.iter().map(PathBuf::from).collect() };
-    let note = scope_note(
-        &unit(&["C:\\Users", "C:\\Data"]),
-        &paths(&["C:\\Users\\Temp", "D:\\Temp"]),
-        true,
-    );
+    let note = |roots: &[&str], exclusions: &[&str], ntfs_enabled| {
+        let exclusions: Vec<PathBuf> = exclusions.iter().map(PathBuf::from).collect();
+        scope_note(&unit(roots), &[], &exclusions, ntfs_enabled)
+    };
+    let two = &["C:\\Users", "C:\\Data"];
+    let noted = note(two, &["C:\\Users\\Temp", "D:\\Temp"], true);
     assert_eq!(
-        note,
-        scope_note(
-            &unit(&["c:/data/", "c:\\users"]),
-            &paths(&["c:\\USERS\\temp"]),
-            true
-        )
+        noted,
+        note(&["c:/data/", "c:\\users"], &["c:\\USERS\\temp"], true)
     );
     for other in [
-        scope_note(&unit(&["C:\\Users"]), &paths(&["C:\\Users\\Temp"]), true),
-        scope_note(&unit(&["C:\\Users", "C:\\Data"]), &[], true),
-        scope_note(
-            &unit(&["C:\\Users", "C:\\Data"]),
-            &paths(&["C:\\Users\\Temp"]),
-            false,
-        ),
-        scope_note(
-            &unit(&["C:\\Users", "C:\\Data", "C:\\Users\\Temp"]),
-            &[],
-            true,
-        ),
-        scope_note(
-            &unit(&["C:\\Users", "C:\\Data"]),
-            &paths(&["C:\\Users\\Temp", "C:\\"]),
-            true,
-        ),
+        note(&["C:\\Users"], &["C:\\Users\\Temp"], true),
+        note(two, &[], true),
+        note(two, &["C:\\Users\\Temp"], false),
+        note(&["C:\\Users", "C:\\Data", "C:\\Users\\Temp"], &[], true),
+        note(two, &["C:\\Users\\Temp", "C:\\"], true),
     ] {
-        assert_ne!(note, other);
+        assert_ne!(noted, other);
     }
+}
+
+#[test]
+fn a_linked_root_changes_the_scope_note_of_the_drive_that_holds_it_and_no_other() {
+    let unit = |key: &str, root: &str| Unit {
+        key: key.into(),
+        volume: PathBuf::from(root),
+        roots: vec![PathBuf::from(root)],
+    };
+    let (holding, other) = (unit("p:", "P:\\"), unit("e:", "E:\\"));
+    let link = unit("p:/mnt", "P:\\mnt");
+    let without = [holding.clone(), other.clone()];
+    let with = [holding.clone(), link.clone(), other.clone()];
+    let note = |unit: &Unit, units: &[Unit]| scope_note(unit, units, &[], true);
+    assert_ne!(note(&holding, &with), note(&holding, &without));
+    assert_eq!(note(&other, &with), note(&other, &without));
+    assert_eq!(note(&link, &with), note(&link, &[]));
 }
 
 #[test]

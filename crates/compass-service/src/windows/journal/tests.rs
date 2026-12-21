@@ -251,6 +251,40 @@ fn a_record_about_a_denied_folder_reads_it_again_in_full() {
 }
 
 #[test]
+fn a_change_of_what_a_name_above_a_link_leads_to_is_noted_and_no_other() {
+    const BOX: u64 = 10;
+    const MNT: u64 = 11;
+    let (_temp, root) = real_temp();
+    let mount = root.join("box").join("mnt");
+    let rebound = |known_as: &str, records: &[UsnChange]| {
+        let mut journal = journal_at(&root);
+        journal.tree.insert(BOX, ROOT_ID, known_as, true);
+        journal.tree.insert(MNT, BOX, "mnt", true);
+        let exclusions = std::slice::from_ref(&mount);
+        let roots = std::slice::from_ref(&root);
+        replay_excluding(&mut journal, roots, exclusions, records)
+            .rebound()
+            .covers(&mount)
+    };
+    let renamed = |from: &str, to: &str| {
+        [
+            directory(BOX, ROOT_ID, from, usn_reason::RENAME_OLD_NAME),
+            directory(BOX, ROOT_ID, to, usn_reason::RENAME_NEW_NAME),
+        ]
+    };
+    assert!(rebound("box", &renamed("box", "away")));
+    assert!(rebound("away", &renamed("away", "box")));
+    assert!(!rebound("boxer", &renamed("boxer", "away")));
+    for (id, parent, name) in [(BOX, ROOT_ID, "box"), (MNT, BOX, "mnt")] {
+        let told = |reason| rebound("box", &[directory(id, parent, name, reason)]);
+        assert!(told(usn_reason::FILE_DELETE), "{name}");
+        assert!(told(usn_reason::FILE_CREATE), "{name}");
+        assert!(told(usn_reason::REPARSE_POINT_CHANGE), "{name}");
+        assert!(!told(usn_reason::SECURITY_CHANGE), "{name}");
+    }
+}
+
+#[test]
 fn a_directory_renamed_below_a_parent_the_tree_cannot_place_is_moved() {
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
     let mut journal = journal_at(&root);

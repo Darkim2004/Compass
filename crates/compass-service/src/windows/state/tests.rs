@@ -110,6 +110,44 @@ fn only_reading_a_denied_folder_again_settles_it() {
 }
 
 #[test]
+fn reading_a_folder_again_settles_nothing_of_the_link_below_it_until_it_is_removed() {
+    let mut units = two_units();
+    units.push(Unit {
+        key: "c:/w/box/mnt".into(),
+        volume: "C:\\w\\box\\mnt".into(),
+        roots: vec!["C:\\w\\box\\mnt".into()],
+    });
+    let mut state = State::new(Vec::new());
+    state.set_units(units);
+    let below = denied("C:\\w\\box\\mnt\\private");
+    let mut delta = Delta::default();
+    delta.issue(
+        Path::new("C:\\w\\box\\private"),
+        denied("C:\\w\\box\\private"),
+    );
+    delta.issue(Path::new("C:\\w\\box\\mnt\\private"), below.clone());
+    let notice = Condition::info(code::SCAN_ACCESS_DENIED, "listed by name");
+    delta.notice(
+        Path::new("C:\\w\\box\\mnt\\other"),
+        notice.clone().with_path("C:\\w\\box\\mnt\\other"),
+    );
+    state.apply_delta(delta.finish());
+    assert_eq!(state.conditions().len(), 3);
+
+    let mut delta = Delta::default();
+    delta.rescanned(Path::new("C:\\w\\box"));
+    state.apply_delta(delta.finish());
+    assert_eq!(
+        state.conditions(),
+        [below, notice.with_path("C:\\w\\box\\mnt\\other"),]
+    );
+    let mut delta = Delta::default();
+    delta.remove(Path::new("C:\\w\\box"));
+    state.apply_delta(delta.finish());
+    assert_eq!(state.conditions(), []);
+}
+
+#[test]
 fn a_resumed_index_gets_its_unreadable_paths_back() {
     let mut state = State::loading();
     state.publish_cached(SearchIndex::new(vec![entry("C:\\w\\a.txt")]));

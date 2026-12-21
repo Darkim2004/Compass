@@ -1,4 +1,5 @@
 use super::*;
+use crate::windows::test_support::{junction, TempDir};
 
 fn paths(paths: &[&str]) -> Vec<PathBuf> {
     paths.iter().map(PathBuf::from).collect()
@@ -54,10 +55,56 @@ fn an_entry_is_the_innermost_units_that_holds_it() {
         })
     };
     let units = group(&paths(&["C:\\", "C:\\mnt\\vol"]), volume);
-    let owner = |path: &str| owner_of(&units, Path::new(path)).map(|unit| unit.key.as_str());
+    let owner = |path: &str| unit_of(&units, Path::new(path)).map(|unit| unit.key.as_str());
     assert_eq!(owner("c:\\mnt\\vol\\a.txt"), Some(units[1].key.as_str()));
     assert_eq!(owner("C:\\mnt\\other.txt"), Some(units[0].key.as_str()));
     assert_eq!(owner("D:\\x"), None);
+
+    let nested = |at: usize| -> Vec<&Unit> { nested_in(&units[at], &units).collect() };
+    assert_eq!(nested(0), [&units[1]]);
+    assert!(nested(1).is_empty());
+    let excluded = paths(&["c:\\mnt\\vol\\cache", "C:\\Temp"]);
+    assert_eq!(
+        own_exclusions(&units[0], &units, &excluded),
+        paths(&["c:\\mnt\\vol\\cache", "C:\\Temp", "C:\\mnt\\vol"])
+    );
+    assert_eq!(own_exclusions(&units[1], &units, &excluded), excluded[..1]);
+}
+
+#[test]
+fn a_root_that_is_a_link_or_inside_one_is_a_unit_of_its_own() {
+    let temp = TempDir::new();
+    let (plain, link) = (temp.0.join("plain"), temp.0.join("link"));
+    std::fs::create_dir_all(plain.join("deep")).unwrap();
+    junction(&link, &plain);
+    let trailing = PathBuf::from(format!("{}\\", link.display()));
+    let below = link.join("deep");
+    let missing = temp.0.join("missing");
+    let roots = [
+        plain.clone(),
+        link.clone(),
+        missing.clone(),
+        below.clone(),
+        plain.join("deep"),
+    ];
+    let units = units_of(&roots);
+    let grouped: Vec<&[PathBuf]> = units.iter().map(|unit| unit.roots.as_slice()).collect();
+    let on_the_drive = [plain.clone(), missing, plain.join("deep")];
+    assert_eq!(
+        grouped,
+        [
+            &on_the_drive[..],
+            std::slice::from_ref(&link),
+            std::slice::from_ref(&below)
+        ]
+    );
+    let drive = volume_root(&plain).unwrap();
+    assert!(units[0].is_drive() && units[0].volume == drive);
+    for unit in &units[1..] {
+        assert!(!unit.is_drive() && unit.is_on(&drive), "{unit:?}");
+        assert_eq!(unit.volume, unit.roots[0]);
+    }
+    assert_eq!(units_of(&[trailing])[0].key, units[1].key);
 }
 
 #[test]

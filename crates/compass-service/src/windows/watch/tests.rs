@@ -653,7 +653,7 @@ fn a_watch_opened_as_its_drive_leaves_is_closed_and_the_sync_goes_on() {
 }
 
 #[test]
-fn watch_targets_skip_roots_on_journaled_volumes() {
+fn watch_targets_skip_the_units_a_journal_follows_and_not_the_links_on_them() {
     let journals = vec![VolumeJournal::new(
         PathBuf::from("C:\\"),
         UsnCursor {
@@ -662,11 +662,18 @@ fn watch_targets_skip_roots_on_journaled_volumes() {
         },
         VolumeTree::new(PathBuf::from("C:\\"), 5),
     )];
-    let roots = vec![PathBuf::from("c:\\Users"), PathBuf::from("D:\\data")];
-    assert_eq!(
-        watch_targets(&roots, &journals, true),
-        vec![PathBuf::from("D:\\data")]
-    );
-    assert_eq!(watch_targets(&roots, &journals, false), roots);
-    assert_eq!(watch_targets(&roots, &[], true), roots);
+    let unit = |volume: &str, root: &str| Unit {
+        key: identity(Path::new(volume)),
+        volume: PathBuf::from(volume),
+        roots: vec![PathBuf::from(root)],
+    };
+    let units = [
+        unit("C:\\", "c:\\Users"),
+        unit("C:\\mnt", "C:\\mnt"),
+        unit("D:\\", "D:\\data"),
+    ];
+    let roots = ["c:\\Users", "C:\\mnt", "D:\\data"].map(PathBuf::from);
+    assert_eq!(watch_targets(&units, &journals, true), roots[1..]);
+    assert_eq!(watch_targets(&units, &journals, false), roots);
+    assert_eq!(watch_targets(&units, &[], true), roots);
 }
