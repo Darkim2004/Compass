@@ -1,4 +1,7 @@
-use super::{FileStat, ListedDirectory, UNIX_EPOCH_FILETIME};
+use super::{
+    is_share, list_directory, open_directory, FileStat, ListedDirectory, Listing,
+    FILE_LIST_DIRECTORY, UNIX_EPOCH_FILETIME, WITHOUT_IDS, WITH_IDS,
+};
 
 #[test]
 fn a_directory_entry_takes_its_own_metadata_only_from_the_directory_listed() {
@@ -19,7 +22,9 @@ fn a_directory_entry_takes_its_own_metadata_only_from_the_directory_listed() {
         links: 1,
     };
     let times = |entry: &compass_core::Entry| (entry.created, entry.modified, entry.attributes);
-    let (entry, file) = listed().entry("C:\\r\\sub", 9, Some((9, 1, own)), Some(1));
+    let (entry, file) = listed().entry("C:\\r\\sub", Some(9), Some((9, 1, own)), Some(1));
+    let (without_id, no_file) = listed().entry("C:\\r\\sub", None, Some((9, 1, own)), Some(1));
+    assert_eq!((&without_id, no_file), (&entry, None));
     assert_eq!(times(&entry), (Some(20), Some(30), 0x12));
     assert_eq!(file, Some(crate::FileRef { id: 9, parent: 7 }));
     assert!(entry.is_dir && entry.size.is_none() && entry.name == "sub");
@@ -29,7 +34,63 @@ fn a_directory_entry_takes_its_own_metadata_only_from_the_directory_listed() {
         (Some((9, 1, own)), None),
         (None, Some(1)),
     ] {
-        let (entry, _) = listed().entry("C:\\r\\sub", 9, own, root_serial);
+        let (entry, _) = listed().entry("C:\\r\\sub", Some(9), own, root_serial);
         assert_eq!(times(&entry), (Some(10), Some(10), 0x10), "{own:?}");
     }
+}
+
+#[test]
+fn only_a_root_written_as_a_share_is_opened_by_path() {
+    for (root, share) in [
+        (r"\\server\share", true),
+        (r"\\?\UNC\server\share\folder", true),
+        (r"C:\", false),
+        (r"\\?\C:\folder", false),
+    ] {
+        assert_eq!(is_share(std::path::Path::new(root)), share, "{root}");
+    }
+}
+
+#[test]
+fn a_listing_without_ids_gives_the_same_rows_through_the_same_handle() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("compass-windows-listing-{}", std::process::id()));
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("a.txt"), "12345").unwrap();
+    for file in 0..600 {
+        fs::write(root.join(format!("{file:03}-{}.txt", "n".repeat(100))), "").unwrap();
+    }
+    let linked = std::process::Command::new("cmd.exe")
+        .args(["/C", "mklink", "/J"])
+        .arg(root.join("junction"))
+        .arg(root.join("sub"))
+        .output();
+    let handle = open_directory(&root, FILE_LIST_DIRECTORY).unwrap();
+    let rows = |listing: &Listing| {
+        let mut rows = Vec::new();
+        let mut ids = 0;
+        let listed = list_directory(&handle, listing, &mut [0u64; 8 * 1024], &mut |listed| {
+            ids += usize::from(listed.id.is_some());
+            rows.push((
+                listed.name.to_vec(),
+                (listed.attributes, listed.reparse_tag, listed.size),
+                (listed.created, listed.modified),
+            ));
+            true
+        });
+        assert!(matches!(listed, Ok(true)));
+        (rows, ids)
+    };
+    let (with_ids, ids) = rows(&WITH_IDS);
+    let (without_ids, no_ids) = rows(&WITHOUT_IDS);
+    drop(handle);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(linked.is_ok_and(|output| output.status.success()));
+    assert_eq!(with_ids, without_ids);
+    assert_eq!((ids, no_ids), (with_ids.len(), 0));
+    assert_eq!(with_ids.len(), 2 + 1 + 600 + 2);
+    assert!(with_ids
+        .iter()
+        .any(|(_, (_, tag, _), _)| *tag == 0xA000_0003));
 }
