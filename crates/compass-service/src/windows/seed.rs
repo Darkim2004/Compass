@@ -8,7 +8,7 @@ use super::scope::{path_is_under, Scope};
 use super::state::{
     new_index_cell, read_index, write_index, FullScan, IndexCell, SharedState, State, UnitScan,
 };
-use super::units::Unit;
+use super::units::{unit_of, Unit, UnitScope};
 use super::volume::{index_snapshot, Names, VolumeTree};
 use crate::log;
 use compass_core::condition::code;
@@ -18,7 +18,7 @@ use compass_windows::{
     FileIdReader, NtfsRecord,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -103,7 +103,16 @@ pub(super) fn scan_units(
     let mut kept_journals = Vec::new();
     if alone {
         kept_journals = rebuild.journals;
-    } else if !whole && !keep(shared, &mut seed, rebuild.keep, rebuild.journals, scope) {
+    } else if !whole
+        && !keep(
+            shared,
+            &mut seed,
+            rebuild.keep,
+            &indexed,
+            rebuild.journals,
+            scope,
+        )
+    {
         log::info(&format!("{what} cancelled by stop request"));
         return None;
     }
@@ -123,6 +132,7 @@ pub(super) fn scan_units(
             shared,
             scope,
             rebuild.scan,
+            &indexed,
             whole,
             rebuild.admitted,
             &make,
@@ -131,7 +141,7 @@ pub(super) fn scan_units(
     } else {
         for unit in rebuild.scan {
             if (rebuild.admitted)(unit) {
-                seed_portable(&unit.roots, scope, &mut seed);
+                seed_portable(&UnitScope::of(unit, &indexed, scope).scope(), &mut seed);
             } else {
                 seed.skipped.insert(unit.key.clone());
             }
@@ -158,6 +168,7 @@ pub(super) fn scan_units(
             &mut kept_journals,
             rebuild.scan,
             rebuild.keep,
+            &indexed,
             rebuild.append_limit,
             scope,
         );
@@ -176,8 +187,7 @@ pub(super) fn scan_units(
         let skipped = seed.skipped.contains(key);
         let confirmed = !skipped && unit.is_some_and(|unit| (rebuild.confirmed)(unit));
         if let (Some(unit), true) = (unit, skipped) {
-            let all: Vec<Unit> = rebuild.scan.iter().chain(rebuild.keep).cloned().collect();
-            persistence.keep(unit, &all);
+            persistence.keep(unit, &indexed);
         }
         if confirmed {
             persistence.release(key);
@@ -282,25 +292,20 @@ struct UnitChange {
 }
 
 fn stands_apart(scan: &[Unit], keep: &[Unit]) -> bool {
-    let units: Vec<&Unit> = scan.iter().chain(keep).collect();
-    let apart = |unit: &Unit, other: &Unit| {
-        unit.roots.iter().all(|root| {
-            other
-                .roots
-                .iter()
-                .all(|theirs| !path_is_under(root, theirs) && !path_is_under(theirs, root))
-        })
-    };
+    let holds = |unit: &Unit, other: &Unit| other.roots.iter().any(|root| unit.contains(root));
     !scan.is_empty()
         && !keep.is_empty()
-        && units
+        && scan
             .iter()
+            .chain(keep)
             .flat_map(|unit| &unit.roots)
             .all(|root| ordinary(root))
-        && units
-            .iter()
-            .enumerate()
-            .all(|(at, unit)| units[at + 1..].iter().all(|other| apart(unit, other)))
+        && scan.iter().enumerate().all(|(at, unit)| {
+            !keep.iter().any(|kept| holds(unit, kept))
+                && !scan[at + 1..]
+                    .iter()
+                    .any(|other| holds(unit, other) || holds(other, unit))
+        })
 }
 
 fn ordinary(root: &Path) -> bool {
@@ -326,12 +331,14 @@ fn names_fit(live: &SearchIndex, scan: &[Unit], append_limit: usize) -> bool {
     old_names(live, scan).saturating_mul(2) <= append_limit
 }
 
+#[allow(clippy::too_many_arguments)] // The scan, what it kept, and the limit of a change in place.
 fn prepare_alone(
     shared: &SharedState,
     seed: &mut Seed,
     kept_journals: &mut Vec<VolumeJournal>,
     scan: &[Unit],
     kept: &[Unit],
+    units: &[Unit],
     append_limit: usize,
     scope: &Scope,
 ) -> Option<Prepared> {
@@ -362,6 +369,7 @@ fn prepare_alone(
         shared,
         &mut copy,
         kept,
+        units,
         std::mem::take(kept_journals),
         scope,
     ) {
@@ -589,6 +597,7 @@ fn withhold(index: &IndexCell, journals: &mut Vec<VolumeJournal>, unit: &Unit, s
 fn keep(
     shared: &SharedState,
     seed: &mut Seed,
+    kept: &[Unit],
     units: &[Unit],
     journals: Vec<VolumeJournal>,
     scope: &Scope,
@@ -600,12 +609,12 @@ fn keep(
     let mut copied = 0usize;
     let live = read_index(&live);
     let mut index = SearchIndex::default();
+    let is_kept = |path: &str| {
+        unit_of(units, Path::new(path))
+            .is_some_and(|owner| kept.iter().any(|unit| unit.key == owner.key))
+    };
     for hidden in live.hidden() {
-        if units.iter().any(|unit| {
-            unit.roots
-                .iter()
-                .any(|root| path_is_under(Path::new(hidden), root))
-        }) {
+        if is_kept(hidden) {
             index.hide(hidden);
         }
     }
@@ -615,18 +624,14 @@ fn keep(
                 copied += 1;
                 !copied.is_multiple_of(4096) || !scope.cancelled()
             })
-            .filter(|entry| {
-                units
-                    .iter()
-                    .any(|unit| unit.contains(Path::new(&entry.path)))
-            }),
+            .filter(|entry| is_kept(&entry.path)),
     );
     index.shrink_to_fit();
     drop(live);
     if scope.cancelled() {
         return false;
     }
-    let kept = index.len();
+    let entries = index.len();
     seed.index = new_index_cell(index);
     let naming = Instant::now();
     for journal in journals {
@@ -639,8 +644,8 @@ fn keep(
         }
     }
     log::info(&format!(
-        "kept {kept} entries of {} other volumes in {:.1?} (their file names {:.1?})",
-        units.len(),
+        "kept {entries} entries of {} other volumes in {:.1?} (their file names {:.1?})",
+        kept.len(),
         started.elapsed(),
         naming.elapsed()
     ));
@@ -735,16 +740,18 @@ fn finish_scan(
     seed.journals
 }
 
+#[allow(clippy::too_many_arguments)] // The scan, and what decides how each unit is read.
 fn seed_ntfs(
     shared: &SharedState,
     scope: &Scope,
+    scan: &[Unit],
     units: &[Unit],
     whole: bool,
     admitted: &dyn Fn(&Unit) -> bool,
     make_journal: &dyn Fn(&Unit) -> Made,
     seed: &mut Seed,
 ) {
-    for unit in units {
+    for unit in scan {
         if scope.cancelled() {
             return;
         }
@@ -753,7 +760,8 @@ fn seed_ntfs(
             seed.finish_unit(&unit.key);
             continue;
         }
-        if !seed_ntfs_unit(shared, scope, unit, whole, make_journal, seed) {
+        let own = UnitScope::of(unit, units, scope);
+        if !seed_ntfs_unit(shared, &own.scope(), unit, whole, make_journal, seed) {
             return;
         }
         seed.finish_unit(&unit.key);
@@ -769,18 +777,25 @@ fn seed_ntfs_unit(
     seed: &mut Seed,
 ) -> bool {
     let volume = unit.volume.clone();
-    let volume_roots = &unit.roots;
-    if let Err(err) = volume_root(&volume) {
-        for root in volume_roots {
+    let not_followed = match volume_root(&volume) {
+        Err(err) => Some(format!("{err:#}")),
+        Ok(drive) if !unit.is_drive() => Some(format!(
+            "it is a link or inside one, so the change journal of {} does not describe it",
+            drive.display()
+        )),
+        Ok(_) => None,
+    };
+    if let Some(why) = not_followed {
+        for root in &unit.roots {
             seed.conditions.push(journal_unavailable(
                 root,
                 format!(
-                    "USN unavailable for {}; using watcher and periodic scans: {err:#}",
+                    "USN unavailable for {}; using watcher and periodic scans: {why}",
                     root.display()
                 ),
             ));
         }
-        seed_portable(volume_roots, scope, seed);
+        seed_portable(scope, seed);
         return true;
     }
     {
@@ -812,7 +827,7 @@ fn seed_ntfs_unit(
                         volume.display()
                     ),
                 ));
-                seed_portable(volume_roots, scope, seed);
+                seed_portable(scope, seed);
                 return true;
             }
         };
@@ -828,7 +843,7 @@ fn seed_ntfs_unit(
                         volume.display()
                     ),
                 ));
-                seed_portable(volume_roots, scope, seed);
+                seed_portable(scope, seed);
                 return true;
             }
         };
@@ -836,7 +851,7 @@ fn seed_ntfs_unit(
         let root_id = snapshot.root_file_reference_number;
         let enumerated = enumeration.elapsed();
         let (early, (enumerated_volume, skipped)) = if whole {
-            let noted = publish_partial_volume(shared, volume_roots, |index| {
+            let noted = publish_partial_volume(shared, scope, |index| {
                 index_snapshot(index, snapshot, |path| scope.contains(path), true)
             });
             let Ok(early) = shared.read().map(|state| state.index_cell()) else {
@@ -872,7 +887,6 @@ fn seed_ntfs_unit(
                 &early,
                 scope,
                 &volume,
-                volume_roots,
                 &mut tree,
                 Some(enumerated_volume),
                 || linked.join().unwrap_or_default(),
@@ -887,12 +901,10 @@ fn seed_ntfs_unit(
     true
 }
 
-#[allow(clippy::too_many_arguments)] // Each is a distinct input of one volume's scan.
 fn seed_volume(
     early: &IndexCell,
     scope: &Scope,
     volume: &Path,
-    volume_roots: &[PathBuf],
     tree: &mut VolumeTree,
     enumerated: Option<VolumeId>,
     linked_names: impl FnOnce() -> Vec<NtfsRecord>,
@@ -900,7 +912,7 @@ fn seed_volume(
 ) -> bool {
     let mut linked: Vec<u64> = Vec::new();
     let walk = Instant::now();
-    let walked = scope.walk_with_refs(volume_roots, |entry, file| {
+    let walked = scope.walk_with_refs(|entry, file| {
         if tree.index_walked(entry, file) {
             linked.extend(file.map(|file| file.id));
         }
@@ -938,10 +950,7 @@ fn seed_volume(
         read_index(early)
             .active_entries()
             .filter(|entry| {
-                !built.contains_path(&entry.path)
-                    && volume_roots
-                        .iter()
-                        .any(|root| path_is_under(Path::new(&entry.path), root))
+                !built.contains_path(&entry.path) && scope.contains(Path::new(&entry.path))
             })
             .collect()
     };
@@ -1118,18 +1127,14 @@ fn refresh_linked_files(
 
 fn publish_partial_volume<T>(
     shared: &SharedState,
-    volume_roots: &[PathBuf],
+    scope: &Scope,
     add_names: impl FnOnce(&mut SearchIndex) -> T,
 ) -> T {
     let mut index: SearchIndex = match shared.read() {
         Ok(state) => state
             .index()
             .active_entries()
-            .filter(|entry| {
-                !volume_roots
-                    .iter()
-                    .any(|root| path_is_under(Path::new(&entry.path), root))
-            })
+            .filter(|entry| !scope.contains(Path::new(&entry.path)))
             .collect(),
         Err(_) => SearchIndex::default(),
     };
@@ -1141,9 +1146,9 @@ fn publish_partial_volume<T>(
     result
 }
 
-fn seed_portable(roots: &[PathBuf], scope: &Scope, seed: &mut Seed) {
+fn seed_portable(scope: &Scope, seed: &mut Seed) {
     let mut index = write_index(&seed.index);
-    match scope.walk_into(roots, |entry| index.insert(entry)) {
+    match scope.walk_into(|entry| index.insert(entry)) {
         Ok(result) => {
             for warning in result.warnings {
                 if warning.code == code::SCAN_ACCESS_DENIED && warning.path.is_some() {

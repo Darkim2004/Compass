@@ -202,9 +202,11 @@ impl DriveMonitor {
     }
 
     pub(super) fn confirms(&self, root: &Path) -> bool {
-        compass_windows::volume_root(root)
-            .ok()
-            .and_then(|volume| self.seen.get(&identity(&volume)))
+        let Ok(volume) = volume_root(root) else {
+            return true;
+        };
+        self.seen
+            .get(&identity(&volume))
             .is_some_and(|seen| seen.confirmed && !seen.missed)
     }
 
@@ -405,17 +407,22 @@ impl Attached {
         missing_conditions(unit)
     }
 
-    pub(super) fn join(&mut self, volume: &Path) -> Option<Unit> {
-        let key = identity(volume);
+    pub(super) fn join(&mut self, volume: &Path) -> Vec<Unit> {
         if self.listed.is_none() {
-            return units_of(&[volume.to_path_buf()]).into_iter().next();
+            return units_of(&[volume.to_path_buf()]);
         }
-        let at = self.missing.iter().position(|unit| unit.key == key)?;
-        Some(self.missing.remove(at))
+        let (here, away): (Vec<Unit>, Vec<Unit>) = std::mem::take(&mut self.missing)
+            .into_iter()
+            .partition(|unit| unit.is_on(volume));
+        self.missing = away;
+        let roots: Vec<PathBuf> = here.into_iter().flat_map(|unit| unit.roots).collect();
+        // Which roots are links could not be told while the drive was away.
+        units_of(&roots)
     }
 }
 
 fn missing_conditions(unit: &Unit) -> Vec<Condition> {
+    let drive = volume_root(&unit.volume).unwrap_or_else(|_| unit.volume.clone());
     unit.roots
         .iter()
         .map(|root| {
@@ -424,7 +431,7 @@ fn missing_conditions(unit: &Unit) -> Vec<Condition> {
                 format!(
                     "{} is not indexed: its drive {} is not connected",
                     root.display(),
-                    unit.volume.display()
+                    drive.display()
                 ),
             )
             .with_path(root.display().to_string())

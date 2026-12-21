@@ -1,16 +1,14 @@
 use super::{Drive, DriveKind, JournalState, Mount, VolumeIdentity};
 use crate::ffi::{
-    file_reference_and_serial, last_error, volume_root, wide_null, CreateFileW, GetDriveTypeW,
-    GetLastError, GetLogicalDrives, GetVolumeNameForVolumeMountPointW, OwnedHandle, DRIVE_FIXED,
-    DRIVE_REMOVABLE, DRIVE_UNKNOWN, FILE_FLAG_BACKUP_SEMANTICS, INVALID_HANDLE_VALUE,
-    OPEN_EXISTING, SHARE_READ_WRITE,
+    file_reference_and_serial, last_error, volume_guid, volume_root, wide_null, CreateFileW,
+    GetDriveTypeW, GetLastError, GetLogicalDrives, OwnedHandle, DRIVE_FIXED, DRIVE_REMOVABLE,
+    DRIVE_UNKNOWN, FILE_FLAG_BACKUP_SEMANTICS, INVALID_HANDLE_VALUE, OPEN_EXISTING,
+    SHARE_READ_WRITE,
 };
 use crate::usn::journal_state;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-
-const VOLUME_NAME_CHARS: usize = 50;
 
 pub fn discover_roots() -> Vec<PathBuf> {
     logical_drives()
@@ -107,20 +105,5 @@ fn mount_error_state(root: &Path, code: u32) -> Mount {
         )),
     }
 }
-
-fn volume_guid(root: &Path) -> Option<String> {
-    let wide = wide_null(root.to_str()?);
-    let mut name = [0u16; VOLUME_NAME_CHARS];
-    // SAFETY: `wide` is null-terminated and `name` holds the length passed.
-    let ok = unsafe {
-        GetVolumeNameForVolumeMountPointW(wide.as_ptr(), name.as_mut_ptr(), name.len() as u32)
-    };
-    if ok == 0 {
-        return None;
-    }
-    let len = name.iter().position(|&unit| unit == 0)?;
-    String::from_utf16(&name[..len]).ok()
-}
-
 #[cfg(test)]
 mod tests;

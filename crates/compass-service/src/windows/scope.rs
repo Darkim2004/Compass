@@ -74,20 +74,15 @@ impl Scope<'_> {
         Ok(None)
     }
 
-    pub(super) fn walk_into(
-        &self,
-        roots: &[PathBuf],
-        sink: impl FnMut(compass_core::Entry),
-    ) -> Result<ScanResult> {
-        scan_each(roots, self.exclusions, self.cancel, sink)
+    pub(super) fn walk_into(&self, sink: impl FnMut(compass_core::Entry)) -> Result<ScanResult> {
+        scan_each(self.roots, self.exclusions, self.cancel, sink)
     }
 
     pub(super) fn walk_with_refs(
         &self,
-        roots: &[PathBuf],
         sink: impl FnMut(compass_core::Entry, Option<FileRef>),
     ) -> Result<ScanResult> {
-        scan_each_with_refs(roots, self.exclusions, self.cancel, sink)
+        scan_each_with_refs(self.roots, self.exclusions, self.cancel, sink)
     }
 }
 

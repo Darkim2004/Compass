@@ -1,13 +1,15 @@
 use super::{FileRef, ScanResult};
 use crate::ffi::{
-    information, open_directory_below, open_path, volume_root, DeviceIoControl, FileIdDescriptor,
-    FileInformation, FileTime, Handle, OpenFileById, OwnedHandle, ERROR_INVALID_FUNCTION,
-    ERROR_NOT_SUPPORTED, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_TYPE, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FSCTL_READ_FILE_USN_DATA, INVALID_HANDLE_VALUE, SHARE_ALL,
+    final_path, information, open_directory_below, open_path, volume_guid, volume_root,
+    DeviceIoControl, FileIdDescriptor, FileInformation, FileTime, Handle, OpenFileById,
+    OwnedHandle, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ID_TYPE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FSCTL_READ_FILE_USN_DATA,
+    INVALID_HANDLE_VALUE, SHARE_ALL, VOLUME_NAME_GUID,
 };
 use crate::usn::parse_records;
 use anyhow::Result;
-use compass_core::Entry;
+use compass_core::{fold, Entry};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::fs;
 use std::io;
@@ -268,13 +270,24 @@ fn guards(directory: &str, exclusions: &[String]) -> bool {
     if exclusions.is_empty() {
         return false;
     }
-    let mut prefix = directory.to_lowercase();
+    let mut prefix = fold(directory);
     if !prefix.ends_with('\\') {
         prefix.push('\\');
     }
     exclusions
         .iter()
         .any(|excluded| excluded.starts_with(&prefix))
+}
+
+fn is_on_drive(opened: Handle, named: &Path) -> bool {
+    let drive = volume_root(named).ok().and_then(|root| volume_guid(&root));
+    drive.is_some_and(|guid| {
+        final_path(opened, VOLUME_NAME_GUID).is_ok_and(|path| is_on_volume(&path, &guid))
+    })
+}
+
+fn is_on_volume(path: &str, guid: &str) -> bool {
+    path.to_lowercase().starts_with(&guid.to_lowercase())
 }
 
 pub(super) fn walk_from(
@@ -325,6 +338,8 @@ pub(super) fn walk_from(
     if !listable {
         return true;
     }
+    let on_its_drive = Cell::new(false);
+    let mut sink = |entry, file: Option<FileRef>| sink(entry, file.filter(|_| on_its_drive.get()));
 
     let base = match below {
         Some(root) => start_text.len() - super::split_at(root, start).1.as_os_str().len(),
@@ -349,15 +364,15 @@ pub(super) fn walk_from(
         }
     };
 
-    let lowered: Vec<String> = exclusions
+    let folded: Vec<String> = exclusions
         .iter()
         .filter_map(|excluded| super::strict_os_string(excluded.as_os_str()))
-        .map(|excluded| excluded.to_lowercase())
+        .map(|excluded| fold(&excluded))
         .collect();
     // Eight-byte units keep the records aligned.
     let mut buffer = vec![0u64; LISTING_BUFFER / 8];
     let mut pending = vec![Directory {
-        guarded: guards(&start_text, &lowered),
+        guarded: guards(&start_text, &folded),
         path: start_text,
         id: None,
         depth: 0,
@@ -401,6 +416,9 @@ pub(super) fn walk_from(
             }
         };
         let raw = handle.as_raw_handle() as Handle;
+        if directory.depth == 0 && below.is_none() {
+            on_its_drive.set(is_on_drive(raw, start));
+        }
         if let Some(entry) = unopened_start.take() {
             sink(entry, own_file_ref(raw));
         }
@@ -441,7 +459,7 @@ pub(super) fn walk_from(
                 }
                 if is_dir {
                     subdirectories.push(Directory {
-                        guarded: directory.guarded && guards(&path, &lowered),
+                        guarded: directory.guarded && guards(&path, &folded),
                         path,
                         id: listed.id,
                         depth: directory.depth + 1,

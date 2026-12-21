@@ -4,7 +4,7 @@ use super::journal::VolumeJournal;
 use super::parked::{self, Parked};
 use super::scope::path_is_under;
 use super::state::{IndexCell, SharedState, State, CORRUPT_ISSUE, PERSIST_ISSUE};
-use super::units::{leaves_whole, owner_of, unit_of, Unit};
+use super::units::{leaves_whole, unit_of, Unit};
 use super::volume::VolumeTree;
 use crate::log;
 use anyhow::{anyhow, bail, Context, Result};
@@ -186,7 +186,7 @@ impl Persistence {
             .map(|root| root.to_string_lossy().into_owned())
             .collect();
         let resumed = |entry: &Entry| {
-            owner_of(indexed, Path::new(&entry.path))
+            unit_of(indexed, Path::new(&entry.path))
                 .is_some_and(|unit| resuming.contains(&unit.key))
         };
         let mut index = if roots.is_empty() {
@@ -480,13 +480,12 @@ impl Persistence {
         }
         let kept_roots = self.kept_roots(&plan);
         let left_out = texts(plan.left_out.iter().flat_map(|unit| &unit.roots));
-        let nested = left_out.iter().any(|left| {
-            kept_roots.iter().any(|kept| {
-                path_is_under(Path::new(left), Path::new(kept))
-                    || path_is_under(Path::new(kept), Path::new(left))
-            })
+        let over_kept = left_out.iter().any(|left| {
+            kept_roots
+                .iter()
+                .any(|kept| path_is_under(Path::new(kept), Path::new(left)))
         });
-        (!nested).then_some(plan)
+        (!over_kept).then_some(plan)
     }
 
     fn kept_roots(&self, plan: &KeptPlan<'_>) -> Vec<String> {
@@ -519,7 +518,8 @@ impl Persistence {
         };
         let kept_roots = self.kept_roots(&plan);
         let left_out = texts(plan.left_out.iter().flat_map(|unit| &unit.roots));
-        let kept_inside = texts(self.kept.values().flat_map(|kept| &kept.inside));
+        let mut kept_inside = texts(self.kept.values().flat_map(|kept| &kept.inside));
+        kept_inside.extend(left_out.iter().cloned());
         let kept_volumes: Vec<String> = self
             .kept
             .keys()

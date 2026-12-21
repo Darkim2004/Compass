@@ -20,6 +20,10 @@ pub(crate) const DRIVE_FIXED: u32 = 3;
 
 pub(crate) const FILE_ID_TYPE: u32 = 0;
 
+pub(crate) const VOLUME_NAME_DOS: u32 = 0;
+pub(crate) const VOLUME_NAME_GUID: u32 = 1;
+const VOLUME_NAME_CHARS: usize = 50;
+
 const FILE_DEVICE_FILE_SYSTEM: u32 = 9;
 const METHOD_BUFFERED: u32 = 0;
 const METHOD_NEITHER: u32 = 3;
@@ -324,6 +328,40 @@ pub(crate) fn file_reference_and_serial(handle: Handle) -> Result<(u64, u32)> {
 pub(crate) fn volume_root(root: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(format!("{}:\\", drive_letter(root)?)))
 }
+
+pub(crate) fn volume_guid(root: &Path) -> Option<String> {
+    let wide = wide_null(root.to_str()?);
+    let mut name = [0u16; VOLUME_NAME_CHARS];
+    // SAFETY: `wide` is null-terminated and `name` holds the length passed.
+    let ok = unsafe {
+        GetVolumeNameForVolumeMountPointW(wide.as_ptr(), name.as_mut_ptr(), name.len() as u32)
+    };
+    if ok == 0 {
+        return None;
+    }
+    let len = name.iter().position(|&unit| unit == 0)?;
+    String::from_utf16(&name[..len]).ok()
+}
+
+pub(crate) fn final_path(handle: Handle, form: u32) -> Result<String> {
+    let mut buffer = vec![0u16; 512];
+    loop {
+        // SAFETY: `buffer` is as long as the length passed.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), buffer.len() as u32, form)
+        } as usize;
+        if length == 0 {
+            return Err(last_error("GetFinalPathNameByHandleW"));
+        }
+        if length < buffer.len() {
+            buffer.truncate(length);
+            return String::from_utf16(&buffer).context("the path is not Unicode");
+        }
+        // Too small: the return value is the size needed, with the NUL.
+        buffer.resize(length, 0);
+    }
+}
+
 fn drive_letter(root: &Path) -> Result<char> {
     use std::os::windows::ffi::OsStrExt;
     let prefix = root.as_os_str().encode_wide().take(2).collect::<Vec<_>>();

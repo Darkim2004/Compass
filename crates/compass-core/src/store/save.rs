@@ -147,7 +147,7 @@ impl Store {
         let kept = KeptKeys::of(kept);
         let left_out = KeyRanges::of(left_out.roots);
         ensure!(
-            !left_out.overlaps(&kept.roots),
+            !kept.clash_with(&left_out),
             "a path cannot be both kept as stored and left out of the store"
         );
         let transaction = self.connection.transaction()?;

@@ -1,12 +1,12 @@
 use super::plan::unsettled_reason;
 use super::{Plan, Scanner};
 use crate::log;
-use crate::windows::delta::{replace_into, rescan_into, settle_unreached, Delta};
+use crate::windows::delta::{replace_into, rescan_into, settle_unreached, Covered, Delta};
 use crate::windows::drives::Change;
 use crate::windows::journal::VolumeJournal;
 use crate::windows::persistence::commit_delta;
 use crate::windows::scope::{path_eq, path_is_under, Scope};
-use crate::windows::units::{unit_of, Unit};
+use crate::windows::units::{nested_in, unit_of, Unit, UnitScope};
 use crate::windows::watch::{watch_targets, WatchSignal};
 use compass_windows::unreadable;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -76,8 +76,11 @@ impl Scanner {
                     .push((key, path));
             }
         }
-        let scope = self.coverage.scope();
+        let mut unsettled = Vec::new();
         for (unit, paths) in by_unit.into_values() {
+            let whole = self.coverage.scope();
+            let own = UnitScope::of(&unit, &self.units, &whole);
+            let scope = own.scope();
             let still_readable = || self.readable(&unit);
             if !still_readable() {
                 continue;
@@ -102,6 +105,7 @@ impl Scanner {
                 ));
                 continue;
             }
+            unsettled.extend(unsettled_by(&delta, &unit, &self.units));
             commit_delta(
                 &self.shared,
                 &mut self.persistence,
@@ -119,6 +123,31 @@ impl Scanner {
             };
             for (key, _) in paths {
                 self.unreadable.retried(&key, still.contains(&key), now);
+            }
+        }
+        self.scan_again(unsettled);
+    }
+
+    pub(super) fn await_probe(&mut self, key: &str) -> bool {
+        if let Ok(mut state) = self.shared.write() {
+            state.await_probe(key);
+        }
+        self.next_drive_poll = Instant::now();
+        self.held.insert(key.to_owned())
+    }
+
+    pub(super) fn scan_again(&mut self, unsettled: Vec<Unsettled>) {
+        for Unsettled { unit, rebound } in unsettled {
+            if rebound {
+                for root in &unit.roots {
+                    self.watches.rewatch(root);
+                }
+            }
+            if self.await_probe(&unit.key) {
+                log::info(&format!(
+                    "what leads to {} changed; it is scanned again",
+                    unit.volume.display()
+                ));
             }
         }
     }
@@ -141,29 +170,30 @@ impl Scanner {
                     .push(path.clone());
             }
         }
-        let scope = self.coverage.scope();
+        let mut unsettled = Vec::new();
         for (unit, paths) in by_unit.into_values() {
             let delta = match self.readable(&unit) {
-                true => match watched_delta(&paths, &scope) {
-                    Some(delta) => Some(delta),
-                    None => return,
-                },
+                true => {
+                    let whole = self.coverage.scope();
+                    let own = UnitScope::of(&unit, &self.units, &whole);
+                    match watched_delta(&paths, &own.scope()) {
+                        Some(delta) => Some(delta),
+                        None => return,
+                    }
+                }
                 false => None,
             };
             let Some(delta) = delta.filter(|_| self.readable(&unit)) else {
-                if self.held.insert(unit.key.clone()) {
+                if self.await_probe(&unit.key) {
                     log::info(&format!(
                         "{} changed while what its watch reported was read; \
                          it is scanned once a drive poll finds it",
                         unit.volume.display()
                     ));
                 }
-                if let Ok(mut state) = self.shared.write() {
-                    state.await_probe(&unit.key);
-                }
-                self.next_drive_poll = Instant::now();
                 continue;
             };
+            unsettled.extend(unsettled_by(&delta, &unit, &self.units));
             commit_delta(
                 &self.shared,
                 &mut self.persistence,
@@ -172,6 +202,7 @@ impl Scanner {
                 &self.units,
             );
         }
+        self.scan_again(unsettled);
     }
 
     pub(super) fn take_in(
@@ -203,7 +234,7 @@ impl Scanner {
             }
         }
         if self.watches.ready_deferred() {
-            let targets = watch_targets(&self.coverage.roots, journals, self.ntfs_enabled);
+            let targets = watch_targets(&self.units, journals, self.ntfs_enabled);
             self.watches.sync(&targets, &self.shared);
         }
         let troubled = self.watches.absorb(&self.shared);
@@ -225,6 +256,28 @@ impl Scanner {
         }
         (reasons, paths)
     }
+}
+
+pub(super) struct Unsettled {
+    unit: Unit,
+    rebound: bool,
+}
+
+pub(super) fn unsettled_by(delta: &Delta, read: &Unit, units: &[Unit]) -> Vec<Unsettled> {
+    let nested: Vec<&Unit> = nested_in(read, units).collect();
+    if nested.is_empty() {
+        return Vec::new();
+    }
+    let (rebound, removed) = (delta.rebound(), delta.removed());
+    let over = |taken: &Covered, unit: &Unit| unit.roots.iter().any(|root| taken.covers(root));
+    nested
+        .into_iter()
+        .filter(|unit| over(&rebound, unit) || over(&removed, unit))
+        .map(|unit| Unsettled {
+            unit: unit.clone(),
+            rebound: over(&rebound, unit),
+        })
+        .collect()
 }
 
 fn watched_delta(changed_paths: &[PathBuf], scope: &Scope) -> Option<Delta> {

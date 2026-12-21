@@ -245,14 +245,14 @@ fn lexical_absolute(path: &Path) -> PathBuf {
 fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
     #[cfg(windows)]
     {
-        let Some(path) = strict_os_string(path.as_os_str()).map(|value| value.to_lowercase())
-        else {
+        let folded = |path: &Path| {
+            strict_os_string(path.as_os_str()).map(|value| compass_core::fold(&value))
+        };
+        let Some(path) = folded(path) else {
             return false;
         };
         exclusions.iter().any(|excluded| {
-            let Some(excluded) =
-                strict_os_string(excluded.as_os_str()).map(|value| value.to_lowercase())
-            else {
+            let Some(excluded) = folded(excluded) else {
                 return false;
             };
             let prefix = if excluded.ends_with('\\') {
