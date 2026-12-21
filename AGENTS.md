@@ -91,6 +91,11 @@ replay.
   to replay, persistence or the file-ID operations, compare a resumed index
   with a rebuilt one on a real volume
   ([checklist](DEVELOPMENT.md#8-checklists-for-common-changes)).
+- A walk opens every directory below its root relative to the root's handle
+  with `OBJ_DONT_REPARSE`, never by path, except on a root written as a share
+  (issue #120): a path is resolved again at each open, and a link put there
+  since would be followed. An ordinary directory that replaced the listed one
+  is listed (user decision 2026-12-21).
 - Where a moved directory came from comes from the rename's old-name record,
   never from its ID. USN timestamps are never file times, and an indexed
   entry's attributes come from the same read as its size and times, never

@@ -46,9 +46,36 @@ reported directory by directory: the files and links in a directory, then
 each subdirectory in turn, its own entry just before its contents. A
 directory's entry therefore always comes before anything in it, though not
 necessarily before what is in an earlier sibling. A file system that cannot
-list with file IDs falls back, per directory, to the standard iterator and
-one metadata read per entry, which is also what other platforms use
-(`walkdir`).
+list with file IDs falls back, per directory, to `FileFullDirectoryInfo` on
+the same handle: the same rows and reparse tags, without file references.
+Other platforms use `walkdir`.
+
+A directory is listed first and opened later, and in between a link can be
+put at its name or at that of a directory above it (issue #120). So only the
+root is opened by path. Every directory below it is opened by
+`open_directory_below` (`ffi.rs`): one `NtOpenFile` of its whole relative
+path from a handle on the root that is kept for the walk (`Anchor`), with
+`OBJ_DONT_REPARSE`, by which Windows refuses a junction, a symbolic link or a
+mounted folder in any component. The refusal, like a directory that is gone
+or has become a file, leaves the row its parent's listing gave and nothing
+below it, with no condition. Opening with `FILE_OPEN_REPARSE_POINT` would
+check the last component only. The other points of that open:
+
+- Filters that serve their own reparse points still do. Folders of a cloud
+  provider that are filled on demand gave the same rows and asked the provider
+  as often as when opened by path, as SYSTEM too (tested 2026-12-21 with a
+  Cloud Files provider of our own). A folder that a filter redirects
+  elsewhere, as a bind link does, should count as a link (not tested).
+- `NtOpenFile` adds no access of its own: without `FILE_READ_ATTRIBUTES` the
+  directory lists, but its own metadata cannot be read.
+- An ordinary directory put at the name is listed, since it is what is at
+  that path (user decision 2026-12-21). What is in it carries the file ID the
+  listing gave for the directory it replaced, until the journal, the watcher
+  or the next scan corrects it.
+- On a network drive the server follows junctions itself, so the client cannot
+  refuse them. Below a root written as a share (`\\server\share`) directories
+  are therefore opened by path as before; behind a mapped letter they are
+  opened from the root's handle, with the same outcome.
 
 The listed metadata is the directory's own copy. NTFS refreshes it when a
 file is closed, and for a file with several names only in the directory the
@@ -69,9 +96,7 @@ subdirectory's entry takes its times and attributes from its own record,
 read (`GetFileInformationByHandle`) on the handle the walk opens it by to
 list it, when that read succeeds and names the directory listed: the file
 ID the listing gave, on the volume of the root. Otherwise the listed copy
-stays. The open itself, what it lists and the fallback are as before (issue
-#110); between the listing and the open the name can be made to resolve
-elsewhere, which the walk does not detect (#120).
+stays (issue #110).
 
 - **It does not follow symlinks or junctions** below a root (a root that is
   itself a link to a directory is followed). A walk that starts below a
@@ -125,9 +150,15 @@ journals (`journal_error_state`); every other failure, access denied when not
 elevated included, is `Unknown`.
 
 `scan_each` and its variants return an empty `entries`, so a caller building
-an index never holds the whole walk. `scan_below_root(start, ...)` expects
-its caller to have checked that nothing between the root and `start` is a
-link. Times are Unix seconds, rounded toward the epoch like the standard
+an index never holds the whole walk. `scan_below_root(root, start, ...)` reaches
+`start` from a handle on `root`, opened for its attributes only, since a root
+may deny its listing and still lead to directories that can be listed. It
+fails when `start` is not below `root` by path identity. When that open meets a
+link, at `start` included if it was put there after its metadata was read, it
+returns `start_refused` and no entry: nothing was read, so nothing is settled.
+A start that is not a directory is not opened: its entry comes from metadata
+read by path.
+Times are Unix seconds, rounded toward the epoch like the standard
 library's `SystemTime`.
 
 ## The NTFS backend
