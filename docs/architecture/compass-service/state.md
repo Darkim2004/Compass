@@ -204,7 +204,13 @@ between the deepest root the path is under and the path, by
 and stops there, so the path is removed. A folder that is gone also removes
 it, and one that cannot be read is an issue for the path; in each case
 nothing is walked. `watched_delta` runs the same check before it reads the
-reported path itself, which would go through the link. Otherwise
+reported path itself, which would go through the link. A link put on the way
+after that check makes the walk refuse its start (`start_refused`, issue
+#120): nothing was read, so the path is not marked rescanned, a saved denial
+stays, and `settle_unreached` runs once more, which removes the path if the
+link is above it. A watched path is read with `replace_into`, which first
+removes everything the index holds at and below it, but only once the walk
+has read it, so a refused start costs no rows. Otherwise
 `rescan_into` marks the path rescanned (its conditions are settled, and the
 rescan reports what is still wrong), then
 walks the subtree with `Scope::walk_from` (a configured root follows its own
@@ -234,10 +240,8 @@ exclusions) plus the stop flag.
   is under and `path` (issue #126), its parent included and neither the
   root's own path (a root follows its own link) nor `path` itself, and
   `None` for a path under no root; a component that cannot be read is an
-  error. Links above a walk's start are the caller's to rule out with it. A
-  link put there after that check, or
-  at the start between its check and the walk's open, is still followed:
-  that is the walker's race (#120).
+  error. It says what became of the path; that no link is followed is the
+  walk's own open to ensure ([the walker](../compass-windows.md#the-directory-walker)).
 - `OwnedScope` is the worker's owned copy that lends out `Scope`s.
 - The path helpers `identity`, `path_eq`, `path_is_under` and
   `remove_key_subtree` all compare by identity key, so they agree with the
