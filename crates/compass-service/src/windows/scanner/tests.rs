@@ -5,10 +5,11 @@ use crate::windows::test_support::{junction, rename_with_retry, TempDir};
 use crate::windows::units::units_of;
 use crate::windows::watch::{Stage, RECOVERY_RETRY};
 use compass_core::{SearchRequest, Store};
-use compass_windows::file_reference_number;
+use compass_windows::{file_reference_number, volume_root};
 use std::sync::{Mutex, RwLock};
 
 mod drives;
+mod links;
 mod plan;
 mod removal;
 mod start;

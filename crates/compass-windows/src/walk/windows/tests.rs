@@ -1,7 +1,20 @@
 use super::{
-    is_share, list_directory, open_directory, FileStat, ListedDirectory, Listing,
+    is_on_volume, is_share, list_directory, open_directory, FileStat, ListedDirectory, Listing,
     FILE_LIST_DIRECTORY, UNIX_EPOCH_FILETIME, WITHOUT_IDS, WITH_IDS,
 };
+
+#[test]
+fn an_opened_folder_is_on_a_volume_only_when_its_path_starts_with_the_volumes_guid() {
+    const VOLUME: &str = "\\\\?\\Volume{0a1b2c3d-0000-0000-0000-100000000000}\\";
+    let on = |path: &str| is_on_volume(path, VOLUME);
+    assert!(on(VOLUME));
+    assert!(on(&format!("{}Users\\me", VOLUME.to_uppercase())));
+    assert!(!on(
+        "\\\\?\\Volume{0a1b2c3d-0000-0000-0000-200000000000}\\Users"
+    ));
+    assert!(!on("C:\\Users"));
+    assert!(!on("\\\\?\\UNC\\server\\share"));
+}
 
 #[test]
 fn a_directory_entry_takes_its_own_metadata_only_from_the_directory_listed() {

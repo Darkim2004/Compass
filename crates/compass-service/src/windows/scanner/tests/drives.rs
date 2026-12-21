@@ -168,7 +168,7 @@ fn a_unit_changed_while_its_cache_was_read_is_parked_when_it_moved() {
         &UnitNotes::from([(
             unit.key.clone(),
             UnitNote {
-                scope: scope_note(&unit, &[], false),
+                scope: scope_note(&unit, &[], &[], false),
                 resumable: true,
                 volume: Some(saved.clone()),
             },
@@ -251,7 +251,7 @@ fn a_drive_that_could_not_be_told_nor_parked_is_kept_until_a_poll_tells() {
         &UnitNotes::from([(
             key.clone(),
             UnitNote {
-                scope: scope_note(&unit, &[], true),
+                scope: scope_note(&unit, &[], &[], true),
                 resumable: true,
                 volume: Some(fingerprint(1)),
             },

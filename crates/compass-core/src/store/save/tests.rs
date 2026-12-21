@@ -682,6 +682,64 @@ fn a_path_both_kept_and_left_out_is_refused_and_changes_nothing() {
 }
 
 #[test]
+fn a_root_left_out_inside_a_kept_volume_is_not_kept_with_it() {
+    let names = names_of(&[(10, 5, "a.txt"), (11, 5, "mnt")]);
+    let mut store = Store::in_memory().unwrap();
+    store
+        .save_index(
+            &SearchIndex::new(vec![
+                entry("E:/a.txt", "a.txt", Some(1), false, 0),
+                entry("E:/mnt/before.txt", "before.txt", Some(1), false, 0),
+            ]),
+            &[VolumeImage {
+                checkpoint: checkpoint("e:", 7),
+                names: &names,
+            }],
+            &[],
+        )
+        .unwrap();
+    let index = SearchIndex::new(vec![
+        entry("E:/a.txt", "a.txt", Some(2), false, 0),
+        entry("E:/mnt/linked.txt", "linked.txt", Some(1), false, 0),
+        entry("D:/d.txt", "d.txt", Some(1), false, 0),
+    ]);
+    let link = ["E:\\mnt".to_owned()];
+    let save = |store: &mut Store, inside: &[String]| {
+        store.save_index_keeping(
+            &index,
+            &[],
+            &[],
+            &[],
+            &Kept {
+                roots: &["E:\\".to_owned()],
+                inside,
+                volumes: &["e:".to_owned()],
+                ..Kept::default()
+            },
+            &LeftOut { roots: &link },
+        )
+    };
+    let before = stored_entries(&store);
+    assert!(save(&mut store, &[]).is_err());
+    assert_eq!(stored_entries(&store), before);
+
+    save(&mut store, &link).unwrap();
+    let sizes: Vec<(String, Option<u64>)> = stored_entries(&store)
+        .into_iter()
+        .map(|entry| (entry.path, entry.size))
+        .collect();
+    assert_eq!(
+        sizes,
+        [
+            ("D:/d.txt".to_owned(), Some(1)),
+            ("E:/a.txt".to_owned(), Some(1))
+        ]
+    );
+    assert_eq!(store.checkpoints().unwrap(), [checkpoint("e:", 7)]);
+    assert_eq!(saved_names(&store, "e:").len(), 2);
+}
+
+#[test]
 fn recovery_paths_are_saved_with_the_index_and_follow_its_changes() {
     let denied = |path: &str| {
         Condition::warning(

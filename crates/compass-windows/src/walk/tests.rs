@@ -236,6 +236,25 @@ fn a_start_below_a_root_that_is_a_symlink_is_an_entry_not_walked() {
 
 #[cfg(windows)]
 #[test]
+fn an_exclusion_matches_by_path_identity_whatever_sigma_it_is_written_with() {
+    let temp = TempTree::new();
+    let root = temp.path().join("root");
+    let inside = root.join("\u{3BF}\u{3C3}").join("in");
+    fs::create_dir_all(&inside).unwrap();
+    fs::write(inside.join("hidden.txt"), "x").unwrap();
+    fs::write(root.join("visible.txt"), "x").unwrap();
+    for written in ["\u{3BF}\u{3C2}", "\u{39F}\u{3A3}", "\u{3BF}\u{3C3}"] {
+        for (excluded, left) in [(root.join(written), 2), (root.join(written).join("in"), 3)] {
+            let result =
+                scan(std::slice::from_ref(&root), std::slice::from_ref(&excluded)).unwrap();
+            let paths: Vec<&str> = result.entries.iter().map(|e| e.path.as_str()).collect();
+            assert_eq!(paths.len(), left, "{}: {paths:?}", excluded.display());
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn scan_prunes_and_does_not_follow_excluded_junctions() {
     let temp = TempTree::new();
     let root = temp.path().join("root");

@@ -4,6 +4,7 @@ use crate::windows::journal::{replay_journal, Interrupted};
 use crate::windows::parked;
 use crate::windows::persistence::commit_delta;
 use crate::windows::scanner::start::{resume_unit, standing, Standing};
+use crate::windows::scope::Scope;
 use crate::windows::state::write_index;
 use compass_core::Checkpoint;
 use compass_windows::{JournalState, UsnCursor, UsnJournal, VolumeIdentity};
@@ -29,7 +30,7 @@ fn a_start_resumes_and_serves_only_units_verified_on_their_letter() {
     let note = |letter: &str, resumable: bool| UnitNote {
         scope: match letter {
             "m" => "roots and exclusions of before".into(),
-            _ => scope_note(&unit(letter), &[], true),
+            _ => scope_note(&unit(letter), &[], &[], true),
         },
         resumable,
         volume: (letter != "l").then(|| fingerprint(number(letter))),
@@ -231,7 +232,7 @@ fn volumes_on_other_letters_resume_there_when_nothing_else_changed() {
         .iter()
         .map(|(letter, n)| {
             let note = UnitNote {
-                scope: scope_note(&unit(letter), &exclusions, true),
+                scope: scope_note(&unit(letter), &[], &exclusions, true),
                 resumable: true,
                 volume: Some(fingerprint(*n)),
             };
@@ -306,7 +307,7 @@ fn volumes_on_other_letters_resume_there_when_nothing_else_changed() {
     assert_eq!(journal_of("f:"), Some(11));
     assert_eq!(
         saved.units[&unit("e").key].scope,
-        scope_note(&unit("e"), &exclusions, true)
+        scope_note(&unit("e"), &[], &exclusions, true)
     );
     assert!(!saved.units.contains_key("m:"));
     let read_back: Vec<&String> = plan.unparked.keys().collect();
@@ -406,7 +407,7 @@ fn live_resume_replays_what_changed_while_nothing_was_running() {
     };
     let units = units_of(&coverage.roots);
     let unit = &units[0];
-    let note = scope_note(unit, &[], true);
+    let note = scope_note(unit, &[], &[], true);
     let store_path = database.0.join("index.db");
     let volume = volume_root(&root).unwrap();
 
@@ -423,7 +424,7 @@ fn live_resume_replays_what_changed_while_nothing_was_running() {
             false,
         );
         scope
-            .walk_into(&coverage.roots, |entry| write_index(&index).insert(entry))
+            .walk_into(|entry| write_index(&index).insert(entry))
             .unwrap();
         let tree = VolumeTree::in_index(Arc::clone(&index), volume.clone(), root_id);
         let mut journals = vec![VolumeJournal::new(volume.clone(), cursor, tree)];
@@ -576,7 +577,7 @@ fn live_a_failed_journal_keeps_what_the_others_committed() {
     };
     let units = units_of(&roots);
     let (healthy, broken) = (units[0].clone(), units[1].clone());
-    let note = scope_note(&healthy, &[], true);
+    let note = scope_note(&healthy, &[], &[], true);
     let volume = volume_root(&root).unwrap();
     let store_path = database.0.join("index.db");
 
@@ -593,15 +594,16 @@ fn live_a_failed_journal_keeps_what_the_others_committed() {
             |path| scope.contains(path),
             false,
         );
-        scope
-            .walk_into(std::slice::from_ref(&root), |entry| {
-                write_index(&index).insert(entry)
-            })
-            .unwrap();
+        Scope {
+            roots: std::slice::from_ref(&root),
+            ..scope
+        }
+        .walk_into(|entry| write_index(&index).insert(entry))
+        .unwrap();
         let tree = VolumeTree::in_index(Arc::clone(&index), volume.clone(), root_id);
         let mut journals = vec![VolumeJournal::new(volume.clone(), cursor, tree)];
         let resumable = |unit: &Unit| UnitNote {
-            scope: scope_note(unit, &[], true),
+            scope: scope_note(unit, &[], &[], true),
             resumable: true,
             volume: None,
         };
