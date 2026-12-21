@@ -37,6 +37,17 @@ the target's ID is not that of the root's name. In a linked root, the
 entries directly in it are therefore still taken for second names of their
 files and read again by ID.
 
+File references are reported only for what is on the volume of the root's
+drive letter (issue #211): file IDs mean something on one volume only, and the
+caller puts them in the tree of the drive named by the path. `is_on_drive`
+compares the volume GUID in the final path of the root's handle
+(`final_path`, `ffi.rs`) with that of the drive (`volume_guid`), once per
+root, on the handle the walk lists; when they differ or one cannot be read,
+the same rows come without references. No link is followed below the root, so
+the answer holds for the whole walk. The service gives linked roots a unit of
+their own that asks for no references ([units](compass-service/indexing.md)); this
+check covers a root that became a link since.
+
 On Windows a directory is read in batches: `GetFileInformationByHandleEx`
 with `FileIdBothDirectoryInfo` returns the names, sizes, timestamps,
 attributes and file IDs of as many entries as fit a 64 KiB buffer, and no
@@ -104,8 +115,8 @@ stays (issue #110).
   start is reported as an entry and nothing below it is walked, as a walk of the
   root lists it (issue #126). Excluded subtrees are pruned
   before being entered (exclusions are compared as lexically absolute paths,
-  ignoring case; only directories with an exclusion below them check their
-  entries at all).
+  folded with `fold` as path identity is; only directories with an exclusion
+  below them check their entries at all).
 - **It reads metadata only**, never file contents, so it does not trigger
   downloads of cloud placeholder files.
 - **Files that disappear mid-walk are silently skipped** (a normal race). A

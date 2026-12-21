@@ -39,8 +39,9 @@ tried, as before, and the monitor takes their drives to be there,
 `DriveMonitor::assumed`, until the probes learn who they are or that they
 are gone; a letter unclear at start is taken to be there the same way, and
 the first probe that identifies such a volume reports it `Remounted`, since
-what was indexed there may have been another one), `join` and `leave` move
-a unit in and out, and `replaced` says
+what was indexed there may have been another one), `leave` moves a unit out
+and `join` moves the units on a drive in, grouping their roots again since
+which are links could not be told while it was away, and `replaced` says
 whether another volume is on a letter now than the probes saw there.
 
 A volume is known everywhere by its **fingerprint** (`Fingerprint`, issue
@@ -185,7 +186,8 @@ its watches, and one `notify` watcher (notify 9) per watch.
   name keeps the old folder's watch. What is lost this way is noticed only
   by the periodic check.
 - `watch_targets` decides which roots need watching: all of them without the
-  NTFS backend, otherwise only those on volumes without an active journal.
+  NTFS backend, otherwise only those of units no journal follows, so a root
+  that is a link is watched whatever its drive has ([units](indexing.md)).
 - A watched drive can be removed while it is watched (issue #104). A watch
   keeps its root's folder open, and Windows refuses to remove a volume with
   a handle open on it, so each root has a guard (`removal.rs`, below) that
@@ -194,9 +196,12 @@ its watches, and one `notify` watcher (notify 9) per watch.
   is not `due`, and its unit is not read (see the scanner, below).
   `removal` says what a current guard was told, `renew` drops the guards of
   roots whose drive is known again, so the next sync makes new ones, and
-  `rearm` drops a root's guard with its watch.
+  `rearm` drops a root's guard with its watch. `rewatch`, for a root whose
+  name may lead elsewhere now ([links](indexing.md)), drops the watch alone: its
+  drive did not change, and a guard dropped then would take with it what it was
+  just told of a removal.
 - A root's watcher is in its `Cell` (`removal.rs`), and a watch ends only
-  through it (`retire`): an ended watch, `rearm`, a root leaving the
+  through it (`retire`): an ended watch, `rearm`, `rewatch`, a root leaving the
   targets, a guard's release. The watcher is closed on a closer thread of
   its own (notify's `unwatch`, which returns once the folder's handle is
   closed; in place, if no thread can be started). No guard nor watch of the

@@ -111,17 +111,20 @@ which drives or folders are indexed, or to skip some subtrees, create
   a change journal, such as an exFAT stick) can be safely removed while the
   service runs: the service lets go of it when Windows asks. A removal
   that comes while the service is reading that drive (a scan of it) is
-  still refused; try again once the scan is done. The same goes for a
-  listed folder that is a link to another drive.
+  still refused; try again once the scan is done. A listed folder that is a
+  link (a junction, a symbolic link or a mounted folder, or a folder under
+  one) can be a root too. It is not followed through a change journal but
+  watched, and read again every 15 minutes and at every start, while the
+  rest of its drive is followed as usual. A drive such a folder leads to
+  cannot be safely removed while the service runs.
 - `exclusions`: subtrees that are never indexed.
 - `create_journals` (default `true`; `false` turns it off): when a fixed NTFS
   drive has no change journal, the service creates one during that drive's
   scan, so the drive is followed through it and resumed at the next start
   instead of being scanned again at every start. It does so only for a fixed
   NTFS drive that is not read-only, never for a removable drive, and not for
-  a drive with a configured root that is a junction or a mounted folder,
-  or lies under one. It asks for a journal of 32 MiB with an 8 MiB allocation
-  delta. Windows may make it smaller on a small drive: in our tests a 4 GB
+  a listed folder that is a link. It asks for a journal of 32 MiB with an
+  8 MiB allocation delta. Windows may make it smaller on a small drive: in our tests a 4 GB
   drive got 2 MiB and a 12 GB one 4 MiB, while drives of 64 GB and more got
   32 MiB. The sizes it gave are reported. An existing journal is never
   changed. A journal

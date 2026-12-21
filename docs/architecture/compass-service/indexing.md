@@ -2,17 +2,63 @@
 
 **`units.rs`: `Unit`** is what is scanned, resumed and settled on its own
 (issue #93): a volume and the roots on it (`units_of`, which groups the
-roots by `volume_root`; a root on no local volume is a unit of its own). Its
-key is the identity of the volume's root, which is also the name the store
-knows a journaled volume by. `unit_of` finds the unit holding a path; `owner_of` the unit whose entry a
-path is, the innermost one holding it, since the scan of a volume does not
-read a volume mounted in one of its folders, which is a unit of its own.
-`exclusions_of` gives the exclusions that matter to a unit (inside its
-roots, or holding one, which leaves it out altogether). `leaves_whole`
-tells whether a saved unit can leave the index whole now that other units
-are what is indexed (issue #97): it is none of them, and no volume of theirs
-lies under it or holds it (a volume mounted in a folder of another, a share
-under another), so nothing of theirs is under its key.
+roots by `volume_root`), or a single root that is not a folder of its drive's
+volume: a share, or a root that is a link (below). Its key is the identity of
+the volume's root, which is also the name the store knows a journaled volume
+by, or of that single root (`Unit::is_drive` tells them apart). `unit_of`
+finds the unit whose entry a path is: the innermost one holding it, since a
+unit is not read below the root of another. `exclusions_of` gives the
+exclusions that matter to a unit (inside its roots, or holding one, which
+leaves it out altogether), and `own_exclusions` adds the roots of the units
+nested in it (`nested_in`). `UnitScope` is a unit's own `Scope`, its roots
+less those exclusions: scans, replay, watched changes and the retry of denied
+paths all read a unit through it. `leaves_whole` tells whether a saved unit can
+leave the index whole now that other units are what is indexed (issue #97):
+it is none of them, and no volume of theirs lies under it or holds it (a
+volume mounted in a folder of another, a share under another), so nothing of
+theirs is under its key.
+
+**Roots that are links** (issue #211, user decisions 2026-12-21). A listed
+root that is a junction, a symbolic link or a mounted folder, or lies under
+one (`through_a_link`), is a unit of its own, even when it leads to another
+folder of the same volume. What is below it is not under its drive's journal
+by that path: a record names the file by the folder that really holds it, and
+the file IDs met there may be another volume's, which in the tree of the
+drive would be taken for the drive's own files with the same IDs. So such a
+unit is walked without file references, watched, walked again every
+15 minutes and at each start, and never resumed or parked; the drive keeps its
+journal and its restarts. A folder that is not there is no link, so a root
+whose drive is away is grouped with it, and grouped again when it is back
+(`Attached::join`).
+
+- *Told by name.* The test reads the attributes of the root and of every
+  folder above it. It is made at the start and when the drive comes back,
+  not in between: a folder that becomes a link while the service runs keeps
+  its unit until then. The walk has a check of its own for that
+  ([the walker](../compass-windows.md#the-directory-walker)), so a file ID of
+  another volume never reaches the tree meanwhile.
+- *Nested in its drive.* When a root of the drive holds the link, the
+  drive's own scope excludes it. The link's own row belongs to the link's
+  unit too. Conditions and denied paths go to the innermost unit: reading a
+  folder of the drive again settles nothing below the link.
+- *Scanned together.* The scan of a unit that holds others includes them
+  (`hold_back`), since what the index holds under its roots is replaced whole,
+  and a unit waits for a probe when one nested in it must. A link is scanned
+  alone beside its drive, which is left as it is.
+- *What leads to it.* The drive's journal reports nothing below the link, but
+  it does report what happens to the names above it. A removal in a delta that
+  covers a unit nested in the one the delta was read for (`Delta::removed`) has
+  taken its rows with it, so the nested unit is scanned again (`unsettled_by`,
+  `scan_again`); no other unit is, the drive itself included. A directory
+  record with a create, delete, rename or reparse-point reason, at or above a
+  nested root, by its old path or its new one (`Delta::rebinds`), may also
+  have left the watch on a folder that no longer has that name, so the watch is
+  armed anew first (`WatchSet::rewatch`). The unit waits in `held`, indexing,
+  for the probe that is asked for at once. The same goes for a share listed
+  inside another.
+- *Its scope is part of the drive's.* `scope_note` lists a drive's
+  exclusions with the links nested in it, so listing or unlisting one has the
+  drive scanned once at the next start.
 
 **`scanner.rs`** is the single indexing worker thread (`compass-scanner`).
 It holds `start_scanner`, the `Scanner` state, `scanner_loop`, the scope and
@@ -27,7 +73,7 @@ changes a watch reports, `take_in`, the retry of unreadable paths),
 probes the drives) and `scanner/journals.rs` (draining the journals and what
 becomes of one that fails). Its tests are in `scanner/tests.rs` (shared
 fixtures) and `scanner/tests/` (`start`, `plan`, `watched`, `drives`,
-`removal` and `watch_loss`, by what each test exercises).
+`links`, `removal` and `watch_loss`, by what each test exercises).
 `start_scanner` probes the drives (`Attached::start`) for the units to
 index, creates the `WatchSet`, watches the roots that will not have a
 journal *before* the first scan (so nothing is missed during it), gives the
@@ -70,7 +116,8 @@ reads):
    (`reveal_staged`); a volume that changed at any of these checks leaves
    the index unserved, and its parked file stays to resume from.
    Otherwise the unit is scanned on its own, and the parked file is kept;
-   a replaced one departs and arrives. A remounted one keeps its journal
+   a replaced one departs and arrives. The links on a drive (above) leave,
+   arrive and are remounted with it, links first when they leave. A remounted unit keeps its journal
    when the journal still holds every record since its position
    (`VolumeJournal::continued_by`); otherwise, and always for a watched
    one, whose watch is armed anew first (`WatchSet::rearm`), it is scanned.
@@ -81,7 +128,8 @@ reads):
    its identity read in full, by this probe); a letter that cannot be
    read, a GUID that cannot, or drives that cannot be listed at all, is no
    evidence, and they wait on, so a drive that cannot be told about is not
-   scanned again and again. A departed or replaced one is taken out of
+   scanned again and again. A share is on no letter, so no probe tells about
+   it, and it is taken to be there. A departed or replaced one is taken out of
    them first: the volume that comes on its letter may be resumed.
    Then it collects watcher paths and takes in what the watches reported
    of themselves (`WatchSet::absorb`), asking a scan of the units whose
@@ -178,7 +226,8 @@ exclusions and the stop flag, handed out as a `Scope`.
 - `held`: units not to be read or scanned until a probe positively finds
   their volume on its letter (`Attached::confirms`): their drive was missed,
   changed while they were read, is being removed, or a batch or a staged
-  entry set could not be confirmed. They are indexing meanwhile
+  entry set could not be confirmed; or what leads to their root changed
+  (`scan_again`). They are indexing meanwhile
   (`State::await_probe`) and leave when a probe confirms the drive gone.
 - `unreachable_journals`: volume keys whose journal could not be read
   because its drive seems gone or another volume is on the letter
@@ -233,8 +282,8 @@ once the unit is resumed). `Standing` is where a saved unit stands from what
 its letter holds now: `Here`, `Replaced`, `Gone` or `Unknown`.
 
 `scope_note` is what a start compares to resume a unit: the format number
-`RESUME_FORMAT`, the backend, and the unit's roots and its exclusions by
-identity. Raise `RESUME_FORMAT` when a change to indexing makes a saved
+`RESUME_FORMAT`, the backend, and the unit's roots and its exclusions
+(`own_exclusions`) by identity. Raise `RESUME_FORMAT` when a change to indexing makes a saved
 index unfit to resume from: 2 stopped replay indexing NTFS's own files under
 `$Extend` (issue #1), which a saved index may still hold; 3 keeps what a
 saved index says about itself by volume (issue #93). `unit_notes` marks a
@@ -269,8 +318,10 @@ index; a scanned unit is served as the scan reads it.
 A scan of some units runs **alone**, without copying the others (issues #103
 and #143), when at least one unit is scanned and one kept; every root is a
 drive letter followed by plain components (no `\\?\`, UNC, `.` or `..`,
-whose identity keys would not match the paths the scan indexes); no root of
-one unit is inside a root of another (`stands_apart`); and the store can take
+whose identity keys would not match the paths the scan indexes); no kept root
+is inside a scanned one, and no scanned one inside another (`stands_apart`:
+what is under a scanned root is replaced, so a link can be scanned alone
+beside its drive, not the drive beside its link); and the store can take
 the scanned volumes alone (`Persistence::admits_scanned`, decided before the
 scan). A volume the index knows names of is also measured first
 (`names_fit`): a rescan forgets about as many names as it installs, so twice
@@ -290,9 +341,9 @@ lock, what differs from it for each scanned unit (`changes`): the records
 the scan has that the index lacks or holds otherwise (`record`), and the
 paths the index holds under the unit's roots that the scan does not
 (`records_under`, `contains_path`). The live records under a unit's roots are
-that unit's alone, since roots do not nest across units and do not change
-while a unit exists (a changed scope is read at start, when nothing of the
-unit is served). No live record belongs to no unit either, since a departure
+that unit's alone, since no other unit's root is under them (`stands_apart`)
+and roots do not change while a unit exists (a changed scope is read at start,
+when nothing of the unit is served). No live record belongs to no unit either, since a departure
 removes its own; applying in place would leave such a record, which only a
 copy or a full scan drops. Nothing but the scanner thread writes the live
 index, and it is busy with this scan, so the difference still holds when it
@@ -416,10 +467,12 @@ hold, and otherwise says why not:
 - Every root of the unit, opened as the walk and the watcher open it
   (following junctions; `removal::final_path`, with
   `VOLUME_NAME_GUID`), is that volume's own folder at the root's own path.
-  A root that is a junction (even to another folder of the same volume),
-  lies under one, or is a mounted folder or another volume keeps the whole
-  unit walked and watched: a journal of this volume would record the changes
-  under the folder the root leads to, not under the root.
+  A root that leads elsewhere keeps the whole unit walked and watched: a
+  journal of this volume would record the changes under the folder the root
+  leads to, not under the root. A root that is a link is a unit of its own
+  (above) and is not among them, so it does not stop its drive's journal from
+  being created (user decision 2026-12-21); this check catches a folder that
+  became a link after the units were told apart.
 - `compass_windows::create_usn_journal` does not refuse the volume ([the NTFS backend](../compass-windows.md#the-ntfs-backend)):
   fixed, NTFS, the expected serial, not read-only. A journal that already
   exists is left as it is.

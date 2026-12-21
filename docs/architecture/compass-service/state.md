@@ -188,9 +188,10 @@ the destination, which is among the upserts, indexes the directory afresh
 from the disk; stale records never outlive it. The store knows nothing of
 this: it is still updated by path, the old path's range deleted and the
 rescanned entries upserted. A delta says explicitly what settles a path
-condition (issue #51): a removal or a rescan (its `rescanned` list) settles
-the conditions at and under its path, and a file's upsert those of that
-file. A directory's upsert settles nothing, since it reads the directory's
+condition (issue #51): a removal settles the conditions at and under its
+path, a rescan (its `rescanned` list) those of them that belong to the same
+unit as its path (a link below it is a unit of its own that the rescan did not
+read, issue #211), and a file's upsert those of that file. A directory's upsert settles nothing, since it reads the directory's
 own metadata, not what is in it, which is what its conditions are about.
 `apply_delta` logs what changed as a scan does (above): a denied path it
 settles is `<path> can be read again` only if the delta upserted that very
@@ -280,11 +281,10 @@ delta), or one `keep` holds. Every other unit indexed now is *left out*
 resumes or parks, so its rows would be written on every change and never
 read. Its note is still saved. A journal position is what makes a unit
 stored, not its note being resumable: a journaled unit with something
-outstanding stays stored, since it can become resumable. Units are grouped
-by drive letter, so a stored unit and a left-out one never nest, and a
-path is left out when it is under a left-out unit's root, for whole saves
-and deltas alike. Physical mounted folders leading to another volume are
-part of their drive letter's unit and are not told apart here.
+outstanding stays stored, since it can become resumable. A left-out
+unit can be nested in a stored one (a root that is a link, in the drive that
+holds it, [indexing](indexing.md)), never the reverse, so a path is left out
+when it is under a left-out unit's root, for whole saves and deltas alike.
 
 - `load_into` opens the database and publishes what it holds of the units
   the start resumes, and nothing else (`State::publish_cached`, [§4.1](../../ARCHITECTURE.md#41-startup)),
@@ -298,7 +298,7 @@ part of their drive letter's unit and are not told apart here.
   tells what happened. What the cache holds of a unit scanned at this start
   is not read: no journal says what changed while no host ran (user decision,
   2026-11-28, issue #39). Entries of a volume mounted in a folder of a unit
-  resumed are that volume's (`owner_of`). What is published is staged (hidden
+  resumed are that volume's (`unit_of`). What is published is staged (hidden
   from search with `SearchIndex::hide`) until `Scanner::reveal_staged`. Any
   failure publishes an empty index and is recorded as a persistence
   issue, retried; `load_into` returns false when `keep_going` ended the load
@@ -339,8 +339,10 @@ part of their drive letter's unit and are not told apart here.
   leaves it out). `admits_scanned`, asked before the scan, reads the
   store's positions to check this, and also refuses when the store is
   failing, a kept journal has unsaved changes or follows a unit `keep`
-  holds, or a root of a scanned or unfollowed unit nests with a kept one;
-  the scan then copies the others as usual. The kept journals are not
+  holds, or a kept root is inside one of a scanned or unfollowed unit; the
+  reverse, a link's unit inside its drive's, is passed to the store as a
+  folder of the kept subtree saved as usual. When refused, the scan copies
+  the others as usual. The kept journals are not
   replayed while the scan runs, so the answer holds at the save; the save
   checks the positions again in its transaction all the same, and the store
   refuses with `NotAsKept`. `save_scanned` returns whether it committed. A
