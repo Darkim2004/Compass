@@ -1,4 +1,4 @@
-use super::{FileRef, ScanResult};
+use super::{is_walked_directory, FileRef, FileStat, ScanResult, FILE_ATTRIBUTE_REPARSE_POINT};
 use crate::ffi::{
     final_path, information, open_directory_below, open_path, verbatim, volume_guid, volume_root,
     DeviceIoControl, FileIdDescriptor, FileInformation, FileTime, Handle, OpenFileById,
@@ -19,9 +19,6 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-const NAME_SURROGATE: u32 = 0x2000_0000;
 const FILE_ATTRIBUTE_TAG_INFO: u32 = 9;
 const FILE_ID_BOTH_DIRECTORY_INFO: u32 = 10;
 const FILE_FULL_DIRECTORY_INFO: u32 = 14;
@@ -509,28 +506,6 @@ pub(super) fn walk_from(
         pending.extend(subdirectories.into_iter().rev());
     }
     true
-}
-
-fn is_walked_directory(attributes: u32, reparse_tag: u32) -> bool {
-    let is_link =
-        attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && reparse_tag & NAME_SURROGATE != 0;
-    attributes & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_link
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileStat {
-    pub attributes: u32,
-    pub reparse_tag: u32,
-    pub size: u64,
-    pub created: i64,
-    pub modified: i64,
-    pub links: u32,
-}
-
-impl FileStat {
-    pub fn is_directory(&self) -> bool {
-        is_walked_directory(self.attributes, self.reparse_tag)
-    }
 }
 
 impl FileInformation {
