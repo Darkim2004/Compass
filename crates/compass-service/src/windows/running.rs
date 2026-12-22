@@ -1,5 +1,5 @@
-use super::scope::path_eq;
 use super::{wide, Handle};
+use crate::scope::path_eq;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{

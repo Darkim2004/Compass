@@ -173,7 +173,7 @@ pub(super) fn is_administrator() -> Result<bool> {
     Ok(is_member != 0)
 }
 
-pub(super) fn protect_data_directory(dir: &Path) -> Result<()> {
+pub(crate) fn protect_data_directory(dir: &Path) -> Result<()> {
     protect_directory(dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
 }
 

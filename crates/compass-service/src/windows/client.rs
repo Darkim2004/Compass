@@ -158,7 +158,7 @@ fn open_pipe(pipe_name: &str, flags: u32, deadline: Instant) -> Result<std::fs::
     }
 }
 
-pub(super) fn connect_wakeup_pipe(pipe_name: &str) -> Result<()> {
+pub(crate) fn connect_wakeup_pipe(pipe_name: &str) -> Result<()> {
     open_pipe_client(pipe_name).map(drop)
 }
 

@@ -1,5 +1,11 @@
+use crate::root_cell::{RootCell, Unguarded};
+use crate::scanner::ScanSignal;
+use crate::state::SharedState;
 use crate::{Reply, Request, ServiceCommand};
 use anyhow::{anyhow, Result};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 fn unsupported() -> anyhow::Error {
     anyhow!("Compass service host is supported only on Windows")
@@ -21,4 +27,39 @@ pub(super) fn run_foreground() -> Result<()> {
 }
 pub(super) fn run_service() -> Result<()> {
     Err(unsupported())
+}
+pub(super) fn listener_name(_foreground: bool) -> String {
+    String::new()
+}
+pub(super) fn serve(_: SharedState, _: ScanSignal, _: Arc<AtomicBool>, _: String) -> Result<()> {
+    Err(unsupported())
+}
+pub(super) fn wake_listener(_: &str) -> Result<()> {
+    Err(unsupported())
+}
+pub(super) fn protect_data_directory(_: &Path) -> Result<()> {
+    Err(unsupported())
+}
+pub(super) fn final_path(_: &Path) -> Option<String> {
+    None
+}
+
+pub(super) struct Pin;
+
+impl Pin {
+    pub(super) fn of(_: &Path) -> Option<Self> {
+        None
+    }
+
+    pub(super) fn lost(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+pub(super) struct Guard;
+
+impl Guard {
+    pub(super) fn new(_: &Arc<RootCell>, _epoch: u64) -> Result<Self, Unguarded> {
+        Ok(Self)
+    }
 }

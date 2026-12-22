@@ -1,9 +1,7 @@
 use compass_core::Entry;
 use std::alloc::{GlobalAlloc, Layout, System};
-#[cfg(windows)]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(windows)]
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct CountingAllocator;
@@ -46,7 +44,6 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-#[cfg(windows)]
 pub(crate) fn live_heap() -> (usize, usize) {
     (
         LIVE_BYTES.load(Ordering::Relaxed),
@@ -54,12 +51,10 @@ pub(crate) fn live_heap() -> (usize, usize) {
     )
 }
 
-#[cfg(windows)]
 pub(crate) fn peak_heap() -> usize {
     PEAK_BYTES.load(Ordering::Relaxed)
 }
 
-#[cfg(windows)]
 pub(crate) fn reset_peak_heap() {
     PEAK_BYTES.store(LIVE_BYTES.load(Ordering::Relaxed), Ordering::Relaxed);
 }
@@ -76,7 +71,6 @@ pub(crate) fn entry(path: &str) -> Entry {
     }
 }
 
-#[cfg(windows)]
 pub(crate) fn unique(prefix: &str) -> String {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -85,10 +79,8 @@ pub(crate) fn unique(prefix: &str) -> String {
     format!("{prefix}-{}-{nonce}", std::process::id())
 }
 
-#[cfg(windows)]
 pub(crate) struct TempDir(pub(crate) PathBuf);
 
-#[cfg(windows)]
 impl TempDir {
     pub(crate) fn new() -> Self {
         let path = std::env::temp_dir().join(unique("compass-service-test"));
@@ -97,14 +89,12 @@ impl TempDir {
     }
 }
 
-#[cfg(windows)]
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-#[cfg(windows)]
 pub(crate) fn rename_with_retry(
     from: impl AsRef<Path>,
     to: impl AsRef<Path>,
@@ -138,4 +128,9 @@ pub(crate) fn directory_link(link: &Path, target: &Path) {
         "could not create test junction: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[cfg(not(windows))]
+pub(crate) fn directory_link(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).expect("create a test link");
 }

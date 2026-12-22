@@ -1,10 +1,10 @@
-use super::scanner::{ScanSignal, ScanTrigger};
 use super::security::{client_is_administrator, security_descriptor};
-use super::state::SharedState;
 use super::{wide, Handle};
 use crate::log;
 use crate::log::Recurring;
 use crate::protocol::{read_request, write_reply};
+use crate::scanner::{ScanSignal, ScanTrigger};
+use crate::state::SharedState;
 use crate::{Reply, Request};
 use anyhow::{anyhow, Context, Result};
 use compass_core::Severity;
@@ -35,7 +35,7 @@ fn accept_client(pipe: &Handle) -> std::io::Result<bool> {
     }
 }
 
-pub(super) fn pipe_server(
+pub(crate) fn pipe_server(
     shared: SharedState,
     scan_tx: ScanSignal,
     stop: Arc<AtomicBool>,
