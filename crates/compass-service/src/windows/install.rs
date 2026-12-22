@@ -2,7 +2,7 @@ use super::config::data_dir;
 use super::path_env::{add_to_machine_path, remove_from_machine_path};
 use super::running::end_running;
 use super::scope::path_eq;
-use super::security::{is_administrator, protect_directory};
+use super::security::{is_administrator, protect_data_directory, protect_directory};
 use super::startup::{self, LAUNCHER_EXECUTABLE};
 use super::{wide, SERVICE_DISPLAY_NAME, SERVICE_NAME};
 use crate::{service_launch_arguments, NotInstalled, ServiceCommand, SETUP_PRODUCT_NAME};
@@ -547,7 +547,7 @@ fn register_service(
         .context("configure Compass service recovery for failures")?;
     let dir = data_dir(false)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    protect_directory(&dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
+    protect_data_directory(&dir)?;
     match add_to_machine_path(install_dir) {
         Ok(true) => messages.push(format!(
             "Added {} to the system PATH; `compass` works in terminals opened from now on.",
