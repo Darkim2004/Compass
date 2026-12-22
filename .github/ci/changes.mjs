@@ -77,13 +77,14 @@ export function classify(paths, workspace, { full = false, reason = '' } = {}) {
     Object.keys(want).forEach((job) => (want[job] = true))
   }
   const selected = [...withDependents(crates, workspace)].sort()
+  const packages = (names) => names.map((name) => `-p ${name}`).join(' ')
   return {
     full,
     reason,
     crates: selected,
-    cargo: selected.length === workspace.length ? '--workspace' : selected.map((c) => `-p ${c}`).join(' '),
+    cargo: selected.length === workspace.length ? '--workspace' : packages(selected),
     rust: selected.length > 0,
-    core: selected.includes('compass-core'),
+    linux: packages(selected.filter((name) => name !== 'compass-ui')),
     smoke: selected.includes('compass-cli') || selected.includes('compass-service'),
     ...want,
   }
@@ -108,7 +109,7 @@ function main() {
   console.log(outputs.join('\n'))
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${outputs.join('\n')}\n`)
   if (process.env.GITHUB_STEP_SUMMARY) {
-    const jobs = { rustfmt: result.rust, windows: result.rust, 'portable-core': result.core, 'launcher-page': result.page, installer: result.installer, actionlint: result.workflows }
+    const jobs = { rustfmt: result.rust, windows: result.rust, linux: result.linux, 'launcher-page': result.page, installer: result.installer, actionlint: result.workflows }
     const lines = [
       '### Selected jobs',
       result.full ? `Everything: ${result.reason}.` : 'Selected from the changed paths.',

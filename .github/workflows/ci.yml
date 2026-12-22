@@ -19,7 +19,7 @@ jobs:
     outputs:
       cargo: ${{ steps.select.outputs.cargo }}
       rust: ${{ steps.select.outputs.rust }}
-      core: ${{ steps.select.outputs.core }}
+      linux: ${{ steps.select.outputs.linux }}
       smoke: ${{ steps.select.outputs.smoke }}
       page: ${{ steps.select.outputs.page }}
       installer: ${{ steps.select.outputs.installer }}
@@ -128,18 +128,21 @@ jobs:
       - run: node scripts/check-index.ts
       - run: npm run check-icons
       - run: npm run check-artwork
-  portable-core:
+  linux:
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.linux != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test -p compass-core
+      - run: cargo clippy ${{ needs.changes.outputs.linux }} --all-targets -- -D warnings
+      - run: cargo test ${{ needs.changes.outputs.linux }}
   actionlint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
@@ -160,7 +163,7 @@ jobs:
   # A job skipped by its `if:` counts as passed for GitHub even when `changes` failed; this one does not.
   ci-gate:
     if: always()
-    needs: [changes, rustfmt, windows, installer, launcher-page, portable-core, actionlint]
+    needs: [changes, rustfmt, windows, installer, launcher-page, linux, actionlint]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -16,7 +16,9 @@ const WORKSPACE = [
   { name: 'compass-ui', dir: 'crates/compass-ui', deps: ['compass-core', 'compass-service', 'compass-log'] },
 ]
 const ALL = WORKSPACE.map((c) => c.name).sort()
-const NOTHING = { full: false, crates: [], rust: false, core: false, smoke: false, page: false, installer: false, workflows: false }
+const LINUX = '-p compass-cli -p compass-core -p compass-log -p compass-service -p compass-windows'
+const LINUX_SERVICE = '-p compass-cli -p compass-service'
+const NOTHING = { full: false, crates: [], rust: false, linux: '', smoke: false, page: false, installer: false, workflows: false }
 
 function select(...paths) {
   const { cargo, reason, ...result } = classify(paths, WORKSPACE)
@@ -40,32 +42,35 @@ test('documentation and templates run nothing', () => {
 })
 
 test('the architecture document runs the core tests, which read its conditions table', () => {
-  assert.deepEqual(select('docs/ARCHITECTURE.md'), expect({ crates: ALL, rust: true, core: true, smoke: true }))
+  assert.deepEqual(select('docs/ARCHITECTURE.md'), expect({ crates: ALL, rust: true, linux: LINUX, smoke: true }))
 })
 
 test('a core change runs every Rust check', () => {
   const result = classify(['crates/compass-core/src/input.rs'], WORKSPACE)
   assert.deepEqual(result.crates, ALL)
   assert.equal(result.cargo, '--workspace')
-  assert.ok(result.rust && result.core && result.smoke)
+  assert.equal(result.linux, LINUX)
+  assert.ok(result.rust && result.smoke)
   assert.ok(!result.page && !result.installer && !result.full)
 })
 
 test('a CLI change checks the CLI alone, with the smoke test', () => {
   const result = classify(['crates/compass-cli/src/main.rs'], WORKSPACE)
   assert.equal(result.cargo, '-p compass-cli')
-  assert.deepEqual(select('crates/compass-cli/src/main.rs'), expect({ crates: ['compass-cli'], rust: true, smoke: true }))
-  assert.deepEqual(select('scripts/smoke-test.ps1'), expect({ crates: ['compass-cli'], rust: true, smoke: true }))
+  assert.deepEqual(select('crates/compass-cli/src/main.rs'), expect({ crates: ['compass-cli'], rust: true, linux: '-p compass-cli', smoke: true }))
+  assert.deepEqual(select('scripts/smoke-test.ps1'), expect({ crates: ['compass-cli'], rust: true, linux: '-p compass-cli', smoke: true }))
 })
 
 test('a service change checks both of its clients', () => {
   const result = classify(['crates/compass-service/src/protocol.rs'], WORKSPACE)
   assert.equal(result.cargo, '-p compass-cli -p compass-service -p compass-ui')
-  assert.ok(result.smoke && !result.core)
+  assert.equal(result.linux, LINUX_SERVICE)
+  assert.ok(result.smoke)
+  assert.deepEqual(classify(['crates/compass-service/src/scanner.rs'], WORKSPACE), result)
   assert.deepEqual(select('crates/compass-log/src/lib.rs').crates, ['compass-cli', 'compass-log', 'compass-service', 'compass-ui'])
 })
 
-test('a launcher change compiles the launcher, without the smoke test', () => {
+test('a launcher change compiles the launcher on Windows only, without the smoke test', () => {
   assert.deepEqual(select('crates/compass-ui/src/shell.rs'), expect({ crates: ['compass-ui'], rust: true }))
   assert.deepEqual(select('crates/compass-ui/capabilities/default.json'), expect({ crates: ['compass-ui'], rust: true }))
 })
@@ -85,16 +90,16 @@ test('packaging builds the setup', () => {
 })
 
 test("the service's installation code also builds and runs the setup", () => {
-  const service = { crates: ['compass-cli', 'compass-service', 'compass-ui'], rust: true, smoke: true }
+  const service = { crates: ['compass-cli', 'compass-service', 'compass-ui'], rust: true, linux: LINUX_SERVICE, smoke: true }
   for (const path of ['launch.rs', 'main.rs', 'windows/install.rs', 'windows/path_env.rs', 'windows/running.rs', 'windows/startup.rs']) {
     assert.deepEqual(select(`crates/compass-service/src/${path}`), expect({ ...service, installer: true }), path)
   }
-  assert.deepEqual(select('crates/compass-service/src/windows/host.rs'), expect(service))
+  assert.deepEqual(select('crates/compass-service/src/windows/service_manager.rs'), expect(service))
 })
 
 test('manifests and lockfiles reach everything that builds from them', () => {
   for (const path of ['Cargo.toml', 'Cargo.lock']) {
-    assert.deepEqual(select(path), expect({ crates: ALL, rust: true, core: true, smoke: true, installer: true }), path)
+    assert.deepEqual(select(path), expect({ crates: ALL, rust: true, linux: LINUX, smoke: true, installer: true }), path)
   }
   assert.deepEqual(select('ui/package-lock.json'), expect({ page: true, installer: true }))
 })
@@ -102,12 +107,12 @@ test('manifests and lockfiles reach everything that builds from them', () => {
 test('a mixed change runs the union', () => {
   assert.deepEqual(
     select('crates/compass-cli/src/main.rs', 'ui/src/App.tsx', 'README.md'),
-    expect({ crates: ['compass-cli'], rust: true, smoke: true, page: true }),
+    expect({ crates: ['compass-cli'], rust: true, linux: '-p compass-cli', smoke: true, page: true }),
   )
 })
 
 test('CI itself, unknown paths and unknown crates run everything', () => {
-  const everything = expect({ full: true, crates: ALL, rust: true, core: true, smoke: true, page: true, installer: true, workflows: true })
+  const everything = expect({ full: true, crates: ALL, rust: true, linux: LINUX, smoke: true, page: true, installer: true, workflows: true })
   for (const path of ['.github/workflows/ci.yml', '.github/ci/changes.mjs', 'rust-toolchain.toml', 'crates/compass-new/src/lib.rs']) {
     assert.deepEqual(select('README.md', path), everything, path)
   }
