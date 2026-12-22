@@ -6,33 +6,71 @@ This crate is the largest and most stateful. Its source tree:
 src/
 ├── lib.rs            public facade: re-exports + request/manage_service/run_*
 ├── main.rs           compass-service.exe: parse args, dispatch
-├── launch.rs         Launch modes and argument parsing          (portable)
-├── protocol.rs       Request/Reply/Status + wire framing         (portable)
-├── known_drives.rs   what a client takes out of a reply          (portable)
-├── bounded.rs        a look that may hang, for a client          (portable)
-├── unsupported.rs    non-Windows stubs                           (portable)
+├── launch.rs         Launch modes and argument parsing
+├── protocol.rs       Request/Reply/Status + wire framing
+├── release.rs        where releases are published
+├── known_drives.rs   what a client takes out of a reply
+├── bounded.rs        a look that may hang, for a client
+│   host lifecycle ─── host.rs  config.rs
+│   index state ────── state.rs  changes.rs  delta.rs  scope.rs
+│                      persistence.rs
+│   indexing ───────── units.rs  scanner.rs  scanner/  seed.rs  journal.rs
+│                      volume.rs  journal_creation.rs  metadata.rs
+│   drives, watches ── drives.rs  parked.rs  watch.rs  root_cell.rs
+├── unsupported.rs    the platform module outside Windows
 ├── test_support.rs   shared test fixtures
-└── windows/
+└── windows/          the platform module on Windows: what needs Win32
     ├── mod.rs        module list, constants, Handle, wide()
-    │   host lifecycle ─ host.rs  config.rs  install.rs  path_env.rs
+    │   host lifecycle ─ service_manager.rs  install.rs  path_env.rs
     │                    startup.rs  running.rs
     │   IPC ──────────── client.rs  server.rs  security.rs
     │                    known_drives.rs
-    │   index state ──── state.rs  delta.rs  scope.rs  persistence.rs
-    │   indexing ─────── scanner.rs  seed.rs  journal.rs  volume.rs
-    │                    journal_creation.rs  watch.rs  removal.rs
-    │                    metadata.rs
-    └── test_support.rs  temp dirs, test pipe server
+    │   watched roots ── removal.rs
+    └── test_support.rs  test pipe server
 ```
+
+## The platform module
+
+Everything outside `windows/` builds and is tested on Windows and Linux. It
+reaches walks, volumes and journals through
+[`compass-windows`](../compass-windows.md), which has its own non-Windows
+stubs, and what the service itself keeps in `windows/` through
+`crate::platform`, which `lib.rs` sets to `windows` or, elsewhere, to
+`unsupported`:
+
+| Item | Windows | `unsupported.rs` |
+| --- | --- | --- |
+| `request`, `request_with_timeout`, `manage_service`, `run_foreground`, `run_service` | the crate's entry points | an error |
+| `listener_name`, `serve`, `wake_listener` | the pipe's name, `pipe_server`, `connect_wakeup_pipe` | nothing to serve |
+| `protect_data_directory` | its ACL | an error |
+| `Guard` | a watched root's device notification (`removal.rs`) | guards nothing: no drive announces its removal |
+| `Pin` | a handle on a watched root and its final path (`removal.rs`) | pins nothing |
+| `final_path` | where a root really is, for journal creation | unknown |
+| `google_drives` | which drives are Google Drive's own, for a client (`known_drives.rs`) | none |
+
+Outside Windows `compass-windows` finds no volume and no drive, so there every
+root is a unit of its own, as a share is on Windows: walked and watched
+([indexing](indexing.md)), by the same scanner.
+
+No host starts there yet: `run_foreground` still refuses. What nothing uses
+there for now carries an `allow(dead_code)` outside Windows, with its reason:
+`host`, which nothing starts; `protocol`, `ScanTrigger::Full` and
+`State::query`, which only the pipe uses; and `root_cell`, part of which only
+serves a drive that announces its removal.
+
+A test that only Windows can run is `#[cfg(windows)]`. Its name or its module
+(`journal`, `drives`, `volume`) says why, or a few words beside the attribute.
+The other tests of these modules run on both systems, those of the journal and
+of drives included. Many still pass on Linux only because path identity folds
+case and `\` everywhere ([path identity](../compass-core.md#path-identity)).
 
 ## Crate root and portable modules
 
 - **`lib.rs`** exposes the whole public API: `Request`, `Reply`, `Status`,
   `Launch`, `ServiceCommand`, `parse_launch_args`, `parse_service_command`,
   `service_launch_arguments`, `SERVICE_LAUNCH_ARGUMENT`, `request`,
-  `manage_service`, `run_foreground` and `run_service`. It picks the platform
-  implementation with `use self::windows as platform` (or `unsupported`
-  elsewhere), and each public function forwards to it.
+  `manage_service`, `run_foreground` and `run_service`. Each public function
+  forwards to the platform module (above).
   - `request` sends one request to the local pipe and decodes one reply;
     each read or write may stall up to 30 s and a free pipe instance is
     awaited up to 5 s, with no bound on the whole. `request_with_timeout` is
@@ -134,8 +172,10 @@ src/
 - **The log** is the `compass-log` crate (below); the service uses it as
   `log` and writes `<data dir>\logs\service.log`.
 - **`unsupported.rs`** makes every entry point return "supported only on
-  Windows", so the crate still compiles (and its portable tests run) on Linux.
-- **`test_support.rs`** (tests only) installs a counting allocator, the system
+  Windows" (above).
+- **`test_support.rs`** (tests only) holds the fixtures shared on both systems
+  (`TempDir`, `entry`, `directory_link`: a junction on Windows, a symbolic link
+  elsewhere) and installs a counting allocator, the system
   allocator plus live and peak bytes and blocks, for two atomic updates per
   allocation, so the memory tests measure exactly what a structure holds.
 - **`examples/typing_bench.rs`** replays 23 typing traces (typos and three
@@ -188,10 +228,10 @@ history failures).
 
 ## Subsystems
 
-- [Host lifecycle](host.md): `host.rs`, `config.rs`, `install.rs`, `path_env.rs`, `startup.rs`, `running.rs`, the setup program.
+- [Host lifecycle](host.md): `host.rs`, `config.rs`, `service_manager.rs`, `install.rs`, `path_env.rs`, `startup.rs`, `running.rs`, the setup program.
 - [IPC](ipc.md): `client.rs`, `server.rs`, `security.rs`.
 - [Index state](state.md): `state.rs`, `changes.rs`, `delta.rs`, `scope.rs`, `persistence.rs`.
 - [Indexing](indexing.md): `units.rs`, `scanner.rs`, `seed.rs`, `journal_creation.rs`, `volume.rs`, `journal.rs`, `metadata.rs`.
-- [Drives and watched roots](drives.md): `drives.rs`, `parked.rs`, `watch.rs`, `removal.rs`.
+- [Drives and watched roots](drives.md): `drives.rs`, `parked.rs`, `watch.rs`, `root_cell.rs`, `removal.rs`.
 
 Back to the overview: [ARCHITECTURE.md](../../ARCHITECTURE.md)

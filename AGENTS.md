@@ -38,8 +38,10 @@ details live elsewhere, each in one place:
 Each has a fuller explanation in ARCHITECTURE.md or the crate's document
 under `docs/architecture/`; read it before changing the area.
 
-**Crate boundaries.** `compass-core` has no Windows API and builds and tests
-on Linux. Windows code is `cfg(windows)` with non-Windows stubs. Tauri
+**Crate boundaries.** `compass-core` has no Windows API. Every crate but the
+launcher builds and tests on Linux. Windows code is `cfg(windows)` with
+non-Windows stubs; in the service it stays in `windows/`, which the portable
+modules reach through `crate::platform`. Tauri
 dependencies are Windows-only, so the workspace builds on Linux without
 WebKitGTK. The launcher's application catalog is unknown to the index, the
 service and the CLI.
@@ -197,7 +199,7 @@ replay.
   (test the boundaries with it).
 - Safe removal of a watched drive (issue #104, user decisions 2026-12-01):
   each watched root on a volume of its own letter has a device notification
-  (`removal.rs`) whose callback releases the root's watch and its own handle
+  (`windows/removal.rs`) whose callback releases the root's watch and its own handle
   before it returns, and never vetoes. Until a probe tells what became of
   the drive, the root is not armed or `due`, and its unit is not read
   (`WatchSet::leaving`, checked where a read is admitted). A root leading to

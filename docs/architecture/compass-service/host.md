@@ -1,11 +1,19 @@
 # `compass-service`: host lifecycle
 
-**`host.rs`** owns process start to process exit.
+**`host.rs`** and **`windows/service_manager.rs`** own process start to
+process exit.
 
-- `run_service` hands control to the SCM dispatcher, which calls
-  `service_main` on a new thread. `run_foreground` skips the SCM.
-- `run_host` registers the stop source: an SCM control handler (Stop/Shutdown)
-  or a Ctrl+C handler. It reports `StartPending`, runs `host`, and finally
+- `run_service` (`service_manager.rs`) hands control to the SCM dispatcher,
+  which calls `service_main` on a new thread. `service_main` registers the SCM
+  control handler (Stop/Shutdown) as the stop source and reports
+  `StartPending`.
+  `run_foreground` (`host.rs`) skips the SCM and stops on Ctrl+C.
+- Both call `run_host` with the stop channel and a `report` callback, which
+  gets each `HostProgress`: `Running` once the listener's thread is started,
+  `Stopping(1)` when a stop is asked for and `Stopping(2)` when the listener
+  has ended. `service_main` turns them into SCM statuses; the foreground
+  ignores them.
+- `service_main` finally
   reports `Stopped` with exit code 0, or a *service-specific* code on failure,
   so that Windows applies the configured restart actions. The code says why
   (`HostFailure`, attached to the error as context where the failure arises,
@@ -19,7 +27,7 @@
   | 3 | `config.json` cannot be read or is invalid | `FATAL host.configuration` |
   | 4 | the pipe cannot be served, for example the first instance is owned by another process, or the listener failed | `FATAL host.pipe` |
 
-  The failure is logged before the status is reported, with the `FATAL`
+  `run_host` logs the failure before the status is reported, with the `FATAL`
   level; the service never sends a fatal condition in a reply ([§5.1](../../ARCHITECTURE.md#51-conditions)).
   In the foreground the log mirrors that line to stderr, so `run_host` then
   returns the `Reported` marker instead of the error, and `main` exits with

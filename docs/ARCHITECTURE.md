@@ -760,7 +760,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `compass-pipe-client` (one per connection) | `pipe_server` | Reads one request, takes the state **read** lock, writes the reply. |
 | `compass-search` (at most three in the process) | `SearchIndex::find`, for a ranked search still walking after 1 ms | Walks part of the candidates for the client's thread, under the read locks that thread holds, and ends with the walk ([compass-core](architecture/compass-core.md#search)). Takes no lock. |
 | notify's internal thread | `WatchSet::new` | Sends `WatchSignal`s to the scanner through a channel. |
-| `compass-watch-close` (one per watch being closed) | `removal::Cell` | Closes a retired watch (notify's `unwatch`), then tells the root's cell; sends `WatchSignal::Idle`. |
+| `compass-watch-close` (one per watch being closed) | `RootCell` | Closes a retired watch (notify's `unwatch`), then tells the root's cell; sends `WatchSignal::Idle`. |
 | The system's thread pool | `CM_Register_Notification` (`removal::Guard`) | Runs a guard's callback when its volume is about to be removed ([indexing](architecture/compass-service/indexing.md)): takes only its root's cell lock, closes handles and waits for the watch to close (how long, and what the wait does not bound: [drives](architecture/compass-service/drives.md)); never the state's or the index's lock. |
 | A scoped thread per NTFS volume, during a full scan | `seed_ntfs` | Reads the volume's linked names (`read_linked_names`, [§4.2](#42-full-scans)) and returns them to the scanner when it joins; takes no lock. |
 
@@ -860,8 +860,8 @@ through search, fuzzy matching and filters, file creation, a directory rename,
 deletion, and reconciliation after the host was down while files changed.
 
 CI (`.github/workflows/ci.yml`) runs formatting on Ubuntu, Clippy with
-warnings denied, the tests and the smoke test on Windows, the core tests on
-Ubuntu, and the page's checks. A pull request runs only the jobs its changed
+warnings denied, the tests and the smoke test on Windows, Clippy and the tests
+of every crate but the launcher on Ubuntu, and the page's checks. A pull request runs only the jobs its changed
 paths need, for the crates they touch and their dependents
 (`.github/ci/changes.mjs`), and smoke-tests debug binaries. A push to `main`
 runs everything and builds the setup program, smoke-tests its release
@@ -1041,11 +1041,13 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   postings (24% of the index) and names (21%). A resumed start peaks about 54
   MiB above where it settles, while the saved names are placed in the index
   (measurements in [BENCHMARKS.md](BENCHMARKS.md)).
-- **Toward Linux:** `protocol`, `launch` and `log` are already portable;
-  `state`, `delta`, `scope` and `persistence` have no Windows dependencies and
-  are the next to move out of `windows/`. A Linux backend would add an
-  inotify-based watcher, a Unix-socket transport and a user-level daemon. There
-  is no NTFS-style journal to rely on there.
+- **Toward Linux:** every module of the service that does not need Win32 is
+  outside `windows/`, and builds and is tested on Linux, where every root is
+  walked and watched ([the platform module](architecture/compass-service/README.md#the-platform-module)).
+  No host starts there yet: path identity still folds case (above), the
+  watcher runs with notify's default inotify settings, and a Unix-socket
+  transport and a way to run as a service are missing. There is no NTFS-style
+  journal to rely on there.
 - **Content search** (local embeddings) is a later, separate pipeline. Its
   authorization must not inherit the "everyone sees every filename" decision.
 

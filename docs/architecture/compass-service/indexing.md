@@ -69,11 +69,11 @@ and its probes, `Scanner::resume`, `resume_unit`), `scanner/plan.rs` (`Plan`,
 `rebuild`, `scan_plan`, `hold_back`, `due`), `scanner/watched.rs` (the
 changes a watch reports, `take_in`, the retry of unreadable paths),
 `scanner/drives.rs` (following the drive polls: `follow_drives`, `depart`,
-`arrive`, `resume_parked`, the removal signals; not `windows/drives.rs`, which
+`arrive`, `resume_parked`, the removal signals; not the crate's `drives.rs`, which
 probes the drives) and `scanner/journals.rs` (draining the journals and what
 becomes of one that fails). Its tests are in `scanner/tests.rs` (shared
 fixtures) and `scanner/tests/` (`start`, `plan`, `watched`, `drives`,
-`links`, `removal` and `watch_loss`, by what each test exercises).
+`journals`, `links`, `removal` and `watch_loss`, by what each test exercises).
 `start_scanner` probes the drives (`Attached::start`) for the units to
 index, creates the `WatchSet`, watches the roots that will not have a
 journal *before* the first scan (so nothing is missed during it), gives the
@@ -472,7 +472,7 @@ hold, and otherwise says why not:
 - At least one of the unit's roots is in scope (the unit is not wholly
   excluded).
 - Every root of the unit, opened as the walk and the watcher open it
-  (following junctions; `removal::final_path`, with
+  (following junctions; `final_path` in `windows/removal.rs`, with
   `VOLUME_NAME_GUID`), is that volume's own folder at the root's own path.
   A root that leads elsewhere keeps the whole unit walked and watched: a
   journal of this volume would record the changes under the folder the root

@@ -6,8 +6,9 @@ signatures; each module keeps its Win32 implementation in a `cfg(windows)`
 child, `windows.rs`, beside the portable part and its non-Windows stub:
 
 - `walk.rs`: the portable directory walker (`scan*`, `ScanResult`, `FileRef`,
-  `unreadable`, exclusions, `entry_from_metadata`); `walk/windows.rs` is its
-  batched Win32 listing, `FileStat` and `FileIdReader`.
+  `FileStat`, `unreadable`, exclusions, `entry_from_metadata`, which the
+  service uses too); `walk/windows.rs` is its batched Win32 listing and
+  `FileIdReader`.
 - `volume.rs`: drives, mounts and volume identity (`logical_drives`,
   `discover_roots`, `mount`, `volume_identity`, `volume_root`);
   `volume/windows.rs` probes them.
