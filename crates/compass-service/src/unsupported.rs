@@ -4,6 +4,9 @@ use anyhow::{anyhow, Result};
 fn unsupported() -> anyhow::Error {
     anyhow!("Compass service host is supported only on Windows")
 }
+pub(super) fn google_drives(_: Vec<String>) -> Vec<bool> {
+    Vec::new()
+}
 pub(super) fn request(_: Request) -> Result<Reply> {
     Err(unsupported())
 }

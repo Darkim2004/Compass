@@ -182,7 +182,7 @@ fn delete_value(root: HKEY, key: &str, name: &str) -> Result<bool> {
     }
 }
 
-fn subkeys(root: HKEY, key: &str) -> Result<Vec<String>> {
+pub(super) fn subkeys(root: HKEY, key: &str) -> Result<Vec<String>> {
     let mut opened: HKEY = std::ptr::null_mut();
     let status = unsafe {
         RegOpenKeyExW(

@@ -851,7 +851,7 @@ fn seed_ntfs_unit(
         let root_id = snapshot.root_file_reference_number;
         let enumerated = enumeration.elapsed();
         let (early, (enumerated_volume, skipped)) = if whole {
-            let noted = publish_partial_volume(shared, scope, |index| {
+            let noted = publish_partial_volume(shared, scope, &unit.key, |index| {
                 index_snapshot(index, snapshot, |path| scope.contains(path), true)
             });
             let Ok(early) = shared.read().map(|state| state.index_cell()) else {
@@ -1128,6 +1128,7 @@ fn refresh_linked_files(
 fn publish_partial_volume<T>(
     shared: &SharedState,
     scope: &Scope,
+    unit: &str,
     add_names: impl FnOnce(&mut SearchIndex) -> T,
 ) -> T {
     let mut index: SearchIndex = match shared.read() {
@@ -1141,7 +1142,7 @@ fn publish_partial_volume<T>(
     let result = add_names(&mut index);
     index.shrink_to_fit();
     if let Ok(mut state) = shared.write() {
-        state.publish_partial(index);
+        state.publish_partial(index, unit);
     }
     result
 }

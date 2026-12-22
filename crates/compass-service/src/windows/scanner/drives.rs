@@ -87,6 +87,7 @@ impl Scanner {
         let replays = self.staged.keys().any(|key| self.can_replay(key));
         if let Ok(mut state) = self.shared.write() {
             state.set_unreadable_drives(self.attached.unreadable_conditions());
+            state.set_unopened(self.attached.unopened());
             if replays {
                 state.set_replaying();
             }

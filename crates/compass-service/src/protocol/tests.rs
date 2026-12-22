@@ -167,6 +167,13 @@ fn completeness_indexing_and_conditions_round_trip_and_an_older_start_frame_lack
             "scanning",
         )],
         also: Vec::new(),
+        unopened: Some(Unopened {
+            drives: vec![compass_core::UnopenedDrive {
+                path: "G:\\".into(),
+                device: "\\Device\\Volume{1}".into(),
+            }],
+            complete_without: true,
+        }),
     };
     let mut bytes = Vec::new();
     write_reply(&mut bytes, &Reply::Search(sent.clone())).unwrap();
@@ -236,4 +243,29 @@ fn requests_round_trip_and_unacceptable_ones_get_an_error_reply() {
     assert!(matches!(rejected, Err(Reply::Error(message)) if message.starts_with("invalid")));
 
     assert!(read_request(&mut std::io::Cursor::new([1u8, 0])).is_err());
+}
+
+#[test]
+fn a_status_carries_the_drives_not_opened_and_an_older_one_lacks_them() {
+    let older = r#"{"Status":{"indexed_entries":1,"complete":true,"last_full_scan_unix":null,"last_update_unix":null,"scan_in_progress":false,"warnings":[]}}"#;
+    let Reply::Status(status) = serde_json::from_str(older).unwrap() else {
+        panic!("not a status");
+    };
+    assert_eq!(status.unopened, None);
+    assert!(!serde_json::to_string(&status).unwrap().contains("unopened"));
+    let unopened = Some(Unopened {
+        drives: Vec::new(),
+        complete_without: true,
+    });
+    let sent = Reply::Status(Status {
+        unopened: unopened.clone(),
+        ..status
+    });
+    let mut bytes = Vec::new();
+    write_reply(&mut bytes, &sent).unwrap();
+    let Reply::Status(received) = read_reply_frames(&mut std::io::Cursor::new(bytes)).unwrap()
+    else {
+        panic!("expected a status");
+    };
+    assert_eq!(received.unopened, unopened);
 }

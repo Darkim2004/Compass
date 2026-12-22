@@ -201,7 +201,7 @@ fn replies_are_indexing_while_the_index_changes_on_its_own_and_not_for_a_lasting
     assert!(!response.complete && !response.indexing);
     assert_eq!(codes(&response.conditions), [code::SCAN_ACCESS_DENIED]);
 
-    state.publish_partial(SearchIndex::new(Vec::new()));
+    state.publish_partial(SearchIndex::new(Vec::new()), "c:");
     assert!(indexing(&state));
 }
 
@@ -394,7 +394,7 @@ fn denied_paths_leave_the_index_incomplete_but_resumable() {
     assert!(state.needs_full_scan());
 }
 
-fn two_units() -> Vec<Unit> {
+pub(super) fn two_units() -> Vec<Unit> {
     let unit = |key: &str, volume: &str, root: &str| Unit {
         key: key.into(),
         volume: volume.into(),
@@ -403,7 +403,7 @@ fn two_units() -> Vec<Unit> {
     vec![unit("c:/", "C:\\", "C:\\w"), unit("e:/", "E:\\", "E:\\")]
 }
 
-fn scan_of(keys: &[&str], conditions: Vec<Condition>) -> FullScan {
+pub(super) fn scan_of(keys: &[&str], conditions: Vec<Condition>) -> FullScan {
     FullScan {
         scanned: keys
             .iter()

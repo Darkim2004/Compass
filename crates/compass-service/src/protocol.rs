@@ -1,7 +1,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use anyhow::{anyhow, bail, Context, Result};
-use compass_core::{Condition, Entry, SearchRequest};
+use compass_core::{Condition, Entry, SearchRequest, Unopened};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
@@ -36,6 +36,8 @@ pub struct Status {
     pub indexing: bool,
     #[serde(default)]
     pub conditions: Vec<Condition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unopened: Option<Unopened>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +98,8 @@ enum WireReply {
         indexing: bool,
         #[serde(default)]
         conditions: Vec<Condition>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unopened: Option<Unopened>,
     },
     SearchChunk {
         entries: Vec<Entry>,
@@ -135,6 +139,7 @@ pub(crate) fn write_reply(stream: &mut impl Write, reply: &Reply) -> Result<()> 
                     warnings: response.warnings.clone(),
                     indexing: response.indexing,
                     conditions: response.conditions.clone(),
+                    unopened: response.unopened.clone(),
                 },
             )?;
             write_search_chunks(stream, ENTRIES_PREFIX, &response.entries)?;
@@ -211,6 +216,7 @@ pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
                 warnings,
                 indexing,
                 conditions,
+                unopened,
             } if search.is_none() => {
                 search = Some(compass_core::Response {
                     entries: Vec::new(),
@@ -219,6 +225,7 @@ pub(crate) fn read_reply_frames(stream: &mut impl Read) -> Result<Reply> {
                     indexing,
                     conditions,
                     also: Vec::new(),
+                    unopened,
                 });
             }
             WireReply::SearchChunk { entries, also } => {

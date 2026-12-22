@@ -8,7 +8,8 @@ use crate::Status;
 use anyhow::Result;
 use compass_core::condition::code;
 use compass_core::{
-    path_identity_key, Condition, Response, SearchIndex, SearchRequest, Severity, VolumeId,
+    path_identity_key, Condition, Response, SearchIndex, SearchRequest, Severity, UnopenedDrive,
+    VolumeId,
 };
 use compass_windows::volume_root;
 use std::cmp::Reverse;
@@ -16,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod unopened;
 
 const MAX_REPLY_CONDITIONS: usize = 32;
 pub(super) const MAX_CONDITIONS_PER_CODE: usize = 8;
@@ -124,6 +127,8 @@ pub(super) struct State {
     issues: BTreeMap<String, Condition>,
     awaiting: BTreeSet<String>,
     fingerprints: BTreeMap<String, Fingerprint>,
+    served: BTreeSet<String>,
+    unopened: Vec<UnopenedDrive>,
 }
 
 impl State {
@@ -162,6 +167,7 @@ impl State {
         self.units.retain(|known| known.key != unit.key);
         self.scans.remove(&unit.key);
         self.fingerprints.remove(&unit.key);
+        self.served.remove(&unit.key);
         let alone = std::slice::from_ref(unit);
         let on_it = |key: &String| unit_of_key(alone, key).is_some();
         self.path_issues.retain(|key, _| !on_it(key));
@@ -207,6 +213,7 @@ impl State {
         let key = unit.key.clone();
         self.arrive(unit);
         self.awaiting.remove(&key);
+        self.served.insert(key.clone());
         self.scans.insert(
             key,
             UnitScan {
@@ -301,6 +308,7 @@ impl State {
         resumed: &[String],
     ) {
         for unit in resumed {
+            self.served.insert(unit.clone());
             self.scans.insert(
                 unit.clone(),
                 UnitScan {
@@ -411,6 +419,8 @@ impl State {
             issues: BTreeMap::new(),
             awaiting: BTreeSet::new(),
             fingerprints: BTreeMap::new(),
+            served: BTreeSet::new(),
+            unopened: Vec::new(),
         }
     }
 
@@ -424,6 +434,7 @@ impl State {
 
     pub(super) fn query(&self, request: &SearchRequest) -> Result<Response> {
         let conditions = self.conditions();
+        let unopened = self.unopened(&conditions);
         let found = self.index().find(request)?;
         Ok(Response {
             entries: found.entries,
@@ -432,6 +443,7 @@ impl State {
             indexing: self.indexing(),
             conditions,
             also: found.also,
+            unopened,
         })
     }
 
@@ -450,18 +462,7 @@ impl State {
     }
 
     fn complete(&self) -> bool {
-        !self.indexing()
-            && !self.scans.is_empty()
-            && self.scans.values().all(|scan| scan.complete)
-            && self
-                .units
-                .iter()
-                .all(|unit| self.scans.contains_key(&unit.key))
-            && !self
-                .scan_conditions()
-                .chain(self.issues.values())
-                .chain(self.path_issues.values())
-                .any(is_gap)
+        self.complete_without(&[])
     }
 
     fn scan_conditions(&self) -> impl Iterator<Item = &Condition> {
@@ -502,6 +503,7 @@ impl State {
             warnings: messages(&conditions),
             last_rescan_reason: self.last_rescan_reason.clone(),
             indexing: self.indexing(),
+            unopened: self.unopened(&conditions),
             conditions,
         }
     }
@@ -554,8 +556,9 @@ impl State {
         self.scan_in_progress = true;
     }
 
-    pub(super) fn publish_partial(&mut self, index: SearchIndex) {
+    pub(super) fn publish_partial(&mut self, index: SearchIndex, unit: &str) {
         self.search = new_index_cell(index);
+        self.served.insert(unit.to_owned());
         self.last_update_unix = now_unix();
         self.scan_in_progress = true;
         self.issues.insert(
@@ -620,6 +623,8 @@ impl State {
                 })
                 .map(Cleared::Issue),
         );
+        let published = scanned.iter().filter(|key| !scan.awaiting.contains(key));
+        self.served.extend(published.cloned());
         for (key, scanned) in scan.scanned {
             self.awaiting.remove(&key);
             self.scans.insert(key, scanned);

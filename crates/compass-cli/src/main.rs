@@ -122,7 +122,10 @@ fn run() -> Result<i32> {
                 bail!("usage: compass status");
             }
             let update = update_check::start();
-            let reply = compass_service::request(Request::Status)?;
+            let mut reply = compass_service::request(Request::Status)?;
+            if let Reply::Status(status) = &mut reply {
+                compass_service::settle_status(status);
+            }
             println!("{}", status_output(reply, update.finish())?);
             return Ok(0);
         }
@@ -157,7 +160,10 @@ fn run() -> Result<i32> {
     )?;
     let response = match search.request {
         Some(request) => match compass_service::request(Request::Search(Box::new(request)))? {
-            Reply::Search(response) => response,
+            Reply::Search(mut response) => {
+                compass_service::settle_search(&mut response);
+                response
+            }
             Reply::Error(e) => bail!("{e}"),
             _ => bail!("unexpected service response"),
         },

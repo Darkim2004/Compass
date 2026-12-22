@@ -394,6 +394,64 @@ fn a_drive_that_arrives_unreadable_is_reported_without_a_unit_until_it_opens() {
     assert_eq!(outstanding(&shared), (Vec::new(), false));
 }
 
+fn refused(volume: &Path) -> Probed {
+    Probed {
+        devices: BTreeMap::from([(identity(volume), "its device".to_owned())]),
+        ..unclear(volume)
+    }
+}
+
+fn offered(shared: &SharedState) -> Vec<String> {
+    let unopened = shared.read().unwrap().status().unopened;
+    let drives = unopened.into_iter().flat_map(|unopened| unopened.drives);
+    drives.map(|drive| drive.path).collect()
+}
+
+#[test]
+fn a_drive_found_on_its_own_and_never_opened_is_offered_and_a_listed_one_is_not() {
+    for automatic in [true, false] {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut scanner, shared) = watched_scanner(vec![root], temp.0.join("data"), |_| false);
+        if automatic {
+            scanner.attached.found_automatically();
+        }
+        let volume = scanner.units[0].volume.clone();
+        scanner.attached.observe(another_volume_on(&volume));
+        scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+        poll(&mut scanner, refused(&volume));
+        assert!(offered(&shared).is_empty(), "one poll is not enough");
+        poll(&mut scanner, refused(&volume));
+        assert_only_unreadable(&shared);
+        let drive = volume.display().to_string();
+        let expected = if automatic { vec![drive] } else { Vec::new() };
+        assert_eq!(offered(&shared), expected);
+        poll(&mut scanner, unclear(&volume));
+        assert_only_unreadable(&shared);
+        assert!(offered(&shared).is_empty(), "its device is not known now");
+    }
+}
+
+#[test]
+fn a_drive_that_arrives_and_was_never_opened_is_offered_and_one_once_scanned_is_not() {
+    let temp = TempDir::new();
+    let (mut scanner, shared, volume) = scanned_root(&temp);
+    scanner.attached.found_automatically();
+    let arrived = PathBuf::from("G:\\");
+    let both = || {
+        let mut probed = refused(&volume);
+        probed.devices.extend(refused(&arrived).devices);
+        probed.unclear.push(arrived.clone());
+        probed
+    };
+    poll(&mut scanner, both());
+    poll(&mut scanner, both());
+    let conditions = shared.read().unwrap().status().conditions;
+    assert_eq!(conditions.len(), 2, "{conditions:?}");
+    assert_eq!(offered(&shared), ["G:\\"]);
+}
+
 #[test]
 fn a_replay_suspended_by_an_unreadable_drive_does_not_keep_the_index_indexing() {
     let temp = TempDir::new();

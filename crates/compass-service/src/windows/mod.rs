@@ -7,6 +7,7 @@ mod host;
 mod install;
 mod journal;
 mod journal_creation;
+mod known_drives;
 mod metadata;
 mod parked;
 mod path_env;
@@ -31,6 +32,7 @@ pub(crate) use client::{request, request_with_timeout};
 pub(crate) use host::{run_foreground, run_service};
 pub(crate) use install::manage_service;
 pub use install::{installed_by_setup, setup_versions, SetupVersions};
+pub(crate) use known_drives::google_drives;
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
