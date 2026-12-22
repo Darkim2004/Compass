@@ -1,5 +1,6 @@
 use super::journal::VolumeJournal;
-use super::removal::{Arm, Cell as RootCell, Guard, Phase, Pin, Unguarded};
+use super::removal::{Guard, Pin};
+use super::root_cell::{Arm, Phase, RootCell, Unguarded};
 use super::scope::{identity, path_eq, path_is_under};
 use super::state::{SharedState, WATCH_ISSUE};
 use super::units::Unit;

@@ -4,7 +4,7 @@ use crate::log;
 use crate::windows::drives::{Change, Fingerprint, Verdict};
 use crate::windows::journal::VolumeJournal;
 use crate::windows::parked;
-use crate::windows::removal::Phase;
+use crate::windows::root_cell::Phase;
 use crate::windows::scope::{identity, path_eq};
 use crate::windows::state::write_index;
 use crate::windows::units::{unit_of, Unit};

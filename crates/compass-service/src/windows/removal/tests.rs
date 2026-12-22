@@ -1,10 +1,13 @@
 use super::*;
+use crate::windows::root_cell::{Arm, Phase};
 use crate::windows::test_support::TempDir;
-use notify::RecursiveMode;
+use crate::windows::watch::{Trouble, WatchSignal};
+use notify::{RecursiveMode, Watcher};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
-fn armed(cell: &Arc<Cell>, generation: u64) -> Arc<Trouble> {
+fn armed(cell: &Arc<RootCell>, generation: u64) -> Arc<Trouble> {
     assert_eq!(cell.begin_arm(generation), Arm::Ready);
     let mut watcher =
         notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).expect("a watcher");
@@ -26,7 +29,7 @@ fn a_folder_of_its_own_volume_is_guarded_and_released_before_the_callback_return
     let root = temp.0.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let (sender, signals) = mpsc::channel();
-    let cell = Cell::new(&root, sender);
+    let cell = RootCell::new(&root, sender);
     let guard = Guard::new(&cell, 7).expect("a guard on a temporary folder");
     let trouble = armed(&cell, 1);
     assert!(open_alone_once(&root).is_err(), "watched and guarded");
@@ -58,7 +61,7 @@ fn a_failure_without_a_query_changes_nothing_and_a_pending_removal_releases() {
     let root = temp.0.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let (sender, _signals) = mpsc::channel();
-    let cell = Cell::new(&root, sender);
+    let cell = RootCell::new(&root, sender);
     let guard = Guard::new(&cell, 1).unwrap();
     armed(&cell, 1);
     guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED);
@@ -75,7 +78,7 @@ fn a_removal_during_an_open_waits_for_the_late_watch_to_close() {
     let root = temp.0.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let (sender, _signals) = mpsc::channel();
-    let cell = Cell::new(&root, sender);
+    let cell = RootCell::new(&root, sender);
     let guard = Arc::new(Mutex::new(Some(Guard::new(&cell, 1).unwrap())));
     assert_eq!(cell.begin_arm(1), Arm::Ready);
     let callback = {
@@ -109,7 +112,7 @@ fn a_close_that_hangs_ends_the_wait_at_the_deadline_and_fences_new_watches() {
     let root = temp.0.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let (sender, signals) = mpsc::channel();
-    let cell = Cell::new(&root, sender);
+    let cell = RootCell::new(&root, sender);
     let guard = Guard::with(
         &cell,
         1,
@@ -161,7 +164,7 @@ fn a_pin_is_let_go_with_its_watch_and_with_an_arm_that_fails() {
     let root = temp.0.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let (sender, _signals) = mpsc::channel();
-    let cell = Cell::new(&root, sender);
+    let cell = RootCell::new(&root, sender);
 
     let pin = Pin::of(&root).unwrap();
     let released = pin.released();
@@ -197,7 +200,7 @@ fn a_replaced_guard_acts_on_nothing() {
     let root = temp.0.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let (sender, _signals) = mpsc::channel();
-    let cell = Cell::new(&root, sender);
+    let cell = RootCell::new(&root, sender);
     let mut old = Guard::new(&cell, 1).unwrap();
     let context = old.context;
     old.unregister = refuse_to_unregister;
@@ -220,9 +223,9 @@ fn a_replaced_guard_acts_on_nothing() {
 #[test]
 fn a_folder_that_leads_to_no_volume_of_its_own_is_not_guarded() {
     let (sender, _signals) = mpsc::channel();
-    let missing = Cell::new(Path::new("C:\\no\\such\\folder\\here"), sender.clone());
+    let missing = RootCell::new(Path::new("C:\\no\\such\\folder\\here"), sender.clone());
     assert!(matches!(Guard::new(&missing, 1), Err(Unguarded::Open(_))));
-    let share = Cell::new(Path::new("\\\\localhost\\C$\\Windows"), sender);
+    let share = RootCell::new(Path::new("\\\\localhost\\C$\\Windows"), sender);
     assert!(matches!(
         Guard::new(&share, 1),
         Err(Unguarded::OtherVolume) | Err(Unguarded::Open(_))
