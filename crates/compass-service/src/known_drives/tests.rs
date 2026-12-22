@@ -1,4 +1,5 @@
 use super::*;
+use crate::VolumeStatus;
 use compass_core::UnopenedDrive;
 
 const G: &str = "G:\\";
@@ -40,7 +41,18 @@ fn status(conditions: Vec<Condition>, unopened: Option<Unopened>) -> Status {
         indexing: false,
         conditions,
         unopened,
+        volumes: ["C:\\", G]
+            .map(|path| VolumeStatus {
+                path: path.into(),
+                state: VolumeState::Unreadable,
+                ..VolumeStatus::default()
+            })
+            .into(),
     }
+}
+
+fn states(status: &Status) -> Vec<VolumeState> {
+    status.volumes.iter().map(|volume| volume.state).collect()
 }
 
 fn drive_and_watch(path: &str) -> Vec<Condition> {
@@ -78,6 +90,10 @@ fn a_recognised_drive_is_no_gap_and_only_a_status_mentions_it() {
         )
     );
     assert_eq!(known.warnings, [note.message.as_str()]);
+    assert_eq!(
+        states(&known),
+        [VolumeState::Unreadable, VolumeState::Unsupported]
+    );
 }
 
 #[test]
@@ -96,6 +112,7 @@ fn a_drive_not_recognised_and_one_that_gets_no_answer_stay_as_they_were_sent() {
         settle_status_with(&mut known, |_| answer);
         assert!(!known.complete && known.unopened.is_none());
         assert_eq!(known.conditions, drive_and_watch(G));
+        assert_eq!(states(&known), [VolumeState::Unreadable; 2]);
         assert_eq!(known.warnings, messages(&drive_and_watch(G)));
     }
 }
