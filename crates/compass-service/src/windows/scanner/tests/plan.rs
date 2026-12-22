@@ -1,5 +1,7 @@
 use super::*;
+#[cfg(windows)]
 use crate::windows::drives::Change;
+#[cfg(windows)]
 use compass_core::condition::code;
 use compass_core::Checkpoint;
 
@@ -70,6 +72,7 @@ fn plans_cover_their_units_and_grow_to_everything() {
     assert!(Plan::All.covers("f:/") && Plan::All.reads_all(&indexed));
 }
 
+#[cfg(windows)]
 #[test]
 fn a_scan_waits_for_the_poll_that_says_whether_its_drive_is_gone() {
     let temp = TempDir::new();
@@ -106,6 +109,7 @@ fn a_scan_waits_for_the_poll_that_says_whether_its_drive_is_gone() {
     assert!(scanner.held.is_empty());
 }
 
+#[cfg(windows)]
 #[test]
 fn a_scan_whose_drive_changed_meanwhile_is_withheld_until_a_poll_finds_the_volume() {
     let temp = TempDir::new();

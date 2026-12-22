@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(windows)]
 use crate::windows::drives::Change;
 use crate::windows::scope::path_eq;
 use compass_core::condition::code;
@@ -125,6 +126,7 @@ fn a_watch_that_ends_says_so_at_once_and_its_root_is_watched_and_walked_again() 
     assert_eq!(scan, None, "nothing more to walk");
 }
 
+#[cfg(windows)] // Only drives are probed.
 #[test]
 fn a_lost_watch_says_so_while_its_scan_waits_for_a_probe() {
     let temp = TempDir::new();
@@ -316,6 +318,7 @@ fn a_removed_watched_folder_is_tried_once_then_walked_once_back() {
     assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
 }
 
+#[cfg(windows)] // Only drives are polled.
 #[test]
 fn a_signal_of_a_watch_the_poll_drops_is_ignored() {
     let temp = TempDir::new();
@@ -356,6 +359,7 @@ fn a_signal_of_a_watch_the_poll_drops_is_ignored() {
     );
 }
 
+#[cfg(windows)] // A root is missing only with its drive.
 #[test]
 fn listed_roots_all_missing_ask_for_no_scan() {
     let temp = TempDir::new();

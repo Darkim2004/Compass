@@ -1,7 +1,8 @@
 use super::*;
+use crate::test_support::TempDir;
+#[cfg(windows)]
 use crate::windows::removal::{open_alone, open_alone_once};
 use crate::windows::state::State;
-use crate::windows::test_support::TempDir;
 use crate::windows::volume::VolumeTree;
 use compass_windows::UsnCursor;
 use notify::event::{Flag, RemoveKind};
@@ -321,6 +322,24 @@ fn a_watched_folder_removed_ends_its_watch_and_is_watched_once_back() {
     assert_ne!(tag, old);
 }
 
+#[cfg(windows)]
+fn overflow(root: &Path) {
+    for file in 0..5000 {
+        let name = format!("a-file-name-long-enough-to-fill-the-buffer-{file:05}.txt");
+        std::fs::write(root.join(name), "").unwrap();
+    }
+}
+
+#[cfg(not(windows))]
+fn overflow(root: &Path) {
+    let queue = std::fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap();
+    let file = root.join("file.txt");
+    for _ in 0..queue.trim().parse().unwrap() {
+        std::fs::write(&file, "").unwrap();
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
 #[test]
 fn an_overflowing_watch_reports_lost_changes() {
     let temp = TempDir::new();
@@ -338,10 +357,7 @@ fn an_overflowing_watch_reports_lost_changes() {
     }
     let open = Open(gate);
     watches.sync(&targets, &shared);
-    for file in 0..5000 {
-        let name = format!("a-file-name-long-enough-to-fill-the-buffer-{file:05}.txt");
-        std::fs::write(root.join(name), "").unwrap();
-    }
+    overflow(&root);
     drop(open);
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -440,6 +456,7 @@ fn watch_churn_dropped_watches_never_get_stuck() {
     assert!(total > 0, "no round ran");
 }
 
+#[cfg(windows)]
 #[test]
 fn a_root_whose_drive_is_being_removed_is_released_and_left_alone() {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
@@ -649,6 +666,7 @@ fn a_watch_opened_as_its_drive_leaves_is_closed_and_the_sync_goes_on() {
     assert!(watches.roots[0]
         .cell
         .wait_idle(Instant::now() + Duration::from_secs(10)));
+    #[cfg(windows)]
     open_alone(&leaving).expect("the late watch was closed");
 }
 

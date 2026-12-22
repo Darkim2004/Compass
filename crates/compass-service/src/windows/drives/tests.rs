@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(windows)]
 use anyhow::anyhow;
 
 fn volume(guid: &str, journal: JournalState) -> VolumeIdentity {
@@ -53,6 +54,7 @@ fn a_volume_is_its_guid_and_its_serial() {
     assert!(!same_volume(&unread, &unread_reformatted));
 }
 
+#[cfg(windows)]
 #[test]
 fn a_volume_formatted_again_replaces_the_one_on_its_letter() {
     let e = volume("e", JournalState::Active(2));
@@ -89,6 +91,7 @@ fn mounted(volumes: &[(&str, &VolumeIdentity)]) -> Result<Probed> {
     })
 }
 
+#[cfg(windows)]
 #[test]
 fn an_unclear_letter_and_a_guid_that_cannot_be_read_change_nothing() {
     let e = volume("e", JournalState::Active(2));
@@ -269,6 +272,7 @@ fn a_drive_is_unreadable_from_two_polls_until_it_is_confirmed_or_leaves() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn a_letter_holds_its_volume_only_when_it_is_positively_there() {
     let system = PathBuf::from(format!(
@@ -328,6 +332,7 @@ fn volumes_assumed_at_start_are_found_out_by_the_first_probes() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn a_volume_counts_as_gone_only_when_missing_twice_and_a_failed_probe_says_nothing() {
     let c = volume("c", JournalState::Active(1));

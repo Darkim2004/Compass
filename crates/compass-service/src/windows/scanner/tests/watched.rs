@@ -39,6 +39,7 @@ fn each_denied_path_is_retried_an_hour_after_it_is_seen_then_daily() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn a_denied_path_is_read_again_only_while_its_drive_is_there() {
     let temp = TempDir::new();
@@ -114,7 +115,7 @@ fn scanned_nested_root(temp: &TempDir) -> (Scanner, SharedState, PathBuf) {
 fn replace_a_with_a_junction(temp: &TempDir, target: &Path) {
     let a = temp.0.join("root").join("a");
     rename_with_retry(&a, temp.0.join("moved")).unwrap();
-    junction(&a, target);
+    directory_link(&a, target);
 }
 
 fn due_as_denied(scanner: &mut Scanner, shared: &SharedState, denied: &Path) {
@@ -146,7 +147,7 @@ fn a_link_reported_by_a_watch_is_indexed_without_its_target() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("insidejunction.txt"), "x").unwrap();
     let link = root.join("linkjunction");
-    junction(&link, &outside);
+    directory_link(&link, &outside);
 
     scanner.apply_watched(std::slice::from_ref(&link));
     assert_eq!(
@@ -174,7 +175,7 @@ fn a_link_above_a_path_is_ruled_out_before_the_path_is_read() {
     let reported = a.join("b");
     let moved = temp.0.join("moved");
     rename_with_retry(&a, &moved).unwrap();
-    junction(&a, &a);
+    directory_link(&a, &a);
     let error = std::fs::symlink_metadata(&reported).unwrap_err();
     assert_ne!(error.kind(), std::io::ErrorKind::NotFound, "{error:?}");
     assert!(std::fs::symlink_metadata(&a).is_ok());
@@ -195,7 +196,7 @@ fn a_denied_path_replaced_by_a_link_is_indexed_without_its_target() {
     assert_eq!(found_complete(&shared, &["earlier.txt"]), [1]);
     due_as_denied(&mut scanner, &shared, &denied);
     std::fs::remove_dir_all(&denied).unwrap();
-    junction(&denied, &temp.0.join("outside"));
+    directory_link(&denied, &temp.0.join("outside"));
 
     scanner.attached.observe(as_it_is(&volume));
     scanner.retry_unreadable(None);
@@ -220,6 +221,7 @@ fn a_denied_path_below_a_folder_that_became_a_link_is_settled_unread() {
     assert_eq!(found_complete(&shared, &["inside.txt", "x.txt"]), [0, 0]);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_change_reported_in_a_folder_whose_name_ends_in_a_dot_is_read() {
     use compass_windows::verbatim;

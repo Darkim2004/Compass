@@ -1,5 +1,6 @@
 use super::*;
-use crate::windows::test_support::{junction, TempDir};
+#[cfg(windows)]
+use crate::test_support::{directory_link, TempDir};
 
 fn paths(paths: &[&str]) -> Vec<PathBuf> {
     paths.iter().map(PathBuf::from).collect()
@@ -71,12 +72,13 @@ fn an_entry_is_the_innermost_units_that_holds_it() {
     assert_eq!(own_exclusions(&units[1], &units, &excluded), excluded[..1]);
 }
 
+#[cfg(windows)] // Elsewhere every root is a unit of its own.
 #[test]
 fn a_root_that_is_a_link_or_inside_one_is_a_unit_of_its_own() {
     let temp = TempDir::new();
     let (plain, link) = (temp.0.join("plain"), temp.0.join("link"));
     std::fs::create_dir_all(plain.join("deep")).unwrap();
-    junction(&link, &plain);
+    directory_link(&link, &plain);
     let trailing = PathBuf::from(format!("{}\\", link.display()));
     let below = link.join("deep");
     let missing = temp.0.join("missing");
@@ -107,6 +109,7 @@ fn a_root_that_is_a_link_or_inside_one_is_a_unit_of_its_own() {
     assert_eq!(units_of(&[trailing])[0].key, units[1].key);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_root_whose_name_ends_in_a_space_is_classified_and_walked_as_one_folder() {
     use compass_windows::verbatim;
@@ -118,7 +121,7 @@ fn a_root_whose_name_ends_in_a_space_is_classified_and_walked_as_one_folder() {
         std::fs::write(folder.join(file), "x").unwrap();
     }
     let (staged, spaced) = (temp.0.join("staged"), temp.0.join("root "));
-    junction(&staged, &target);
+    directory_link(&staged, &target);
     std::fs::rename(&staged, verbatim(&spaced)).unwrap();
 
     let configured = PathBuf::from(format!("{}\\", spaced.display()));

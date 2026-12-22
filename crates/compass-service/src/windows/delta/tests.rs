@@ -3,7 +3,7 @@ use crate::test_support::entry;
 
 #[test]
 fn rescanning_a_path_that_vanished_removes_it_without_an_issue() {
-    use crate::windows::test_support::TempDir;
+    use crate::test_support::TempDir;
     use std::sync::atomic::AtomicBool;
 
     let temp = TempDir::new();
@@ -29,7 +29,7 @@ fn rescanning_a_path_that_vanished_removes_it_without_an_issue() {
 
 #[test]
 fn rescanning_a_junction_below_a_root_indexes_only_the_link() {
-    use crate::windows::test_support::{junction, TempDir};
+    use crate::test_support::{directory_link, TempDir};
     use std::sync::atomic::AtomicBool;
 
     let temp = TempDir::new();
@@ -39,7 +39,7 @@ fn rescanning_a_junction_below_a_root_indexes_only_the_link() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("inside.txt"), "x").unwrap();
     let link = root.join("link");
-    junction(&link, &outside);
+    directory_link(&link, &outside);
     let roots = vec![root];
     let cancel = AtomicBool::new(false);
     let scope = Scope {
@@ -63,7 +63,7 @@ fn rescanning_a_junction_below_a_root_indexes_only_the_link() {
 
 #[test]
 fn rescanning_a_configured_root_that_is_a_junction_walks_its_target() {
-    use crate::windows::test_support::{junction, TempDir};
+    use crate::test_support::{directory_link, TempDir};
     use std::sync::atomic::AtomicBool;
 
     let temp = TempDir::new();
@@ -71,7 +71,7 @@ fn rescanning_a_configured_root_that_is_a_junction_walks_its_target() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("inside.txt"), "x").unwrap();
     let link = temp.0.join("link");
-    junction(&link, &outside);
+    directory_link(&link, &outside);
     let roots = vec![link.clone()];
     let cancel = AtomicBool::new(false);
     let scope = Scope {
@@ -97,7 +97,7 @@ fn rescanning_a_configured_root_that_is_a_junction_walks_its_target() {
 
 #[test]
 fn rescanning_a_path_below_a_folder_that_became_a_junction_removes_it() {
-    use crate::windows::test_support::{junction, TempDir};
+    use crate::test_support::{directory_link, TempDir};
     use std::sync::atomic::AtomicBool;
 
     let temp = TempDir::new();
@@ -106,7 +106,7 @@ fn rescanning_a_path_below_a_folder_that_became_a_junction_removes_it() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(outside.join("b")).unwrap();
     std::fs::write(outside.join("b").join("inside.txt"), "x").unwrap();
-    junction(&root.join("a"), &outside);
+    directory_link(&root.join("a"), &outside);
     let reported = root.join("a").join("b");
     let roots = vec![root];
     let cancel = AtomicBool::new(false);
@@ -134,7 +134,7 @@ fn rescanning_a_path_below_a_folder_that_became_a_junction_removes_it() {
 
 #[test]
 fn a_walk_whose_start_was_refused_settles_only_what_a_link_above_settles() {
-    use crate::windows::test_support::{junction, TempDir};
+    use crate::test_support::{directory_link, TempDir};
     use std::sync::atomic::AtomicBool;
 
     let temp = TempDir::new();
@@ -142,7 +142,7 @@ fn a_walk_whose_start_was_refused_settles_only_what_a_link_above_settles() {
     let outside = temp.0.join("outside");
     std::fs::create_dir_all(root.join("plain").join("denied")).unwrap();
     std::fs::create_dir_all(outside.join("denied")).unwrap();
-    junction(&root.join("hop"), &outside);
+    directory_link(&root.join("hop"), &outside);
     let roots = vec![root.clone()];
     let cancel = AtomicBool::new(false);
     let scope = Scope {
@@ -173,7 +173,7 @@ fn a_walk_whose_start_was_refused_settles_only_what_a_link_above_settles() {
 
 #[test]
 fn the_link_above_a_path_stops_at_the_deepest_root() {
-    use crate::windows::test_support::{junction, TempDir};
+    use crate::test_support::{directory_link, TempDir};
     use std::sync::atomic::AtomicBool;
 
     let temp = TempDir::new();
@@ -181,7 +181,7 @@ fn the_link_above_a_path_stops_at_the_deepest_root() {
     std::fs::create_dir_all(outside.join("inner").join("deep")).unwrap();
     let root = temp.0.join("root");
     std::fs::create_dir_all(root.join("plain").join("sub")).unwrap();
-    junction(&root.join("hop"), &outside);
+    directory_link(&root.join("hop"), &outside);
     let nested = root.join("hop").join("inner");
     let roots = vec![root.clone(), nested.clone()];
     let cancel = AtomicBool::new(false);
