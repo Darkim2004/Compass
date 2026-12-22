@@ -110,6 +110,7 @@ pub mod code {
     pub const SCAN_JOURNAL_UNAVAILABLE: &str = "scan.journal_unavailable";
     pub const SCAN_JOURNAL_CREATED: &str = "scan.journal_created";
     pub const SCAN_DRIVE_MISSING: &str = "scan.drive_missing";
+    pub const SCAN_DRIVE_UNREADABLE: &str = "scan.drive_unreadable";
 
     pub const INDEX_LOADING: &str = "index.loading";
     pub const INDEX_REPLAYING: &str = "index.replaying";
@@ -152,6 +153,7 @@ pub mod code {
         SCAN_JOURNAL_UNAVAILABLE,
         SCAN_JOURNAL_CREATED,
         SCAN_DRIVE_MISSING,
+        SCAN_DRIVE_UNREADABLE,
         INDEX_LOADING,
         INDEX_REPLAYING,
         INDEX_METADATA_PENDING,

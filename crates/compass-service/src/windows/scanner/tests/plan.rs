@@ -98,14 +98,7 @@ fn a_scan_waits_for_the_poll_that_says_whether_its_drive_is_gone() {
     let mut scan = asked();
     scanner.hold_back(&mut scan);
     assert_eq!(scan, None);
-    let here = Probed {
-        mounted: vec![(
-            volume.clone(),
-            compass_windows::volume_identity(&volume, false).unwrap(),
-        )],
-        unclear: Vec::new(),
-    };
-    let back = scanner.attached.observe(here);
+    let back = scanner.attached.observe(as_it_is(&volume));
     assert_eq!(back, [Change::Remounted(volume)]);
     scanner.take_in(Some(back), &mut journals, &mut scan);
     scanner.hold_back(&mut scan);
@@ -141,11 +134,7 @@ fn a_scan_whose_drive_changed_meanwhile_is_withheld_until_a_poll_finds_the_volum
     scanner.hold_back(&mut scan);
     assert_eq!(scan, None);
 
-    let unclear = Probed {
-        mounted: Vec::new(),
-        unclear: vec![volume.clone()],
-    };
-    let changes = scanner.attached.observe(unclear);
+    let changes = scanner.attached.observe(unclear(&volume));
     scanner.take_in(Some(changes), &mut Vec::new(), &mut scan);
     assert_eq!(scan, None);
     assert_eq!(scanner.held, BTreeSet::from([key.clone()]));

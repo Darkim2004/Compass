@@ -79,7 +79,18 @@ impl Scanner {
         if let Some(more) = self.settle_unverified(journals) {
             Plan::add(&mut plan, more);
         }
+        self.report_unreadable_drives();
         plan
+    }
+
+    fn report_unreadable_drives(&self) {
+        let replays = self.staged.keys().any(|key| self.can_replay(key));
+        if let Ok(mut state) = self.shared.write() {
+            state.set_unreadable_drives(self.attached.unreadable_conditions());
+            if replays {
+                state.set_replaying();
+            }
+        }
     }
 
     fn left_unsettled(&self, volume: &Path) -> bool {

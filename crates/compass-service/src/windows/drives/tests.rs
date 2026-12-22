@@ -85,7 +85,7 @@ fn mounted(volumes: &[(&str, &VolumeIdentity)]) -> Result<Probed> {
             .iter()
             .map(|(root, found)| (PathBuf::from(root), (*found).clone()))
             .collect(),
-        unclear: Vec::new(),
+        ..Probed::default()
     })
 }
 
@@ -95,8 +95,8 @@ fn an_unclear_letter_and_a_guid_that_cannot_be_read_change_nothing() {
     let mut monitor = DriveMonitor::new(mounted(&[("E:\\", &e)]).unwrap().mounted);
     let unclear = || {
         Ok(Probed {
-            mounted: Vec::new(),
             unclear: vec![PathBuf::from("E:\\")],
+            ..Probed::default()
         })
     };
     assert!(monitor.confirms(Path::new("E:\\")));
@@ -125,6 +125,148 @@ fn an_unclear_letter_and_a_guid_that_cannot_be_read_change_nothing() {
     assert!(!monitor.confirms(Path::new("E:\\")));
     let share = Path::new("\\\\server\\share\\folder");
     assert!(monitor.confirms(share) && monitor.holds(share));
+}
+
+#[derive(Clone, Copy)]
+enum Poll {
+    Unclear,
+    KindUnknown,
+    WithoutGuid,
+    There,
+    Nothing,
+    Failed,
+}
+
+impl Poll {
+    fn of_e(self) -> Result<Probed> {
+        let e = volume("e", JournalState::Active(2));
+        let root = vec![PathBuf::from("E:\\")];
+        match self {
+            Poll::Unclear => Ok(Probed {
+                unclear: root,
+                ..Probed::default()
+            }),
+            Poll::KindUnknown => Ok(Probed {
+                kind_unknown: root,
+                ..Probed::default()
+            }),
+            Poll::WithoutGuid => mounted(&[("E:\\", &VolumeIdentity { guid: None, ..e })]),
+            Poll::There => mounted(&[("E:\\", &e)]),
+            Poll::Nothing => mounted(&[]),
+            Poll::Failed => Err(anyhow!("GetLogicalDrives failed")),
+        }
+    }
+}
+
+#[test]
+fn a_drive_is_unreadable_from_two_polls_until_it_is_confirmed_or_leaves() {
+    use Poll::*;
+    type LastChange = Option<fn(PathBuf) -> Change>;
+    let known: [(&[(Poll, bool)], LastChange); 7] = [
+        (
+            &[
+                (Unclear, false),
+                (Unclear, true),
+                (WithoutGuid, true),
+                (There, false),
+            ],
+            None,
+        ),
+        (
+            &[
+                (Unclear, false),
+                (Unclear, true),
+                (Nothing, true),
+                (There, false),
+            ],
+            Some(Change::Remounted),
+        ),
+        (
+            &[
+                (Unclear, false),
+                (Unclear, true),
+                (Nothing, true),
+                (Nothing, false),
+            ],
+            Some(Change::Departed),
+        ),
+        (
+            &[
+                (Unclear, false),
+                (Unclear, true),
+                (Nothing, true),
+                (Unclear, true),
+                (Nothing, false),
+            ],
+            Some(Change::Departed),
+        ),
+        (
+            &[
+                (Nothing, false),
+                (Unclear, false),
+                (Unclear, true),
+                (Nothing, false),
+            ],
+            Some(Change::Departed),
+        ),
+        (&[(Unclear, false), (Failed, false), (Unclear, true)], None),
+        (
+            &[(KindUnknown, false), (KindUnknown, true), (There, false)],
+            None,
+        ),
+    ];
+    let never_seen: [(&[(Poll, bool)], LastChange); 5] = [
+        (
+            &[
+                (Unclear, false),
+                (Unclear, true),
+                (Nothing, true),
+                (Nothing, false),
+            ],
+            None,
+        ),
+        (
+            &[
+                (Unclear, false),
+                (Unclear, true),
+                (Nothing, true),
+                (There, false),
+            ],
+            Some(Change::Arrived),
+        ),
+        (
+            &[(Unclear, false), (Nothing, false), (Unclear, false)],
+            None,
+        ),
+        (&[(KindUnknown, false), (KindUnknown, false)], None),
+        (&[(Unclear, false), (KindUnknown, true)], None),
+    ];
+    let e = Path::new("E:\\");
+    let there = || DriveMonitor::new(There.of_e().unwrap().mounted);
+    let cases = known
+        .into_iter()
+        .map(|case| (there(), case))
+        .chain(never_seen.map(|case| (DriveMonitor::default(), case)));
+    for (case, (mut monitor, (polls, last_change))) in cases.enumerate() {
+        for (at, (poll, unreadable)) in polls.iter().enumerate() {
+            let changes = monitor.observe(poll.of_e());
+            let expected = last_change.filter(|_| at + 1 == polls.len());
+            let expected: Vec<Change> = expected
+                .map(|change| change(e.into()))
+                .into_iter()
+                .collect();
+            assert_eq!(changes, expected, "case {case}, poll {at}");
+            let reported: Vec<&Path> = monitor.unreadable().collect();
+            assert_eq!(!reported.is_empty(), *unreadable, "case {case}, poll {at}");
+            assert_eq!(monitor.is_unreadable(&e.join("data")), *unreadable);
+        }
+    }
+
+    let mut assumed = DriveMonitor::assumed(&[e.to_path_buf()]);
+    for _ in 0..3 {
+        assert!(assumed.observe(KindUnknown.of_e()).is_empty());
+        assert!(!assumed.is_unreadable(e), "never known to be a fixed drive");
+    }
 }
 
 #[test]
