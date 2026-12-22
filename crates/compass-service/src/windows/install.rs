@@ -1,10 +1,10 @@
-use super::config::data_dir;
 use super::path_env::{add_to_machine_path, remove_from_machine_path};
 use super::running::end_running;
-use super::scope::path_eq;
 use super::security::{is_administrator, protect_data_directory, protect_directory};
 use super::startup::{self, LAUNCHER_EXECUTABLE};
 use super::{wide, SERVICE_DISPLAY_NAME, SERVICE_NAME};
+use crate::config::data_dir;
+use crate::scope::path_eq;
 use crate::{service_launch_arguments, NotInstalled, ServiceCommand, SETUP_PRODUCT_NAME};
 use anyhow::{anyhow, bail, Context, Result};
 use std::ffi::OsStr;

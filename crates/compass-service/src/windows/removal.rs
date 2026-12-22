@@ -1,6 +1,6 @@
-use super::root_cell::{RootCell, Unguarded};
-use super::scope::path_eq;
 use crate::log;
+use crate::root_cell::{RootCell, Unguarded};
+use crate::scope::path_eq;
 use compass_windows::volume_root;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -25,7 +25,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 pub(super) const RELEASE_WAIT: Duration = Duration::from_secs(5);
 
-pub(super) struct Pin {
+pub(crate) struct Pin {
     handle: Handle,
     path: PathBuf,
     #[cfg(test)]
@@ -33,7 +33,7 @@ pub(super) struct Pin {
 }
 
 impl Pin {
-    pub(super) fn of(root: &Path) -> Option<Self> {
+    pub(crate) fn of(root: &Path) -> Option<Self> {
         let handle = open_root(root).ok()?;
         let path = PathBuf::from(final_path_of(&handle).ok()?);
         Some(Self {
@@ -44,7 +44,7 @@ impl Pin {
         })
     }
 
-    pub(super) fn lost(&self) -> Option<&'static str> {
+    pub(crate) fn lost(&self) -> Option<&'static str> {
         match final_path_of(&self.handle) {
             Ok(now) if path_eq(Path::new(&now), &self.path) => None,
             Ok(_) => Some("its folder was renamed or moved"),
@@ -53,7 +53,7 @@ impl Pin {
     }
 
     #[cfg(test)]
-    pub(super) fn released(&self) -> Arc<std::sync::atomic::AtomicBool> {
+    pub(crate) fn released(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.released)
     }
 }
@@ -110,7 +110,7 @@ fn open_root(root: &Path) -> std::io::Result<Handle> {
     Ok(Handle(handle))
 }
 
-pub(super) fn final_path(root: &Path) -> Option<String> {
+pub(crate) fn final_path(root: &Path) -> Option<String> {
     final_path_of(&open_root(root).ok()?).ok()
 }
 
@@ -231,7 +231,7 @@ unsafe extern "system" fn notified(
 
 type Unregister = unsafe extern "system" fn(HCMNOTIFICATION) -> CONFIGRET;
 
-pub(super) struct Guard {
+pub(crate) struct Guard {
     context: *const Context,
     notification: HCMNOTIFICATION,
     unregister: Unregister,
@@ -245,7 +245,7 @@ unsafe impl Send for Guard {}
 unsafe impl Sync for Guard {}
 
 impl Guard {
-    pub(super) fn new(cell: &Arc<RootCell>, epoch: u64) -> Result<Self, Unguarded> {
+    pub(crate) fn new(cell: &Arc<RootCell>, epoch: u64) -> Result<Self, Unguarded> {
         Self::with(cell, epoch, RELEASE_WAIT, CM_Unregister_Notification)
     }
 
@@ -305,7 +305,7 @@ impl Guard {
     }
 
     #[cfg(test)]
-    pub(super) fn act(&self, action: CM_NOTIFY_ACTION) {
+    pub(crate) fn act(&self, action: CM_NOTIFY_ACTION) {
         self.context().on_action(action);
     }
 }
@@ -339,7 +339,7 @@ impl Drop for Guard {
 }
 
 #[cfg(test)]
-pub(super) fn open_alone_once(path: &Path) -> std::io::Result<()> {
+pub(crate) fn open_alone_once(path: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::GENERIC_READ;
     let name = wide(path);
     // SAFETY: `name` is NUL-terminated and outlives the call.
@@ -362,7 +362,7 @@ pub(super) fn open_alone_once(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-pub(super) fn open_alone(path: &Path) -> std::io::Result<()> {
+pub(crate) fn open_alone(path: &Path) -> std::io::Result<()> {
     const ERROR_SHARING_VIOLATION: i32 = 32;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {

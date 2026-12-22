@@ -1,5 +1,5 @@
-use super::scope::path_eq;
 use super::wide;
+use crate::scope::path_eq;
 use anyhow::{bail, Result};
 use std::path::Path;
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};

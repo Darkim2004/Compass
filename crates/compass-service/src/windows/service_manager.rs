@@ -1,5 +1,5 @@
-use super::host::{run_host, HostFailure, HostProgress};
 use super::SERVICE_NAME;
+use crate::host::{run_host, HostFailure, HostProgress};
 use crate::log;
 use anyhow::{anyhow, Context, Result};
 use compass_core::condition::code;

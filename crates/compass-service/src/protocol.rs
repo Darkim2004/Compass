@@ -1,5 +1,3 @@
-#![cfg_attr(not(windows), allow(dead_code))]
-
 use anyhow::{anyhow, bail, Context, Result};
 use compass_core::{Condition, Entry, SearchRequest, Unopened};
 use serde::{Deserialize, Serialize};

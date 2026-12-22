@@ -1,6 +1,6 @@
 use super::client::connect_wakeup_pipe;
 use super::server::pipe_server;
-use super::state::State;
+use crate::state::State;
 use crate::test_support::{rename_with_retry, unique, TempDir};
 use anyhow::Result;
 use compass_core::Entry;
