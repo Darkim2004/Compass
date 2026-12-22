@@ -1,7 +1,7 @@
 use super::*;
+use crate::test_support::{directory_link, rename_with_retry, TempDir};
 use crate::windows::drives::Probed;
 use crate::windows::state::State;
-use crate::windows::test_support::{junction, rename_with_retry, TempDir};
 use crate::windows::units::units_of;
 use crate::windows::volume::VolumeTree;
 use crate::windows::watch::{Stage, RECOVERY_RETRY};
@@ -10,9 +10,12 @@ use compass_core::{SearchRequest, Store};
 use compass_windows::{file_reference_number, volume_root, UsnCursor};
 use std::sync::{Mutex, RwLock};
 
+#[cfg(windows)]
 mod drives;
+mod journals;
 mod links;
 mod plan;
+#[cfg(windows)]
 mod removal;
 mod start;
 mod watch_loss;
@@ -94,6 +97,7 @@ fn found_complete(shared: &SharedState, names: &[&str]) -> Vec<usize> {
         .collect()
 }
 
+#[cfg(windows)]
 fn another_volume_on(volume: &Path) -> Probed {
     Probed {
         mounted: vec![(
@@ -123,6 +127,7 @@ fn scanned_root(temp: &TempDir) -> (Scanner, SharedState, PathBuf) {
     (scanner, shared, volume)
 }
 
+#[cfg(windows)]
 fn as_it_is(volume: &Path) -> Probed {
     Probed {
         mounted: vec![(
@@ -138,6 +143,11 @@ fn unclear(volume: &Path) -> Probed {
         unclear: vec![volume.to_path_buf()],
         ..Probed::default()
     }
+}
+
+#[cfg(not(windows))]
+fn as_it_is(_volume: &Path) -> Probed {
+    Probed::default()
 }
 
 fn outstanding(shared: &SharedState) -> (Vec<String>, bool) {

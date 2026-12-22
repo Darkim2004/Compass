@@ -774,7 +774,7 @@ impl WatchSet {
         self.arm_hook = Some(Box::new(hook));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn notify_removal(
         &self,
         root: &Path,

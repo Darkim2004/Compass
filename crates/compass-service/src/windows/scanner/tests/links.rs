@@ -1,12 +1,11 @@
 use super::*;
 use crate::windows::delta::Delta;
+#[cfg(windows)]
 use crate::windows::drives::Change;
 use crate::windows::scanner::watched::unsettled_by;
 use crate::windows::scope::Scope;
+#[cfg(windows)]
 use compass_core::condition::code;
-use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_NOTIFY_ACTION_DEVICEQUERYREMOVE, CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED,
-};
 
 struct Linked {
     temp: TempDir,
@@ -25,7 +24,7 @@ impl Linked {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("linked.txt"), "x").unwrap();
         std::fs::write(root.join("own.txt"), "x").unwrap();
-        junction(&link, &outside);
+        directory_link(&link, &outside);
         let roots = vec![root, link.clone()];
         let (mut scanner, shared) = watched_scanner(roots, temp.0.join("data"), |_| false);
         assert_eq!(scanner.units.len(), 2);
@@ -132,6 +131,7 @@ fn a_drive_waits_with_the_link_on_it_and_both_are_scanned_together() {
     assert!(linked.scanner.held.is_empty());
 }
 
+#[cfg(windows)]
 #[test]
 fn a_link_leaves_with_its_drive_and_is_told_from_a_folder_when_it_is_back() {
     let mut linked = Linked::new();
@@ -212,8 +212,12 @@ fn a_link_whose_name_leads_elsewhere_is_watched_anew_and_one_only_removed_is_not
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn a_change_above_a_link_whose_drive_is_being_removed_leaves_the_removal_in_force() {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_NOTIFY_ACTION_DEVICEQUERYREMOVE, CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED,
+    };
     let mut linked = Linked::new();
     let (drive, link) = (linked.drive.clone(), linked.link.clone());
     let key = linked.keys()[1].clone();

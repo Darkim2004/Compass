@@ -1,5 +1,5 @@
 use super::*;
-use crate::windows::test_support::TempDir;
+use crate::test_support::TempDir;
 use std::fs;
 
 fn tree(root: &Path) {

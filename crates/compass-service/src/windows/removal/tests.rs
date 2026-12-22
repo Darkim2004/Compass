@@ -1,6 +1,6 @@
 use super::*;
+use crate::test_support::TempDir;
 use crate::windows::root_cell::{Arm, Phase};
-use crate::windows::test_support::TempDir;
 use crate::windows::watch::{Trouble, WatchSignal};
 use notify::{RecursiveMode, Watcher};
 use std::sync::atomic::Ordering;

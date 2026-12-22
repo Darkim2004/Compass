@@ -1,5 +1,5 @@
 use super::*;
-use crate::windows::test_support::TempDir;
+use crate::test_support::TempDir;
 
 const DAY: i64 = 24 * 60 * 60;
 const MIB: u64 = 1024 * 1024;
@@ -114,6 +114,7 @@ fn park(folder: &Path, key: &str, journal_id: u64, departed: i64) -> PathBuf {
     path
 }
 
+#[cfg(windows)]
 fn marks_of(path: &Path) -> Vec<Operation> {
     reports()
         .marks
@@ -172,6 +173,7 @@ fn a_listing_drops_only_the_marks_of_unlisted_paths_of_its_folder() {
     assert!(!reports.tell(other, Operation::Remove, "denied"));
 }
 
+#[cfg(windows)] // Elsewhere an open file can be deleted.
 #[test]
 fn a_file_that_cannot_be_deleted_is_marked_once_until_it_goes() {
     use std::os::windows::fs::OpenOptionsExt;

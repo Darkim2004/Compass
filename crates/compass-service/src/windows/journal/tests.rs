@@ -1,7 +1,7 @@
 use super::*;
+use crate::test_support::{rename_with_retry, TempDir};
 use crate::windows::scope::path_eq;
 use crate::windows::state::{read_index, write_index, State};
-use crate::windows::test_support::{rename_with_retry, TempDir};
 use compass_core::{attribute, path_identity_key};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
@@ -52,6 +52,7 @@ fn apply_all_denied(
     apply_buffer(journal, records, &scope, denied, &mut unread).expect("not stopped")
 }
 
+#[cfg(windows)]
 fn replay_excluding(
     journal: &mut VolumeJournal,
     roots: &[PathBuf],
@@ -68,6 +69,7 @@ fn replay_excluding(
     apply_buffer(journal, records, &scope, &HashSet::new(), &mut read_by_id).expect("not stopped")
 }
 
+#[cfg(windows)]
 fn replay_all(journal: &mut VolumeJournal, roots: &[PathBuf], records: &[UsnChange]) -> Delta {
     replay_excluding(journal, roots, &[], records)
 }
@@ -217,6 +219,7 @@ fn directory(id: u64, parent: u64, name: &str, reason: u32) -> UsnChange {
     change(id, parent, name, reason, true)
 }
 
+#[cfg(windows)]
 fn renamed_directory_fixture() -> (TempDir, PathBuf, u64, u64) {
     use compass_windows::file_reference_number;
     let (temp, root) = real_temp();
@@ -229,6 +232,7 @@ fn renamed_directory_fixture() -> (TempDir, PathBuf, u64, u64) {
     (temp, root, parent_id, moved_id)
 }
 
+#[cfg(windows)]
 #[test]
 fn a_record_about_a_denied_folder_reads_it_again_in_full() {
     use compass_windows::file_reference_number;
@@ -266,6 +270,7 @@ fn a_record_about_a_denied_folder_reads_it_again_in_full() {
     assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_change_of_what_a_name_above_a_link_leads_to_is_noted_and_no_other() {
     const BOX: u64 = 10;
@@ -300,6 +305,7 @@ fn a_change_of_what_a_name_above_a_link_leads_to_is_noted_and_no_other() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn a_directory_renamed_below_a_parent_the_tree_cannot_place_is_moved() {
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
@@ -339,6 +345,7 @@ fn a_directory_renamed_below_a_parent_the_tree_cannot_place_is_moved() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn a_rename_under_way_goes_with_the_position() {
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
@@ -428,6 +435,7 @@ fn a_rename_split_by_a_restart_renames_the_name_its_old_name_record_gave() {
     assert!(resumed.renaming.is_empty());
 }
 
+#[cfg(windows)]
 #[test]
 fn a_renamed_directory_the_tree_never_knew_is_moved_by_its_rename_records() {
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
@@ -453,6 +461,7 @@ fn a_renamed_directory_the_tree_never_knew_is_moved_by_its_rename_records() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn a_renamed_directory_of_unknown_origin_still_has_its_contents_indexed() {
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
@@ -505,6 +514,7 @@ fn a_renamed_directory_of_unknown_origin_still_has_its_contents_indexed() {
     assert!(delta.is_empty(), "the directory was walked a second time");
 }
 
+#[cfg(windows)]
 #[test]
 fn a_rename_from_a_parent_nothing_can_place_is_counted_as_unresolved() {
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
@@ -588,6 +598,7 @@ fn ntfs_files_under_extend_are_removed_and_never_indexed() {
     assert!(removals.contains(&key(&temp.0.join("$Extend").join("$RmMetadata"))));
 }
 
+#[cfg(windows)]
 #[test]
 fn only_the_volume_roots_extend_directory_is_ntfs_internal() {
     let volume = Path::new("C:\\");
@@ -1152,6 +1163,7 @@ fn repeated_records_in_one_buffer_read_metadata_once() {
     assert_eq!(parts.removals.len(), 1);
 }
 
+#[cfg(windows)]
 #[test]
 fn attributes_come_from_the_read_not_from_the_records_of_the_buffer() {
     use std::os::windows::fs::MetadataExt;
@@ -1354,6 +1366,7 @@ fn a_directory_moved_where_no_path_leads_loses_its_records() {
     assert_eq!(journal.tree.links(21).len(), 1, "the file is still known");
 }
 
+#[cfg(windows)]
 fn parent_fixture() -> (TempDir, PathBuf, PathBuf, u64, VolumeJournal) {
     use compass_windows::file_reference_number;
     let (temp, root) = real_temp();
@@ -1400,12 +1413,14 @@ fn upsert_at<'a>(parts: &'a crate::windows::delta::DeltaParts, path: &Path) -> O
         .find(|entry| path_eq(Path::new(&entry.path), path))
 }
 
+#[cfg(windows)]
 fn modified(path: &Path) -> Option<i64> {
     crate::windows::metadata::entry_from_path(path, "")
         .unwrap()
         .modified
 }
 
+#[cfg(windows)]
 fn set_modified(path: &Path, seconds: u64) {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -1418,6 +1433,7 @@ fn set_modified(path: &Path, seconds: u64) {
         .unwrap();
 }
 
+#[cfg(windows)]
 #[test]
 fn a_directory_whose_entries_changed_is_read_again() {
     let (_temp, root, dir, dir_id, mut journal) = parent_fixture();
@@ -1435,6 +1451,7 @@ fn a_directory_whose_entries_changed_is_read_again() {
     assert!(upsert_at(&parts, &dir).is_none());
 }
 
+#[cfg(windows)]
 #[test]
 fn a_rename_reads_the_directory_left_and_the_one_entered() {
     use compass_windows::file_reference_number;
@@ -1463,6 +1480,7 @@ fn a_rename_reads_the_directory_left_and_the_one_entered() {
     assert_eq!(removed(&parts), vec![key(&dir.join("a.txt"))]);
 }
 
+#[cfg(windows)]
 #[test]
 fn an_excluded_entry_still_has_its_directory_read_again() {
     let (_temp, root, dir, dir_id, mut journal) = parent_fixture();
@@ -1538,6 +1556,7 @@ fn a_directory_with_a_record_of_its_own_is_read_once() {
     assert_ne!(upsert_at(&parts, &one).unwrap().modified, Some(5));
 }
 
+#[cfg(windows)]
 #[test]
 fn a_hard_link_change_reads_every_directory_holding_a_name() {
     let (temp, mut journal) = linked_rows();
@@ -1624,6 +1643,7 @@ fn what_is_no_longer_a_directory_or_cannot_be_read_is_left_alone() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn a_directory_is_read_by_its_id_not_by_its_path() {
     let (_temp, root, dir, dir_id, mut journal) = parent_fixture();
@@ -1688,6 +1708,7 @@ fn a_directory_whose_row_is_gone_is_not_read_again() {
     assert!(parts.upserts.is_empty(), "{:?}", parts.upserts);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_hard_link_first_seen_in_its_record_reads_both_directories() {
     let (temp, mut journal) = linked_rows();
@@ -1708,6 +1729,7 @@ fn a_hard_link_first_seen_in_its_record_reads_both_directories() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn a_buffer_a_stop_cut_short_is_abandoned() {
     use std::sync::atomic::AtomicBool;

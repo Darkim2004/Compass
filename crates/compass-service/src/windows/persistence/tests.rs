@@ -1,7 +1,7 @@
 use super::*;
 use crate::test_support::entry;
+use crate::test_support::TempDir;
 use crate::windows::state::{read_index, State};
-use crate::windows::test_support::TempDir;
 use compass_core::Entry;
 use std::sync::{Arc, RwLock};
 

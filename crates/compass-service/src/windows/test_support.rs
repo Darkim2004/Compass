@@ -1,70 +1,13 @@
 use super::client::connect_wakeup_pipe;
 use super::server::pipe_server;
 use super::state::State;
+use crate::test_support::{rename_with_retry, unique, TempDir};
 use anyhow::Result;
 use compass_core::Entry;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-fn unique(prefix: &str) -> String {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    format!("{prefix}-{}-{nonce}", std::process::id())
-}
-
-pub(super) struct TempDir(pub(super) PathBuf);
-
-impl TempDir {
-    pub(super) fn new() -> Self {
-        let path = std::env::temp_dir().join(unique("compass-service-test"));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-pub(super) fn rename_with_retry(
-    from: impl AsRef<Path>,
-    to: impl AsRef<Path>,
-) -> std::io::Result<()> {
-    let (from, to) = (from.as_ref(), to.as_ref());
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match std::fs::rename(from, to) {
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(error);
-                }
-                thread::sleep(remaining.min(Duration::from_millis(20)));
-            }
-            result => return result,
-        }
-    }
-}
-
-pub(super) fn junction(link: &Path, target: &Path) {
-    let output = std::process::Command::new("cmd.exe")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .output()
-        .expect("run mklink to create a test junction");
-    assert!(
-        output.status.success(),
-        "could not create test junction: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+use std::time::{Duration, Instant};
 
 pub(super) fn test_pipe_name() -> String {
     format!(r"\\.\pipe\{}", unique("Compass.Test"))

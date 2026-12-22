@@ -1,10 +1,12 @@
 use super::*;
 use crate::windows::drives::Found;
 use crate::windows::journal::{replay_journal, Interrupted};
+#[cfg(windows)]
 use crate::windows::parked;
 use crate::windows::persistence::commit_delta;
 use crate::windows::scanner::start::{resume_unit, standing, Standing};
 use crate::windows::scope::Scope;
+#[cfg(windows)]
 use crate::windows::state::write_index;
 use compass_core::Checkpoint;
 use compass_windows::{JournalState, UsnCursor, UsnJournal, VolumeIdentity};
@@ -159,6 +161,7 @@ fn a_start_resumes_and_serves_only_units_verified_on_their_letter() {
     assert!(hits.is_empty(), "{hits:?}");
 }
 
+#[cfg(windows)]
 #[test]
 fn staged_entries_are_served_only_once_their_volume_is_checked_again() {
     let temp = TempDir::new();
@@ -250,6 +253,7 @@ fn staged_entries_are_served_only_once_their_volume_is_checked_again() {
     assert!(parked_file.exists());
 }
 
+#[cfg(windows)]
 #[test]
 fn volumes_on_other_letters_resume_there_when_nothing_else_changed() {
     let temp = TempDir::new();

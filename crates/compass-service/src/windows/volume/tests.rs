@@ -13,6 +13,7 @@ fn record(id: u64, parent: u64, name: &str, attributes: u32) -> NtfsRecord {
     }
 }
 
+#[cfg(windows)]
 fn from_snapshot(snapshot: VolumeSnapshot) -> (VolumeTree, Vec<Entry>, usize) {
     let (root, root_id) = (
         snapshot.volume_root.clone(),
@@ -25,6 +26,7 @@ fn from_snapshot(snapshot: VolumeSnapshot) -> (VolumeTree, Vec<Entry>, usize) {
     (tree, entries, skipped)
 }
 
+#[cfg(windows)]
 #[test]
 fn volume_tree_derives_paths_and_rejects_orphans_and_cycles() {
     let snapshot = VolumeSnapshot {
@@ -365,6 +367,7 @@ fn renaming_a_node_many_times_does_not_grow_the_index_without_bound() {
     assert!(!tree.contains(12));
 }
 
+#[cfg(windows)]
 #[test]
 fn a_snapshot_reporting_several_names_keeps_them_all() {
     let snapshot = VolumeSnapshot {
@@ -387,6 +390,7 @@ fn a_snapshot_reporting_several_names_keeps_them_all() {
     assert_eq!(tree.links(30).len(), 2);
 }
 
+#[cfg(windows)]
 #[test]
 fn non_unicode_names_are_skipped_when_building_the_tree() {
     let mut bad = record(10, 5, "\u{FFFD}dir", attribute::DIRECTORY);

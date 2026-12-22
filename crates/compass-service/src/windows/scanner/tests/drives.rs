@@ -1,6 +1,5 @@
 use super::*;
 use crate::windows::drives::{Change, Found};
-use crate::windows::scanner::journals::caught_up;
 use crate::windows::scanner::start::StartPlan;
 use crate::windows::state::{read_index, write_index};
 use crate::VolumeState;
@@ -551,19 +550,4 @@ fn an_unreadable_drive_stays_reported_until_its_volume_is_confirmed() {
     poll(&mut scanner, as_it_is(&volume));
     assert!(outstanding(&shared).0.is_empty());
     assert!(scanner.unreachable_journals.is_empty());
-}
-
-#[test]
-fn journals_catch_up_on_their_own_whatever_another_did() {
-    let keys = || ["b:", "e:", "f:", "g:"].map(String::from).into_iter();
-    let unreachable_journals = BTreeSet::from(["g:".to_owned()]);
-    let pending = [false, true, false, false];
-    assert_eq!(
-        caught_up(keys(), &pending, &[2], &unreachable_journals),
-        BTreeSet::from(["b:".to_owned()])
-    );
-    assert_eq!(
-        caught_up(keys(), &pending, &[], &unreachable_journals),
-        BTreeSet::from(["b:".to_owned(), "f:".to_owned()])
-    );
 }

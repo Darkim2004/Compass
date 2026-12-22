@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn journals_are_created_unless_the_file_turns_it_off() {
-    let temp = crate::windows::test_support::TempDir::new();
+    let temp = crate::test_support::TempDir::new();
     let dir = &temp.0;
     let create = || configured_settings(dir, false).unwrap().create_journals;
     assert!(create(), "no config.json");
