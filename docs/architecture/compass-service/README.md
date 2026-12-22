@@ -8,6 +8,7 @@ src/
 ├── main.rs           compass-service.exe: parse args, dispatch
 ├── launch.rs         Launch modes and argument parsing          (portable)
 ├── protocol.rs       Request/Reply/Status + wire framing         (portable)
+├── known_drives.rs   what a client takes out of a reply          (portable)
 ├── unsupported.rs    non-Windows stubs                           (portable)
 ├── test_support.rs   shared test fixtures
 └── windows/
@@ -15,6 +16,7 @@ src/
     │   host lifecycle ─ host.rs  config.rs  install.rs  path_env.rs
     │                    startup.rs  running.rs
     │   IPC ──────────── client.rs  server.rs  security.rs
+    │                    known_drives.rs
     │   index state ──── state.rs  delta.rs  scope.rs  persistence.rs
     │   indexing ─────── scanner.rs  seed.rs  journal.rs  volume.rs
     │                    journal_creation.rs  watch.rs  removal.rs
@@ -39,6 +41,10 @@ src/
     written once the budget is spent, and a reply completed after it is
     rejected. A client that needs a deadline, such as the launcher, uses it
     ([IPC](ipc.md)).
+  - `settle_search` and `settle_status` take out of a reply the drives this
+    account can tell are outside what Compass indexes ([drives](drives.md)).
+    `compass` calls them; the launcher's searches do not, since nothing in
+    its window says that the index is incomplete.
   - `manage_service` returns the messages for the user, such as the next step
     after `install --no-start`. `run_foreground` runs the host as an ordinary
     process, for diagnostics, with no Service Control Manager.

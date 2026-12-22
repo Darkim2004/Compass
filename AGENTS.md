@@ -164,7 +164,12 @@ replay.
   a letter it could not open in two polls in a row is reported
   (`scan.drive_unreadable`, a warning that asks for no scan) until a poll
   confirms its volume or finds it gone, and nothing waiting on it counts as
-  indexing. One exception (user decision 2026-11-29): a unit
+  indexing. A drive found automatically that is known to be outside what
+  Compass indexes is info (`scan.drive_unsupported`), without effect on
+  `complete` or an exit code (user decision 2026-12-22): only Google Drive's,
+  recognised by the client as its own account (`known_drives.rs`) from the
+  volume's drivers, never from a letter, a file system or a refused open,
+  and only if nothing of it was ever served; any doubt keeps the warning. One exception (user decision 2026-11-29): a unit
   `unverified` at start is scanned after 60 s (`UNVERIFIED_PATIENCE`) even
   if no probe read its GUID, and that scan is published. What the store
   holds of a unit whose fate a probe has yet to tell (not parked at start,

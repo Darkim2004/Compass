@@ -440,9 +440,12 @@ not a reason, since a scan cannot read them until the permissions change:
 the service remembers them across restarts, reads just those folders again
 an hour after it first sees them, then daily, and until they can be read,
 results are reported as incomplete. They are also incomplete while there is a
-drive the service cannot open (`scan.drive_unreadable`), such as the one
-Google Drive creates or one locked by BitLocker; it is read by itself once it
-opens. Drives and folders it can only watch (a
+drive the service cannot open (`scan.drive_unreadable`), such as one locked by
+BitLocker; it is read by itself once it opens. The drive Google Drive creates
+cannot be indexed, since only your own account can open it, and does not make
+results incomplete: `compass status` mentions it with an `info` condition
+(`scan.drive_unsupported`). Another account of the computer, or a script that
+runs as the system, cannot tell that it is Google's and has the warning. Drives and folders it can only watch (a
 drive without a change journal, such as an exFAT one, or everything in
 foreground mode) are rescanned at every start and every 15 minutes. If results ever look
 wrong, an administrator can force a fresh scan with `compass index rebuild`.
