@@ -683,6 +683,7 @@ dependencies = [
  "notify",
  "serde",
  "serde_json",
+ "ts-rs",
  "windows-service",
  "windows-sys 0.59.0",
 ]

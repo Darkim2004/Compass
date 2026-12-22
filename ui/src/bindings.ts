@@ -45,6 +45,14 @@ export type WindowKey = { field: Field, text: string, virtual_key: number, ctrl:
 
 export type WindowKeys = { seq: number, keys: Array<WindowKey>, };
 
+export type VolumeState = "ready" | "indexing" | "unreadable" | "missing" | "unknown";
+
+export type Followed = "journal" | "watch" | "unknown";
+
+export type Volume = { conditions: Array<Condition>, path: string, state: VolumeState, complete: boolean, files: number, folders: number, metadata_pending: boolean, followed: Followed, denied: number, last_caught_up_unix: number | null, last_update_unix: number | null, last_scan_unix: number | null, };
+
+export type IndexStatus = { "state": "up", entries: number, complete: boolean, indexing: boolean, volumes: Array<Volume>, conditions: Array<Condition>, } | { "state": "down", severity: Severity, code: string, message: string, } | { "state": "failed", message: string, };
+
 export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "downloading", version: string, progress: number | null, } | { "state": "ready", version: string, } | { "state": "available", version: string, } | { "state": "installing", version: string, };
 
 export type UpdateSnapshot = { seq: number, status: UpdateStatus, };

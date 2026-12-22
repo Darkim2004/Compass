@@ -16,7 +16,7 @@ use std::time::Duration;
 pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
 const START_MENU: &str = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs";
 
-const REPLY_DEADLINE: Duration = Duration::from_secs(2);
+pub const REPLY_DEADLINE: Duration = Duration::from_secs(2);
 
 const USE_WEIGHT: f64 = 150.0;
 const USE_MAX: i32 = 400;
@@ -537,7 +537,7 @@ pub struct ServiceReply {
     pub state: ServiceState,
 }
 
-fn classify(reply: &anyhow::Result<Reply>) -> ServiceState {
+pub fn classify(reply: &anyhow::Result<Reply>) -> ServiceState {
     let Err(error) = reply else {
         return ServiceState::Ok;
     };

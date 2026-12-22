@@ -145,7 +145,7 @@ function run(effect: Effect): void {
       void copiesInOrder(async () => {
         if (state.actionEpoch !== epoch) return
         try {
-          await api.copyAnswer(value)
+          await api.copyText(value)
           dispatch({ type: 'copied', epoch })
         } catch (error: unknown) {
           dispatch({ type: 'actionFailed', epoch, message: api.errorMessage(error) })
