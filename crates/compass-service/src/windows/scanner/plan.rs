@@ -125,7 +125,7 @@ impl Scanner {
                         })
                     })
                     .collect(),
-                state.status().last_full_scan_unix,
+                state.last_full_scan_unix(),
             ),
             Err(_) => (UnitNotes::new(), Vec::new(), None),
         };

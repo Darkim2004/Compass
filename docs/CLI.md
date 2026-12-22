@@ -414,6 +414,24 @@ fields, so a script can read `(compass status | ConvertFrom-Json).complete`:
 | `warnings` | the messages of `conditions` |
 | `conditions` | open problems and notes, e.g. inaccessible folders or skipped names, each with a `severity`, a `code`, a `message`, and sometimes a `path` and a `count` (as in search results, see [ARCHITECTURE.md §5.1](ARCHITECTURE.md#51-conditions)) |
 | `last_rescan_reason` | why the most recent recovery rescan happened, if any (informational) |
+| `volumes` | the same, drive by drive: one object for each drive or share Compass indexes, or should but cannot read or find (below) |
+
+Each object in `volumes` has these fields. A root that is a link (a
+junction, a symbolic link, a mounted folder) is listed on its own, beside the
+drive it is on:
+
+| Field | Meaning |
+| --- | --- |
+| `path` | the drive (`C:\`), the share, or the folder that is a link |
+| `state` | `ready`; `indexing` while its content is being read or checked; `unreadable` when the service cannot open the drive; `missing` when a drive named in `config.json` is not connected; `unknown` for a state newer than this version of the CLI |
+| `complete` | whether the index covers everything on it |
+| `files`, `folders` | how many of each the index holds, including those not searchable yet while it is `indexing` |
+| `metadata_pending` | `true` while only its names are known, not yet the sizes and dates |
+| `followed` | how changes are noticed: `journal` (the change journal), `watch` (watched while the service runs, and scanned every 15 minutes and at each start), or `unknown` before its first scan |
+| `denied` | how many files and folders the service was refused access to |
+| `last_caught_up_unix` | when the service last saw that it had read the change journal to its end, so `null` for a drive without one (Unix seconds) |
+| `last_update_unix` | when something read from it last went into the index, `null` after a restart until something does (Unix seconds) |
+| `last_scan_unix` | when it was last scanned in full (Unix seconds) |
 
 `compass status` also reads the version of the latest release from GitHub
 while it waits for the service, for at most 2 seconds, and when it is newer

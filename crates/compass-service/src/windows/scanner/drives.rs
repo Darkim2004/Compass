@@ -167,6 +167,7 @@ impl Scanner {
                 unit.volume.display()
             ));
             if let Ok(mut state) = self.shared.write() {
+                state.entries_dropped(&key);
                 state.await_probe(&key);
             }
             self.held.insert(key);
@@ -422,6 +423,7 @@ impl Scanner {
             .collect();
         if let Ok(mut state) = self.shared.write() {
             state.resume_unit(unit.clone(), recovery);
+            state.set_scanned(&unit.key, note.scanned_unix);
         }
         let index = self.shared.read().map_err(|_| None)?.index_cell();
         {

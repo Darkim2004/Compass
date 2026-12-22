@@ -85,6 +85,7 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
                         UnitScan {
                             complete: true,
                             conditions: Vec::new(),
+                            ..UnitScan::default()
                         },
                     )
                 })
@@ -113,6 +114,7 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
         scope: "b".into(),
         resumable: false,
         volume: None,
+        scanned_unix: None,
     };
     let mut persistence = Persistence::new(Store::in_memory().unwrap());
     let journals = scan_units(
@@ -163,11 +165,16 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
     );
     assert_eq!(state.recovery(), std::slice::from_ref(&denied));
     assert_eq!(state.status().last_full_scan_unix, full_scan);
+    let volumes = state.status().volumes;
+    let scanned_unix = volumes[0].last_scan_unix;
+    assert!(scanned_unix.is_some() && volumes[1].last_scan_unix.is_none());
+    assert_eq!(volumes[0].followed, Followed::Watch);
     drop(state);
     let saved = persistence.saved().unwrap();
     assert_eq!(saved.units["b"], kept_note);
     assert_eq!(saved.units["a"].scope, "a");
     assert!(!saved.units["a"].resumable);
+    assert_eq!(saved.units["a"].scanned_unix, scanned_unix);
     assert!(
         saved.recovery.is_empty(),
         "a watched unit's denied paths are not stored"
@@ -818,6 +825,7 @@ fn no_notes() -> UnitNotes {
                 scope: "c".into(),
                 resumable: true,
                 volume: None,
+                scanned_unix: None,
             },
         ),
         (
@@ -826,6 +834,7 @@ fn no_notes() -> UnitNotes {
                 scope: "d".into(),
                 resumable: true,
                 volume: None,
+                scanned_unix: None,
             },
         ),
     ])

@@ -45,6 +45,11 @@ fn status_prints_the_documented_fields_at_the_top_level() {
         indexing: false,
         conditions: Vec::new(),
         unopened: None,
+        volumes: vec![compass_service::VolumeStatus {
+            path: "C:/".into(),
+            state: compass_service::VolumeState::Ready,
+            ..Default::default()
+        }],
     };
     let printed: serde_json::Value =
         serde_json::from_str(&status_output(Reply::Status(status), None).unwrap()).unwrap();
@@ -64,9 +69,24 @@ fn status_prints_the_documented_fields_at_the_top_level() {
         "warnings",
         "conditions",
         "last_rescan_reason",
+        "volumes",
     ] {
         assert!(fields.contains(&field), "{field} in {fields:?}");
     }
+    let volume = serde_json::json!({
+        "path": "C:/",
+        "state": "ready",
+        "complete": false,
+        "files": 0,
+        "folders": 0,
+        "metadata_pending": false,
+        "followed": "unknown",
+        "denied": 0,
+        "last_caught_up_unix": null,
+        "last_update_unix": null,
+        "last_scan_unix": null,
+    });
+    assert_eq!(printed["volumes"], serde_json::json!([volume]));
     assert_eq!(printed["complete"], true);
     assert_eq!(printed["indexed_entries"], 2);
 }
@@ -84,6 +104,7 @@ fn a_newer_version_is_an_info_condition_that_keeps_the_status_complete() {
         indexing: false,
         conditions: Vec::new(),
         unopened: None,
+        volumes: Vec::new(),
     };
     let note = || {
         Some(Condition::info(

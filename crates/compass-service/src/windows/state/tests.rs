@@ -21,6 +21,7 @@ fn finished(complete: bool, conditions: Vec<Condition>) -> FullScan {
             UnitScan {
                 complete,
                 conditions,
+                ..UnitScan::default()
             },
         )],
         whole: true,
@@ -36,6 +37,7 @@ fn scanned(state: &mut State) {
         UnitScan {
             complete: true,
             conditions: Vec::new(),
+            ..UnitScan::default()
         },
     );
 }
@@ -194,14 +196,14 @@ fn replies_are_indexing_while_the_index_changes_on_its_own_and_not_for_a_lasting
     state.set_issue(REPLAY_ISSUE, None);
     assert!(!indexing(&state));
 
-    state.begin_full_scan();
+    state.begin_full_scan(BTreeSet::new());
     assert!(indexing(&state));
     state.finish_full_scan(denied_to(vec![denied("C:\\w\\private")]));
     let response = state.query(&SearchRequest::default()).unwrap();
     assert!(!response.complete && !response.indexing);
     assert_eq!(codes(&response.conditions), [code::SCAN_ACCESS_DENIED]);
 
-    state.publish_partial(SearchIndex::new(Vec::new()), "c:");
+    state.publish_partial(SearchIndex::new(Vec::new()), "");
     assert!(indexing(&state));
 }
 
@@ -226,7 +228,7 @@ fn completeness_is_derived_from_indexing_the_scan_and_the_conditions() {
                         let mut state = State::new(vec![entry("C:\\w\\a.txt")]);
                         state.finish_full_scan(finished(true, Vec::new()));
                         if scanning {
-                            state.begin_full_scan();
+                            state.begin_full_scan(BTreeSet::new());
                         }
                         if loading {
                             state.issues.insert(
@@ -411,6 +413,7 @@ pub(super) fn scan_of(keys: &[&str], conditions: Vec<Condition>) -> FullScan {
                 let scan = UnitScan {
                     complete: true,
                     conditions: conditions.clone(),
+                    ..UnitScan::default()
                 };
                 (key.to_string(), scan)
             })
@@ -630,7 +633,7 @@ fn a_resumed_unit_is_complete_and_one_not_yet_scanned_is_not() {
     state.set_issue(REPLAY_ISSUE, None);
     assert_eq!(due_units(&state), ["e:/"]);
     assert!(!state.complete());
-    state.begin_full_scan();
+    state.begin_full_scan(BTreeSet::new());
     state.finish_full_scan(scan_of(&["e:/"], Vec::new()));
     assert!(state.due().is_empty());
     assert_eq!(state.recovery(), [denied("C:\\w\\private")]);
@@ -753,6 +756,7 @@ fn unit_scan(key: &str, conditions: Vec<Condition>) -> (String, UnitScan) {
     let scan = UnitScan {
         complete: true,
         conditions,
+        ..UnitScan::default()
     };
     (key.to_owned(), scan)
 }

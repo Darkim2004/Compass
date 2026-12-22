@@ -17,10 +17,22 @@ None of these four call Windows APIs; they model the index and its health.
   the outcome of the last scan of each unit by its key (`UnitScan`: whether
   it was complete, and its conditions; the empty key holds what a full scan
   found that belongs to no unit, `scan.no_roots`). A resumed unit counts as
-  scanned (`resume`). `scan_in_progress`, `last_full_scan_unix` (a scan of
-  every unit) and `last_rescan_reason`;
+  scanned (`resume`). A `UnitScan` also holds what must go when the scan
+  does (issue #41): how the unit is `followed`, by the journal the scan
+  really left or by a watch (a foreground service raises no condition for the
+  second, so it cannot be told from the conditions), when it was scanned
+  (`scanned_unix`, saved with its note and so kept by a resume and by
+  parking), and when its journal was last seen read to its end
+  (`caught_up_unix`). A scan that is withheld leaves the first unknown and
+  the times empty. `scan_in_progress` and `scanning`, the units in the
+  scan, `last_full_scan_unix` (a scan of every unit) and
+  `last_rescan_reason`;
 - `last_update_unix`, the time of the last change of any kind (a scan, a
-  partial NTFS publish, or an incremental delta);
+  partial NTFS publish, or an incremental delta), and `updates`, the same by
+  unit: when the index last took in something read from it, whether or not
+  that changed a record (`note_update`, called by `commit_delta` with the
+  delta's unit). `names_only` holds the units whose names a running scan has
+  published before their metadata, until that scan ends;
 - three more maps of `Condition`s, which with the scans decide completeness
   ([§5](../../ARCHITECTURE.md#5-completeness-when-results-are-trustworthy)): `path_issues` and `path_notices` keyed by path identity (from the
   incremental scans: a path that could not be read, a name skipped by
@@ -184,6 +196,31 @@ conditions it replaces, and whose message reads "N additional warnings
 omitted". Within a severity the order of the sources is kept. `warnings`
 holds the messages of the same list, for clients that predate conditions.
 
+**`state/volumes.rs`: `State::volumes`** makes the `volumes` of a status
+(issue #41), read from the maps above and not from the reply's conditions,
+which are capped:
+
+- one row per unit, then one for each drive with an `unreadable:` condition
+  and one for each drive with `missing:` roots (several roots, one row),
+  unless a row for that drive is there already. These two have no counts, and
+  give way to the unit's own row when it arrives;
+- a unit is `unreadable` when its drive is; otherwise `indexing` while the
+  cache loads, while it is in the running scan, waits for a probe
+  (`awaiting`), has a root hidden from search (staged), or was never scanned;
+  otherwise `ready`;
+- it is `complete` when it is ready, its scan was complete and nothing
+  outstanding belongs to it (`issue_owner`, `unit_of_key`): the rule of
+  `State::complete()`, for one unit. A gap that belongs to no unit leaves the
+  index incomplete and every volume complete;
+- the counts are one pass over the index (`SearchIndex::count_under`), with
+  the hidden entries, made when a status is asked for and never kept.
+
+`caught_up_unix` is an observation of the scanner, not of the drive: after
+each drain of the journals, and after `reveal_staged`, it notes the units
+whose journal had nothing more, with the time the drain began
+(`Scanner::note_caught_up`). A staged or held unit is left out, since what
+was caught up is not served. A client shows now minus that time as an age.
+
 **`delta.rs`: `Delta`** accumulates removals, upserts, and per-path issues and
 notices in the order they were observed. The index and the store apply *all
 removals before all upserts*, so `Delta::remove` drops any earlier pending
@@ -278,8 +315,9 @@ volume's names and journal position, saved in the same transaction as the
 entries they describe, and the `Notes`. A `UnitNote` has the unit's scope
 (what `Scanner::scope_note` says; a start with another scope cannot resume
 it), whether it is resumable (followed through a journal, nothing outstanding
-that only a scan settles, `State::due`) and the volume's fingerprint as last
-verified. The fingerprint is `None` in a note saved before it was kept, which
+that only a scan settles, `State::due`), when it was last scanned in full
+(`scanned_unix`, absent in a note saved before issue #41) and the volume's
+fingerprint as last verified. The fingerprint is `None` in a note saved before it was kept, which
 keeps the checks of that time (letter, journal ID, root ID), and for a volume
 without a GUID. An index saved before notes were kept by unit has none and is
 not resumed.

@@ -220,6 +220,38 @@ fn unreachable_services_are_told_apart_by_type_not_text() {
 }
 
 #[test]
+fn a_status_of_another_version_is_read_with_what_it_says_of_its_volumes() {
+    let older = r#"{"Status":{"indexed_entries":3,"complete":true,"last_full_scan_unix":null,
+        "last_update_unix":null,"scan_in_progress":false,"warnings":[]}}"#;
+    let Reply::Status(status) = serde_json::from_str(older).unwrap() else {
+        panic!("not a status");
+    };
+    assert!(status.volumes.is_empty());
+
+    let newer = older.replace(
+        r#""warnings":[]"#,
+        r#""warnings":[],"volumes":[
+            {"path":"C:/","state":"ready","complete":true,"followed":"journal","files":2},
+            {"path":"D:/","state":"dreaming","followed":"telepathy","mood":"calm"}]"#,
+    );
+    let Reply::Status(status) = serde_json::from_str(&newer).unwrap() else {
+        panic!("not a status");
+    };
+    let read: Vec<_> = status
+        .volumes
+        .iter()
+        .map(|volume| (volume.state, volume.followed, volume.files))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (VolumeState::Ready, Followed::Journal, 2),
+            (VolumeState::Unknown, Followed::Unknown, 0)
+        ]
+    );
+}
+
+#[test]
 fn malformed_frame_order_is_rejected() {
     let mut bytes = Vec::new();
     write_frame(&mut bytes, &WireReply::SearchEnd).unwrap();

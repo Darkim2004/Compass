@@ -112,6 +112,7 @@ impl Scanner {
                 delta,
                 &mut [],
                 &self.units,
+                &unit.key,
             );
             let still: HashSet<String> = match self.shared.read() {
                 Ok(state) => state
@@ -200,6 +201,7 @@ impl Scanner {
                 delta,
                 &mut [],
                 &self.units,
+                &unit.key,
             );
         }
         self.scan_again(unsettled);

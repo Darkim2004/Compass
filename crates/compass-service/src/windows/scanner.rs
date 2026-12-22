@@ -210,6 +210,7 @@ fn unit_notes(
                 scope: scope_note(unit, units, exclusions, ntfs_enabled),
                 resumable: ntfs_enabled && journaled && !due.covers(&unit.key),
                 volume: state.fingerprint(&unit.key).cloned(),
+                scanned_unix: state.scanned_unix(&unit.key),
             };
             (unit.key.clone(), note)
         })
@@ -317,6 +318,7 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
         }
         if !journals.is_empty() && (catching_up || Instant::now() >= next_journal_poll) {
             next_journal_poll = Instant::now() + JOURNAL_POLL_INTERVAL;
+            let began = now_unix();
             let drained = scanner.drain_journals(&mut journals);
             // A buffer cut short by the stop changed the live tree uncommitted: save nothing after it.
             if scanner.stopping() {
@@ -326,6 +328,7 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
                 Ok(more) => {
                     catching_up = more;
                     scanner.reveal_staged(&mut journals);
+                    scanner.note_caught_up(began);
                     if !more {
                         scanner.settle_replay();
                     }
@@ -346,6 +349,7 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
                         }
                     }
                     scanner.reveal_staged(&mut journals);
+                    scanner.note_caught_up(began);
                     if let Some(plan) = rescan {
                         let reason = reasons.join("; ");
                         match scanner.rescan_failed(plan, reason, std::mem::take(&mut journals)) {

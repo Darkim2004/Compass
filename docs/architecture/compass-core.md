@@ -247,6 +247,13 @@ table's buckets from its capacity, which hashbrown lowers when removals leave
 tombstones while the buckets stay allocated: after removals they undercount,
 so they are not fit to tune churn by.
 
+`count_under(roots)` counts the files and folders under each of some paths in
+one pass, for the status's volumes (issue #41): an entry counts for the
+innermost path that holds it, and hidden entries count. It walks each node's
+parents only up to a node already placed, as a removal does (`inherited`,
+which both share), so it costs the same for one path or many: about 7 ms for
+1.8 million records ([measurements](../BENCHMARKS.md#counting-the-index-by-drive-for-a-status-2026-12-22)).
+
 `active_entries` builds each record (`Entry`) on demand; `Store::save_entries`
 accepts that iterator directly, `Store::save_index` compares the stored rows
 with the index in place, and `Store::load_index` streams rows into an index,

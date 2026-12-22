@@ -160,6 +160,7 @@ impl Scanner {
                     delta,
                     std::slice::from_mut(journal),
                     &self.units,
+                    &unit.key,
                 );
                 pending[at] = moved;
             }
@@ -191,6 +192,16 @@ impl Scanner {
             self.settle_replay();
         }
         Ok(more)
+    }
+
+    pub(super) fn note_caught_up(&self, began: i64) {
+        let served = self
+            .caught_up
+            .iter()
+            .filter(|key| !self.staged.contains_key(*key) && !self.held.contains(*key));
+        if let Ok(mut state) = self.shared.write() {
+            state.note_caught_up(served, began);
+        }
     }
 
     pub(super) fn settle_replay(&self) {
