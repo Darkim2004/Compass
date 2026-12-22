@@ -118,7 +118,7 @@ try {
   await p.eval(`void (window.__logo = document.querySelector('[data-logo]'))`)
 
   await click('button[aria-label=Settings]')
-  s = await wait((x) => x.title === 'Settings' && x.categories.length === 3, 'the main settings page')
+  s = await wait((x) => x.title === 'Settings' && x.categories.length === 4, 'the main settings page')
   check(!s.input, 'settings replace the search bar')
   let m = await motion()
   check(m.sameLogo && m.still, 'opening Settings keeps the mark and the surface still', m)

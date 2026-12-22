@@ -210,8 +210,7 @@ nothing to act on (no row selected, or rows that do not match the text yet).
 While an update is ready to install or available, a grey update button
 appears beside the gear and opens Settings on its Updates page
 ([Updates](#updates)). The footer does not report the state of the index:
-nothing in the window says that
-results may be incomplete or that the service is still scanning. While
+[Index status](#index-status) in Settings does. While
 results are incomplete, the search is repeated while the bar is visible
 (every second at first, then less often if the answer does not change), so
 the rows complete without retyping. Opening the bar again with the old text
@@ -227,7 +226,8 @@ does not bypass it. The Open key
 (Enter by default) retries at once and the button shows it; the
 arrows and the mouse do nothing there. The window shows the bar first and
 the message after 200 ms, so a service that answers at once never flashes
-it. While the bar is visible the service is tried again every second, and
+it. While the bar is visible the service is tried again every second, the
+needle of the compass mark turning meanwhile (not with reduced motion), and
 the results return without retyping once it answers. The gear at the bottom
 left of the message opens Settings, which work without the service; the
 update button sits beside it while an update is ready or available.
@@ -272,7 +272,7 @@ login, hidden in the tray, unless `autostart` is `false`.
 
 The gear in the footer (or on the "Search unavailable" message), or Ctrl+,
 from the search, opens Settings in the window, at the size of the results.
-Its first page lists three categories; Up / Down and Enter, or a click, open
+Its first page lists four categories; Up / Down and Enter, or a click, open
 one:
 
 - **General**: the hotkey, the keys of Open, Open folder and Copy path, the
@@ -280,9 +280,11 @@ one:
 - **Search & history**: results per search, typo tolerance, words in any
   order, currency conversion, whether to remember what you open, and Clear
   history.
+- **Index status**: what is indexed and what cannot be read, drive by drive
+  ([below](#index-status)).
 - **Updates & about**: automatic update checks, the Updates button (Check
-  now, then Install and restart), the version, whether the search service
-  answers, and links that open the settings file and the log folder.
+  now, then Install and restart), the version, and a link that opens the
+  settings file.
 
 Esc or the back arrow goes up one level, and from the first page back to the
 search, with its text and results as they were. A page's changes are saved
@@ -403,13 +405,54 @@ keep the keys in effect. A deleted file is written again, with the
 settings in effect, when Settings next opens or saves or when you choose
 "Open settings file".
 
+### Index status
+
+The page opens with a sentence on the whole index and the number of files
+and folders in it:
+
+- **Everything is indexed**;
+- **Indexing** and the drive (or how many): files that are not indexed yet are
+  missing from the results. On an NTFS drive the names can be searched first,
+  while sizes and dates are still being read;
+- **Some files may be missing**, and which drives to look at;
+- **Search unavailable**, when the service cannot be reached.
+
+The bar shows how the files and folders are spread over the drives. Yellow is
+what cannot be read: a thin slice at the end of a drive when some of it is
+missing, the whole part when the drive cannot be read or is not connected. A
+drive being indexed has a light moving over it, and an empty outline is a
+drive Compass does not index, such as the one Google Drive creates (only your
+own account can open it). Drives with few files are drawn wide enough to be
+clicked, so their width is not to scale.
+
+Choose a drive in the bar or under it (the arrow keys move along the names)
+to see its details: the file system, whether all names, and all sizes and
+dates, are in the index, how its changes are followed, when something on it
+last changed in the index, and when it was last scanned in full. Below are
+its problems, if any; one that has an arrow opens to list the paths. Problems
+that belong to no drive, such as an index that cannot be saved, are in a box
+of their own.
+
+While a drive is being indexed, or the service cannot be reached, the page
+asks the service again every 2 seconds; **Pause refresh** stops that until you
+resume it or leave the page. Otherwise it shows the state at the moment you
+opened it. **Copy details** copies everything on the page as text, paths
+included, to paste into an issue (read it first: folder names can be
+private), and **Open log folder** opens the launcher's log.
+
+The page needs a service of the same version to show the drives: an older one
+gives only the total. `compass status` prints the same information
+([CLI reference](CLI.md#checking-index-status)).
+
+### The launcher's files
+
 The launcher keeps a log in `%LOCALAPPDATA%\Compass\logs\compass-ui.log`
 (about 1 MiB, with one older copy as `compass-ui.log.1`): its start, the
 notifications it showed, when the service stopped or started answering,
 actions that failed, with their paths, and start problems with no place in
 the window (the window's edges not locked, an invalid DevTools port). It
-never records what you type. If "Open log folder" cannot open it, the page
-says why under the links, until you leave it.
+never records what you type. If "Open log folder" (on Index status) cannot
+open it, the page says why under the links, until you leave it.
 
 The launcher's history is two separate files in `%LOCALAPPDATA%\Compass`.
 `ui-history.json` keeps the values you used with `:type`, `:kind` and `:in`,

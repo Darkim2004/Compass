@@ -7,16 +7,15 @@ import {
   TITLES,
   categoryError,
   clearFeedback,
-  logsFeedback,
   rowFeedback,
   updateControl,
 } from '../settings'
 import type { KeyField, Page, SettingsEvent, SettingsState, SubPage } from '../settings'
-import type { ServiceState } from '../search'
 import type { Theme } from '../types'
-import { FeedbackLines, HotkeyField, LinkButton, Segmented, SettingRow, Stepper, Switch, TextButton } from './controls'
+import { HotkeyField, LinkButton, Segmented, SettingRow, Stepper, Switch, TextButton } from './controls'
 import { Icon } from './icons'
 import type { IconName } from './icons'
+import { INDEX_HEADLINE, IndexScreen } from './IndexScreen'
 import { LogoPlace } from './Logo'
 import { Notices } from './Notices'
 
@@ -25,7 +24,8 @@ type Send = (event: SettingsEvent) => void
 const CATEGORY: Readonly<Record<SubPage, { icon: IconName; summary: string }>> = {
   general: { icon: 'sliders', summary: 'Hotkey, shortcuts, theme, decorations, start at login' },
   search: { icon: 'search', summary: 'Results, typo tolerance, currency, history' },
-  updates: { icon: 'refresh', summary: 'Automatic checks, version, service' },
+  index: { icon: 'hardDrive', summary: 'Files and folders by drive, problems, service' },
+  updates: { icon: 'refresh', summary: 'Automatic checks, version' },
 }
 
 const THEMES: ReadonlyArray<{ value: Theme; label: string }> = [
@@ -33,12 +33,6 @@ const THEMES: ReadonlyArray<{ value: Theme; label: string }> = [
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
 ]
-
-const SERVICE: Readonly<Record<ServiceState, string>> = {
-  ok: 'Running',
-  down: 'Not reachable',
-  unknown: 'Not checked yet',
-}
 
 export const CATEGORY_ID = (page: SubPage) => `settings-${page}`
 
@@ -287,7 +281,7 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
   )
 }
 
-function UpdatesPage({ state, send, service }: { state: SettingsState; send: Send; service: ServiceState }) {
+function UpdatesPage({ state, send }: { state: SettingsState; send: Send }) {
   const view = state.view
   if (view === null) return null
   const control = updateControl(state)
@@ -320,15 +314,8 @@ function UpdatesPage({ state, send, service }: { state: SettingsState; send: Sen
       <SettingRow id="version" label="Version">
         <span className="text-[13px] text-muted tabular-nums select-text">{view.version}</span>
       </SettingRow>
-      <SettingRow id="service" label="Search service">
-        <span className="text-[13px] text-muted">{SERVICE[service]}</span>
-      </SettingRow>
       <div className="flex gap-4 px-5 pt-3">
         <LinkButton onClick={() => send({ type: 'openFile' })}>Open settings file</LinkButton>
-        <LinkButton onClick={() => send({ type: 'openLogs' })}>Open log folder</LinkButton>
-      </div>
-      <div className="flex flex-col px-5 pt-1">
-        <FeedbackLines feedback={logsFeedback(state)} />
       </div>
     </>
   )
@@ -344,21 +331,17 @@ function useFocusOnEnter(state: SettingsState) {
       document.getElementById(CATEGORY_ID(CATEGORIES[state.selected]))?.focus({ preventScroll: true })
       return
     }
+    if (state.page === 'index') {
+      document.getElementById(INDEX_HEADLINE)?.focus({ preventScroll: true })
+      return
+    }
     const first = element.querySelector<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input')
     first?.focus({ preventScroll: true })
   }, [state.signals.entered, ready])
   return body
 }
 
-export function SettingsBody({
-  state,
-  send,
-  service,
-}: {
-  state: SettingsState
-  send: Send
-  service: ServiceState
-}) {
+export function SettingsBody({ state, send }: { state: SettingsState; send: Send }) {
   const body = useFocusOnEnter(state)
   const page = state.page
   if (page === null) return null
@@ -374,18 +357,20 @@ export function SettingsBody({
     >
       <Notices notices={notices} />
       {page === 'main' && <MainPage state={state} send={send} />}
-      {page !== 'main' && <div className="flex flex-col py-1">{pageBody(page, state, send, service)}</div>}
+      {page !== 'main' && <div className="flex flex-col py-1">{pageBody(page, state, send)}</div>}
     </div>
   )
 }
 
-function pageBody(page: SubPage, state: SettingsState, send: Send, service: ServiceState) {
+function pageBody(page: SubPage, state: SettingsState, send: Send) {
   switch (page) {
     case 'general':
       return <GeneralPage state={state} send={send} />
     case 'search':
       return <SearchPage state={state} send={send} />
+    case 'index':
+      return <IndexScreen state={state} send={send} />
     case 'updates':
-      return <UpdatesPage state={state} send={send} service={service} />
+      return <UpdatesPage state={state} send={send} />
   }
 }

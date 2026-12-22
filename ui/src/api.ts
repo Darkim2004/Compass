@@ -3,8 +3,10 @@ import { listen } from '@tauri-apps/api/event'
 import type {
   Appearance,
   CheckOutcome,
+  DriveName,
   Edit,
   Field,
+  IndexStatus,
   ParseView,
   RecordAnswer,
   RecordedHotkey,
@@ -71,6 +73,14 @@ export function probe(seq: number): Promise<void> {
 
 export function setView(view: WindowView): void {
   send('set_view', { view })
+}
+
+export function indexStatus(): Promise<IndexStatus> {
+  return call<IndexStatus>('index_status')
+}
+
+export function driveNames(paths: string[]): Promise<DriveName[]> {
+  return call<DriveName[]>('drive_names', { paths })
 }
 
 export function openSettingsFile(): void {

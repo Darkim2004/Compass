@@ -1,10 +1,6 @@
-import { connect, check, finish, settled, until, ROOT, TEST as T, FIXTURE, SHOW_WITHIN } from './lib.mjs'
-import { readFileSync, writeFileSync, openSync } from 'node:fs'
-import { spawn } from 'node:child_process'
-import { join } from 'node:path'
+import { connect, check, finish, settled, sleep, startHost, stopHost, until, PIPE, SHOW_WITHIN } from './lib.mjs'
 import net from 'node:net'
 
-const PIPE = '\\\\.\\pipe\\Compass.UiTest'
 const BAR = 56
 const ALERT = 272
 const p = await connect()
@@ -16,10 +12,7 @@ await p.set('')
 let s = await p.set('q3 report')
 console.log('     host state at start:', s.status)
 
-try {
-  process.kill(Number(readFileSync(`${T}\\host.pid`, 'utf8').trim()))
-} catch {
-}
+stopHost()
 let started = Date.now()
 await p.type('s')
 s = await p.until((x) => x.view === 'alert', 'the fatal screen', 5000)
@@ -30,6 +23,14 @@ check(
   { s, m },
 )
 check(/isn't running/.test(m.alert ?? ''), 'it says the service cannot be reached', m.alert)
+const needle = () => p.eval(`getComputedStyle(document.querySelector('.compass-needle')).rotate`)
+const turns = []
+for (let at = 0; at < 12; at++) {
+  turns.push(await needle())
+  await sleep(100)
+}
+const reduced = await p.eval(`matchMedia('(prefers-reduced-motion: reduce)').matches`)
+check(new Set(turns).size > (reduced ? 0 : 3), `the needle of the mark ${reduced ? 'is still (reduced motion)' : 'turns'}`, turns)
 
 await p.set('notepad')
 s = await p.until((x) => !x.pending && x.status === 'not_running', 'an application query', 5000)
@@ -76,18 +77,14 @@ await new Promise((resolve) => silent.close(resolve))
 console.log('     silent server closed')
 
 await p.set('q3 report')
-const host = spawn(join(ROOT, 'target', 'release', 'compass-service.exe'), ['--foreground'], {
-  env: { ...process.env, COMPASS_DATA_DIR: `${T}\\data`, COMPASS_ROOTS: FIXTURE, COMPASS_PIPE_NAME: PIPE },
-  detached: true,
-  stdio: ['ignore', openSync(`${T}\\host-out.log`, 'a'), openSync(`${T}\\host-err.log`, 'a')],
-})
-host.unref()
-writeFileSync(`${T}\\host.pid`, String(host.pid))
+startHost()
 started = Date.now()
 s = await p.until((x) => x.view === 'results' && x.status === 'ok' && x.rows.length > 0, 'recovery', 15000)
 check(true, `rows are back ${Date.now() - started} ms after the host restarted, without typing`)
 check(s.selected === 0, 'after a failure the first row is selected', s.selected)
 check((await screen()).alert === null, 'and the fatal screen is gone')
+const home = await settled(needle, (rotate) => rotate === 'none' || parseFloat(rotate) % 360 === 0)
+check(home === 'none' || parseFloat(home) % 360 === 0, 'the needle is back where it is drawn', home)
 p.close()
 finish()
 setTimeout(() => process.exit(), 200)

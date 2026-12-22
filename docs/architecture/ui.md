@@ -104,7 +104,7 @@ a small store runs what it asks for, and the components only draw.
     search runs as typed, and the Open key opens the selected row. A text
     ending in `=` with an answer plans `nothing` (a `calculation(view)`): no
     search, the bar-height window, and the Open key emits `copyAnswer` with
-    a fresh `actionEpoch`; `store.ts` calls the `copy_answer` command and
+    a fresh `actionEpoch`; `store.ts` calls the `copy_text` command and
     dispatches `copied` or `actionFailed` with that epoch. The copies run one
     at a time, in the order of their effects (a `createSerial` of their own,
     not the settings' one), and a queued copy whose epoch is no longer the
@@ -188,11 +188,12 @@ a small store runs what it asks for, and the components only draw.
   `search.ts` and alike in kind: `stepSettings(state, event)` returns the new
   state and effects, with no React, Tauri or DOM import, and
   `scripts/check-settings.ts` drives it through 51 scenarios under plain
-  Node. It holds no draft: Rust does ([the editor](compass-ui.md#rust-modules)),
+  Node. It holds the state of the Index status page (`index`, below), which
+  is a machine of its own. It holds no draft: Rust does ([the editor](compass-ui.md#rust-modules)),
   so ordering is decided natively, and the page draws the `SettingsView`
   each command returns.
   - State: the `page` (`null` while closed, then `main`, `general`,
-    `search` or `updates`), the `direction` of the last move (`forward` or
+    `search`, `index` or `updates`), the `direction` of the last move (`forward` or
     `back`) and `entered` (a counter raised by every page change, the key of
     the page's element and the signal that moves the focus), the `request`
     (the count of `open`s sent, the last being the one the page waits for), the `session` and
@@ -214,11 +215,12 @@ a small store runs what it asks for, and the components only draw.
     `recordKey`, `key`, `resetKey`, `hidden`, `updates`
     (a snapshot), `clearHistory` (with the page's clock, `now`),
     `confirmExpired`, `cleared`, `checkUpdates`, `checked`, `install`,
-    `installed`, `openFile`, `openLogs` and `logsFailed`. Effects: `open`
+    `installed`, `openFile`, `openLogs`, `logsFailed` and `index` (an event
+    of the Index status page). Effects: `open`
     (with its `request`, which its answer carries back; it also asks
     `updateStatus`), `edit`, `commit`, `close`, `record`, `setHotkey`,
     `taken`, `refreshView`, `startConfirm`, `clearHistory`, `checkUpdates`,
-    `install`, `updateStatus`, `openFile` and `openLogs`. Every effect that has a
+    `install`, `updateStatus`, `openFile`, `openLogs` and `index`. Every effect that has a
     session carries the one the page holds.
   - Sessions and revisions: a `view` is taken only if its session is the
     page's and its revision is above the one drawn, so a view that arrives
@@ -401,6 +403,9 @@ a small store runs what it asks for, and the components only draw.
     (issue #204) in the real window; it needs a launcher started with
     `COMPASS_UI_TODAY` inside the season ([the development
     guide](../../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)).
+  - `scripts/window/index-status.mjs` checks the Index status page (issue
+    #70) in the real window: the page, its count and facts, Esc, and the
+    service stopped and back.
 - `store.ts` holds both states, runs the effects of both machines through
   `api.ts` and owns the retry timer (armed with `retryDelay`, 1 to 30 s), the
   settle timer (armed once per parse that leaves a draft with a problem) and
@@ -509,10 +514,42 @@ a small store runs what it asks for, and the components only draw.
   the fatal screen's are not focus stops, as before. The search bar that
   comes back is mounted anew, and its results enter as a page does, from
   the left (`page-back`); the mark and the surface are not remounted.
+- `indexPage.ts` is the Index status page's machine (issue #70), pure like the
+  two above and driven with the texts and the needle below by
+  `scripts/check-index.ts` under plain Node. `stepSettings` sends it `enter`
+  and `leave` whenever the page becomes or stops being `index`, whatever the
+  event was, and carries its other events and its effects.
+  - One question is in flight at a time, across visits: `asking` holds its id
+    and whether its answer is still `wanted`. Leaving the page and Pause clear
+    that bit; the answer that comes anyway is dropped and only then, if the
+    page is open and not paused, is the next one asked. So a page opened and
+    closed many times never queues requests on a slow service.
+  - After an answer that is indexing, down or failed, one wait of 2 s
+    (`REFRESH_MS`) with an id asks again; a settled index is asked once per
+    visit. Whatever is shown, chosen, opened or paused is forgotten on
+    leaving.
+  - Names and file systems (`drive_names`) are asked only when the set of
+    drives and their states changes, never for a drive that is missing or a
+    share; the old names stay until the new ones come, and an answer counts
+    only for its visit and its set.
+  - A `failed` answer keeps the last good one on the page, under the error; a
+    service that is `down` clears it.
+- `indexStatus.ts` turns an answer into what is shown, with the time passed in:
+  the headline (down, then failed, indexing, incomplete, complete), the bar's
+  segments, the facts of a drive, the problems grouped by code, and the text
+  that Copy details copies. A known code has words of its own (`WORDS`) and
+  an unknown one shows its message, each message on its own. Numbers and
+  dates are in British English, like the rest of the window's text. The
+  segments fill 640 px exactly: each is at least 26 px, or an equal share
+  when so many do not fit, and the rest is shared by count.
+- `needle.ts` moves the needle of the mark, with the clock and the random
+  numbers passed in ([motion](#motion)).
 - Components (`components/`): `Logo` (`Logo.tsx`) is the compass mark: an
   inlined SVG following the muted text colour, 24 px, absolutely positioned
   at the top left of the slot that holds the bar (`pointer-events-none`,
-  `aria-hidden`). `LogoPlace` is the empty 24 px span that `SearchBar` and
+  `aria-hidden`). The needle's two halves are one group (`compass-needle`),
+  which turns while `App` says it is `seeking`: the fatal screen is shown,
+  Settings is closed and the window is visible. `LogoPlace` is the empty 24 px span that `SearchBar` and
   `SettingsHeader` leave for it, so their layouts are as they were with the
   icon inside them. `App` draws `Logo` once, after the bar's slot whichever
   bar is in it, so React keeps its node when the view changes.
@@ -607,8 +644,8 @@ a small store runs what it asks for, and the components only draw.
   whole, so all three actions and a red keycap stay visible, checked by
   `ui/scripts/window/keys.mjs`), and beside the gear the update button while an update
   is ready or available, and nothing else: no warning and no
-  note (user decision, issue #21), so nothing in the window says that the
-  index is incomplete or still indexing until the Details view (#70). The
+  note (user decision, issue #21): the state of the index is said on
+  Settings' Index status page only (user decision 2026-12-22, issue #70). The
   gear (`GearButton`, named "Settings") opens the settings view. The update
   button (`UpdateButton`, user decision 2026-12-12, which adds it to "the gear
   and the three actions only") is 28 px like the gear, grey, a Lucide
@@ -716,11 +753,35 @@ a small store runs what it asks for, and the components only draw.
     has Results per search (1 to 200), Typo tolerance, Words in any order,
     Currency conversion (issue #206), Remember what you open and a Clear
     history button (its summary: "Results, typo tolerance, currency,
-    history"); Updates & about has the automatic
-    checks, the Updates row, the version, whether the search service answers
-    (the search machine's `service`: Running, Not reachable or Not checked
-    yet; no probe of its own) and two links that open the settings file and
-    the log folder, with the failure of the log folder's under them.
+    history"); Index status is a page of its own kind (below); Updates & about
+    has the automatic checks, the Updates row, the version and a link that
+    opens the settings file.
+  - Index status (`IndexScreen.tsx`, issue #70; user decisions 2026-12-22) is
+    640 px wide and has no setting. At the top the headline and a line under
+    it, with the number of files and folders on the right, 40 px, in a block
+    whose height does not change when the answer comes. Then the bar, 26 px,
+    a segment per volume in four greys, 2 px apart, with a 3 px marker under
+    the chosen one; the names of the volumes; a box with the facts of the
+    chosen one in two columns and its problems, each opening in place on its
+    paths; a second box for the problems of no volume; and a row with Copy
+    details, Pause refresh (only while the page refreshes itself), Open log
+    folder and whether the service answers, what came of the links under it.
+    - Yellow (`--index-unread`) means only what cannot be read, and always
+      comes with a warning icon and a word: a slice of 7 px at the end of a
+      volume that is ready but incomplete, the whole segment of one that is
+      unreadable or missing. A volume that is not indexed on purpose is an
+      outline. The greys and the yellow are at least 3:1 on the surface in
+      both themes.
+    - A drive has the letter and its label; only one that is not indexed on
+      purpose has its icon, Windows' own (Google Drive's), from the icon
+      protocol. The path of a share or a link is cut in the names and given
+      whole in the box.
+    - The names are a `tablist` (one stop; the arrows, Home and End choose
+      and focus); the segments are `aria-hidden` and a click on one focuses
+      its tab. Focus starts on the headline, and moves to Copy details if
+      Pause refresh goes while focused, and to the chosen volume, or the
+      headline, if a focused volume goes. A `role="status"` line says the
+      headline when it changes.
   - The Clear history button is `TextButton` with `tone="danger"` (a red
     box: `--error-surface` fill, `--error-border`, the error text colour,
     `--error-surface-strong` on hover), dimmed while history is off. The
@@ -767,7 +828,7 @@ a small store runs what it asks for, and the components only draw.
     `LinkButton` (12 px, muted, underlined on
     hover). Every focusable control shows a 2 px outline in `--selection-edge`
     with `:focus-visible`. `FeedbackLines` draws the feedback of a row (and
-    the log folder's, under the links), `ProgressBar` the download's bar and
+    that of Index status' links, under them), `ProgressBar` the download's bar and
     `Spinner` the 14 px ring.
 - Icons. `icons/` resolves a row's icon from the file name (`index.ts`): exact
   name, then extension (the longest compound first), then, for folders, the
@@ -922,7 +983,25 @@ a small store runs what it asks for, and the components only draw.
     percent over 150 ms ease-out (`width`), and when the size is unknown its
     30 % fill sweeps across the track in 1200 ms (`progress-sweep`, ease in
     and out, endless).
-  - Reduced motion: the pages only fade (`fade-in`), the gear, the back
+  - The needle of the mark, on the fatal screen, turns at random for as long as
+    the screen is up (issue #70): each turn is 50 to 420 degrees either way in
+    0.6 to 2.2 s, a third of them followed by a short rest, one timer at a
+    time. Once the service answers, or Settings covers the screen, it goes
+    back to where it is drawn, by the short way, in 700 ms. A transition on
+    `rotate` with its duration set for each turn, not a keyframe, since it can
+    be called back half way.
+  - Index status: the bar and its marker uncover from the left once
+    (`uncover`, a `clip-path`, 500 ms), when the first answer comes; the
+    marker goes to the volume chosen in 150 ms; a volume being indexed has a
+    faint light crossing it every 2.4 s, linear, for as long as it is being
+    indexed (`sheen`).
+  - The needle and the light last more than 5 s with no control of their own to
+    stop them, which WCAG 2.2.2 asks for. That is a user decision
+    (2026-12-22): reduced motion stops both, at once even if it is switched on
+    meanwhile. Pause refresh stops the questions, not the light.
+  - Reduced motion: the needle stays where it is drawn, the bar of Index status
+    fades in, its marker jumps and its light is not drawn; the pages only fade
+    (`fade-in`), the gear, the back
     arrow and the update arrow do not move, and the thumb and the pill jump; the progress width does not
     animate, and the spinner and the unknown-size bar do not move but pulse
     in opacity only (`pulse`, 1200 ms, to 35 %); the bulbs do not play and
@@ -1093,10 +1172,10 @@ a small store runs what it asks for, and the components only draw.
    screen again after the gate if the service is still down, so a service
    that answers never flashes it.
 
-The window does not report that the index is incomplete or still being built:
+The search does not report that the index is incomplete or still being built:
 the footer no longer shows the reply's warnings (an incomplete reply can also
 mean a lasting access, watcher or persistence problem, not only a scan under
-way), and the conditions the reply carries ([§5.1](../ARCHITECTURE.md#51-conditions)) are not shown until the
-Details view (issue #70).
+way), and the conditions the reply carries ([§5.1](../ARCHITECTURE.md#51-conditions)) are not shown.
+Settings' Index status page asks for a status of its own and shows them there.
 
 The Rust side is [compass-ui.md](compass-ui.md). Back to the overview: [ARCHITECTURE.md](../ARCHITECTURE.md)

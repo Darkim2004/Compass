@@ -7,7 +7,7 @@ import { Icon } from './icons'
 import type { IconName } from './icons'
 import { Keycap } from './Keycap'
 
-const FOCUS_RING = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--selection-edge)'
+export const FOCUS_RING = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--selection-edge)'
 
 const TONES: Readonly<Record<Tone, { icon: IconName; text: string; mark: string }>> = {
   success: { icon: 'circleCheck', text: 'text-text', mark: 'text-muted' },
@@ -383,9 +383,10 @@ export function TextButton({
   )
 }
 
-export function LinkButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+export function LinkButton({ children, onClick, id }: { children: ReactNode; onClick: () => void; id?: string }) {
   return (
     <button
+      id={id}
       type="button"
       onClick={onClick}
       className={`squircle text-[12px] text-muted underline-offset-2 [--r:4px] hover:text-text hover:underline ${FOCUS_RING}`}

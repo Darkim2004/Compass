@@ -18,6 +18,7 @@ import {
   type SettingsEvent,
   type SettingsState,
 } from './settings'
+import type { IndexEffect, IndexEvent } from './indexPage.ts'
 import type { WindowView } from './types'
 
 let state = initialState()
@@ -27,6 +28,7 @@ const settingsListeners = new Set<() => void>()
 let retryTimer: number | undefined
 let settleTimer: number | undefined
 let gateTimer: number | undefined
+let indexTimer: number | undefined
 let settleView: SearchState['view'] = null
 let sentView: WindowView | null = null
 const copiesInOrder = createSerial()
@@ -244,6 +246,9 @@ function runSettings(effect: SettingsEffect): void {
     case 'updateStatus':
       askUpdateStatus()
       return
+    case 'index':
+      runIndex(effect.effect)
+      return
     case 'openFile':
       api.openSettingsFile()
       return
@@ -255,6 +260,44 @@ function runSettings(effect: SettingsEffect): void {
       return
     }
   }
+}
+
+function runIndex(effect: IndexEffect): void {
+  switch (effect.type) {
+    case 'ask': {
+      const { id } = effect
+      api
+        .indexStatus()
+        .catch((error: unknown) => ({ state: 'failed' as const, message: api.errorMessage(error) }))
+        .then((answer) => dispatchIndex({ type: 'answered', id, answer, now: Math.floor(Date.now() / 1000) }))
+      return
+    }
+    case 'wait': {
+      const { id } = effect
+      window.clearTimeout(indexTimer)
+      indexTimer = window.setTimeout(() => dispatchIndex({ type: 'due', id }), effect.ms)
+      return
+    }
+    case 'name': {
+      const { visit, drives } = effect
+      api
+        .driveNames(effect.paths)
+        .then((names) => dispatchIndex({ type: 'named', visit, drives, names }))
+        .catch(api.warnOnce)
+      return
+    }
+    case 'copy': {
+      const { id } = effect
+      copiesInOrder(() => api.copyText(effect.text))
+        .then(() => dispatchIndex({ type: 'copied', id, error: null }))
+        .catch((error: unknown) => dispatchIndex({ type: 'copied', id, error: api.errorMessage(error) }))
+      return
+    }
+  }
+}
+
+function dispatchIndex(event: IndexEvent): void {
+  dispatchSettings({ type: 'index', event })
 }
 
 function askUpdateStatus(): void {

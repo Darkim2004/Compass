@@ -161,8 +161,8 @@ narrowest scope, with a comment saying why the lint is wrong there.
   `foo.rs` keeps its tests in `foo/tests.rs`, and `lib.rs`, `main.rs` and
   `mod.rs` in `tests.rs` beside them. Tests that use only a crate's public API
   go in its `tests/` directory. Shared fixtures are in the
-  `test_support.rs` modules. Page logic is tested through `check-search.ts`
-  and `check-icons.ts`.
+  `test_support.rs` modules. Page logic is tested through `check-search.ts`,
+  `check-settings.ts`, `check-index.ts` and `check-icons.ts`.
 - **Test behaviour, not structure.** Assert on results, state and replies, not
   on private fields or call sequences, so refactoring does not break tests.
 - **Cover the edges:** empty input, Unicode and case-folding, very long paths,

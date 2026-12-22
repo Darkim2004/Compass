@@ -1,3 +1,5 @@
+import { initialIndexPage, stepIndex } from './indexPage.ts'
+import type { IndexEffect, IndexEvent, IndexPage } from './indexPage.ts'
 import type {
   CheckOutcome,
   Edit,
@@ -10,15 +12,16 @@ import type {
   WindowKeys,
 } from './types'
 
-export type Page = 'main' | 'general' | 'search' | 'updates'
+export type Page = 'main' | 'general' | 'search' | 'index' | 'updates'
 export type SubPage = Exclude<Page, 'main'>
 
-export const CATEGORIES: readonly SubPage[] = ['general', 'search', 'updates']
+export const CATEGORIES: readonly SubPage[] = ['general', 'search', 'index', 'updates']
 
 export const TITLES: Readonly<Record<Page, string>> = {
   main: 'Settings',
   general: 'General',
   search: 'Search & history',
+  index: 'Index status',
   updates: 'Updates & about',
 }
 
@@ -79,6 +82,7 @@ export interface SettingsState {
   readonly cleared: ActionState | null
   readonly confirm: { readonly until: number } | null
   readonly logs: { readonly visit: number; readonly message: string } | null
+  readonly index: IndexPage
   readonly failure: string | null
   readonly signals: { readonly closed: number; readonly entered: number }
 }
@@ -117,6 +121,7 @@ export type SettingsEvent =
   | { type: 'openFile' }
   | { type: 'openLogs' }
   | { type: 'logsFailed'; visit: number; message: string }
+  | { type: 'index'; event: IndexEvent }
 
 export type SettingsEffect =
   | { type: 'open'; request: number }
@@ -134,6 +139,7 @@ export type SettingsEffect =
   | { type: 'updateStatus' }
   | { type: 'openFile' }
   | { type: 'openLogs'; visit: number }
+  | { type: 'index'; effect: IndexEffect }
 
 export interface SettingsStep {
   state: SettingsState
@@ -162,6 +168,7 @@ export function initialSettings(): SettingsState {
     cleared: null,
     confirm: null,
     logs: null,
+    index: initialIndexPage(),
     failure: null,
     signals: { closed: 0, entered: 0 },
   }
@@ -190,6 +197,22 @@ const INERT_WHILE_INSTALLING: ReadonlySet<SettingsEvent['type']> = new Set<Setti
 ])
 
 export function stepSettings(state: SettingsState, event: SettingsEvent): SettingsStep {
+  const next = stepIn(state, event)
+  const onIndex = next.state.page === 'index'
+  if (onIndex === (state.page === 'index')) return next
+  const turned = indexStep(next.state, { type: onIndex ? 'enter' : 'leave' })
+  return { state: turned.state, effects: [...next.effects, ...turned.effects] }
+}
+
+function indexStep(state: SettingsState, event: IndexEvent): SettingsStep {
+  const next = stepIndex(state.index, event)
+  return {
+    state: next.state === state.index ? state : { ...state, index: next.state },
+    effects: next.effects.map((effect) => ({ type: 'index', effect })),
+  }
+}
+
+function stepIn(state: SettingsState, event: SettingsEvent): SettingsStep {
   if (installing(state) && INERT_WHILE_INSTALLING.has(event.type)) return just(state)
   switch (event.type) {
     case 'open': {
@@ -229,7 +252,7 @@ export function stepSettings(state: SettingsState, event: SettingsEvent): Settin
       return just({ ...state, selected: event.index })
     case 'activate':
       if (state.page !== 'main') return just(state)
-      return stepSettings(state, { type: 'navigate', page: CATEGORIES[state.selected] })
+      return stepIn(state, { type: 'navigate', page: CATEGORIES[state.selected] })
     case 'edit':
       return withSession(state, (session) => [{ type: 'edit', session, edit: event.edit }])
     case 'record': {
@@ -342,6 +365,8 @@ export function stepSettings(state: SettingsState, event: SettingsEvent): Settin
     case 'logsFailed':
       if (state.page === null || event.visit !== state.entered) return just(state)
       return just({ ...state, logs: { visit: event.visit, message: event.message } })
+    case 'index':
+      return indexStep(state, event.event)
   }
 }
 
@@ -409,7 +434,7 @@ function received(state: SettingsState, view: SettingsView): SettingsStep {
 
 function back(state: SettingsState): SettingsStep {
   if (state.page === null) return just(state)
-  if (state.recording !== 'off') return stepSettings(state, { type: 'record', on: false })
+  if (state.recording !== 'off') return stepIn(state, { type: 'record', on: false })
   if (state.recordingKey !== null) return just({ ...state, recordingKey: null })
   if (state.page === 'main') {
     const closed: SettingsState = {
@@ -465,6 +490,7 @@ function takenKey(state: SettingsState, field: Field): WindowKey | null {
 const PAGE_FIELDS: Readonly<Record<SubPage, readonly Field[]>> = {
   general: ['hotkey', 'theme', 'seasonal', 'autostart', ...KEY_FIELDS],
   search: ['limit', 'fuzzy', 'multi_word', 'currency', 'history'],
+  index: [],
   updates: ['updates'],
 }
 
