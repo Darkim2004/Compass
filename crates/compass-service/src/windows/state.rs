@@ -10,8 +10,10 @@ use compass_core::condition::code;
 use compass_core::{
     path_identity_key, Condition, Response, SearchIndex, SearchRequest, Severity, VolumeId,
 };
+use compass_windows::volume_root;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,6 +30,7 @@ pub(super) const LOADING_ISSUE: &str = "cache";
 const PENDING_ISSUE: &str = "metadata-pending";
 pub(super) const NON_UNICODE_NOTICE: &str = "non-unicode:";
 const MISSING_ISSUE: &str = "missing:";
+const UNREADABLE_DRIVE_ISSUE: &str = "unreadable:";
 
 pub(super) type SharedState = Arc<RwLock<State>>;
 
@@ -211,13 +214,7 @@ impl State {
                 conditions: Vec::new(),
             },
         );
-        self.issues.insert(
-            REPLAY_ISSUE.into(),
-            Condition::info(
-                code::INDEX_REPLAYING,
-                "replaying the changes made since Compass last ran",
-            ),
-        );
+        self.set_replaying();
         let restored = self.add_path_issues(recovery);
         if !restored.is_empty() {
             log::info(&format!(
@@ -247,6 +244,45 @@ impl State {
         self.issues.contains_key(REPLAY_ISSUE)
     }
 
+    pub(super) fn set_replaying(&mut self) {
+        self.issues.insert(
+            REPLAY_ISSUE.into(),
+            Condition::info(
+                code::INDEX_REPLAYING,
+                "replaying the changes made since Compass last ran",
+            ),
+        );
+    }
+
+    pub(super) fn set_unreadable_drives(&mut self, unreadable: Vec<Condition>) {
+        let unreadable: BTreeMap<String, Condition> = unreadable
+            .into_iter()
+            .filter_map(|condition| {
+                let drive = path_identity_key(condition.path.as_deref()?);
+                Some((format!("{UNREADABLE_DRIVE_ISSUE}{drive}"), condition))
+            })
+            .collect();
+        let over: Vec<String> = self
+            .issues
+            .keys()
+            .filter(|key| key.starts_with(UNREADABLE_DRIVE_ISSUE) && !unreadable.contains_key(*key))
+            .cloned()
+            .collect();
+        for key in over {
+            self.set_issue(key, None);
+        }
+        for (key, condition) in unreadable {
+            self.set_issue(key, Some(condition));
+        }
+    }
+
+    fn on_unreadable_drive(&self, path: &Path) -> bool {
+        volume_root(path).is_ok_and(|drive| {
+            let key = format!("{UNREADABLE_DRIVE_ISSUE}{}", identity(&drive));
+            self.issues.contains_key(&key)
+        })
+    }
+
     pub(super) fn set_missing(&mut self, missing: Vec<Condition>) {
         for condition in missing {
             if let Some(path) = condition.path.clone() {
@@ -274,13 +310,7 @@ impl State {
             );
         }
         self.last_full_scan_unix = last_full_scan_unix;
-        self.issues.insert(
-            REPLAY_ISSUE.into(),
-            Condition::info(
-                code::INDEX_REPLAYING,
-                "replaying the changes made since Compass last ran",
-            ),
-        );
+        self.set_replaying();
         let restored = self.add_path_issues(recovery);
         if !restored.is_empty() {
             log::info(&format!(
@@ -323,7 +353,10 @@ impl State {
             }
         }
         for (key, condition) in &self.issues {
-            if is_gap(condition) && !key.starts_with(MISSING_ISSUE) {
+            let of_a_drive = [MISSING_ISSUE, UNREADABLE_DRIVE_ISSUE]
+                .iter()
+                .any(|prefix| key.starts_with(prefix));
+            if is_gap(condition) && !of_a_drive {
                 owner(issue_owner(&self.units, key));
             }
         }
@@ -404,9 +437,16 @@ impl State {
 
     fn indexing(&self) -> bool {
         self.scan_in_progress
-            || !self.awaiting.is_empty()
+            || self.awaiting.iter().any(|key| self.can_be_scanned(key))
             || self.issues.contains_key(LOADING_ISSUE)
             || self.issues.contains_key(REPLAY_ISSUE)
+    }
+
+    fn can_be_scanned(&self, key: &str) -> bool {
+        !self
+            .units
+            .iter()
+            .any(|unit| unit.key == key && self.on_unreadable_drive(&unit.volume))
     }
 
     fn complete(&self) -> bool {
@@ -429,9 +469,21 @@ impl State {
     }
 
     fn conditions(&self) -> Vec<Condition> {
+        let missing_but_there = |key: &str, condition: &Condition| {
+            key.starts_with(MISSING_ISSUE)
+                && condition
+                    .path
+                    .as_deref()
+                    .is_some_and(|root| self.on_unreadable_drive(Path::new(root)))
+        };
+        let issues = self
+            .issues
+            .iter()
+            .filter(|(key, condition)| !missing_but_there(key, condition))
+            .map(|(_, condition)| condition);
         let mut all: Vec<&Condition> = self
             .scan_conditions()
-            .chain(self.issues.values())
+            .chain(issues)
             .chain(self.path_issues.values())
             .chain(self.path_notices.values())
             .collect();
@@ -606,6 +658,7 @@ impl State {
             if whole {
                 key.starts_with(WATCH_ISSUE)
                     || key.starts_with(MISSING_ISSUE)
+                    || key.starts_with(UNREADABLE_DRIVE_ISSUE)
                     || key == PERSIST_ISSUE
                     || key == CORRUPT_ISSUE
             } else {

@@ -2,6 +2,7 @@ use super::*;
 use crate::windows::drives::{Change, Found};
 use crate::windows::scanner::journals::caught_up;
 use crate::windows::scanner::start::StartPlan;
+use crate::windows::state::{read_index, write_index};
 use compass_core::condition::code;
 use compass_core::Checkpoint;
 
@@ -76,7 +77,7 @@ fn a_volume_on_a_free_letter_arrives_once_its_old_letter_is_settled() {
     );
     let moved = || Probed {
         mounted: vec![(free.clone(), real.clone())],
-        unclear: Vec::new(),
+        ..Probed::default()
     };
     let mut journals = Vec::new();
     let mut scan = None;
@@ -109,11 +110,7 @@ fn a_unit_unverified_at_start_waits_for_a_poll_that_tells_its_volume() {
     let mut scan = Some(Plan::All);
     scanner.hold_back(&mut scan);
     assert_eq!(scan, None);
-    let unclear = Probed {
-        mounted: Vec::new(),
-        unclear: vec![volume.clone()],
-    };
-    let changes = scanner.attached.observe(unclear);
+    let changes = scanner.attached.observe(unclear(&volume));
     let mut scan = None;
     scanner.take_in(Some(changes), &mut journals, &mut scan);
     assert!(scanner.unverified.contains_key(&key));
@@ -126,10 +123,7 @@ fn a_unit_unverified_at_start_waits_for_a_poll_that_tells_its_volume() {
 
     scanner.unverified.insert(key.clone(), Instant::now());
     let mut scan = None;
-    let changes = scanner.attached.observe(Probed {
-        mounted: Vec::new(),
-        unclear: vec![volume],
-    });
+    let changes = scanner.attached.observe(unclear(&volume));
     scanner.take_in(Some(changes), &mut journals, &mut scan);
     assert!(scanner.unverified.is_empty());
     assert!(scan.is_some_and(|plan| plan.covers(&key)));
@@ -211,7 +205,7 @@ fn a_unit_changed_while_its_cache_was_read_is_parked_when_it_moved() {
 
     let moved = || Probed {
         mounted: vec![(free.clone(), real.clone())],
-        unclear: Vec::new(),
+        ..Probed::default()
     };
     let changes = scanner.attached.observe(moved());
     scanner.take_in(Some(changes), &mut journals, &mut scan);
@@ -293,10 +287,7 @@ fn a_drive_that_could_not_be_told_nor_parked_is_kept_until_a_poll_tells() {
     assert!(still_saved(&mut scanner));
 
     for _ in 0..3 {
-        let changes = scanner.attached.observe(Probed {
-            mounted: Vec::new(),
-            unclear: vec![volume.clone()],
-        });
+        let changes = scanner.attached.observe(unclear(&volume));
         scanner.take_in(Some(changes), &mut journals, &mut scan);
     }
     assert!(scanner.undecided.contains(&key));
@@ -318,15 +309,158 @@ fn a_suspended_journal_waits_for_a_poll_that_finds_its_volume() {
     let key = scanner.units[0].key.clone();
     scanner.attached.observe(as_it_is(&volume));
     scanner.unreachable_journals.insert(key.clone());
-    let unclear = Probed {
-        mounted: Vec::new(),
-        unclear: vec![volume.clone()],
-    };
-    let changes = scanner.attached.observe(unclear);
+    let changes = scanner.attached.observe(unclear(&volume));
     scanner.take_in(Some(changes), &mut Vec::new(), &mut None);
     assert!(scanner.unreachable_journals.contains(&key));
     let changes = scanner.attached.observe(as_it_is(&volume));
     scanner.take_in(Some(changes), &mut Vec::new(), &mut None);
+    assert!(scanner.unreachable_journals.is_empty());
+}
+
+fn poll(scanner: &mut Scanner, probed: Probed) -> Option<Plan> {
+    let changes = scanner.attached.observe(probed);
+    let mut scan = None;
+    scanner.take_in(Some(changes), &mut Vec::new(), &mut scan);
+    scan
+}
+
+fn assert_only_unreadable(shared: &SharedState) {
+    assert!(!shared.read().unwrap().status().indexing);
+    assert_eq!(
+        outstanding(shared),
+        (vec![code::SCAN_DRIVE_UNREADABLE.to_owned()], false)
+    );
+}
+
+#[test]
+fn a_drive_the_service_cannot_read_is_a_gap_and_is_scanned_once_it_opens() {
+    let temp = TempDir::new();
+    let (mut scanner, shared, volume) = scanned_root(&temp);
+    let key = scanner.units[0].key.clone();
+    let all = || Some(Plan::Units(BTreeSet::from([key.clone()])));
+    scanner.attached.observe(another_volume_on(&volume));
+    scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+    assert_eq!(scanner.held, BTreeSet::from([key.clone()]));
+
+    assert_eq!(poll(&mut scanner, unclear(&volume)), None);
+    assert!(shared.read().unwrap().status().indexing);
+    assert_eq!(poll(&mut scanner, unclear(&volume)), None);
+    assert_only_unreadable(&shared);
+    let mut scan = all();
+    scanner.hold_back(&mut scan);
+    assert_eq!(scan, None, "an unreadable drive is not scanned");
+    scanner.apply_watched(&[temp.0.join("root").join("here.txt")]);
+    assert_only_unreadable(&shared);
+
+    let scan = poll(&mut scanner, as_it_is(&volume));
+    assert_eq!(scan, all());
+    assert_eq!(outstanding(&shared), (Vec::new(), false));
+    scanner.rebuild(scan.unwrap(), Vec::new(), None).unwrap();
+    assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
+}
+
+#[test]
+fn a_drive_that_arrives_unreadable_is_reported_without_a_unit_until_it_opens() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let free = ('D'..='Z')
+        .rev()
+        .map(|letter| PathBuf::from(format!("{letter}:\\")))
+        .find(|root| !root.exists())
+        .expect("a free drive letter");
+    let (mut scanner, shared) =
+        watched_scanner(vec![root, free.clone()], temp.0.join("data"), |_| false);
+    scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+    let missing = (vec![code::SCAN_DRIVE_MISSING.to_owned()], false);
+    assert_eq!(outstanding(&shared), missing);
+    let volume = scanner.units[0].volume.clone();
+    let locked = || Probed {
+        unclear: vec![free.clone()],
+        ..as_it_is(&volume)
+    };
+
+    assert_eq!(poll(&mut scanner, locked()), None);
+    assert_eq!(outstanding(&shared), missing);
+    assert_eq!(poll(&mut scanner, locked()), None);
+    assert_only_unreadable(&shared);
+    assert_eq!(scanner.units.len(), 1);
+    assert_eq!(scanner.due(&[]), scanner.watched(&[]));
+
+    let mut open = as_it_is(&volume);
+    open.mounted.extend(another_volume_on(&free).mounted);
+    let scan = poll(&mut scanner, open);
+    assert!(scan.is_some_and(|plan| plan.covers(&identity(&free))));
+    assert_eq!(outstanding(&shared), (Vec::new(), false));
+}
+
+#[test]
+fn a_replay_suspended_by_an_unreadable_drive_does_not_keep_the_index_indexing() {
+    let temp = TempDir::new();
+    let (mut scanner, shared, volume) = scanned_root(&temp);
+    let unit = scanner.units[0].clone();
+    let real = compass_windows::volume_identity(&volume, false).unwrap();
+    let staged = Staged {
+        fingerprint: Fingerprint::of(&real),
+        saved_root_id: real.root_id,
+        parked: None,
+    };
+    let hidden = || {
+        let index = shared.read().unwrap().index_cell();
+        let hidden = !read_index(&index).hidden().is_empty();
+        hidden
+    };
+    for root in &unit.roots {
+        let index = shared.read().unwrap().index_cell();
+        write_index(&index).hide(&root.to_string_lossy());
+    }
+    shared.write().unwrap().set_replaying();
+    scanner.staged = BTreeMap::from([
+        (unit.key.clone(), staged.clone()),
+        ("healthy:".to_owned(), staged),
+    ]);
+    scanner.unreachable_journals.insert(unit.key.clone());
+    let indexing = || shared.read().unwrap().status().indexing;
+
+    poll(&mut scanner, unclear(&volume));
+    poll(&mut scanner, unclear(&volume));
+    scanner.settle_replay();
+    assert!(indexing(), "another unit is still being replayed");
+    scanner.staged.remove("healthy:");
+    scanner.settle_replay();
+    assert_only_unreadable(&shared);
+    assert!(hidden());
+
+    poll(&mut scanner, as_it_is(&volume));
+    assert!(scanner.unreachable_journals.is_empty());
+    scanner.settle_replay();
+    assert!(indexing() && hidden());
+    scanner.caught_up = BTreeSet::from([unit.key.clone()]);
+    scanner.reveal_staged(&mut Vec::new());
+    scanner.settle_replay();
+    assert!(!hidden());
+    assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
+}
+
+#[test]
+fn an_unreadable_drive_stays_reported_until_its_volume_is_confirmed() {
+    let temp = TempDir::new();
+    let (mut scanner, shared, volume) = scanned_root(&temp);
+    scanner
+        .unreachable_journals
+        .insert(scanner.units[0].key.clone());
+    poll(&mut scanner, unclear(&volume));
+    assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
+    poll(&mut scanner, unclear(&volume));
+    assert_only_unreadable(&shared);
+    poll(&mut scanner, Probed::default());
+    assert_only_unreadable(&shared);
+    let mut unidentified = as_it_is(&volume);
+    unidentified.mounted[0].1.guid = None;
+    poll(&mut scanner, unidentified);
+    assert_only_unreadable(&shared);
+    poll(&mut scanner, as_it_is(&volume));
+    assert!(outstanding(&shared).0.is_empty());
     assert!(scanner.unreachable_journals.is_empty());
 }
 

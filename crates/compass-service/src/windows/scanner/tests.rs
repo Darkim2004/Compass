@@ -103,7 +103,7 @@ fn another_volume_on(volume: &Path) -> Probed {
                 journal: compass_windows::JournalState::Absent,
             },
         )],
-        unclear: Vec::new(),
+        ..Probed::default()
     }
 }
 
@@ -127,7 +127,14 @@ fn as_it_is(volume: &Path) -> Probed {
             volume.to_path_buf(),
             compass_windows::volume_identity(volume, false).unwrap(),
         )],
-        unclear: Vec::new(),
+        ..Probed::default()
+    }
+}
+
+fn unclear(volume: &Path) -> Probed {
+    Probed {
+        unclear: vec![volume.to_path_buf()],
+        ..Probed::default()
     }
 }
 

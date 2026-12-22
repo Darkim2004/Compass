@@ -512,6 +512,54 @@ fn a_unit_waiting_for_a_drive_probe_is_being_indexed() {
 }
 
 #[test]
+fn an_unreadable_drive_is_a_gap_that_asks_for_no_scan_and_not_indexing() {
+    let unreadable = |drive: &str| {
+        Condition::warning(code::SCAN_DRIVE_UNREADABLE, "cannot be read").with_path(drive)
+    };
+    let gap = |state: &State| {
+        assert!(!state.indexing() && !state.complete());
+        assert_eq!(codes(&state.conditions()), [code::SCAN_DRIVE_UNREADABLE]);
+    };
+    let mut state = State::new(Vec::new());
+    state.set_units(two_units());
+    let withheld = || {
+        let mut scan = FullScan {
+            whole: true,
+            awaiting: vec!["e:/".into()],
+            ..scan_of(&["c:/", "e:/"], Vec::new())
+        };
+        scan.scanned[1].1.complete = false;
+        scan
+    };
+    state.finish_full_scan(withheld());
+    assert!(state.indexing());
+    state.set_unreadable_drives(vec![unreadable("E:\\")]);
+    gap(&state);
+    assert_eq!(due_units(&state), ["e:/"], "its scan is still to be made");
+    state.await_probe("e:/");
+    gap(&state);
+    state.finish_full_scan(withheld());
+    state.finish_full_scan(scan_of(&["c:/"], Vec::new()));
+    gap(&state);
+
+    state.set_unreadable_drives(Vec::new());
+    assert!(state.indexing() && state.conditions().is_empty());
+    state.finish_full_scan(scan_of(&["e:/"], Vec::new()));
+    assert!(state.complete());
+
+    for drive in ["E:\\", "G:\\"] {
+        state.set_unreadable_drives(vec![unreadable(drive)]);
+        gap(&state);
+        assert!(state.due().is_empty(), "{drive}");
+    }
+    let missing = Condition::warning(code::SCAN_DRIVE_MISSING, "G:\\ is not connected");
+    state.set_missing(vec![missing.with_path("G:\\data")]);
+    gap(&state);
+    state.set_unreadable_drives(Vec::new());
+    assert_eq!(codes(&state.conditions()), [code::SCAN_DRIVE_MISSING]);
+}
+
+#[test]
 fn what_is_due_and_what_a_scan_settles_go_unit_by_unit() {
     let mut state = State::new(Vec::new());
     state.set_units(two_units());

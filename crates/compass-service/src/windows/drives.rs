@@ -36,13 +36,14 @@ pub(super) type Mounted = Vec<(PathBuf, VolumeIdentity)>;
 pub(super) struct Probed {
     pub(super) mounted: Mounted,
     pub(super) unclear: Vec<PathBuf>,
+    pub(super) kind_unknown: Vec<PathBuf>,
 }
 
 pub(super) fn probe(eligible: &Eligible, with_journal: bool) -> Result<Probed> {
     let mut probed = Probed::default();
     for drive in logical_drives()? {
         if drive.kind == DriveKind::Unknown && *eligible == Eligible::FixedDrives {
-            probed.unclear.push(drive.root);
+            probed.kind_unknown.push(drive.root);
             continue;
         }
         if !eligible.admits(&drive.root, drive.kind) {
@@ -73,10 +74,18 @@ struct Seen {
     confirmed: bool,
 }
 
+#[derive(Clone, Debug)]
+struct Unread {
+    root: PathBuf,
+    lasting: bool,
+    missed: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct DriveMonitor {
     seen: BTreeMap<String, Seen>,
     unclear: Option<BTreeSet<String>>,
+    unread: BTreeMap<String, Unread>,
 }
 
 impl DriveMonitor {
@@ -116,7 +125,12 @@ impl DriveMonitor {
             self.unclear = None;
             return Vec::new();
         };
-        let unclear: BTreeSet<String> = probed.unclear.iter().map(|root| identity(root)).collect();
+        let unclear: BTreeSet<String> = probed
+            .unclear
+            .iter()
+            .chain(&probed.kind_unknown)
+            .map(|root| identity(root))
+            .collect();
         self.unclear = Some(unclear.clone());
         let mut now: BTreeMap<String, (PathBuf, VolumeIdentity)> = probed
             .mounted
@@ -170,6 +184,7 @@ impl DriveMonitor {
         }
         for key in gone {
             self.seen.remove(&key);
+            self.unread.remove(&key);
         }
         for (key, (root, found)) in now {
             changes.push((key.clone(), Change::Arrived(root.clone())));
@@ -183,8 +198,62 @@ impl DriveMonitor {
                 },
             );
         }
+        self.note_unread(probed.unclear, probed.kind_unknown);
         changes.sort_by(|(left, _), (right, _)| left.cmp(right));
         changes.into_iter().map(|(_, change)| change).collect()
+    }
+
+    fn note_unread(&mut self, unclear: Vec<PathBuf>, kind_unknown: Vec<PathBuf>) {
+        let was_eligible = |key: &String| {
+            let identified = |seen: &Seen| seen.identity.is_some();
+            self.unread.contains_key(key) || self.seen.get(key).is_some_and(identified)
+        };
+        let mut unread: BTreeMap<String, PathBuf> = kind_unknown
+            .into_iter()
+            .map(|root| (identity(&root), root))
+            .filter(|(key, _)| was_eligible(key))
+            .collect();
+        unread.extend(unclear.into_iter().map(|root| (identity(&root), root)));
+        let seen = &self.seen;
+        self.unread.retain(|key, known| {
+            if unread.contains_key(key) {
+                return true;
+            }
+            if !known.lasting {
+                return false;
+            }
+            match seen.get(key) {
+                Some(seen) => !seen.confirmed,
+                None => !std::mem::replace(&mut known.missed, true),
+            }
+        });
+        for (key, root) in unread {
+            self.unread
+                .entry(key)
+                .and_modify(|known| {
+                    known.lasting = true;
+                    known.missed = false;
+                })
+                .or_insert(Unread {
+                    root,
+                    lasting: false,
+                    missed: false,
+                });
+        }
+    }
+
+    pub(super) fn unreadable(&self) -> impl Iterator<Item = &Path> {
+        self.unread
+            .values()
+            .filter(|unread| unread.lasting)
+            .map(|unread| unread.root.as_path())
+    }
+
+    pub(super) fn is_unreadable(&self, root: &Path) -> bool {
+        volume_root(root)
+            .ok()
+            .and_then(|volume| self.unread.get(&identity(&volume)))
+            .is_some_and(|unread| unread.lasting)
     }
 
     pub(super) fn mounted(&self, root: &Path) -> bool {
@@ -301,7 +370,7 @@ impl Attached {
         let drives = match probed {
             Ok(probed) => {
                 let mut drives = DriveMonitor::new(probed.mounted);
-                for root in probed.unclear {
+                for root in probed.unclear.into_iter().chain(probed.kind_unknown) {
                     drives.see(root, None);
                 }
                 drives
@@ -392,6 +461,27 @@ impl Attached {
 
     pub(super) fn fingerprint(&self, root: &Path) -> Option<Fingerprint> {
         self.drives.fingerprint(root)
+    }
+
+    pub(super) fn is_unreadable(&self, root: &Path) -> bool {
+        self.drives.is_unreadable(root)
+    }
+
+    pub(super) fn unreadable_conditions(&self) -> Vec<Condition> {
+        self.drives
+            .unreadable()
+            .map(|drive| {
+                let drive = drive.display();
+                Condition::warning(
+                    code::SCAN_DRIVE_UNREADABLE,
+                    format!(
+                        "the service cannot read the drive {drive}; \
+                         what is on it may be missing or out of date"
+                    ),
+                )
+                .with_path(drive.to_string())
+            })
+            .collect()
     }
 
     pub(super) fn missing_conditions(&self) -> Vec<Condition> {

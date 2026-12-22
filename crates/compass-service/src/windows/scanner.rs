@@ -3,7 +3,7 @@ use super::drives::{Attached, Fingerprint, DRIVE_POLL_INTERVAL};
 use super::journal::VolumeJournal;
 use super::persistence::{Persistence, UnitNote, UnitNotes};
 use super::scope::{identity, path_is_under, OwnedScope};
-use super::state::{SharedState, State, REPLAY_ISSUE};
+use super::state::{SharedState, State};
 use super::units::{own_exclusions, unit_of, Unit};
 use super::watch::{WatchSet, WatchSignal};
 use anyhow::{Context, Result};
@@ -326,11 +326,8 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
                 Ok(more) => {
                     catching_up = more;
                     scanner.reveal_staged(&mut journals);
-                    if !more && scanner.unreachable_journals.is_empty() && scanner.staged.is_empty()
-                    {
-                        if let Ok(mut state) = scanner.shared.write() {
-                            state.set_issue(REPLAY_ISSUE, None);
-                        }
+                    if !more {
+                        scanner.settle_replay();
                     }
                 }
                 Err((more, failures)) => {
@@ -367,10 +364,8 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
                 .shared
                 .read()
                 .is_ok_and(|state| state.is_replaying());
-            if replaying && scanner.staged.is_empty() {
-                if let Ok(mut state) = scanner.shared.write() {
-                    state.set_issue(REPLAY_ISSUE, None);
-                }
+            if replaying {
+                scanner.settle_replay();
             }
         }
         if !changed_paths.is_empty() {

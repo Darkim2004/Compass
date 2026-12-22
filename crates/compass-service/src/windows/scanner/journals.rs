@@ -2,6 +2,7 @@ use super::watched::unsettled_by;
 use super::{Plan, Scanner, MAX_JOURNAL_READS_PER_POLL};
 use crate::log;
 use crate::windows::journal::{record_journal_counts, replay_journal, Interrupted, VolumeJournal};
+use crate::windows::parked::volume_of;
 use crate::windows::persistence::commit_delta;
 use crate::windows::state::{JOURNAL_READ_ISSUE, REPLAY_ISSUE};
 use crate::windows::units::UnitScope;
@@ -186,12 +187,28 @@ impl Scanner {
             failures.sort_by_key(|(at, _)| *at);
             return Err((more, failures));
         }
-        if !more && self.unreachable_journals.is_empty() && self.staged.is_empty() {
-            if let Ok(mut state) = self.shared.write() {
-                state.set_issue(REPLAY_ISSUE, None);
-            }
+        if !more {
+            self.settle_replay();
         }
         Ok(more)
+    }
+
+    pub(super) fn settle_replay(&self) {
+        let waits = self
+            .unreachable_journals
+            .iter()
+            .chain(self.staged.keys())
+            .any(|key| self.can_replay(key));
+        if waits {
+            return;
+        }
+        if let Ok(mut state) = self.shared.write() {
+            state.set_issue(REPLAY_ISSUE, None);
+        }
+    }
+
+    pub(super) fn can_replay(&self, key: &str) -> bool {
+        !self.attached.is_unreadable(&volume_of(key))
     }
 }
 
