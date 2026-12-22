@@ -42,7 +42,8 @@ None of these four call Windows APIs; they model the index and its health.
 The fields are private: every change goes through a method that owns that
 transition (`loading`, `publish_cached`, `resume`, `begin_full_scan`,
 `publish_partial`, `finish_full_scan`, `apply_delta`, `set_issue`,
-`replace_watch_issues`, `depart`, `arrive`, `set_missing`). `depart(unit,
+`replace_watch_issues`, `depart`, `arrive`, `set_missing`,
+`set_unreadable_drives`). `depart(unit,
 volume, missing)` is a unit whose drive went away (issue #94), in one step
 so no search sees part of it: its records leave the index, and so does what
 the index knows by ID of its volume's files (`SearchIndex::forget_volume`,
@@ -56,8 +57,12 @@ ended so). `missing` is empty for a drive found automatically, which
 thus leaves silently; for roots listed in `config.json` it is one
 `scan.drive_missing` warning per root, filed under `missing:<root>`
 (`set_missing` files them at start). `arrive` takes a unit in again and
-clears those warnings. `finish_full_scan` takes a `FullScan`
-whose `index` is the cell the scan built, which its journals already refer
+clears those warnings. `set_unreadable_drives` replaces, after each drive
+poll, the `scan.drive_unreadable` warnings ([drives](drives.md)), filed under
+`unreadable:<drive>`; only the polls set or clear them, so a whole scan keeps
+them. A reply leaves out the `missing:` warning of a root on such a drive,
+which is there, though `complete` still counts it. `finish_full_scan` takes
+a `FullScan` whose `index` is the cell the scan built, which its journals already refer
 to (it holds the units the scan kept as they were), and the outcome of each
 unit it scanned, and logs what changed (below). It settles the path and
 category conditions of the units it scanned and leaves the others' alone;
@@ -138,9 +143,11 @@ What the state derives from the conditions (the rules are in [§5](../../ARCHITE
   decision, issue #20).
 - `indexing` is a scan running, a unit waiting for a drive probe
   (`awaiting`), or the `cache` or `replay` condition present: whether the
-  index is still changing on its own. What stays incomplete once none of
-  these runs is a lasting gap, which clients need not keep asking about
-  (issue #5).
+  index is still changing on its own. A unit waiting on an unreadable drive
+  does not count (issue #228): nothing changes there until someone unlocks
+  the drive or its program ends, however long that takes. What stays
+  incomplete once none of these runs is a lasting gap, which clients need
+  not keep asking about (issue #5).
 - `due()` (a `Due`: some units, or all) is what makes the scanner scan a
   unit ([§4.3](../../ARCHITECTURE.md#43-live-updates)), what keeps a unit's saved state from being resumed, and what
   `Persistence` checks before lifting that mark: the unit's last scan did
@@ -149,7 +156,9 @@ What the state derives from the conditions (the rules are in [§5](../../ARCHITE
   above that is not the store's, belongs to it. A gap that belongs to no
   unit makes every unit due. A missing drive (`scan.drive_missing`) is not
   a reason: no scan can read it, and with every listed root missing nothing
-  is due at all. An unreadable path (`scan.access_denied` with a
+  is due at all. The warning of an unreadable drive is not one either; a
+  unit there that was never scanned stays due for that, and is held until
+  the drive opens. An unreadable path (`scan.access_denied` with a
   path) is not a reason: a scan cannot read it until someone changes the
   permissions, so it is recovery state instead. Resume safety is thus apart
   from search completeness: an index whose only gaps are denied paths is

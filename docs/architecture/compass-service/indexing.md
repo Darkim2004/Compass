@@ -228,11 +228,15 @@ exclusions and the stop flag, handed out as a `Scope`.
   changed while they were read, is being removed, or a batch or a staged
   entry set could not be confirmed; or what leads to their root changed
   (`scan_again`). They are indexing meanwhile
-  (`State::await_probe`) and leave when a probe confirms the drive gone.
+  (`State::await_probe`), unless the service cannot read their drive
+  ([drives](drives.md)), and leave when a probe confirms the drive gone.
 - `unreachable_journals`: volume keys whose journal could not be read
   because its drive seems gone or another volume is on the letter
   (`journal_unreachable`). Not read, and the replay is not over while one
-  is; a probe that positively finds the volume clears it.
+  is; a probe that positively finds the volume clears it. One on a drive the
+  service cannot read does not hold the replay open, nor does a staged unit
+  there (`settle_replay`, `can_replay`); the replay is reported again when
+  such a staged unit can be read.
 - `being_removed`: units whose root guard reported the drive removed
   (`Phase::Gone`, issue #104), watched again once a later probe positively
   finds their volume (`recover_removals`) unless they departed first. A unit
