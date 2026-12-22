@@ -80,7 +80,7 @@ pub fn volume_identity(root: &Path, with_journal: bool) -> Result<VolumeIdentity
     match mount(root, with_journal) {
         Mount::Mounted(identity) => Ok(identity),
         Mount::Absent => anyhow::bail!("no volume is mounted at {}", root.display()),
-        Mount::Unknown(why) => anyhow::bail!(why),
+        Mount::Unknown { why, .. } => anyhow::bail!(why),
     }
 }
 
@@ -88,7 +88,16 @@ pub fn volume_identity(root: &Path, with_journal: bool) -> Result<VolumeIdentity
 pub enum Mount {
     Mounted(VolumeIdentity),
     Absent,
-    Unknown(String),
+    Unknown { why: String, denied: bool },
+}
+
+impl Mount {
+    fn unread(error: &anyhow::Error) -> Self {
+        Self::Unknown {
+            why: format!("{error:#}"),
+            denied: false,
+        }
+    }
 }
 
 pub fn mount(root: &Path, with_journal: bool) -> Mount {
@@ -99,7 +108,9 @@ pub fn mount(root: &Path, with_journal: bool) -> Mount {
     #[cfg(not(windows))]
     {
         let _ = (root, with_journal);
-        Mount::Unknown("volume identities are available only on Windows".into())
+        Mount::unread(&anyhow::anyhow!(
+            "volume identities are available only on Windows"
+        ))
     }
 }
 

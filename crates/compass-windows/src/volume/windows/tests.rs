@@ -66,10 +66,24 @@ fn the_identity_of_an_unassigned_letter_is_an_error() {
     assert!(crate::volume_identity(&root, false).is_err());
     assert_eq!(crate::mount(&root, false), crate::Mount::Absent);
     assert_eq!(super::mount_error_state(&root, 21), crate::Mount::Absent);
-    assert!(matches!(
-        super::mount_error_state(&root, 5),
-        crate::Mount::Unknown(_)
-    ));
+}
+
+#[test]
+fn only_a_denied_open_is_told_as_denied() {
+    const ACCESS_DENIED: u32 = 5;
+    const SHARING_VIOLATION: u32 = 32;
+    const IO_DEVICE: u32 = 1117;
+    const FVE_LOCKED_VOLUME: u32 = 0x8031_0000;
+    let denied = |mount| match mount {
+        crate::Mount::Unknown { denied, .. } => denied,
+        other => panic!("{other:?}"),
+    };
+    let root = std::path::Path::new("G:\\");
+    assert!(denied(super::mount_error_state(root, ACCESS_DENIED)));
+    for other in [SHARING_VIOLATION, IO_DEVICE, FVE_LOCKED_VOLUME] {
+        assert!(!denied(super::mount_error_state(root, other)), "{other}");
+    }
+    assert!(!denied(crate::Mount::unread(&anyhow::anyhow!("no serial"))));
 }
 
 #[test]

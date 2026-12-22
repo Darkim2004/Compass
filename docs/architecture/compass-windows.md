@@ -151,8 +151,9 @@ the first. `DriveKind` is `Fixed` (`DRIVE_FIXED`), `Removable`
 and a letter with no root directory, where nothing is mounted) or `Unknown`
 (`DRIVE_UNKNOWN`: no evidence). `mount(root, with_journal)` returns
 `Mount::Mounted(VolumeIdentity)`, `Absent` (`mount_error_state`: the root is
-not found, not ready or holds no recognized file system) or `Unknown(why)`
-(access denied, a volume locked for a check, ...); `volume_identity` is the
+not found, not ready or holds no recognized file system) or `Unknown`
+(access denied, which alone sets its `denied`, a volume locked for a check,
+...); `volume_identity` is the
 same call with `Absent` and `Unknown` turned into errors. In a
 `VolumeIdentity` the serial number and the root's file ID come from one call,
 so never one without the other; `guid` is `None` for a drive without a volume

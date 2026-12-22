@@ -1,8 +1,8 @@
-use super::{is_gap, State, UnitScan};
+use super::{is_gap, State};
 use crate::windows::scope::key_is_under;
+use crate::windows::units::Unit;
 use compass_core::condition::code;
 use compass_core::{path_identity_key, Condition, Unopened, UnopenedDrive};
-use std::collections::BTreeSet;
 use std::path::Path;
 
 impl State {
@@ -63,29 +63,36 @@ impl State {
             .iter()
             .map(|drive| path_identity_key(&drive.path))
             .collect();
-        let (out, units): (Vec<_>, Vec<_>) = self.units.iter().partition(|unit| {
+        let is_out = |unit: &Unit| {
             left_out
                 .iter()
                 .any(|drive| unit.is_on(Path::new(&drive.path)))
-        });
-        let out: BTreeSet<&str> = out.into_iter().map(|unit| unit.key.as_str()).collect();
-        let scans: Vec<&UnitScan> = self
-            .scans
-            .iter()
-            .filter(|(unit, _)| !out.contains(unit.as_str()))
-            .map(|(_, scan)| scan)
-            .collect();
+        };
+        let scans = || {
+            self.scans
+                .iter()
+                .filter(|(key, _)| {
+                    left_out.is_empty()
+                        || !self
+                            .units
+                            .iter()
+                            .any(|unit| is_out(unit) && unit.key == **key)
+                })
+                .map(|(_, scan)| scan)
+        };
         let issues = self
             .issues
             .iter()
             .filter(|(issue, _)| !keys.iter().any(|key| is_about(issue, key)))
             .map(|(_, condition)| condition);
         !self.indexing()
-            && !scans.is_empty()
-            && scans.iter().all(|scan| scan.complete)
-            && units.iter().all(|unit| self.scans.contains_key(&unit.key))
-            && !scans
+            && scans().next().is_some()
+            && scans().all(|scan| scan.complete)
+            && self
+                .units
                 .iter()
+                .all(|unit| is_out(unit) || self.scans.contains_key(&unit.key))
+            && !scans()
                 .flat_map(|scan| &scan.conditions)
                 .chain(issues)
                 .chain(self.path_issues.values())
