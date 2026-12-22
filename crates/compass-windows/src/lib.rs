@@ -21,8 +21,6 @@ pub use volume::{
     DriveKind, JournalState, Mount, VolumeIdentity,
 };
 pub use walk::{
-    scan, scan_below_root, scan_each, scan_each_with_refs, scan_with_cancel, unreadable, FileRef,
-    ScanResult,
+    entry_from_metadata, scan, scan_below_root, scan_each, scan_each_with_refs, scan_with_cancel,
+    unreadable, FileIdReader, FileRef, FileStat, ScanResult,
 };
-#[cfg(windows)]
-pub use walk::{FileIdReader, FileStat};

@@ -12,6 +12,10 @@ use compass_core::{path_identity_key, Condition, Entry};
 #[cfg(not(windows))]
 use walkdir::WalkDir;
 
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const NAME_SURROGATE: u32 = 0x2000_0000;
+
 #[derive(Debug, Default)]
 pub struct ScanResult {
     pub entries: Vec<Entry>,
@@ -49,6 +53,28 @@ pub fn scan_each(
 pub struct FileRef {
     pub id: u64,
     pub parent: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStat {
+    pub attributes: u32,
+    pub reparse_tag: u32,
+    pub size: u64,
+    pub created: i64,
+    pub modified: i64,
+    pub links: u32,
+}
+
+impl FileStat {
+    pub fn is_directory(&self) -> bool {
+        is_walked_directory(self.attributes, self.reparse_tag)
+    }
+}
+
+fn is_walked_directory(attributes: u32, reparse_tag: u32) -> bool {
+    let is_link =
+        attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && reparse_tag & NAME_SURROGATE != 0;
+    attributes & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_link
 }
 
 pub fn scan_each_with_refs(
@@ -281,7 +307,7 @@ pub(crate) fn strict_os_string(value: &OsStr) -> Option<String> {
     }
 }
 
-pub(crate) fn entry_from_metadata(path: String, name: String, metadata: &fs::Metadata) -> Entry {
+pub fn entry_from_metadata(path: String, name: String, metadata: &fs::Metadata) -> Entry {
     let is_dir = metadata.is_dir();
     #[cfg(not(windows))]
     let is_symlink = metadata.file_type().is_symlink();
@@ -331,7 +357,23 @@ fn system_time_seconds(time: SystemTime) -> Option<i64> {
 mod windows;
 
 #[cfg(windows)]
-pub use windows::{FileIdReader, FileStat};
+pub use windows::FileIdReader;
+
+#[cfg(not(windows))]
+pub struct FileIdReader;
+
+#[cfg(not(windows))]
+impl FileIdReader {
+    pub fn open(volume_path: &Path) -> Result<Self> {
+        let _ = volume_path;
+        anyhow::bail!("file-ID lookup is available only on Windows")
+    }
+
+    pub fn metadata(&self, id: u64) -> std::io::Result<FileStat> {
+        let _ = id;
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
 
 #[cfg(test)]
 mod tests;
