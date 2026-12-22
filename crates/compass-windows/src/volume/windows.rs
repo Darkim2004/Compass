@@ -1,9 +1,9 @@
 use super::{Drive, DriveKind, JournalState, Mount, VolumeIdentity};
 use crate::ffi::{
     file_reference_and_serial, last_error, volume_guid, volume_root, wide_null, CreateFileW,
-    GetDriveTypeW, GetLastError, GetLogicalDrives, OwnedHandle, DRIVE_FIXED, DRIVE_REMOVABLE,
-    DRIVE_UNKNOWN, FILE_FLAG_BACKUP_SEMANTICS, INVALID_HANDLE_VALUE, OPEN_EXISTING,
-    SHARE_READ_WRITE,
+    GetDriveTypeW, GetLastError, GetLogicalDrives, OwnedHandle, QueryDosDeviceW, DRIVE_FIXED,
+    DRIVE_REMOVABLE, DRIVE_UNKNOWN, FILE_FLAG_BACKUP_SEMANTICS, INVALID_HANDLE_VALUE,
+    OPEN_EXISTING, SHARE_READ_WRITE,
 };
 use crate::usn::journal_state;
 use anyhow::Result;
@@ -43,6 +43,19 @@ pub fn logical_drives() -> Result<Vec<Drive>> {
             }
         })
         .collect())
+}
+
+pub fn dos_device(root: &Path) -> Option<String> {
+    let root = volume_root(root).ok()?;
+    let letter = wide_null(root.to_str()?.trim_end_matches('\\'));
+    let mut targets = [0u16; 1024];
+    // SAFETY: `letter` is null-terminated and `targets` holds the length passed.
+    let length =
+        unsafe { QueryDosDeviceW(letter.as_ptr(), targets.as_mut_ptr(), targets.len() as u32) };
+    let current = targets[..length as usize].split(|&unit| unit == 0).next()?;
+    String::from_utf16(current)
+        .ok()
+        .filter(|device| !device.is_empty())
 }
 
 pub fn mount(root: &Path, with_journal: bool) -> Mount {

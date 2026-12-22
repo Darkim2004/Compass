@@ -59,6 +59,7 @@ const fn ctl_code(function: u32, method: u32) -> u32 {
 extern "system" {
     pub(crate) fn GetLogicalDrives() -> u32;
     pub(crate) fn GetDriveTypeW(path: *const u16) -> u32;
+    pub(crate) fn QueryDosDeviceW(device: *const u16, target: *mut u16, length: u32) -> u32;
     pub(crate) fn GetVolumeNameForVolumeMountPointW(
         mount_point: *const u16,
         volume_name: *mut u16,

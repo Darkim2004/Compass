@@ -423,3 +423,62 @@ fn eligible_letters_are_the_fixed_drives_or_the_configured_ones() {
     assert!(configured.admits(Path::new("f:\\"), DriveKind::Removable));
     assert!(!configured.admits(Path::new("E:\\"), DriveKind::Fixed));
 }
+
+#[test]
+fn a_device_is_kept_only_if_the_letter_has_it_before_and_after_the_refusal() {
+    let look = |devices: [Option<&str>; 2], found: Mount| {
+        let asked = std::cell::Cell::new(0);
+        let device = || {
+            asked.set(asked.get() + 1);
+            devices[asked.get() - 1].map(str::to_owned)
+        };
+        opened(device, || found).1
+    };
+    let refused = || Mount::Unknown("access denied".into());
+    assert_eq!(
+        look([Some("a"), Some("a")], refused()).as_deref(),
+        Some("a")
+    );
+    assert_eq!(look([Some("a"), Some("b")], refused()), None);
+    assert_eq!(look([Some("a"), None], refused()), None);
+    assert_eq!(look([None, Some("a")], refused()), None);
+    assert_eq!(look([Some("a"), Some("a")], Mount::Absent), None);
+    let there = Mount::Mounted(volume("e", JournalState::Absent));
+    assert_eq!(look([Some("a"), Some("a")], there), None);
+}
+
+#[test]
+fn an_unreadable_drive_has_the_device_of_the_last_poll_or_none() {
+    let mut monitor = DriveMonitor::default();
+    let refused = |device: Option<&str>| {
+        Ok(Probed {
+            unclear: vec![PathBuf::from("G:\\")],
+            devices: device
+                .map(|device| ("g:".to_owned(), device.to_owned()))
+                .into_iter()
+                .collect(),
+            ..Probed::default()
+        })
+    };
+    let device = |monitor: &DriveMonitor| {
+        let mut unopened = monitor.unopened();
+        assert!(unopened.len() < 2);
+        unopened.pop().map(|drive| (drive.path, drive.device))
+    };
+    let known = |device: &str| Some(("G:\\".to_owned(), device.to_owned()));
+
+    monitor.observe(refused(Some("one")));
+    assert_eq!(device(&monitor), None, "one poll is not enough");
+    monitor.observe(refused(Some("one")));
+    assert_eq!(device(&monitor), known("one"));
+    monitor.observe(refused(Some("two")));
+    assert_eq!(device(&monitor), known("two"));
+    let inconclusive = [refused(None), mounted(&[]), Err(anyhow!("no list"))];
+    for poll in inconclusive {
+        monitor.observe(poll);
+        assert!(monitor.is_unreadable(Path::new("G:\\")));
+        assert_eq!(device(&monitor), None);
+        monitor.observe(refused(Some("two")));
+        assert_eq!(device(&monitor), known("two"));
+    }
+}

@@ -4,9 +4,9 @@ use super::units::{units_of, Unit};
 use crate::log;
 use anyhow::Result;
 use compass_core::condition::code;
-use compass_core::Condition;
+use compass_core::{Condition, UnopenedDrive};
 use compass_windows::{
-    logical_drives, mount, volume_root, DriveKind, JournalState, Mount, VolumeIdentity,
+    dos_device, logical_drives, mount, volume_root, DriveKind, JournalState, Mount, VolumeIdentity,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,7 @@ pub(super) type Mounted = Vec<(PathBuf, VolumeIdentity)>;
 pub(super) struct Probed {
     pub(super) mounted: Mounted,
     pub(super) unclear: Vec<PathBuf>,
+    pub(super) devices: BTreeMap<String, String>,
     pub(super) kind_unknown: Vec<PathBuf>,
 }
 
@@ -49,13 +50,31 @@ pub(super) fn probe(eligible: &Eligible, with_journal: bool) -> Result<Probed> {
         if !eligible.admits(&drive.root, drive.kind) {
             continue;
         }
-        match mount(&drive.root, with_journal) {
+        let (found, device) = opened(
+            || dos_device(&drive.root),
+            || mount(&drive.root, with_journal),
+        );
+        if let Some(device) = device {
+            probed.devices.insert(identity(&drive.root), device);
+        }
+        match found {
             Mount::Mounted(found) => probed.mounted.push((drive.root, found)),
             Mount::Absent => {}
             Mount::Unknown(_) => probed.unclear.push(drive.root),
         }
     }
     Ok(probed)
+}
+
+fn opened(
+    device: impl Fn() -> Option<String>,
+    mount: impl FnOnce() -> Mount,
+) -> (Mount, Option<String>) {
+    let before = device();
+    let found = mount();
+    let refused = matches!(found, Mount::Unknown(_));
+    let device = before.filter(|before| refused && device().as_ref() == Some(before));
+    (found, device)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +96,7 @@ struct Seen {
 #[derive(Clone, Debug)]
 struct Unread {
     root: PathBuf,
+    device: Option<String>,
     lasting: bool,
     missed: bool,
 }
@@ -121,6 +141,9 @@ impl DriveMonitor {
         let Ok(probed) = probe else {
             for seen in self.seen.values_mut() {
                 seen.confirmed = false;
+            }
+            for unread in self.unread.values_mut() {
+                unread.device = None;
             }
             self.unclear = None;
             return Vec::new();
@@ -199,6 +222,9 @@ impl DriveMonitor {
             );
         }
         self.note_unread(probed.unclear, probed.kind_unknown);
+        for (key, unread) in &mut self.unread {
+            unread.device = probed.devices.get(key).cloned();
+        }
         changes.sort_by(|(left, _), (right, _)| left.cmp(right));
         changes.into_iter().map(|(_, change)| change).collect()
     }
@@ -236,6 +262,7 @@ impl DriveMonitor {
                 })
                 .or_insert(Unread {
                     root,
+                    device: None,
                     lasting: false,
                     missed: false,
                 });
@@ -247,6 +274,19 @@ impl DriveMonitor {
             .values()
             .filter(|unread| unread.lasting)
             .map(|unread| unread.root.as_path())
+    }
+
+    fn unopened(&self) -> Vec<UnopenedDrive> {
+        self.unread
+            .values()
+            .filter(|unread| unread.lasting)
+            .filter_map(|unread| {
+                Some(UnopenedDrive {
+                    path: unread.root.display().to_string(),
+                    device: unread.device.clone()?,
+                })
+            })
+            .collect()
     }
 
     pub(super) fn is_unreadable(&self, root: &Path) -> bool {
@@ -482,6 +522,18 @@ impl Attached {
                 .with_path(drive.to_string())
             })
             .collect()
+    }
+
+    pub(super) fn unopened(&self) -> Vec<UnopenedDrive> {
+        match self.listed {
+            Some(_) => Vec::new(),
+            None => self.drives.unopened(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn found_automatically(&mut self) {
+        self.listed = None;
     }
 
     pub(super) fn missing_conditions(&self) -> Vec<Condition> {

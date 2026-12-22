@@ -44,6 +44,7 @@ fn status_prints_the_documented_fields_at_the_top_level() {
         last_rescan_reason: None,
         indexing: false,
         conditions: Vec::new(),
+        unopened: None,
     };
     let printed: serde_json::Value =
         serde_json::from_str(&status_output(Reply::Status(status), None).unwrap()).unwrap();
@@ -82,6 +83,7 @@ fn a_newer_version_is_an_info_condition_that_keeps_the_status_complete() {
         last_rescan_reason: None,
         indexing: false,
         conditions: Vec::new(),
+        unopened: None,
     };
     let note = || {
         Some(Condition::info(
@@ -336,7 +338,7 @@ fn json_carries_the_conditions_and_text_and_exit_codes_are_unchanged() {
             "cannot scan C:\\w\\private: Access is denied",
         )
         .with_path("C:\\w\\private")],
-        also: Vec::new(),
+        ..Response::new(Vec::new())
     };
 
     let mut json = Vec::new();

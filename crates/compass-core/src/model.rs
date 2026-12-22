@@ -57,6 +57,20 @@ pub struct Response {
     pub conditions: Vec<Condition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unopened: Option<Unopened>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unopened {
+    pub drives: Vec<UnopenedDrive>,
+    pub complete_without: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnopenedDrive {
+    pub path: String,
+    pub device: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -74,6 +88,7 @@ impl Response {
             indexing: false,
             conditions: Vec::new(),
             also: Vec::new(),
+            unopened: None,
         }
     }
 

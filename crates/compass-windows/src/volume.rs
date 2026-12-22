@@ -49,6 +49,18 @@ pub fn logical_drives() -> Result<Vec<Drive>> {
     }
 }
 
+pub fn dos_device(root: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::dos_device(root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JournalState {
     Active(u64),

@@ -187,7 +187,7 @@ fn partial_publish_keeps_the_cached_results_of_other_volumes_and_links() {
         exclusions: &[PathBuf::from("C:\\mnt")],
         cancel: &std::sync::atomic::AtomicBool::new(false),
     };
-    publish_partial_volume(&shared, &scope, |index| {
+    publish_partial_volume(&shared, &scope, "c:", |index| {
         index.insert(entry("C:\\fresh\\named.txt"))
     });
     let state = shared.read().unwrap();
@@ -236,7 +236,7 @@ fn a_volume_is_indexed_from_its_walk_and_drops_names_that_vanished() {
         exclusions: &[],
         cancel: &cancel,
     };
-    publish_partial_volume(&shared, &scope, |index| index.extend(named));
+    publish_partial_volume(&shared, &scope, "c:", |index| index.extend(named));
     let mut seed = Seed::default();
     let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), root.clone(), 0);
     assert!(seed_volume(
@@ -460,7 +460,7 @@ fn run_volume_pipeline(
     volume: &Path,
     named: Vec<Entry>,
 ) {
-    publish_partial_volume(shared, scope, |index| index.extend(named));
+    publish_partial_volume(shared, scope, "c:", |index| index.extend(named));
     let mut seed = Seed::default();
     let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), volume.to_path_buf(), 0);
     assert!(seed_volume(

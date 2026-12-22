@@ -15,8 +15,8 @@ pub use usn::{
     UsnCursor, UsnJournal, UsnQueryError, ERROR_JOURNAL_NOT_ACTIVE,
 };
 pub use volume::{
-    discover_roots, logical_drives, mount, volume_identity, volume_root, Drive, DriveKind,
-    JournalState, Mount, VolumeIdentity,
+    discover_roots, dos_device, logical_drives, mount, volume_identity, volume_root, Drive,
+    DriveKind, JournalState, Mount, VolumeIdentity,
 };
 pub use walk::{
     scan, scan_below_root, scan_each, scan_each_with_refs, scan_with_cancel, unreadable, FileRef,
