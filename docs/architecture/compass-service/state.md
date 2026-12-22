@@ -212,8 +212,21 @@ which are capped:
   outstanding belongs to it (`issue_owner`, `unit_of_key`): the rule of
   `State::complete()`, for one unit. A gap that belongs to no unit leaves the
   index incomplete and every volume complete;
+- `denied` adds up the `count` of its `scan.access_denied` conditions, since
+  a retried folder is one condition for all it was denied below
+  (`delta::summarize`); a folder that failed for mixed reasons is
+  `scan.failed` and not counted;
 - the counts are one pass over the index (`SearchIndex::count_under`), with
-  the hidden entries, made when a status is asked for and never kept.
+  the hidden entries, made when a status is asked for and never kept. They,
+  the total and the hidden paths are read under one index guard (`Held`): a
+  parked volume's entries are inserted under the index lock alone, so a second
+  read could count more on a volume than in the whole index.
+
+A status can be read between any two steps of the scanner, so a unit must not
+look ready between them: `resume_unit` hides the unit's roots under the same
+state guard that calls it scanned, and a staged unit that is refused is made
+to wait for a probe before its entries go and its roots are revealed
+(`reveal_staged`).
 
 `caught_up_unix` is an observation of the scanner, not of the drive: after
 each drain of the journals, and after `reveal_staged`, it notes the units

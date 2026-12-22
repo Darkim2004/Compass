@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod unopened;
 mod volumes;
+use volumes::Held;
 
 const MAX_REPLY_CONDITIONS: usize = 32;
 pub(super) const MAX_CONDITIONS_PER_CODE: usize = 8;
@@ -229,12 +230,27 @@ impl State {
         self.units.push(unit);
     }
 
-    pub(super) fn resume_unit(&mut self, unit: Unit, recovery: Vec<Condition>) {
+    pub(super) fn resume_unit(
+        &mut self,
+        unit: Unit,
+        recovery: Vec<Condition>,
+        scanned_unix: Option<i64>,
+    ) {
         let key = unit.key.clone();
+        {
+            let mut index = write_index(&self.search);
+            for root in &unit.roots {
+                index.hide(&root.to_string_lossy());
+            }
+        }
         self.arrive(unit);
         self.awaiting.remove(&key);
         self.served.insert(key.clone());
-        self.scans.insert(key, UnitScan::resumed());
+        let scan = UnitScan {
+            scanned_unix,
+            ..UnitScan::resumed()
+        };
+        self.scans.insert(key, scan);
         self.set_replaying();
         let restored = self.add_path_issues(recovery);
         if !restored.is_empty() {
@@ -541,8 +557,9 @@ impl State {
 
     pub(super) fn status(&self) -> Status {
         let conditions = self.conditions();
+        let held = Held::of(&self.units, &self.index());
         Status {
-            indexed_entries: self.index().len(),
+            indexed_entries: held.entries,
             complete: self.complete(),
             last_full_scan_unix: self.last_full_scan_unix,
             last_update_unix: self.last_update_unix,
@@ -552,7 +569,7 @@ impl State {
             indexing: self.indexing(),
             unopened: self.unopened(&conditions),
             conditions,
-            volumes: self.volumes(),
+            volumes: self.volumes(&held),
         }
     }
 

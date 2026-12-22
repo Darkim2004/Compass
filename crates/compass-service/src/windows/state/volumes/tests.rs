@@ -24,11 +24,15 @@ fn scanned_drives() -> State {
 
 fn seen(state: &State) -> Vec<(String, VolumeState, bool)> {
     let row = |volume: VolumeStatus| (volume.path, volume.state, volume.complete);
-    state.volumes().into_iter().map(row).collect()
+    rows(state).into_iter().map(row).collect()
+}
+
+fn rows(state: &State) -> Vec<VolumeStatus> {
+    state.status().volumes
 }
 
 fn on(state: &State, path: &str) -> VolumeStatus {
-    let mut rows = state.volumes().into_iter().filter(|row| row.path == path);
+    let mut rows = rows(state).into_iter().filter(|row| row.path == path);
     let row = rows.next().unwrap_or_else(|| panic!("no row for {path}"));
     assert!(rows.next().is_none(), "two rows for {path}");
     row
@@ -52,7 +56,7 @@ fn a_volume_is_ready_only_when_its_own_unit_is_scanned_settled_and_served() {
     };
     let mut state = State::new(Vec::new());
     state.set_units(two_units());
-    assert!(state.volumes().iter().all(|row| row.state == Indexing));
+    assert!(rows(&state).iter().all(|row| row.state == Indexing));
 
     let mut state = scanned_drives();
     assert_eq!(seen(&state), with_e(Ready));
@@ -80,9 +84,9 @@ fn a_loading_index_has_every_volume_indexing() {
     let mut state = State::loading();
     state.set_units(two_units());
     state.scans = scanned_drives().scans;
-    assert!(state.volumes().iter().all(|row| row.state == Indexing));
+    assert!(rows(&state).iter().all(|row| row.state == Indexing));
     state.publish_cached(SearchIndex::new(Vec::new()));
-    assert!(state.volumes().iter().all(|row| row.state == Ready));
+    assert!(rows(&state).iter().all(|row| row.state == Ready));
 }
 
 #[test]
@@ -104,10 +108,11 @@ fn a_gap_leaves_only_its_own_volume_incomplete_and_every_denied_path_is_counted(
         let path = format!("E:\\locked\\{n}");
         Condition::warning(code::SCAN_ACCESS_DENIED, "denied").with_path(path)
     };
-    state.add_path_issues((0..40).map(denied).collect());
+    let grouped = denied(40).with_count(3);
+    state.add_path_issues((0..40).map(denied).chain([grouped]).collect());
     assert!(on(&state, "C:\\").complete);
     let e = on(&state, "E:\\");
-    assert_eq!((e.state, e.complete, e.denied), (Ready, false, 40));
+    assert_eq!((e.state, e.complete, e.denied), (Ready, false, 43));
 
     let mut state = scanned_drives();
     let failed = Condition::error(code::JOURNAL_READ_FAILED, "gone");
@@ -136,8 +141,8 @@ fn drives_without_a_unit_are_listed_once_and_give_way_to_their_unit() {
         .collect();
     let count = all.len();
     state.set_missing(all);
-    let rows = state.volumes();
-    let absent = rows.iter().filter(|row| row.state == Missing).count();
+    let volumes = rows(&state);
+    let absent = volumes.iter().filter(|row| row.state == Missing).count();
     assert_eq!(absent, count, "the cap on conditions does not apply");
 
     state.arrive(Unit {
@@ -146,15 +151,15 @@ fn drives_without_a_unit_are_listed_once_and_give_way_to_their_unit() {
         roots: vec!["G:\\".into()],
     });
     assert_eq!(on(&state, "g:/").state, Unreadable);
-    assert!(!state.volumes().iter().any(|row| row.path == "G:\\"));
+    assert!(!rows(&state).iter().any(|row| row.path == "G:\\"));
 }
 
 #[test]
 fn names_published_early_are_pending_until_the_scan_ends() {
     let mut state = scanned_drives();
     let pending = |state: &State| {
-        let rows = state.volumes();
-        rows.iter()
+        rows(state)
+            .iter()
             .map(|row| row.metadata_pending)
             .collect::<Vec<_>>()
     };
@@ -170,6 +175,18 @@ fn names_published_early_are_pending_until_the_scan_ends() {
     assert_eq!(pending(&state), [true, true]);
     state.finish_full_scan(scan_of(&["c:/", "e:/"], Vec::new()));
     assert_eq!(pending(&state), [false, false]);
+}
+
+#[test]
+fn a_resumed_volume_is_indexing_until_its_entries_are_revealed() {
+    let mut state = scanned_drives();
+    let unit = two_units().remove(1);
+    state.resume_unit(unit, Vec::new(), Some(5));
+    let e = on(&state, "E:\\");
+    assert_eq!((e.state, e.complete, e.files), (Indexing, false, 2));
+    assert_eq!((e.followed, e.last_scan_unix), (Followed::Journal, Some(5)));
+    write_index(&state.search).reveal("E:\\");
+    assert_eq!(on(&state, "E:\\").state, Ready);
 }
 
 #[test]
