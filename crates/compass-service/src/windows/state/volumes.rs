@@ -5,7 +5,7 @@ use super::{
 use crate::windows::scope::path_eq;
 use crate::windows::units::Unit;
 use crate::{VolumeState, VolumeStatus};
-use compass_core::Counts;
+use compass_core::{Counts, SearchIndex};
 use compass_windows::volume_root;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -19,27 +19,37 @@ struct Gaps<'a> {
     units: BTreeSet<&'a str>,
 }
 
+pub(super) struct Held {
+    pub(super) entries: usize,
+    counts: Vec<Counts>,
+    hidden: BTreeSet<String>,
+}
+
+impl Held {
+    pub(super) fn of(units: &[Unit], index: &SearchIndex) -> Self {
+        let roots: Vec<String> = units
+            .iter()
+            .flat_map(|unit| &unit.roots)
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        Self {
+            entries: index.len(),
+            counts: index.count_under(&roots),
+            hidden: index.hidden().iter().cloned().collect(),
+        }
+    }
+}
+
 impl State {
-    pub(super) fn volumes(&self) -> Vec<VolumeStatus> {
-        let (counts, hidden) = {
-            let index = self.index();
-            let roots: Vec<String> = self
-                .units
-                .iter()
-                .flat_map(|unit| &unit.roots)
-                .map(|root| root.to_string_lossy().into_owned())
-                .collect();
-            let hidden: BTreeSet<String> = index.hidden().iter().cloned().collect();
-            (index.count_under(&roots), hidden)
-        };
+    pub(super) fn volumes(&self, held: &Held) -> Vec<VolumeStatus> {
         let gaps = self.gaps();
-        let mut counts = counts.into_iter();
+        let mut counts = held.counts.iter();
         let mut volumes: Vec<VolumeStatus> = self
             .units
             .iter()
             .map(|unit| {
                 let counted = counts.by_ref().take(unit.roots.len());
-                self.volume_of_unit(unit, counted, &gaps, &hidden)
+                self.volume_of_unit(unit, counted, &gaps, &held.hidden)
             })
             .collect();
         for (prefix, state) in [
@@ -70,10 +80,10 @@ impl State {
             .map(|path| volume_root(Path::new(path)).unwrap_or_else(|_| PathBuf::from(path)))
     }
 
-    fn volume_of_unit(
+    fn volume_of_unit<'a>(
         &self,
         unit: &Unit,
-        counts: impl Iterator<Item = Counts>,
+        counts: impl Iterator<Item = &'a Counts>,
         gaps: &Gaps,
         hidden: &BTreeSet<String>,
     ) -> VolumeStatus {
@@ -127,7 +137,7 @@ impl State {
                 continue;
             };
             if is_unreadable(condition) {
-                *gaps.denied.entry(unit).or_default() += 1;
+                *gaps.denied.entry(unit).or_default() += condition.count as usize;
             }
             if is_gap(condition) {
                 gaps.units.insert(unit);

@@ -134,8 +134,8 @@ impl Scanner {
                     saved_volume_is(staged.fingerprint.as_ref(), staged.saved_root_id, &now)
                         == Verdict::Same
                 });
-            let mut live = write_index(&index);
             if holds {
+                let mut live = write_index(&index);
                 for root in &unit.roots {
                     live.reveal(&root.to_string_lossy());
                 }
@@ -149,6 +149,12 @@ impl Scanner {
                 ));
                 continue;
             }
+            // Before its entries go, so that a status never finds it served and empty.
+            if let Ok(mut state) = self.shared.write() {
+                state.entries_dropped(&key);
+                state.await_probe(&key);
+            }
+            let mut live = write_index(&index);
             if let Some(at) = journals
                 .iter()
                 .position(|journal| VolumeJournal::volume_key(journal.volume()) == key)
@@ -166,10 +172,6 @@ impl Scanner {
                 "{} changed before its entries were served; they are dropped, and it is scanned once a probe finds its volume",
                 unit.volume.display()
             ));
-            if let Ok(mut state) = self.shared.write() {
-                state.entries_dropped(&key);
-                state.await_probe(&key);
-            }
             self.held.insert(key);
             self.next_drive_poll = Instant::now();
         }
@@ -422,16 +424,9 @@ impl Scanner {
             })
             .collect();
         if let Ok(mut state) = self.shared.write() {
-            state.resume_unit(unit.clone(), recovery);
-            state.set_scanned(&unit.key, note.scanned_unix);
+            state.resume_unit(unit.clone(), recovery, note.scanned_unix);
         }
         let index = self.shared.read().map_err(|_| None)?.index_cell();
-        {
-            let mut live = write_index(&index);
-            for root in &unit.roots {
-                live.hide(&root.to_string_lossy());
-            }
-        }
         let mut batch = Vec::with_capacity(4096);
         let mut loaded = 0usize;
         let flush = |batch: &mut Vec<compass_core::Entry>| {

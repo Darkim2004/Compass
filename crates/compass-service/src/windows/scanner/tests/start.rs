@@ -212,7 +212,27 @@ fn staged_entries_are_served_only_once_their_volume_is_checked_again() {
         },
         crate::windows::volume::VolumeTree::new(volume.clone(), 5),
     )];
-    scanner.reveal_staged(&mut journals);
+    let scan_time = || shared.read().unwrap().scanned_unix(&unit.key);
+    let index = shared.read().unwrap().index_cell();
+    std::thread::scope(|scope| {
+        let (guarded, holds) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            let _entries = crate::windows::state::read_index(&index);
+            guarded.send(()).unwrap();
+            let _ = released.recv();
+        });
+        holds.recv().unwrap();
+        let rejecting = scope.spawn(|| scanner.reveal_staged(&mut journals));
+        let until = Instant::now() + Duration::from_secs(5);
+        while scan_time().is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let told_first = scan_time().is_none();
+        drop(release);
+        rejecting.join().unwrap();
+        assert!(told_first, "its entries went before the state said so");
+    });
     assert_eq!(times(&scanner), (false, None));
     assert!(journals.is_empty());
     assert!(scanner.persistence.is_kept(&unit.key));
