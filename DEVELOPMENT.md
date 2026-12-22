@@ -133,7 +133,7 @@ rename counting as both of its paths.
 | `changes` | Ubuntu | always | the classifier's tests, then the selection (listed in the run's summary) |
 | `rustfmt` | Ubuntu | any crate is selected | `cargo fmt --all -- --check` |
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
-| `portable-core` | Ubuntu | `compass-core` is selected | `cargo test -p compass-core` |
+| `linux` | Ubuntu | any crate but `compass-ui` is selected | Clippy and `cargo test` on the selected crates except `compass-ui` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-index.ts`, `check-icons`, `check-artwork` |
 | `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
@@ -163,7 +163,7 @@ failed.
 
 Every job, the release workflow's included, has a `timeout-minutes` above its
 slowest normal run (20 for `windows`, 30 for `installer` and the release, 10
-to 15 on Ubuntu), so a hung test fails the run in minutes; without one GitHub
+to 20 on Ubuntu), so a hung test fails the run in minutes; without one GitHub
 waits 6 hours (issue #109). The steps that run `upgrade-test.ps1` and
 `setup-test.ps1` have their own, 15 and 10 minutes. The scripts limit most of
 their waits one by one, not their total, so whichever limit expires first ends
