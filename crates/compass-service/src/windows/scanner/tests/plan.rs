@@ -161,6 +161,7 @@ fn scans_keep_what_the_store_holds_of_a_unit_not_told_yet() {
         scope: "z".into(),
         resumable: true,
         volume: Some(fingerprint(7)),
+        scanned_unix: None,
     };
     let mut notes = scanner.persistence.saved().unwrap().units;
     notes.insert(elsewhere.key.clone(), note.clone());

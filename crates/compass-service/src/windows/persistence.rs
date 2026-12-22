@@ -32,6 +32,8 @@ pub(super) struct UnitNote {
     pub(super) resumable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) volume: Option<Fingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) scanned_unix: Option<i64>,
 }
 
 pub(super) type UnitNotes = BTreeMap<String, UnitNote>;
@@ -895,7 +897,7 @@ impl Persistence {
                 let unit_notes = notes_of(&state, journals);
                 let notes = Notes {
                     units: &unit_notes,
-                    full_scan_unix: state.status().last_full_scan_unix,
+                    full_scan_unix: state.last_full_scan_unix(),
                     recovery: &recovery,
                 };
                 let index = state.index();
@@ -965,6 +967,7 @@ pub(super) fn commit_delta(
     delta: Delta,
     journals: &mut [VolumeJournal],
     units: &[Unit],
+    of: &str,
 ) {
     let unchanged = delta.is_empty();
     if unchanged && !journals.iter().any(|journal| journal.unsaved()) {
@@ -1071,6 +1074,7 @@ pub(super) fn commit_delta(
     if let Ok(mut state) = shared.write() {
         if !unchanged {
             state.apply_delta(delta);
+            state.note_update(of);
         }
         persistence.report(&mut state);
     }

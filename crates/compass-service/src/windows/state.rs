@@ -4,7 +4,7 @@ use super::drives::Fingerprint;
 use super::scope::{identity, key_is_under, remove_key_subtree};
 use super::units::Unit;
 use crate::log;
-use crate::Status;
+use crate::{Followed, Status};
 use anyhow::Result;
 use compass_core::condition::code;
 use compass_core::{
@@ -19,6 +19,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod unopened;
+mod volumes;
 
 const MAX_REPLY_CONDITIONS: usize = 32;
 pub(super) const MAX_CONDITIONS_PER_CODE: usize = 8;
@@ -64,6 +65,19 @@ pub(super) struct FullScan {
 pub(super) struct UnitScan {
     pub(super) complete: bool,
     pub(super) conditions: Vec<Condition>,
+    pub(super) followed: Followed,
+    pub(super) scanned_unix: Option<i64>,
+    pub(super) caught_up_unix: Option<i64>,
+}
+
+impl UnitScan {
+    fn resumed() -> Self {
+        Self {
+            complete: true,
+            followed: Followed::Journal,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -120,8 +134,11 @@ pub(super) struct State {
     last_update_unix: Option<i64>,
     last_rescan_reason: Option<String>,
     scan_in_progress: bool,
+    scanning: BTreeSet<String>,
+    names_only: BTreeSet<String>,
     units: Vec<Unit>,
     scans: BTreeMap<String, UnitScan>,
+    updates: BTreeMap<String, i64>,
     path_issues: BTreeMap<String, Condition>,
     path_notices: BTreeMap<String, Condition>,
     issues: BTreeMap<String, Condition>,
@@ -151,6 +168,7 @@ impl State {
 
     pub(super) fn publish_cached(&mut self, index: SearchIndex) {
         self.search = new_index_cell(index);
+        self.names_only.clear();
         self.issues.remove(LOADING_ISSUE);
     }
 
@@ -166,6 +184,8 @@ impl State {
     ) -> usize {
         self.units.retain(|known| known.key != unit.key);
         self.scans.remove(&unit.key);
+        self.updates.remove(&unit.key);
+        self.names_only.remove(&unit.key);
         self.fingerprints.remove(&unit.key);
         self.served.remove(&unit.key);
         let alone = std::slice::from_ref(unit);
@@ -214,13 +234,7 @@ impl State {
         self.arrive(unit);
         self.awaiting.remove(&key);
         self.served.insert(key.clone());
-        self.scans.insert(
-            key,
-            UnitScan {
-                complete: true,
-                conditions: Vec::new(),
-            },
-        );
+        self.scans.insert(key, UnitScan::resumed());
         self.set_replaying();
         let restored = self.add_path_issues(recovery);
         if !restored.is_empty() {
@@ -241,6 +255,42 @@ impl State {
             Some(fingerprint) => self.fingerprints.insert(key.to_owned(), fingerprint),
             None => self.fingerprints.remove(key),
         };
+    }
+
+    pub(super) fn last_full_scan_unix(&self) -> Option<i64> {
+        self.last_full_scan_unix
+    }
+
+    pub(super) fn scanned_unix(&self, key: &str) -> Option<i64> {
+        self.scans.get(key).and_then(|scan| scan.scanned_unix)
+    }
+
+    pub(super) fn set_scanned(&mut self, key: &str, scanned_unix: Option<i64>) {
+        if let Some(scan) = self.scans.get_mut(key) {
+            scan.scanned_unix = scanned_unix;
+        }
+    }
+
+    pub(super) fn note_caught_up<'a>(&mut self, keys: impl Iterator<Item = &'a String>, at: i64) {
+        for key in keys {
+            if let Some(scan) = self.scans.get_mut(key) {
+                scan.caught_up_unix = Some(at);
+            }
+        }
+    }
+
+    pub(super) fn note_update(&mut self, key: &str) {
+        if let Some(now) = now_unix() {
+            self.updates.insert(key.to_owned(), now);
+        }
+    }
+
+    pub(super) fn entries_dropped(&mut self, key: &str) {
+        if let Some(scan) = self.scans.get_mut(key) {
+            scan.scanned_unix = None;
+            scan.caught_up_unix = None;
+        }
+        self.updates.remove(key);
     }
 
     pub(super) fn await_probe(&mut self, key: &str) {
@@ -309,13 +359,7 @@ impl State {
     ) {
         for unit in resumed {
             self.served.insert(unit.clone());
-            self.scans.insert(
-                unit.clone(),
-                UnitScan {
-                    complete: true,
-                    conditions: Vec::new(),
-                },
-            );
+            self.scans.insert(unit.clone(), UnitScan::resumed());
         }
         self.last_full_scan_unix = last_full_scan_unix;
         self.set_replaying();
@@ -412,8 +456,11 @@ impl State {
             last_update_unix: None,
             last_rescan_reason: None,
             scan_in_progress: false,
+            scanning: BTreeSet::new(),
+            names_only: BTreeSet::new(),
             units: Vec::new(),
             scans: BTreeMap::new(),
+            updates: BTreeMap::new(),
             path_issues: BTreeMap::new(),
             path_notices: BTreeMap::new(),
             issues: BTreeMap::new(),
@@ -505,6 +552,7 @@ impl State {
             indexing: self.indexing(),
             unopened: self.unopened(&conditions),
             conditions,
+            volumes: self.volumes(),
         }
     }
 
@@ -552,13 +600,19 @@ impl State {
         }
     }
 
-    pub(super) fn begin_full_scan(&mut self) {
+    pub(super) fn begin_full_scan(&mut self, scanning: BTreeSet<String>) {
         self.scan_in_progress = true;
+        self.scanning = scanning;
     }
 
     pub(super) fn publish_partial(&mut self, index: SearchIndex, unit: &str) {
         self.search = new_index_cell(index);
         self.served.insert(unit.to_owned());
+        self.names_only.insert(unit.to_owned());
+        if let Some(scan) = self.scans.get_mut(unit) {
+            scan.caught_up_unix = None;
+        }
+        self.note_update(unit);
         self.last_update_unix = now_unix();
         self.scan_in_progress = true;
         self.issues.insert(
@@ -581,6 +635,8 @@ impl State {
             self.last_rescan_reason = scan.rescan_reason;
         }
         self.scan_in_progress = false;
+        self.scanning.clear();
+        self.names_only.clear();
         let scanned: BTreeSet<String> = scan.scanned.iter().map(|(key, _)| key.clone()).collect();
         let (before, dropped) = self.take_scanned(&scanned, scan.whole);
         let kept: BTreeMap<String, &Condition> = scan
@@ -627,6 +683,10 @@ impl State {
         self.served.extend(published.cloned());
         for (key, scanned) in scan.scanned {
             self.awaiting.remove(&key);
+            self.updates.remove(&key);
+            if scanned.scanned_unix.is_some() {
+                self.note_update(&key);
+            }
             self.scans.insert(key, scanned);
         }
         for key in scan.awaiting {
@@ -784,7 +844,7 @@ fn tracked_scan<'a>(
         .map(move |condition| Tracked::of_unit(unit, condition.clone()))
 }
 
-fn now_unix() -> Option<i64> {
+pub(super) fn now_unix() -> Option<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

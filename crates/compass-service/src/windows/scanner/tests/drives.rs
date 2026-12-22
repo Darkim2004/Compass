@@ -3,6 +3,7 @@ use crate::windows::drives::{Change, Found};
 use crate::windows::scanner::journals::caught_up;
 use crate::windows::scanner::start::StartPlan;
 use crate::windows::state::{read_index, write_index};
+use crate::VolumeState;
 use compass_core::condition::code;
 use compass_core::Checkpoint;
 
@@ -165,6 +166,7 @@ fn a_unit_changed_while_its_cache_was_read_is_parked_when_it_moved() {
                 scope: scope_note(&unit, &[], &[], false),
                 resumable: true,
                 volume: Some(saved.clone()),
+                scanned_unix: None,
             },
         )]),
     );
@@ -216,6 +218,13 @@ fn a_unit_changed_while_its_cache_was_read_is_parked_when_it_moved() {
     assert_eq!(changes, [Change::Departed(unit.volume.clone())]);
     scanner.take_in(Some(changes), &mut journals, &mut scan);
     assert!(scanner.persistence.saved_note(&unit.key).is_none());
+    assert_eq!(
+        volumes(&shared),
+        [
+            (free.clone(), VolumeState::Indexing, None),
+            (unit.volume.clone(), VolumeState::Missing, None)
+        ]
+    );
     let parked = std::fs::read_dir(temp.0.join("parked")).unwrap().count();
     assert_eq!(parked, 1, "what was saved of it is parked");
     let keys: Vec<&str> = scanner.units.iter().map(|unit| unit.key.as_str()).collect();
@@ -248,6 +257,7 @@ fn a_drive_that_could_not_be_told_nor_parked_is_kept_until_a_poll_tells() {
                 scope: scope_note(&unit, &[], &[], true),
                 resumable: true,
                 volume: Some(fingerprint(1)),
+                scanned_unix: None,
             },
         )]),
     );
@@ -324,6 +334,12 @@ fn poll(scanner: &mut Scanner, probed: Probed) -> Option<Plan> {
     scan
 }
 
+fn volumes(shared: &SharedState) -> Vec<(PathBuf, VolumeState, Option<i64>)> {
+    let status = shared.read().unwrap().status();
+    let row = |row: crate::VolumeStatus| (row.path.into(), row.state, row.last_caught_up_unix);
+    status.volumes.into_iter().map(row).collect()
+}
+
 fn assert_only_unreadable(shared: &SharedState) {
     assert!(!shared.read().unwrap().status().indexing);
     assert_eq!(
@@ -338,14 +354,21 @@ fn a_drive_the_service_cannot_read_is_a_gap_and_is_scanned_once_it_opens() {
     let (mut scanner, shared, volume) = scanned_root(&temp);
     let key = scanner.units[0].key.clone();
     let all = || Some(Plan::Units(BTreeSet::from([key.clone()])));
+    let row = |state| vec![(volume.clone(), state, None)];
+    assert_eq!(volumes(&shared), row(VolumeState::Ready));
     scanner.attached.observe(another_volume_on(&volume));
     scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
     assert_eq!(scanner.held, BTreeSet::from([key.clone()]));
+    let withheld = shared.read().unwrap().status().volumes.remove(0);
+    assert_eq!((withheld.last_scan_unix, withheld.files), (None, 0));
+    assert_eq!(withheld.followed, crate::Followed::Unknown);
 
     assert_eq!(poll(&mut scanner, unclear(&volume)), None);
     assert!(shared.read().unwrap().status().indexing);
+    assert_eq!(volumes(&shared), row(VolumeState::Indexing));
     assert_eq!(poll(&mut scanner, unclear(&volume)), None);
     assert_only_unreadable(&shared);
+    assert_eq!(volumes(&shared), row(VolumeState::Unreadable));
     let mut scan = all();
     scanner.hold_back(&mut scan);
     assert_eq!(scan, None, "an unreadable drive is not scanned");
@@ -384,6 +407,13 @@ fn a_drive_that_arrives_unreadable_is_reported_without_a_unit_until_it_opens() {
     assert_eq!(outstanding(&shared), missing);
     assert_eq!(poll(&mut scanner, locked()), None);
     assert_only_unreadable(&shared);
+    let alone = |state| {
+        [
+            (volume.clone(), VolumeState::Ready, None),
+            (free.clone(), state, None),
+        ]
+    };
+    assert_eq!(volumes(&shared), alone(VolumeState::Unreadable));
     assert_eq!(scanner.units.len(), 1);
     assert_eq!(scanner.due(&[]), scanner.watched(&[]));
 
@@ -392,6 +422,7 @@ fn a_drive_that_arrives_unreadable_is_reported_without_a_unit_until_it_opens() {
     let scan = poll(&mut scanner, open);
     assert!(scan.is_some_and(|plan| plan.covers(&identity(&free))));
     assert_eq!(outstanding(&shared), (Vec::new(), false));
+    assert_eq!(volumes(&shared), alone(VolumeState::Indexing));
 }
 
 fn refused(volume: &Path) -> Probed {

@@ -37,6 +37,35 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Counting the index by drive for a status (2026-12-22)
+
+Issue #41: a status counts the files and folders of each drive in one pass
+over the index (`SearchIndex::count_under`), under the index's read lock,
+rather than from counters kept up to date by every change. A walk of the
+development machine's system drive (1,835,055 records), release build, in
+process: one thread types launcher queries with 5 ms between them, one
+applies a delta of one file added and one removed every 20 ms, and one, in
+every other session, counts once a second. Sessions of 6 s, alternating. The
+churned index is the same one after as many files were added and deleted as
+it takes without a compaction (2,724,691 nodes).
+
+| | Without | With a status each second |
+| --- | ---: | ---: |
+| Fresh index, searches p50 / p95 (2 sessions each) | 1.84 / 11.54 to 11.65 ms | 1.83 to 1.84 / 11.55 to 11.76 ms |
+| Fresh, longest wait of a delta for the lock | 21.0 ms | 26.1 ms |
+| Churned, searches p50 / p95 (7 sessions each) | 1.78 to 1.87 / 11.42 to 12.56 ms | 1.75 to 1.92 / 11.59 to 12.35 ms |
+| Churned, longest wait of a delta for the lock | 22.4 ms | 26.1 ms |
+
+- The count takes 6.7 to 6.9 ms on the fresh index and 9.8 to 10.1 ms on the
+  churned one, the first after loading included.
+- The searches' p95 with a status is inside the spread of the sessions
+  without one. A delta waits behind a search anyway: the slowest search of
+  the sessions without a status took 23.4 ms on the fresh index and 27.1 ms on
+  the churned one, against the 26.1 ms that one delta in each waited with it.
+  So the counts are not maintained incrementally.
+- The program was a scratch example, not kept. The round trip through the
+  pipe was not measured.
+
 ## Items opened from the launcher (2026-12-20)
 
 Issue #65: the launcher names its remembered paths in the request's `also`,

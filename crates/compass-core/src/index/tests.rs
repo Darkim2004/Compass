@@ -230,6 +230,43 @@ fn folder(path: &str) -> Entry {
     }
 }
 
+fn counted_one_by_one(index: &SearchIndex, roots: &[String]) -> Vec<Counts> {
+    let key = |path: &str| path_identity_key(path).trim_end_matches('/').to_owned();
+    let roots: Vec<String> = roots.iter().map(|root| key(root)).collect();
+    let mut counts = vec![Counts::default(); roots.len()];
+    for entry in index.active_entries() {
+        let path = key(&entry.path);
+        let innermost = (0..roots.len())
+            .filter(|&at| path == roots[at] || path.starts_with(&format!("{}/", roots[at])))
+            .max_by_key(|&at| roots[at].len());
+        match innermost {
+            Some(at) if entry.is_dir => counts[at].folders += 1,
+            Some(at) => counts[at].files += 1,
+            None => {}
+        }
+    }
+    counts
+}
+
+#[test]
+fn each_entry_counts_for_the_innermost_root_that_holds_it() {
+    let index = SearchIndex::new(vec![
+        folder(r"C:\w"),
+        record(r"C:\w\a.txt"),
+        folder(r"C:\w\link"),
+        record(r"C:\w\link\b.txt"),
+        record(r"C:\w\link\sub\c.txt"),
+        record(r"D:\d.txt"),
+        record(r"E:\e.txt"),
+    ]);
+    let roots = [r"c:\", r"C:\W\link\", r"D:\", r"F:\"].map(str::to_owned);
+    let counts = index.count_under(&roots);
+    let of = |files, folders| Counts { files, folders };
+    assert_eq!(counts, [of(1, 1), of(2, 1), of(1, 0), of(0, 0)]);
+    assert_eq!(counts, counted_one_by_one(&index, &roots));
+    assert!(index.count_under(&[]).is_empty());
+}
+
 fn found(index: &SearchIndex, query: &str) -> Vec<String> {
     let request = SearchRequest {
         query: Some(query.into()),
@@ -765,6 +802,14 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
         }
         assert_keys_follow_names(&index);
         assert_wide_values_follow_cells(&index);
+        let nested = path_of(&index, folders[roll(folders.len())]);
+        let roots = ["C:\\".to_owned(), nested];
+        if path_identity_key(&roots[0]) != path_identity_key(&roots[1]) {
+            assert_eq!(
+                index.count_under(&roots),
+                counted_one_by_one(&index, &roots)
+            );
+        }
         if index.garbage < garbage {
             compactions += 1;
         }

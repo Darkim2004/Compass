@@ -21,6 +21,7 @@ fn a_unit_that_cannot_be_parked_is_kept_unless_it_departed() {
         scope: "e".into(),
         resumable: true,
         volume: None,
+        scanned_unix: None,
     };
     let checkpoint = Checkpoint {
         volume: "e:".into(),
@@ -62,6 +63,7 @@ fn a_unit_that_cannot_be_parked_is_kept_unless_it_departed() {
             scope: "c".into(),
             resumable: false,
             volume: None,
+            scanned_unix: None,
         },
     )]);
     persistence
@@ -105,6 +107,7 @@ fn a_kept_unit_followed_by_a_journal_is_saved_live() {
         scope: "e".into(),
         resumable: true,
         volume: None,
+        scanned_unix: None,
     };
     let mut persistence = Persistence::new(Store::in_memory().unwrap());
     let units = UnitNotes::from([("e:".to_owned(), note.clone())]);
@@ -157,7 +160,7 @@ fn a_kept_unit_followed_by_a_journal_is_saved_live() {
 }
 
 #[test]
-fn a_unit_note_without_a_volume_identity_reads_as_unknown() {
+fn a_unit_note_without_a_volume_identity_or_a_scan_time_reads_as_unknown() {
     let old: UnitNotes =
         serde_json::from_str(r#"{"e:":{"scope":"format 3","resumable":true}}"#).unwrap();
     assert_eq!(
@@ -166,6 +169,7 @@ fn a_unit_note_without_a_volume_identity_reads_as_unknown() {
             scope: "format 3".into(),
             resumable: true,
             volume: None,
+            scanned_unix: None,
         }
     );
     assert_eq!(
@@ -177,6 +181,7 @@ fn a_unit_note_without_a_volume_identity_reads_as_unknown() {
         guid: "\\\\?\\Volume{e}\\".into(),
         serial: 7,
     });
+    known.get_mut("e:").unwrap().scanned_unix = Some(1_800_000_000);
     let back: UnitNotes = serde_json::from_str(&encode_units(&known)).unwrap();
     assert_eq!(back, known);
 }
@@ -204,6 +209,7 @@ fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
             guid: "\\\\?\\Volume{0000000d-0000-0000-0000-000000000000}\\".into(),
             serial: 0xd,
         }),
+        scanned_unix: None,
     };
     let units = UnitNotes::from([
         ("c:".to_owned(), note.clone()),
@@ -334,6 +340,7 @@ fn a_unit_not_indexed_any_more_is_never_published() {
         scope: "test".into(),
         resumable,
         volume: None,
+        scanned_unix: None,
     };
     let units = UnitNotes::from([
         ("c:".to_owned(), note(true)),
@@ -446,6 +453,7 @@ fn drive() -> (Vec<Unit>, UnitNotes) {
         scope: "test".into(),
         resumable: true,
         volume: None,
+        scanned_unix: None,
     };
     (vec![unit], BTreeMap::from([("c:".to_owned(), note)]))
 }
@@ -647,7 +655,7 @@ fn a_cache_that_cannot_be_opened_for_other_reasons_is_left_alone_and_retried() {
 
     let mut delta = Delta::default();
     delta.upsert(entry("C:\\a\\live.txt"));
-    commit_delta(&shared, &mut persistence, delta, &mut [], &[]);
+    commit_delta(&shared, &mut persistence, delta, &mut [], &[], "c:");
     assert_eq!(shared.read().unwrap().status().indexed_entries, 1);
 
     std::fs::remove_dir_all(&path).unwrap();
@@ -702,7 +710,7 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
 
     let mut delta = Delta::default();
     delta.issue(Path::new("C:\\a\\locked"), denied("C:\\a\\locked"));
-    commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+    commit_delta(&shared, &mut persistence, delta, &mut [], &units, "c:");
     assert!(resumable(&mut persistence));
     assert_eq!(
         persistence.saved().unwrap().recovery,
@@ -713,7 +721,7 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
         Path::new("C:\\a\\busy"),
         Condition::warning(code::SCAN_FAILED, "busy").with_path("C:\\a\\busy"),
     );
-    commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+    commit_delta(&shared, &mut persistence, delta, &mut [], &units, "c:");
     assert!(!resumable(&mut persistence));
     persistence
         .units
@@ -727,7 +735,7 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
         Path::new("D:\\busy"),
         Condition::warning(code::SCAN_FAILED, "busy").with_path("D:\\busy"),
     );
-    commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+    commit_delta(&shared, &mut persistence, delta, &mut [], &units, "c:");
     assert!(!resumable(&mut persistence));
 
     let folder = Entry {
@@ -736,7 +744,7 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
     };
     let mut delta = Delta::default();
     delta.upsert(folder.clone());
-    commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+    commit_delta(&shared, &mut persistence, delta, &mut [], &units, "c:");
     assert_eq!(
         persistence.saved().unwrap().recovery,
         [denied("C:\\a\\locked"), denied("C:\\a\\private")]
@@ -746,7 +754,7 @@ fn denied_paths_are_saved_as_recovery_state_and_keep_the_index_resumable() {
     let mut delta = Delta::default();
     delta.rescanned(Path::new("C:\\a\\locked"));
     delta.upsert(folder);
-    commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+    commit_delta(&shared, &mut persistence, delta, &mut [], &units, "c:");
     assert_eq!(
         persistence.saved().unwrap().recovery,
         [denied("C:\\a\\private")]
@@ -791,7 +799,7 @@ fn something_outstanding_on_one_unit_keeps_only_that_unit_from_being_resumed() {
         Path::new("E:\\busy"),
         Condition::warning(code::SCAN_FAILED, "busy").with_path("E:\\busy"),
     );
-    commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+    commit_delta(&shared, &mut persistence, delta, &mut [], &units, "c:");
     let saved = persistence.saved().unwrap();
     assert!(saved.units["c:"].resumable && !saved.units["e:/"].resumable);
 }
@@ -839,6 +847,7 @@ fn notes_of(units: &[Unit]) -> UnitNotes {
                 scope: unit.key.clone(),
                 resumable: false,
                 volume: None,
+                scanned_unix: None,
             };
             (unit.key.clone(), note)
         })
@@ -989,7 +998,7 @@ fn changes_of_a_unit_no_journal_follows_are_not_stored() {
     let mut delta = Delta::default();
     delta.upsert(entry("E:\\new.txt"));
     delta.issue(Path::new("E:\\locked"), denied_at("E:\\locked"));
-    commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+    commit_delta(&shared, &mut persistence, delta, &mut [], &units, "c:");
     assert!(stored_paths(&mut persistence).is_empty());
     assert!(persistence.saved().unwrap().recovery.is_empty());
     let live: Vec<String> = read_index(&shared.read().unwrap().index_cell())
@@ -1001,7 +1010,7 @@ fn changes_of_a_unit_no_journal_follows_are_not_stored() {
     let mut delta = Delta::default();
     delta.upsert(entry("C:\\new.txt"));
     delta.issue(Path::new("C:\\locked"), denied_at("C:\\locked"));
-    commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+    commit_delta(&shared, &mut persistence, delta, &mut [], &units, "c:");
     assert_eq!(stored_paths(&mut persistence), ["C:\\new.txt"]);
     assert_eq!(
         persistence.saved().unwrap().recovery,
@@ -1016,6 +1025,7 @@ fn changes_of_a_unit_no_journal_follows_are_not_stored() {
         delta,
         &mut [journal_on("E:\\")],
         &units,
+        "c:",
     );
     assert_eq!(
         stored_paths(&mut persistence),
@@ -1055,7 +1065,7 @@ fn a_store_whose_journal_positions_cannot_be_read_takes_no_change_and_is_replace
     let mut persistence = Persistence::at(path.clone());
     let mut delta = Delta::default();
     delta.upsert(entry("E:\\watched.txt"));
-    commit_delta(&shared, &mut persistence, delta, &mut [], &units);
+    commit_delta(&shared, &mut persistence, delta, &mut [], &units, "c:");
 
     assert!(
         with_suffix(&path, ".bad").exists(),

@@ -103,6 +103,7 @@ fn park(folder: &Path, key: &str, journal_id: u64, departed: i64) -> PathBuf {
         scope: "scope".into(),
         resumable: true,
         volume: None,
+        scanned_unix: None,
     };
     let meta = notes(&note, departed);
     let meta: Vec<(&str, &str)> = meta.iter().map(|(k, v)| (*k, v.as_str())).collect();

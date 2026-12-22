@@ -94,6 +94,13 @@ src/
     coverage; `last_update_unix` is when the index last changed (a full scan,
     an early NTFS name publish, or a journal or watcher update); the
     root README's status table is the user-facing statement.
+    `volumes` (`VolumeStatus`, issue #41) breaks the status down by unit
+    ([index state](state.md)). It is in `Status` alone, not in a search
+    reply, which a client reads at every keystroke. Every field of it has a
+    default and the two enums read a value they do not know as `Unknown`, so
+    either side may be the newer one; a client that finds `volumes` empty
+    beside a non-zero `indexed_entries` is talking to a service that predates
+    it. A status is one frame, which holds thousands of volumes.
   - Every frame is a 4-byte little-endian length followed by JSON, at most
     `MAX_MESSAGE` (4 MiB) per frame. Search replies are sent as one
     `SearchStart` frame (completeness, warnings, `indexing` and `conditions`), as many `SearchChunk`

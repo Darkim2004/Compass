@@ -722,6 +722,7 @@ fn unit_notes(journal: &VolumeJournal, resumable: bool) -> crate::windows::persi
         scope: "everything".into(),
         resumable,
         volume: None,
+        scanned_unix: None,
     };
     std::collections::BTreeMap::from([(VolumeJournal::volume_key(journal.volume()), note)])
 }
@@ -755,6 +756,7 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
                 UnitScan {
                     complete: true,
                     conditions: Vec::new(),
+                    ..UnitScan::default()
                 },
             )],
             whole: true,
@@ -793,6 +795,7 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
         delta,
         std::slice::from_mut(&mut journal),
         &units,
+        "c:",
     );
     assert!(!journal.unsaved());
     assert_eq!(shared.read().unwrap().status().indexed_entries, 2);
@@ -806,6 +809,7 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
         Delta::default(),
         std::slice::from_mut(&mut journal),
         &units,
+        "c:",
     );
     assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 2_000);
 
@@ -823,6 +827,7 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
         delta,
         std::slice::from_mut(&mut journal),
         &units,
+        "c:",
     );
     assert_eq!(shared.read().unwrap().status().indexed_entries, 0);
     assert!(saved_tree(&mut persistence, &journal)
@@ -840,6 +845,7 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
         delta,
         std::slice::from_mut(&mut journal),
         &units,
+        "c:",
     );
     assert!(!resumable(&mut persistence));
     assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 4_000);
@@ -849,7 +855,7 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
     watched.upsert(crate::test_support::entry(
         &temp.0.join("w.txt").to_string_lossy(),
     ));
-    commit_delta(&shared, &mut persistence, watched, &mut [], &units);
+    commit_delta(&shared, &mut persistence, watched, &mut [], &units, "c:");
     assert!(!resumable(&mut persistence));
 
     let deleted = file(60, BOGUS_ID, "lost.txt", usn_reason::FILE_DELETE);
@@ -861,6 +867,7 @@ fn each_batch_is_saved_with_the_names_it_changed_and_the_position_it_reached() {
         delta,
         std::slice::from_mut(&mut journal),
         &units,
+        "c:",
     );
     assert!(resumable(&mut persistence));
     assert_eq!(persistence.saved().unwrap().checkpoints[0].next_usn, 5_000);
@@ -1228,6 +1235,7 @@ fn the_records_of_a_moved_directory_follow_it_and_are_indexed_afresh() {
             crate::windows::state::UnitScan {
                 complete: true,
                 conditions: Vec::new(),
+                ..Default::default()
             },
         )],
         whole: true,

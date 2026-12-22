@@ -34,6 +34,7 @@ fn a_start_resumes_and_serves_only_units_verified_on_their_letter() {
         },
         resumable,
         volume: (letter != "l").then(|| fingerprint(number(letter))),
+        scanned_unix: None,
     };
     let resumable: BTreeMap<&str, bool> = [
         ("e", true),  // here, journal carries on: resumed
@@ -186,8 +187,15 @@ fn staged_entries_are_served_only_once_their_volume_is_checked_again() {
     scanner.reveal_staged(&mut Vec::new());
     assert_eq!(found_complete(&shared, &["here.txt"]), [0]);
     assert!(scanner.staged.contains_key(&unit.key));
+    let times = |scanner: &Scanner| {
+        scanner.note_caught_up(7);
+        let row = shared.read().unwrap().status().volumes.remove(0);
+        (row.last_scan_unix.is_some(), row.last_caught_up_unix)
+    };
     scanner.caught_up = BTreeSet::from([unit.key.clone()]);
+    assert_eq!(times(&scanner), (true, None), "not served yet");
     scanner.reveal_staged(&mut Vec::new());
+    assert_eq!(times(&scanner), (true, Some(7)));
     assert_eq!(found_complete(&shared, &["here.txt"]), [1]);
     assert!(!parked_file.exists());
 
@@ -205,6 +213,7 @@ fn staged_entries_are_served_only_once_their_volume_is_checked_again() {
         crate::windows::volume::VolumeTree::new(volume.clone(), 5),
     )];
     scanner.reveal_staged(&mut journals);
+    assert_eq!(times(&scanner), (false, None));
     assert!(journals.is_empty());
     assert!(scanner.persistence.is_kept(&unit.key));
     assert!(scanner.staged.is_empty());
@@ -235,6 +244,7 @@ fn volumes_on_other_letters_resume_there_when_nothing_else_changed() {
                 scope: scope_note(&unit(letter), &[], &exclusions, true),
                 resumable: true,
                 volume: Some(fingerprint(*n)),
+                scanned_unix: None,
             };
             (unit(letter).key, note)
         })
@@ -340,6 +350,7 @@ fn a_saved_unit_stands_by_its_fingerprint_or_by_the_checks_of_its_time() {
         scope: String::new(),
         resumable: true,
         volume: Some(fingerprint(1)),
+        scanned_unix: None,
     };
     let legacy = UnitNote {
         volume: None,
@@ -434,6 +445,7 @@ fn live_resume_replays_what_changed_while_nothing_was_running() {
                 scope: note.clone(),
                 resumable: true,
                 volume: None,
+                scanned_unix: None,
             },
         )]);
         let notes = Notes {
@@ -490,7 +502,14 @@ fn live_resume_replays_what_changed_while_nothing_was_running() {
     let scope = coverage.scope();
     for _ in 0..4096 {
         let (delta, _) = replay_journal(&mut journals[0], &scope, &HashSet::new()).unwrap();
-        commit_delta(&shared, &mut persistence, delta, &mut journals, &units);
+        commit_delta(
+            &shared,
+            &mut persistence,
+            delta,
+            &mut journals,
+            &units,
+            "c:",
+        );
         if journals[0].checkpoint().next_usn >= target {
             break;
         }
@@ -606,6 +625,7 @@ fn live_a_failed_journal_keeps_what_the_others_committed() {
             scope: scope_note(unit, &[], &[], true),
             resumable: true,
             volume: None,
+            scanned_unix: None,
         };
         let saved_units = UnitNotes::from([
             (healthy.key.clone(), resumable(&healthy)),

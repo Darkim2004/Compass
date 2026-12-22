@@ -38,6 +38,46 @@ pub struct Status {
     pub conditions: Vec<Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unopened: Option<Unopened>,
+    #[serde(default)]
+    pub volumes: Vec<VolumeStatus>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VolumeStatus {
+    pub path: String,
+    pub state: VolumeState,
+    pub complete: bool,
+    pub files: usize,
+    pub folders: usize,
+    pub metadata_pending: bool,
+    pub followed: Followed,
+    pub denied: usize,
+    pub last_caught_up_unix: Option<i64>,
+    pub last_update_unix: Option<i64>,
+    pub last_scan_unix: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VolumeState {
+    Ready,
+    Indexing,
+    Unreadable,
+    Missing,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Followed {
+    Journal,
+    Watch,
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

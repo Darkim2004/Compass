@@ -539,6 +539,8 @@ impl Scanner {
             state.resume(saved.full_scan_unix, recovery, &resumed);
             for key in &resumed {
                 state.set_fingerprint(key, plan.fingerprints.get(key).cloned());
+                let note = saved.units.get(key);
+                state.set_scanned(key, note.and_then(|note| note.scanned_unix));
             }
         }
         for key in &resumed {

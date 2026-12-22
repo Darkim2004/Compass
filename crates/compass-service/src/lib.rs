@@ -29,7 +29,9 @@ pub use launch::{
     parse_launch_args, parse_service_command, service_launch_arguments, Launch, NotInstalled,
     Reported, ServiceCommand, EXIT_NOT_INSTALLED, EXIT_PREPARE_FAILED, SERVICE_LAUNCH_ARGUMENT,
 };
-pub use protocol::{unreachable, Reply, Request, Status, Unreachable};
+pub use protocol::{
+    unreachable, Followed, Reply, Request, Status, Unreachable, VolumeState, VolumeStatus,
+};
 
 pub fn request(request: Request) -> Result<Reply> {
     platform::request(request)

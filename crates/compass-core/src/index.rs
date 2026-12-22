@@ -60,6 +60,12 @@ struct Volume {
     ids: HashTable<u32>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub files: usize,
+    pub folders: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoPath {
     Unknown(u64),
@@ -248,6 +254,30 @@ impl SearchIndex {
                 node != NONE && under.get(node as usize) == Some(&true)
             })
             .map(move |slot| self.entry(slot, &mut chain))
+    }
+
+    pub fn count_under(&self, roots: &[String]) -> Vec<Counts> {
+        const UNKNOWN: u32 = u32::MAX;
+        const OUTSIDE: u32 = u32::MAX - 1;
+        let marks = roots
+            .iter()
+            .zip(0..OUTSIDE)
+            .filter_map(|(root, at)| Some((self.find_node(root)?, at)))
+            .filter(|&(node, _)| node != NONE);
+        let owners = self.inherited(marks, UNKNOWN, OUTSIDE);
+        let mut counts = vec![Counts::default(); roots.len()];
+        for (node, owner) in self.nodes.iter().zip(owners) {
+            if node.slot == NONE || owner == OUTSIDE {
+                continue;
+            }
+            let counted = &mut counts[owner as usize];
+            if node.flags & DIRECTORY == 0 {
+                counted.files += 1;
+            } else {
+                counted.folders += 1;
+            }
+        }
+        counts
     }
 
     pub fn contains_path(&self, path: &str) -> bool {
@@ -754,30 +784,42 @@ impl SearchIndex {
         const UNKNOWN: u8 = 0;
         const DOOMED: u8 = 1;
         const SPARED: u8 = 2;
-        let mut fate = vec![UNKNOWN; self.nodes.len()];
-        for &root in roots {
-            fate[root as usize] = DOOMED;
+        let marks = roots.iter().map(|&root| (root, DOOMED));
+        self.inherited(marks, UNKNOWN, SPARED)
+            .into_iter()
+            .map(|verdict| verdict == DOOMED)
+            .collect()
+    }
+
+    fn inherited<T: Copy + PartialEq>(
+        &self,
+        marks: impl Iterator<Item = (u32, T)>,
+        unknown: T,
+        outside: T,
+    ) -> Vec<T> {
+        let mut known = vec![unknown; self.nodes.len()];
+        for (node, mark) in marks {
+            known[node as usize] = mark;
         }
         let mut chain = Vec::new();
         for id in 0..self.nodes.len() as u32 {
             let mut current = id;
-            let verdict = loop {
+            let mark = loop {
                 if current == NONE || chain.len() > self.nodes.len() {
-                    break SPARED;
+                    break outside;
                 }
-                match fate[current as usize] {
-                    UNKNOWN => {
-                        chain.push(current);
-                        current = self.nodes[current as usize].parent;
-                    }
-                    known => break known,
+                let found = known[current as usize];
+                if found != unknown {
+                    break found;
                 }
+                chain.push(current);
+                current = self.nodes[current as usize].parent;
             };
             for node in chain.drain(..) {
-                fate[node as usize] = verdict;
+                known[node as usize] = mark;
             }
         }
-        fate.into_iter().map(|verdict| verdict == DOOMED).collect()
+        known
     }
 
     fn maybe_compact(&mut self) {

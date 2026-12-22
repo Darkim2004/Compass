@@ -6,11 +6,13 @@ use super::metadata::entry_from_path;
 use super::persistence::{Notes, Persistence, UnitNote, UnitNotes};
 use super::scope::{path_is_under, Scope};
 use super::state::{
-    new_index_cell, read_index, write_index, FullScan, IndexCell, SharedState, State, UnitScan,
+    new_index_cell, now_unix, read_index, write_index, FullScan, IndexCell, SharedState, State,
+    UnitScan,
 };
 use super::units::{unit_of, Unit, UnitScope};
 use super::volume::{index_snapshot, Names, VolumeTree};
 use crate::log;
+use crate::Followed;
 use compass_core::condition::code;
 use compass_core::{attribute, Condition, Entry, SearchIndex, Severity, VolumeId};
 use compass_windows::{
@@ -40,6 +42,7 @@ impl Seed {
         let scan = UnitScan {
             complete: !std::mem::take(&mut self.incomplete),
             conditions: std::mem::take(&mut self.conditions),
+            ..UnitScan::default()
         };
         self.scanned.push((key.to_owned(), scan));
     }
@@ -90,7 +93,7 @@ pub(super) fn scan_units(
         None => log::info(&format!("{what} started")),
     }
     if let Ok(mut state) = shared.write() {
-        state.begin_full_scan();
+        state.begin_full_scan(rebuild.scan.iter().map(|unit| unit.key.clone()).collect());
     }
     let mut seed = Seed::default();
     let indexed: Vec<Unit> = rebuild.scan.iter().chain(rebuild.keep).cloned().collect();
@@ -179,10 +182,18 @@ pub(super) fn scan_units(
     }
     let mut units = rebuild.kept_notes;
     let mut awaiting = Vec::new();
+    let now = now_unix();
     for (key, scanned) in seed.scanned.iter_mut().filter(|(key, _)| !key.is_empty()) {
-        let journaled = seed.journals.iter().any(|journal| {
-            VolumeJournal::volume_key(journal.volume()) == *key && !journal.has_unresolved()
-        });
+        let journal = seed
+            .journals
+            .iter()
+            .find(|journal| VolumeJournal::volume_key(journal.volume()) == *key);
+        let journaled = journal.is_some_and(|journal| !journal.has_unresolved());
+        let followed = if journal.is_some() {
+            Followed::Journal
+        } else {
+            Followed::Watch
+        };
         let unit = rebuild.scan.iter().find(|unit| unit.key == *key);
         let skipped = seed.skipped.contains(key);
         let confirmed = !skipped && unit.is_some_and(|unit| (rebuild.confirmed)(unit));
@@ -191,6 +202,8 @@ pub(super) fn scan_units(
         }
         if confirmed {
             persistence.release(key);
+            scanned.followed = followed;
+            scanned.scanned_unix = now;
         }
         if let (Some(unit), false) = (unit, confirmed) {
             withhold(&seed.index, &mut seed.journals, unit, skipped);
@@ -212,6 +225,7 @@ pub(super) fn scan_units(
                 volume: unit
                     .filter(|_| confirmed)
                     .and_then(|unit| (rebuild.fingerprint)(unit)),
+                scanned_unix: scanned.scanned_unix,
             },
         );
     }
@@ -220,10 +234,7 @@ pub(super) fn scan_units(
     let notes = Notes {
         units: &units,
         full_scan_unix: if whole {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .map(|elapsed| elapsed.as_secs() as i64)
+            now
         } else {
             rebuild.last_full_scan_unix
         },
