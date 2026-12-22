@@ -3,9 +3,11 @@ use crate::windows::drives::Probed;
 use crate::windows::state::State;
 use crate::windows::test_support::{junction, rename_with_retry, TempDir};
 use crate::windows::units::units_of;
+use crate::windows::volume::VolumeTree;
 use crate::windows::watch::{Stage, RECOVERY_RETRY};
+use compass_core::condition::code;
 use compass_core::{SearchRequest, Store};
-use compass_windows::{file_reference_number, volume_root};
+use compass_windows::{file_reference_number, volume_root, UsnCursor};
 use std::sync::{Mutex, RwLock};
 
 mod drives;
@@ -142,6 +144,29 @@ fn outstanding(shared: &SharedState) -> (Vec<String>, bool) {
     let status = shared.read().unwrap().status();
     let codes = status.conditions.into_iter().map(|c| c.code).collect();
     (codes, status.complete)
+}
+
+#[test]
+fn a_journal_that_cannot_be_read_is_told_with_the_volume_it_is_on() {
+    let temp = TempDir::new();
+    let (scanner, shared) = watched_scanner(Vec::new(), temp.0.join("data"), |_| false);
+    let mut journals: Vec<_> = ["C:\\", "E:\\"]
+        .map(|volume| {
+            let cursor = UsnCursor {
+                journal_id: 1,
+                next_usn: 0,
+            };
+            VolumeJournal::new(volume.into(), cursor, VolumeTree::new(volume.into(), 5))
+        })
+        .into();
+    scanner.journal_failed(&mut journals, 1, &anyhow::anyhow!("gone"));
+    let status = shared.read().unwrap().status();
+    let told = status
+        .conditions
+        .iter()
+        .find(|condition| condition.code == code::JOURNAL_READ_FAILED);
+    assert_eq!(told.unwrap().path.as_deref(), Some("E:\\"));
+    assert_eq!(journals[0].volume(), Path::new("C:\\"));
 }
 
 #[test]

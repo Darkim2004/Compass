@@ -1,9 +1,10 @@
 use super::*;
 use crate::windows::scope::path_eq;
-use crate::windows::state::{read_index, write_index};
+use crate::windows::state::{read_index, write_index, State};
 use crate::windows::test_support::{rename_with_retry, TempDir};
 use compass_core::{attribute, path_identity_key};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, RwLock};
 
 const ROOT_ID: u64 = 1;
 const BOGUS_ID: u64 = 0x0000_ffff_ffff_fff0;
@@ -142,6 +143,21 @@ fn unknown_parents_are_counted_instead_of_failing_replay() {
     let delta = apply_all(&mut journal, std::slice::from_ref(&temp.0), &[record]);
     assert_eq!(journal.unresolved.len(), 1);
     assert!(delta.is_empty());
+}
+
+#[test]
+fn what_could_not_be_placed_is_told_with_the_volume_it_is_on() {
+    let shared: SharedState = Arc::new(RwLock::new(State::new(Vec::new())));
+    let mut journals = [journal_at(Path::new("C:\\")), journal_at(Path::new("E:\\"))];
+    journals[1].unresolved.insert(BOGUS_ID);
+    record_journal_counts(&shared, &journals);
+    let status = shared.read().unwrap().status();
+    let told: Vec<_> = status
+        .conditions
+        .iter()
+        .map(|condition| (condition.code.as_str(), condition.path.as_deref()))
+        .collect();
+    assert_eq!(told, [(code::JOURNAL_UNPLACEABLE, Some("E:\\"))]);
 }
 
 #[test]

@@ -2,7 +2,7 @@ use crate::search::{classify, ServiceState, REPLY_DEADLINE};
 use anyhow::anyhow;
 use compass_core::condition::conditions_or_legacy;
 use compass_core::{path_identity_key, Condition, Severity};
-use compass_service::{Reply, Request, Status, VolumeStatus};
+use compass_service::{settle_status, Reply, Request, Status, VolumeStatus};
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -35,10 +35,11 @@ pub struct Volume {
 }
 
 pub fn ask() -> IndexStatus {
-    read(compass_service::request_with_timeout(
-        Request::Status,
-        REPLY_DEADLINE,
-    ))
+    let mut reply = compass_service::request_with_timeout(Request::Status, REPLY_DEADLINE);
+    if let Ok(Reply::Status(status)) = &mut reply {
+        settle_status(status);
+    }
+    read(reply)
 }
 
 fn read(reply: anyhow::Result<Reply>) -> IndexStatus {

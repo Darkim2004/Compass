@@ -17,6 +17,8 @@ mod completion;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod currency;
 #[cfg(windows)]
+mod drive_names;
+#[cfg(windows)]
 mod fade;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod folders;

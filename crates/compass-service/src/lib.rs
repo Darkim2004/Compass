@@ -1,5 +1,6 @@
 use anyhow::Result;
 
+mod bounded;
 mod known_drives;
 mod launch;
 #[cfg(windows)]
@@ -24,6 +25,7 @@ pub const SETUP_PRODUCT_NAME: &str = "Compass";
 pub use self::windows::startup;
 #[cfg(windows)]
 pub use self::windows::{installed_by_setup, setup_versions, SetupVersions};
+pub use bounded::Bounded;
 pub use known_drives::{settle_search, settle_status};
 pub use launch::{
     parse_launch_args, parse_service_command, service_launch_arguments, Launch, NotInstalled,

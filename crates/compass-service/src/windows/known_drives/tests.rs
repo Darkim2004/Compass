@@ -73,28 +73,6 @@ fn only_the_device_of_a_volume_is_ever_opened() {
 }
 
 #[test]
-fn a_look_that_does_not_end_is_given_up_and_not_started_again_until_it_does() {
-    static ASKING: AtomicBool = AtomicBool::new(false);
-    let ask = |patience: Duration, look: Box<dyn FnOnce() -> Vec<bool> + Send>| {
-        ask(&ASKING, patience, look)
-    };
-    let long = Duration::from_secs(30);
-    assert_eq!(ask(long, Box::new(|| vec![true])), [true]);
-    let (release, released) = mpsc::channel::<()>();
-    let stuck = Box::new(move || {
-        let _ = released.recv();
-        vec![true]
-    });
-    assert!(ask(Duration::from_millis(20), stuck).is_empty());
-    assert!(ask(long, Box::new(|| panic!("asked while the first is stuck"))).is_empty());
-    release.send(()).unwrap();
-    while ASKING.load(Ordering::Acquire) {
-        thread::yield_now();
-    }
-    assert_eq!(ask(long, Box::new(|| vec![false])), [false]);
-}
-
-#[test]
 fn the_system_drive_is_not_googles() {
     let device = dos_device(Path::new("C:\\")).unwrap();
     assert!(!is_google_drive(&device, &google_drivers()));

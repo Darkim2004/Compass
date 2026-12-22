@@ -192,7 +192,7 @@ fn exists_locally(path: &str) -> Option<bool> {
     }
 }
 
-fn drive_root(path: &str) -> Option<String> {
+pub(crate) fn drive_root(path: &str) -> Option<String> {
     match path.as_bytes() {
         [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic() => {
             Some(format!("{}:\\", char::from(*letter)))

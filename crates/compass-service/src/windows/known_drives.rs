@@ -1,8 +1,6 @@
 use super::startup::subkeys;
 use super::{wide, Handle};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::thread;
+use crate::Bounded;
 use std::time::Duration;
 use windows_sys::Wdk::Storage::FileSystem::{
     FileFsDriverPathInformation, NtQueryVolumeInformationFile,
@@ -18,43 +16,20 @@ use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF
 use windows_sys::Win32::System::Services::SERVICE_FILE_SYSTEM_DRIVER;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-const PATIENCE: Duration = Duration::from_secs(1);
 const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
 const GOOGLE_DRIVER: &str = "googledrivefs";
 const DISK_DRIVERS: [&str; 4] = ["Ntfs", "ReFS", "fastfat", "exfat"];
 
-static ASKING: AtomicBool = AtomicBool::new(false);
+static LOOK: Bounded = Bounded::new("compass-known-drives", Duration::from_secs(1));
 
 pub(crate) fn google_drives(devices: Vec<String>) -> Vec<bool> {
-    ask(&ASKING, PATIENCE, move || {
+    LOOK.ask(move || {
         let drivers = google_drivers();
         devices
             .iter()
             .map(|device| is_google_drive(device, &drivers))
             .collect()
     })
-}
-
-fn ask(
-    asking: &'static AtomicBool,
-    patience: Duration,
-    look: impl FnOnce() -> Vec<bool> + Send + 'static,
-) -> Vec<bool> {
-    if asking.swap(true, Ordering::AcqRel) {
-        return Vec::new();
-    }
-    let (answer, answered) = mpsc::channel();
-    let worker = thread::Builder::new()
-        .name("compass-known-drives".into())
-        .spawn(move || {
-            let found = look();
-            asking.store(false, Ordering::Release);
-            let _ = answer.send(found);
-        });
-    if worker.is_err() {
-        asking.store(false, Ordering::Release);
-    }
-    answered.recv_timeout(patience).unwrap_or_default()
 }
 
 fn is_google_drive(device: &str, drivers: &[String]) -> bool {
