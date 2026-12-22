@@ -109,9 +109,11 @@ which drives or folders are indexed, or to skip some subtrees, create
   `scan.drive_missing`, so `compass` exits with 3 until the drive is back;
   it is scanned as soon as it is. A drive that is there but that the service
   cannot open has the warning `scan.drive_unreadable`, and `compass` exits
-  with 3 for that too. This is so for the drive Google Drive creates, which
-  only your own account can open, and for a drive BitLocker keeps locked,
-  which is indexed once you unlock it. A drive the service watches (one without
+  with 3 for that too. This is so for a drive BitLocker keeps locked, which is
+  indexed once you unlock it. The drive Google Drive creates is not indexed,
+  because only your own account can open it, and that is no warning when
+  drives are found automatically: `compass status` only notes it
+  (`scan.drive_unsupported`). A drive the service watches (one without
   a change journal, such as an exFAT stick) can be safely removed while the
   service runs: the service lets go of it when Windows asks. A removal
   that comes while the service is reading that drive (a scan of it) is

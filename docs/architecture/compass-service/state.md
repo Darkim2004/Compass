@@ -60,7 +60,9 @@ thus leaves silently; for roots listed in `config.json` it is one
 clears those warnings. `set_unreadable_drives` replaces, after each drive
 poll, the `scan.drive_unreadable` warnings ([drives](drives.md)), filed under
 `unreadable:<drive>`; only the polls set or clear them, so a whole scan keeps
-them. A reply leaves out the `missing:` warning of a root on such a drive,
+them. `set_unopened` replaces with them the drives a client may recognise,
+and `served` keeps the units whose entries were ever published
+([drives outside what Compass indexes](drives.md)). A reply leaves out the `missing:` warning of a root on such a drive,
 which is there, though `complete` still counts it. `finish_full_scan` takes
 a `FullScan` whose `index` is the cell the scan built, which its journals already refer
 to (it holds the units the scan kept as they were), and the outcome of each

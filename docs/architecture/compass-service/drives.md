@@ -52,6 +52,57 @@ whose known GUID can never be read again does not become unreadable (one
 that already was stays so), and its unit waits for a probe; nor does a drive
 of unknown type that was never identified.
 
+**Drives outside what Compass indexes** (issue #228). A drive that Compass is
+expected to index and cannot read is a gap: a warning, and an incomplete
+index. A drive found automatically that is
+*known* to be outside its scope is not (user decision 2026-12-22): it is
+said once, as info, in `compass status`, and changes neither `complete` nor
+an exit code. Google Drive's is the one known today. It must be recognised
+positively, never from its letter, its file system or a refused open: a drive
+nobody recognises keeps its warning.
+
+The service cannot recognise it: LocalSystem is refused every open of that
+volume, even one that asks for no access, and only an open volume tells which
+drivers serve it. Impersonating the signed-in user would do, but a service
+that opens volumes as its users is another security model. So the client
+does, as the account it runs for:
+
+- **The service offers.** `probe` reads the letter's device
+  (`compass_windows::dos_device`) before the open and again after a refusal,
+  and keeps it only if both agree (`opened`), so the device is the one that
+  refused; a later poll that does not see it so takes it back, though the
+  warning stands. `State::unopened` (`state/unopened.rs`) puts such drives in
+  each reply (`unopened`: their paths and devices, and `complete_without`,
+  what `complete` would be without them), but only a drive that a client can
+  take out exactly:
+  - found automatically: a root listed in `config.json` was asked for;
+  - none of whose entries was ever served (`State::served`, the units whose
+    names or entries were published by a scan, a resume or a staged resume,
+    until they depart). The record of a scan is no evidence: a first scan
+    withheld because the drive could not be confirmed leaves one too;
+  - with nothing else held against it than its own `scan.drive_unreadable`
+    and its root's `watch.unavailable`, both in the bounded list of the
+    reply.
+- **The client recognises** (`known_drives.rs`: `settle_search` and
+  `settle_status`, called by `compass`). It opens the device it was given,
+  not the letter, which may have changed hands since, and only one of the form
+  `\Device\Volume{GUID}` (`windows/known_drives.rs`). The volume is Google's
+  when a registered file-system driver named `googledrivefs` and a version is
+  in its path (`FileFsDriverPathInformation`) and none of Ntfs, ReFS, fastfat
+  and exfat is. That is an allowance for the one mount checked on a real
+  computer, not a proof about unknown drivers, and any other answer, an error
+  included, is a no. The look runs on a thread of its own for at most 1 s
+  for all the drives; while one is stuck no other is started, and the reply
+  stays as it was sent.
+- What is recognised loses those two conditions, and `complete` becomes
+  `complete_without` if every drive offered was recognised (one not offered
+  already makes it false). A status gets `scan.drive_unsupported` instead.
+  `unopened` never leaves the client.
+
+Known limits: another account, or a program running as LocalSystem, cannot
+open the volume either, so it still sees the warning and exit code 3; the
+service's log keeps the warning.
+
 `Attached` holds the monitor, what is eligible, and the units of listed
 roots that wait for their drive (`missing`); `start` decides the first units
 from a probe (when the drives cannot be listed at all, every listed root is

@@ -16,7 +16,9 @@ filename cannot inject terminal control sequences. With `--print0`, paths are
 NUL-separated and unescaped; with `--json`, the whole `Response` is printed,
 its `conditions` (severity, code, message, path, count) included, which is how
 a script reads them without parsing a message. A closed stdout (for example
-`| Select-Object -First 5`) is not an error. Warning messages go to stderr as
+`| Select-Object -First 5`) is not an error. Every reply first goes
+through `settle_search` or `settle_status`, which take out a drive recognised
+as Google's ([drives](compass-service/drives.md)). Warning messages go to stderr as
 `compass: <message>`, one per entry of `warnings`, whatever the severity of the
 condition behind them. The exit code is `3` whenever the response is
 incomplete, even if there are matches, because the results may be missing

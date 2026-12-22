@@ -142,6 +142,8 @@ its root directory's file ID and, when asked (it needs administrator rights),
 its `JournalState` (`Active(id)`, `Absent` when the file system says there is
 none, `Unknown` when the query failed). It fails when the root cannot be
 opened. The service polls both to follow drives that come and go ([indexing](compass-service/indexing.md)).
+`dos_device(root)` is the device a drive letter leads to now (the first entry
+of `QueryDosDeviceW`), which needs no open, or `None`.
 
 Probes tell "nothing there" from "cannot tell", and the service acts only on
 the first. `DriveKind` is `Fixed` (`DRIVE_FIXED`), `Removable`
