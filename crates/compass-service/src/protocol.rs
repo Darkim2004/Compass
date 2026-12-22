@@ -64,6 +64,7 @@ pub enum VolumeState {
     Ready,
     Indexing,
     Unreadable,
+    Unsupported,
     Missing,
     #[default]
     #[serde(other)]

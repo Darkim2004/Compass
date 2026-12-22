@@ -98,7 +98,9 @@ does, as the account it runs for:
   stays as it was sent.
 - What is recognised loses those two conditions, and `complete` becomes
   `complete_without` if every drive offered was recognised (one not offered
-  already makes it false). A status gets `scan.drive_unsupported` instead.
+  already makes it false). A status gets `scan.drive_unsupported` instead, and
+  the drive's row in `volumes` becomes `unsupported`, a state the service
+  never sends.
   `unopened` never leaves the client.
 
 Known limits: another account, or a program running as LocalSystem, cannot

@@ -1,4 +1,4 @@
-use crate::{platform, Status};
+use crate::{platform, Status, VolumeState};
 use compass_core::condition::code;
 use compass_core::{path_identity_key, Condition, Response, Unopened};
 
@@ -33,6 +33,15 @@ fn settle_status_with(status: &mut Status, google: impl FnOnce(Vec<String>) -> V
     );
     if recognised.is_empty() {
         return;
+    }
+    let keys: Vec<String> = recognised
+        .iter()
+        .map(|path| path_identity_key(path))
+        .collect();
+    for volume in &mut status.volumes {
+        if keys.contains(&path_identity_key(&volume.path)) {
+            volume.state = VolumeState::Unsupported;
+        }
     }
     status
         .conditions

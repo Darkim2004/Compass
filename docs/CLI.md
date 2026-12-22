@@ -423,7 +423,7 @@ drive it is on:
 | Field | Meaning |
 | --- | --- |
 | `path` | the drive (`C:\`), the share, or the folder that is a link |
-| `state` | `ready`; `indexing` while its content is being read or checked; `unreadable` when the service cannot open the drive; `missing` when a drive named in `config.json` is not connected; `unknown` for a state newer than this version of the CLI |
+| `state` | `ready`; `indexing` while its content is being read or checked; `unreadable` when the service cannot open the drive; `unsupported` when that is the one Google Drive creates, which Compass does not index; `missing` when a drive named in `config.json` is not connected; `unknown` for a state newer than this version of the CLI |
 | `complete` | whether the index covers everything on it |
 | `files`, `folders` | how many of each the index holds, including those not searchable yet while it is `indexing` |
 | `metadata_pending` | `true` while only its names are known, not yet the sizes and dates |

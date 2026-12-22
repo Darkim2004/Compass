@@ -109,7 +109,7 @@ fn a_drive_whose_entries_were_ever_published_is_not_offered_until_it_departs() {
     let resumed = |state: &mut State| state.resume(None, Vec::new(), &["e:/".into()]);
     let staged = |state: &mut State| {
         let unit = two_units().remove(1);
-        state.resume_unit(unit, Vec::new());
+        state.resume_unit(unit, Vec::new(), None);
     };
     let names = |state: &mut State| state.publish_partial(SearchIndex::default(), "e:/");
     type Publish<'a> = &'a dyn Fn(&mut State);
