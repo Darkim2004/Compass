@@ -60,7 +60,7 @@ pub(super) fn probe(eligible: &Eligible, with_journal: bool) -> Result<Probed> {
         match found {
             Mount::Mounted(found) => probed.mounted.push((drive.root, found)),
             Mount::Absent => {}
-            Mount::Unknown(_) => probed.unclear.push(drive.root),
+            Mount::Unknown { .. } => probed.unclear.push(drive.root),
         }
     }
     Ok(probed)
@@ -72,8 +72,8 @@ fn opened(
 ) -> (Mount, Option<String>) {
     let before = device();
     let found = mount();
-    let refused = matches!(found, Mount::Unknown(_));
-    let device = before.filter(|before| refused && device().as_ref() == Some(before));
+    let denied = matches!(found, Mount::Unknown { denied: true, .. });
+    let device = before.filter(|before| denied && device().as_ref() == Some(before));
     (found, device)
 }
 
@@ -352,7 +352,7 @@ impl DriveMonitor {
             Mount::Mounted(now) => {
                 (now.guid.is_some() || known.guid.is_none()) && !same_volume(known, &now)
             }
-            Mount::Absent | Mount::Unknown(_) => false,
+            Mount::Absent | Mount::Unknown { .. } => false,
         }
     }
 
@@ -460,7 +460,7 @@ impl Attached {
             None => match mount(&volume, self.with_journal) {
                 Mount::Mounted(found) => Found::Mounted(found),
                 Mount::Absent => Found::Absent,
-                Mount::Unknown(_) => Found::Unclear,
+                Mount::Unknown { .. } => Found::Unclear,
             },
         }
     }

@@ -68,13 +68,15 @@ that opens volumes as its users is another security model. So the client
 does, as the account it runs for:
 
 - **The service offers.** `probe` reads the letter's device
-  (`compass_windows::dos_device`) before the open and again after a refusal,
-  and keeps it only if both agree (`opened`), so the device is the one that
-  refused; a later poll that does not see it so takes it back, though the
-  warning stands. `State::unopened` (`state/unopened.rs`) puts such drives in
-  each reply (`unopened`: their paths and devices, and `complete_without`,
-  what `complete` would be without them), but only a drive that a client can
-  take out exactly:
+  (`compass_windows::dos_device`) before the open and again after it was
+  denied, and keeps it only if both agree (`opened`), so the device is the one
+  that denied it. Any other failure, a locked volume or an identity that
+  cannot be read once the volume is open, offers nothing. A later poll that
+  does not see it so takes it back, though the warning stands.
+  `State::unopened` (`state/unopened.rs`) puts such drives in each reply
+  (`unopened`: their paths and devices, and `complete_without`, what
+  `complete` would be without them), but only a drive that a client can take
+  out exactly:
   - found automatically: a root listed in `config.json` was asked for;
   - none of whose entries was ever served (`State::served`, the units whose
     names or entries were published by a scan, a resume or a staged resume,

@@ -425,7 +425,7 @@ fn eligible_letters_are_the_fixed_drives_or_the_configured_ones() {
 }
 
 #[test]
-fn a_device_is_kept_only_if_the_letter_has_it_before_and_after_the_refusal() {
+fn a_device_is_kept_only_if_the_open_was_denied_and_the_letter_has_it_before_and_after() {
     let look = |devices: [Option<&str>; 2], found: Mount| {
         let asked = std::cell::Cell::new(0);
         let device = || {
@@ -434,7 +434,11 @@ fn a_device_is_kept_only_if_the_letter_has_it_before_and_after_the_refusal() {
         };
         opened(device, || found).1
     };
-    let refused = || Mount::Unknown("access denied".into());
+    let unknown = |denied| Mount::Unknown {
+        why: "no answer".into(),
+        denied,
+    };
+    let refused = || unknown(true);
     assert_eq!(
         look([Some("a"), Some("a")], refused()).as_deref(),
         Some("a")
@@ -442,6 +446,7 @@ fn a_device_is_kept_only_if_the_letter_has_it_before_and_after_the_refusal() {
     assert_eq!(look([Some("a"), Some("b")], refused()), None);
     assert_eq!(look([Some("a"), None], refused()), None);
     assert_eq!(look([None, Some("a")], refused()), None);
+    assert_eq!(look([Some("a"), Some("a")], unknown(false)), None);
     assert_eq!(look([Some("a"), Some("a")], Mount::Absent), None);
     let there = Mount::Mounted(volume("e", JournalState::Absent));
     assert_eq!(look([Some("a"), Some("a")], there), None);

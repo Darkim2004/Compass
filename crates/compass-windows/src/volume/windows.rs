@@ -61,7 +61,7 @@ pub fn dos_device(root: &Path) -> Option<String> {
 pub fn mount(root: &Path, with_journal: bool) -> Mount {
     let root = match volume_root(root) {
         Ok(root) => root,
-        Err(error) => return Mount::Unknown(format!("{error:#}")),
+        Err(error) => return Mount::unread(&error),
     };
     let wide = wide_null(&root.to_string_lossy());
     // SAFETY: `wide` is null-terminated and outlives the call; no
@@ -85,7 +85,7 @@ pub fn mount(root: &Path, with_journal: bool) -> Mount {
     let handle = OwnedHandle(handle);
     let (root_id, serial) = match file_reference_and_serial(handle.0) {
         Ok(read) => read,
-        Err(error) => return Mount::Unknown(format!("{error:#}")),
+        Err(error) => return Mount::unread(&error),
     };
     let journal = if with_journal {
         journal_state(&root)
@@ -103,6 +103,7 @@ pub fn mount(root: &Path, with_journal: bool) -> Mount {
 fn mount_error_state(root: &Path, code: u32) -> Mount {
     const ERROR_FILE_NOT_FOUND: u32 = 2;
     const ERROR_PATH_NOT_FOUND: u32 = 3;
+    const ERROR_ACCESS_DENIED: u32 = 5;
     const ERROR_INVALID_DRIVE: u32 = 15;
     const ERROR_NOT_READY: u32 = 21;
     const ERROR_UNRECOGNIZED_VOLUME: u32 = 1005;
@@ -112,10 +113,10 @@ fn mount_error_state(root: &Path, code: u32) -> Mount {
         | ERROR_INVALID_DRIVE
         | ERROR_NOT_READY
         | ERROR_UNRECOGNIZED_VOLUME => Mount::Absent,
-        _ => Mount::Unknown(format!(
-            "open {} failed with Win32 error {code}",
-            root.display()
-        )),
+        _ => Mount::Unknown {
+            why: format!("open {} failed with Win32 error {code}", root.display()),
+            denied: code == ERROR_ACCESS_DENIED,
+        },
     }
 }
 #[cfg(test)]

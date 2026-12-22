@@ -138,33 +138,43 @@ fn open(device: &str) -> Option<Handle> {
 }
 
 fn in_path(volume: &Handle, driver: &str) -> Option<bool> {
-    const HEADER: usize = 8;
-    let name: Vec<u16> = format!(r"\FileSystem\{driver}").encode_utf16().collect();
-    let bytes = std::mem::size_of_val(name.as_slice());
-    // FILE_FS_DRIVER_PATH_INFORMATION: the answer, the name's length, the name.
-    let mut query = vec![0u32; (HEADER + bytes).div_ceil(4)];
-    query[1] = bytes as u32;
-    for (at, pair) in name.chunks(2).enumerate() {
-        query[HEADER / 4 + at] = u32::from(pair[0]) | u32::from(*pair.get(1).unwrap_or(&0)) << 16;
-    }
+    let (mut query, length) = driver_query(driver);
     // SAFETY: plain data, filled by the call below.
     let mut result: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
     // SAFETY: a live handle, and `query` holds at least the length passed, in
-    // the layout the class asks for.
+    // the layout and on the 8-byte boundary the class asks for.
     let status = unsafe {
         NtQueryVolumeInformationFile(
             volume.0,
             &mut result,
             query.as_mut_ptr().cast(),
-            (HEADER + bytes) as u32,
+            length as u32,
             FileFsDriverPathInformation,
         )
     };
     match status {
-        STATUS_SUCCESS => Some(query[0] & 0xff != 0),
+        STATUS_SUCCESS => Some(query[0].to_le_bytes()[0] != 0),
         STATUS_OBJECT_NAME_NOT_FOUND => Some(false),
         _ => None,
     }
+}
+
+// FILE_FS_DRIVER_PATH_INFORMATION: the answer, the name's length in bytes at 4,
+// the name at 8.
+fn driver_query(driver: &str) -> (Vec<u64>, usize) {
+    let name: Vec<u8> = format!(r"\FileSystem\{driver}")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let header = (name.len() as u64) << 32;
+    let query = std::iter::once(header)
+        .chain(name.chunks(8).map(|bytes| {
+            let mut word = [0; 8];
+            word[..bytes.len()].copy_from_slice(bytes);
+            u64::from_le_bytes(word)
+        }))
+        .collect();
+    (query, 8 + name.len())
 }
 
 #[cfg(test)]

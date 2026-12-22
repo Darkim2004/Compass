@@ -35,6 +35,27 @@ fn googles_driver_is_its_name_and_a_version() {
 }
 
 #[test]
+fn a_query_has_the_layout_and_the_alignment_of_its_class() {
+    for driver in ["Ntfs", "ReFS2", "fastfat", "googledrivefs32452"] {
+        let (query, length) = driver_query(driver);
+        assert_eq!(query.as_ptr() as usize % 8, 0);
+        let bytes: Vec<u8> = query.iter().flat_map(|word| word.to_le_bytes()).collect();
+        assert!((length..length + 8).contains(&bytes.len()), "{driver}");
+        assert_eq!(bytes[..4], [0; 4]);
+        assert_eq!(bytes[4..8], (length as u32 - 8).to_le_bytes());
+        let name: Vec<u16> = bytes[8..length]
+            .chunks(2)
+            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+            .collect();
+        assert_eq!(
+            String::from_utf16(&name).unwrap(),
+            format!(r"\FileSystem\{driver}")
+        );
+        assert!(bytes[length..].iter().all(|&byte| byte == 0));
+    }
+}
+
+#[test]
 fn only_the_device_of_a_volume_is_ever_opened() {
     let guid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
     assert!(is_volume_device(&format!(r"\Device\Volume{{{guid}}}")));

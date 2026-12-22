@@ -64,6 +64,12 @@ fn a_drive_never_served_is_offered_with_its_device_and_what_is_complete_without_
     assert_eq!(offered(&state), [E]);
     assert!(complete_without(&state));
 
+    let mut never_scanned = State::new(Vec::new());
+    never_scanned.set_units(two_units());
+    never_scanned.finish_full_scan(scan_of(&["c:/"], Vec::new()));
+    unread(&mut never_scanned, &[E]);
+    assert!(complete_without(&never_scanned));
+
     let mut gone = cold_start();
     unread(&mut gone, &[]);
     assert_eq!(gone.status().unopened, None);

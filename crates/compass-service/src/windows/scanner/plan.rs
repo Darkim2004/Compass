@@ -149,7 +149,7 @@ impl Scanner {
         let disturbed = || walk.disturbed();
         let mounted = |root: &Path| match mount(root, false) {
             Mount::Mounted(now) => Some(now),
-            Mount::Absent | Mount::Unknown(_) => None,
+            Mount::Absent | Mount::Unknown { .. } => None,
         };
         let create = |guid: &str, serial: u32, proceed: &dyn Fn() -> bool| {
             create_usn_journal(guid, serial, JOURNAL_MAXIMUM, JOURNAL_DELTA, proceed)
