@@ -378,9 +378,9 @@ User decisions (2026-11-24):
   update is ready or available (user decision 2026-12-12). A key another
   program or Compass's own hotkey holds only turns its keycaps red; its
   message is an error line on its Settings row (General flagged), never a
-  notification (user decision 2026-12-13, issue #133). Nothing in
-  the window says the index is incomplete or still indexing until the Details
-  view (#70) exists. Notes about typed flags are info rows above the results,
+  notification (user decision 2026-12-13, issue #133). The state
+  of the index is said on Settings' Index status page only, never in the
+  search or the footer (user decision 2026-12-22, issue #70). Notes about typed flags are info rows above the results,
   not options of the list.
 - Settings (user decisions 2026-12-10, issue #23) are a view of the window
   at the expanded height, reached only from the gear (the footer's and the
@@ -411,6 +411,16 @@ User decisions (2026-11-24):
   global hook: only a release whose press never reached the page, checked
   by a `RegisterHotKey` probe, is reported, it names the combination held
   at the release, and recording goes on.
+- Index status (issue #70, user decisions 2026-12-22) is a page of Settings
+  without settings: the count, a bar of the volumes by count, the chosen one's
+  facts and its problems, from the existing `Status` request
+  (`ui/src/indexPage.ts` is its machine, `ui/scripts/check-index.ts` its
+  scenarios). Yellow marks only what cannot be read, always with an icon; the
+  rest is grey. Only a drive that is not indexed on purpose shows its own
+  icon. It asks again by itself only while indexing or unreachable, and then
+  has Pause refresh. The light on a volume being indexed and the needle of
+  the mark, turning on the fatal screen, last as long as what they show, with
+  reduced motion as the only way to stop them.
 - The window's keys (Open, Open folder, Copy path) are the settings
   `open_key`, `open_folder_key` and `copy_path_key`, parsed and checked only
   in `settings/keys.rs` (Rust) and matched by the page by virtual key and

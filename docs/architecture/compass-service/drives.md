@@ -94,8 +94,8 @@ does, as the account it runs for:
   and exfat is. That is an allowance for the one mount checked on a real
   computer, not a proof about unknown drivers, and any other answer, an error
   included, is a no. The look runs on a thread of its own for at most 1 s
-  for all the drives; while one is stuck no other is started, and the reply
-  stays as it was sent.
+  for all the drives (`bounded.rs`); while one is stuck no other is started,
+  and the reply stays as it was sent.
 - What is recognised loses those two conditions, and `complete` becomes
   `complete_without` if every drive offered was recognised (one not offered
   already makes it false). A status gets `scan.drive_unsupported` instead, and

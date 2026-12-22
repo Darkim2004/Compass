@@ -13,8 +13,10 @@
     <rect x="750" y="502" width="48" height="20" rx="10" />
   </g>
   <!-- Two-tone needle; red points north-east. -->
-  <path d="M 475 475 L 692 332 L 549 549 Z" fill="#FF5B59" />
-  <path d="M 475 475 L 549 549 L 332 692 Z" fill="#F8F9FC" />
+  <g class="compass-needle">
+    <path d="M 475 475 L 692 332 L 549 549 Z" fill="#FF5B59" />
+    <path d="M 475 475 L 549 549 L 332 692 Z" fill="#F8F9FC" />
+  </g>
   <!-- Pivot. -->
   <circle cx="512" cy="512" r="37" fill="#16171C" />
   <circle cx="512" cy="512" r="21" fill="#FAFBFD" />

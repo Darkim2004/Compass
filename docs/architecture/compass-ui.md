@@ -4,7 +4,7 @@ The launcher is a separate program from the host and the CLI. It runs as the
 signed-in user, in the user's session: a hidden, resident search bar that a
 global hotkey shows, which searches through the service pipe as an ordinary
 client like the CLI and can open, reveal or copy what it finds. It uses the
-existing `Search` request and nothing is added to the pipe protocol for it
+existing `Search` and `Status` requests and nothing is added to the pipe protocol for it
 ([§7](../ARCHITECTURE.md#7-security-model) applies: it can read what any local user can). Flags typed in the bar
 (`:type pdf`) are read by the launcher itself and become fields of that
 request (#22).
@@ -748,6 +748,19 @@ TypeScript and Tailwind v4, in the system's WebView2.
   could not be done, the path and the system's reason. `copy_path` refuses a
   path holding a NUL, and leaves what the user had on the clipboard when
   building the text fails.
+- `index_status.rs` (issue #70, pure but for the request) asks the service for
+  a `Status`, takes out what the client recognises (`settle_status`, as
+  `compass status` does) and gives each condition to the innermost volume its
+  path is in, by path identity; the rest belong to no volume. It uses the
+  existing request, so nothing was added to the pipe. An older service sends
+  no volumes, and its warnings come as conditions of no volume.
+- `drive_names.rs` reads a drive's label and file system for that page from
+  the launcher, as the signed-in user: the service does not send them. Only
+  the root of a removable, fixed or RAM drive is asked, never a share, so no
+  network name is resolved. A fixed drive with no label is "Local Disk", as
+  Explorer calls it. The look is a `Bounded` one
+  ([the service crate](compass-service/README.md#crate-root-and-portable-modules)):
+  a drive that hangs costs 1 s and leaves the names out.
 - `shell_icon.rs` serves Windows shell icons to the page through the
   asynchronous `icon://` URI scheme ([shell icons](#shell-icons)). It holds
   the request (`parse`, `Key`, `Icons::handle`, the response) and the LRU
@@ -1027,7 +1040,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     the window when it worked, or reject with the reason when it did not; for
     an app row, `reveal` and `copy_path` act on the app's program (`AppProgram`),
     and `reveal` of a packaged app, which has none, or of an app no longer in
-    the catalog is an error; `copy_answer` puts a calculation's answer on the
+    the catalog is an error; `copy_text` puts a calculation's answer or the
+    details of the Index status page on the
     clipboard (`actions::copy_text`, the function `copy_path` also uses) on a
     blocking thread and rejects with the reason; it does not hide the window
     (the page does, once the copy has worked and nothing has changed), is not
@@ -1429,7 +1443,9 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `probe` (command) | page to Rust | `{ seq }`. Ask whether the service answers, with `Request::Status` and the same 2 s deadline as a search. Returns at once; the answer comes as `compass://service` with the same `seq`. A probe overtaken before it started is never answered; a waiting search runs first. |
 | `set_view` (command) | page to Rust | `{ view }`: `bar`, `results`, `settings` or `alert`. Size the window as the bar alone (56 px), as bar, rows and footer, as the settings view (the same height as the results), or as bar and the fatal screen (272 px); the top stays where `show` put it. The window grows or shrinks to it over 150 ms (`resize.rs`). |
 | `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path, query }`: `query` is the text of the search the row came from, or null. Resolve once the action has worked (the window is then hidden, and the row's item, with the pick of the search's plain query, and the values the search used are recorded in the histories); reject with a sentence for the error row. |
-| `copy_answer` (command) | page to Rust | `{ value }`. Put the text on the clipboard; it does not hide the window. Resolves once copied; rejects with the reason (logged as `action.failed`). |
+| `index_status` (command) | page to Rust | No payload. Ask the service for a `Status` with the same 2 s deadline as a search. Returns an `IndexStatus` told by `state`: `up` (`entries`, `complete`, `indexing`, `volumes`, each the service's `VolumeStatus` with its own `conditions`, and the `conditions` of no volume), `down` (`severity`, `code`, `message`, as `compass://service`) or `failed` (`message`: the service answered, but not with a status). |
+| `drive_names` (command) | page to Rust | `{ paths }`. Returns a `DriveName { path, label, file_system }` for each path that is the root of a local drive Windows could read within 1 s for all of them; the others are left out. |
+| `copy_text` (command) | page to Rust | `{ value }`. Put the text on the clipboard; it does not hide the window. Resolves once copied; rejects with the reason (logged as `action.failed`). |
 | `open_settings_file` (command) | page to Rust | No payload. Hide the window and open `ui-settings.json` (the Updates page's link; the tray has the same item). It was `open_settings`, the footer's gear, before the settings view. |
 | `settings_open` (command) | page to Rust | No payload. Start a session: the file is read again and applied. Returns a `SettingsView`: `{ session, revision, settings, active_hotkey, hotkey_error, refused, unsaved, errors, warnings, problem, installed, version }`. `settings` is what the page shows (the edits not yet in the file laid over what is in effect, with the active hotkey and the three window keys); `hotkey_error` the configured hotkey that cannot be registered and `refused` a `FieldNote` (`{ field, message }`, or null) for a recorded hotkey or window key that was refused or found taken by another program; `unsaved` the fields whose write failed; `errors` the `{ field, message }` (a `FieldNote`) of fields that could not be applied; `warnings` the same for fields applied with a problem; `problem` what is wrong with the file or its saving; `installed` whether autostart and automatic updates apply. Rejects only if the settings thread is unavailable. |
 | `settings_edit` (command) | page to Rust | `{ session, edit }`, `edit` being `{ field, value }` for `theme` (`system`, `light`, `dark`), `limit` (clamped to 1 to 200), `autostart`, `seasonal`, `fuzzy`, `history` or `updates` (booleans), or `open_key`, `open_folder_key` or `copy_path_key` (the text of a recorded key, checked by `settings/keys.rs`; a refusal comes back as `refused`). Kept as pending, not yet written (the theme previews at once). Returns the `SettingsView`; rejects with `stale` when `session` is not the latest. |
@@ -1525,6 +1541,10 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   hidden), of which the launcher process is about 10 MB (issue #4,
   [BENCHMARKS.md](../BENCHMARKS.md)).
 - The list is plain DOM, so `limit` is at most 200.
+- A drive that takes more than 1 s to tell its label is shown on Index status
+  by its letter, with its file system unknown, until the page is opened again
+  or the drives change: a look that timed out is not told from one that found
+  nothing.
 - A hand edit of the settings file made while Settings is open applies when
   the page is left or the window hides, not at once: the reload waits for
   the view to close. A commit made from the page reads the file again first

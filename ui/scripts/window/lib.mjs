@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs'
+import { openSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -10,12 +10,32 @@ export const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 export const TEST = join(ROOT, '.tools', 'ui-test')
 export const FIXTURE = join(TEST, 'fixture')
 export const EXE = join(TEST, 'bin', 'compass-ui.exe')
+export const PIPE = '\\\\.\\pipe\\Compass.UiTest'
 export const PORT = Number(process.env.COMPASS_UI_DEVTOOLS_PORT ?? 9333)
 
 export const CONNECT_WITHIN = 10000
 export const REQUEST_WITHIN = 30000
 export const SHOW_WITHIN = 10000
 export const HELPER_WITHIN = 20000
+
+const HOST_ID = join(TEST, 'host.pid')
+
+export function stopHost() {
+  try {
+    process.kill(Number(readFileSync(HOST_ID, 'utf8').trim()))
+  } catch {
+  }
+}
+
+export function startHost() {
+  const host = spawn(join(ROOT, 'target', 'release', 'compass-service.exe'), ['--foreground'], {
+    env: { ...process.env, COMPASS_DATA_DIR: join(TEST, 'data'), COMPASS_ROOTS: FIXTURE, COMPASS_PIPE_NAME: PIPE },
+    detached: true,
+    stdio: ['ignore', openSync(join(TEST, 'host-out.log'), 'a'), openSync(join(TEST, 'host-err.log'), 'a')],
+  })
+  host.unref()
+  writeFileSync(HOST_ID, String(host.pid))
+}
 
 const seconds = (ms) => `${Number((ms / 1000).toFixed(1))} s`
 const remaining = (deadline) => deadline - performance.now()

@@ -34,6 +34,11 @@
   --bulb-green: #1f9a52;
   --bulb-blue: #2e7de6;
   --twig: #7a5232;
+  --index-0: #3a3a3a;
+  --index-1: #5f5f5f;
+  --index-2: #757575;
+  --index-3: #878787;
+  --index-unread: #b07d1e;
 }
 
 :root {
@@ -77,6 +82,11 @@
     --bulb-green: #42d17f;
     --bulb-blue: #5ea5ff;
     --twig: #a57d56;
+    --index-0: #d6d6d6;
+    --index-1: #a3a3a3;
+    --index-2: #858585;
+    --index-3: #707070;
+    --index-unread: #ecc480;
   }
 }
 
@@ -114,6 +124,11 @@
   --bulb-green: #1f9a52;
   --bulb-blue: #2e7de6;
   --twig: #7a5232;
+  --index-0: #3a3a3a;
+  --index-1: #5f5f5f;
+  --index-2: #757575;
+  --index-3: #878787;
+  --index-unread: #b07d1e;
 }
 
 :root[data-theme="dark"] {
@@ -150,6 +165,11 @@
   --bulb-green: #42d17f;
   --bulb-blue: #5ea5ff;
   --twig: #a57d56;
+  --index-0: #d6d6d6;
+  --index-1: #a3a3a3;
+  --index-2: #858585;
+  --index-3: #707070;
+  --index-unread: #ecc480;
 }
 
 @theme inline {
@@ -543,6 +563,98 @@ body {
     transition: translate 200ms cubic-bezier(0.2, 0, 0, 1);
   }
 
+  .compass-needle {
+    transform-origin: 512px 512px;
+    transition: rotate 0ms cubic-bezier(0.45, 0.05, 0.25, 1);
+  }
+
+  .index-checking {
+    animation: fade-in 200ms ease-out 300ms backwards;
+  }
+
+  .index-uncover {
+    animation: uncover 500ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .index-segment {
+    position: absolute;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 4px;
+    background: var(--shade);
+  }
+
+  .index-segment:first-child {
+    border-start-start-radius: 8px;
+    border-end-start-radius: 8px;
+  }
+
+  .index-segment:last-child {
+    border-start-end-radius: 8px;
+    border-end-end-radius: 8px;
+  }
+
+  .index-swatch {
+    background: var(--shade);
+  }
+
+  .index-segment[data-mark="whole"],
+  .index-swatch[data-mark="whole"] {
+    background: var(--index-unread);
+  }
+
+  .index-segment[data-mark="hollow"],
+  .index-swatch[data-mark="hollow"] {
+    border: 1px solid var(--control-border);
+    background: transparent;
+  }
+
+  .index-segment[data-mark="part"]::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: 7px;
+    border-inline-start: 2px solid var(--surface-solid);
+    background: var(--index-unread);
+  }
+
+  .index-segment[data-indexing]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      color-mix(in srgb, var(--surface-solid) 28%, transparent),
+      transparent
+    );
+    animation: sheen 2400ms linear infinite;
+  }
+
+  .index-marker {
+    position: absolute;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--selection-edge);
+    transition:
+      translate 150ms cubic-bezier(0.2, 0, 0, 1),
+      width 150ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .index-row + .index-row {
+    border-top: 1px solid var(--border);
+  }
+
+  .index-facts::before {
+    content: "";
+    position: absolute;
+    inset-block: 7px;
+    left: 50%;
+    width: 1px;
+    background: var(--border);
+  }
+
   /* The theme's own pill moves while the theme it names is swapped in. */
   .theme-swap,
   .theme-swap *:not(.segmented-pill) {
@@ -550,6 +662,31 @@ body {
   }
 
   @media (forced-colors: active) {
+    .index-segment,
+    .index-swatch {
+      forced-color-adjust: none;
+      border: 1px solid CanvasText;
+      background: Canvas;
+    }
+
+    .index-segment[data-mark="whole"],
+    .index-swatch[data-mark="whole"],
+    .index-segment[data-mark="part"]::before {
+      background: Highlight;
+    }
+
+    .index-marker {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+
+    .index-tab[aria-selected="true"] {
+      background-image: linear-gradient(Highlight 0 100%);
+      background-position: bottom;
+      background-repeat: no-repeat;
+      background-size: 100% 2px;
+    }
+
     .switch {
       border-color: ButtonText;
     }
@@ -612,8 +749,18 @@ body {
 
     .switch-thumb,
     .segmented-pill,
-    .progress-fill {
+    .progress-fill,
+    .index-marker {
       transition: none;
+    }
+
+    .index-uncover {
+      animation-name: fade-in;
+    }
+
+    .index-segment[data-indexing]::after {
+      animation: none;
+      opacity: 0;
     }
 
     .spinner {
@@ -646,6 +793,24 @@ body {
 @keyframes pulse {
   50% {
     opacity: 0.35;
+  }
+}
+
+@keyframes uncover {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+@keyframes sheen {
+  from {
+    translate: -100% 0;
+  }
+  to {
+    translate: 100% 0;
   }
 }
 

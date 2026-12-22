@@ -299,11 +299,11 @@ export default function App() {
             windowKeys={settings.keys}
           />
         )}
-        <Logo />
+        <Logo seeking={windowView === 'alert' && !settingsOpen} visible={state.visible} />
         <LogoSnow />
       </div>
       {settingsOpen ? (
-        <SettingsBody state={settings} send={sendSettings} service={state.service} />
+        <SettingsBody state={settings} send={sendSettings} />
       ) : (
         <>
           {below?.view === 'alert' && (

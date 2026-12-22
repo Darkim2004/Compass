@@ -9,6 +9,7 @@ src/
 ├── launch.rs         Launch modes and argument parsing          (portable)
 ├── protocol.rs       Request/Reply/Status + wire framing         (portable)
 ├── known_drives.rs   what a client takes out of a reply          (portable)
+├── bounded.rs        a look that may hang, for a client          (portable)
 ├── unsupported.rs    non-Windows stubs                           (portable)
 ├── test_support.rs   shared test fixtures
 └── windows/
