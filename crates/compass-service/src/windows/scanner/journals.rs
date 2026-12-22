@@ -76,7 +76,10 @@ impl Scanner {
         if let Ok(mut state) = self.shared.write() {
             state.set_issue(
                 format!("{JOURNAL_READ_ISSUE}{key}"),
-                Some(Condition::error(code::JOURNAL_READ_FAILED, reason.clone())),
+                Some(
+                    Condition::error(code::JOURNAL_READ_FAILED, reason.clone())
+                        .with_path(journal.volume().display().to_string()),
+                ),
             );
         }
         (Plan::Units(BTreeSet::from([key])), reason)

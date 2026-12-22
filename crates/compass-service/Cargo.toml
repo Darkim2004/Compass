@@ -20,6 +20,8 @@ compass-log = { path = "../compass-log" }
 compass-windows = { path = "../compass-windows" }
 notify = "9.0.0"
 ctrlc = "3"
+# The launcher's payload types for its page, in the launcher's tests only.
+ts-rs = { version = "12", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.7"
@@ -40,3 +42,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_IO",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[features]
+ts = ["dep:ts-rs"]

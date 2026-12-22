@@ -7,6 +7,7 @@ use crate::completion::{self, Sources};
 use crate::folders::Folders;
 use crate::frecency::unix_now;
 use crate::history::{self, History};
+use crate::index_status::{self, IndexStatus};
 use crate::opened::{self, Item, Opened, Snapshot};
 use crate::query_syntax::{self, Plan, View};
 use crate::rates::CurrencyRates;
@@ -284,7 +285,7 @@ pub(super) async fn parse(
 }
 
 #[tauri::command]
-pub(super) async fn copy_answer(value: String) -> Result<(), String> {
+pub(super) async fn copy_text(value: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || actions::copy_text(&value))
         .await
         .map_err(|error| error.to_string())?
@@ -293,6 +294,13 @@ pub(super) async fn copy_answer(value: String) -> Result<(), String> {
             compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
             message
         })
+}
+
+#[tauri::command]
+pub(super) async fn index_status() -> Result<IndexStatus, String> {
+    tauri::async_runtime::spawn_blocking(index_status::ask)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 struct Act {

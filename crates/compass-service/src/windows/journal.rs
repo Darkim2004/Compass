@@ -560,6 +560,7 @@ pub(super) fn record_journal_counts<'a>(
                             ),
                         ),
                     )
+                    .with_path(journal.volume.display().to_string())
                     .with_count(u32::try_from(count).unwrap_or(u32::MAX))
                 }),
             );

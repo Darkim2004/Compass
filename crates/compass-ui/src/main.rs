@@ -25,6 +25,8 @@ mod frecency;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod history;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod index_status;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod json_file;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod layout;

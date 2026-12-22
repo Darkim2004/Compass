@@ -1,5 +1,6 @@
 use crate::answer::Answer;
 use crate::appearance::Appearance;
+use crate::index_status::{IndexStatus, Volume};
 use crate::query_syntax::{FlagView, View};
 use crate::search::{Row, SearchReply, ServiceReply};
 use crate::season::Season;
@@ -8,6 +9,7 @@ use crate::settings::editor::{
 };
 use crate::settings::{Edit, Field, ForcedTheme, Settings, Theme};
 use compass_core::{Condition, Severity};
+use compass_service::{Followed, VolumeState};
 use ts_rs::{Config, TS};
 
 pub const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ui/src/bindings.ts");
@@ -45,6 +47,10 @@ pub fn render() -> String {
         RecordAnswer::decl(&config),
         WindowKey::decl(&config),
         WindowKeys::decl(&config),
+        VolumeState::decl(&config),
+        Followed::decl(&config),
+        Volume::decl(&config),
+        IndexStatus::decl(&config),
         update_status,
         update_snapshot,
         check_outcome,
