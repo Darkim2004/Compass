@@ -13,6 +13,7 @@ mod parked;
 mod path_env;
 mod persistence;
 mod removal;
+mod root_cell;
 mod running;
 mod scanner;
 mod scope;
