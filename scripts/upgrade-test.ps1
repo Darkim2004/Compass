@@ -38,25 +38,37 @@ function Test-Newer([string]$candidate, [string]$latest) {
     $false
 }
 
-function Get-Source([string]$ref, [string]$file) {
-    if (-not $ref) { return Get-Content -Raw -LiteralPath (Join-Path $workspace $file) }
+function Get-Source([string]$ref, [string[]]$candidates) {
+    $names = $candidates -join ' or '
+    if (-not $ref) {
+        $file = $candidates | Where-Object { Test-Path -LiteralPath (Join-Path $workspace $_) } | Select-Object -First 1
+        Assert ([bool]$file) "the working tree has no $names"
+        return Get-Content -Raw -LiteralPath (Join-Path $workspace $file)
+    }
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $text = @(git -C $workspace show "${ref}:$file" 2>$null) -join "`n"
-    $code = $LASTEXITCODE
+    foreach ($file in $candidates) {
+        $text = @(git -C $workspace show "${ref}:$file" 2>$null) -join "`n"
+        $code = $LASTEXITCODE
+        if ($code -eq 0) { break }
+    }
     $ErrorActionPreference = $previous
-    Assert ($code -eq 0) "git cannot read $file at $ref; fetch the tag first (git fetch --no-tags --depth 1 origin refs/tags/${ref}:refs/tags/$ref)"
+    Assert ($code -eq 0) "git cannot read $names at $ref; fetch the tag first (git fetch --no-tags --depth 1 origin refs/tags/${ref}:refs/tags/$ref)"
     $text
 }
 
 function Get-SavedIndexFormat([string]$ref) {
-    $constants = [ordered]@{
-        'crates/compass-service/src/windows/scanner.rs' = 'const RESUME_FORMAT: u32 = (\d+);'
-        'crates/compass-core/src/store.rs'              = 'pub const SCHEMA_VERSION: i32 = (\d+);'
-    }
-    $values = foreach ($file in $constants.Keys) {
-        $match = [regex]::Match((Get-Source $ref $file), $constants[$file])
-        Assert $match.Success "$file has no '$($constants[$file])' at $(if ($ref) { $ref } else { 'the working tree' })"
+    # Versions up to 1.2.0 have the scanner under windows/.
+    $scanner = @('crates/compass-service/src/scanner.rs', 'crates/compass-service/src/windows/scanner.rs')
+    $store = @('crates/compass-core/src/store.rs')
+    $constants = @(
+        @($scanner, 'const RESUME_FORMAT: u32 = (\d+);'),
+        @($store, 'pub const SCHEMA_VERSION: i32 = (\d+);')
+    )
+    $values = foreach ($constant in $constants) {
+        $candidates, $pattern = $constant
+        $match = [regex]::Match((Get-Source $ref $candidates), $pattern)
+        Assert $match.Success "$($candidates -join ' or ') has no '$pattern' at $(if ($ref) { $ref } else { 'the working tree' })"
         $match.Groups[1].Value
     }
     "resume format $($values[0]), schema $($values[1])"
