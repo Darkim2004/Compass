@@ -439,7 +439,10 @@ is denied access to are
 not a reason, since a scan cannot read them until the permissions change:
 the service remembers them across restarts, reads just those folders again
 an hour after it first sees them, then daily, and until they can be read,
-results are reported as incomplete. Drives and folders it can only watch (a
+results are reported as incomplete. They are also incomplete while there is a
+drive the service cannot open (`scan.drive_unreadable`), such as the one
+Google Drive creates or one locked by BitLocker; it is read by itself once it
+opens. Drives and folders it can only watch (a
 drive without a change journal, such as an exFAT one, or everything in
 foreground mode) are rescanned at every start and every 15 minutes. If results ever look
 wrong, an administrator can force a fresh scan with `compass index rebuild`.

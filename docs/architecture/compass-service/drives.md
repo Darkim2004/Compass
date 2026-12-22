@@ -32,6 +32,26 @@ compares each probe with the last and says what changed, letter by letter
   journal known to differ (created, deleted, recreated; a query that failed
   is no evidence).
 
+**Drives the service cannot read** (issue #228). A letter can stay unclear
+for good: Google Drive mounts a fixed volume that only its user's session
+may open, and BitLocker keeps a volume locked until someone unlocks it. That
+is still no evidence of who is there, so the rules above do not change, but
+it is worth saying. `DriveMonitor` keeps a second record per letter
+(`unread`), apart from what it has seen there: a letter unclear in two polls
+in a row is *unreadable* (`is_unreadable`), and stays so until a poll
+confirms its volume or the letter is gone (a letter that never held a known
+volume is gone after a second miss, like any other). A probe that fails as a
+whole changes nothing. A letter whose type cannot be told (`kind_unknown`)
+counts only if a volume was identified there before or it is already
+unreadable, since it may be a drive that was never eligible. At the end of
+each poll `follow_drives` hands the unreadable drives to the state
+(`State::set_unreadable_drives`, `scan.drive_unreadable`), after the
+departures and arrivals: the warning thus stands while a unit that left is
+parked and its entries are still served. Known limits: a drive that opens but
+whose known GUID can never be read again does not become unreadable (one
+that already was stays so), and its unit waits for a probe; nor does a drive
+of unknown type that was never identified.
+
 `Attached` holds the monitor, what is eligible, and the units of listed
 roots that wait for their drive (`missing`); `start` decides the first units
 from a probe (when the drives cannot be listed at all, every listed root is

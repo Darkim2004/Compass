@@ -160,7 +160,11 @@ replay.
   letter positively holds the same volume (its own GUID, never one filled
   in); a unit whose drive the last probe missed, or changed while it was
   read, is scanned only once a probe positively finds its volume, and is
-  indexing meanwhile. One exception (user decision 2026-11-29): a unit
+  indexing meanwhile, unless the service cannot read the drive (issue #228):
+  a letter it could not open in two polls in a row is reported
+  (`scan.drive_unreadable`, a warning that asks for no scan) until a poll
+  confirms its volume or finds it gone, and nothing waiting on it counts as
+  indexing. One exception (user decision 2026-11-29): a unit
   `unverified` at start is scanned after 60 s (`UNVERIFIED_PATIENCE`) even
   if no probe read its GUID, and that scan is published. What the store
   holds of a unit whose fate a probe has yet to tell (not parked at start,
