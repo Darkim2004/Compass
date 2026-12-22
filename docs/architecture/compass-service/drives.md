@@ -292,7 +292,7 @@ its watches, and one `notify` watcher (notify 9) per watch.
   that is a link is watched whatever its drive has ([units](indexing.md)).
 - A watched drive can be removed while it is watched (issue #104). A watch
   keeps its root's folder open, and Windows refuses to remove a volume with
-  a handle open on it, so each root has a guard (`removal.rs`, below) that
+  a handle open on it, so each root has a guard (`windows/removal.rs`, below) that
   releases the watch when the volume is about to be removed. A root whose
   guard was told so (`leaving`) is neither armed nor said to be unwatchable,
   is not `due`, and its unit is not read (see the scanner, below).
@@ -302,7 +302,7 @@ its watches, and one `notify` watcher (notify 9) per watch.
   name may lead elsewhere now ([links](indexing.md)), drops the watch alone: its
   drive did not change, and a guard dropped then would take with it what it was
   just told of a removal.
-- A root's watcher and pin are in its `Cell` (`removal.rs`), and a watch ends
+- A root's watcher and pin are in its `RootCell` (`root_cell.rs`), and a watch ends
   only through it (`retire`): an ended watch, `rearm`, `rewatch`, a root leaving
   the targets, a guard's release. The pair is closed on a closer thread of
   its own, the pin first, so that a watcher that never finishes closing
@@ -321,10 +321,13 @@ its watches, and one `notify` watcher (notify 9) per watch.
   watched for another reason is refused like any other, and no longer
   deferred.
 
-**`removal.rs`: guards, pins and cells (issue #104).** Each watched root's `Cell`
+**`root_cell.rs` and `windows/removal.rs`: cells, pins and guards (issue #104).**
+Each watched root's `RootCell`
 holds, under one lock, its watcher and pin (`current`), whether one is being opened
 or closed (`opening`, `closing`), the guard registered now (`epoch`) and what
-that guard was told (`Phase`: `Active`, `Leaving`, `Gone`, `Stayed`).
+that guard was told (`Phase`: `Active`, `Leaving`, `Gone`, `Stayed`). The cell is
+portable; the guard is Windows' own, and outside Windows one that is never told
+anything takes its place.
 
 - A `Guard` is a device notification, `CM_Register_Notification` filtered on a
   handle to the root opened as notify opens it (following junctions), with

@@ -18,7 +18,7 @@ requests).
 - **Readable first.** Prefer the simplest code that is correct and fast
   enough. Clever code needs a measured reason, recorded in the crate's
   document.
-- **One responsibility per module.** The service's `windows/` modules show the
+- **One responsibility per module.** The service's modules show the
   shape: one file per concern (`journal`, `scope`, `persistence`, ...). Put new
   code where its responsibility already lives; create a module when no
   existing one fits, not to avoid reading the code.
@@ -96,11 +96,17 @@ narrowest scope, with a comment saying why the lint is wrong there.
 ### Platform boundaries
 
 - `compass-core` has no Windows API and must build and test on Linux.
+- `compass-log`, `compass-windows`, `compass-service` and `compass-cli` also
+  build and pass their tests on Linux.
 - Windows-only code sits behind `cfg(windows)`. The non-Windows build still
   compiles: the service's `unsupported.rs` and the launcher's stub binary
   answer "unsupported". Tauri dependencies are Windows-only.
-- Keep portable logic out of `windows/` modules when it does not need Windows;
-  this is how the planned Linux port stays possible.
+- Keep logic that does not need Win32 out of the service's `windows/`. The
+  portable modules call `compass-windows` for walks, volumes and journals, and
+  `crate::platform` for what is in the service's own `windows/`
+  ([the platform module](architecture/compass-service/README.md#the-platform-module)).
+- A test only Windows can run is `#[cfg(windows)]`, with the reason visible
+  from its name or module, or in a few words beside the attribute.
 
 ### Concurrency
 

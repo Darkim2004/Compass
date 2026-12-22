@@ -44,8 +44,8 @@ Optional:
   $env:RUSTUP_HOME = "$PWD\.tools\rustup"
   $env:PATH = "$PWD\.tools\cargo\bin;$PWD\.tools\mingw64\bin;$env:PATH"
   ```
-- **WSL Ubuntu with Rust and GCC**, to check that the portable crates still
-  build and pass their tests on Linux (§7).
+- **WSL Ubuntu with Rust and GCC**, to check that every crate but the
+  launcher still builds and passes its tests on Linux (§7).
 - **A disposable Windows VM or Windows Sandbox**, to test the installed
   service (§6).
 
@@ -615,16 +615,17 @@ are checked by hand.
 ### Where tests live
 
 Unit tests are each module's `#[cfg(test)] mod tests`, always in a file of
-its own: the tests of `windows/scanner.rs` are in
-`windows/scanner/tests.rs`, those of a `lib.rs` or `mod.rs` in `tests.rs`
+its own: the tests of `scanner.rs` are in
+`scanner/tests.rs`, those of a `lib.rs` or `mod.rs` in `tests.rs`
 beside it ([coding standards](docs/CODING_STANDARDS.md#4-testing-and-reliability)).
 Their paths are those of the module, so `cargo test -p compass-service
-windows::scanner::tests::` runs one module's tests. Shared fixtures:
+scanner::tests::` runs one module's tests. Shared fixtures:
 
-- `compass-service/src/test_support.rs`: `entry(path)` builds a test `Entry`.
-- `compass-service/src/windows/test_support.rs`: `TempDir` (a unique
-  temporary directory removed on drop), unique test pipe names, and a test
-  pipe server.
+- `compass-service/src/test_support.rs`: `entry(path)` builds a test `Entry`,
+  `TempDir` is a unique temporary directory removed on drop, and
+  `directory_link` makes a junction (a symbolic link on Linux).
+- `compass-service/src/windows/test_support.rs`: unique test pipe names and a
+  test pipe server.
 
 Tests create everything they touch under the temporary directory and clean it
 up. Several use real filesystem features: junctions (via `mklink /J`, which
@@ -954,17 +955,17 @@ scripts/vm/vm.sh log setup-1
 
 ## 7. Checking Linux
 
-The service is Windows-only for now, but `compass-core` and the portable
-service modules (`launch`, `protocol`) and `compass-log` must keep building and passing
-their tests on Linux. In WSL, use a separate target directory so Linux and
+The service runs only on Windows for now, but every crate except the launcher
+must keep building and passing its tests on Linux; CI's `linux` job checks it
+(§3). A test only Windows can run is gated with `#[cfg(windows)]`
+([coding standards](docs/CODING_STANDARDS.md#platform-boundaries)). In WSL, use a separate target directory so Linux and
 Windows artifacts do not mix, and the Linux Rust toolchain rather than the
 Windows `.tools` one:
 
 ```bash
 cd /mnt/c/path/to/compass
-CARGO_TARGET_DIR=target/linux cargo test -p compass-core -p compass-log
-CARGO_TARGET_DIR=target/linux cargo clippy -p compass-service --all-targets -- -D warnings
-CARGO_TARGET_DIR=target/linux cargo test -p compass-service
+CARGO_TARGET_DIR=target/linux cargo clippy --workspace --exclude compass-ui --all-targets -- -D warnings
+CARGO_TARGET_DIR=target/linux cargo test --workspace --exclude compass-ui
 ```
 
 ## 8. Checklists for common changes
@@ -1133,7 +1134,7 @@ change to replay.
    cover part of this on the temporary directory's volume.
 2. If a change makes an index saved by the old version unfit to continue from,
    and the schema does not change, raise `RESUME_FORMAT` in
-   `compass-service/src/windows/scanner.rs`. A start then scans instead of
+   `compass-service/src/scanner.rs`. A start then scans instead of
    resuming.
 
 **A new crate, top-level path or file read from outside a crate**
