@@ -4,6 +4,7 @@ use crate::answer;
 use crate::appearance::{Appearance, Look};
 use crate::catalog::discover::CatalogHandle;
 use crate::completion::{self, Sources};
+use crate::drive_names::{self, DriveName};
 use crate::folders::Folders;
 use crate::frecency::unix_now;
 use crate::history::{self, History};
@@ -299,6 +300,13 @@ pub(super) async fn copy_text(value: String) -> Result<(), String> {
 #[tauri::command]
 pub(super) async fn index_status() -> Result<IndexStatus, String> {
     tauri::async_runtime::spawn_blocking(index_status::ask)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(super) async fn drive_names(paths: Vec<String>) -> Result<Vec<DriveName>, String> {
+    tauri::async_runtime::spawn_blocking(move || drive_names::ask(paths))
         .await
         .map_err(|error| error.to_string())
 }

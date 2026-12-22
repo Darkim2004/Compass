@@ -21,6 +21,7 @@ fn status(volumes: &[&str], conditions: Vec<Condition>) -> Status {
         last_rescan_reason: None,
         indexing: true,
         conditions,
+        unopened: None,
         volumes: volumes.iter().map(|path| volume(path)).collect(),
     }
 }

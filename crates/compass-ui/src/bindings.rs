@@ -1,5 +1,6 @@
 use crate::answer::Answer;
 use crate::appearance::Appearance;
+use crate::drive_names::DriveName;
 use crate::index_status::{IndexStatus, Volume};
 use crate::query_syntax::{FlagView, View};
 use crate::search::{Row, SearchReply, ServiceReply};
@@ -51,6 +52,7 @@ pub fn render() -> String {
         Followed::decl(&config),
         Volume::decl(&config),
         IndexStatus::decl(&config),
+        DriveName::decl(&config),
         update_status,
         update_snapshot,
         check_outcome,

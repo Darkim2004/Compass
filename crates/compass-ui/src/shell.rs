@@ -157,6 +157,7 @@ pub fn run() {
             commands::copy_path,
             commands::copy_text,
             commands::index_status,
+            commands::drive_names,
             preferences::open_settings_file,
             preferences::settings_open,
             preferences::settings_edit,
