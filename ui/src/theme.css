@@ -33,7 +33,11 @@
   --segment-pill: #ffffff;
   --snow: #ffffff;
   --snow-edge: rgba(92, 116, 148, 0.5);
-  --wire: rgba(38, 64, 46, 0.7);
+  --wire: #2f5a3d;
+  --flake: #7f97bd;
+  --hat-edge: rgba(70, 90, 120, 0.55);
+  --bulb-glow: 0.6;
+  --bulb-off: 0.3;
   --bulb-red: #e0353b;
   --bulb-gold: #eea21a;
   --bulb-green: #1f9a52;
@@ -81,7 +85,11 @@
     --segment-pill: rgba(255, 255, 255, 0.14);
     --snow: #f2f6fb;
     --snow-edge: rgba(196, 212, 232, 0.45);
-    --wire: rgba(176, 196, 180, 0.6);
+    --wire: #5f7d68;
+    --flake: #eef4fb;
+    --hat-edge: transparent;
+    --bulb-glow: 0.75;
+    --bulb-off: 0.34;
     --bulb-red: #ff5d62;
     --bulb-gold: #ffc44f;
     --bulb-green: #42d17f;
@@ -123,7 +131,11 @@
   --segment-pill: #ffffff;
   --snow: #ffffff;
   --snow-edge: rgba(92, 116, 148, 0.5);
-  --wire: rgba(38, 64, 46, 0.7);
+  --wire: #2f5a3d;
+  --flake: #7f97bd;
+  --hat-edge: rgba(70, 90, 120, 0.55);
+  --bulb-glow: 0.6;
+  --bulb-off: 0.3;
   --bulb-red: #e0353b;
   --bulb-gold: #eea21a;
   --bulb-green: #1f9a52;
@@ -164,7 +176,11 @@
   --segment-pill: rgba(255, 255, 255, 0.14);
   --snow: #f2f6fb;
   --snow-edge: rgba(196, 212, 232, 0.45);
-  --wire: rgba(176, 196, 180, 0.6);
+  --wire: #5f7d68;
+  --flake: #eef4fb;
+  --hat-edge: transparent;
+  --bulb-glow: 0.75;
+  --bulb-off: 0.34;
   --bulb-red: #ff5d62;
   --bulb-gold: #ffc44f;
   --bulb-green: #42d17f;
@@ -255,26 +271,13 @@ body {
     display: none;
   }
 
-  .festive-lights {
-    visibility: hidden;
-  }
-
   :root[data-season="christmas"] .festive {
     display: block;
-  }
-
-  /* Hidden, not undisplayed: displaying it again would restart the bulbs. */
-  :root[data-season="christmas"] .festive-lights {
-    visibility: visible;
   }
 
   @media (forced-colors: active) {
     :root[data-season="christmas"] .festive {
       display: none;
-    }
-
-    :root[data-season="christmas"] .festive-lights {
-      visibility: hidden;
     }
   }
 
@@ -308,24 +311,85 @@ body {
     fill: var(--scarf);
   }
 
-  .festive-lights[data-off] .bulb-glass {
-    opacity: 0.3;
+  .festive-fur {
+    fill: #fbfcff;
+    stroke: var(--hat-edge);
   }
 
-  .festive-lights[data-off] .bulb-glow {
+  .bulb {
+    position: absolute;
+  }
+
+  .bulb-swing {
+    position: absolute;
+    transform-origin: 0 0;
+  }
+
+  .bulb-glow {
+    position: absolute;
+    top: -6px;
+    left: -15px;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, var(--bulb), transparent);
     opacity: 0;
+    transition: opacity linear;
   }
 
-  .festive-lights[data-play]:not([data-off]) .bulb-glass {
-    animation: bulb-on 200ms ease-out calc(var(--i) * 50ms) backwards;
+  .bulb-glass {
+    position: absolute;
+    top: -1px;
+    left: -5px;
+    width: 10px;
+    max-width: none;
+    height: 15px;
+    overflow: visible;
   }
 
-  .festive-lights[data-play]:not([data-off]) .bulb-glow {
-    animation: glow-on 200ms ease-out calc(var(--i) * 50ms) backwards;
+  .bulb-colour {
+    fill: var(--bulb);
   }
 
-  .bar-snow {
-    transition: opacity 150ms ease-out;
+  .bulb-unlit {
+    opacity: var(--bulb-off);
+  }
+
+  .bulb-lit {
+    opacity: 0;
+    transition: opacity linear;
+  }
+
+  .flakes {
+    animation: fade-in 500ms ease-out;
+    transition: opacity 200ms ease-out;
+  }
+
+  .flake {
+    position: absolute;
+    top: 0;
+    animation: flake-fall linear infinite;
+  }
+
+  .flake-sway {
+    display: block;
+    animation: flake-sway ease-in-out infinite alternate;
+  }
+
+  .flake-dot {
+    display: block;
+    border-radius: 50%;
+    background: var(--flake);
+  }
+
+  .flake-crystal {
+    display: block;
+    fill: none;
+    stroke: var(--flake);
+    stroke-width: 1.3;
+    stroke-linecap: round;
+    opacity: 0.9;
+    animation: spin linear infinite;
   }
 
   .snowman-room {
@@ -757,11 +821,6 @@ body {
       animation: none;
     }
 
-    .festive-lights[data-play]:not([data-off]) .bulb-glass,
-    .festive-lights[data-play]:not([data-off]) .bulb-glow {
-      animation: none;
-    }
-
     .switch-thumb,
     .segmented-pill,
     .progress-fill,
@@ -829,15 +888,27 @@ body {
   }
 }
 
-@keyframes bulb-on {
-  from {
-    opacity: 0.3;
+@keyframes flake-fall {
+  0% {
+    opacity: 0;
+    translate: 0 -9px;
+  }
+  12%,
+  82% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    translate: 0 58px;
   }
 }
 
-@keyframes glow-on {
+@keyframes flake-sway {
   from {
-    opacity: 0;
+    translate: -4px 0;
+  }
+  to {
+    translate: 4px 0;
   }
 }
 
