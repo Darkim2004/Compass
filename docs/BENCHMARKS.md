@@ -37,6 +37,72 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Posting lists found by position (2026-12-23)
+
+Issue #195: the posting list of each key was an entry of a hash map, 64 bytes
+in every bucket, used or not. The lists are now in a vector, found through a
+table of 4-byte positions
+([the search index](architecture/compass-core.md#searchindex-indexrs-postingsrs)).
+`main` at 1c080d0, the change, and the sorted vector the issue proposed
+(binary search, insertion in order; built for the comparison, not committed),
+back to back, on a copy of the dev set's store (1,354,729 records, 50,820
+keys), Ryzen 5 7600X, rustc 1.99.1, release build.
+
+| Dev set (1,354,729 records) | `main` | By position | Sorted vector |
+| --- | ---: | ---: | ---: |
+| Index, exact heap | 150.44 MiB | 149.79 MiB | 149.48 MiB |
+| Building the index from records in memory, 8 runs (sorted: 4) | 2.05 to 2.13 s | 1.87 to 2.12 s | 3.14 to 3.46 s |
+| Loading the store (`typing_bench --db`) | 2.7 s | 2.4 to 2.5 s | 3.7 s |
+| Typing traces, all 1,970 searches, p50 | 1.52 (1.51 to 1.59) ms | 1.56 (1.52 to 1.60) ms | 1.53 ms (one run) |
+| The same, p95 | 11.24 (11.06 to 11.57) ms | 11.12 (11.07 to 11.34) ms | 11.13 ms |
+| The same, p99 | 16.29 (16.20 to 17.03) ms | 16.34 (16.12 to 16.68) ms | 16.55 ms |
+| 1,000 files whose names are all new keys, 8 batches | 2.0 to 8.5 ms | 2.5 to 6.2 ms | 52 to 712 ms |
+| First new key after a trim | under 0.01 ms | 0.4 ms | 0.4 ms |
+| Churn, batches of 1,000 records, rebuild: p50 / p99 / max | 1.01 to 1.05 / 1.89 to 2.07 / 11.2 to 11.4 ms | 0.82 to 0.89 / 1.75 to 1.90 / 10.7 to 11.5 ms | |
+| The same, cache | 0.61 / 1.02 to 1.06 / 8.6 to 10.5 ms | 0.53 to 0.56 / 0.84 to 0.96 / 9.2 to 10.2 ms | |
+| The same, saves | 0.28 to 0.29 / 0.48 to 0.49 / 8.1 to 9.9 ms | 0.26 / 0.44 to 0.45 / 7.8 to 8.1 ms | |
+| Compactions, all three workloads | 277 to 363 ms | 270 to 373 ms | |
+
+On the test VM's `C:`, through the real NTFS pipeline
+(`live_memory_breakdown`, elevated, both builds at the same time):
+
+| VM C: (528,141 entries, 59,198 keys) | `main` | By position |
+| --- | ---: | ---: |
+| Index, exact heap | 72.3 MiB | 68.5 MiB |
+| Bytes per entry | 144 | 136 |
+| Keys, lists and their table (`census`) | 20.04 MiB | 16.15 MiB |
+
+- **Memory:** the saving depends on where the number of keys sits between two
+  powers of two. The VM's is just past a doubling: 131,072 buckets of 65 bytes
+  for 59,198 keys, so 3.9 MiB less, 5% of the index. The dev set's table was
+  78% full: 0.65 MiB, 0.4%. Freshly trimmed, the new form is the smaller one at
+  any number of keys. The price is one pause of about 0.4 ms at the first new
+  key after a trim, when the vector grows by an eighth (0.39 MiB here); until
+  the next trim it can hold more than a hash map with room left would.
+- **The sorted vector** saves 0.31 MiB more on the dev set and costs too much:
+  the build looks up a key for each of the 34.8 million postings, not only a
+  few per query, and each new key moves the entries after it, under the
+  index's write lock.
+- **Unusual names:** a batch of 1,000 files with 16 random Chinese characters
+  each adds about 15,700 keys. Batches in which the hash map did not grow take
+  0.4 to 1.6 ms longer now, since the vector is copied as it grows; those in
+  which it doubled took 4.8 to 8.5 ms and now take 3.7 to 6.2 ms, with a
+  tracked peak of 1.3 to 1.5 MiB instead of 8.1 to 16.3 MiB. The times are
+  those of `apply_changes`, not of the lock as the service holds it.
+- **Searches:** the results of all 172 queries are identical in the three
+  builds. The table gives the median (and range) of six runs of each build, in
+  alternating pairs. The change's p50 is 0.04 ms higher, within the range of
+  the runs; by length it is 0 to 4% higher (two characters: 4.99 against 5.13
+  ms; six or seven: 0.90 against 0.94 ms), the ranges overlapping at every
+  length, and p95 differs both ways. So a cost of that size is possible. An
+  earlier block of four runs each had one slow run of the change: p50 1.51 to
+  1.54 against 1.53 to 1.76 ms, p95 11.05 to 11.14 against 11.06 to 12.19 ms.
+
+The builds, the batches of new names and the first new key were timed by a
+scratch test (not committed); the churn rows and the compactions are
+`tests/churn.rs`, two runs of each build. Not measured: the sorted vector
+under churn and on the VM.
+
 ## Windows settings in the launcher (2026-12-23)
 
 What the settings of issue #28 add to a keystroke. The same release build on
