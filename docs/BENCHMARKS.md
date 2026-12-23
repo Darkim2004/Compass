@@ -37,6 +37,25 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Windows settings in the launcher (2026-12-23)
+
+What the settings of issue #28 add to a keystroke. The same release build on
+the test VM (build 22621, 829 settings, the installed service's index of
+527,243 entries), with the `windows_settings` switch off, on, off, on, one
+after the other; `ui/scripts/window/bench.mjs`, 244 keystrokes a run. Off,
+the launcher neither reads nor scores them, as before the change.
+
+| | Off | On |
+| --- | --- | --- |
+| Keystroke to paint, p50 | 15.4 to 15.5 ms | 15.5 ms |
+| Keystroke to paint, p95 | 30.1 to 30.4 ms | 30.2 to 30.4 ms |
+| 3 to 5 characters, p95 | 17.5 to 17.7 ms | 16.8 to 18.8 ms |
+| 7 keystrokes 15 ms apart, first to final paint | 104 to 121 ms | 106 to 108 ms |
+| Launcher process, private memory | 14.3 to 15.3 MB | 17.6 to 17.8 MB |
+
+Reading them takes about 0.8 s on a development PC (1,051 settings, 3,148
+names to resolve), once per launcher, on a thread of the lowest priority.
+
 ## Counting the index by drive for a status (2026-12-22)
 
 Issue #41: a status counts the files and folders of each drive in one pass

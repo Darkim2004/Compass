@@ -76,6 +76,35 @@ could match them: not with `:type`, `:in`, `:path`, `:size`, the dates or
 `:attributes`, nor with `:kind dir` or a category other than `app`.
 `:kind app` shows the apps and the files with an application's extension.
 
+## Windows settings
+
+The pages of Windows Settings and the single settings on them are results
+too: `bluetooth` finds "Bluetooth & devices", `night light` the setting of
+that name. The names are Windows' own, in your display language, and so are
+the symbols. A single setting also shows the page it is on. The Open key
+opens the page in Windows Settings and, for a single setting, goes to it.
+Open folder and Copy path do nothing here: a line says why.
+
+- Among results that match equally well, apps come first, then pages, then
+  files, then single settings; hidden files and files in folders such as
+  `node_modules` come after those. What you open often still rises.
+- A page or a setting is also found by the search words Windows keeps for
+  it and does not show (`wlan`), two steps lower than by its name.
+- They are shown for plain text only: any filter other than `:kind any`,
+  `:exact`, `:case` and the switches leaves them out, as does a wildcard or
+  a name with an extension.
+- They are read once, in the background, when the launcher starts: a search
+  in the first second or so has none, and after a change of the display
+  language or a Windows update they are the old ones until the launcher
+  starts again.
+- Windows lists every setting it knows, so some do not exist on your PC (a
+  touchpad's on a desktop). Opening one of those shows Windows Settings
+  without going anywhere.
+- The old Control Panel's tools are not included.
+
+**Windows settings** in Settings (the `windows_settings` setting) turns them
+off.
+
 ## Calculations and conversions
 
 An arithmetic expression or a unit conversion gets an answer, shown faintly
@@ -278,8 +307,8 @@ one:
 - **General**: the hotkey, the keys of Open, Open folder and Copy path, the
   theme, Seasonal decorations, and Start at login (an installed copy only).
 - **Search & history**: results per search, typo tolerance, words in any
-  order, currency conversion, whether to remember what you open, and Clear
-  history.
+  order, currency conversion, Windows settings, whether to remember what you
+  open, and Clear history.
 - **Index status**: what is indexed and what cannot be read, drive by drive
   ([below](#index-status)).
 - **Updates & about**: automatic update checks, the Updates button (Check
@@ -291,7 +320,8 @@ search, with its text and results as they were. A page's changes are saved
 and applied when you leave it (Esc, the back arrow, or the window hiding), all
 at once: the theme shows as soon as you choose it (the decorations, like the
 other switches, apply when the page is left), a new result limit,
-typo tolerance or words in any order searches the current text again, and
+typo tolerance, words in any order or Windows settings searches the current
+text again, and
 currency conversion reads it again: an unchanged search keeps its results,
 while a conversion ending in `=` is searched once its answer goes and stops
 being searched when it comes back. A
@@ -493,6 +523,7 @@ keeps both in memory and writes them back at the next action.
 | `fuzzy` | `true` | Tolerate typos in plain query text of 3 characters or more. `false` matches only the typed text. `:fuzzy` and `:no-fuzzy` override it for one search. |
 | `multi_word` | `true` | Match plain query text of two or more words word by word: names containing every word, in any order. `false` matches the text as one piece, spaces included. `:multi-word` and `:no-multi-word` override it for one search. |
 | `currency` | `true` | Answer currency conversions such as `10 usd in eur`, with the European Central Bank's daily rates, downloaded every 12 hours (see [Currencies](#currencies)). `false` downloads nothing and gives currency text no answer; the saved rates are kept. |
+| `windows_settings` | `true` | Show the pages of Windows Settings and the settings on them among the results (see [Windows settings](#windows-settings)). `false` leaves them out. |
 | `history` | `true` | Remember the items you open from the results, to rank them higher, and the values used with `:type`, `:kind` and `:in`, to suggest them first. `false` neither records nor reads either history, and leaves their files alone. |
 | `updates` | `true` | Check for a new version a minute after the launcher starts and then daily, and download it in the background (an installed copy only). `false` checks only when you choose "Check for updates" in the tray or Check now in Settings. See [Updates](#updates). |
 

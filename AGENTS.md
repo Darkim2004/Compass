@@ -328,6 +328,16 @@ User decisions (2026-11-24):
   item is a candidate: the remembered paths go in the Search request's
   `also`, which the service checks against the request; the launcher reads
   nothing from disk for them. An empty box shows only the bar.
+- Windows settings (issue #28, user decisions 2026-12-23): the pages of
+  Windows Settings and the single settings on them, never the classic Control
+  Panel tools, read from Windows' own catalogue in the display language (no
+  list of our own, no fixed file name), each with its own symbol, on by
+  default (`windows_settings`, on Search & history). At an equal match: apps,
+  pages, ordinary files, single settings, then hidden and noisy files, by
+  constants in `search.rs` and best effort at the edges; a loose program
+  counts as an app; a hidden search word ranks two classes lower and is never
+  dropped. The service, the index and the CLI do not know them, and an ID
+  reaches Windows only after a lookup in the catalogue.
 - Calculations and conversions (issue #24, user decisions 2026-12-20): an
   answer is shown as a ghost after the text wherever the caret is (a
   completion still needs the caret at the end), the file search runs as
