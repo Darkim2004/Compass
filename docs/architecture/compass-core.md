@@ -11,6 +11,7 @@ save: entries, names, volumes and notes), `store/volume.rs` (export and import
 of a volume) and `store/rows.rs` (the statements the others share). The
 index is in `index.rs` (the tree, its maintenance and compaction),
 `index/search.rs` (the search and its candidate selection),
+`index/crew.rs` (the helper threads a long search may take),
 `index/lists.rs` (the posting list of each key) and `index/files.rs` (the files
 known by ID), the compiled query in `matcher.rs`, the posting lists'
 encoding in `postings.rs` and the ranked search (opt-in in the
@@ -493,6 +494,40 @@ back in the order the paths were given.
    limit with an exhaustive walk of every live record
    (`results_equal_an_exhaustive_walk_of_every_record`).
 
+   **Long walks are split** (issue #186; `Pass::run`, `Pass::split`,
+   `index/crew.rs`). A ranked walk starts on the calling thread, in blocks of
+   4,096 candidates. Once the search has walked for 1 ms and at least 32,768
+   candidates are left, it takes the helpers that are free, and they and the
+   caller claim the remaining blocks from one counter until none is left.
+   - *When:* the time decides, not a count alone, because a candidate costs
+     from 2 ns (rejected by its stem signature) to 350 ns (classified). Short
+     searches end before that and never start a thread, and when the serial
+     start has filled the heap, the helpers begin with its floor.
+     The candidates left must be worth starting threads for (about 0.2 ms for
+     three). A walk that is settled takes no helper.
+   - *Who:* scoped threads, started for the walk and joined at its end: at
+     most three, and no more than half the logical processors with the caller
+     counted, so none on a machine with two or three. All searches of the
+     process share the same helpers (`Crew::hire` takes what is free and never waits), so a
+     search that finds none, or cannot start one, goes on alone. A waiting
+     search would hold the index's read lock and delay the scanner's writes.
+   - *Exact:* a helper has a `Ranking` of its own that starts with the
+     caller's floor. A floor is only ever the worst score of a full heap, so
+     `limit` better or equal matches exist and what scores below it cannot
+     be in the answer; an equal score is still offered, for the tie order.
+     The blocks are disjoint, each skips the tier's IDs from its own first
+     candidate on, and `Ranking::absorb` merges the heaps by the same total
+     order. The exhaustive test above also runs every ranked request split
+     over one to three helpers in blocks of seven.
+   - Unranked searches stay on one thread.
+
+   User decisions (2026-12-23): threads that last one walk, not a resident
+   pool or a dependency such as rayon, and a cap on the extra threads, not on
+   the searches that run at once. Measured and left out: one equal part per
+   thread (names of the same cost lie together, so one thread finishes late)
+   and a floor shared between the threads (no gain,
+   [BENCHMARKS.md](../BENCHMARKS.md)).
+
    The score is a match class (2000 points each; best first: exact name or
    stem, or for an application a stem ending with the query at a word
    start; prefix, word start, one fuzzy edit, substring, two or more edits)
@@ -662,8 +697,9 @@ frame.
   remaining eligible names when the tier cannot fill the limit, or has no
   tier at all, and a word without a literal hit costs a screen and a prefix
   distance there. A typo in every word, or in the first word while typing,
-  then takes about 60 to 120 ms on 1.35 million names, against about 1 to
-  40 ms for words found as typed ([BENCHMARKS.md](../BENCHMARKS.md)). The
+  then takes about 18 to 31 ms on 1.35 million names with three helpers, and
+  60 to 120 ms on one thread, against at most 12 and 41 ms for words found as
+  typed ([BENCHMARKS.md](../BENCHMARKS.md)). The
   class screen admits 13 to 60% of names for such words and the prefix
   distance is latency-bound per character, so cheaper exact filters tried
   (a joint screen before the name is read, a banded cut, a free-start pass,

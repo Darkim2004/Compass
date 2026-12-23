@@ -481,6 +481,59 @@ fn a_full_ranking_keeps_the_same_best_matches_as_an_unbounded_one() {
 }
 
 #[test]
+fn rankings_of_parts_absorbed_equal_one_ranking_of_everything() {
+    let matcher = NameMatcher::Substring {
+        query: "ab".into(),
+        case_sensitive: false,
+    };
+    // One score for every name: the length, the depth and the slot decide.
+    let names: Vec<String> = (0..240)
+        .map(|slot| match slot {
+            0..60 => format!("xxab{}", "y".repeat(3 + slot % 4)),
+            _ => format!("xxab{}", "y".repeat((240 - slot) % 9)),
+        })
+        .collect();
+    let offer = |ranking: &mut Ranking<'_>, slots: std::ops::Range<usize>| {
+        for slot in slots {
+            ranking.offer(
+                Match {
+                    slot: slot as u32,
+                    name: &names[slot],
+                    is_dir: false,
+                    attributes: 0,
+                    modified: None,
+                    distance: 0,
+                    parent: slot as u32,
+                },
+                || std::iter::repeat_n("C:", 1 + slot % 3),
+            );
+        }
+    };
+    let limits = [0, 1, 7, 50, 100, 1000].map(Some);
+    for limit in limits.into_iter().chain([None]) {
+        let mut whole = Ranking::new(&matcher, limit, 0);
+        offer(&mut whole, 0..240);
+        let whole = whole.best.into_sorted_vec();
+        for [first, second, third] in [[1, 2, 240], [40, 200, 240], [100, 101, 200]] {
+            let mut ranking = Ranking::new(&matcher, limit, 0);
+            offer(&mut ranking, 0..first);
+            let mut helpers = [ranking.helper(), ranking.helper()];
+            offer(&mut helpers[0], first..second);
+            offer(&mut helpers[1], second..third);
+            offer(&mut ranking, third..240);
+            for helper in helpers {
+                ranking.absorb(helper);
+            }
+            assert_eq!(
+                ranking.best.into_sorted_vec(),
+                whole,
+                "limit {limit:?}, parts at {first}, {second}, {third}"
+            );
+        }
+    }
+}
+
+#[test]
 fn recency_falls_with_age_and_stops_after_a_year() {
     let now = 1_800_000_000;
     assert_eq!(recency_bonus(Some(now), now), RECENCY_BONUS);
