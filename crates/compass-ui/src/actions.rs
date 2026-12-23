@@ -3,6 +3,7 @@ use anyhow::{anyhow, bail, Result};
 use std::io;
 use std::marker::PhantomData;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use windows::core::{w, Error, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
@@ -24,6 +25,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+const SETTINGS_APP: &str = "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
 const CLIPBOARD_ATTEMPTS: u32 = 10;
 const CLIPBOARD_RETRY: Duration = Duration::from_millis(10);
 
@@ -43,13 +46,18 @@ pub fn open(path: &str) -> Result<()> {
     // come back here for the error row, not as a system dialog.
     let result = match execute(
         &item,
+        PCWSTR::null(),
         directory,
         PCWSTR::null(),
         SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
     ) {
-        Err(failure) if failure.is_no_association() => {
-            execute(&item, directory, w!("openas"), SEE_MASK_NOASYNC)
-        }
+        Err(failure) if failure.is_no_association() => execute(
+            &item,
+            PCWSTR::null(),
+            directory,
+            w!("openas"),
+            SEE_MASK_NOASYNC,
+        ),
         other => other,
     };
     match result {
@@ -74,12 +82,32 @@ fn open_app(path: &str) -> Result<()> {
         &wide(path),
         PCWSTR::null(),
         PCWSTR::null(),
+        PCWSTR::null(),
         SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
     ) {
         Ok(()) => Ok(()),
         Err(failure) if failure.error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(()),
         Err(failure) => Err(because(&context, &failure.error)),
     }
+}
+
+pub fn open_setting(requests: &[String]) -> Result<()> {
+    static OPENING: Mutex<()> = Mutex::new(());
+    let context = "Cannot open Windows Settings";
+    let _one_at_a_time = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _apartment = Apartment::enter().map_err(|error| because(context, &error))?;
+    let app = wide(SETTINGS_APP);
+    for request in requests {
+        execute(
+            &app,
+            PCWSTR(wide(request).as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        )
+        .map_err(|failure| because(context, &failure.error))?;
+    }
+    Ok(())
 }
 
 pub fn reveal(path: &str) -> Result<()> {
@@ -166,6 +194,7 @@ impl ExecuteFailure {
 
 fn execute(
     file: &[u16],
+    parameters: PCWSTR,
     directory: PCWSTR,
     verb: PCWSTR,
     mask: u32,
@@ -175,6 +204,7 @@ fn execute(
         fMask: mask,
         lpVerb: verb,
         lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: parameters,
         lpDirectory: directory,
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()

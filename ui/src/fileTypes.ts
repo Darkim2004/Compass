@@ -1,3 +1,5 @@
+import type { Entry } from './types'
+
 export const CATEGORY_EXTENSIONS: Record<string, readonly string[]> = {
   Application: ['exe', 'appref-ms'],
   Shortcut: ['lnk', 'url'],
@@ -39,8 +41,11 @@ for (const [label, extensions] of Object.entries(CATEGORY_EXTENSIONS)) {
 const IS_DRIVE_ROOT = /^[a-z]:\\?$/i
 const IN_START_MENU = /\\start menu\\programs\\/i
 
-export function typeLabel(entry: { path: string; name: string; is_dir: boolean; app?: boolean }): string {
+type Named = Pick<Entry, 'name' | 'is_dir' | 'app' | 'setting'>
+
+export function typeLabel(entry: Named & { path: string }): string {
   if (entry.app === true) return 'Application'
+  if (entry.setting !== undefined) return 'Windows setting'
   if (entry.is_dir) return IS_DRIVE_ROOT.test(entry.path) ? 'Drive' : 'Folder'
   const dot = entry.name.lastIndexOf('.')
   if (dot === -1) return 'File'
@@ -49,8 +54,8 @@ export function typeLabel(entry: { path: string; name: string; is_dir: boolean; 
   return BY_EXTENSION.get(extension) ?? 'File'
 }
 
-export function displayName(entry: { name: string; is_dir: boolean; app?: boolean }): string {
-  if (entry.is_dir || entry.app === true) return entry.name
+export function displayName(entry: Named): string {
+  if (entry.is_dir || entry.app === true || entry.setting !== undefined) return entry.name
   const dot = entry.name.lastIndexOf('.')
   // A leading dot starts the name, not an extension (`.lnk` stays).
   if (dot <= 0) return entry.name

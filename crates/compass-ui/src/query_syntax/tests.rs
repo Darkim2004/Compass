@@ -48,7 +48,7 @@ fn plain_text_is_a_ranked_fuzzy_request_for_everything() {
         fuzzy: false,
         ..context()
     };
-    let Plan::Search { request, apps } = parse("discord", &off, false).plan else {
+    let Plan::Search { request, apps, .. } = parse("discord", &off, false).plan else {
         panic!();
     };
     assert!(!request.fuzzy && apps);
@@ -304,7 +304,8 @@ fn drafts_are_left_out_until_finished() {
             result.plan,
             Plan::Search {
                 request: Box::new(plain("report")),
-                apps: true
+                apps: true,
+                settings: true
             },
             "{text}"
         );
@@ -320,7 +321,8 @@ fn drafts_are_left_out_until_finished() {
             result.plan,
             Plan::Search {
                 request: Box::new(plain("report")),
-                apps: true
+                apps: true,
+                settings: true
             },
             "{text}"
         );
@@ -331,7 +333,8 @@ fn drafts_are_left_out_until_finished() {
         typing.plan,
         Plan::Search {
             request: Box::new(plain("report")),
-            apps: true
+            apps: true,
+            settings: true
         }
     );
     assert!(typing.flags[0].draft);

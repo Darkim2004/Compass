@@ -75,7 +75,7 @@ impl Shell {
     }
 }
 
-fn fixture_folder() -> Option<PathBuf> {
+pub(crate) fn fixture_folder() -> Option<PathBuf> {
     std::env::var_os(FIXTURE_VARIABLE)
         .filter(|folder| !folder.is_empty())
         .map(PathBuf::from)

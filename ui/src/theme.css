@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "Windows Settings Symbols";
+  src: url("http://icon.localhost/windows-settings-symbols.ttf");
+}
+
 :root {
   --text: #1a1a1a;
   --text-muted: rgba(26, 26, 26, 0.72);
@@ -432,6 +437,16 @@ body {
 
   .icon-swap {
     transition: opacity 150ms ease-out;
+  }
+
+  .setting-symbol {
+    font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+    font-size: 18px;
+    line-height: 1;
+  }
+
+  .setting-symbol[data-own-font] {
+    font-family: "Windows Settings Symbols";
   }
 
   .gear-icon {

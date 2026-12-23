@@ -132,6 +132,7 @@ pub enum Plan {
     Search {
         request: Box<SearchRequest>,
         apps: bool,
+        settings: bool,
     },
     NoMatch,
     Invalid(String),
@@ -595,9 +596,11 @@ fn plan(query: String, values: Values, context: &Context, notes: &mut Vec<Condit
         return Plan::NoMatch;
     }
     let apps = shows_apps(&request, kind.category, !values.types.is_empty());
+    let settings = apps && kind.category.is_none() && request.kind == "any";
     Plan::Search {
         request: Box::new(request),
         apps,
+        settings,
     }
 }
 
@@ -700,8 +703,13 @@ impl View {
             Plan::Nothing => ViewPlan::Nothing,
             Plan::NoMatch => ViewPlan::NoMatch,
             Plan::Invalid(message) => ViewPlan::Invalid { message },
-            Plan::Search { request, apps } => ViewPlan::Search {
-                key: serde_json::to_string(&(request, apps)).expect("a request serializes"),
+            Plan::Search {
+                request,
+                apps,
+                settings,
+            } => ViewPlan::Search {
+                key: serde_json::to_string(&(request, apps, settings))
+                    .expect("a request serializes"),
             },
         };
         let flags = parsed

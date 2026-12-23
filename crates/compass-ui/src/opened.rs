@@ -23,19 +23,20 @@ const SHORTER_QUERY: f64 = 0.4;
 pub enum Item {
     Path(String),
     App(String),
+    Setting(String),
 }
 
 impl Item {
     pub fn identity(&self) -> Item {
         match self {
             Item::Path(path) => Item::Path(path_identity_key(path)),
-            Item::App(id) => Item::App(id.clone()),
+            Item::App(_) | Item::Setting(_) => self.clone(),
         }
     }
 
     fn is_valid(&self) -> bool {
         match self {
-            Item::Path(value) | Item::App(value) => !value.trim().is_empty(),
+            Item::Path(value) | Item::App(value) | Item::Setting(value) => !value.trim().is_empty(),
         }
     }
 }

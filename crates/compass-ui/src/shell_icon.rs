@@ -1,3 +1,4 @@
+use crate::windows_settings::load::symbols_file;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 use std::ops::RangeInclusive;
@@ -21,6 +22,8 @@ const LIMITS: Limits = Limits {
     abandoned: 4,
 };
 
+const SYMBOLS_ROUTE: &str = "/windows-settings-symbols.ttf";
+
 const SIZES: RangeInclusive<u32> = 16..=256;
 
 const OWN_ICON_EXTENSIONS: [&str; 8] =
@@ -38,6 +41,10 @@ impl Icons {
     }
 
     pub fn handle(&self, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
+        if request.uri().path() == SYMBOLS_ROUTE {
+            tauri::async_runtime::spawn_blocking(move || responder.respond(symbols()));
+            return;
+        }
         match parse(&request) {
             Ok(wanted) => self.service.submit(
                 wanted,
@@ -52,13 +59,25 @@ type Answer = Result<Arc<[u8]>, StatusCode>;
 
 type Sink = Box<dyn FnOnce(Answer) + Send>;
 
+fn symbols() -> Response<Vec<u8>> {
+    let font = symbols_file().and_then(|file| std::fs::read(file).ok());
+    file_response(font.ok_or(StatusCode::NOT_FOUND), "font/ttf")
+}
+
 fn response(answer: Answer) -> Response<Vec<u8>> {
+    file_response(answer.map(|png| png.to_vec()), "image/png")
+}
+
+fn file_response(
+    answer: Result<Vec<u8>, StatusCode>,
+    content_type: &'static str,
+) -> Response<Vec<u8>> {
     let builder = Response::builder().header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
     match answer {
-        Ok(png) => builder
+        Ok(bytes) => builder
             .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "image/png")
-            .body(png.to_vec()),
+            .header(header::CONTENT_TYPE, content_type)
+            .body(bytes),
         Err(status) => builder.status(status).body(Vec::new()),
     }
     .expect("a status and fixed headers make a valid response")

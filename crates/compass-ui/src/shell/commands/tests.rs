@@ -16,6 +16,7 @@ fn bar() -> Bar {
             limit: 50,
             fuzzy: true,
             multi_word: true,
+            windows_settings: true,
         })),
         home: None,
         histories: Mutex::new(histories),

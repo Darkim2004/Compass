@@ -3,7 +3,7 @@ use crate::appearance::Appearance;
 use crate::drive_names::DriveName;
 use crate::index_status::{IndexStatus, Volume};
 use crate::query_syntax::{FlagView, View};
-use crate::search::{Row, SearchReply, ServiceReply};
+use crate::search::{Row, SearchReply, ServiceReply, SettingRow};
 use crate::season::Season;
 use crate::settings::editor::{
     FieldNote, RecordAnswer, RecordedHotkey, View as SettingsView, WindowKey, WindowKeys,
@@ -28,6 +28,7 @@ pub fn render() -> String {
     let declarations = [
         Severity::decl(&config),
         Condition::decl(&config),
+        SettingRow::decl(&config),
         Row::decl(&config),
         SearchReply::decl(&config),
         ServiceReply::decl(&config),

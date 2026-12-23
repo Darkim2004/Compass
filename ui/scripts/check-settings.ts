@@ -44,6 +44,7 @@ const SETTINGS: Settings = {
   fuzzy: true,
   multi_word: true,
   currency: true,
+  windows_settings: true,
   history: true,
   updates: true,
   open_key: 'Enter',

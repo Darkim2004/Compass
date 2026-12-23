@@ -2,6 +2,7 @@ use crate::catalog::Catalog;
 use crate::frecency;
 use crate::opened::{self, Item, Snapshot, Weight};
 use crate::query_syntax::{self, Context, Plan};
+use crate::windows_settings::{WindowsSetting, WindowsSettings};
 use compass_core::condition::code;
 use compass_core::{
     path_identity_key, Condition, Entry, Scorer, SearchRequest, Severity, CLASS_STEP, MIN_CLASS_GAP,
@@ -25,6 +26,10 @@ const PICK_MAX: i32 = 3 * CLASS_STEP;
 
 const _: () = assert!(USE_MAX < MIN_CLASS_GAP);
 
+const PAGE_BONUS: i32 = 150;
+const SETTING_PENALTY: i32 = 122;
+const SEARCH_WORD_PENALTY: i32 = 2 * CLASS_STEP;
+
 const ALSO_BUDGET: usize = 1 << 20;
 // JSON escapes a character into at most six, so the rest of the request stays
 // well under the pipe's 4 MiB with the paths added.
@@ -40,6 +45,17 @@ pub struct Row {
     pub modified: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub app: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub setting: Option<SettingRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SettingRow {
+    pub page: Option<String>,
+    pub symbol: char,
+    pub own_font: bool,
 }
 
 impl From<Entry> for Row {
@@ -51,6 +67,7 @@ impl From<Entry> for Row {
             attributes: entry.attributes,
             modified: entry.modified,
             app: false,
+            setting: None,
         }
     }
 }
@@ -113,7 +130,7 @@ fn also_paths(weights: &[Weight], lifts: &Lifts) -> Vec<String> {
         .iter()
         .filter_map(|weight| match &weight.item {
             Item::Path(path) => Some((lifts.of_path(path), path.as_str())),
-            Item::App(_) => None,
+            Item::App(_) | Item::Setting(_) => None,
         })
         .filter(|&(lift, _)| lift > 0)
         .collect();
@@ -133,15 +150,72 @@ fn also_paths(weights: &[Weight], lifts: &Lifts) -> Vec<String> {
         .collect()
 }
 
+#[derive(Debug)]
+pub struct FoundSetting<'a> {
+    setting: &'a WindowsSetting,
+    name: &'a str,
+    score: i32,
+}
+
+pub fn find_settings<'a>(
+    settings: &'a WindowsSettings,
+    scorer: &Scorer,
+    request: &SearchRequest,
+) -> Vec<FoundSetting<'a>> {
+    let literal = Scorer::new(&SearchRequest {
+        fuzzy: false,
+        ..request.clone()
+    })
+    .ok();
+    let find = |setting| find_setting(setting, scorer, literal.as_ref());
+    settings.all.iter().filter_map(find).collect()
+}
+
+fn find_setting<'a>(
+    setting: &'a WindowsSetting,
+    scorer: &Scorer,
+    literal: Option<&Scorer>,
+) -> Option<FoundSetting<'a>> {
+    let score = |scorer: &Scorer, text: &str| scorer.score("setting", text, true, 0, None);
+    let first = setting.names.first()?;
+    let best_name = |score_of: &dyn Fn(&str) -> Option<i32>| {
+        setting
+            .names
+            .iter()
+            .filter_map(|name| Some((score_of(name)?, name)))
+            .reduce(|best, other| if other.0 > best.0 { other } else { best })
+    };
+    let whole = |name: &str| score(scorer, name);
+    let one_word = |name: &str| words(name).filter_map(whole).max();
+    let (score, name) = best_name(&whole)
+        .or_else(|| setting.is_page().then(|| best_name(&one_word))?)
+        .or_else(|| {
+            let hidden = |word: &String| score(literal?, word);
+            let best = setting.words.iter().filter_map(hidden).max()?;
+            Some((best - SEARCH_WORD_PENALTY, first))
+        })?;
+    let place = if setting.is_page() {
+        PAGE_BONUS
+    } else {
+        -SETTING_PENALTY
+    };
+    Some(FoundSetting {
+        setting,
+        name,
+        score: score + place,
+    })
+}
+
 pub fn merge(
     rows: Vec<Row>,
     extras: Vec<Row>,
     catalog: &Catalog,
+    settings: &[FoundSetting],
     scorer: &Scorer,
     lifts: &Lifts,
     limit: usize,
 ) -> Vec<Row> {
-    if catalog.apps.is_empty() && lifts.0.is_empty() {
+    if catalog.apps.is_empty() && settings.is_empty() && lifts.0.is_empty() {
         return rows;
     }
     let app_of = |row: &Row| {
@@ -206,8 +280,9 @@ pub fn merge(
         }
     }
 
-    enum Shown {
+    enum Shown<'a> {
         App(usize),
+        Setting(&'a FoundSetting<'a>),
         Row(Row),
     }
     type Order = (Reverse<i32>, u8, usize, usize);
@@ -226,15 +301,35 @@ pub fn merge(
             .filter(|(_, (_, _, app))| app.is_none_or(|index| !apps.contains_key(&index)))
             .map(|(order, (score, row, _))| {
                 let score = score.saturating_add(lifts.of_path(&row.path));
-                ((Reverse(score), 1, order, 0), Shown::Row(row))
+                ((Reverse(score), 2, order, 0), Shown::Row(row))
             }),
     );
+    shown.extend(settings.iter().enumerate().map(|(index, found)| {
+        let lift = lifts.of(&Item::Setting(found.setting.id.clone()));
+        let score = found.score.saturating_add(lift);
+        let kind = if found.setting.is_page() { 1 } else { 3 };
+        let length = found.name.chars().count();
+        ((Reverse(score), kind, length, index), Shown::Setting(found))
+    }));
     shown.sort_by_key(|(order, _)| *order);
     shown
         .into_iter()
         .take(limit)
         .map(|(_, shown)| match shown {
             Shown::Row(row) => row,
+            Shown::Setting(found) => Row {
+                path: found.setting.path(),
+                name: found.name.to_owned(),
+                is_dir: false,
+                attributes: 0,
+                modified: None,
+                app: false,
+                setting: Some(SettingRow {
+                    page: found.setting.page_name.clone(),
+                    symbol: found.setting.symbol.glyph,
+                    own_font: found.setting.symbol.own_font,
+                }),
+            },
             Shown::App(index) => {
                 let app = &catalog.apps[index];
                 Row {
@@ -244,6 +339,7 @@ pub fn merge(
                     attributes: 0,
                     modified: None,
                     app: true,
+                    setting: None,
                 }
             }
         })
@@ -340,6 +436,7 @@ pub struct Options {
     pub limit: usize,
     pub fuzzy: bool,
     pub multi_word: bool,
+    pub windows_settings: bool,
 }
 
 pub struct LiveOptions {
@@ -398,7 +495,15 @@ fn has_wildcard(query: &str) -> bool {
         .any(|character| matches!(character, '*' | '?' | '[' | '{'))
 }
 
-fn plan(parsed: query_syntax::Parsed) -> Result<(SearchRequest, bool, Vec<Condition>), Outcome> {
+#[derive(Debug)]
+struct Planned {
+    request: SearchRequest,
+    apps: bool,
+    settings: bool,
+    notes: Vec<Condition>,
+}
+
+fn plan(parsed: query_syntax::Parsed) -> Result<Planned, Outcome> {
     match parsed.plan {
         Plan::Nothing => Err(Outcome::Empty),
         Plan::Invalid(message) => Err(Outcome::invalid(message)),
@@ -409,7 +514,16 @@ fn plan(parsed: query_syntax::Parsed) -> Result<(SearchRequest, bool, Vec<Condit
             indexing: false,
             conditions: parsed.notes,
         }),
-        Plan::Search { request, apps } => Ok((*request, apps, parsed.notes)),
+        Plan::Search {
+            request,
+            apps,
+            settings,
+        } => Ok(Planned {
+            request: *request,
+            apps,
+            settings,
+            notes: parsed.notes,
+        }),
     }
 }
 
@@ -418,12 +532,18 @@ pub(crate) fn run(
     settled: bool,
     options: Options,
     catalog: &Catalog,
+    windows_settings: &WindowsSettings,
     opened: &Snapshot,
     service: &mut ServiceLog,
 ) -> Outcome {
     let home = home();
     let parsed = query_syntax::parse(text, &options.context(home.as_deref()), settled);
-    let (mut request, apps, notes) = match plan(parsed) {
+    let Planned {
+        mut request,
+        apps,
+        settings,
+        notes,
+    } = match plan(parsed) {
         Ok(planned) => planned,
         Err(outcome) => return outcome,
     };
@@ -434,6 +554,12 @@ pub(crate) fn run(
         Scorer::new(&request).ok()
     } else {
         None
+    };
+    let settings = match &scorer {
+        Some(scorer) if settings && options.windows_settings => {
+            find_settings(windows_settings, scorer, &request)
+        }
+        _ => Vec::new(),
     };
     if scorer.is_some() && text.len() <= ALSO_MAX_TEXT {
         request.also = also_paths(&weights, &lifts);
@@ -456,7 +582,7 @@ pub(crate) fn run(
             let extras = response.also.into_iter().map(Row::from).collect();
             Outcome::Ok {
                 entries: match &scorer {
-                    Some(scorer) => merge(rows, extras, catalog, scorer, &lifts, limit),
+                    Some(scorer) => merge(rows, extras, catalog, &settings, scorer, &lifts, limit),
                     None => rows,
                 },
                 complete: response.complete,
@@ -603,6 +729,7 @@ impl Searcher {
     pub fn start(
         options: Arc<LiveOptions>,
         catalog: impl Fn() -> Arc<Catalog> + Send + 'static,
+        windows_settings: impl Fn() -> Arc<WindowsSettings> + Send + 'static,
         opened: Arc<opened::Shared>,
         deliver: impl Fn(Answer) + Send + 'static,
     ) -> std::io::Result<Self> {
@@ -616,6 +743,7 @@ impl Searcher {
                         settled,
                         options,
                         &catalog(),
+                        &windows_settings(),
                         &opened.current(),
                         &mut service,
                     );
