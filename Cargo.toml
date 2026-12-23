@@ -3,7 +3,7 @@ members = ["crates/compass-core", "crates/compass-log", "crates/compass-windows"
 resolver = "2"
 
 [workspace.package]
-version = "1.2.0"
+version = "1.2.1"
 
 [profile.release]
 lto = "thin"
