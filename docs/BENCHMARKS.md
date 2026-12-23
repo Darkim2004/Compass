@@ -226,6 +226,19 @@ the launcher neither reads nor scores them, as before the change.
 Reading them takes about 0.8 s on a development PC (1,051 settings, 3,148
 names to resolve), once per launcher, on a thread of the lowest priority.
 
+With the Control Panel's 234 tools and tasks as well (issue #232), in the
+same way on the same VM:
+
+| | Off | On |
+| --- | --- | --- |
+| Keystroke to paint, p50 | 15.5 to 16.0 ms | 15.7 to 16.0 ms |
+| Keystroke to paint, p95 | 29.3 to 30.1 ms | 30.1 to 30.3 ms |
+| 3 to 5 characters, p95 | 17.6 to 18.4 ms | 17.2 to 17.7 ms |
+| Launcher process, private memory | 14.9 to 15.8 MB | 18.2 to 18.5 MB |
+
+Listing them takes about 0.1 s, on the PC and on the VM, and 0.4 s and 0.9 s
+the first time.
+
 ## Counting the index by drive for a status (2026-12-22)
 
 Issue #41: a status counts the files and folders of each drive in one pass
