@@ -240,6 +240,11 @@ deleted, say) leaves it open with the reason in an error row, which goes away wi
 the next query. Enter pressed before the results arrive opens the first one
 when they do, unless you move the selection or change the text first.
 
+Windows drops a dot or a space at the end of a name, so for `report.txt.` it
+would open `report.txt`. An item whose path Windows may take for another in this
+way, or because of a reserved name such as `nul`, cannot be opened, shown in its
+folder or dragged; the error row says so, and Copy path still gives its exact path.
+
 ## Dragging a result
 
 A file or folder row can be dragged out of the bar and dropped on another app
