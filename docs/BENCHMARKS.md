@@ -37,6 +37,110 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## Long ranked walks split over threads (2026-12-23)
+
+Issue #186: a ranked search still walking after 1 ms, with at least 32,768
+candidates left, shares the rest with up to three helper threads
+([compass-core](architecture/compass-core.md#search)). `main` at a151bb6, the
+change, and the change built without helpers (what a machine with two or three
+logical processors runs), back to back in alternating order, on a copy of the
+dev set's store (1,354,729 records), Ryzen 5 7600X (6 cores, 12 threads),
+rustc 1.99.1, release build, `typing_bench --db`, ranked, limit 50. Medians of
+the runs, ranges in brackets.
+
+| Dev set, typing traces (six runs each) | `main` | Split | No helpers |
+| --- | ---: | ---: | ---: |
+| All searches, p50 | 1.51 (1.49 to 1.91) ms | 1.50 (1.47 to 1.54) ms | 1.52 (1.49 to 1.53) ms |
+| p95 | 10.91 (10.76 to 11.51) ms | 5.07 (4.88 to 5.17) ms | 11.66 (11.57 to 11.70) ms |
+| p99 | 16.42 (15.91 to 16.79) ms | 6.27 (6.06 to 6.58) ms | 15.98 (15.70 to 16.37) ms |
+| One character, p50 / p95 | 7.50 / 15.21 ms | 3.41 / 5.46 ms | 7.55 / 15.79 ms |
+| CPU cycles, each distinct query once | 2,360 M | 2,602 M | 2,351 M |
+
+| Dev set, slow searches, p50 (three runs each) | `main` | Split | CPU cycles |
+| --- | ---: | ---: | ---: |
+| `micosoft edge` | 115.8 ms | 30.9 ms | +9% |
+| `googel chrome` | 112.5 ms | 31.1 ms | +7% |
+| `contrl panle` | 106.7 ms | 29.0 ms | +8% |
+| `notpad exe` | 98.8 ms | 26.6 ms | +7% |
+| `taks manager` | 85.8 ms | 23.2 ms | +4% |
+| `zqxj wvut` (no match) | 63.7 ms | 17.6 ms | +4% |
+| `microsoft e` | 41.0 ms | 12.3 ms | +8% |
+| `report q3` | 40.9 ms | 11.6 ms | +10% |
+| `qz` | 38.9 ms | 11.2 ms | +6% |
+| `q3 v2` (no match) | 37.1 ms | 10.8 ms | +10% |
+| `r` | 15.7 ms | 5.3 ms | +6% |
+| `micro` | 11.1 ms | 4.3 ms | +15% |
+| `*`, `*.p`, `*.d`, `sys` (short walks) | 2.4, 2.2, 5.6, 2.6 ms | 2.4, 2.2, 5.5, 2.5 ms | -5 to +1% |
+
+Several searches at once in one process, sharing one lock with a writer that
+applies 1,000 changed records every 20 ms, as the scanner does while it
+replays (two runs of 1.8 s each; a scratch test, not committed; an earlier
+run disturbed by other work on the machine is left out):
+
+| Dev set, p95 | `main` | Split |
+| --- | ---: | ---: |
+| Typing with 5 ms between searches, 1 client: search / the writer's wait | 81 to 84 / 72 to 79 ms | 23 / 20 to 21 ms |
+| The same, 4 clients | 85 to 86 / 78 to 100 ms | 30 to 39 / 30 to 42 ms |
+| The same, 6 clients | 85 to 86 / 80 to 85 ms | 44 to 56 / 49 to 63 ms |
+| Slow searches back to back, 1 client | 116 to 118 / 95 to 98 ms | 35 to 36 / 16 to 17 ms |
+| The same, 4 clients | 184 to 193 / 140 to 217 ms | 105 to 108 / 72 to 75 ms |
+| The same, 6 clients | 200 to 223 / 140 to 390 ms | 141 to 145 / 88 to 101 ms |
+
+The test VM (6 virtual processors, so two helpers), both services at the same
+time in foreground mode on its `C:` (528,116 entries), `typing_bench --pipe`,
+three alternating runs each; the window with `bench.mjs` and a scratch copy
+of its burst, two runs each:
+
+| VM | `main` | Split |
+| --- | ---: | ---: |
+| Typing traces through the pipe, p50 | 1.41 to 1.42 ms | 1.32 to 1.39 ms |
+| The same, p95 | 7.99 to 8.07 ms | 4.51 to 4.55 ms |
+| `micosoft edge`, `contrl panle`, `googel chrome`, p50 | 57.5, 49.4, 47.7 ms | 20.8, 18.1, 17.5 ms |
+| CPU time of the service, slow searches | 1.23 to 1.28 s | 1.22 to 1.39 s |
+| New file to first result while 4 clients search, p50 (15 files) | 247 ms | 231 ms |
+| Window, all keystrokes to paint, p50 / p95 | 15.5 to 15.6 / 29.5 to 31.6 ms | 15.4 / 17.0 to 18.4 ms |
+| Burst of keystrokes 15 ms apart ending in `googel chrome`, last one to paint | 70 to 85 ms | 37 to 38 ms |
+| The same ending in `contrl panle` | 100 to 101 ms | 38 to 39 ms |
+| The same ending in `discord` | 9.7 to 10.7 ms | 9.5 to 9.8 ms |
+
+- **Results:** the paths returned and their order are `main`'s for the 172
+  queries of the traces and the slow searches, on the dev set and on the VM,
+  and for six searches without a limit (taken back to back: the recency bonus
+  follows the clock, so two runs of `main` seconds apart can already order
+  `e`'s 823,243 rows differently).
+- **What limits it:** `main` run in 1, 2, 4 and 6 processes at once takes 113,
+  114, 116 and 126 ms for `googel chrome`, so memory does not hold back
+  several walks at once on this machine. One, two, three and five helpers take
+  61, 42, 31 and 22 ms. Three were kept: five would take half of this
+  machine's threads for 9 ms more on the slowest searches.
+- **Starting threads:** three scoped threads start and end in 0.18 ms (p95
+  0.23). A pool would save that on searches of 3 to 30 ms, and needs a
+  dependency or `unsafe` to lend it the index.
+- **When to split:** 8,192 candidates left instead of 32,768 cost 5% more
+  cycles with no clear gain; 65,536 lost part of the gain for one character
+  (3.4 to 5.2 ms) and 131,072 most of it. Waiting 2 or 3 ms instead of 1 gave
+  a p95 of 5.7 and 6.4 ms; 0.3 ms gave 5.0, no better, and starts threads for
+  more searches.
+- **Tried and dropped:** one equal part per thread took 43 to 74 ms on the
+  five slowest where blocks take 24 to 31, since expensive names lie
+  together; a floor shared by the threads changed no search by more than 5%.
+- **Without helpers** the typing p95 is 0.75 ms higher than `main`'s: `micro`
+  and `microsoft` take 0.7 ms more and `r` 0.6 ms, the rest is within the
+  range of the runs. The cause was not found; re-reading the floor less often
+  made no difference.
+- **Without a limit** (the CLI's default) `googel chrome` goes from 114 to 31
+  ms, `microsoft e` (115,489 results) from 163 to 88 ms and `e` (823,243)
+  from 627 to 481 ms, since building the results stays on one thread. The
+  process's peak private bytes, loading the store included, are 783.2 and
+  783.7 MiB.
+
+The variants, the gates, the runs without a limit and the counts of helpers
+were measured on the experiment before the final code, with the same split.
+Cycles are the whole process's (`QueryProcessCycleTime`). One window sample
+of the change took 138 ms, in the first run only; `main`'s highest is 52 ms.
+Not measured: processors with cores of different speeds, and a machine with
+less than six logical processors.
+
 ## Posting lists found by position (2026-12-23)
 
 Issue #195: the posting list of each key was an entry of a hash map, 64 bytes
