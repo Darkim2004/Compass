@@ -54,6 +54,8 @@ mod shell_icon;
 mod units;
 #[cfg(windows)]
 mod update;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod windows_settings;
 
 #[cfg(windows)]
 fn main() {

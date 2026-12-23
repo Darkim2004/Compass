@@ -23,7 +23,7 @@ type Send = (event: SettingsEvent) => void
 
 const CATEGORY: Readonly<Record<SubPage, { icon: IconName; summary: string }>> = {
   general: { icon: 'sliders', summary: 'Hotkey, shortcuts, theme, decorations, start at login' },
-  search: { icon: 'search', summary: 'Results, typo tolerance, currency, history' },
+  search: { icon: 'search', summary: 'Results, typo tolerance, Windows settings, history' },
   index: { icon: 'hardDrive', summary: 'Files and folders by drive, problems, service' },
   updates: { icon: 'refresh', summary: 'Automatic checks, version' },
 }
@@ -247,6 +247,19 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
           onChange={(on) => send({ type: 'edit', edit: { field: 'currency', value: on } })}
           labelledBy="currency-label"
           describedBy="currency-description"
+        />
+      </SettingRow>
+      <SettingRow
+        id="windows_settings"
+        label="Windows settings"
+        description="Finds the pages of Windows Settings and the settings on them."
+        feedback={rowFeedback(state, 'windows_settings')}
+      >
+        <Switch
+          checked={settings.windows_settings}
+          onChange={(on) => send({ type: 'edit', edit: { field: 'windows_settings', value: on } })}
+          labelledBy="windows_settings-label"
+          describedBy="windows_settings-description"
         />
       </SettingRow>
       <SettingRow

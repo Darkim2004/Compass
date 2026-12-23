@@ -1,6 +1,6 @@
 import { memo, useContext, useEffect, useReducer, useRef } from 'react'
 import type { MouseEvent } from 'react'
-import type { Entry } from '../types'
+import type { Entry, SettingRow } from '../types'
 import { displayName, typeLabel } from '../fileTypes'
 import { shellIconUrl, themeIcon, wantsShellIcon } from '../icons'
 import { hasFailed, isLoaded, load, shellIconPixels } from '../nativeIcons'
@@ -91,8 +91,25 @@ function RowIcon({ entry, faded }: { entry: Entry; faded: boolean }) {
   )
 }
 
+function SettingSymbol({ setting, faded }: { setting: SettingRow; faded: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-own-font={setting.own_font ? '' : undefined}
+      className={`setting-symbol flex size-5 shrink-0 items-center justify-center ${faded ? 'opacity-55' : ''}`}
+    >
+      {setting.symbol}
+    </span>
+  )
+}
+
+function context(entry: Entry): string {
+  if (entry.setting !== undefined) return entry.setting.page ?? ''
+  return entry.app === true ? '' : parentPath(entry.path)
+}
+
 export const ResultRow = memo(function ResultRow({ entry, index, selected, stale, onHover, onOpen }: ResultRowProps) {
-  const parent = entry.app === true ? '' : parentPath(entry.path)
+  const parent = context(entry)
   const { head, tail } = splitForEllipsis(parent)
   const attribute = attributeLabel(entry.attributes)
   const faded = stale && !selected
@@ -110,7 +127,11 @@ export const ResultRow = memo(function ResultRow({ entry, index, selected, stale
       onClick={() => onOpen(index)}
       className={`squircle relative mx-2 flex h-row cursor-default items-center gap-3 px-3 [--r:8px] ${selected ? 'bg-selection' : ''}`}
     >
-      <RowIcon entry={entry} faded={faded} />
+      {entry.setting === undefined ? (
+        <RowIcon entry={entry} faded={faded} />
+      ) : (
+        <SettingSymbol setting={entry.setting} faded={faded} />
+      )}
       <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
         <span className={`max-w-full shrink-0 truncate text-[14px] ${attribute !== null || faded ? 'text-muted' : 'text-text'}`}>
           {displayName(entry)}

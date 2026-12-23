@@ -13,7 +13,7 @@ fn context() -> Context<'static> {
 
 fn build_request(query: &str) -> SearchRequest {
     match plan(query_syntax::parse(query, &context(), false)) {
-        Ok((request, _, _)) => request,
+        Ok(planned) => planned.request,
         Err(outcome) => panic!("{query:?}: {outcome:?}"),
     }
 }
@@ -41,7 +41,7 @@ fn what_is_not_sent_has_its_outcome() {
     };
     assert!(entries.is_empty() && complete);
     assert_eq!(conditions[0].code, code::QUERY_EXTENSIONS_EXCLUDED);
-    let (_, apps, notes) = plan(query_syntax::parse(
+    let Planned { apps, notes, .. } = plan(query_syntax::parse(
         "x :kind dir :kind file",
         &context(),
         false,
@@ -123,6 +123,7 @@ fn a_reply_is_one_flat_object_tagged_with_its_status() {
                 attributes: 2,
                 modified: None,
                 app: false,
+                setting: None,
             }],
             complete: false,
             warnings: vec!["scanning".into()],
@@ -230,6 +231,7 @@ fn file(path: &str) -> Row {
         attributes: 0,
         modified: None,
         app: false,
+        setting: None,
     }
 }
 
@@ -245,6 +247,7 @@ fn merged(query: &str, paths: &[&str], limit: usize) -> Vec<String> {
         service(query, paths),
         Vec::new(),
         &catalog(),
+        &[],
         &scorer(query),
         &Lifts::default(),
         limit,
@@ -290,6 +293,7 @@ fn an_app_row_launches_through_the_apps_folder() {
         Vec::new(),
         Vec::new(),
         &catalog(),
+        &[],
         &scorer("settings"),
         &Lifts::default(),
         50,
@@ -303,6 +307,7 @@ fn an_app_row_launches_through_the_apps_folder() {
             attributes: 0,
             modified: None,
             app: true,
+            setting: None,
         }]
     );
     assert_eq!(
@@ -343,6 +348,7 @@ fn an_empty_catalog_changes_nothing() {
             rows.clone(),
             Vec::new(),
             &Catalog::default(),
+            &[],
             &scorer("notepad"),
             &Lifts::default(),
             50
@@ -380,6 +386,7 @@ fn a_typo_in_one_word_of_an_app_name_finds_it() {
             Vec::new(),
             Vec::new(),
             &catalog(),
+            &[],
             &scorer(query),
             &Lifts::default(),
             50,
@@ -413,6 +420,7 @@ fn several_words_find_an_app_in_any_order() {
             Vec::new(),
             Vec::new(),
             &catalog,
+            &[],
             &scorer(query),
             &Lifts::default(),
             50,
@@ -453,9 +461,17 @@ fn a_pick_crosses_a_match_class_and_uses_do_not() {
     let photoshop = Item::App(path_identity_key("com.adobe.photoshop"));
     let first = |opens: &[(Item, Option<&str>)]| {
         let lifts = lifts_after(opens, "ph");
-        merge(Vec::new(), Vec::new(), &catalog, &scorer("ph"), &lifts, 50)[0]
-            .name
-            .clone()
+        merge(
+            Vec::new(),
+            Vec::new(),
+            &catalog,
+            &[],
+            &scorer("ph"),
+            &lifts,
+            50,
+        )[0]
+        .name
+        .clone()
     };
     assert_eq!(first(&[]), "Phone Link");
     let used = vec![(photoshop.clone(), None); 100];
@@ -479,6 +495,7 @@ fn a_remembered_file_outside_the_rows_comes_back_only_through_also() {
             rows.clone(),
             extras,
             &Catalog::default(),
+            &[],
             &scorer(query),
             &lifts,
             2,
@@ -515,6 +532,7 @@ fn an_extra_keeps_its_own_score_whatever_came_before() {
         vec![row],
         vec![low, high.clone()],
         &Catalog::default(),
+        &[],
         &scorer,
         &lifts,
         1,
@@ -597,7 +615,15 @@ fn the_lifted_top_limit_is_exact() {
             .iter()
             .map(|(score, lift, row)| (row.path.as_str(), score + lift))
             .collect();
-        let shown = merge(rows, extras, &Catalog::default(), &scorer, &lifts, limit);
+        let shown = merge(
+            rows,
+            extras,
+            &Catalog::default(),
+            &[],
+            &scorer,
+            &lifts,
+            limit,
+        );
         let distinct: HashSet<&str> = shown.iter().map(|row| row.path.as_str()).collect();
         assert_eq!(distinct.len(), shown.len());
         let shown: Vec<i32> = shown.iter().map(|row| lifted[row.path.as_str()]).collect();
@@ -807,6 +833,7 @@ fn live_options_count_a_generation_only_for_a_change() {
         limit: 50,
         fuzzy: true,
         multi_word: true,
+        windows_settings: true,
     });
     assert_eq!(live.get().1, 0);
     assert_eq!(live.update(|options| options.limit = 50), None);
@@ -814,15 +841,19 @@ fn live_options_count_a_generation_only_for_a_change() {
     assert_eq!(live.update(|options| options.fuzzy = false), Some(2));
     assert_eq!(live.update(|options| options.multi_word = true), None);
     assert_eq!(live.update(|options| options.multi_word = false), Some(3));
+    let switch = |options: &mut Options| options.windows_settings = false;
+    assert_eq!(live.update(switch), Some(4));
+    assert_eq!(live.update(switch), None);
     assert_eq!(
         live.get(),
         (
             Options {
                 limit: 10,
                 fuzzy: false,
-                multi_word: false
+                multi_word: false,
+                windows_settings: false,
             },
-            3
+            4
         )
     );
 }

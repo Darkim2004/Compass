@@ -13,6 +13,7 @@ use crate::opened::{self, Item, Opened, Snapshot};
 use crate::query_syntax::{self, Plan, View};
 use crate::rates::CurrencyRates;
 use crate::search::{self, LiveOptions, Searcher};
+use crate::windows_settings::{self, load::Loaded as WindowsSettingsLoader};
 use compass_core::condition::code;
 use compass_core::Severity;
 use compass_log::Recurring;
@@ -311,9 +312,10 @@ pub(super) async fn drive_names(paths: Vec<String>) -> Result<Vec<DriveName>, St
         .map_err(|error| error.to_string())
 }
 
+type Action = Box<dyn FnOnce() -> anyhow::Result<()> + Send>;
+
 struct Act {
-    action: fn(&str) -> anyhow::Result<()>,
-    path: String,
+    action: Action,
     row: String,
     query: Option<String>,
 }
@@ -322,7 +324,7 @@ async fn act(window: WebviewWindow, act: Act) -> Result<(), String> {
     let app = window.app_handle().clone();
     let item = chosen_item(&window, &act.row);
     let token = app.state::<Bar>().token();
-    tauri::async_runtime::spawn_blocking(move || (act.action)(&act.path))
+    tauri::async_runtime::spawn_blocking(act.action)
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| {
@@ -341,6 +343,9 @@ async fn act(window: WebviewWindow, act: Act) -> Result<(), String> {
 }
 
 fn chosen_item(window: &WebviewWindow, row: &str) -> Option<Item> {
+    if let Some(id) = windows_settings::id_of(row) {
+        return Some(Item::Setting(id.to_owned()));
+    }
     if !actions::is_app(row) {
         return Some(Item::Path(row.to_owned()));
     }
@@ -355,12 +360,19 @@ pub(super) async fn open(
     path: String,
     query: Option<String>,
 ) -> Result<(), String> {
-    let act_on = Act {
-        action: actions::open,
-        row: path.clone(),
-        path,
-        query,
+    let row = path.clone();
+    let action: Action = match windows_settings::id_of(&path) {
+        Some(id) => {
+            let settings = window.state::<Arc<WindowsSettingsLoader>>().current();
+            let setting = settings
+                .get(id)
+                .ok_or("Windows Settings no longer has this setting.")?;
+            let requests = setting.requests();
+            Box::new(move || actions::open_setting(&requests))
+        }
+        None => Box::new(move || actions::open(&path)),
     };
+    let act_on = Act { action, row, query };
     act(window, act_on).await
 }
 
@@ -370,6 +382,9 @@ pub(super) async fn reveal(
     path: String,
     query: Option<String>,
 ) -> Result<(), String> {
+    if windows_settings::id_of(&path).is_some() {
+        return Err("This is in Windows Settings: it has no folder to show.".into());
+    }
     let row = path.clone();
     let path = match app_program(&window, &path) {
         AppProgram::NotAnApp => path,
@@ -384,8 +399,7 @@ pub(super) async fn reveal(
         }
     };
     let act_on = Act {
-        action: actions::reveal,
-        path,
+        action: Box::new(move || actions::reveal(&path)),
         row,
         query,
     };
@@ -398,14 +412,16 @@ pub(super) async fn copy_path(
     path: String,
     query: Option<String>,
 ) -> Result<(), String> {
+    if windows_settings::id_of(&path).is_some() {
+        return Err("This is in Windows Settings: it has no path to copy.".into());
+    }
     let row = path.clone();
     let path = match app_program(&window, &path) {
         AppProgram::Program(program) => program,
         _ => path,
     };
     let act_on = Act {
-        action: actions::copy_text,
-        path,
+        action: Box::new(move || actions::copy_text(&path)),
         row,
         query,
     };

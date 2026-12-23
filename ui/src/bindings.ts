@@ -5,7 +5,9 @@ export type Severity = "info" | "warning" | "error" | "fatal";
 
 export type Condition = { severity: Severity, code: string, message: string, path?: string, count: number, };
 
-export type Entry = { path: string, name: string, is_dir: boolean, attributes: number, modified: number | null, app?: boolean, };
+export type SettingRow = { page: string | null, symbol: string, own_font: boolean, };
+
+export type Entry = { path: string, name: string, is_dir: boolean, attributes: number, modified: number | null, app?: boolean, setting?: SettingRow, };
 
 export type SearchReply = { seq: number, generation: number, } & ({ "status": "ok", entries: Array<Entry>, complete: boolean, warnings: Array<string>, indexing: boolean, conditions: Array<Condition>, } | { "status": "empty" } | { "status": "invalid", message: string, severity: Severity, code: string, } | { "status": "not_running", message: string, severity: Severity, code: string, } | { "status": "not_responding", message: string, severity: Severity, code: string, } | { "status": "failed", message: string, severity: Severity, code: string, });
 
@@ -27,11 +29,11 @@ export type WindowView = "bar" | "results" | "settings" | "alert";
 
 export type Theme = "system" | "light" | "dark";
 
-export type Settings = { hotkey: string, theme: Theme, seasonal: boolean, limit: number, autostart: boolean, fuzzy: boolean, multi_word: boolean, currency: boolean, history: boolean, updates: boolean, open_key: string, open_folder_key: string, copy_path_key: string, };
+export type Settings = { hotkey: string, theme: Theme, seasonal: boolean, limit: number, autostart: boolean, fuzzy: boolean, multi_word: boolean, currency: boolean, windows_settings: boolean, history: boolean, updates: boolean, open_key: string, open_folder_key: string, copy_path_key: string, };
 
-export type Field = "hotkey" | "theme" | "seasonal" | "limit" | "autostart" | "fuzzy" | "multi_word" | "currency" | "history" | "updates" | "open_key" | "open_folder_key" | "copy_path_key";
+export type Field = "hotkey" | "theme" | "seasonal" | "limit" | "autostart" | "fuzzy" | "multi_word" | "currency" | "windows_settings" | "history" | "updates" | "open_key" | "open_folder_key" | "copy_path_key";
 
-export type Edit = { "field": "theme", "value": Theme } | { "field": "seasonal", "value": boolean } | { "field": "limit", "value": number } | { "field": "autostart", "value": boolean } | { "field": "fuzzy", "value": boolean } | { "field": "multi_word", "value": boolean } | { "field": "currency", "value": boolean } | { "field": "history", "value": boolean } | { "field": "updates", "value": boolean } | { "field": "open_key", "value": string } | { "field": "open_folder_key", "value": string } | { "field": "copy_path_key", "value": string };
+export type Edit = { "field": "theme", "value": Theme } | { "field": "seasonal", "value": boolean } | { "field": "limit", "value": number } | { "field": "autostart", "value": boolean } | { "field": "fuzzy", "value": boolean } | { "field": "multi_word", "value": boolean } | { "field": "currency", "value": boolean } | { "field": "windows_settings", "value": boolean } | { "field": "history", "value": boolean } | { "field": "updates", "value": boolean } | { "field": "open_key", "value": string } | { "field": "open_folder_key", "value": string } | { "field": "copy_path_key", "value": string };
 
 export type FieldNote = { field: Field, message: string, };
 

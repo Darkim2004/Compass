@@ -18,6 +18,7 @@ export type {
   RecordedHotkey,
   SearchReply,
   ServiceProbe,
+  SettingRow,
   Settings,
   SettingsView,
   Severity,

@@ -11,6 +11,7 @@ use crate::settings::editor::{
 };
 use crate::settings::{self, Edit, Field, Settings, Theme};
 use crate::update::{CheckOutcome, UpdateSnapshot, Updates};
+use crate::windows_settings::load::Loaded as WindowsSettingsLoader;
 use compass_core::condition::code;
 use compass_core::Severity;
 use std::path::PathBuf;
@@ -195,6 +196,12 @@ impl Host for ShellHost {
             Field::Fuzzy => self.update_options(|options| options.fuzzy = settings.fuzzy),
             Field::MultiWord => {
                 self.update_options(|options| options.multi_word = settings.multi_word)
+            }
+            Field::WindowsSettings => {
+                if settings.windows_settings {
+                    self.app.state::<Arc<WindowsSettingsLoader>>().start();
+                }
+                self.update_options(|options| options.windows_settings = settings.windows_settings);
             }
             Field::Autostart => autostart(settings.autostart)?,
             Field::Currency => {

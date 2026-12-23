@@ -9,6 +9,7 @@ use crate::settings::editor::{start_notice, Start, WindowKeys};
 use crate::settings::{self, Field, Settings};
 use crate::shell_icon::Icons;
 use crate::update::Updates;
+use crate::windows_settings::load::Loaded as WindowsSettingsLoader;
 use chrono::NaiveDate;
 use compass_core::Severity;
 use std::sync::{Arc, Mutex};
@@ -224,6 +225,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
         limit: settings.limit,
         fuzzy: settings.fuzzy,
         multi_word: settings.multi_word,
+        windows_settings: settings.windows_settings,
     }));
     app.manage(Arc::clone(&options));
     let mut start = Start {
@@ -246,6 +248,12 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     app.manage(Arc::clone(&rates));
     CurrencyRates::start(rates);
 
+    let windows_settings = Arc::new(WindowsSettingsLoader::default());
+    app.manage(Arc::clone(&windows_settings));
+    if settings.windows_settings {
+        windows_settings.start();
+    }
+
     let window = create_window(app)?;
     let catalog = match CatalogHandle::start() {
         Ok(catalog) => {
@@ -266,6 +274,7 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
                 .map(CatalogHandle::current)
                 .unwrap_or_default()
         },
+        move || windows_settings.current(),
         opened,
         move |answer| {
             let _ = match answer {

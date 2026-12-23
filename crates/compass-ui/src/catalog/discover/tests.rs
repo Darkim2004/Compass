@@ -244,6 +244,7 @@ fn live_results_on_this_machine() {
         limit: 50,
         fuzzy: true,
         multi_word: true,
+        windows_settings: false,
     };
     let catalog = build_now();
     let queries =
@@ -255,6 +256,7 @@ fn live_results_on_this_machine() {
             false,
             OPTIONS,
             &Catalog::default(),
+            &Default::default(),
             &Default::default(),
             &mut Default::default(),
         ) {
@@ -273,6 +275,7 @@ fn live_results_on_this_machine() {
             false,
             OPTIONS,
             &catalog,
+            &Default::default(),
             &Default::default(),
             &mut Default::default(),
         ) {
