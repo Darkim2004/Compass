@@ -161,10 +161,15 @@ what it compiles is signed for the updater. `ci-gate` is the check to require:
 GitHub counts a job skipped by its `if:` as passed, even when the selection
 failed.
 
-Every job has a `timeout-minutes` a little above its slowest run with a cold
-cache (40 for `windows`, 45 for `installer`, 10 to 15 on Ubuntu), so a hung
-test fails the run in minutes; without one GitHub waits 6 hours, billed
-twice on Windows (issue #109). Raise a timeout when a job's normal run
+Every job, the release workflow's included, has a `timeout-minutes` above its
+slowest normal run (20 for `windows`, 30 for `installer` and the release, 10
+to 15 on Ubuntu), so a hung test fails the run in minutes; without one GitHub
+waits 6 hours (issue #109). The steps that run `upgrade-test.ps1` and
+`setup-test.ps1` have their own, 15 and 10 minutes. The scripts limit most of
+their waits one by one, not their total, so whichever limit expires first ends
+the step. While the runner responds, a step ended this way leaves its log. A
+runner that stopped responding is ended only by the job's limit plus up to 5
+minutes of cancellation, and may leave no log. Raise a limit when a normal run
 grows towards it.
 
 Pull requests build release binaries only when packaging changes (thin LTO,
