@@ -202,26 +202,37 @@ pub(crate) fn drive_root(path: &str) -> Option<String> {
 }
 
 fn apps_folder(problems: &mut Vec<String>) -> windows::core::Result<Vec<ShellApp>> {
-    // SAFETY: COM calls on a thread in an apartment; every string the Shell
-    // allocates is freed by `take`.
+    // SAFETY: a COM call on a thread in an apartment.
+    let folder: IShellItem =
+        unsafe { SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) }?;
+    let install_path = property_key("System.AppUserModel.PackageInstallPath");
+    let mut apps = Vec::new();
+    for_each_item(&folder, |item| {
+        // SAFETY: as above; every string the Shell allocates is freed by `take`.
+        match unsafe { app(item, install_path.as_ref()) } {
+            Ok(app) => apps.push(app),
+            Err(error) => problems.push(format!("an app: {error}")),
+        }
+    })?;
+    Ok(apps)
+}
+
+pub(crate) fn for_each_item(
+    folder: &IShellItem,
+    mut visit: impl FnMut(&IShellItem),
+) -> windows::core::Result<()> {
+    // SAFETY: COM calls on a live interface, on the thread it belongs to.
     unsafe {
-        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
         let items: IEnumShellItems = folder.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems)?;
-        let install_path = property_key("System.AppUserModel.PackageInstallPath");
-        let mut apps = Vec::new();
         loop {
             let mut batch = [None];
             let mut fetched = 0u32;
             items.Next(&mut batch, Some(&mut fetched))?;
             let Some(item) = batch[0].take().filter(|_| fetched == 1) else {
-                break;
+                return Ok(());
             };
-            match app(&item, install_path.as_ref()) {
-                Ok(app) => apps.push(app),
-                Err(error) => problems.push(format!("an app: {error}")),
-            }
+            visit(&item);
         }
-        Ok(apps)
     }
 }
 
@@ -243,7 +254,7 @@ unsafe fn app(
     }
 }
 
-fn property_key(name: &str) -> Option<PROPERTYKEY> {
+pub(crate) fn property_key(name: &str) -> Option<PROPERTYKEY> {
     let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let mut key = PROPERTYKEY::default();
     // SAFETY: `wide` is NUL-terminated and outlives the call; `key` is ours.
@@ -252,7 +263,7 @@ fn property_key(name: &str) -> Option<PROPERTYKEY> {
         .map(|()| key)
 }
 
-unsafe fn take(text: PWSTR) -> String {
+pub(crate) unsafe fn take(text: PWSTR) -> String {
     unsafe {
         let copy = text.to_string().unwrap_or_default();
         CoTaskMemFree(Some(text.0 as *const _));
