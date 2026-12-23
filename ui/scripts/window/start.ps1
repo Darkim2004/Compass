@@ -1,7 +1,8 @@
 param(
     [string]$Pipe = '',
     [int]$Port = 9333,
-    [switch]$RealCatalog
+    [switch]$RealCatalog,
+    [switch]$Hidden
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
@@ -133,7 +134,9 @@ try {
     $ownHistory = $env:COMPASS_UI_HISTORY_FILE
     $env:COMPASS_UI_HISTORY_FILE = $history
     try {
-        $launcher = Start-Process -FilePath "$test\bin\compass-ui.exe" -PassThru
+        $arguments = @{}
+        if ($Hidden) { $arguments.ArgumentList = '--hidden' }
+        $launcher = Start-Process -FilePath "$test\bin\compass-ui.exe" -PassThru @arguments
     } finally {
         $env:COMPASS_UI_HISTORY_FILE = $ownHistory
     }
