@@ -87,6 +87,11 @@ export function dispatchSettings(event: SettingsEvent): void {
   if (changed) [...settingsListeners].forEach((listener) => listener())
 }
 
+export function cancelDrag(press: number): void {
+  api.dragCancel(press)
+  dispatch({ type: 'dragEnded', press })
+}
+
 export function changeText(text: string, caret: number | null = null): void {
   dispatch({ type: 'input', text, caret })
 }
@@ -142,6 +147,19 @@ function run(effect: Effect): void {
       })
       return
     }
+    case 'drag': {
+      const { epoch, press } = effect
+      api
+        .drag(press, effect.path, effect.query)
+        .catch((error: unknown) => {
+          dispatch({ type: 'actionFailed', epoch, message: api.errorMessage(error) })
+        })
+        .finally(() => dispatch({ type: 'dragEnded', press }))
+      return
+    }
+    case 'dragCancel':
+      api.dragCancel(effect.press)
+      return
     case 'copyAnswer': {
       const { epoch, value } = effect
       void copiesInOrder(async () => {

@@ -162,6 +162,14 @@ export function copyPath(path: string, query: string | null): Promise<void> {
   return call<void>('copy_path', { path, query })
 }
 
+export function drag(press: number, path: string, query: string | null): Promise<void> {
+  return call<void>('drag', { press, path, query })
+}
+
+export function dragCancel(press: number): void {
+  send('drag_cancel', { press })
+}
+
 export function copyText(value: string): Promise<void> {
   return call<void>('copy_text', { value })
 }

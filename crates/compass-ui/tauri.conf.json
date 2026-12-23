@@ -28,7 +28,8 @@
         "maximizable": false,
         "minimizable": false,
         "center": true,
-        "focus": false
+        "focus": false,
+        "dragDropEnabled": false
       }
     ],
     "security": {
