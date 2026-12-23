@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import type {
   Appearance,
   CheckOutcome,
@@ -51,6 +52,10 @@ function send(command: string, args?: Record<string, unknown>): void {
 
 export function appearance(): Promise<Appearance> {
   return call<Appearance>('appearance')
+}
+
+export async function windowVisible(): Promise<boolean> {
+  return getCurrentWindow().isVisible()
 }
 
 export function hide(): void {

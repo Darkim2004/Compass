@@ -2,7 +2,7 @@ import { memo } from 'react'
 import { ariaShortcut, keycaps, windowKey } from '../settings'
 import type { KeyField } from '../settings'
 import type { WindowKeys } from '../types'
-import { FooterSnow, Snowman } from './Festive'
+import { Snowman } from './Festive'
 import { Icon } from './icons'
 import { Keycap } from './Keycap'
 
@@ -59,7 +59,6 @@ export function UpdateButton({ update, onClick }: { update: string | null; onCli
 export const Footer = memo(function Footer({ onSettings, update, onUpdate, actions, canAct, keys }: FooterProps) {
   return (
     <div className="footer-surface relative flex h-footer shrink-0 items-center gap-2 pr-3 pl-4">
-      <FooterSnow />
       <span className="flex shrink-0 items-center gap-0.5">
         <GearButton onClick={onSettings} />
         <UpdateButton update={update} onClick={onUpdate} />

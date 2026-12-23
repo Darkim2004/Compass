@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { AlertView } from './components/AlertView'
-import { BarSnow, Lights, LogoSnow } from './components/Festive'
+import { Hat, Lights, Snow, useMediaQuery } from './components/Festive'
 import { Footer } from './components/Footer'
 import { Notices, StaleCaption, staleCaption } from './components/Notices'
 import { LIST_ID, ResultList } from './components/ResultList'
@@ -184,10 +184,16 @@ export default function App() {
   const settings = useSyncExternalStore(subscribeSettings, getSettings)
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement | null>(null)
+  const [season, setSeason] = useState<Appearance['season']>(null)
+  const highContrast = useMediaQuery('(forced-colors: active)')
+  const festive = season === 'christmas' && !highContrast
 
   useEffect(() => {
     installMeasuringHook()
-    const disconnect = connect(applyAppearance)
+    const disconnect = connect((appearance) => {
+      applyAppearance(appearance)
+      setSeason(appearance.season)
+    })
     const listener = (event: KeyboardEvent) => onKeyDown(event, input.current, list.current)
     window.addEventListener('keydown', listener)
     document.documentElement.addEventListener('mouseleave', forgetPointer)
@@ -281,8 +287,16 @@ export default function App() {
   return (
     <div className="flex h-full w-full flex-col bg-tint [html.no-backdrop_&]:bg-(--surface-solid)">
       <div className="relative shrink-0">
-        <BarSnow shown={windowView === 'bar' && !settingsOpen} />
-        <Lights key={state.session} lit={state.visible} />
+        {festive && (
+          <>
+            <Snow
+              falling={
+                state.visible && windowView === 'bar' && !settingsOpen && state.text === '' && state.chips.length === 0
+              }
+            />
+            <Lights key={state.session} lit={state.visible} />
+          </>
+        )}
         {settings.page !== null ? (
           <SettingsHeader page={settings.page} send={sendSettings} />
         ) : (
@@ -300,7 +314,7 @@ export default function App() {
           />
         )}
         <Logo />
-        <LogoSnow />
+        <Hat />
       </div>
       {settingsOpen ? (
         <SettingsBody state={settings} send={sendSettings} service={state.service} />
