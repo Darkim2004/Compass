@@ -111,9 +111,15 @@ fn the_data_object_offers_the_path_without_reading_the_file_again() {
     let length = unsafe { DragQueryFileW(drop, 0, Some(&mut name)) } as usize;
     // SAFETY: the medium came from GetData and is released once.
     unsafe { ReleaseStgMedium(&mut medium) };
-    assert_eq!(
-        String::from_utf16(&name[..length]).unwrap().to_lowercase(),
-        path.to_lowercase()
+    // The Shell answers long names, where the temporary folder may be a short one.
+    let offered = String::from_utf16(&name[..length]).unwrap();
+    let tail = format!(
+        "\\compass-drag-test-{}\\dragged \u{e9}.txt",
+        std::process::id()
+    );
+    assert!(
+        offered.to_lowercase().ends_with(&tail),
+        "{offered} for {path}"
     );
 }
 
