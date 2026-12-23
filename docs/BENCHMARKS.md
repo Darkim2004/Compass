@@ -2306,3 +2306,22 @@ no difference.
 
 Not measured: a rescan changing close to `APPEND_LIMIT`, a compaction during
 publication, and a unit withheld at confirmation.
+
+## The animated Christmas look (2026-12-23)
+
+Issue #248, on the development machine (Ryzen 5 7600X, 12 logical
+processors). Release build of the change, the launcher and all its WebView2
+processes: processor time over 30 s, after 5 s in the state, as a share of one
+core. The season is chosen with `COMPASS_UI_TODAY`, so "off" (29 December) is
+the same build drawing no decoration; 1.2.0's decorations did not move once
+shown. Two runs on, two off (one for the results view), back to back.
+
+| The launcher's window | Season off | Season on |
+| --- | --- | --- |
+| open on the empty bar (snow and lights) | 0.15 and 0.98 % | 7.73 and 8.34 % |
+| open on results (lights only) | 0.15 % | 5.00 and 3.91 % |
+| hidden | 0.16 to 0.41 % | 0.16 to 0.36 % |
+
+The cost is paid only while the window is open, a few seconds at a time, in
+the last week of December and with the switch on. Not measured: the desktop
+compositor's share, memory, and a machine without a graphics processor.
