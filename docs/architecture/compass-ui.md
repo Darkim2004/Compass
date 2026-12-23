@@ -704,7 +704,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   the parse's notes are added to the reply's conditions. `Searcher` is the
   one worker thread and its waiting jobs: the newest search and the newest
   probe, a search first. A search job reads `LiveOptions` once, when it
-  starts (the `limit`, `fuzzy` and `multi_word` in effect, a `Copy` value
+  starts (the `limit`, `fuzzy`, `multi_word` and `windows_settings` in effect, a `Copy` value
   under one lock, with a `generation`), never field by field, and its `SearchReply` carries
   that generation. `LiveOptions::update` raises the generation only when a
   value changed; the page drops an answer made with older options
@@ -726,6 +726,62 @@ TypeScript and Tailwind v4, in the system's WebView2.
   bonuses on the index's scale. The `.lnk` is part of the scored name, so
   with several words `firefox lnk` finds a catalog-only Firefox; this is
   inherited from single-word scoring and pinned by a test.
+- `windows_settings.rs` (issue #28; pure) builds the pages of Windows
+  Settings, and the single settings on them, from the catalogue Windows
+  Settings searches: `%WINDIR%\ImmersiveControlPanel\Settings\`
+  `AllSystemSettings_{GUID}.xml`. It is an undocumented file, read in the
+  three shapes seen (builds 22621 and 26300): `<Node Type="...">` in a
+  `<Path>`, `<PageID>`, `<GroupID>` and `<SettingID>` in a `<Path>`, and the
+  same tags with no `<Path>`. Each page (or category, `PageGroup`) starts a
+  `Place`, whose target is its setting, else its innermost group. An entry
+  with a `<DeepLink>` is a classic Control Panel tool and is skipped.
+  - **Identity:** the first place, `<page>` or `<page>/<target>`. Windows
+    lists up to 15 variants of a destination, each behind feature flags that
+    cannot be evaluated, so the entries of one destination are merged: every
+    distinct name, search word and place is kept. No target was found under
+    two first pages, and no destination had two symbols, on either build. If a
+    build reorders the places of an entry, its history is lost.
+  - **Opening** (`requests`, `actions::open_setting`): the Settings app is
+    started through `shell:AppsFolder` with `page=<id>`
+    (`pagegroup=<id>` for a category) and `&target=<id>`, as Windows'
+    own search does. This is not documented either. Settings ignores a whole
+    request when it lacks the page or the target (a single `page&target` did
+    nothing for 14 of 40 settings on the VM), reports success all the same,
+    and stays on the last request it accepted. So the pages are asked for
+    first, last place to first, then the targets in the same order: it ends on
+    the control, else on the page. The sequence ended where it should in 24
+    runs of 24, with Settings closed and open. It is best effort: Windows
+    promises no order, and a setting this PC does not have leaves Settings
+    where it was. A mutex keeps two sequences apart.
+  - **Ids** hold only letters, digits, `_`, `.` and `-`, so they cannot add
+    a parameter, and a row's path (`settings:<id>`) is only looked up in the
+    catalogue, never turned into arguments.
+  - **Symbols:** each entry names a glyph and its font. `Segoe Fluent Icons`
+    and `Segoe MDL2 Assets` are installed; `Settings Fluent Icons` is a file
+    of the Settings app, served by the `icon://` handler at one fixed route.
+    Any other font, or that file missing, gives the gear.
+- `windows_settings/load.rs` reads it once per process, on a thread of the
+  lowest priority, and publishes an `Arc`: about 0.8 s for the 3,148 names
+  to resolve (`SHLoadIndirectString`), 3.5 s the first time after a start
+  of Windows. Nothing waits for it and nothing is searched again when it
+  ends. The files are tried from the largest: the names carry a GUID that
+  changes between builds (hard-coding it broke Open-Shell on 24H2), and the
+  largest held every name but five that the Settings app itself shows. The
+  file used and its number of settings are logged. With
+  `COMPASS_UI_CATALOG_FOLDER` the files are read from that folder, where a
+  name can be plain text. It starts at launch, or when the
+  `windows_settings` switch is first turned on.
+- **Ranking of settings** (`find_settings` in `search.rs`; user decisions
+  2026-12-23): a setting is scored with the same `Scorer`, as a folder of
+  its name one component deep, so it earns no application, recency or
+  exact-name bonus. `PAGE_BONUS` puts a page above the best ordinary file of
+  its class and below a Start menu app; `SETTING_PENALTY` puts a single
+  setting, at -130, below ordinary files. The best-scoring name is the one
+  shown. When no name matches, the words of a page's names are tried alone,
+  as an app's are, then the search words, without typos (hundreds of hidden
+  words would match a short text by typo) and `2 * CLASS_STEP` lower; a
+  negative score is kept. The top `limit` stays exact: every setting is a
+  candidate and no file's score changes.
 - `actions.rs` is what a result can be asked to do: `open` (`ShellExecuteExW`
   with the default verb and the item's folder as working directory; "Open
   with" when nothing is associated; a cancelled prompt is not an error),
@@ -1464,16 +1520,17 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `compass://shown` (event) | Rust to page | No payload. The window was just shown: focus the input and select the query, search it again. |
 | `compass://hidden` (event) | Rust to page | No payload. The window was hidden by any route: stop retrying, drop a deferred Enter. |
 | `compass://appearance` (event) | Rust to page | The same `Appearance`, sent at startup and whenever the theme or the season changes (a preview in the settings view, each show of the window and the `seasonal` switch included). |
-| `compass://options` (event) | Rust to page | The new `generation` (a number) of the search options, sent when a `limit` or `fuzzy` change took effect. It is native, not an answer of a session, so it is never lost when the settings page has closed. |
+| `compass://options` (event) | Rust to page | The new `generation` (a number) of the search options, sent when a `limit`, `fuzzy`, `multi_word` or `windows_settings` change took effect. It is native, not an answer of a session, so it is never lost when the settings page has closed. |
 | `compass://reparse` (event) | Rust to page | No payload. The `currency` setting changed: parse the text again (its answer may go or come), without searching the same query again. |
 | `compass://updates` (event) | Rust to page | The `UpdateSnapshot { seq, status }`, at every change of the updater's phase and of a download's percent. The page keeps the highest `seq`. |
 | `compass://hotkey-recorded` (event) | Rust to page | `RecordedHotkey { session, attempt, hotkey }` (generated into `bindings.ts`): the session and attempt of the recording that was on, and the text of the hotkey pressed, the accepted one or a system chord of the recording. The page takes it as the recorded hotkey if the session and attempt are its own (for the accepted one, "unchanged"). |
 | `compass://keys` (event) | Rust to page | The `WindowKeys` snapshot, whenever the keys in effect or their `taken` messages change (the editor checks at each show and after each save, reload or hotkey change). Native, not a session's answer, so it also reaches the page with Settings closed. The page keeps the highest `seq`. |
 | `compass://results` (event) | Rust to page | `{ seq, generation, status, ... }`, flat; `generation` is that of the options the search ran with. `status` is `ok` (with `entries`, `complete`, `warnings`), `empty` (nothing to search for), `invalid`, `not_running`, `not_responding` or `failed` (each with `message`). An entry is `{ path, name, is_dir, attributes, modified }` (Windows attribute bits; Unix seconds or null). A failure also carries the `severity` and `code` of [§5.1](../ARCHITECTURE.md#51-conditions); the page takes `fatal` for the unreachable service. |
 | `compass://service` (event) | Rust to page | The answer to a `probe`: `{ seq, state: "ok" }`, or `{ seq, state: "down", severity: "fatal", code, message }` with `code` one of `service.not_running`, `service.not_responding`, `service.refused`. Any reply of the service, an error reply included, is `ok`. |
-| `icon://` (URI scheme) | page to Rust | `http://icon.localhost/icon?path=<full path>&size=<px>&v=<modified>`, answered with a PNG or a status ([shell icons](#shell-icons)). |
+| `icon://` (URI scheme) | page to Rust | `http://icon.localhost/icon?path=<full path>&size=<px>&v=<modified>`, answered with a PNG or a status ([shell icons](#shell-icons)); `/windows-settings-symbols.ttf` is the Settings app's symbol font. |
 
 The CSP allows images from `self`, `data:`, `icon:` and `http://icon.localhost`,
+fonts from `http://icon.localhost` alone,
 and `capabilities/default.json` still grants `core:default` only.
 
 ## Shell icons
@@ -1541,6 +1598,21 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   hidden), of which the launcher process is about 10 MB (issue #4,
   [BENCHMARKS.md](../BENCHMARKS.md)).
 - The list is plain DOM, so `limit` is at most 200.
+- Windows settings (issue #28): settings of hardware, editions or policies
+  this PC does not have are listed, and open Settings without going to them; a
+  later build could ignore the requests altogether. A catalogue file that
+  still parses but lost part of its entries is used as it is, and an XML
+  reference (`&amp;`) or CDATA in a field is not decoded (no Settings entry
+  measured has one). A search made before the catalogue is read has no
+  settings until the next one, and a new display language or a Windows update
+  needs the launcher restarted.
+- The order "ordinary files, single settings, hidden and noisy files" is a
+  fixed offset among scores that overlap (accepted by the user 2026-12-23):
+  an ordinary file deeper than 16 components (drive and name included; a few
+  less with several words out of order) can come after a single setting,
+  and a shallow hidden or system file, mostly when changed recently or matched
+  by its full name, before one. On one PC's index, 99.98 % of 200,606 ordinary
+  files and 99.42 % of 1,727 hidden or system files were on their side.
 - A drive that takes more than 1 s to tell its label is shown on Index status
   by its letter, with its file system unknown, until the page is opened again
   or the drives change: a look that timed out is not told from one that found

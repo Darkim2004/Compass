@@ -383,7 +383,7 @@ Remove-Item Env:COMPASS_UI_TODAY
   release launcher on that pipe. Its app catalog is the fixture's
   `Start Menu\Programs` alone (`COMPASS_UI_CATALOG_FOLDER`), so the checks
   give the same rows on any machine: the fixture's shortcut is the app
-  "Notepad Copy". `-RealCatalog` keeps this machine's catalog instead.
+  "Notepad Copy", and a small catalogue there gives two Windows settings. `-RealCatalog` keeps this machine's catalog instead.
   In every mode the launcher keeps its history of flag values in
   `.tools\ui-test\ui-history.json` (`COMPASS_UI_HISTORY_FILE`, set for the
   launcher only) and its opened items in `ui-history.json.opened.json`
@@ -437,6 +437,11 @@ Remove-Item Env:COMPASS_UI_TODAY
   one `start.ps1` gives it, and the check makes sure your own
   `ui-history.json` is left as it was (and `ui-opened.json` with it). With a folder it also saves a
   screenshot of each page.
+- `windows-settings.mjs [shots folder]` checks the rows of the fixture's
+  Windows settings: their order, names and symbols (that the Settings app's
+  font is served and loaded), a hidden search word, what Open folder and Copy
+  path answer, and the switch, by editing the current account's settings file,
+  which it puts back. It opens nothing.
 - `index-status.mjs [shots folder]` opens Index status and checks the count and
   the facts against the fixture host, Esc, and the page while the host is
   stopped and once it is back.

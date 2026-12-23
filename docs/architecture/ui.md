@@ -751,9 +751,9 @@ a small store runs what it asks for, and the components only draw.
     checks' row is described "A minute after start, then daily." only when
     `installed`, and has no description otherwise; Search & history
     has Results per search (1 to 200), Typo tolerance, Words in any order,
-    Currency conversion (issue #206), Remember what you open and a Clear
-    history button (its summary: "Results, typo tolerance, currency,
-    history"); Index status is a page of its own kind (below); Updates & about
+    Currency conversion (issue #206), Windows settings (issue #28), Remember
+    what you open and a Clear history button (its summary: "Results, typo
+    tolerance, Windows settings, history"); Index status is a page of its own kind (below); Updates & about
     has the automatic checks, the Updates row, the version and a link that
     opens the settings file.
   - Index status (`IndexScreen.tsx`, issue #70; user decisions 2026-12-22) is
@@ -1121,6 +1121,18 @@ a small store runs what it asks for, and the components only draw.
      takes its place. The list is sorted by lifted score; an app comes before
      a row with the same score, and rows of the same score keep the service's
      order, the supplement after them. The list is cut to `limit`.
+   - **Windows settings (issue #28):** settings compete in the same merge when
+     the plan keeps them (`settings` in `Plan::Search`: apps are shown and
+     no kind but `any` is asked for) and the `windows_settings` switch is on;
+     how they are read and ranked is in
+     [the launcher's Rust modules](compass-ui.md#rust-modules). At the same
+     score the order is app, page, file, single setting. Their lift comes from
+     `Item::Setting`, never named in `also`. A row has the path
+     `settings:<id>`, the name that matched and
+     `setting: { page, symbol, own_font }`: `ResultRow` shows the page in the
+     place of the folder and draws the symbol as text, hidden from assistive
+     technology, in the row's icon box; the type is "Windows setting".
+     "Open folder" and "Copy path" answer with a sentence.
    - **App rows:** an app row has `app: true`, the path
      `shell:AppsFolder\<launch name>` and the display name. Its icon comes
      from that shell item, and Enter starts it through the Shell's app list
