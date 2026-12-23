@@ -218,6 +218,27 @@ its watches, and one `notify` watcher (notify 9) per watch.
   ended (any watcher error, which notify 9 sends for a read that failed or
   could not be started again before it stops the watch; or the removal of
   the watched folder itself). The callback never takes the state's lock.
+- Some ways a watch stops seeing changes end no read and report nothing
+  (issue #123): after a forced dismount the pending read never completes,
+  even once the volume is mounted again, and a watch follows its folder when
+  it is renamed or moved, not the name. So each watch holds, where one can be
+  made, a *pin* (`removal::Pin`): a handle to the root, opened as the
+  guard's, and the folder's final path by volume GUID, both taken just before
+  notify's watch, so that a rename between the two shows. `verify` asks the pin for the path
+  again: another path (by path identity) means the folder was renamed or
+  moved; `ERROR_NOT_READY` or `ERROR_FILE_INVALID`, that its volume was
+  dismounted; any other failure says nothing. Either finding is reported to
+  the watch's `Trouble` as `Ended`, so what follows is the same as for any
+  ended watch. The guard is kept: its registration survives a remount, and
+  dropping it here could lose a removal it was being told of. The scanner
+  verifies after each drive probe, and as a scan is published, before the
+  state's write lock (`finish_scan`), so that a loss found then is published
+  with the scan. Each check is a sample: a folder moved away and back between
+  two leaves no trace. It compares one handle's name, not a file ID:
+  `FileIdInfo` failed on the FAT32 and exFAT volumes tested. A root with no
+  pin (a share, which has no volume GUID, or one that could not be opened or
+  named) is not checked; verification asks a server nothing, though the
+  scheduled walks still read a share.
 - The scanner takes the words in (`absorb`, in `take_in` after the drive
   probe, and at the start of every `sync`, before any watch is replaced):
   a root whose word moved is unsettled and gets `watch.events_lost`, at
@@ -253,13 +274,19 @@ its watches, and one `notify` watcher (notify 9) per watch.
   are roots, the units of the due roots, and `take_in` asks for them on
   every pass, held back like any scan (`hold_back`: not a unit that waits
   for a probe).
-- Known limits (issue #123): notify 9.0.0 still re-arms, reporting
-  nothing, a read that fails with access denied on a folder that is there
-  and not being deleted, and ends silently a read cancelled by someone
-  else; a read pending on a volume that is dismounted or taken offline
-  never completes; and a watched folder renamed away and replaced under its
-  name keeps the old folder's watch. What is lost this way is noticed only
-  by the periodic check.
+- Known limits (issue #123). notify 9.0.0 re-arms, reporting nothing, a
+  read that fails with access denied on a folder that is there and not being
+  deleted: what that read would have told waits for the periodic check. It
+  ends silently a read cancelled by someone else: that watch stays dead,
+  since a sync arms no root that has a watch, until its drive goes or the
+  service restarts, and only the periodic check reads the folder again.
+  Neither was ever produced but by fault injection, and a fix for both is
+  proposed in
+  [notify-rs/notify#1129](https://github.com/notify-rs/notify/pull/1129),
+  still open. A watch on a share is not verified. A root that is a link
+  retargeted keeps its pin on the folder it led to (see [links](indexing.md)).
+  A swap of the folder and back while its watch is being armed can leave the
+  two on different folders.
 - `watch_targets` decides which roots need watching: all of them without the
   NTFS backend, otherwise only those of units no journal follows, so a root
   that is a link is watched whatever its drive has ([units](indexing.md)).
@@ -275,11 +302,12 @@ its watches, and one `notify` watcher (notify 9) per watch.
   name may lead elsewhere now ([links](indexing.md)), drops the watch alone: its
   drive did not change, and a guard dropped then would take with it what it was
   just told of a removal.
-- A root's watcher is in its `Cell` (`removal.rs`), and a watch ends only
-  through it (`retire`): an ended watch, `rearm`, `rewatch`, a root leaving the
-  targets, a guard's release. The watcher is closed on a closer thread of
-  its own (notify's `unwatch`, which returns once the folder's handle is
-  closed; in place, if no thread can be started). No guard nor watch of the
+- A root's watcher and pin are in its `Cell` (`removal.rs`), and a watch ends
+  only through it (`retire`): an ended watch, `rearm`, `rewatch`, a root leaving
+  the targets, a guard's release. The pair is closed on a closer thread of
+  its own, the pin first, so that a watcher that never finishes closing
+  strands no second handle (notify's `unwatch`, which returns once the
+  folder's handle is closed; in place, if no thread can be started). No guard nor watch of the
   root is made while one is closing: a sync waits up to `CLOSE_GRACE`
   (1 s), once, then leaves the root `deferred`, unsettled, with
   `watch.unavailable`, and not `due` until it is armed. A walk made while
@@ -293,8 +321,8 @@ its watches, and one `notify` watcher (notify 9) per watch.
   watched for another reason is refused like any other, and no longer
   deferred.
 
-**`removal.rs`: guards and cells (issue #104).** Each watched root's `Cell`
-holds, under one lock, its watcher (`current`), whether one is being opened
+**`removal.rs`: guards, pins and cells (issue #104).** Each watched root's `Cell`
+holds, under one lock, its watcher and pin (`current`), whether one is being opened
 or closed (`opening`, `closing`), the guard registered now (`epoch`) and what
 that guard was told (`Phase`: `Active`, `Leaving`, `Gone`, `Stayed`).
 
@@ -312,27 +340,31 @@ that guard was told (`Phase`: `Active`, `Leaving`, `Gone`, `Stayed`).
   current epoch only (a guard replaced since, or one that could not be
   unregistered, acts on nothing): marks the root `Leaving` (`Gone` on
   completion), reports the watch `Ended` ("its drive is being removed"),
-  so the gap is known before anything waits, hands the watcher to a closer
-  thread, closes the guard's own handle (it would refuse the removal as
+  so the gap is known before anything waits, hands the watcher and pin to a
+  closer thread, closes the guard's own handle (it would refuse the removal as
   well), waits until the root is neither opening nor closing a watch, at
   most `RELEASE_WAIT` (5 s, per callback: a volume with several watched
   roots may take that long for each; unbounded only if no closer thread can
   be started, when the watch is closed in place), and sends `WatchSignal::Removal(root,
-  epoch)`. It never vetoes the removal. A failed removal makes a `Leaving`
+  epoch)`. The bound is on the wait for the cell to become idle, not on
+  taking its lock, which `verify` holds for one name query; a closer may go
+  on after the wait gives up. It never vetoes the removal. A failed removal makes a `Leaving`
   root `Stayed`; a failure without a query of ours changes nothing.
 - Arming takes three steps: under the lock, a root that is `Active` and has
   no watch, opening or closing, is marked opening; notify's `watch` runs
   without the lock; under the lock again, the watch becomes the root's
   watch if the root is still `Active`, and is otherwise handed to a closer
   in the same step that ends `opening`, so a removal's callback never finds
-  the root idle while a late watch holds a handle.
+  the root idle while a late watch holds a handle. A watch that cannot be
+  made releases its pin before `opening` ends.
 - Dropping a guard unregisters it (from the scanner thread, never inside a
   callback), and leaves the root `Active` with no epoch. If unregistering
   fails, its handle is closed and its small context is kept for good, since
   a callback may still come; it acts on nothing.
-- `open_alone` opens a path with no sharing at all, which fails while any
-  handle is open on it, this process's watches and guards included; the tests
-  use it to prove a release closed every handle. It retries for up to 2 s on a
+- `open_alone` opens a path with no sharing at all, which fails while a handle
+  with access to its contents is open on it, this process's watches included;
+  the tests use it to prove a release closed the watch. A handle that only
+  reads attributes, as a guard's and a pin do, does not stop it. It retries for up to 2 s on a
   sharing violation, since another process (an antivirus) may open a new
   folder for a moment, while a handle left open here stays open.
 - Known limit: notify 9.0.0's `unwatch` returns `Ok` even when `CancelIo`

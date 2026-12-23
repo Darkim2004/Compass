@@ -677,3 +677,75 @@ fn watch_targets_skip_the_units_a_journal_follows_and_not_the_links_on_them() {
     assert_eq!(watch_targets(&units, &journals, false), roots);
     assert_eq!(watch_targets(&units, &[], true), roots);
 }
+
+fn watched_and_walked(watches: &mut WatchSet, targets: &[PathBuf], shared: &SharedState) -> Tag {
+    watches.sync(targets, shared);
+    let walk = walked(watches, targets, shared);
+    watches.sync_after(targets, walk, shared);
+    watches.roots[0].watch.as_ref().unwrap().tag.clone()
+}
+
+#[test]
+fn a_watched_folder_renamed_away_is_watched_again_where_its_name_leads() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let targets = vec![root.clone()];
+    let shared = new_shared();
+    let (mut watches, events) = WatchSet::new(temp.0.join("data"));
+    let old = watched_and_walked(&mut watches, &targets, &shared);
+    let guard = watches.roots[0].cell.epoch();
+
+    watches.verify();
+    assert!(watches.absorb(&shared).is_empty(), "nothing moved");
+
+    std::fs::rename(&root, temp.0.join("away")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    watches.verify();
+    let troubled = watches.absorb(&shared);
+    assert_eq!(troubled.len(), 1);
+    assert!(
+        troubled[0].1.contains("renamed or moved"),
+        "{}",
+        troubled[0].1
+    );
+    assert!(!watches.is_watched(&root));
+    assert_eq!(codes(&shared), [code::WATCH_EVENTS_LOST]);
+    assert_eq!(watches.due(watches.now()), targets);
+
+    assert!(watches.sync(&targets, &shared).is_empty());
+    assert_eq!(
+        watches.roots[0].cell.epoch(),
+        guard,
+        "the same guard stands"
+    );
+    let walk = walked(&mut watches, &targets, &shared);
+    watches.sync_after(&targets, walk, &shared);
+    assert!(codes(&shared).is_empty());
+    std::fs::write(root.join("after.txt"), "x").unwrap();
+    let tag = next_paths(&events, "after.txt");
+    assert!(watches.current(&tag));
+    assert_ne!(tag, old);
+    watches.verify();
+    assert!(
+        watches.absorb(&shared).is_empty(),
+        "the new watch is where it was"
+    );
+}
+
+#[test]
+fn a_watched_folder_renamed_away_with_nothing_in_its_place_cannot_be_watched() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let targets = vec![root.clone()];
+    let shared = new_shared();
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+    watched_and_walked(&mut watches, &targets, &shared);
+
+    std::fs::rename(&root, temp.0.join("away")).unwrap();
+    watches.verify();
+    assert_eq!(watches.absorb(&shared).len(), 1);
+    assert_eq!(watches.sync(&targets, &shared), targets);
+    assert_eq!(codes(&shared), [code::WATCH_UNAVAILABLE]);
+}

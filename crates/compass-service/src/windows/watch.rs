@@ -1,5 +1,5 @@
 use super::journal::VolumeJournal;
-use super::removal::{Arm, Cell as RootCell, Guard, Phase, Unguarded};
+use super::removal::{Arm, Cell as RootCell, Guard, Phase, Pin, Unguarded};
 use super::scope::{identity, path_eq, path_is_under};
 use super::state::{SharedState, WATCH_ISSUE};
 use super::units::Unit;
@@ -440,6 +440,12 @@ impl WatchSet {
         failed
     }
 
+    pub(super) fn verify(&self) {
+        for root in &self.roots {
+            root.cell.verify();
+        }
+    }
+
     pub(super) fn absorb(&mut self, shared: &SharedState) -> Vec<(PathBuf, String)> {
         let troubled = self.take_trouble(self.now());
         if !troubled.is_empty() {
@@ -709,12 +715,14 @@ impl WatchSet {
             root: target.clone(),
             generation,
         };
+        // Before the watch, so that a folder renamed between the two is seen to have moved.
+        let pin = Pin::of(&target);
         match self.watcher(&target, &tag, &trouble) {
             Err(err) => {
-                cell.abort_arm(generation);
+                cell.abort_arm(generation, pin);
                 Arming::Failed(err)
             }
-            Ok(watcher) => match cell.finish_arm(generation, watcher, Arc::clone(&trouble)) {
+            Ok(watcher) => match cell.finish_arm(generation, watcher, pin, Arc::clone(&trouble)) {
                 true => Arming::Watch(Watch { tag, trouble }),
                 false => Arming::Leaving,
             },

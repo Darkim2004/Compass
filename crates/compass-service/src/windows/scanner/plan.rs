@@ -146,6 +146,7 @@ impl Scanner {
         let unconfirmed = RefCell::new(BTreeSet::new());
         let skipped = RefCell::new(BTreeSet::new());
         let watches = &self.watches;
+        let verify = || watches.verify();
         let disturbed = || walk.disturbed();
         let mounted = |root: &Path| match mount(root, false) {
             Mount::Mounted(now) => Some(now),
@@ -176,6 +177,7 @@ impl Scanner {
                 holds
             },
             fingerprint: &|unit: &Unit| attached.fingerprint(&unit.volume),
+            verify: &verify,
             disturbed: &disturbed,
             admitted: &|unit: &Unit| {
                 let admitted = !watches.leaving(&unit.roots);

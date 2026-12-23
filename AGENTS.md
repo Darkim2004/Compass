@@ -131,6 +131,12 @@ replay.
   while one watch stayed whole and quiet, from before the walk until the
   scan is published, settles it. A recovery walk that fails leaves the root
   waiting `RECOVERY_RETRY`.
+- What no watch reports (issue #123): a forced dismount, and a watched folder
+  renamed or moved. A watch pins its root where it can (a handle and its final
+  path by volume GUID; a share has none), checked after each drive poll and as
+  a scan is published; a mismatch ends the watch and keeps the guard. The pin
+  is closed with the watch, before notify's `unwatch`, a guard's release
+  included.
 - A start publishes only what it resumes (user decision 2026-11-28, issue
   #39): what the cache holds of any unit scanned instead (a watched one, a
   changed scope, another volume, an identity that cannot be read) is not

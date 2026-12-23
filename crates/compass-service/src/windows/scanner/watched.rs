@@ -217,6 +217,7 @@ impl Scanner {
             if let Some(more) = self.follow_drives(changes, journals) {
                 Plan::add(scan, more);
             }
+            self.watches.verify();
         }
         let mut paths = Vec::new();
         let signals: Vec<WatchSignal> = self.watch_rx.try_iter().collect();
