@@ -506,3 +506,43 @@ fn the_prefix_screen_admits_every_prefix_match() {
     }
     assert!(admitted > 1_000);
 }
+
+#[test]
+fn initials_take_the_starts_of_two_or_more_words_in_order() {
+    use Initials::{Alone, Continued};
+    let turkish = crate::fold("İK");
+    for (name, query, found) in [
+        ("Visual Studio Code", "vsc", Some(Alone)),
+        ("Visual Studio Code", "vc", Some(Alone)),
+        ("VisualStudioCode", "vsc", Some(Alone)),
+        ("Python 3.14", "p3", Some(Alone)),
+        ("İstanbul Kart", turkish.as_str(), Some(Alone)),
+        ("Visual Studio Code", "vscode", Some(Continued)),
+        ("Visual Studio Code", "scode", Some(Continued)),
+        ("Visual Studio Code", "vstudio", Some(Continued)),
+        ("Google Chrome", "gchr", Some(Continued)),
+        ("Éditeur Photo", "éph", Some(Continued)),
+        // The longest first chunk leaves no word for the last letter.
+        ("Ab Bc", "abc", Some(Continued)),
+        // A split of single letters comes after a continued one and wins.
+        ("Abacus Cat Atlas Bee Car", "abc", Some(Alone)),
+        ("Visual Studio Code", "visu", None),
+        ("Visual Studio Code", "code", None),
+        ("Visual Studio Code", "csv", None),
+        ("Visual Studio Code", "vsx", None),
+        ("VisualStudio Code", "visualss", None),
+        ("Visual Studio Code", "v-s", None),
+        ("Visual Studio Code", "v s", None),
+        ("Google Chrome", "g", None),
+        ("Google Chrome", "", None),
+        ("Ab", "abababab", None),
+    ] {
+        assert_eq!(
+            matches_initials(name, query, false),
+            found,
+            "{name} {query}"
+        );
+    }
+    assert_eq!(matches_initials("Google Chrome", "GC", true), Some(Alone));
+    assert_eq!(matches_initials("Google Chrome", "gc", true), None);
+}

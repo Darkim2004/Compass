@@ -351,6 +351,67 @@ pub(crate) fn word_starts(name: &str) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Initials {
+    Continued,
+    Alone,
+}
+
+pub(crate) fn matches_initials(name: &str, query: &str, case_sensitive: bool) -> Option<Initials> {
+    // A character never folds to more characters than its UTF-8 bytes.
+    let length = query.chars().take(name.len() + 1).count();
+    if length < 2 || length > name.len() {
+        return None;
+    }
+    let query: Vec<char> = query.chars().collect();
+    let mut reached = vec![None; query.len() + 1];
+    reached[0] = Some(Initials::Alone);
+    let mut starts = std::iter::once(0).chain(word_starts(name)).peekable();
+    while let Some(start) = starts.next() {
+        let word = &name[start..starts.peek().copied().unwrap_or(name.len())];
+        let end = word.find(|character: char| !character.is_alphanumeric());
+        let word = &word[..end.unwrap_or(word.len())];
+        let first = word.chars().next().map_or(0, |first| {
+            if case_sensitive {
+                1
+            } else {
+                first.to_lowercase().count()
+            }
+        });
+        // Backwards, so that a word serves one chunk only.
+        for at in (0..query.len()).rev() {
+            let Some(so_far) = reached[at] else {
+                continue;
+            };
+            let shared = if case_sensitive {
+                common_prefix(word.chars(), &query[at..])
+            } else {
+                common_prefix(fold_chars(word), &query[at..])
+            };
+            let ends = reached.iter_mut().enumerate().skip(at + 1).take(shared);
+            for (end, cell) in ends {
+                // A single chunk would be a prefix of one word, not initials.
+                if at == 0 && end == query.len() {
+                    continue;
+                }
+                let kind = if end - at > first {
+                    Initials::Continued
+                } else {
+                    so_far
+                };
+                *cell = (*cell).max(Some(kind));
+            }
+        }
+    }
+    reached[query.len()]
+}
+
+fn common_prefix(text: impl Iterator<Item = char>, query: &[char]) -> usize {
+    text.zip(query)
+        .take_while(|(found, wanted)| found == *wanted)
+        .count()
+}
+
 fn ascii_contains_folded(haystack: &[u8], needle: &[u8]) -> bool {
     let Some(&first) = needle.first() else {
         return true;
