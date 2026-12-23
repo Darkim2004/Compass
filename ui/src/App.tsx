@@ -26,6 +26,7 @@ import { keyPress } from './keyPress'
 import { CATEGORIES, isOpen, matchKey, updateAvailable, windowKey } from './settings'
 import type { KeyField } from './settings'
 import {
+  cancelDrag,
   changeText,
   connect,
   dispatch,
@@ -64,6 +65,7 @@ interface Below {
 
 const hoverRow = (index: number) => dispatch({ type: 'hover', index })
 const openRow = (index: number) => dispatch({ type: 'click', index })
+const dragRow = (press: number, path: string) => dispatch({ type: 'drag', press, path })
 const removeChip = (index: number) => dispatch({ type: 'removeChip', index })
 const retryNow = () => dispatch({ type: 'retryNow' })
 const openSettings = () => dispatchSettings({ type: 'open' })
@@ -156,7 +158,7 @@ function onKeyDown(event: KeyboardEvent, input: HTMLInputElement | null, list: H
       return
     case 'Escape':
       event.preventDefault()
-      dispatch({ type: 'escape' })
+      dispatch({ type: 'escape', repeat: event.repeat })
       return
     case 'Tab':
       event.preventDefault()
@@ -332,6 +334,8 @@ export default function App() {
                 label={below.staleText !== null ? staleCaption(below.staleText) : 'Results'}
                 onHover={hoverRow}
                 onOpen={openRow}
+                onDrag={dragRow}
+                onDragEnd={cancelDrag}
               />
               <Footer
                 onSettings={openSettings}

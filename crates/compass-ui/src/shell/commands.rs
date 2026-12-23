@@ -1,9 +1,10 @@
-use super::window::hide_window;
+use super::window::{hide_after_drag, hide_window};
 use crate::actions;
 use crate::answer;
 use crate::appearance::{Appearance, Look};
 use crate::catalog::discover::CatalogHandle;
 use crate::completion::{self, Sources};
+use crate::drag::{self, Outcome};
 use crate::drive_names::{self, DriveName};
 use crate::folders::Folders;
 use crate::frecency::unix_now;
@@ -291,11 +292,12 @@ pub(super) async fn copy_text(value: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || actions::copy_text(&value))
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| {
-            let message = format!("{error:#}");
-            compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
-            message
-        })
+        .map_err(|error| failed(format!("{error:#}")))
+}
+
+fn failed(message: String) -> String {
+    compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
+    message
 }
 
 #[tauri::command]
@@ -327,19 +329,69 @@ async fn act(window: WebviewWindow, act: Act) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(act.action)
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| {
-            let message = format!("{error:#}");
-            compass_log::write(Severity::Error, Some(code::ACTION_FAILED), &message);
-            message
-        })?;
+        .map_err(|error| failed(format!("{error:#}")))?;
     hide_window(&app);
+    remember(app, item, act.query, token);
+    Ok(())
+}
+
+fn remember(app: AppHandle, item: Option<Item>, query: Option<String>, token: Option<u64>) {
     if let Some(token) = token {
-        let query = act.query;
         tauri::async_runtime::spawn_blocking(move || {
             app.state::<Bar>().remember(Chosen { item, query, token });
         });
     }
-    Ok(())
+}
+
+#[tauri::command]
+pub(super) fn drag_cancel(press: u64) {
+    drag::cancel(press);
+}
+
+#[tauri::command]
+pub(super) async fn drag(
+    window: WebviewWindow,
+    press: u64,
+    path: String,
+    query: Option<String>,
+) -> Result<(), String> {
+    if !drag::draggable(&path) {
+        return Err("Only files and folders can be dragged.".into());
+    }
+    let Some(ticket) = drag::admit(press).map_err(failed)? else {
+        return Ok(());
+    };
+    let app = window.app_handle().clone();
+    let token = app.state::<Bar>().token();
+    let row = path.clone();
+    let item = tauri::async_runtime::spawn_blocking(move || actions::drag_item(&row))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| failed(format!("{error:#}")))?;
+    let Some(mut answer) = drag::start(ticket, item).map_err(failed)? else {
+        return Ok(());
+    };
+    // No answer: the drag was given up before it started.
+    let Some(answer) = answer.recv().await else {
+        return Ok(());
+    };
+    let dropped = matches!(answer, Ok(Outcome::Dropped));
+    // Before any error: a target that failed may still have taken the foreground.
+    hide_after_drag(&app, ticket.epoch(), dropped);
+    match answer {
+        Ok(Outcome::Failed(result)) => Err(failed(drag_failure(&path, result))),
+        Err(error) => Err(failed(drag_failure(&path, error.code().0))),
+        Ok(_) => {
+            if dropped {
+                remember(app, Some(Item::Path(path)), query, token);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn drag_failure(path: &str, result: i32) -> String {
+    format!("Cannot drag {path}: error 0x{result:08X}.")
 }
 
 fn chosen_item(window: &WebviewWindow, row: &str) -> Option<Item> {

@@ -1,6 +1,7 @@
 use super::change_look;
 use super::preferences::{HotkeyGate, SettingsWorker};
 use crate::catalog::discover::CatalogHandle;
+use crate::drag;
 use crate::fade;
 use crate::layout::{self, BAR_HEIGHT, MARGIN, WIDTH};
 use crate::resize;
@@ -11,12 +12,13 @@ use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
+    ICoreWebView2Controller4, ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
 };
 use windows::core::Interface;
 
 const DEVTOOLS_PORT_VARIABLE: &str = "COMPASS_UI_DEVTOOLS_PORT";
+const STAY_OPEN_VARIABLE: &str = "COMPASS_UI_STAY_OPEN";
 // wry's default arguments, which an explicit list replaces.
 const WRY_BROWSER_ARGUMENTS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
@@ -49,6 +51,10 @@ impl Geometry {
     }
 }
 
+pub(super) fn stay_open() -> bool {
+    std::env::var_os(STAY_OPEN_VARIABLE).is_some()
+}
+
 pub(super) fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let mut config = app
         .config()
@@ -69,7 +75,30 @@ pub(super) fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     if let Some(problem) = problem {
         compass_log::warn(&problem);
     }
-    tauri::WebviewWindowBuilder::from_config(app, &config)?.build()
+    // Without the loop's drop target and the page's, a drop on the launcher is
+    // refused, the launcher's own drags included.
+    let window = tauri::WebviewWindowBuilder::from_config(app, &config)?
+        .drag_and_drop(false)
+        .build()?;
+    refuse_drops(&window);
+    Ok(window)
+}
+
+fn refuse_drops(window: &WebviewWindow) {
+    let _ = window.with_webview(|webview| {
+        // SAFETY: COM calls on the UI thread, where `with_webview` runs.
+        let result = unsafe {
+            webview
+                .controller()
+                .cast::<ICoreWebView2Controller4>()
+                .and_then(|controller| controller.SetAllowExternalDrop(false))
+        };
+        if let Err(error) = result {
+            compass_log::warn(&format!(
+                "files dropped on the window are not refused: {error}"
+            ));
+        }
+    });
 }
 
 fn browser_arguments(devtools: Option<&str>) -> (String, Option<String>) {
@@ -106,6 +135,7 @@ pub(super) fn show(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+    drag::invalidate();
     log_once(&PLACE, "cannot place the window", place(app, &window));
     set_memory_target(&window, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     if let Some(catalog) = app.try_state::<CatalogHandle>() {
@@ -165,6 +195,7 @@ pub(super) fn hide_window(app: &AppHandle) {
 fn hide_now(app: &AppHandle) -> Result<(), String> {
     let window = app.get_webview_window("main").ok_or("the window is gone")?;
     fade::hide(&window).map_err(|error| error.to_string())?;
+    drag::invalidate();
     app.state::<HotkeyGate>().hidden();
     if let Some(worker) = app.try_state::<SettingsWorker>() {
         worker.hidden();
@@ -172,6 +203,26 @@ fn hide_now(app: &AppHandle) -> Result<(), String> {
     set_memory_target(&window, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
     let _ = window.emit("compass://hidden", ());
     Ok(())
+}
+
+/// Hides the window after a drag, unless it was hidden or shown since: after a
+/// drop always, otherwise only when another window has taken the foreground.
+pub(super) fn hide_after_drag(app: &AppHandle, epoch: u64, dropped: bool) {
+    let handle = app.clone();
+    // On the UI thread, where every show and hide runs.
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("main") else {
+            return;
+        };
+        let left = !stay_open() && window.hwnd().is_ok_and(|hwnd| !drag::in_foreground(hwnd.0));
+        if drag::epoch() == epoch && (dropped || left) {
+            log_once(&HIDE, "cannot hide the window", hide_now(&handle));
+        }
+    });
+}
+
+pub(super) fn allow_dragging(window: &WebviewWindow) -> Result<(), String> {
+    drag::install(window.hwnd().map_err(|error| error.to_string())?.0)
 }
 
 fn set_memory_target(window: &WebviewWindow, level: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL) {

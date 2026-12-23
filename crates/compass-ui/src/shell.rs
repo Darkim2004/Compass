@@ -27,13 +27,13 @@ use commands::Bar;
 use preferences::{HotkeyGate, KeySnapshot, SettingsWorker};
 use tray::{is_installed_copy, register_hotkey, sync_autostart, tray};
 use window::{
-    create_window, forbid_resizing, hide_window, remove_border, show, Geometry, WindowView,
+    allow_dragging, create_window, forbid_resizing, hide_window, remove_border, show, stay_open,
+    Geometry, WindowView,
 };
 
 const HIDDEN_ARGUMENT: &str = compass_service::startup::HIDDEN_ARGUMENT;
 
 const WINDOWS_11_BUILD: u32 = 22000;
-const STAY_OPEN_VARIABLE: &str = "COMPASS_UI_STAY_OPEN";
 
 #[cfg(test)]
 pub(crate) fn payload_declarations(config: &ts_rs::Config) -> [String; 4] {
@@ -130,7 +130,7 @@ fn start_log() {
 pub fn run() {
     start_log();
     let hidden = std::env::args().any(|argument| argument == HIDDEN_ARGUMENT);
-    let stay_open = std::env::var_os(STAY_OPEN_VARIABLE).is_some();
+    let stay_open = stay_open();
     let icons = Arc::new(Icons::new());
     let app = tauri::Builder::default()
         // First, so a second launch only shows this one's window.
@@ -157,6 +157,8 @@ pub fn run() {
             commands::reveal,
             commands::copy_path,
             commands::copy_text,
+            commands::drag,
+            commands::drag_cancel,
             commands::index_status,
             commands::drive_names,
             preferences::open_settings_file,
@@ -176,7 +178,9 @@ pub fn run() {
             preferences::open_log_folder
         ])
         .on_window_event(move |window, event| match event {
-            WindowEvent::Focused(false) if !stay_open => hide_window(window.app_handle()),
+            WindowEvent::Focused(false) if !stay_open && !crate::drag::carrying() => {
+                hide_window(window.app_handle())
+            }
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 hide_window(window.app_handle());
@@ -297,6 +301,9 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     resize::install(&window, subclassed.is_ok());
     if subclassed.is_ok() {
         crate::fade::install();
+    }
+    if let Err(error) = allow_dragging(&window) {
+        compass_log::warn(&format!("results cannot be dragged: {error}"));
     }
     let backdrop = windows_version::OsVersion::current().build >= WINDOWS_11_BUILD;
     if backdrop {

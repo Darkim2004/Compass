@@ -1,5 +1,7 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import type { PointerEvent, RefObject, WheelEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { MouseEvent, PointerEvent, RefObject, WheelEvent } from 'react'
+import { createGesture } from '../drag'
+import { canDrag } from '../search'
 import type { Entry } from '../types'
 import { createVisibility, VisibilityContext } from '../visibility'
 import { ResultRow } from './ResultRow'
@@ -12,7 +14,63 @@ interface ResultListProps {
   label: string
   onHover: (index: number) => void
   onOpen: (index: number) => void
+  onDrag: (press: number, path: string) => void
+  onDragEnd: (press: number) => void
   listRef: RefObject<HTMLDivElement | null>
+}
+
+// One for the page: its press numbers only grow, which the host relies on.
+const gesture = createGesture(Date.now())
+
+function useRowDrag(entries: readonly Entry[], onOpen: ResultListProps['onOpen'], onDrag: ResultListProps['onDrag'], onDragEnd: ResultListProps['onDragEnd']) {
+  const rows = useRef(entries)
+  useLayoutEffect(() => {
+    rows.current = entries
+  })
+
+  const end = useCallback(
+    (press: number | null) => {
+      if (press !== null) onDragEnd(press)
+    },
+    [onDragEnd],
+  )
+
+  useEffect(() => {
+    // On the window: a fast pointer leaves the row, or the window, before its first move.
+    const move = (event: globalThis.MouseEvent) => {
+      if ((event.buttons & 1) === 0) return end(gesture.release())
+      const start = gesture.move(event.clientX, event.clientY)
+      if (start !== null) onDrag(start.press, start.path)
+    }
+    const release = () => end(gesture.release())
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', release)
+    window.addEventListener('blur', release)
+    return () => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', release)
+      window.removeEventListener('blur', release)
+      release()
+    }
+  }, [onDrag, end])
+
+  const press = useCallback(
+    (index: number, event: MouseEvent) => {
+      if (event.button !== 0) return
+      const entry = rows.current[index]
+      end(gesture.press(entry !== undefined && canDrag(entry) ? entry.path : null, event.clientX, event.clientY))
+    },
+    [end],
+  )
+
+  const open = useCallback(
+    (index: number) => {
+      if (!gesture.swallowsClick()) onOpen(index)
+    },
+    [onOpen],
+  )
+
+  return { press, open }
 }
 
 export const LIST_ID = 'compass-results'
@@ -121,8 +179,9 @@ function useOverlayThumb(list: RefObject<HTMLDivElement | null>, rowCount: numbe
   }
 }
 
-export function ResultList({ entries, selected, message, stale, label, onHover, onOpen, listRef }: ResultListProps) {
+export function ResultList({ entries, selected, message, stale, label, onHover, onOpen, onDrag, onDragEnd, listRef }: ResultListProps) {
   const [visibility] = useState(createVisibility)
+  const { press, open } = useRowDrag(entries, onOpen, onDrag, onDragEnd)
   const { place, thumb } = useOverlayThumb(listRef, entries.length)
 
   const attach = useCallback(
@@ -161,7 +220,8 @@ export function ResultList({ entries, selected, message, stale, label, onHover, 
               selected={index === selected}
               stale={stale}
               onHover={onHover}
-              onOpen={onOpen}
+              onPress={press}
+              onOpen={open}
             />
           ))}
         </VisibilityContext>

@@ -123,6 +123,14 @@ pub fn reveal(path: &str) -> Result<()> {
         .map_err(|error| because(&context, &error))
 }
 
+pub(crate) fn drag_item(path: &str) -> Result<ItemList> {
+    let context = format!("Cannot drag {path}");
+    let item = full_path(path, &context)?;
+    ensure_exists(path, &context)?;
+    let _apartment = Apartment::enter().map_err(|error| because(&context, &error))?;
+    ItemList::parse(&item).map_err(|error| because(&context, &error))
+}
+
 pub fn copy_text(text: &str) -> Result<()> {
     let context = format!("Cannot copy {text} to the clipboard");
     let Some(wide_text) = clipboard_text(text) else {
@@ -218,9 +226,16 @@ fn execute(
     })
 }
 
-struct ItemList(*mut ITEMIDLIST);
+pub(crate) struct ItemList(*mut ITEMIDLIST);
+
+// SAFETY: an item ID list is plain task memory with no tie to a thread.
+unsafe impl Send for ItemList {}
 
 impl ItemList {
+    pub(crate) fn as_ptr(&self) -> *const ITEMIDLIST {
+        self.0
+    }
+
     fn parse(path: &[u16]) -> windows::core::Result<Self> {
         let mut list = std::ptr::null_mut();
         // SAFETY: `path` is NUL-terminated UTF-16; on success `list` receives

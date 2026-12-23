@@ -61,6 +61,8 @@ export interface SearchState {
   readonly retryDelay: number
   readonly actionEpoch: number
   readonly actionError: string | null
+  readonly dragging: number | null
+  readonly swallowingEscape: boolean
   readonly generation: number
   readonly signals: {
     readonly focus: number
@@ -81,11 +83,13 @@ export type SearchEvent =
   | { type: 'move'; delta: number }
   | { type: 'hover'; index: number }
   | { type: 'click'; index: number }
+  | { type: 'drag'; press: number; path: string }
+  | { type: 'dragEnded'; press: number }
   | { type: 'enter' }
   | { type: 'openSelected' }
   | { type: 'reveal' }
   | { type: 'copyPath' }
-  | { type: 'escape' }
+  | { type: 'escape'; repeat?: boolean }
   | { type: 'tab' }
   | { type: 'unchip' }
   | { type: 'removeChip'; index: number }
@@ -107,6 +111,8 @@ export type Effect =
   | { type: 'setView'; view: WindowView }
   | { type: ActionKind; path: string; epoch: number; query: string | null }
   | { type: 'copyAnswer'; value: string; epoch: number }
+  | { type: 'drag'; press: number; path: string; epoch: number; query: string | null }
+  | { type: 'dragCancel'; press: number }
   | { type: 'hide' }
 
 export interface Step {
@@ -152,6 +158,8 @@ export function initialState(): SearchState {
     retryDelay: RETRY_MIN_MS,
     actionEpoch: 0,
     actionError: null,
+    dragging: null,
+    swallowingEscape: false,
     generation: 0,
     signals: { focus: 0, scrollTop: 0, reveal: 0, caret: 0 },
   }
@@ -314,9 +322,9 @@ function stepIn(state: SearchState, event: SearchEvent): Step {
       if (wantsRetry(state)) return send(state)
       return wantsProbe(state) ? probe(state) : just(state)
     case 'shown':
-      return shown(state)
+      return shown({ ...state, dragging: null })
     case 'hidden':
-      return just({ ...state, visible: false, deferredEnter: null, gate: false, actionEpoch: state.actionEpoch + 1 })
+      return just({ ...state, visible: false, deferredEnter: null, gate: false, dragging: null, actionEpoch: state.actionEpoch + 1 })
     case 'service':
       return serviceAnswer(state, event.probe)
     case 'gate':
@@ -333,6 +341,10 @@ function stepIn(state: SearchState, event: SearchEvent): Step {
       return hover(state, event.index)
     case 'click':
       return click(state, event.index)
+    case 'drag':
+      return drag(state, event.press, event.path)
+    case 'dragEnded':
+      return just(state.dragging === event.press ? { ...state, dragging: null } : state)
     case 'enter':
       return enter(state)
     case 'openSelected':
@@ -341,7 +353,7 @@ function stepIn(state: SearchState, event: SearchEvent): Step {
     case 'copyPath':
       return actOnSelection(state, event.type)
     case 'escape':
-      return escape(state)
+      return escape(state, event.repeat === true)
     case 'tab':
       return tab(state)
     case 'unchip':
@@ -704,6 +716,22 @@ function click(state: SearchState, index: number): Step {
   return act({ ...state, selected: index }, 'open', entry.path)
 }
 
+export function canDrag(entry: Entry): boolean {
+  return entry.app !== true && entry.setting === undefined
+}
+
+// By path: the rows may have changed since the press.
+function drag(state: SearchState, press: number, path: string): Step {
+  const index = listedEntries(state).findIndex((entry) => entry.path === path)
+  const entry = listedEntries(state)[index]
+  if (viewOf(state) === 'alert' || entry === undefined || !canDrag(entry)) return just(state)
+  const epoch = state.actionEpoch + 1
+  return {
+    state: { ...state, selected: index, actionEpoch: epoch, actionError: null, deferredEnter: null, dragging: press },
+    effects: [{ type: 'drag', press, path, epoch, query: state.shown?.text ?? null }],
+  }
+}
+
 function enter(state: SearchState): Step {
   if (viewOf(state) === 'alert') return retryNow(state)
   const answer = state.parsing === null ? calculation(state.view) : null
@@ -746,8 +774,17 @@ function copyAnswer(state: SearchState, value: string): Step {
   }
 }
 
-function escape(state: SearchState): Step {
-  const base = state.deferredEnter === null ? state : { ...state, deferredEnter: null }
+// The key that cancels a drag reaches the page too: it must do nothing else,
+// nor may its repeats.
+function escape(state: SearchState, repeat: boolean): Step {
+  if (repeat && state.swallowingEscape) return just(state)
+  if (state.dragging !== null) {
+    return {
+      state: { ...state, dragging: null, swallowingEscape: true },
+      effects: [{ type: 'dragCancel', press: state.dragging }],
+    }
+  }
+  const base = { ...state, deferredEnter: null, swallowingEscape: false }
   if (base.text !== '' || base.chips.length > 0) return input(base, [], '', null)
   return { state: base, effects: [{ type: 'hide' }] }
 }

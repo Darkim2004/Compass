@@ -25,6 +25,7 @@ interface ResultRowProps {
   selected: boolean
   stale: boolean
   onHover: (index: number) => void
+  onPress: (index: number, event: MouseEvent) => void
   onOpen: (index: number) => void
 }
 
@@ -108,7 +109,7 @@ function context(entry: Entry): string {
   return entry.app === true ? '' : parentPath(entry.path)
 }
 
-export const ResultRow = memo(function ResultRow({ entry, index, selected, stale, onHover, onOpen }: ResultRowProps) {
+export const ResultRow = memo(function ResultRow({ entry, index, selected, stale, onHover, onPress, onOpen }: ResultRowProps) {
   const parent = context(entry)
   const { head, tail } = splitForEllipsis(parent)
   const attribute = attributeLabel(entry.attributes)
@@ -124,6 +125,7 @@ export const ResultRow = memo(function ResultRow({ entry, index, selected, stale
       role="option"
       aria-selected={selected}
       onMouseMove={onMouseMove}
+      onMouseDown={(event) => onPress(index, event)}
       onClick={() => onOpen(index)}
       className={`squircle relative mx-2 flex h-row cursor-default items-center gap-3 px-3 [--r:8px] ${selected ? 'bg-selection' : ''}`}
     >

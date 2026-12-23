@@ -29,6 +29,7 @@ import {
 } from '../src/search.ts'
 import type { Entry, FlagView, ParseView } from '../src/types.ts'
 import { parentPath, splitForEllipsis } from '../src/paths.ts'
+import { createGesture, DRAG_DISTANCE } from '../src/drag.ts'
 
 const entry = (path: string, attributes = 0): Entry => ({
   path,
@@ -832,6 +833,123 @@ scenario('a click opens the row clicked, even on old rows', () => {
   d.type('ab')
   assert.deepEqual(opens(d.send({ type: 'click', index: 2 })), [A[2]])
   assert.deepEqual(d.send({ type: 'click', index: 9 }), [], 'no such row')
+})
+
+const drags = (effects: Effect[]) => effects.filter((e) => e.type === 'drag')
+
+scenario('a drag names the row by path, selects it and carries the query (issue #192)', () => {
+  const d = new Driver()
+  d.type('a')
+  d.ok(d.seq, A)
+  const [effect] = drags(d.send({ type: 'drag', press: 7, path: A[2] }))
+  assert.ok(effect !== undefined && effect.type === 'drag')
+  assert.deepEqual([effect.press, effect.path, effect.query], [7, A[2], 'a'])
+  assert.equal(d.selectedPath, A[2])
+  d.send({ type: 'actionFailed', epoch: effect.epoch, message: 'it no longer exists.' })
+  assert.equal(d.state.actionError, 'it no longer exists.')
+})
+
+scenario('a drag follows its row when the rows are replaced, and is nothing once it is gone', () => {
+  const d = new Driver()
+  d.type('a')
+  d.ok(d.seq, A)
+  d.type('ab')
+  d.ok(d.seq, [A[2], A[0]])
+  assert.equal(drags(d.send({ type: 'drag', press: 1, path: A[2] })).length, 1)
+  assert.equal(d.state.selected, 0)
+  assert.deepEqual(d.send({ type: 'drag', press: 2, path: A[1] }), [])
+})
+
+scenario('old rows are dragged as they are clicked; apps and Windows settings are not', () => {
+  const d = new Driver()
+  d.type('a')
+  const app: Entry = { ...entry('shell:AppsFolder\\App'), app: true }
+  const setting: Entry = { ...entry('settings:display'), setting: { symbol: '', own_font: false, page: null } }
+  d.reply(d.seq, { status: 'ok', entries: [app, setting, entry(A[0])], complete: true, warnings: [], indexing: false, conditions: [] })
+  d.type('ab')
+  assert.deepEqual(d.send({ type: 'drag', press: 1, path: app.path }), [])
+  assert.deepEqual(d.send({ type: 'drag', press: 2, path: setting.path }), [])
+  assert.equal(drags(d.send({ type: 'drag', press: 3, path: A[0] })).length, 1)
+})
+
+scenario('a press becomes a drag once, past the distance, and then is no click', () => {
+  const gesture = createGesture(100)
+  assert.equal(gesture.press(A[0], 10, 10), null)
+  assert.equal(gesture.move(10 + DRAG_DISTANCE, 10), null, 'the distance itself is not past it')
+  assert.equal(gesture.swallowsClick(), false)
+  assert.deepEqual(gesture.move(16, 16), { press: 101, path: A[0] })
+  assert.equal(gesture.move(200, 200), null, 'once a press')
+  assert.equal(gesture.release(), 101, 'the host may still be preparing it')
+  assert.equal(gesture.swallowsClick(), true)
+  assert.equal(gesture.release(), null)
+  assert.equal(gesture.press(A[1], 0, 0), null)
+  assert.equal(gesture.swallowsClick(), false, 'the next press clicks')
+  assert.equal(gesture.release(), null, 'a click asks for nothing')
+})
+
+scenario('a press that follows a drag never released cancels it, with a higher number', () => {
+  const gesture = createGesture(0)
+  gesture.press(A[0], 0, 0)
+  gesture.move(20, 0)
+  assert.equal(gesture.press(A[1], 0, 0), 1, 'the drop swallowed the release')
+  assert.equal(gesture.swallowsClick(), false)
+  assert.deepEqual(gesture.move(0, 20), { press: 2, path: A[1] })
+})
+
+scenario('a press on a row that cannot be dragged keeps its click', () => {
+  const gesture = createGesture(0)
+  gesture.press(null, 0, 0)
+  assert.equal(gesture.move(50, 50), null)
+  assert.equal(gesture.swallowsClick(), false)
+})
+
+function dragged() {
+  const d = new Driver()
+  d.type('a')
+  d.ok(d.seq, A)
+  d.send({ type: 'drag', press: 5, path: A[0] })
+  return d
+}
+
+scenario('the Escape that cancels a drag keeps the query, and so do its repeats', () => {
+  const d = dragged()
+  assert.deepEqual(d.send({ type: 'escape' }), [{ type: 'dragCancel', press: 5 }])
+  assert.deepEqual(d.send({ type: 'escape', repeat: true }), [])
+  assert.equal(d.state.text, 'a')
+  d.send({ type: 'escape' })
+  assert.equal(d.state.text, '', 'the next Escape is an ordinary one')
+  assert.deepEqual(d.send({ type: 'escape', repeat: true }), [{ type: 'hide' }], 'held after that, as before')
+})
+
+scenario('an Escape still held from one drag does not cancel the next', () => {
+  const d = dragged()
+  d.send({ type: 'escape' })
+  d.send({ type: 'drag', press: 6, path: A[1] })
+  assert.deepEqual(d.send({ type: 'escape', repeat: true }), [])
+  assert.deepEqual(d.send({ type: 'escape' }), [{ type: 'dragCancel', press: 6 }])
+})
+
+scenario('Escape is ordinary again once its drag has ended', () => {
+  const d = dragged()
+  d.send({ type: 'dragEnded', press: 5 })
+  d.send({ type: 'escape' })
+  assert.equal(d.state.text, '')
+})
+
+scenario('a drag that ends late leaves the next one its Escape', () => {
+  const d = dragged()
+  d.send({ type: 'drag', press: 6, path: A[1] })
+  d.send({ type: 'dragEnded', press: 5 })
+  assert.deepEqual(d.send({ type: 'escape' }), [{ type: 'dragCancel', press: 6 }])
+})
+
+scenario('hiding or showing the window forgets the drag', () => {
+  for (const type of ['hidden', 'shown'] as const) {
+    const d = dragged()
+    d.send({ type })
+    d.send({ type: 'escape' })
+    assert.equal(d.state.text, '', type)
+  }
 })
 
 scenario('Escape clears a non-empty input, else hides', () => {
