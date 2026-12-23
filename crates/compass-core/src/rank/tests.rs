@@ -563,3 +563,77 @@ fn ancestors_give_the_depth_the_start_menu_and_the_noise() {
     );
     assert_eq!(path_terms(std::iter::empty()), (1, false, false));
 }
+
+#[test]
+fn initials_rank_below_apps_starting_with_the_text_and_above_other_files() {
+    const MENU: &str = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs";
+    let request = |query: &str| crate::SearchRequest {
+        query: Some(query.into()),
+        kind: "any".into(),
+        rank: true,
+        fuzzy: true,
+        multi_word: true,
+        ..Default::default()
+    };
+    let scorer = Scorer::new(&request("vsc")).unwrap();
+    let menu = |name: &str| format!("{MENU}\\{name}");
+    let initials = |name: &str| scorer.score_initials(&menu(name), name);
+    let score = |path: &str, modified: Option<i64>| {
+        let name = path.rsplit('\\').next().unwrap();
+        scorer.score(path, name, false, 0, modified).unwrap()
+    };
+
+    let found = initials("Visual Studio Code.lnk").unwrap();
+    assert!(score("C:\\a\\b\\c\\vsc.txt", None) > found);
+    assert!(score(&menu("Vsc Tool.lnk"), None) > found);
+    assert!(score("C:\\vsc-tool.exe", Some(unix_now())) < found);
+    assert!(score("C:\\vsc-notes.txt", Some(unix_now())) < found);
+    assert!(score(&menu("My Vsc Tools.lnk"), None) < found);
+
+    assert_eq!(initials("Vl.lnk"), None);
+    assert_eq!(initials("Vsc Studio Code.lnk"), None);
+    let scorer_of = |request: &crate::SearchRequest| Scorer::new(request).unwrap();
+    let matched = |request: &crate::SearchRequest, name: &str| {
+        scorer_of(request).score_initials(&menu(name), name)
+    };
+    assert_eq!(matched(&request("vl"), "Visual.lnk"), None);
+    assert!(matched(&request("vs"), "Visual Studio Code.lnk").is_some());
+    for request in [
+        crate::SearchRequest {
+            exact: true,
+            fuzzy: false,
+            ..request("vsc")
+        },
+        crate::SearchRequest {
+            fuzzy: false,
+            ..request("v*sc")
+        },
+        request("v sc"),
+    ] {
+        assert_eq!(matched(&request, "Visual Studio Code.lnk"), None);
+    }
+}
+
+#[test]
+fn a_continued_word_ranks_between_an_exact_app_and_exact_files() {
+    const MENU: &str = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs";
+    let scorer = Scorer::new(&crate::SearchRequest {
+        query: Some("vscode".into()),
+        kind: "any".into(),
+        rank: true,
+        fuzzy: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let menu = |name: &str| format!("{MENU}\\{name}");
+    let score = |path: &str, modified: Option<i64>| {
+        let name = path.rsplit('\\').next().unwrap();
+        scorer.score(path, name, false, 0, modified).unwrap()
+    };
+    let name = "Visual Studio Code.lnk";
+    let found = scorer.score_initials(&menu(name), name).unwrap();
+    assert!(score(&menu("VSCode.lnk"), None) > found);
+    assert!(score("C:\\vscode.exe", Some(unix_now())) < found);
+    assert!(score("C:\\vscode", Some(unix_now())) < found);
+    assert!(score(&menu("VSCode Tools.lnk"), None) < found);
+}

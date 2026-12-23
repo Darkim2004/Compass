@@ -1,7 +1,10 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 
-use crate::matcher::{extension_of, stem_of, word_starts, FuzzyMatcher, NameMatcher, Words};
+use crate::matcher::{
+    contains_folded, extension_of, matches_initials, stem_of, word_starts, FuzzyMatcher, Initials,
+    NameMatcher, Words,
+};
 use crate::{attribute, fold_chars, fold_eq, Entry};
 
 pub const CLASS_STEP: i32 = 2000;
@@ -19,6 +22,7 @@ const ORDER_BONUS: i32 = 30;
 const ADJACENCY_BONUS: i32 = 30;
 const EDIT_PENALTY: i32 = 40;
 const MAX_EDIT_PENALTY: i32 = 160;
+const INITIALS_PENALTY: i32 = 40;
 
 const CLASS_SPREAD: i32 = EXACT_NAME_BONUS
     + APPLICATION_BONUS
@@ -30,7 +34,8 @@ const CLASS_SPREAD: i32 = EXACT_NAME_BONUS
     + MAX_DEPTH_PENALTY
     + HIDDEN_OR_SYSTEM_PENALTY
     + NOISY_PENALTY
-    + MAX_EDIT_PENALTY;
+    + MAX_EDIT_PENALTY
+    + INITIALS_PENALTY;
 
 const _: () = assert!(CLASS_SPREAD < CLASS_STEP);
 
@@ -283,16 +288,7 @@ impl<'q> Ranking<'q> {
                 path
             }
         };
-        let mut score = score
-            - DEPTH_PENALTY
-                .saturating_mul(path.depth.min(1 << 16) as i32)
-                .min(MAX_DEPTH_PENALTY);
-        if application && path.start_menu {
-            score += START_MENU_BONUS;
-        }
-        if path.noisy {
-            score -= NOISY_PENALTY;
-        }
+        let score = score + place_adjustment(application, path);
         if floor.is_some_and(|floor| score < floor) {
             return;
         }
@@ -343,11 +339,6 @@ impl Scorer {
         attributes: u32,
         modified: Option<i64>,
     ) -> Option<i32> {
-        // As the index places them: empty components (a UNC prefix) are ancestors too.
-        let ancestors = path
-            .trim_end_matches(['/', '\\'])
-            .rsplit(['/', '\\'])
-            .skip(1);
         let distance = self
             .matcher
             .distance_with(name, None, true, &mut String::new())?;
@@ -362,13 +353,67 @@ impl Scorer {
                 distance,
                 parent: 0,
             },
-            || ancestors,
+            || ancestors_of(path),
         );
         ranking
             .best
             .peek()
             .map(|Reverse(candidate)| candidate.score)
     }
+
+    pub fn score_initials(&self, path: &str, name: &str) -> Option<i32> {
+        // Not `literal()`: a whole-name search takes no abbreviation.
+        let (NameMatcher::Substring {
+            query,
+            case_sensitive,
+        }
+        | NameMatcher::Tolerant {
+            query,
+            case_sensitive,
+            ..
+        }) = &self.matcher
+        else {
+            return None;
+        };
+        let stem = stem_of(name);
+        let held = if *case_sensitive {
+            stem.contains(query.as_str())
+        } else {
+            contains_folded(stem, query, &mut String::new())
+        };
+        // A name that holds the text as typed is not being abbreviated.
+        if held {
+            return None;
+        }
+        let class = match matches_initials(stem, query, *case_sensitive)? {
+            Initials::Alone => MatchClass::Prefix,
+            Initials::Continued => MatchClass::Exact,
+        };
+        let application = is_application_name(name);
+        let bonus = if application { APPLICATION_BONUS } else { 0 };
+        let place = place_adjustment(application, ancestry(ancestors_of(path)));
+        Some(class.weight() - INITIALS_PENALTY + bonus + place)
+    }
+}
+
+// As the index places them: empty components (a UNC prefix) are ancestors too.
+fn ancestors_of(path: &str) -> impl Iterator<Item = &str> {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .skip(1)
+}
+
+fn place_adjustment(application: bool, path: Ancestry) -> i32 {
+    let mut adjustment = -DEPTH_PENALTY
+        .saturating_mul(path.depth.min(1 << 16) as i32)
+        .min(MAX_DEPTH_PENALTY);
+    if application && path.start_menu {
+        adjustment += START_MENU_BONUS;
+    }
+    if path.noisy {
+        adjustment -= NOISY_PENALTY;
+    }
+    adjustment
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
