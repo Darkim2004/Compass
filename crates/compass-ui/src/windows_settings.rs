@@ -270,3 +270,6 @@ fn is_plain(place: &Place) -> bool {
     };
     plain(&place.page) && place.target.as_deref().is_none_or(plain)
 }
+
+#[cfg(test)]
+mod tests;

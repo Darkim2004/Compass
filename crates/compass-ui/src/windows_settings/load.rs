@@ -127,3 +127,6 @@ fn text(source: &str) -> Option<String> {
     let text = String::from_utf16_lossy(&buffer[..end]);
     (!text.is_empty() && !text.starts_with('@')).then_some(text)
 }
+
+#[cfg(test)]
+mod tests;

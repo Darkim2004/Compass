@@ -39,6 +39,9 @@ fn missing_fields_take_their_defaults() {
     let (settings, problem) = parse(r#"{ "currency": false }"#).unwrap();
     assert_eq!((settings.currency, problem), (false, None));
     assert!(Settings::default().currency);
+    let (settings, problem) = parse(r#"{ "windows_settings": false }"#).unwrap();
+    assert_eq!((settings.windows_settings, problem), (false, None));
+    assert!(Settings::default().windows_settings);
     let (settings, problem) = parse(r#"{ "seasonal": false }"#).unwrap();
     assert_eq!((settings.seasonal, problem), (false, None));
     assert!(Settings::default().seasonal);

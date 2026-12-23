@@ -174,6 +174,7 @@ fn a_reply_is_one_flat_object_tagged_with_its_status() {
 }
 
 use crate::catalog::App;
+use crate::windows_settings::{Level, Place, Symbol};
 use compass_core::path_identity_key;
 
 const NOTEPAD_EXE: &str = "C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe";
@@ -631,6 +632,358 @@ fn the_lifted_top_limit_is_exact() {
         expected.sort_by_key(|&score| Reverse(score));
         expected.truncate(limit);
         assert_eq!(shown, expected);
+    }
+}
+
+fn windows_setting(id: &str, names: &[&str], words: &[&str]) -> WindowsSetting {
+    let (page, target) = match id.split_once('/') {
+        Some((page, target)) => (page, Some(target.to_owned())),
+        None => (id, None),
+    };
+    WindowsSetting {
+        id: id.into(),
+        page_name: target.is_some().then(|| "The page".to_owned()),
+        places: vec![Place {
+            level: Level::Page,
+            page: page.into(),
+            target,
+        }],
+        names: names.iter().map(|name| (*name).to_owned()).collect(),
+        words: words.iter().map(|word| (*word).to_owned()).collect(),
+        symbol: Symbol {
+            glyph: '\u{E7F4}',
+            own_font: true,
+        },
+    }
+}
+
+struct Shown<'a> {
+    query: &'a str,
+    apps: Vec<App>,
+    settings: Vec<WindowsSetting>,
+    rows: Vec<Row>,
+    lifts: Lifts,
+}
+
+impl<'a> Shown<'a> {
+    fn of(query: &'a str, settings: Vec<WindowsSetting>, rows: Vec<Row>) -> Self {
+        Self {
+            query,
+            apps: Vec::new(),
+            settings,
+            rows,
+            lifts: Lifts::default(),
+        }
+    }
+
+    fn rows(mut self, limit: usize) -> Vec<Row> {
+        let request = build_request(self.query);
+        let scorer = Scorer::new(&request).unwrap();
+        let score = |row: &Row| {
+            scorer.score(
+                &row.path,
+                &row.name,
+                row.is_dir,
+                row.attributes,
+                row.modified,
+            )
+        };
+        self.rows.sort_by_key(|row| Reverse(score(row).unwrap()));
+        let settings = WindowsSettings { all: self.settings };
+        let found = find_settings(&settings, &scorer, &request);
+        let catalog = Catalog::new(self.apps, Vec::new());
+        merge(
+            self.rows,
+            Vec::new(),
+            &catalog,
+            &found,
+            &scorer,
+            &self.lifts,
+            limit,
+        )
+    }
+
+    fn paths(self) -> Vec<String> {
+        self.rows(50).into_iter().map(|row| row.path).collect()
+    }
+}
+
+fn recent(path: &str) -> Row {
+    Row {
+        modified: Some(frecency::unix_now()),
+        ..file(path)
+    }
+}
+
+fn hidden(row: Row) -> Row {
+    Row {
+        attributes: 2,
+        ..row
+    }
+}
+
+fn deep(depth: usize, name: &str) -> String {
+    format!("C:\\{}{name}", "f\\".repeat(depth - 2))
+}
+
+#[test]
+fn an_equal_match_shows_apps_then_pages_then_files_then_single_settings() {
+    for (query, name) in [
+        ("display", "Display"),
+        ("disp", "Display"),
+        ("play", "Display"),
+        ("color", "Display color"),
+        ("display color", "Display color"),
+        ("color display", "Display color"),
+    ] {
+        let best = recent(&format!("C:\\{name}.txt"));
+        let worst = file(&deep(12, &format!("{name}.md")));
+        let shown = Shown {
+            apps: vec![app(name, "Display.App", &[], &[])],
+            ..Shown::of(
+                query,
+                vec![
+                    windows_setting("Page/Single", &[name], &[]),
+                    windows_setting("Page", &[name], &[]),
+                ],
+                vec![best.clone(), worst.clone()],
+            )
+        };
+        assert_eq!(
+            shown.paths(),
+            [
+                "shell:AppsFolder\\Display.App",
+                "settings:Page",
+                &best.path,
+                &worst.path,
+                "settings:Page/Single",
+            ],
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn hidden_and_noisy_files_come_after_single_settings_but_for_the_known_overlaps() {
+    let order = |query: &str, row: Row| {
+        let path = row.path.clone();
+        let setting = vec![windows_setting("Page/Single", &["Display"], &[])];
+        let paths = Shown::of(query, setting, vec![row]).paths();
+        assert_eq!(paths.len(), 2);
+        paths[0] != path
+    };
+    let setting_first = |row| order("display", row);
+    assert!(setting_first(hidden(file("C:\\Display.txt"))));
+    assert!(setting_first(hidden(recent("C:\\a\\b\\c\\d\\Display.txt"))));
+    assert!(setting_first(recent("C:\\node_modules\\Display.txt")));
+    assert!(!setting_first(hidden(recent("C:\\Display.txt"))));
+    assert!(!setting_first(hidden(file("C:\\Display"))));
+    assert!(!setting_first(file(&deep(16, "Display.txt"))));
+    assert!(setting_first(file(&deep(17, "Display.txt"))));
+}
+
+#[test]
+fn a_loose_program_counts_as_an_app() {
+    let program = recent("C:\\Display.exe");
+    let shown = Shown::of(
+        "display",
+        vec![windows_setting("Page", &["Display"], &[])],
+        vec![program.clone()],
+    );
+    assert_eq!(shown.paths(), [program.path.as_str(), "settings:Page"]);
+}
+
+#[test]
+fn a_better_match_beats_the_order_of_the_kinds() {
+    let shown = Shown {
+        apps: vec![app("My displays", "Tool", &[], &[])],
+        ..Shown::of(
+            "display",
+            vec![
+                windows_setting("Page", &["Display options"], &[]),
+                windows_setting("Page/Single", &["Display"], &[]),
+            ],
+            vec![recent("C:\\displays.txt")],
+        )
+    };
+    assert_eq!(
+        shown.paths(),
+        [
+            "settings:Page/Single",
+            "settings:Page",
+            "C:\\displays.txt",
+            "shell:AppsFolder\\Tool",
+        ]
+    );
+}
+
+#[test]
+fn the_word_settings_puts_no_page_above_a_file_of_that_name() {
+    let shown = Shown::of(
+        "settings",
+        vec![
+            windows_setting("Mouse", &["Mouse settings"], &[]),
+            windows_setting("Sound", &["Settings for sound"], &[]),
+        ],
+        vec![file("C:\\Users\\A\\project\\settings.json")],
+    );
+    assert_eq!(
+        shown.paths(),
+        [
+            "C:\\Users\\A\\project\\settings.json",
+            "settings:Sound",
+            "settings:Mouse",
+        ]
+    );
+}
+
+#[test]
+fn a_hidden_search_word_ranks_two_classes_lower_and_is_never_dropped() {
+    let page = || {
+        vec![windows_setting(
+            "Network",
+            &["Ethernet"],
+            &["wlan", "wireless adapter"],
+        )]
+    };
+    let files = || vec![file("C:\\a\\my wlan.txt"), file("C:\\a\\xwlanx.txt")];
+    assert_eq!(
+        Shown::of("wlan", page(), files()).paths(),
+        [
+            "settings:Network",
+            "C:\\a\\my wlan.txt",
+            "C:\\a\\xwlanx.txt"
+        ]
+    );
+    assert_eq!(
+        Shown::of("wireless", page(), vec![file("C:\\a\\xwirelessx.txt")]).paths(),
+        ["settings:Network", "C:\\a\\xwirelessx.txt"]
+    );
+    let rows = Shown::of("apter", page(), Vec::new()).rows(50);
+    assert_eq!(rows[0].name, "Ethernet");
+    assert!(Shown::of("wlam", page(), Vec::new()).paths().is_empty());
+}
+
+#[test]
+fn the_name_that_matches_best_is_the_one_shown() {
+    let shown = |query| {
+        let names = ["Turn on night light", "Night light", "Blue light"];
+        let setting = windows_setting("Display/Night", &names, &["warm colors"]);
+        let rows = Shown::of(query, vec![setting], Vec::new()).rows(50);
+        rows.into_iter().map(|row| row.name).collect::<Vec<_>>()
+    };
+    assert_eq!(shown("night light"), ["Night light"]);
+    assert_eq!(shown("blue"), ["Blue light"]);
+    assert_eq!(shown("light"), ["Turn on night light"]);
+    assert_eq!(shown("warm"), ["Turn on night light"]);
+}
+
+#[test]
+fn a_typo_in_one_word_of_a_page_name_finds_it_and_a_slash_costs_nothing() {
+    let page = |name| vec![windows_setting("Page", &[name], &[])];
+    let found = |query, name| !Shown::of(query, page(name), Vec::new()).paths().is_empty();
+    assert!(found("bluetoth", "Bluetooth & devices"));
+    assert!(found("devises", "Bluetooth & devices"));
+    let score = |name| {
+        let settings = WindowsSettings { all: page(name) };
+        let request = build_request("sleep");
+        find_settings(&settings, &Scorer::new(&request).unwrap(), &request)[0].score
+    };
+    assert_eq!(score("Sleep/hibernate"), score("Sleep hibernate"));
+}
+
+#[test]
+fn a_typo_in_one_word_of_any_name_of_a_page_finds_it_under_that_name() {
+    let names = ["Network options", "Ethernet connection"];
+    let shown = |id| {
+        let setting = windows_setting(id, &names, &[]);
+        let rows = Shown::of("ethrnet", vec![setting], Vec::new()).rows(50);
+        rows.into_iter().map(|row| row.name).collect::<Vec<_>>()
+    };
+    assert_eq!(shown("Page"), ["Ethernet connection"]);
+    assert!(shown("Page/Setting").is_empty());
+}
+
+#[test]
+fn a_setting_row_carries_its_page_and_its_symbol() {
+    let settings = vec![windows_setting("Display/Night", &["Night light"], &[])];
+    let rows = Shown::of("night", settings, Vec::new()).rows(50);
+    assert_eq!(
+        serde_json::to_value(&rows[0]).unwrap(),
+        serde_json::json!({
+            "path": "settings:Display/Night",
+            "name": "Night light",
+            "is_dir": false,
+            "attributes": 0,
+            "modified": null,
+            "setting": { "page": "The page", "symbol": "\u{E7F4}", "own_font": true },
+        })
+    );
+    let plain = serde_json::to_value(file("C:\\a.txt")).unwrap();
+    assert_eq!(plain.get("setting"), None);
+}
+
+#[test]
+fn a_pick_lifts_a_setting_and_it_is_never_asked_of_the_service() {
+    let item = Item::Setting("Display/Night".into());
+    let mut opened = opened::Opened::empty();
+    opened.record(item, Some("nig"), 1_000);
+    let weights = opened.snapshot().weights(Some("nig"), 1_000);
+    let lifts = Lifts::new(&weights);
+    assert!(also_paths(&weights, &lifts).is_empty());
+    let shown = Shown {
+        lifts,
+        ..Shown::of(
+            "nig",
+            vec![
+                windows_setting("Nightly", &["Nightly builds"], &[]),
+                windows_setting("Display/Night", &["Turn on night light"], &[]),
+            ],
+            vec![file("C:\\nights.txt")],
+        )
+    };
+    assert_eq!(
+        shown.paths(),
+        [
+            "settings:Display/Night",
+            "settings:Nightly",
+            "C:\\nights.txt"
+        ]
+    );
+}
+
+#[test]
+fn settings_compete_inside_the_limit_and_leave_the_files_in_order() {
+    let settings = || {
+        (0..4)
+            .map(|index| windows_setting(&format!("P{index}"), &[&format!("Note {index}")], &[]))
+            .collect::<Vec<_>>()
+    };
+    let files = || {
+        vec![
+            file("C:\\note.txt"),
+            file("C:\\notes.txt"),
+            file("C:\\a\\notes.txt"),
+            file("C:\\my note.txt"),
+        ]
+    };
+    let all: Vec<String> = Shown::of("note", settings(), files()).paths();
+    let of_files: Vec<&String> = all.iter().filter(|path| path.starts_with('C')).collect();
+    assert_eq!(
+        of_files,
+        [
+            "C:\\note.txt",
+            "C:\\notes.txt",
+            "C:\\a\\notes.txt",
+            "C:\\my note.txt"
+        ]
+    );
+    for limit in 0..=all.len() {
+        let mut held = files();
+        held.truncate(limit);
+        let top = Shown::of("note", settings(), held).rows(limit);
+        let top: Vec<String> = top.into_iter().map(|row| row.path).collect();
+        assert_eq!(top, all[..limit]);
     }
 }
 

@@ -50,6 +50,17 @@ if (-not (Test-Path $fixture)) {
     $shortcut.TargetPath = Join-Path $fixture 'Projects\alpha\notepad-copy.exe'
     $shortcut.Save()
 }
+function Get-SettingXml([string]$Font, [int]$Glyph, [string]$Nodes, [string]$Name, [string]$Words) {
+    "<SearchableContent><ApplicationInformation><FontFamily>$Font</FontFamily><Glyph>$([char]$Glyph)</Glyph></ApplicationInformation>" +
+    "<SettingIdentity><SettingPaths><Path>$Nodes</Path></SettingPaths></SettingIdentity>" +
+    "<SettingInformation><Description>$Name</Description><HighKeywords>$Words</HighKeywords></SettingInformation></SearchableContent>"
+}
+$page = '<Node Type="Page">SettingsPagePCSystemDisplay</Node>'
+$xml = '<PCSettings>' +
+    (Get-SettingXml 'Settings Fluent Icons' 0xE770 $page 'Lamp settings' 'brightness') +
+    (Get-SettingXml 'Segoe Fluent Icons' 0xE793 "$page<Node Type=""Setting"">Fixture_Lamp</Node>" 'Lamp colour' 'warmth;dusk') +
+    '</PCSettings>'
+[IO.File]::WriteAllText((Join-Path $fixture 'Start Menu\Programs\AllSystemSettings_fixture.xml'), $xml)
 New-Item -ItemType Directory -Force (Join-Path $test 'data'), (Join-Path $test 'bin') | Out-Null
 
 $env:COMPASS_UI_CATALOG_FOLDER = ''

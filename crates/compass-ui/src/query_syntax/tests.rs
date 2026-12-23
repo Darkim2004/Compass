@@ -437,6 +437,33 @@ fn which_filters_keep_the_apps() {
 }
 
 #[test]
+fn only_plain_text_keeps_the_windows_settings() {
+    let settings = |text: &str| match parsed(text).plan {
+        Plan::Search { settings, .. } => settings,
+        other => panic!("{text:?} planned {other:?}"),
+    };
+    for text in [
+        "display",
+        "display :kind any",
+        "display :exact",
+        "display :case",
+    ] {
+        assert!(settings(text), "{text}");
+    }
+    for text in [
+        "display :kind file",
+        "display :kind app",
+        "display :kind dir",
+        "display :type txt",
+        "display :in C:\\",
+        "display.txt",
+        "disp*",
+    ] {
+        assert!(!settings(text), "{text}");
+    }
+}
+
+#[test]
 fn every_built_request_passes_the_core_validation() {
     let index = SearchIndex::new(Vec::new());
     for text in [
