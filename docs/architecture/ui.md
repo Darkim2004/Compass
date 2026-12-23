@@ -1071,6 +1071,12 @@ a small store runs what it asks for, and the components only draw.
      Code); the `.lnk` of that shortcut name is text like any other, so
      `firefox lnk` finds a catalog-only Firefox (inherited, pinned by a
      test).
+   - **Initials (issue #191):** each name and key is also scored with
+     `Scorer::score_initials`, and the app keeps the better of the two
+     scores, so `vsc`, `gc` and `vscode` find it. Each name is judged on its
+     own: one that holds the query as typed is not abbreviated, though
+     another name of the same app may be. The rule and the ranks are in
+     [ranking](compass-core.md#search).
    - **Opened items (issue #65):** the merge also runs, with an empty
      catalog when apps are not shown, whenever the history of opened items
      lifts something for this query. `run` takes the published snapshot of

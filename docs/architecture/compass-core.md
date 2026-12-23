@@ -526,6 +526,39 @@ back in the order the paths were given.
    ones above the server name, and a drive root such as `C:\` has no
    ancestor), so a path scores as the service ranks it.
 
+   `Scorer::score_initials(path, name)` scores a name the query abbreviates
+   (issue #191). Only the launcher calls it, for catalog apps: the service
+   never produces such a score, and its tiers and pruning know nothing of it.
+   `matcher::matches_initials` splits the query into two or more chunks, each
+   the start of a word of the name's stem, the words in order, any of them
+   skipped. A word starts at position 0 or at a `word_starts` position and
+   ends before the next one and at its first character that is not a letter
+   or digit. One pass over the words keeps, for each length of the query, the
+   best way of reaching it: `Alone` (every chunk is one character of a word)
+   or `Continued`; a word updates the lengths from the highest down, so it
+   serves one chunk. Only a literal query that is not `exact` is abbreviated
+   (not a wildcard, not several words), and never by a stem that holds it as
+   typed: `powersh` is an ordinary substring of "Windows PowerShell" and keeps
+   that class, although it also splits into `power` and `sh`.
+
+   The score is a class less `INITIALS_PENALTY` (part of `CLASS_SPREAD`, so it
+   stays in its class), plus the application bonus and the adjustments of the
+   path (`place_adjustment`, shared with the ranking). `Alone` takes the
+   prefix class and `Continued` the exact one. For the launcher's app, scored
+   as a Start menu shortcut (+204 in its class, +164 as an abbreviation), this
+   means (user decisions 2026-12-23): initials alone come below an application
+   of the Start menu that starts with the query and above every other file
+   that does (a loose program earns at most +144); a continued word comes
+   below an application named by the query and above a file named by it, and
+   so above applications that only start with it. This is the order of
+   ordinary files and catalog apps. A Start menu shortcut the index holds and
+   the catalog does not list counts as an application, and can overlap either
+   band: one named by the query can rank above a continued word, and a hidden
+   or noisy one starting with it below initials alone. Continued words rank
+   higher because an exact class full of files would otherwise hide the app:
+   on a developer's PC 108 files were named `vscode`, more than the 50 rows
+   shown.
+
    `CLASS_STEP` (the 2000 points between classes) and `MIN_CLASS_GAP`
    (`CLASS_STEP` minus `CLASS_SPREAD`: the least two entries of adjacent
    classes can differ by) are exported, read-only, for the launcher's own

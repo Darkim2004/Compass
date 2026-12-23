@@ -22,6 +22,17 @@ file's icon, its name, its folder and its type (Application, PDF, Folder and
 so on); applications and shortcuts are shown without `.exe`, `.lnk`, `.url` or
 `.appref-ms`, as in the Start menu. Hidden and system files are dimmed.
 
+An app is also found by its initials: `vsc` finds Visual Studio Code and `gc`
+finds Google Chrome. The letters start words of the app's name, in order, and
+words may be skipped. A letter may also continue a word, as long as two words
+or more are used: `vscode`, `gchr`. Initials alone rank after names equal to
+the text and apps starting with it: files named `gc` come before Chrome until
+you have opened Chrome once after typing `gc`. Text that continues a word
+ranks above files named exactly like it, so `vscode` shows Visual Studio Code
+before the many `vscode` files. Only apps are found this way, not files, and
+not with `:exact`, a wildcard or several words; with `:case` the capitals must
+match (`VSC`).
+
 ## Filters in the bar
 
 The CLI's filters can be typed in the bar as flags, `:name` or `--name`:
