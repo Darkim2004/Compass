@@ -332,14 +332,16 @@ User decisions (2026-11-24):
   to 28 December by the local date (`season.rs`), decided in Rust and sent
   in `Appearance` (`appearance.rs`; the page only sets `data-season`, and
   applies a snapshot only if its `seq` is newer); it follows the date at each
-  show, not while the window stays open. The bar alone has the lights in the
-  top right corner, snow along its bottom edge and snow on the compass mark;
-  with results the lights stay, the snow moves to the window's bottom edge
-  and a snowman stands near the gear; Settings and the fatal screen keep only
-  the lights and the mark's snow. The lights come on once at each show, bulb
-  after bulb, then stay still (reduced motion: simply lit); the snow only
-  lies, nothing falls. Decorations are absolutely placed and never change a
-  shared size. The Seasonal decorations switch on General (`seasonal`, on by
+  show, not while the window stays open. User decisions 2026-12-23 (issue
+  #248, replacing lights that stayed still and snow that lay): lights in the
+  top right corner and a Santa hat on the compass mark, in every view; snow
+  falls only over an empty bar (no text, no chips) and goes on typing; with
+  results a snowman stands near the gear. The lights come on bulb after bulb
+  at each show, then play slow patterns (the first, faster speeds were
+  rejected), and the bulbs under the pointer flare and swing. Reduced motion:
+  simply lit, no snow. Nothing runs while the window is hidden, out of season
+  or with the switch off. Decorations are absolutely placed and never change
+  a shared size. The Seasonal decorations switch on General (`seasonal`, on by
   default) has no live preview. `COMPASS_UI_TODAY` is a test hook only;
   check the look with `ui/scripts/window/festive.mjs`.
 - Errors and the unreachable service (user decisions, 2026-11-21): a service

@@ -362,6 +362,7 @@ powershell -ExecutionPolicy Bypass -File ui\scripts\window\stop.ps1
 | `2026-12-24` | | (unset) | the look in the bar, results, Settings and the switch |
 | `2026-12-24` | `-Pipe \\.\pipe\Compass.FestiveNoHost` | `alert` | the fatal screen's look, with no host |
 | `2026-12-29` | | `none` | nothing festive outside the season |
+| `2026-12-24` | `-Hidden` | `hidden` | nothing runs in a launcher started hidden |
 
 ```powershell
 $env:COMPASS_UI_TODAY = '2026-12-24'
@@ -460,16 +461,17 @@ Remove-Item Env:COMPASS_UI_TODAY
   are DevTools events, which never reach WebView2's own browser keys, so
   whether a key is taken before the page (F5, Ctrl+P) is checked natively on
   the test VM, not here (none was, 2026-12-13; docs/architecture/ui.md).
-- `festive.mjs [shots folder]` checks the Christmas look (issue #204). The
-  launcher must be started with `COMPASS_UI_TODAY=YYYY-MM-DD` (read once at
-  start) set to a date from 22 to 28 December, as above. It checks the
-  season, the bar, two shows that each light the nine bulbs once and leave
-  them lit and still, the bulbs' and their glow's bottom against the top of
-  a long accented query (measured in the input's font) and the chips, the
-  results view, the footer's boxes with the longest keys and a 28 px
-  stand-in for the update button with and without the season, Settings,
-  reduced motion, forced colors, and the switch turned off and on by a hand
-  edit of the settings file while Settings is closed; like `keys.mjs` and
+- `festive.mjs [shots folder]` checks the Christmas look (issues #204,
+  #248). The launcher must be started with `COMPASS_UI_TODAY=YYYY-MM-DD` (read
+  once at start) set to a date from 22 to 28 December, as above. It checks
+  that nothing moves while the window is hidden, the twelve bulbs coming on
+  and then changing, the pointer swinging them and their coming to rest, the
+  falling snow on the empty bar and none with a chip, results or Settings,
+  the bulbs' bottom against the capitals' top and the text painting over the
+  lights, the footer's boxes with the longest keys and a 28 px stand-in for
+  the update button with and without the season, reduced motion, forced
+  colors, and the switch turned off and on by a hand edit of the settings
+  file while Settings is closed; like `keys.mjs` and
   `settings.mjs`, it edits `%APPDATA%\Compass\ui-settings.json` and puts it
   back. With `FESTIVE_EXPECT=alert`, against a launcher started on a pipe
   nobody serves, it checks the fatal screen's look; with
@@ -505,7 +507,9 @@ Remove-Item Env:COMPASS_UI_TODAY
   results view (`OPENING_INTERRUPTED`, `OPENING_QUICK` and `OPENING_RESULTS`
   set their counts). `OPENING_QUICK_DELAY` sets the wait in milliseconds
   before requesting a quick reopen (default 0). A normal, interrupted or
-  results show passes if it starts faint, fades in and holds. A quick one
+  results show passes if it starts faint, fades in and holds. Run it outside
+  the Christmas season: the falling snow and the lights change the pixels
+  after the fade, so shows do not hold. A quick one
   must be visible before the hide and come straight back to nearly full
   strength and hold. Windows can start fading it out before the cancel.
   The dip may last up to 135 ms, including at most 27 ms blank. A climb
