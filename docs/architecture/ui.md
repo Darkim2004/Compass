@@ -1190,4 +1190,17 @@ mean a lasting access, watcher or persistence problem, not only a scan under
 way), and the conditions the reply carries ([§5.1](../ARCHITECTURE.md#51-conditions)) are not shown.
 Settings' Index status page asks for a status of its own and shows them there.
 
+A row is dragged out of the window by its press: `drag.ts` (pure) numbers
+each press, turns it into a drag once the pointer is more than 8 px from it
+with the button held, and then swallows the click. `ResultList` feeds it from
+listeners on the window, since a fast pointer leaves the row before its first
+move, and calls `drag_cancel` when a press that became a drag is released,
+followed by another, or the window blurs. The search machine takes the path
+only while it is a listed file or folder row (`canDrag`), then asks the host
+([`drag.rs`](compass-ui.md#rust-modules)). The Escape that cancels a drag
+reaches the page too, so while a drag is in flight the machine spends the next
+Escape on it (and ignores that key's repeats) instead of clearing the box. The
+drag stops being in flight when the host answers, the page sees the release, or
+the window is shown or hidden.
+
 The Rust side is [compass-ui.md](compass-ui.md). Back to the overview: [ARCHITECTURE.md](../ARCHITECTURE.md)
