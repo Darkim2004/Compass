@@ -15,6 +15,7 @@ concurrency:
 jobs:
   installer:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Validate the release tag
@@ -36,6 +37,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: ./scripts/build-installer.ps1 -Version $env:COMPASS_RELEASE_VERSION -UpdaterArtifacts
       - name: Upgrade the latest release with the setup program
+        timeout-minutes: 15
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -43,6 +45,7 @@ jobs:
           $previous = ./scripts/previous-release.ps1 -Out previous-release
           ./scripts/upgrade-test.ps1 -Setup (Get-Item target/release/bundle/nsis/*-setup.exe).FullName -Candidate target/release -Previous $previous -RequireNewer -Disposable
       - name: Install, check and uninstall the setup program
+        timeout-minutes: 10
         shell: pwsh
         run: ./scripts/setup-test.ps1 -Setup (Get-Item target/release/bundle/nsis/*-setup.exe).FullName -Disposable
       - name: Write the update feed

@@ -50,7 +50,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -71,7 +71,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.installer == 'true'
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Check release tags
@@ -95,6 +95,7 @@ jobs:
       - name: Smoke test (release)
         run: powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target-release/release
       - name: Upgrade the latest release with the setup program
+        timeout-minutes: 15
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,6 +103,7 @@ jobs:
           $previous = ./scripts/previous-release.ps1 -Out previous-release
           ./scripts/upgrade-test.ps1 -Setup (Get-Item target-release/release/bundle/nsis/*-setup.exe).FullName -Candidate target-release/release -Previous $previous -Disposable
       - name: Install, check and uninstall the setup program
+        timeout-minutes: 10
         shell: pwsh
         run: ./scripts/setup-test.ps1 -Setup (Get-Item target-release/release/bundle/nsis/*-setup.exe).FullName -Disposable
   launcher-page:
