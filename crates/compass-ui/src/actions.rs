@@ -20,8 +20,9 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteExW, SEE_MASK_FLAG_NO_UI,
-    SEE_MASK_NOASYNC, SE_ERR_NOASSOC, SHELLEXECUTEINFOW,
+    ILFree, ILGetSize, IShellItem, SHGetIDListFromObject, SHOpenFolderAndSelectItems,
+    SHParseDisplayName, ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_IDLIST, SEE_MASK_NOASYNC,
+    SE_ERR_NOASSOC, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -108,6 +109,30 @@ pub fn open_setting(requests: &[String]) -> Result<()> {
         .map_err(|failure| because(context, &failure.error))?;
     }
     Ok(())
+}
+
+pub fn open_item(name: &str, item: &[u8]) -> Result<()> {
+    let context = format!("Cannot open {name}");
+    if !is_item_list(item) {
+        bail!("{context}: Windows gave no valid location for it.");
+    }
+    let _apartment = Apartment::enter().map_err(|error| because(&context, &error))?;
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_IDLIST | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpIDList: item.as_ptr().cast_mut().cast(),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` carries its own size; the list is well formed (checked
+    // above), only read, and outlives the call, which NOASYNC makes finish
+    // with it before it returns.
+    match unsafe { ShellExecuteExW(&mut info) } {
+        Err(error) if error.code() != HRESULT::from_win32(ERROR_CANCELLED.0) => {
+            Err(because(&context, &error))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub fn reveal(path: &str) -> Result<()> {
@@ -236,6 +261,19 @@ impl ItemList {
         self.0
     }
 
+    pub(crate) fn of(item: &IShellItem) -> windows::core::Result<Self> {
+        // SAFETY: a live interface; the list returned is this value's to free.
+        unsafe { SHGetIDListFromObject(item) }.map(Self)
+    }
+
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        // SAFETY: a well-formed list of the Shell, whose size `ILGetSize` counts.
+        unsafe {
+            let size = ILGetSize(Some(self.0.cast_const())) as usize;
+            std::slice::from_raw_parts(self.0.cast::<u8>(), size).to_vec()
+        }
+    }
+
     fn parse(path: &[u16]) -> windows::core::Result<Self> {
         let mut list = std::ptr::null_mut();
         // SAFETY: `path` is NUL-terminated UTF-16; on success `list` receives
@@ -247,9 +285,23 @@ impl ItemList {
     }
 }
 
+pub(crate) fn is_item_list(mut bytes: &[u8]) -> bool {
+    while let Some((size, _)) = bytes.split_first_chunk::<2>() {
+        let size = usize::from(u16::from_le_bytes(*size));
+        if size == 0 {
+            return true;
+        }
+        match bytes.get(size..) {
+            Some(rest) if size >= 2 => bytes = rest,
+            _ => return false,
+        }
+    }
+    false
+}
+
 impl Drop for ItemList {
     fn drop(&mut self) {
-        // SAFETY: the list came from `SHParseDisplayName` and is freed once.
+        // SAFETY: the list came from the Shell and is freed once.
         unsafe { ILFree(Some(self.0.cast_const())) };
     }
 }

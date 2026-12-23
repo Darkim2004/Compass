@@ -131,7 +131,8 @@ pub fn run() {
     start_log();
     let hidden = std::env::args().any(|argument| argument == HIDDEN_ARGUMENT);
     let stay_open = stay_open();
-    let icons = Arc::new(Icons::new());
+    let windows_settings = Arc::new(WindowsSettingsLoader::default());
+    let icons = Arc::new(Icons::new(Arc::clone(&windows_settings)));
     let app = tauri::Builder::default()
         // First, so a second launch only shows this one's window.
         .plugin(tauri_plugin_single_instance::init(
@@ -188,7 +189,7 @@ pub fn run() {
             _ => {}
         })
         .setup(move |app| {
-            setup(app.handle(), hidden)?;
+            setup(app.handle(), hidden, windows_settings)?;
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -202,7 +203,11 @@ pub fn run() {
     });
 }
 
-fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
+fn setup(
+    app: &AppHandle,
+    hidden: bool,
+    windows_settings: Arc<WindowsSettingsLoader>,
+) -> tauri::Result<()> {
     let app_data = std::env::var_os("APPDATA")
         .map(std::path::PathBuf::from)
         .map_or_else(|| app.path().config_dir(), Ok)?;
@@ -252,7 +257,6 @@ fn setup(app: &AppHandle, hidden: bool) -> tauri::Result<()> {
     app.manage(Arc::clone(&rates));
     CurrencyRates::start(rates);
 
-    let windows_settings = Arc::new(WindowsSettingsLoader::default());
     app.manage(Arc::clone(&windows_settings));
     if settings.windows_settings {
         windows_settings.start();

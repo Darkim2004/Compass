@@ -5,7 +5,7 @@ export type Severity = "info" | "warning" | "error" | "fatal";
 
 export type Condition = { severity: Severity, code: string, message: string, path?: string, count: number, };
 
-export type SettingRow = { page: string | null, symbol: string, own_font: boolean, };
+export type SettingRow = { page: string | null, symbol: string | null, own_font: boolean, };
 
 export type Entry = { path: string, name: string, is_dir: boolean, attributes: number, modified: number | null, app?: boolean, setting?: SettingRow, };
 

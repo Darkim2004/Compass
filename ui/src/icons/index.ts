@@ -1,3 +1,4 @@
+import type { Entry } from '../types'
 import manifest from './manifest.json' with { type: 'json' }
 
 const fileNames: Record<string, string> = manifest.fileNames
@@ -21,8 +22,11 @@ export function themeIcon(name: string, isDir: boolean): string {
   return url(manifest.file)
 }
 
-export function wantsShellIcon(entry: { path: string; name: string; is_dir: boolean; app?: boolean }): boolean {
+type Pictured = Pick<Entry, 'path' | 'name' | 'is_dir' | 'app' | 'setting'>
+
+export function wantsShellIcon(entry: Pictured): boolean {
   if (entry.app === true) return true
+  if (entry.setting !== undefined) return entry.setting.symbol === null
   if (entry.is_dir) return /^[a-z]:\\?$/i.test(entry.path)
   const dot = entry.name.lastIndexOf('.')
   return dot !== -1 && SHELL_EXTENSIONS.has(entry.name.slice(dot + 1).toLowerCase())

@@ -735,7 +735,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   `<Path>`, `<PageID>`, `<GroupID>` and `<SettingID>` in a `<Path>`, and the
   same tags with no `<Path>`. Each page (or category, `PageGroup`) starts a
   `Place`, whose target is its setting, else its innermost group. An entry
-  with a `<DeepLink>` is a classic Control Panel tool and is skipped.
+  with a `<DeepLink>` is a classic Control Panel tool and is skipped: those
+  are command lines, some of tools Windows no longer has, and the Control
+  Panel itself gives better entries (below).
   - **Identity:** the first place, `<page>` or `<page>/<target>`. Windows
     lists up to 15 variants of a destination, each behind feature flags that
     cannot be evaluated, so the entries of one destination are merged: every
@@ -761,6 +763,34 @@ TypeScript and Tailwind v4, in the system's WebView2.
     and `Segoe MDL2 Assets` are installed; `Settings Fluent Icons` is a file
     of the Settings app, served by the `icon://` handler at one fixed route.
     Any other font, or that file missing, gives the gear.
+- `windows_settings/control_panel.rs` (issue #232; pure) makes the Control
+  Panel's tools and tasks `WindowsSetting`s of the same list, so the switch,
+  the merge, the lifts and the `settings:` paths need no second case.
+  `Destination` tells the two apart, and `kind` gives `Page`, `Tool` or
+  `Single` (a task is a single setting).
+  - **Source:** what the Shell lists in two folders, "All Control Panel
+    Items" and "All Tasks" (the "god mode" folder): name, search words
+    (`System.Keywords`) and, for a task, its tool (`System.ApplicationName`).
+    On a PC with build 26300, 37 tools and 199 tasks.
+  - **Identity:** the item's own GUID, `::{...}` for a tool and `{...}` for a
+    task. 197 task GUIDs were the same on builds 22621 and 26300.
+  - **Opening** (`actions::open_item`): no task can be found again from its
+    name (`SHParseDisplayName` refuses all of them), so the item ID list the
+    Shell gave is kept, 179 KB for all, and given back to `ShellExecuteExW`
+    with `SEE_MASK_IDLIST`. On the VM 236 of 239 entries opened, two waited
+    for an administrator's consent and one failed. The bytes are checked to
+    be a whole list (`is_item_list`: each entry starts with its size in two
+    bytes, and a size of zero ends the list) before the Shell reads them.
+  - **Left out:** items of other programs' `.cpl` files, which the tools'
+    folder lists under a bare `{...}`, new each time, and the tasks' folder
+    not at all; the item without a name, whose name is its parsing name; a
+    task named like any tool listed (Device Manager is also a task, of
+    Devices and Printers); Windows Tools and Task Manager's task, which the
+    Start menu has as apps.
+  - **Search words** shared by more than `COMMON_WORD` tasks are dropped:
+    words such as `setup`, `change` and `of`, each kept for dozens of tasks.
+  - **Icons** are the Shell's ([shell icons](#shell-icons)), so `symbol` is
+    `None`.
 - `windows_settings/load.rs` reads it once per process, on a thread of the
   lowest priority, and publishes an `Arc`: about 0.8 s for the 3,148 names
   to resolve (`SHLoadIndirectString`), 3.5 s the first time after a start
@@ -771,7 +801,11 @@ TypeScript and Tailwind v4, in the system's WebView2.
   file used and its number of settings are logged. With
   `COMPASS_UI_CATALOG_FOLDER` the files are read from that folder, where a
   name can be plain text. It starts at launch, or when the
-  `windows_settings` switch is first turned on.
+  `windows_settings` switch is first turned on. The Control Panel is listed
+  after that, in about 0.1 s (the first time after a start of Windows, 0.4 s
+  on a PC and 0.9 s on the VM), and published with it a second time, so a slow
+  or stuck `.cpl` file never holds Windows Settings back; with
+  `COMPASS_UI_CATALOG_FOLDER` it is not listed.
 - **Ranking of settings** (`find_settings` in `search.rs`; user decisions
   2026-12-23): a setting is scored with the same `Scorer`, as a folder of
   its name one component deep, so it earns no application, recency or
@@ -782,7 +816,19 @@ TypeScript and Tailwind v4, in the system's WebView2.
   as an app's are, then the search words, without typos (hundreds of hidden
   words would match a short text by typo) and `2 * CLASS_STEP` lower; a
   negative score is kept. The top `limit` stays exact: every setting is a
-  candidate and no file's score changes.
+  candidate and no file's score changes. A Control Panel tool is scored as a
+  page and a task as a single setting (issue #232).
+  - A tool named exactly as the query would win over the page, since "Mouse"
+    is a better match than "Mouse settings", but the page comes first (user
+    decision 2026-12-23). `put_the_page_before_its_tool` takes the best page
+    whose shown name holds the query and gives both the page's score or the
+    tool's less one class, whichever is higher; the order of the kinds does
+    the rest. The tool's score is a floor because in other languages the page
+    matches less well ("Impostazioni del mouse"): at the page's own score,
+    files that only start with the word would push both out of the list. Only
+    the name shown counts: a page that matches by a hidden word, by typo or
+    with the words apart leaves the tool alone. It runs before the lifts, so
+    a pick still wins.
 - `drag.rs` drags a file or folder row out of the window (issue #192, user
   decisions 2026-12-23): a native OLE drag with the Shell's data object
   (`SHCreateItemFromIDList`, `BHID_DataObject`) and `SHDoDragDrop` with no
@@ -1620,12 +1666,15 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   type and are keyed by extension (as the Shell sees it: `.gitignore` has the
   extension `gitignore`), so one `.txt` icon serves every `.txt`. The key is
   decided from the path alone: `handle` never touches the disk. An app row
-  (`shell:AppsFolder\...`) has an icon of its own whatever its name looks like.
+  (`shell:AppsFolder\...`) has an icon of its own whatever its name looks like,
+  and so has a Control Panel row (`settings:<id>`), whose item ID list the
+  extractor looks up in the list of Windows settings.
   A folder named like a file type is answered but not cached under that type.
   Failures go to a negative cache of 1024 and are answered 404 at once.
 - A request is `GET /icon?path=<full path>&size=<px>&v=<version>` (the host is
   `icon.localhost` on Windows, `localhost` elsewhere; only the path and query
-  matter); the path must be absolute or an app row, and the size 16 to 256.
+  matter); the path must be absolute, an app row or a Windows setting, and the
+  size 16 to 256.
   The Shell's bitmap is 32-bit premultiplied BGRA, read top down
   (`Bitmap::pixels`) and made straight RGBA (`straighten`); a bitmap with no
   alpha anywhere is an old icon format and is opaque. The worker's doorbell
@@ -1670,6 +1719,16 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   measured has one). A search made before the catalogue is read has no
   settings until the next one, and a new display language or a Windows update
   needs the launcher restarted.
+- Listing the Control Panel (issue #232) makes the Shell load every
+  registered `.cpl` file for a moment, in the launcher's process, once per
+  start; both folders do it, and icons and opening do not. A file that
+  crashes there takes the launcher down at each start, and one stuck while it
+  loads can block the threads that open results. The log says "listing the
+  Control Panel's tools and tasks" before it starts, and
+  `"windows_settings": false` in the settings file avoids it. A process of
+  its own for the listing was judged not worth it until such a file is
+  reported: PowerToys, Wox and Open-Shell list the same folders in their own
+  process.
 - The order "ordinary files, single settings, hidden and noisy files" is a
   fixed offset among scores that overlap (accepted by the user 2026-12-23):
   an ordinary file deeper than 16 components (drive and name included; a few

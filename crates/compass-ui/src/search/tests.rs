@@ -174,7 +174,7 @@ fn a_reply_is_one_flat_object_tagged_with_its_status() {
 }
 
 use crate::catalog::App;
-use crate::windows_settings::{Level, Place, Symbol};
+use crate::windows_settings::{Destination, Level, Place, Symbol};
 use compass_core::path_identity_key;
 
 const NOTEPAD_EXE: &str = "C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe";
@@ -643,17 +643,29 @@ fn windows_setting(id: &str, names: &[&str], words: &[&str]) -> WindowsSetting {
     WindowsSetting {
         id: id.into(),
         page_name: target.is_some().then(|| "The page".to_owned()),
-        places: vec![Place {
+        destination: Destination::Settings(vec![Place {
             level: Level::Page,
             page: page.into(),
             target,
-        }],
+        }]),
         names: names.iter().map(|name| (*name).to_owned()).collect(),
         words: words.iter().map(|word| (*word).to_owned()).collect(),
-        symbol: Symbol {
+        symbol: Some(Symbol {
             glyph: '\u{E7F4}',
             own_font: true,
+        }),
+    }
+}
+
+fn panel(id: &str, name: &str, tool: Option<&str>) -> WindowsSetting {
+    WindowsSetting {
+        destination: Destination::ControlPanel {
+            item: vec![0, 0],
+            task: tool.is_some(),
         },
+        symbol: None,
+        page_name: tool.map(str::to_owned),
+        ..windows_setting(id, &[name], &[])
     }
 }
 
@@ -727,7 +739,7 @@ fn deep(depth: usize, name: &str) -> String {
 }
 
 #[test]
-fn an_equal_match_shows_apps_then_pages_then_files_then_single_settings() {
+fn an_equal_match_shows_apps_pages_tools_files_then_single_settings_and_tasks() {
     for (query, name) in [
         ("display", "Display"),
         ("disp", "Display"),
@@ -744,6 +756,8 @@ fn an_equal_match_shows_apps_then_pages_then_files_then_single_settings() {
                 query,
                 vec![
                     windows_setting("Page/Single", &[name], &[]),
+                    panel("{task}", name, Some("The tool")),
+                    panel("::{tool}", name, None),
                     windows_setting("Page", &[name], &[]),
                 ],
                 vec![best.clone(), worst.clone()],
@@ -754,13 +768,114 @@ fn an_equal_match_shows_apps_then_pages_then_files_then_single_settings() {
             [
                 "shell:AppsFolder\\Display.App",
                 "settings:Page",
+                "settings:::{tool}",
                 &best.path,
                 &worst.path,
                 "settings:Page/Single",
+                "settings:{task}",
             ],
             "{query}"
         );
     }
+}
+
+#[test]
+fn a_page_comes_before_a_tool_with_a_shorter_name() {
+    let settings = vec![
+        panel("::{power}", "Power Options", None),
+        windows_setting("Power", &["Power, sleep, and battery settings"], &[]),
+    ];
+    assert_eq!(
+        Shown::of("power", settings, Vec::new()).paths(),
+        ["settings:Power", "settings:::{power}"]
+    );
+}
+
+#[test]
+fn a_tool_named_as_the_query_follows_the_page_that_holds_it_in_its_name() {
+    let files = || {
+        vec![
+            file("C:\\a\\mouse.txt"),
+            file("C:\\a\\mousepad.txt"),
+            recent("C:\\mouses.txt"),
+        ]
+    };
+    for page in ["Mouse settings", "Impostazioni del mouse", "Mouse"] {
+        for query in ["mouse", "Mouse ", ":no-multi-word mouse", ":no-fuzzy mouse"] {
+            let settings = vec![
+                panel("::{mouse}", "Mouse", None),
+                windows_setting("Mouse", &[page], &[]),
+                windows_setting("Other", &["Impostazioni del nuovo mouse"], &[]),
+            ];
+            let paths = Shown::of(query, settings, files()).paths();
+            let place = |path: &str| paths.iter().position(|one| one == path).unwrap();
+            let page_place = place("settings:Mouse");
+            assert_eq!(
+                place("settings:::{mouse}"),
+                page_place + 1,
+                "{page} {query}"
+            );
+            assert!(page_place < place("C:\\mouses.txt"), "{page} {query}");
+            assert!(page_place < place("C:\\a\\mousepad.txt"), "{page} {query}");
+            if page != "Mouse" {
+                assert!(place("C:\\a\\mouse.txt") < page_place, "{page} {query}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_that_does_not_hold_the_query_in_its_name_leaves_the_tool_alone() {
+    let score = |query: &str, name: &str, page: Option<WindowsSetting>| {
+        let mut all = vec![panel("::{tool}", name, None)];
+        all.extend(page);
+        let request = build_request(query);
+        let settings = WindowsSettings { all };
+        let found = find_settings(&settings, &Scorer::new(&request).unwrap(), &request);
+        (found[0].score, found.len())
+    };
+    for (query, name, page) in [
+        (
+            "mouse",
+            "Mouse",
+            windows_setting("Page", &["Devices"], &["mouse"]),
+        ),
+        (
+            "fonts",
+            "Fonts",
+            windows_setting("Page", &["Font settings"], &[]),
+        ),
+        (
+            "internet options",
+            "Internet Options",
+            windows_setting("Page", &["Options of the internet"], &[]),
+        ),
+    ] {
+        let (alone, _) = score(query, name, None);
+        assert_eq!(score(query, name, Some(page)), (alone, 2), "{query}");
+    }
+}
+
+#[test]
+fn a_pick_puts_a_tool_above_the_page_even_for_its_own_name() {
+    let mut opened = opened::Opened::empty();
+    opened.record(Item::Setting("::{mouse}".into()), Some("mouse"), 1_000);
+    let weights = opened.snapshot().weights(Some("mouse"), 1_000);
+    let shown = Shown {
+        lifts: Lifts::new(&weights),
+        ..Shown::of(
+            "mouse",
+            vec![
+                windows_setting("Mouse", &["Mouse settings"], &[]),
+                panel("::{mouse}", "Mouse", None),
+            ],
+            vec![file("C:\\mouse.txt")],
+        )
+    };
+    assert_eq!(
+        shown.paths(),
+        ["settings:::{mouse}", "C:\\mouse.txt", "settings:Mouse"]
+    );
 }
 
 #[test]
@@ -921,6 +1036,25 @@ fn a_setting_row_carries_its_page_and_its_symbol() {
     );
     let plain = serde_json::to_value(file("C:\\a.txt")).unwrap();
     assert_eq!(plain.get("setting"), None);
+}
+
+#[test]
+fn a_control_panel_row_has_no_symbol_and_a_task_names_its_tool() {
+    let settings = vec![
+        panel("::{mouse}", "Mouse", None),
+        panel("{speed}", "Change the mouse speed", Some("Mouse")),
+    ];
+    let rows = Shown::of("mouse", settings, Vec::new()).rows(50);
+    let setting = |row: &Row| serde_json::to_value(row).unwrap()["setting"].clone();
+    assert_eq!(rows[0].path, "settings:::{mouse}");
+    assert_eq!(
+        setting(&rows[0]),
+        serde_json::json!({ "page": null, "symbol": null, "own_font": false })
+    );
+    assert_eq!(
+        setting(&rows[1]),
+        serde_json::json!({ "page": "Mouse", "symbol": null, "own_font": false })
+    );
 }
 
 #[test]

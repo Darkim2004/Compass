@@ -1,8 +1,17 @@
 use super::workers::{Doorbell, Extractor, Icon};
-use crate::actions::Apartment;
+use crate::actions::{is_item_list, Apartment};
 use crate::event_bell::EventBell;
+use crate::windows_settings::load::Loaded as WindowsSettingsLoader;
+use crate::windows_settings::{id_of, Destination};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::SIZE;
+use windows::Win32::System::Com::IBindCtx;
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromIDList, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+};
 
 fn straighten(pixels: &mut [u8]) {
     let (pixels, _) = pixels.as_chunks_mut::<4>();
@@ -41,7 +50,9 @@ fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-pub(super) struct Shell;
+pub(super) struct Shell {
+    pub(super) windows_settings: Arc<WindowsSettingsLoader>,
+}
 
 impl Extractor for Shell {
     type Bell = EventBell;
@@ -56,6 +67,18 @@ impl Extractor for Shell {
     }
 
     fn extract(&self, path: &str, size: u32) -> Result<Icon, String> {
+        if let Some(id) = id_of(path) {
+            let settings = self.windows_settings.current();
+            let Some(Destination::ControlPanel { item, .. }) =
+                settings.get(id).map(|setting| &setting.destination)
+            else {
+                return Err("not an item of the Control Panel".into());
+            };
+            return Ok(Icon {
+                png: listed_icon_png(item, size)?,
+                is_dir: false,
+            });
+        }
         Ok(Icon {
             png: shell_icon_png(path, size)?,
             is_dir: std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()),
@@ -64,19 +87,25 @@ impl Extractor for Shell {
 }
 
 fn shell_icon_png(path: &str, size: u32) -> Result<Vec<u8>, String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::SIZE;
-    use windows::Win32::System::Com::IBindCtx;
-    use windows::Win32::UI::Shell::{
-        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
-    };
-    let side = i32::try_from(size).map_err(|error| error.to_string())?;
     let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
     // SAFETY: `name` is NUL-terminated UTF-16 and outlives the call; the
     // caller's thread is in a COM apartment.
-    let factory: IShellItemImageFactory =
-        unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None::<&IBindCtx>) }
-            .map_err(|error| error.to_string())?;
+    let factory = unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None::<&IBindCtx>) };
+    icon_png(&factory.map_err(|error| error.to_string())?, size)
+}
+
+fn listed_icon_png(item: &[u8], size: u32) -> Result<Vec<u8>, String> {
+    if !is_item_list(item) {
+        return Err("not an item ID list".into());
+    }
+    // SAFETY: a well-formed list (checked above) that outlives the call, which
+    // copies it; the caller's thread is in a COM apartment.
+    let factory = unsafe { SHCreateItemFromIDList(item.as_ptr().cast()) };
+    icon_png(&factory.map_err(|error| error.to_string())?, size)
+}
+
+fn icon_png(factory: &IShellItemImageFactory, size: u32) -> Result<Vec<u8>, String> {
+    let side = i32::try_from(size).map_err(|error| error.to_string())?;
     // SAFETY: a live interface; the bitmap returned is ours to delete
     // (`Bitmap`). ICONONLY: never a thumbnail, which would read the file.
     let bitmap = Bitmap(

@@ -57,6 +57,11 @@ assert.ok(wantsShellIcon(dir('C:\\')), 'drive root')
 assert.ok(wantsShellIcon(dir('d:')), 'drive root without the slash')
 assert.ok(!wantsShellIcon(dir('C:\\x.exe')), 'a folder named x.exe')
 assert.ok(!wantsShellIcon(dir('C:\\Users')))
+const setting = (symbol: string | null) => ({ ...file('settings:x'), setting: { symbol, own_font: false, page: null } })
+assert.ok(wantsShellIcon(setting(null)), "a Control Panel tool has the Shell's icon")
+assert.ok(!wantsShellIcon(setting('\ue713')), 'a page of Windows Settings has its own symbol')
+assert.equal(typeLabel(setting(null)), 'Control Panel')
+assert.equal(typeLabel(setting('\ue713')), 'Windows setting')
 assert.equal(
   shellIconUrl('C:\\a b\\x.exe', 1700000000, 40),
   'http://icon.localhost/icon?path=C%3A%5Ca%20b%5Cx.exe&size=40&v=1700000000',

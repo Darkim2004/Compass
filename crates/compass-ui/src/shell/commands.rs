@@ -14,7 +14,7 @@ use crate::opened::{self, Item, Opened, Snapshot};
 use crate::query_syntax::{self, Plan, View};
 use crate::rates::CurrencyRates;
 use crate::search::{self, LiveOptions, Searcher};
-use crate::windows_settings::{self, load::Loaded as WindowsSettingsLoader};
+use crate::windows_settings::{self, load::Loaded as WindowsSettingsLoader, Destination};
 use compass_core::condition::code;
 use compass_core::Severity;
 use compass_log::Recurring;
@@ -418,9 +418,17 @@ pub(super) async fn open(
             let settings = window.state::<Arc<WindowsSettingsLoader>>().current();
             let setting = settings
                 .get(id)
-                .ok_or("Windows Settings no longer has this setting.")?;
-            let requests = setting.requests();
-            Box::new(move || actions::open_setting(&requests))
+                .ok_or("Windows no longer has this setting.")?;
+            match &setting.destination {
+                Destination::Settings(_) => {
+                    let requests = setting.requests();
+                    Box::new(move || actions::open_setting(&requests))
+                }
+                Destination::ControlPanel { item, .. } => {
+                    let (name, item) = (setting.names[0].clone(), item.clone());
+                    Box::new(move || actions::open_item(&name, &item))
+                }
+            }
         }
         None => Box::new(move || actions::open(&path)),
     };
@@ -435,7 +443,7 @@ pub(super) async fn reveal(
     query: Option<String>,
 ) -> Result<(), String> {
     if windows_settings::id_of(&path).is_some() {
-        return Err("This is in Windows Settings: it has no folder to show.".into());
+        return Err("This is a Windows setting: it has no folder to show.".into());
     }
     let row = path.clone();
     let path = match app_program(&window, &path) {
@@ -465,7 +473,7 @@ pub(super) async fn copy_path(
     query: Option<String>,
 ) -> Result<(), String> {
     if windows_settings::id_of(&path).is_some() {
-        return Err("This is in Windows Settings: it has no path to copy.".into());
+        return Err("This is a Windows setting: it has no path to copy.".into());
     }
     let row = path.clone();
     let path = match app_program(&window, &path) {

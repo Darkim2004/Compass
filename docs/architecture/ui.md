@@ -1132,12 +1132,15 @@ a small store runs what it asks for, and the components only draw.
      no kind but `any` is asked for) and the `windows_settings` switch is on;
      how they are read and ranked is in
      [the launcher's Rust modules](compass-ui.md#rust-modules). At the same
-     score the order is app, page, file, single setting. Their lift comes from
+     score the order is app, page, Control Panel tool, file, single setting or
+     task. Their lift comes from
      `Item::Setting`, never named in `also`. A row has the path
      `settings:<id>`, the name that matched and
      `setting: { page, symbol, own_font }`: `ResultRow` shows the page in the
      place of the folder and draws the symbol as text, hidden from assistive
-     technology, in the row's icon box; the type is "Windows setting".
+     technology, in the row's icon box; the type is "Windows setting". A null
+     `symbol` is a Control Panel row (issue #232): it has the Shell's icon,
+     asked for as an app's, and the type "Control Panel".
      "Open folder" and "Copy path" answer with a sentence.
    - **App rows:** an app row has `app: true`, the path
      `shell:AppsFolder\<launch name>` and the display name. Its icon comes

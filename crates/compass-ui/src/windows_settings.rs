@@ -1,3 +1,4 @@
+pub mod control_panel;
 #[cfg(windows)]
 pub mod load;
 
@@ -40,30 +41,56 @@ pub struct Symbol {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Settings(Vec<Place>),
+    ControlPanel { item: Vec<u8>, task: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Page,
+    Tool,
+    Single,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowsSetting {
     pub id: String,
-    pub places: Vec<Place>,
+    pub destination: Destination,
     pub names: Vec<String>,
     pub words: Vec<String>,
-    pub symbol: Symbol,
+    pub symbol: Option<Symbol>,
     pub page_name: Option<String>,
 }
 
 impl WindowsSetting {
-    pub fn is_page(&self) -> bool {
-        self.places
-            .first()
-            .is_some_and(|place| place.target.is_none())
+    pub fn kind(&self) -> Kind {
+        match &self.destination {
+            Destination::ControlPanel { task: false, .. } => Kind::Tool,
+            Destination::Settings(places)
+                if places.first().is_some_and(|place| place.target.is_none()) =>
+            {
+                Kind::Page
+            }
+            _ => Kind::Single,
+        }
     }
 
     pub fn path(&self) -> String {
         format!("{PATH_PREFIX}{}", self.id)
     }
 
+    fn places(&self) -> &[Place] {
+        match &self.destination {
+            Destination::Settings(places) => places,
+            Destination::ControlPanel { .. } => &[],
+        }
+    }
+
     // Settings stays on the last request it accepts: the best goes last.
     pub fn requests(&self) -> Vec<String> {
-        let pages = self.places.iter().map(Place::request);
-        let targets = self.places.iter().filter_map(|place| {
+        let pages = self.places().iter().map(Place::request);
+        let targets = self.places().iter().filter_map(|place| {
             let target = place.target.as_ref()?;
             Some(format!("{}&target={target}", place.request()))
         });
@@ -71,7 +98,7 @@ impl WindowsSetting {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct WindowsSettings {
     pub all: Vec<WindowsSetting>,
 }
@@ -107,17 +134,19 @@ pub fn build(
         let index = *by_id.entry(id).or_insert_with_key(|id| {
             all.push(WindowsSetting {
                 id: id.clone(),
-                places: Vec::new(),
+                destination: Destination::Settings(Vec::new()),
                 names: Vec::new(),
                 words: Vec::new(),
-                symbol: symbol(&entry, own_font_exists),
+                symbol: Some(symbol(&entry, own_font_exists)),
                 page_name: None,
             });
             all.len() - 1
         });
         let setting = &mut all[index];
-        for place in entry.places {
-            add(&mut setting.places, place);
+        if let Destination::Settings(places) = &mut setting.destination {
+            for place in entry.places {
+                add(places, place);
+            }
         }
         add(&mut setting.names, name);
         for word in resolve(&entry.words)
@@ -143,16 +172,17 @@ fn add<T: PartialEq>(list: &mut Vec<T>, item: T) {
 fn name_the_pages(settings: &mut [WindowsSetting]) {
     let names: HashMap<String, String> = settings
         .iter()
-        .filter(|setting| setting.is_page())
+        .filter(|setting| setting.kind() == Kind::Page)
         .flat_map(|page| {
-            page.places
+            page.places()
                 .iter()
                 .map(|place| (place.page.clone(), page.names[0].clone()))
         })
         .collect();
-    for setting in settings.iter_mut().filter(|setting| !setting.is_page()) {
+    let singles = |setting: &&mut WindowsSetting| setting.kind() == Kind::Single;
+    for setting in settings.iter_mut().filter(singles) {
         setting.page_name = setting
-            .places
+            .places()
             .iter()
             .find_map(|place| names.get(&place.page).cloned());
     }

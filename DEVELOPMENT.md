@@ -388,7 +388,9 @@ Remove-Item Env:COMPASS_UI_TODAY
   release launcher on that pipe. Its app catalog is the fixture's
   `Start Menu\Programs` alone (`COMPASS_UI_CATALOG_FOLDER`), so the checks
   give the same rows on any machine: the fixture's shortcut is the app
-  "Notepad Copy", and a small catalogue there gives two Windows settings. `-RealCatalog` keeps this machine's catalog instead.
+  "Notepad Copy", and a small catalogue there gives two Windows settings, with
+  no Control Panel. `-RealCatalog` keeps this machine's catalog instead, with
+  its Windows settings and Control Panel.
   In every mode the launcher keeps its history of flag values in
   `.tools\ui-test\ui-history.json` (`COMPASS_UI_HISTORY_FILE`, set for the
   launcher only) and its opened items in `ui-history.json.opened.json`

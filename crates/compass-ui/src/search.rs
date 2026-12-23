@@ -2,10 +2,11 @@ use crate::catalog::Catalog;
 use crate::frecency;
 use crate::opened::{self, Item, Snapshot, Weight};
 use crate::query_syntax::{self, Context, Plan};
-use crate::windows_settings::{WindowsSetting, WindowsSettings};
+use crate::windows_settings::{Kind, WindowsSetting, WindowsSettings};
 use compass_core::condition::code;
 use compass_core::{
-    path_identity_key, Condition, Entry, Scorer, SearchRequest, Severity, CLASS_STEP, MIN_CLASS_GAP,
+    fold, path_identity_key, Condition, Entry, Scorer, SearchRequest, Severity, CLASS_STEP,
+    MIN_CLASS_GAP,
 };
 use compass_service::{Reply, Request, Unreachable};
 use serde::Serialize;
@@ -54,7 +55,7 @@ pub struct Row {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SettingRow {
     pub page: Option<String>,
-    pub symbol: char,
+    pub symbol: Option<char>,
     pub own_font: bool,
 }
 
@@ -168,7 +169,29 @@ pub fn find_settings<'a>(
     })
     .ok();
     let find = |setting| find_setting(setting, scorer, literal.as_ref());
-    settings.all.iter().filter_map(find).collect()
+    let mut found: Vec<FoundSetting> = settings.all.iter().filter_map(find).collect();
+    if let Some(query) = &request.query {
+        put_the_page_before_its_tool(&mut found, &fold(query.trim()));
+    }
+    found
+}
+
+fn put_the_page_before_its_tool(found: &mut [FoundSetting], query: &str) {
+    let of_kind = |one: &FoundSetting, kind| one.setting.kind() == kind;
+    let is_tool = |one: &FoundSetting| of_kind(one, Kind::Tool) && fold(one.name) == query;
+    let Some(tool) = found.iter().position(is_tool) else {
+        return;
+    };
+    let pages = found.iter().enumerate();
+    let page = pages
+        .filter(|(_, one)| of_kind(one, Kind::Page) && fold(one.name).contains(query))
+        .min_by_key(|(_, page)| (Reverse(page.score), page.name.chars().count()));
+    let Some((page, best)) = page else {
+        return;
+    };
+    let level = best.score.max(found[tool].score - CLASS_STEP);
+    found[page].score = level;
+    found[tool].score = level;
 }
 
 fn find_setting<'a>(
@@ -178,6 +201,7 @@ fn find_setting<'a>(
 ) -> Option<FoundSetting<'a>> {
     let score = |scorer: &Scorer, text: &str| scorer.score("setting", text, true, 0, None);
     let first = setting.names.first()?;
+    let single = setting.kind() == Kind::Single;
     let best_name = |score_of: &dyn Fn(&str) -> Option<i32>| {
         setting
             .names
@@ -188,17 +212,13 @@ fn find_setting<'a>(
     let whole = |name: &str| score(scorer, name);
     let one_word = |name: &str| words(name).filter_map(whole).max();
     let (score, name) = best_name(&whole)
-        .or_else(|| setting.is_page().then(|| best_name(&one_word))?)
+        .or_else(|| (!single).then(|| best_name(&one_word))?)
         .or_else(|| {
             let hidden = |word: &String| score(literal?, word);
             let best = setting.words.iter().filter_map(hidden).max()?;
             Some((best - SEARCH_WORD_PENALTY, first))
         })?;
-    let place = if setting.is_page() {
-        PAGE_BONUS
-    } else {
-        -SETTING_PENALTY
-    };
+    let place = if single { -SETTING_PENALTY } else { PAGE_BONUS };
     Some(FoundSetting {
         setting,
         name,
@@ -310,13 +330,17 @@ pub fn merge(
             .filter(|(_, (_, _, app))| app.is_none_or(|index| !apps.contains_key(&index)))
             .map(|(order, (score, row, _))| {
                 let score = score.saturating_add(lifts.of_path(&row.path));
-                ((Reverse(score), 2, order, 0), Shown::Row(row))
+                ((Reverse(score), 3, order, 0), Shown::Row(row))
             }),
     );
     shown.extend(settings.iter().enumerate().map(|(index, found)| {
         let lift = lifts.of(&Item::Setting(found.setting.id.clone()));
         let score = found.score.saturating_add(lift);
-        let kind = if found.setting.is_page() { 1 } else { 3 };
+        let kind = match found.setting.kind() {
+            Kind::Page => 1,
+            Kind::Tool => 2,
+            Kind::Single => 4,
+        };
         let length = found.name.chars().count();
         ((Reverse(score), kind, length, index), Shown::Setting(found))
     }));
@@ -335,8 +359,8 @@ pub fn merge(
                 app: false,
                 setting: Some(SettingRow {
                     page: found.setting.page_name.clone(),
-                    symbol: found.setting.symbol.glyph,
-                    own_font: found.setting.symbol.own_font,
+                    symbol: found.setting.symbol.map(|symbol| symbol.glyph),
+                    own_font: found.setting.symbol.is_some_and(|symbol| symbol.own_font),
                 }),
             },
             Shown::App(index) => {

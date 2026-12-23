@@ -1,4 +1,5 @@
-use crate::windows_settings::load::symbols_file;
+use crate::windows_settings::id_of;
+use crate::windows_settings::load::{symbols_file, Loaded as WindowsSettingsLoader};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 use std::ops::RangeInclusive;
@@ -34,9 +35,9 @@ pub struct Icons {
 }
 
 impl Icons {
-    pub fn new() -> Self {
+    pub fn new(windows_settings: Arc<WindowsSettingsLoader>) -> Self {
         Self {
-            service: Service::start(Shell, LIMITS),
+            service: Service::start(Shell { windows_settings }, LIMITS),
         }
     }
 
@@ -122,7 +123,7 @@ fn parse(request: &Request<Vec<u8>>) -> Result<Wanted, StatusCode> {
     let path = path
         .filter(|path| !path.contains('\0'))
         .map(|path| path.replace('/', "\\"))
-        .filter(|path| Path::new(path).is_absolute() || crate::actions::is_app(path))
+        .filter(|path| Path::new(path).is_absolute() || is_shell_item(path))
         .ok_or(StatusCode::BAD_REQUEST)?;
     let size = size
         .and_then(|size| size.parse::<u32>().ok())
@@ -158,7 +159,7 @@ impl Key {
             path: path.to_lowercase(),
             version,
         };
-        let subject = if is_drive_root(path) || crate::actions::is_app(path) {
+        let subject = if is_drive_root(path) || is_shell_item(path) {
             item()
         } else if path.ends_with('\\') {
             Subject::Folder
@@ -183,6 +184,10 @@ impl Key {
     fn is_type(&self) -> bool {
         matches!(self.subject, Subject::Extension(_) | Subject::NoExtension)
     }
+}
+
+fn is_shell_item(path: &str) -> bool {
+    crate::actions::is_app(path) || id_of(path).is_some()
 }
 
 fn is_drive_root(path: &str) -> bool {

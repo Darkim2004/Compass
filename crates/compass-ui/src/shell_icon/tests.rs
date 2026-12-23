@@ -41,6 +41,10 @@ fn requests_are_read_or_refused() {
         "shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"
     );
 
+    let tool = "settings:::{74246BFC-4C96-11D0-ABEF-0020AF6B0B7A}";
+    let encoded = "path=settings%3A%3A%3A%7B74246BFC-4C96-11D0-ABEF-0020AF6B0B7A%7D&size=40";
+    assert_eq!(get(encoded).unwrap().path, tool);
+
     let refused = |query: &str| get(query).unwrap_err();
     assert_eq!(
         refused("path=C%3A%5Ca.exe&size=15"),
@@ -124,11 +128,13 @@ fn keys_follow_the_kind_of_item() {
     }
     assert_eq!(subject("C:\\"), item("c:\\"));
     assert_eq!(subject("d:\\"), item("d:\\"));
-    for app in [
+    for own in [
         "shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
         "shell:AppsFolder\\Chrome",
+        "settings:::{74246BFC-4C96-11D0-ABEF-0020AF6B0B7A}",
+        "settings:{7B086E4E-366C-454A-85CC-B8B533482B10}",
     ] {
-        assert_eq!(subject(app), item(&app.to_lowercase()), "{app}");
+        assert_eq!(subject(own), item(&own.to_lowercase()), "{own}");
     }
     assert_eq!(subject("C:\\notes.TXT"), Subject::Extension("txt".into()));
     assert_eq!(

@@ -1,4 +1,6 @@
 use super::*;
+use crate::windows_settings::load::control_panel;
+use crate::windows_settings::WindowsSettings;
 use std::path::Path;
 
 #[test]
@@ -42,4 +44,28 @@ fn the_shell_gives_notepad_its_icon() {
     assert_eq!(frame.color_type, png::ColorType::Rgba);
     let (pixels, _) = pixels[..frame.buffer_size()].as_chunks::<4>();
     assert!(pixels.iter().any(|pixel| pixel[3] > 0));
+}
+
+#[test]
+fn control_panel_tools_have_icons_of_their_own() {
+    let icon = thread::spawn(|| {
+        let loaded = Arc::new(WindowsSettingsLoader::default());
+        loaded.publish(WindowsSettings {
+            all: control_panel(),
+        });
+        let shell = Shell {
+            windows_settings: loaded,
+        };
+        let _apartment = shell.enter().unwrap();
+        let of = |id: &str| shell.extract(&format!("settings:{id}"), 40);
+        assert!(of("Mouse").is_err());
+        [
+            of("::{74246BFC-4C96-11D0-ABEF-0020AF6B0B7A}").unwrap(),
+            of("::{BB06C0E4-D293-4F75-8A90-CB05B6477EEE}").unwrap(),
+        ]
+    })
+    .join()
+    .unwrap();
+    assert!(icon.iter().all(|icon| !icon.is_dir));
+    assert_ne!(icon[0].png, icon[1].png);
 }
