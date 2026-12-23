@@ -5,11 +5,12 @@ import { connect, check, finish, runPowerShell, sleep, windowRect } from './lib.
 const FILE = join(process.env.APPDATA ?? '', 'Compass', 'ui-settings.json')
 const SHOTS = process.argv[2] ?? null
 const EXPECT = process.env.FESTIVE_EXPECT ?? 'christmas'
-const CHECKS = { christmas: checkChristmas, none: checkNone, alert: checkAlert }
-if (!Object.hasOwn(CHECKS, EXPECT)) throw new Error(`FESTIVE_EXPECT must be christmas, none or alert, not ${EXPECT}`)
+const CHECKS = { christmas: checkChristmas, none: checkNone, alert: checkAlert, hidden: checkHidden }
+if (!Object.hasOwn(CHECKS, EXPECT)) throw new Error(`FESTIVE_EXPECT must be christmas, none, alert or hidden, not ${EXPECT}`)
 let base = {}
 let backup = null
-const BULBS = 9
+const BULBS = 12
+const FLAKES = 28
 const MOTION = { name: 'prefers-reduced-motion', value: 'no-preference' }
 const LONGEST = {
   open_key: 'Ctrl+Alt+Shift+NumpadMultiply',
@@ -23,22 +24,25 @@ const look = () =>
   p.eval(`(() => {
     const shown = (name) => {
       const element = document.querySelector('[data-festive="' + name + '"]')
-      if (element === null) return null
+      if (element === null) return false
       const style = getComputedStyle(element)
-      return style.display !== 'none' && style.visibility === 'visible' && Number(style.opacity) > 0
+      return style.display !== 'none' && style.visibility === 'visible'
     }
+    const bulbs = [...document.querySelectorAll('.bulb')]
     return {
       season: document.documentElement.dataset.season ?? null,
       lights: shown('lights'),
-      logo: shown('logo'),
-      bar: shown('bar-snow'),
-      footer: shown('footer-snow'),
+      hat: shown('hat'),
+      snow: shown('snow'),
       snowman: shown('snowman'),
-      playing: document.getAnimations().filter((a) => a.animationName === 'bulb-on').length,
-      starts: window.__festiveStarts ?? 0,
-      dim: [...document.querySelectorAll('.bulb-glass')].filter((b) => getComputedStyle(b).opacity !== '1').length,
+      flakes: document.querySelectorAll('.flake').length,
+      falling: document.getAnimations().filter((a) => a.animationName === 'flake-fall' && a.playState === 'running').length,
+      levels: bulbs.map((b) => b.querySelector('.bulb-lit').style.opacity || '0').join(' '),
+      turns: bulbs.map((b) => b.querySelector('.bulb-swing').style.rotate).join(' '),
     }
   })()`)
+
+const allAt = (read, level) => read.levels === Array(BULBS).fill(level).join(' ')
 
 async function settledLook(test, what, timeout = 3000) {
   const deadline = Date.now() + timeout
@@ -46,20 +50,23 @@ async function settledLook(test, what, timeout = 3000) {
   do {
     read = await look()
     if (test(read)) return read
-    await sleep(100)
+    await sleep(50)
   } while (Date.now() < deadline)
   throw new Error(`${what}: ${JSON.stringify(read)}`)
 }
 
 const ps = (script) => runPowerShell(script, `PowerShell ${script.slice(0, 60)}`)
 
-async function hideAndShow() {
+async function hide() {
   await p.set('')
   for (let i = 0; i < 10 && (await p.state()).visible; i++) {
     await p.key('Escape')
     await sleep(300)
   }
   await p.until((x) => !x.visible, 'the window hidden')
+}
+
+async function show() {
   p.show()
   await p.until((x) => x.visible, 'the window shown')
 }
@@ -89,36 +96,39 @@ async function checkNone() {
   await p.set('')
   let s = await look()
   check(s.season === null, 'no season outside 22 to 28 December', s.season)
-  check(!s.lights && !s.logo && !s.bar, 'the bar shows no decoration', s)
-  s = await p.set('note')
+  check(!s.lights && !s.hat && !s.snow && s.flakes === 0, 'the bar shows no decoration', s)
+  await p.set('note')
   await p.until((x) => x.view === 'results' && !x.pending, 'results for note')
   s = await look()
-  check(!s.footer && !s.snowman && !s.lights, 'the results show no decoration', s)
+  check(!s.lights && !s.snowman && !s.hat, 'the results show no decoration', s)
   await p.set('')
 }
 
-async function inkTop() {
-  return p.eval(`(() => {
+const geometry = () =>
+  p.eval(`(() => {
     const input = document.getElementById('compass-input')
     const style = getComputedStyle(input)
     const context = document.createElement('canvas').getContext('2d')
     context.font = style.font
-    const metrics = context.measureText(input.value)
+    const metrics = context.measureText('H')
     const box = input.getBoundingClientRect()
-    const top = box.top + parseFloat(style.paddingTop) + parseFloat(style.borderTopWidth)
-    const height = box.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth)
     const line = metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent
-    const baseline = top + (height - line) / 2 + metrics.fontBoundingBoxAscent
-    const glow = Math.max(...[...document.querySelectorAll('.bulb-glow, .bulb-glass, .festive-wire')].map((e) => e.getBoundingClientRect().bottom))
-    const lights = document.querySelector('[data-festive="lights"]').getBoundingClientRect()
-    const chips = [...document.querySelectorAll('[data-chip]')].map((c) => c.getBoundingClientRect())
+    const baseline = box.top + (box.height - line) / 2 + metrics.fontBoundingBoxAscent
+    const lights = document.querySelector('[data-festive="lights"]')
     return {
-      ink: baseline - metrics.actualBoundingBoxAscent,
-      glow,
-      lightsLeft: lights.left,
-      chipsClear: chips.every((c) => c.right <= lights.left || c.top >= glow),
+      capital: baseline - metrics.actualBoundingBoxAscent,
+      glass: Math.max(...[...lights.querySelectorAll('.bulb-lit path')].map((e) => e.getBoundingClientRect().bottom)),
+      under: Boolean(lights.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING),
     }
   })()`)
+
+async function sweepLights() {
+  const box = await p.eval(`(() => { const r = document.querySelector('[data-festive="lights"]').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width } })()`)
+  for (let x = 10; x < box.width - 10; x += 12) {
+    await p.mouse('mouseMoved', box.left + x, box.top + 12)
+    await sleep(16)
+  }
+  await p.mouse('mouseMoved', box.left - 100, box.top + 40)
 }
 
 const footerBoxes = () =>
@@ -132,40 +142,50 @@ async function checkChristmas() {
   base = text === null ? {} : JSON.parse(text)
   backup = { text }
   await p.send('Emulation.setEmulatedMedia', { features: [MOTION] })
-  await p.eval(`window.__festiveStarts = 0
-    if (!window.__festiveListening) {
-      window.__festiveListening = true
-      document.addEventListener('animationstart', (event) => { if (event.animationName === 'bulb-on') window.__festiveStarts++ }, true)
-    }`)
   await p.set('')
-  let s = await settledLook((x) => x.bar && x.playing === 0, 'the bar decorated')
-  check(s.season === 'christmas', 'the season is Christmas', s.season)
-  check(s.lights && s.logo && s.bar && s.footer === null, 'the bar shows the lights, the snow on the mark and the snow along its edge', s)
-  await shot('bar')
+  await hide()
+  let s = await settledLook((x) => !x.snow && allAt(x, '0'), 'the hidden window at rest')
+  await sleep(1500)
+  let again = await look()
+  check(again.levels === s.levels && again.turns === s.turns && again.falling === 0, 'nothing moves while the window is hidden', again)
 
-  await sleep(1000)
-  await p.eval('window.__festiveStarts = 0')
-  await hideAndShow()
-  s = await settledLook((x) => x.starts >= BULBS && x.playing === 0, 'the bulbs lit after a show', 2000)
-  check(s.starts === BULBS && s.dim === 0, 'a show lights every bulb once and leaves them lit and still', s)
-  await hideAndShow()
-  s = await settledLook((x) => x.starts >= 2 * BULBS && x.playing === 0, 'the bulbs lit after a second show', 2000)
-  check(s.starts === 2 * BULBS && s.dim === 0, 'the next show lights them again', s)
+  await show()
+  s = await look()
+  check(!allAt(s, '1'), 'the bulbs are not all lit as the window shows', s.levels)
+  s = await settledLook((x) => allAt(x, '1'), 'the bulbs lit one by one')
+  check(s.season === 'christmas', 'the season is Christmas', s.season)
+  check(s.lights && s.hat && s.snow && !s.snowman, 'the bar shows the lights, the hat and the snow', s)
+  check(s.flakes === FLAKES && s.falling === FLAKES, 'every flake falls', s)
+  await shot('bar')
+  again = await settledLook((x) => !allAt(x, '1'), 'the light patterns start', 4000)
+  await sleep(1500)
+  check((await look()).levels !== again.levels, 'the lights keep changing')
+
+  const resting = (await look()).turns
+  await sweepLights()
+  check((await look()).turns !== resting, 'the pointer swings the bulbs')
+  await settledLook((x) => x.turns === resting, 'the bulbs come to rest', 8000)
+  check(true, 'the bulbs come to rest')
 
   await p.set('ÅÉÎ Ölk Ŀdh ÅÉÎ Ölk Ŀdh ÅÉÎ Ölk Ŀdh ÅÉÎ Ölk Ŀdh ÅÉÎ Ölk Ŀdh ÅÉÎ')
   await p.eval(`document.getElementById('compass-input').scrollLeft = 0`)
-  const geometry = await inkTop()
-  check(geometry.glow <= geometry.ink, 'the bulbs and their glow end above the tallest letters of the bar', geometry)
+  const g = await geometry()
+  check(g.glass <= g.capital && g.under, 'the bulbs end above the capitals and the text paints over the lights', g)
   await shot('bar-long')
-  await p.set('note :type txt :in C:\\ ')
-  await sleep(300)
-  check((await inkTop()).chipsClear, 'the chips stay clear of the lights')
   await p.set('')
+  await p.set(':type txt ')
+  await sleep(400)
+  const chips = await p.state()
+  s = await look()
+  check(chips.chips.length > 0 && !s.snow && s.flakes === 0, 'a chip alone stops the snow', { chips: chips.chips, s })
+  for (let i = 0; i < 5 && (await p.state()).chips.length > 0; i++) await p.key('Backspace')
+  await p.set('')
+  await settledLook((x) => x.snow, 'the snow back on the empty bar')
 
-  s = await p.set('note')
+  await p.set('note')
   await p.until((x) => x.view === 'results' && !x.pending, 'results for note')
-  s = await settledLook((x) => !x.bar && x.footer, 'the results decorated')
-  check(s.lights && s.logo && s.footer && s.snowman && !s.bar, 'the results keep the lights, move the snow to the bottom edge and show the snowman', s)
+  s = await settledLook((x) => x.flakes === 0 && x.snowman, 'the results decorated')
+  check(s.lights && s.hat && !s.snow, 'the results keep the lights, show the snowman and drop the snow', s)
   await shot('results')
 
   writeSettings(LONGEST)
@@ -194,9 +214,8 @@ async function checkChristmas() {
   await p.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...comma })
   await p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...comma })
   await sleep(600)
-  s = await settledLook((x) => !x.bar, 'Settings decorated')
-  const row = await p.eval(`document.querySelector('[data-festive="footer-snow"]') === null`)
-  check(s.lights && s.logo && !s.bar && row, 'Settings keeps the lights and the snow on the mark only', s)
+  s = await settledLook((x) => x.flakes === 0, 'Settings decorated')
+  check(s.lights && s.hat && !s.snow, 'Settings keeps the lights and the hat only', s)
   await shot('settings')
   for (let i = 0; i < 20 && !(await p.eval(`document.getElementById('compass-input') !== null`)); i++) {
     await p.key('Escape')
@@ -204,28 +223,32 @@ async function checkChristmas() {
   }
 
   await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
-  const before = (await look()).starts
-  await hideAndShow()
+  await hide()
+  await show()
   await sleep(150)
   s = await look()
-  check(s.starts === before && s.playing === 0 && s.dim === 0, 'with reduced motion the bulbs are simply lit', s)
+  await sleep(1500)
+  again = await look()
+  check(allAt(s, '1') && again.levels === s.levels, 'with reduced motion the bulbs are lit and still', { s, again })
+  check(s.flakes === 0, 'with reduced motion no snow falls', s)
   await p.send('Emulation.setEmulatedMedia', { features: [MOTION, { name: 'forced-colors', value: 'active' }] })
-  s = await p.set('note').then(look)
-  check(!s.lights && !s.logo && !s.bar && !s.footer && !s.snowman, 'high contrast shows no decoration', s)
+  await sleep(400)
+  s = await look()
+  check(!s.lights && !s.hat && !s.snow, 'high contrast shows no decoration', s)
   await p.send('Emulation.setEmulatedMedia', { features: [MOTION] })
-  await p.set('')
 
   writeSettings({ seasonal: false })
   s = await settledLook((x) => x.season === null, 'the switch turned off by hand', 5000)
-  check(!s.lights && !s.logo && !s.bar, 'turning the decorations off hides them', s)
+  check(!s.lights && !s.hat && !s.snow && s.flakes === 0, 'turning the decorations off removes them', s)
   writeSettings({ seasonal: true })
-  s = await settledLook((x) => x.season === 'christmas' && x.bar, 'the switch turned on by hand', 5000)
-  check(s.lights && s.playing === 0 && s.dim === 0, 'turning them on mid-show shows the lights lit, without playing', s)
+  s = await settledLook((x) => x.season === 'christmas' && x.snow, 'the switch turned on by hand', 5000)
+  check(s.lights && s.hat, 'turning them on mid-show brings them back', s)
 
   for (const theme of ['light', 'dark']) {
     writeSettings({ theme })
     await sleep(1500)
     await p.set('')
+    await sleep(2000)
     await shot(`bar-${theme}`)
     await p.set('note')
     await p.until((x) => x.view === 'results' && !x.pending, 'results for note')
@@ -235,13 +258,26 @@ async function checkChristmas() {
   await sleep(1500)
 }
 
+async function checkHidden() {
+  const resting = (x) => x.season === 'christmas' && x.falling === 0 && x.flakes === 0 && allAt(x, '0')
+  const s = await settledLook(resting, 'nothing running in a launcher started hidden')
+  await sleep(1500)
+  const again = await look()
+  check(resting(again) && again.turns === s.turns, 'a launcher started hidden animates nothing', again)
+  await show()
+  await settledLook((x) => allAt(x, '1') && x.snow, 'the look after the first show')
+  check(true, 'its first show lights the bulbs and starts the snow')
+  await hide()
+}
+
 async function checkAlert() {
-  await hideAndShow()
+  await hide()
+  await show()
   await p.set('notes again')
   await p.until((x) => x.view === 'alert', 'the fatal screen', 8000)
-  const s = await settledLook((x) => !x.bar, 'the fatal screen decorated')
+  const s = await settledLook((x) => x.flakes === 0, 'the fatal screen decorated')
   check(s.season === 'christmas', 'the season is Christmas', s.season)
-  check(s.lights && s.logo && !s.bar && s.footer === null, 'the fatal screen keeps the lights and the snow on the mark only', s)
+  check(s.lights && s.hat && !s.snow, 'the fatal screen keeps the lights and the hat only', s)
   await shot('alert')
 }
 
