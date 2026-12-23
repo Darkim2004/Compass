@@ -301,7 +301,7 @@ fn assert_keys_follow_names(index: &SearchIndex) {
     let mut listed: HashMap<u64, Vec<u32>> = index
         .trigrams
         .iter()
-        .map(|(&key, postings)| {
+        .map(|(key, postings)| {
             let live = postings
                 .iter()
                 .filter(|&id| index.slots[id as usize].node != NONE)

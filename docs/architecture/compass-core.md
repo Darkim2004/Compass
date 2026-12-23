@@ -10,9 +10,10 @@ operations) with `store/load.rs` (reading entries into the index),
 save: entries, names, volumes and notes), `store/volume.rs` (export and import
 of a volume) and `store/rows.rs` (the statements the others share). The
 index is in `index.rs` (the tree, its maintenance and compaction),
-`index/search.rs` (the search and its candidate selection) and
-`index/files.rs` (the files known by ID), the compiled query in `matcher.rs`,
-the posting lists in `postings.rs` and the ranked search (opt-in in the
+`index/search.rs` (the search and its candidate selection),
+`index/lists.rs` (the posting list of each key) and `index/files.rs` (the files
+known by ID), the compiled query in `matcher.rs`, the posting lists'
+encoding in `postings.rs` and the ranked search (opt-in in the
 request, `SearchRequest::rank`) in `rank.rs`. What people type for a filter in
 either client is resolved in `input.rs` ([filters](#filters)) before a request
 exists.
@@ -112,7 +113,7 @@ it holds, and full paths are rebuilt only for the records a search returns.
 This is the design Everything uses. It replaced an earlier layout that kept
 every full path twice (once as text, once as a folded `BTreeMap` key), every
 name twice more, and uncompressed postings: about 850 bytes per entry, against
-about 143 now, with each volume's namespace included.
+about 136 now, with each volume's namespace included.
 
 The same tree also serves as the namespace of each NTFS volume, so that the
 service does not keep a second copy of every file name to follow the change
@@ -128,7 +129,7 @@ journal (see "Files known by ID" below).
 | `signatures: Vec<u32>` | One per slot: the length of the name's folded stem (6 bits) and which of 26 character classes occur in it. A fuzzy search rejects most records on these four bytes without reading their names (see Search below). |
 | `odd_names` | The few record names that differ from their last path component, such as a scan root `C:\` (named `C:\` by the walker). A node flag marks those records, so every other name is read without a map lookup. |
 | `children: HashTable<u32>` | Finds a node from its parent and folded name, so a path resolves with one hash lookup per component (hashbrown's `HashTable`, a 4-byte bucket per node). |
-| `trigrams: HashMap<key, Postings>` | Every distinct 3-character window of each folded name, packed into a `u64` (21 bits per character), mapped to the slots containing it; and, under keys with bit 63 set (`query::name_keys`), the first and the last character of each folded name and whether its extension is an application's (`.exe`, `.lnk`, `.appref-ms`, the name alone, directories included). |
+| `trigrams: PostingLists` | The posting list of each key (below). The keys: every distinct 3-character window of each folded name, packed into a `u64` (21 bits per character), mapped to the slots containing it; and, under keys with bit 63 set (`query::name_keys`), the first and the last character of each folded name and whether its extension is an application's (`.exe`, `.lnk`, `.appref-ms`, the name alone, directories included). |
 | `parent_cache` | The parent text and node of the last insertion. Scans insert directory by directory, so most insertions resolve only their last component. |
 
 `Postings` stores increasing slot IDs in blocks of 64, as a patched frame of
@@ -162,6 +163,18 @@ listed until compaction renumbers every list, and readers skip them), and a
 cursor's `seek` targets must not decrease between calls. The intersection stops
 consulting lists once at most `enough` candidates are left, so its result is
 then a superset, which callers that verify each candidate save work on.
+
+`PostingLists` (`index/lists.rs`) finds the list of a key: a vector of keys
+and lists, 64 bytes each, in the order the keys first appeared, and a
+`HashTable<u32>` from a key to its position there, 5 bytes a bucket, as
+`children` does for the nodes. A hash map holding the lists themselves had room
+for a 64-byte entry in every bucket, and just past a doubling more than half of
+the buckets are empty. The vector grows by an eighth (at least 1,024 entries),
+like the others, which may copy it, instead of doubling at the first new key
+after a trim. It is not sorted: every key of every name is looked up when an
+index is built, not only a few per query, so a binary search made the build
+half as long again, and inserting new keys in order held up a batch of unusual
+names for hundreds of milliseconds ([measurements](../BENCHMARKS.md#posting-lists-found-by-position-2026-12-23)).
 
 A directory that is only an ancestor of records (not a record itself) is a
 node without a slot. Such a node takes the spelling of the latest path naming
@@ -212,8 +225,9 @@ encoded again, still increasing (`Postings::renumber`, which packs each block
 as soon as it holds 64 IDs and reserves the old list's encoded length; the
 blocks are cut anew, so a list that loses IDs can come out longer, when a
 packed block becomes an unpacked last block); a list left empty is removed.
-The trigram table keeps its keys, so no name is folded and no key is looked
-up per record (the final trim may still resize the table, and the child
+The lists keep their keys, so no name is folded and no key is looked up per
+record (when a list was removed, those after it have moved, and the table of
+positions is filled again; the final trim may still resize it, and the child
 lookup is rebuilt from the names as before). This is what makes the
 invariant above necessary, and the signatures are copied the same way. One
 list is rewritten at a time, and the old one is dropped before the next, so
