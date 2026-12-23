@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn entry_from_path(path: &Path, name: &str) -> std::io::Result<Entry> {
     use std::os::windows::fs::MetadataExt;
-    let metadata = std::fs::symlink_metadata(path)?;
+    let metadata = std::fs::symlink_metadata(compass_windows::verbatim(path))?;
     let is_dir = metadata.is_dir();
     Ok(Entry {
         path: path.to_string_lossy().into_owned(),

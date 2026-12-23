@@ -96,6 +96,9 @@ replay.
   (issue #120): a path is resolved again at each open, and a link put there
   since would be followed. An ordinary directory that replaced the listed one
   is listed (user decision 2026-12-21).
+- An indexed name is read by its path only through `compass_windows::verbatim`
+  (issue #212): Windows drops the dots and spaces an ordinary path's names end
+  in and takes `nul` for a device, so it finds no file, or another one.
 - Where a moved directory came from comes from the rename's old-name record,
   never from its ID. USN timestamps are never file times, and an indexed
   entry's attributes come from the same read as its size and times, never

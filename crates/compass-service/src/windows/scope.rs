@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
 use compass_core::{descendant_key_range, path_identity_key};
 use compass_windows::{
-    scan_below_root, scan_each, scan_each_with_refs, scan_with_cancel, FileRef, ScanResult,
+    scan_below_root, scan_each, scan_each_with_refs, scan_with_cancel, verbatim, FileRef,
+    ScanResult,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -64,7 +65,7 @@ impl Scope<'_> {
             .collect();
         between.reverse();
         for ancestor in between {
-            if std::fs::symlink_metadata(ancestor)?
+            if std::fs::symlink_metadata(verbatim(ancestor))?
                 .file_type()
                 .is_symlink()
             {

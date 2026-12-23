@@ -1,7 +1,7 @@
 use super::scope::{identity, path_eq, path_is_under, remove_key_subtree, Scope};
 use compass_core::condition::code;
 use compass_core::{path_identity_key, Condition, Entry, Severity, VolumeId};
-use compass_windows::{unreadable, ScanResult};
+use compass_windows::{unreadable, verbatim, ScanResult};
 use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -173,7 +173,8 @@ fn read_into(path: &Path, replace: bool, scope: &Scope, delta: &mut Delta) {
     if settle_unreached(path, scope, delta) {
         return;
     }
-    if std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound) {
+    let read = std::fs::symlink_metadata(verbatim(path));
+    if read.is_err_and(|error| error.kind() == ErrorKind::NotFound) {
         delta.remove(path);
         return;
     }

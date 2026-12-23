@@ -176,7 +176,7 @@ fn now_unix() -> i64 {
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
-const RESUME_FORMAT: u32 = 3;
+const RESUME_FORMAT: u32 = 4;
 
 fn scope_note(unit: &Unit, units: &[Unit], exclusions: &[PathBuf], ntfs_enabled: bool) -> String {
     let list = |paths: &mut dyn Iterator<Item = &PathBuf>| {

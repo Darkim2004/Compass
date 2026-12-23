@@ -20,7 +20,30 @@ child, `windows.rs`, beside the portable part and its non-Windows stub:
   the USN record parser that the MFT enumeration and the walker also use.
 - `ffi.rs` (Windows only): the kernel32 declarations, the `repr(C)` layouts,
   the control codes and other constants, `OwnedHandle`, opening a volume or a
-  path, wide strings and the byte readers shared by the rest.
+  path, wide strings and the byte readers shared by the rest, and `verbatim`
+  (below), its one public function.
+
+## Paths read as they are spelled
+
+Windows rewrites an ordinary path before it opens it: it drops the dots and
+spaces a name ends in, and takes a name such as `nul` for a device. NTFS
+holds such names all the same (made through a `\\?\` path, by Git Bash, by
+another system), so an ordinary path to `report.txt.` finds nothing or, worse,
+`report.txt`, and one to anything in `folder.` is looked up in `folder` (issue
+#212). `verbatim(path)` is the `\\?\` form of an absolute path (`\\?\C:\...`,
+`\\?\UNC\server\share\...`), which skips that rewriting; the file system still
+looks names up without regard to case. Whatever reads an indexed name by its
+path passes it through `verbatim`: the walker (its start and root, and the
+directories below a share) and, in the service, `entry_from_path`,
+`read_into`, `watched_delta`, `Scope::link_above` and `through_a_link`.
+
+It is applied to every path, not only to names that look special: which names
+Windows rewrites depends on its version, and a second try after "not found"
+would not notice the wrong file. The `\\?\` form exists only for the call;
+the paths indexed, compared and reported stay ordinary ones. A configured
+root is already spelled as Windows opens it (`std::path::absolute`, when the
+configuration is read). A root written as a device path (`\\.\C:\...`) is left
+as it is, so the names below it are still rewritten.
 
 ## The directory walker
 

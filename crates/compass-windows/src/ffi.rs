@@ -1,9 +1,9 @@
 use crate::walk::strict_os_string;
 use anyhow::{anyhow, ensure, Context, Result};
-use std::ffi::c_void;
+use std::ffi::{c_void, OsString};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 
 pub(crate) type Handle = *mut c_void;
@@ -377,6 +377,26 @@ fn drive_letter(root: &Path) -> Result<char> {
         root.display()
     );
     Ok((prefix[0] as u8 as char).to_ascii_uppercase())
+}
+
+pub fn verbatim(path: &Path) -> PathBuf {
+    let mut components = path.components();
+    let mut exact = match components.next() {
+        Some(Component::Prefix(prefix)) if path.has_root() => match prefix.kind() {
+            Prefix::Disk(letter) => PathBuf::from(format!(r"\\?\{}:", char::from(letter))),
+            Prefix::UNC(server, share) => {
+                let mut root = OsString::from(r"\\?\UNC\");
+                root.push(server);
+                root.push(r"\");
+                root.push(share);
+                PathBuf::from(root)
+            }
+            _ => return path.to_path_buf(),
+        },
+        _ => return path.to_path_buf(),
+    };
+    exact.push(components.as_path());
+    exact
 }
 
 pub(crate) fn wide_null(text: &str) -> Vec<u16> {

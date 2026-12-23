@@ -1,6 +1,6 @@
 use super::{
-    is_on_volume, is_share, list_directory, open_directory, FileStat, ListedDirectory, Listing,
-    FILE_LIST_DIRECTORY, UNIX_EPOCH_FILETIME, WITHOUT_IDS, WITH_IDS,
+    is_on_volume, is_share, list_directory, open_directory, utf16_name, FileStat, ListedDirectory,
+    Listing, FILE_LIST_DIRECTORY, UNIX_EPOCH_FILETIME, WITHOUT_IDS, WITH_IDS,
 };
 
 #[test]
@@ -106,4 +106,32 @@ fn a_listing_without_ids_gives_the_same_rows_through_the_same_handle() {
     assert!(with_ids
         .iter()
         .any(|(_, (_, tag, _), _)| *tag == 0xA000_0003));
+}
+
+#[test]
+fn a_directory_whose_name_ends_in_a_dot_is_not_opened_as_its_twin() {
+    use std::fs;
+    use std::path::Path;
+
+    let root = std::env::temp_dir().join(format!("compass-windows-twin-{}", std::process::id()));
+    let (dotted, twin) = (root.join("folder."), root.join("folder"));
+    for (folder, file) in [(&dotted, "dotted.txt"), (&twin, "twin.txt")] {
+        let folder = crate::verbatim(folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(file), "x").unwrap();
+    }
+    let files = |folder: &Path| {
+        let handle = open_directory(folder, FILE_LIST_DIRECTORY).unwrap();
+        let mut names = Vec::new();
+        let listed = list_directory(&handle, &WITH_IDS, &mut [0u64; 1024], &mut |listed| {
+            names.extend(utf16_name(listed.name));
+            true
+        });
+        assert!(matches!(listed, Ok(true)));
+        names.retain(|name| name.ends_with(".txt"));
+        names
+    };
+    let listed = [files(&dotted), files(&twin)];
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(listed, [["dotted.txt"], ["twin.txt"]]);
 }

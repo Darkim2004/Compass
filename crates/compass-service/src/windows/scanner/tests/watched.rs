@@ -221,6 +221,26 @@ fn a_denied_path_below_a_folder_that_became_a_link_is_settled_unread() {
 }
 
 #[test]
+fn a_change_reported_in_a_folder_whose_name_ends_in_a_dot_is_read() {
+    use compass_windows::verbatim;
+
+    let temp = TempDir::new();
+    let (mut scanner, shared, _volume) = scanned_root(&temp);
+    let folder = scanner.units[0].roots[0].join("folder.");
+    let changed = [folder.join("inside.txt"), folder.join("dotted.txt.")];
+    std::fs::create_dir(verbatim(&folder)).unwrap();
+    for file in &changed {
+        std::fs::write(verbatim(file), "x").unwrap();
+    }
+
+    scanner.apply_watched(&changed);
+    assert_eq!(
+        found_complete(&shared, &["inside.txt", "dotted.txt."]),
+        [1, 1]
+    );
+}
+
+#[test]
 fn watched_changes_wait_while_the_drive_may_be_going_away() {
     let temp = TempDir::new();
     let (mut scanner, shared, volume) = scanned_root(&temp);
