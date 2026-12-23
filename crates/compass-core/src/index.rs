@@ -1,5 +1,4 @@
 use crate::matcher::stem_signature;
-use crate::postings::Postings;
 use crate::query::name_keys;
 use crate::{fold, fold_chars, fold_eq, Entry};
 use hashbrown::hash_map::DefaultHashBuilder;
@@ -9,9 +8,11 @@ use std::hash::{BuildHasher, Hasher};
 
 mod census;
 mod files;
+mod lists;
 mod search;
 
 pub use census::Census;
+use lists::PostingLists;
 
 const NONE: u32 = u32::MAX;
 const UNKNOWN_CELL: u32 = u32::MAX;
@@ -175,7 +176,7 @@ pub struct SearchIndex {
     odd_names: HashMap<u32, Box<str>>,
     children: HashTable<u32>,
     hasher: DefaultHashBuilder,
-    trigrams: HashMap<u64, Postings>,
+    trigrams: PostingLists,
     live: usize,
     garbage: usize,
     name_garbage: usize,
@@ -349,7 +350,7 @@ impl SearchIndex {
         let folded = fold(self.entry_name(id));
         self.signatures.push(stem_signature(&folded));
         for gram in name_keys(&folded) {
-            self.trigrams.entry(gram).or_default().push(id);
+            self.trigrams.push(gram, id);
         }
     }
 
@@ -401,9 +402,6 @@ impl SearchIndex {
         self.names.shrink_to_fit();
         self.odd_names.shrink_to_fit();
         self.trigrams.shrink_to_fit();
-        for postings in self.trigrams.values_mut() {
-            postings.shrink_to_fit();
-        }
         let (nodes, names, hasher) = (&self.nodes, &self.names, &self.hasher);
         self.children
             .shrink_to_fit(|&id| node_hash(nodes, names, hasher, id));
@@ -438,15 +436,15 @@ impl SearchIndex {
                 .iter()
                 .map(|volume| table_bytes(volume.ids.capacity(), size_of::<u32>()))
                 .sum(),
-            trigrams: table_bytes(self.trigrams.capacity(), size_of::<(u64, Postings)>()),
+            trigrams: self.trigrams.allocated_bytes(),
             trigram_count: self.trigrams.len(),
-            allocations: 6
+            allocations: 7
                 + usize::from(self.wide.capacity() > 0)
                 + self.odd_names.len()
                 + self.volumes.len(),
             ..MemoryReport::default()
         };
-        for postings in self.trigrams.values() {
+        for (_, postings) in self.trigrams.iter() {
             report.trigrams += postings.heap_bytes();
             report.trigram_postings += postings.len();
             report.allocations += usize::from(postings.heap_bytes() > 0);
@@ -925,10 +923,8 @@ impl SearchIndex {
                 }
             })
             .collect();
-        self.trigrams.retain(|_, postings| {
-            postings.renumber(|old| Some(slot_ids[old as usize]).filter(|&id| id != NONE));
-            postings.len() > 0
-        });
+        self.trigrams
+            .renumber(|old| Some(slot_ids[old as usize]).filter(|&id| id != NONE));
     }
 }
 

@@ -538,11 +538,11 @@ impl SearchIndex {
     }
 
     fn listed_len(&self, key: u64) -> usize {
-        self.trigrams.get(&key).map_or(0, Postings::len)
+        self.trigrams.get(key).map_or(0, Postings::len)
     }
 
     fn listed(&self, key: u64) -> Vec<u32> {
-        self.trigrams.get(&key).map_or_else(Vec::new, Postings::ids)
+        self.trigrams.get(key).map_or_else(Vec::new, Postings::ids)
     }
 
     fn required_candidates(&self, required: &Required) -> Option<Vec<u32>> {
@@ -552,7 +552,7 @@ impl SearchIndex {
         } else {
             let mut lists = Vec::with_capacity(keys);
             for key in required.keys() {
-                match self.trigrams.get(key) {
+                match self.trigrams.get(*key) {
                     Some(list) => lists.push(list),
                     None => return Some(Vec::new()),
                 }
@@ -596,7 +596,7 @@ impl SearchIndex {
         }
         let mut shared = vec![0u8; self.slots.len()];
         for gram in &grams {
-            if let Some(postings) = self.trigrams.get(gram) {
+            if let Some(postings) = self.trigrams.get(*gram) {
                 postings.iter().for_each(|id| {
                     let count = &mut shared[id as usize];
                     *count = count.saturating_add(1);

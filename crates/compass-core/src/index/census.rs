@@ -1,6 +1,6 @@
 use super::{node_name, table_bytes, Node, SearchIndex, Slot, Wide, DEAD, NONE};
 use crate::fold;
-use crate::postings::{Layout, Postings};
+use crate::postings::Layout;
 use crate::query::name_keys;
 use std::collections::HashSet;
 use std::fmt;
@@ -151,8 +151,8 @@ impl SearchIndex {
     }
 
     fn count_postings(&self, census: &mut Census, allocated: usize) {
-        let mut occupied = self.trigrams.len() * size_of::<(u64, Postings)>();
-        for postings in self.trigrams.values() {
+        let mut occupied = self.trigrams.used_bytes();
+        for (_, postings) in self.trigrams.iter() {
             let bytes = postings.used_bytes();
             occupied += bytes;
             let lists = &mut census.lengths[length_bucket(postings.len())];
