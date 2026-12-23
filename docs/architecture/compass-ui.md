@@ -722,7 +722,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
   [the search flow](ui.md#the-search-flow) gives the curves, the recovery
   through `also` and why the top `limit` stays exact). An app is scored as a shortcut named after it in the
   public Start Menu (`Programs\<name>.lnk`, then each of its `keys`, then
-  each word of its name), so it earns the application and Start Menu
+  each word of its name; the name and keys also as abbreviations,
+  `score_initials`, keeping the better score), so it earns the application and Start Menu
   bonuses on the index's scale. The `.lnk` is part of the scored name, so
   with several words `firefox lnk` finds a catalog-only Firefox; this is
   inherited from single-word scoring and pinned by a test.

@@ -314,6 +314,16 @@ User decisions (2026-11-24):
   destroyed. Sizes are shared by `layout.rs`, `theme.css` and `App.tsx`.
 - Catalog identity is an AUMID or a target plus arguments, never a name; a
   file row is dropped only when it verifiably is an app shown.
+- Initials (issue #191, user decisions 2026-12-23): a catalog app, never a
+  file, also matches a query that starts two or more words of one of its
+  names, in order (`vsc`, `gc`), words skipped or continued (`vscode`), unless
+  that name holds the query as typed. Initials alone rank below names equal to
+  the query and apps starting with it, above files starting with it; a
+  continued word ranks above files named exactly the query, below an app so
+  named, and so above apps that only start with it (for ordinary files and
+  catalog apps; an unlisted Start menu shortcut can fall on either side).
+  Weights are in `rank.rs`; the service, the index and the CLI do not know
+  initials.
 - Flags typed in the bar are read only by `query_syntax.rs` (its `FLAGS`
   table); the page never tokenizes, it chips what the parse returns and
   searches when the parse's key changes. User decisions (2026-11-19): `:in`
