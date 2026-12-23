@@ -260,16 +260,25 @@ pub fn merge(
 
     let mut apps: HashMap<usize, i32> = HashMap::new();
     for (index, app) in catalog.apps.iter().enumerate() {
-        let score_name = |name: &str| {
+        let shortcut = |name: &str| {
             let name = format!("{}.lnk", name.replace(['\\', '/'], " "));
-            scorer.score(&format!("{START_MENU}\\{name}"), &name, false, 0, None)
+            (format!("{START_MENU}\\{name}"), name)
         };
-        let names = std::iter::once(&app.name).chain(&app.keys);
-        let score = names
+        let score_name = |name: &str| {
+            let (path, name) = shortcut(name);
+            scorer.score(&path, &name, false, 0, None)
+        };
+        let score_initials = |name: &str| {
+            let (path, name) = shortcut(name);
+            scorer.score_initials(&path, &name)
+        };
+        let names = || std::iter::once(&app.name).chain(&app.keys);
+        let matched = names()
             .filter_map(|name| score_name(name))
             .max()
             .or_else(|| words(&app.name).filter_map(score_name).max());
-        if let Some(score) = score {
+        let initials = names().filter_map(|name| score_initials(name)).max();
+        if let Some(score) = matched.max(initials) {
             apps.insert(index, score);
         }
     }
