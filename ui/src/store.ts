@@ -384,6 +384,13 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
       .then((snapshot) => dispatchSettings({ type: 'keys', snapshot }))
       .catch(api.warnOnce)
     api.appearance().then(applyNewer).catch(api.warnOnce)
+    // A launcher started hidden gets no event to say so.
+    api
+      .windowVisible()
+      .then((visible) => {
+        if (!visible && state.session === 0) dispatch({ type: 'hidden' })
+      })
+      .catch(api.warnOnce)
   })
   syncView()
   return detach
