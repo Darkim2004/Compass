@@ -1210,3 +1210,47 @@ fn live_options_count_a_generation_only_for_a_change() {
         )
     );
 }
+
+#[test]
+fn an_app_is_found_by_its_initials_and_by_continued_words() {
+    let catalog = Catalog::new(
+        vec![
+            app("Visual Studio Code", "Microsoft.VisualStudioCode", &[], &[]),
+            app("VSCode Tools", "Tools", &[], &[]),
+            app("Google Chrome", "Chrome", &[], &[]),
+        ],
+        Vec::new(),
+    );
+    let shown = |query: &str, paths: &[&str]| -> Vec<String> {
+        merge(
+            service(query, paths),
+            Vec::new(),
+            &catalog,
+            &[],
+            &scorer(query),
+            &Lifts::default(),
+            50,
+        )
+        .into_iter()
+        .map(|row| if row.app { row.name } else { row.path })
+        .collect()
+    };
+    assert_eq!(
+        shown("vsc", &["C:\\a\\vscode.svg", "C:\\a\\vsc"]),
+        [
+            "C:\\a\\vsc",
+            "VSCode Tools",
+            "Visual Studio Code",
+            "C:\\a\\vscode.svg"
+        ]
+    );
+    assert_eq!(
+        shown("vscode", &["C:\\a\\vscode.svg"]),
+        ["Visual Studio Code", "C:\\a\\vscode.svg", "VSCode Tools"]
+    );
+    assert_eq!(
+        shown("gc", &["C:\\a\\gc.py", "C:\\a\\gcc.exe"]),
+        ["C:\\a\\gc.py", "Google Chrome", "C:\\a\\gcc.exe"]
+    );
+    assert!(shown("vsc :exact", &[]).is_empty());
+}
