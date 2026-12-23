@@ -236,7 +236,10 @@ unfit to resume from.
 **Concurrency** ([§6](docs/ARCHITECTURE.md#6-threads-and-locking)). Lock
 `State`, then the index (`IndexCell`), never the reverse. Build large
 structures outside locks; never touch the file system while holding the
-index lock. Long work checks the stop flag.
+index lock. Long work checks the stop flag. A long ranked walk is split over
+helper threads (issue #186, user decisions 2026-12-23): threads that last one
+walk, no resident pool, at most three shared by all searches; a search that
+finds none free goes on alone and never waits, and the results stay exact.
 
 **IPC and privileges** ([§7](docs/ARCHITECTURE.md#7-security-model)).
 - Every local account may search all indexed names and metadata (user

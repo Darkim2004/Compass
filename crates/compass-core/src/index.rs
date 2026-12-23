@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 
 mod census;
+mod crew;
 mod files;
 mod lists;
 mod search;

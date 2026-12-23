@@ -175,6 +175,7 @@ pub(crate) struct Ranking<'q> {
     capacity: usize,
     now: i64,
     best: BinaryHeap<Reverse<Candidate>>,
+    floor: Option<i32>,
     walked: Option<(u32, Ancestry)>,
     scratch: WordsScratch,
 }
@@ -197,26 +198,45 @@ impl<'q> Ranking<'q> {
             capacity: limit.unwrap_or(usize::MAX),
             now,
             best: BinaryHeap::new(),
+            floor: None,
             walked: None,
             scratch: WordsScratch::default(),
         }
     }
 
-    fn floor(&self) -> Option<i32> {
-        (self.best.len() >= self.capacity)
-            .then(|| self.best.peek().map(|worst| worst.0.score))
-            .flatten()
+    pub(crate) fn helper(&self) -> Self {
+        Self {
+            best: BinaryHeap::new(),
+            walked: None,
+            scratch: WordsScratch::default(),
+            ..*self
+        }
+    }
+
+    pub(crate) fn absorb(&mut self, mut helper: Self) {
+        self.best.append(&mut helper.best);
+        while self.best.len() > self.capacity {
+            self.best.pop();
+        }
+        self.raise_floor();
+    }
+
+    fn raise_floor(&mut self) {
+        if self.best.len() >= self.capacity {
+            let worst = self.best.peek().map(|worst| worst.0.score);
+            self.floor = self.floor.max(worst);
+        }
     }
 
     pub(crate) fn settled_above(&self, bound: i32) -> bool {
-        self.floor().is_some_and(|floor| floor > bound)
+        self.floor.is_some_and(|floor| floor > bound)
     }
 
     pub(crate) fn typos_can_enter(&self) -> bool {
         self.capacity > 0
             && self
                 .typo_bound
-                .is_some_and(|bound| self.floor().is_none_or(|floor| bound >= floor))
+                .is_some_and(|bound| self.floor.is_none_or(|floor| bound >= floor))
     }
 
     pub(crate) fn offer<'n, A>(&mut self, found: Match<'_>, ancestors: impl FnOnce() -> A)
@@ -239,7 +259,7 @@ impl<'q> Ranking<'q> {
             adjustment -= HIDDEN_OR_SYSTEM_PENALTY;
         }
         let hope = if application { START_MENU_BONUS } else { 0 };
-        let floor = self.floor();
+        let floor = self.floor;
         let score = match (self.literal, self.words) {
             (Some((query, case_sensitive)), _) => {
                 let needed = floor.map(|floor| floor - adjustment - hope);
@@ -305,6 +325,7 @@ impl<'q> Ranking<'q> {
                 *worst = Reverse(candidate);
             }
         }
+        self.raise_floor();
     }
 
     pub(crate) fn finish(self, mut entry: impl FnMut(u32) -> Entry) -> Vec<Entry> {

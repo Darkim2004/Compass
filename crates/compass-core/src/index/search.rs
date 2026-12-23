@@ -1,3 +1,4 @@
+use super::crew::Crew;
 use super::{Cell, SearchIndex, Wide, DIRECTORY, NONE};
 use crate::filter::{AttributeFilter, DateFilter, NumericFilter};
 use crate::matcher::{extension_of, NameMatcher, Required, StemFilter, Words};
@@ -12,6 +13,10 @@ use crate::{
 };
 use anyhow::Result;
 use std::collections::HashSet;
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Instant;
 
 const ENOUGH_CANDIDATES: usize = 32;
 
@@ -60,6 +65,36 @@ struct Tiers<'c> {
     rest_stems: Option<StemFilter>,
 }
 
+#[derive(Clone, Copy)]
+enum Ids<'c> {
+    All(u32),
+    Listed(&'c [u32]),
+}
+
+impl<'c> Ids<'c> {
+    fn of(index: &SearchIndex, list: Option<&'c [u32]>) -> Self {
+        list.map_or(Self::All(index.slots.len() as u32), Self::Listed)
+    }
+
+    fn len(self) -> usize {
+        match self {
+            Self::All(count) => count as usize,
+            Self::Listed(list) => list.len(),
+        }
+    }
+}
+
+struct Rest<'c> {
+    first: &'c [u32],
+    settled: &'c Settled,
+    stems: Option<&'c StemFilter>,
+}
+
+struct Walk<'c> {
+    ids: Ids<'c>,
+    rest: Option<Rest<'c>>,
+}
+
 struct Pass<'i, 'q> {
     index: &'i SearchIndex,
     filters: &'q Filters<'q>,
@@ -68,9 +103,108 @@ struct Pass<'i, 'q> {
     matched: Vec<(u32, usize)>,
     stop_at: Option<usize>,
     scratch: Scratch,
+    crew: &'q Crew<'q>,
+    started: Instant,
 }
 
 impl Pass<'_, '_> {
+    fn helper(&self) -> Self {
+        Self {
+            ranking: self.ranking.as_ref().map(Ranking::helper),
+            matched: Vec::new(),
+            scratch: Scratch::default(),
+            ..*self
+        }
+    }
+
+    fn settled(&self, settled: &Settled) -> bool {
+        self.ranking
+            .as_ref()
+            .is_some_and(|ranking| settled.holds(ranking))
+    }
+
+    fn run(&mut self, walk: &Walk<'_>) {
+        let count = walk.ids.len();
+        if self.crew.is_empty() || self.ranking.is_none() {
+            return self.part(walk, 0..count);
+        }
+        let mut at = 0;
+        while at < count {
+            if walk
+                .rest
+                .as_ref()
+                .is_some_and(|rest| self.settled(rest.settled))
+            {
+                return;
+            }
+            if count - at >= self.crew.least_left && self.started.elapsed() >= self.crew.patience {
+                let hired = self.crew.hire();
+                if hired.count > 0 {
+                    return self.split(walk, at..count, hired.count);
+                }
+            }
+            let end = (at + self.crew.block).min(count);
+            self.part(walk, at..end);
+            at = end;
+        }
+    }
+
+    fn split(&mut self, walk: &Walk<'_>, left: Range<usize>, helpers: usize) {
+        let block = self.crew.block;
+        let next = AtomicUsize::new(left.start);
+        let work = |pass: &mut Self| loop {
+            let start = next.fetch_add(block, Ordering::Relaxed);
+            if start >= left.end {
+                break;
+            }
+            pass.part(walk, start..(start + block).min(left.end));
+        };
+        let work = &work;
+        thread::scope(|scope| {
+            // A helper that cannot start leaves its blocks to the others.
+            let helpers: Vec<_> = (0..helpers)
+                .filter_map(|_| {
+                    let mut helper = self.helper();
+                    thread::Builder::new()
+                        .name("compass-search".into())
+                        .spawn_scoped(scope, move || {
+                            work(&mut helper);
+                            helper.ranking
+                        })
+                        .ok()
+                })
+                .collect();
+            work(self);
+            for helper in helpers {
+                let helped = helper
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                if let (Some(ranking), Some(helped)) = (&mut self.ranking, helped) {
+                    ranking.absorb(helped);
+                }
+            }
+        });
+    }
+
+    fn part(&mut self, walk: &Walk<'_>, range: Range<usize>) {
+        match walk.ids {
+            Ids::All(_) => self.part_of(range.start as u32..range.end as u32, walk),
+            Ids::Listed(list) => self.part_of(list[range].iter().copied(), walk),
+        }
+    }
+
+    fn part_of(&mut self, ids: impl Iterator<Item = u32> + Clone, walk: &Walk<'_>) {
+        let Some(rest) = &walk.rest else {
+            return self.walk(ids);
+        };
+        let Some(lowest) = ids.clone().next() else {
+            return;
+        };
+        let passed = rest.first.partition_point(|&id| id < lowest);
+        let ids = without(ids, &rest.first[passed..]);
+        self.walk_rest(ids, rest.settled, rest.stems);
+    }
+
     fn walk(&mut self, ids: impl Iterator<Item = u32>) {
         for id in ids {
             if self
@@ -90,11 +224,7 @@ impl Pass<'_, '_> {
         stems: Option<&StemFilter>,
     ) {
         for id in ids {
-            if self
-                .ranking
-                .as_ref()
-                .is_some_and(|ranking| settled.holds(ranking))
-            {
+            if self.settled(settled) {
                 break;
             }
             let signature = || self.index.signatures[id as usize];
@@ -127,14 +257,14 @@ impl SearchIndex {
     }
 
     pub fn find(&self, request: &SearchRequest) -> Result<Found> {
-        self.find_at(request, unix_now())
+        self.find_at(request, unix_now(), Crew::of_machine())
     }
 
     pub(crate) fn search_at(&self, request: &SearchRequest, now: i64) -> Result<Vec<Entry>> {
-        Ok(self.find_at(request, now)?.entries)
+        Ok(self.find_at(request, now, Crew::of_machine())?.entries)
     }
 
-    fn find_at(&self, request: &SearchRequest, now: i64) -> Result<Found> {
+    fn find_at(&self, request: &SearchRequest, now: i64, crew: &Crew<'_>) -> Result<Found> {
         validate_query(request)?;
         let mut filters = self.filters(request)?;
         let (matcher, required) = NameMatcher::compile(request)?;
@@ -146,7 +276,7 @@ impl SearchIndex {
         }
         filters.stems = matcher.as_fuzzy().and_then(|fuzzy| fuzzy.stem_filter());
         let also = self.admit(&request.also, &filters, &matcher);
-        let entries = self.ranked_or_matched(request, &filters, &matcher, &required, now);
+        let entries = self.ranked_or_matched(request, &filters, &matcher, &required, now, crew);
         Ok(Found { entries, also })
     }
 
@@ -173,6 +303,7 @@ impl SearchIndex {
         matcher: &NameMatcher,
         required: &Required,
         now: i64,
+        crew: &Crew<'_>,
     ) -> Vec<Entry> {
         let near = matcher
             .as_fuzzy()
@@ -216,6 +347,8 @@ impl SearchIndex {
                 request.limit
             },
             scratch: Scratch::default(),
+            crew,
+            started: Instant::now(),
         };
         let tiers = if request.rank {
             self.tiers(
@@ -230,8 +363,10 @@ impl SearchIndex {
         };
         match (tiers, &candidates) {
             (Some(tiers), _) => self.walk_tiers(&mut pass, tiers),
-            (None, Some(list)) => pass.walk(list.iter().copied()),
-            (None, None) => pass.walk(0..self.slots.len() as u32),
+            (None, list) => pass.run(&Walk {
+                ids: Ids::of(self, list.as_deref()),
+                rest: None,
+            }),
         }
 
         let Pass {
@@ -511,26 +646,21 @@ impl SearchIndex {
     }
 
     fn walk_tiers(&self, pass: &mut Pass<'_, '_>, tiers: Tiers<'_>) {
-        pass.walk(tiers.first.iter().copied());
-        if pass
-            .ranking
-            .as_ref()
-            .is_some_and(|ranking| tiers.settled.holds(ranking))
-        {
+        pass.run(&Walk {
+            ids: Ids::Listed(&tiers.first),
+            rest: None,
+        });
+        if pass.settled(&tiers.settled) {
             return;
         }
-        let first = &tiers.first;
-        let stems = tiers.rest_stems.as_ref();
-        match tiers.rest {
-            Some(rest) => {
-                pass.walk_rest(without(rest.iter().copied(), first), &tiers.settled, stems)
-            }
-            None => pass.walk_rest(
-                without(0..self.slots.len() as u32, first),
-                &tiers.settled,
-                stems,
-            ),
-        }
+        pass.run(&Walk {
+            ids: Ids::of(self, tiers.rest),
+            rest: Some(Rest {
+                first: &tiers.first,
+                settled: &tiers.settled,
+                stems: tiers.rest_stems.as_ref(),
+            }),
+        });
     }
 
     fn worth_a_tier(&self, length: usize) -> bool {

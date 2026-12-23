@@ -1,6 +1,8 @@
+use crate::index::crew::Crew;
 use crate::index::tests::record;
 use crate::index::{SearchIndex, NONE};
 use crate::{fold, Entry, Found, SearchRequest};
+use std::sync::atomic::AtomicUsize;
 
 #[test]
 fn under_follows_the_tree_and_case_sensitive_under_compares_text() {
@@ -576,7 +578,7 @@ fn admitted(
         also: probe.also.clone(),
         ..request
     };
-    let found = index.find_at(&request, NOW).unwrap();
+    let found = index.find_at(&request, NOW, Crew::of_machine()).unwrap();
     assert!(found.entries.len() <= 1);
     let scorer = crate::Scorer::new(&request).unwrap();
     found
@@ -953,8 +955,40 @@ fn random_index(seed: u64) -> SearchIndex {
     index
 }
 
+fn searched_by(index: &SearchIndex, request: &SearchRequest, crew: &Crew<'_>) -> Vec<String> {
+    let found = index.find_at(request, NOW, crew).unwrap();
+    found.entries.into_iter().map(|entry| entry.path).collect()
+}
+
+#[test]
+fn a_search_goes_on_alone_when_every_helper_is_busy() {
+    let index = random_index(1);
+    let busy = AtomicUsize::new(0);
+    let crew = Crew::eager(&busy, 3);
+    let request = SearchRequest {
+        fuzzy: true,
+        rank: true,
+        ..several_words("repotr q3", Some(10))
+    };
+    let expected = searched_by(&index, &request, &crew);
+    assert!(!expected.is_empty());
+    let hired = crew.hire();
+    assert_eq!(hired.count, 3);
+    assert_eq!(searched_by(&index, &request, &crew), expected);
+}
+
 #[test]
 fn results_equal_an_exhaustive_walk_of_every_record() {
+    std::thread::scope(|scope| {
+        for (seed, helpers) in [(1, 3), (2, 1), (3, 3), (4, 2)] {
+            scope.spawn(move || equal_an_exhaustive_walk(seed, helpers));
+        }
+    });
+}
+
+fn equal_an_exhaustive_walk(seed: u64, helpers: usize) {
+    let busy = AtomicUsize::new(0);
+    let crew = Crew::eager(&busy, helpers);
     let literals = [
         "a",
         "e",
@@ -1009,71 +1043,75 @@ fn results_equal_an_exhaustive_walk_of_every_record() {
         "*.{exe,lnk}",
         "?",
     ];
-    for seed in 1..=4u64 {
-        let index = random_index(seed);
-        let probe = Probe::new(&index);
-        let mut checked = 0;
-        for (query, glob) in literals
-            .iter()
-            .map(|query| (*query, false))
-            .chain(globs.iter().map(|query| (*query, true)))
+    let index = random_index(seed);
+    let probe = Probe::new(&index);
+    let mut checked = 0;
+    for (query, glob) in literals
+        .iter()
+        .map(|query| (*query, false))
+        .chain(globs.iter().map(|query| (*query, true)))
+    {
+        let several = query.split_whitespace().count() > 1;
+        for (case_sensitive, multi_word) in
+            [(false, false), (true, false), (false, true), (true, true)]
         {
-            let several = query.split_whitespace().count() > 1;
-            for (case_sensitive, multi_word) in
-                [(false, false), (true, false), (false, true), (true, true)]
-            {
-                for (fuzzy, rank) in [(false, true), (true, true), (false, false)] {
-                    if fuzzy && (glob || query.is_empty()) {
-                        continue;
-                    }
-                    for kind in ["any", "file", "dir"] {
-                        for extensions in [vec![], vec!["exe".to_owned()]] {
-                            let mut request = SearchRequest {
-                                query: Some(query.into()),
-                                case_sensitive,
-                                fuzzy,
-                                rank,
-                                kind: kind.into(),
-                                extensions,
-                                limit: None,
-                                multi_word,
-                                ..Default::default()
+            for (fuzzy, rank) in [(false, true), (true, true), (false, false)] {
+                if fuzzy && (glob || query.is_empty()) {
+                    continue;
+                }
+                for kind in ["any", "file", "dir"] {
+                    for extensions in [vec![], vec!["exe".to_owned()]] {
+                        let mut request = SearchRequest {
+                            query: Some(query.into()),
+                            case_sensitive,
+                            fuzzy,
+                            rank,
+                            kind: kind.into(),
+                            extensions,
+                            limit: None,
+                            multi_word,
+                            ..Default::default()
+                        };
+                        if multi_word && !several {
+                            let alone = SearchRequest {
+                                multi_word: false,
+                                ..request.clone()
                             };
-                            if multi_word && !several {
-                                let alone = SearchRequest {
-                                    multi_word: false,
-                                    ..request.clone()
-                                };
-                                assert_eq!(
-                                    searched(&index, &request),
-                                    searched(&index, &alone),
-                                    "seed {seed}, {request:?}"
-                                );
-                                continue;
-                            }
-                            let all = every_match(&index, &request);
-                            for limit in
-                                [Some(0), Some(1), Some(2), Some(3), Some(10), Some(50), None]
-                            {
-                                request.limit = limit;
-                                let expected = &all[..limit.unwrap_or(all.len()).min(all.len())];
-                                assert_eq!(
-                                    searched(&index, &request),
-                                    expected,
-                                    "seed {seed}, {request:?}"
-                                );
-                                checked += 1;
-                            }
                             assert_eq!(
-                                admitted(&index, request.clone(), &probe),
-                                probe.expected(&all),
+                                searched(&index, &request),
+                                searched(&index, &alone),
                                 "seed {seed}, {request:?}"
                             );
+                            continue;
                         }
+                        let all = every_match(&index, &request);
+                        for limit in [Some(0), Some(1), Some(2), Some(3), Some(10), Some(50), None]
+                        {
+                            request.limit = limit;
+                            let expected = &all[..limit.unwrap_or(all.len()).min(all.len())];
+                            assert_eq!(
+                                searched(&index, &request),
+                                expected,
+                                "seed {seed}, {request:?}"
+                            );
+                            if rank {
+                                assert_eq!(
+                                    searched_by(&index, &request, &crew),
+                                    expected,
+                                    "split, seed {seed}, {request:?}"
+                                );
+                            }
+                            checked += 1;
+                        }
+                        assert_eq!(
+                            admitted(&index, request.clone(), &probe),
+                            probe.expected(&all),
+                            "seed {seed}, {request:?}"
+                        );
                     }
                 }
             }
         }
-        assert!(checked > 1000);
     }
+    assert!(checked > 1000);
 }
