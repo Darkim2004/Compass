@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "compass-cli"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "compass-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "compass-log"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "chrono",
  "compass-core",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "compass-service"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "compass-core",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "compass-ui"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "compass-windows"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "compass-core",
