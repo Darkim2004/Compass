@@ -400,7 +400,7 @@ a small store runs what it asks for, and the components only draw.
     theme pill's intermediate frames, and that a hand edit of the file
     applies with Settings closed (the search shown) and not while it is open.
   - `scripts/window/festive.mjs [shots folder]` checks the Christmas look
-    (issue #204) in the real window; it needs a launcher started with
+    (issues #204, #248) in the real window; it needs a launcher started with
     `COMPASS_UI_TODAY` inside the season ([the development
     guide](../../DEVELOPMENT.md#checking-the-real-window-without-keystrokes)).
   - `scripts/window/index-status.mjs` checks the Index status page (issue
@@ -409,7 +409,12 @@ a small store runs what it asks for, and the components only draw.
 - `store.ts` holds both states, runs the effects of both machines through
   `api.ts` and owns the retry timer (armed with `retryDelay`, 1 to 30 s), the
   settle timer (armed once per parse that leaves a draft with a problem) and
-  the gate timer (one per show). The window's view is decided in one place,
+  the gate timer (one per show). The state starts as a shown window, and a
+  launcher started with `--hidden` gets no event to say otherwise, so
+  `connect` asks once whether the window is visible and, if it is not and no
+  `shown` has arrived (`session` is still 0), dispatches `hidden`; without it
+  the Christmas lights and snow ran from login until the first show. The
+  window's view is decided in one place,
   `windowView()`: `settings` while the settings view is open, otherwise
   the search's `viewOf`. The settings commands that change something
   (`settings_open`, `_edit`, `_commit`, `_close`, `_record`, `_taken`,
@@ -493,8 +498,8 @@ a small store runs what it asks for, and the components only draw.
   a slot holding the `SearchBar` or, while the settings view is open
   (`isOpen`), the `SettingsHeader`, then `Logo` (always at the same child
   index, so its node is kept) and, after it, the Christmas decorations of
-  the slot (`Festive.tsx`, below: `BarSnow` and `Lights` before the bar,
-  `LogoSnow` after the mark, each a sibling that leaves the nodes of the
+  the slot (`Festive.tsx`, below: `Snow` and `Lights` before the bar,
+  `Hat` after the mark, each a sibling that leaves the nodes of the
   bar and of `Logo` as they are), then the body: `SettingsBody` or the search's
   results or alert. How those enter is one state, `arrival`, written by
   whichever happened last: the search's view changing (`come-back` when a view
@@ -553,24 +558,40 @@ a small store runs what it asks for, and the components only draw.
   `SettingsHeader` leave for it, so their layouts are as they were with the
   icon inside them. `App` draws `Logo` once, after the bar's slot whichever
   bar is in it, so React keeps its node when the view changes.
-  `Festive.tsx` (issue #204) draws the Christmas look, all of it
+  `Festive.tsx` (issues #204 and #248) draws the Christmas look, all of it
   `aria-hidden`, `pointer-events-none` and absolutely placed, so no shared
   size changes and the bar's and the footer's layouts are as they were:
-  `Lights`, a wire with three swags and nine bulbs at the top right of the
-  slot; `LogoSnow`, a snow cap over the mark's rim, a sibling of `Logo`;
-  `BarSnow`, an 8 px drift along the slot's bottom edge, shown only in the bar view
-  with Settings closed and fading in 150 ms as the results go and come
-  (`bar-snow`); `FooterSnow`, a 6 px drift along the footer's bottom edge;
-  and `Snowman`, 24 by 30 px, in the footer's spacer (`snowman-room`, a
-  container), hidden by an `@container (width < 32px)` rule so that it never
-  takes the room of the buttons and keys. The bar snow, the footer's snow and
-  the snowman belong to the bar and results views; the lights and the mark's
-  snow are in the slot, so Settings and the fatal screen keep them. `Lights`
-  is keyed by the search state's `session`, so each show mounts it anew and
-  plays the bulbs once: `data-play` for its first 700 ms (`LIGHTS_MS`) runs
-  `bulb-on` and `glow-on`, 200 ms per bulb, 50 ms apart (about 600 ms in
-  all), and the resting style is lit. `data-off` (the window is hidden) holds
-  the bulbs dim, so the next show does not begin from a lit frame.
+  `Lights`, a wire with three swags and twelve bulbs at the top right of the
+  slot; `Snow`, 28 flakes falling over the slot; `Hat`, a Santa hat on the
+  mark's rim, a sibling of `Logo`; and `Snowman`, 24 by 30 px, in the footer's
+  spacer (`snowman-room`, a container), hidden by an
+  `@container (width < 32px)` rule so that it never takes the room of the
+  buttons and keys. The lights and the hat are in the slot, so Settings and
+  the fatal screen keep them. The bar and Logo come after the lights and the
+  snow in the slot, so text and chips paint over both.
+  The hat and the snowman are still drawings, shown by CSS. The lights and
+  the snow run things, so `App` mounts them only while the applied
+  snapshot's season is Christmas and forced colors are off: the rest of the
+  year, or with the switch off, there are no timers or listeners at all.
+  - `Snow` is mounted while the window is shown on the bare bar with an empty
+    box (no text and no chips), outside Settings and without reduced motion.
+    When that ends it fades out in 200 ms and unmounts (`SNOW_FADE_MS`), so
+    no flake animates behind results. The flakes are CSS animations of
+    `translate` and `opacity` only (`flake-fall`, `flake-sway`, and `spin` for
+    the crystals), with random sizes and timings drawn at each mount and
+    negative delays, so the bar starts already snowed on.
+  - `Lights` renders the bulbs once; `playLights` (`lightShow.ts`) drives
+    their opacity and rotation through the DOM, without React renders, while
+    the window is shown, and its cleanup cancels every timer, frame and
+    listener and leaves the bulbs dark, so the next show does not begin from
+    a lit frame. It is keyed by the search state's `session`, so each show
+    starts over: the bulbs come on 45 ms apart, then the patterns play, each
+    for 14 s (`CYCLE` and `PATTERN_MS` in `festive.ts`, with the geometry and
+    the swing). With reduced motion the bulbs are only set lit.
+  - The pointer is read from `window` (the lights take no pointer events): a
+    bulb within 13 px flares and is pushed, its two neighbours on each side
+    follow 70 ms apart, and a damped swing runs on animation frames only
+    until every bulb is at rest and cold.
   `SearchBar` is the 56 px bar: the place for the mark, the chips, and the input. The
   chips are a row of their own before the input, because spans drawn over an
   input lose the caret's place once they have padding: each is a 28 px
@@ -896,11 +917,13 @@ a small store runs what it asks for, and the components only draw.
   `--wire`, the four bulb colours `--bulb-red`, `--bulb-gold`, `--bulb-green`
   and `--bulb-blue`, and `--twig`, set for light and dark in the same four
   blocks, and `--coal`, `--carrot` and `--scarf` once, since the snowman's
-  hat, nose and scarf are the same in both. `.festive` is `display: none`
-  unless `:root[data-season="christmas"]`. The lights (`.festive-lights`) use
-  `visibility` instead: displaying them again would restart the bulbs, so
-  turning the switch on, or leaving high contrast, in the middle of a show
-  shows them lit. Under `forced-colors: active` every decoration is hidden.
+  hat, nose and scarf are the same in both. The bulbs and the falling snow
+  added `--flake` (blue-grey on the light surface, where white would vanish),
+  `--hat-edge` (an outline for the hat's white on the light surface),
+  `--bulb-glow` and `--bulb-off` (the strength of the halo and of an unlit
+  bulb). `.festive` is `display: none` unless
+  `:root[data-season="christmas"]`. Under `forced-colors: active` every
+  decoration is hidden.
 - Motion (issue #69) is CSS in `theme.css`, with transitions for state that
   can change back and keyframes only for content that appears once (and,
   below, for the update arrow's hop and the busy marks). What is
@@ -970,13 +993,13 @@ a small store runs what it asks for, and the components only draw.
     swap would otherwise land in the frame where the pill's `translate`
     changes and it would jump. The pill transitions only `translate`, so its
     colour still changes at once.
-  - The Christmas look (issue #204) follows the same rule: the lights
-    come on once each time the window is shown and then stay still (`bulb-on`
-    and `glow-on`, each bulb from dim to lit in 200 ms ease-out, 50 ms after
-    the one before, set by `--i`; keyframes, since they play once per show
-    and rest lit), and the snow only lies, with nothing falling. The bar's snow
-    fades over 150 ms, like the window, as the results come or go
-    (`.bar-snow`, a transition: it can change back).
+  - The Christmas look is the one exception to it, for a week a year and with
+    a switch (user decisions 2026-12-23, issue #248, replacing lights that
+    came on once and snow that only lay): the lights keep changing, slowly,
+    and snow falls, but only over an empty bar, so nothing falls while a
+    query is typed. The snow fades in over 500 ms (`fade-in`) and out over
+    200 ms; the lights cross-fade between levels with `opacity` transitions
+    (380 to 800 ms, set per pattern, 80 ms for a flare).
   - A busy button's `Spinner` is a 14 px ring turning once in 800 ms, linear
     (`spin`, an endless rotation: it shows that work is going on, not a
     state that changes back). A download's `ProgressBar` fills with the

@@ -320,19 +320,19 @@ update button sits beside it while an update is ready or available.
 ## Christmas look
 
 From 22 to 28 December, by your computer's date, the window wears a
-Christmas look: a string of lights at the top right corner, snow on the
-compass mark, and snow lying along the bottom edge of the bar. With results
-shown, the snow moves to the bottom edge of the window and a small snowman
-stands near the gear (it is left out when the buttons and keys leave it no
-room). Settings and the "Search unavailable" message keep the lights and the
-mark's snow.
+Christmas look: a string of lights at the top right corner, a Santa hat on the
+compass mark, and snow falling over the search bar while it is empty. With
+results shown, a small snowman stands near the gear (it is left out when the
+buttons and keys leave it no room). Settings and the "Search unavailable"
+message keep the lights and the hat.
 
-The lights come on once each time the window is shown, bulb after bulb, and
-then stay still; the snow only lies, nothing falls. With reduced motion the
-lights are simply lit, and in high contrast mode nothing is drawn. The look
-follows the date when the window is shown, not while it stays open. The
-**Seasonal decorations** switch under General turns it off (see
-[Settings](#settings)).
+The lights come on bulb after bulb each time the window is shown, then run
+through slow patterns. Move the pointer across them and the bulbs flare and
+swing. The snow stops as soon as you type and comes back when the box is empty
+again. With reduced motion the lights are simply lit and no snow falls, and in
+high contrast mode nothing is drawn. The look follows the date when the window
+is shown, not while it stays open. The **Seasonal decorations** switch under
+General turns it off (see [Settings](#settings)).
 
 ## Building and starting the launcher
 
