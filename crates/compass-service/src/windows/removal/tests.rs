@@ -2,6 +2,7 @@ use super::*;
 use crate::windows::test_support::TempDir;
 use notify::RecursiveMode;
 use std::sync::atomic::Ordering;
+use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
 fn armed(cell: &Arc<Cell>, generation: u64) -> Arc<Trouble> {
     assert_eq!(cell.begin_arm(generation), Arm::Ready);
@@ -11,7 +12,7 @@ fn armed(cell: &Arc<Cell>, generation: u64) -> Arc<Trouble> {
         .watch(cell.root(), RecursiveMode::Recursive)
         .expect("a watch");
     let trouble = Arc::new(Trouble::default());
-    assert!(cell.finish_arm(generation, watcher, Arc::clone(&trouble)));
+    assert!(cell.finish_arm(generation, watcher, None, Arc::clone(&trouble)));
     trouble
 }
 
@@ -93,8 +94,11 @@ fn a_removal_during_an_open_waits_for_the_late_watch_to_close() {
     }
     let mut watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap();
     watcher.watch(&root, RecursiveMode::Recursive).unwrap();
-    assert!(!cell.finish_arm(1, watcher, Arc::default()));
+    let pin = Pin::of(&root).unwrap();
+    let released = pin.released();
+    assert!(!cell.finish_arm(1, watcher, Some(pin), Arc::default()));
     callback.join().unwrap();
+    assert!(released.load(Ordering::SeqCst), "the late watch's pin");
     open_alone(&root).expect("closed before the callback returned");
     assert!(!cell.busy());
 }
@@ -124,7 +128,7 @@ fn a_close_that_hangs_ends_the_wait_at_the_deadline_and_fences_new_watches() {
     })
     .unwrap();
     watcher.watch(&root, RecursiveMode::Recursive).unwrap();
-    assert!(cell.finish_arm(1, watcher, Arc::default()));
+    assert!(cell.finish_arm(1, watcher, None, Arc::default()));
     std::fs::write(root.join("x.txt"), "x").unwrap();
     inside.recv_timeout(Duration::from_secs(10)).unwrap();
 
@@ -149,6 +153,42 @@ fn a_close_that_hangs_ends_the_wait_at_the_deadline_and_fences_new_watches() {
     }
     open_alone(&root).expect("no handle left open");
     assert_eq!(cell.begin_arm(2), Arm::Ready);
+}
+
+#[test]
+fn a_pin_is_let_go_with_its_watch_and_with_an_arm_that_fails() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let (sender, _signals) = mpsc::channel();
+    let cell = Cell::new(&root, sender);
+
+    let pin = Pin::of(&root).unwrap();
+    let released = pin.released();
+    assert_eq!(cell.begin_arm(1), Arm::Ready);
+    cell.abort_arm(1, Some(pin));
+    assert!(released.load(Ordering::SeqCst), "the arm failed");
+
+    let guard = Guard::new(&cell, 1).unwrap();
+    let pin = Pin::of(&root).unwrap();
+    let released = pin.released();
+    assert_eq!(cell.begin_arm(2), Arm::Ready);
+    let mut watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap();
+    watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+    assert!(cell.finish_arm(2, watcher, Some(pin), Arc::default()));
+    assert!(!released.load(Ordering::SeqCst));
+    guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
+    assert!(
+        released.load(Ordering::SeqCst),
+        "before the callback returned"
+    );
+}
+
+#[test]
+fn only_a_dismounted_volume_is_read_from_a_failed_query() {
+    let failed = |code: u32| dismounted(&std::io::Error::from_raw_os_error(code as i32));
+    assert!(failed(ERROR_NOT_READY) && failed(ERROR_FILE_INVALID));
+    assert!(!failed(ERROR_ACCESS_DENIED));
 }
 
 #[test]

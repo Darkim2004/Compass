@@ -59,6 +59,7 @@ pub(super) struct Rebuild<'a> {
     pub(super) missing_roots: bool,
     pub(super) confirmed: &'a dyn Fn(&Unit) -> bool,
     pub(super) fingerprint: &'a dyn Fn(&Unit) -> Option<Fingerprint>,
+    pub(super) verify: &'a dyn Fn(),
     pub(super) disturbed: &'a dyn Fn() -> Vec<(String, Condition)>,
     pub(super) admitted: &'a dyn Fn(&Unit) -> bool,
     pub(super) journal_maker: Option<JournalMaker<'a>>,
@@ -245,6 +246,7 @@ pub(super) fn scan_units(
         rescan_reason,
         awaiting,
         started,
+        verify: rebuild.verify,
         disturbed: rebuild.disturbed,
     };
     if let Some(prepared) = prepared {
@@ -280,6 +282,7 @@ struct Outcome<'a> {
     rescan_reason: Option<String>,
     awaiting: Vec<String>,
     started: Instant,
+    verify: &'a dyn Fn(),
     disturbed: &'a dyn Fn() -> Vec<(String, Condition)>,
 }
 
@@ -701,6 +704,7 @@ fn finish_scan(
         rescan_reason,
         awaiting,
         started,
+        verify,
         disturbed,
     } = outcome;
     let warning_count = seed
@@ -722,6 +726,8 @@ fn finish_scan(
     };
     let mut lost = 0;
     let mut indexed = 0;
+    // Outside the state's lock, since it reads the file system; what it finds, `disturbed` tells.
+    verify();
     if let Ok(mut state) = shared.write() {
         publish(&state);
         indexed = read_index(&seed.index).len();

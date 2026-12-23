@@ -725,7 +725,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `index.replaying` | info | A resumed index is catching up with the changes made since Compass last ran. |
 | `index.metadata_pending` | info | The names are searchable; their metadata is still being read by the running full scan (a scan of some volumes publishes nothing early). |
 | `watch.unavailable` | warning | A root that needs watching cannot be watched, so changes there are noticed only by the periodic scan. |
-| `watch.events_lost` | warning | A watched root's watch reported lost changes (an overflow) or ended (a read failed, or the watched folder was removed), before or during a walk of it (issue #99). Shown as soon as the scanner takes it in, even while the root's scan waits for a drive probe; cleared only by a walk made while one watch stayed whole and quiet throughout. A watch that cannot be armed again turns it into `watch.unavailable`. |
+| `watch.events_lost` | warning | A watched root's watch reported lost changes (an overflow) or ended (a read failed, or the watched folder was removed, renamed or moved, or its volume dismounted), before or during a walk of it (issues #99, #123). Shown as soon as the scanner takes it in, even while the root's scan waits for a drive probe; cleared only by a walk made while one watch stayed whole and quiet throughout. A watch that cannot be armed again turns it into `watch.unavailable`. |
 | `journal.unplaceable` | warning | Changed entries the journal reported could not be placed, so the index may be stale there; the next periodic scan reconciles them. Counts the entries. |
 | `journal.read_failed` | error | A change journal could not be read; the cursor is no longer valid and a scan of that volume follows, which clears the condition. |
 | `store.write_failed` | warning, then error | The index could not be saved (or the cache could not be loaded). A warning at the first failed write, retried on a back-off; an error when it has kept failing for 10 minutes with changes unsaved. Cleared when a save succeeds. Never makes the index incomplete ([§4.4](#44-persistence-failures)). |
@@ -760,7 +760,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `compass-pipe-client` (one per connection) | `pipe_server` | Reads one request, takes the state **read** lock, writes the reply. |
 | notify's internal thread | `WatchSet::new` | Sends `WatchSignal`s to the scanner through a channel. |
 | `compass-watch-close` (one per watch being closed) | `removal::Cell` | Closes a retired watch (notify's `unwatch`), then tells the root's cell; sends `WatchSignal::Idle`. |
-| The system's thread pool | `CM_Register_Notification` (`removal::Guard`) | Runs a guard's callback when its volume is about to be removed ([indexing](architecture/compass-service/indexing.md)): takes only its root's cell lock, closes handles, waits at most `RELEASE_WAIT` (but see [indexing](architecture/compass-service/indexing.md) when no closer thread can start); never the state's or the index's lock. |
+| The system's thread pool | `CM_Register_Notification` (`removal::Guard`) | Runs a guard's callback when its volume is about to be removed ([indexing](architecture/compass-service/indexing.md)): takes only its root's cell lock, closes handles and waits for the watch to close (how long, and what the wait does not bound: [drives](architecture/compass-service/drives.md)); never the state's or the index's lock. |
 | A scoped thread per NTFS volume, during a full scan | `seed_ntfs` | Reads the volume's linked names (`read_linked_names`, [§4.2](#42-full-scans)) and returns them to the scanner when it joins; takes no lock. |
 
 There are two locks. The state is one `RwLock<State>`. The search index inside
@@ -1005,6 +1005,13 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   start that is not a directory) is read by path, so a parent replaced by a
   link at that moment can give it the size and times of another file; no name
   is learnt that way (user decision 2026-12-21).
+- **Two watch failures are not reported by notify 9.0.0**: a read that fails
+  with access denied and is silently started again, and a read cancelled by
+  someone else, which leaves the watch dead until its drive goes or the
+  service restarts. The 15-minute walk still reads the folder. Both were
+  produced only by fault injection; a fix is proposed upstream in
+  [notify-rs/notify#1129](https://github.com/notify-rs/notify/pull/1129),
+  still open ([drives](architecture/compass-service/drives.md), issue #123).
 - **Path identity is case-folded** for every path, which is correct on
   Windows only.
 - **Names that are not valid Unicode are skipped** rather than stored

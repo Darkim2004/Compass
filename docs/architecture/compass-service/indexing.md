@@ -131,8 +131,9 @@ reads):
    scanned again and again. A share is on no letter, so no probe tells about
    it, and it is taken to be there. A departed or replaced one is taken out of
    them first: the volume that comes on its letter may be resumed.
-   Then it collects watcher paths and takes in what the watches reported
-   of themselves (`WatchSet::absorb`), asking a scan of the units whose
+   It then checks that every watch is still where it was armed
+   (`WatchSet::verify`, [drives](drives.md)), collects watcher paths and takes
+   in what the watches reported of themselves (`WatchSet::absorb`), asking a scan of the units whose
    unsettled roots are due (`WatchSet::due`), after the probe so that what
    a watch the probe dropped reported is ignored (`WatchSet::current`, and
    the record of a root that left goes with it): a removed volume's watch

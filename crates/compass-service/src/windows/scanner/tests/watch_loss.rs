@@ -411,3 +411,56 @@ fn a_root_watched_only_after_the_second_walk_is_walked_again() {
         .is_empty());
     assert_eq!(found_complete(&shared, &["late.txt"]), [1]);
 }
+
+fn replace_folder(root: &Path, away: &Path) {
+    std::fs::rename(root, away).unwrap();
+    std::fs::create_dir(root).unwrap();
+    std::fs::write(root.join("new.txt"), "x").unwrap();
+}
+
+#[test]
+fn a_drive_poll_notices_a_root_renamed_away() {
+    let temp = TempDir::new();
+    let (mut scanner, shared, volume) = scanned_root(&temp);
+    let root = scanner.units[0].roots[0].clone();
+    let key = scanner.units[0].key.clone();
+    replace_folder(&root, &temp.0.join("away"));
+
+    let polled = scanner.attached.observe(as_it_is(&volume));
+    let mut scan = None;
+    let (reasons, _) = scanner.take_in(Some(polled), &mut Vec::new(), &mut scan);
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert_eq!(scan, Some(Plan::Units(BTreeSet::from([key]))));
+    assert_eq!(
+        outstanding(&shared),
+        (vec![code::WATCH_EVENTS_LOST.to_owned()], false)
+    );
+
+    scanner.rebuild(scan.unwrap(), Vec::new(), None).unwrap();
+    assert_eq!(found_complete(&shared, &["here.txt", "new.txt"]), [0, 1]);
+}
+
+#[test]
+fn a_root_renamed_during_its_walk_is_never_published_complete() {
+    let temp = TempDir::new();
+    let (mut scanner, shared, _volume) = scanned_root(&temp);
+    let root = scanner.units[0].roots[0].clone();
+    let (from, away) = (root.clone(), temp.0.join("away"));
+    let published = Publications::default();
+    let notes = Arc::clone(&published);
+    let mut renamed = false;
+    scanner.watches.hook_with(move |stage, _, shared| {
+        if stage == Stage::Walking && !std::mem::replace(&mut renamed, true) {
+            replace_folder(&from, &away);
+        } else if stage == Stage::Published {
+            notes.lock().unwrap().push(outstanding(shared));
+        }
+    });
+
+    scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+    assert_eq!(
+        published.lock().unwrap().first(),
+        Some(&(vec![code::WATCH_EVENTS_LOST.to_owned()], false))
+    );
+    assert_eq!(found_complete(&shared, &["here.txt", "new.txt"]), [0, 1]);
+}

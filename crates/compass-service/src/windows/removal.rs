@@ -1,3 +1,4 @@
+use super::scope::path_eq;
 use super::watch::{Report, Trouble, WatchSignal};
 use crate::log;
 use compass_windows::volume_root;
@@ -14,7 +15,9 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE, CONFIGRET,
     CR_SUCCESS, HCMNOTIFICATION,
 };
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_INVALID, ERROR_NOT_READY, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
@@ -38,9 +41,63 @@ pub(super) enum Arm {
     Leaving,
 }
 
+pub(super) struct Pin {
+    handle: Handle,
+    path: PathBuf,
+    #[cfg(test)]
+    released: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Pin {
+    pub(super) fn of(root: &Path) -> Option<Self> {
+        let handle = open_root(root).ok()?;
+        let path = PathBuf::from(final_path_of(&handle).ok()?);
+        Some(Self {
+            handle,
+            path,
+            #[cfg(test)]
+            released: Arc::default(),
+        })
+    }
+
+    fn lost(&self) -> Option<&'static str> {
+        match final_path_of(&self.handle) {
+            Ok(now) if path_eq(Path::new(&now), &self.path) => None,
+            Ok(_) => Some("its folder was renamed or moved"),
+            Err(err) => dismounted(&err).then_some("its volume was dismounted"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn released(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.released)
+    }
+}
+
+#[cfg(test)]
+impl Drop for Pin {
+    fn drop(&mut self) {
+        self.released
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn dismounted(err: &std::io::Error) -> bool {
+    err.raw_os_error().is_some_and(|code| {
+        [ERROR_NOT_READY, ERROR_FILE_INVALID]
+            .map(|code| code as i32)
+            .contains(&code)
+    })
+}
+
+struct Watching {
+    pin: Option<Pin>,
+    watcher: RecommendedWatcher,
+}
+
 struct Current {
     generation: u64,
-    watcher: RecommendedWatcher,
+    watching: Watching,
     trouble: Arc<Trouble>,
 }
 
@@ -113,7 +170,9 @@ impl Cell {
         Arm::Ready
     }
 
-    pub(super) fn abort_arm(&self, generation: u64) {
+    pub(super) fn abort_arm(&self, generation: u64, pin: Option<Pin>) {
+        // Before the arm ends, so that a removal waiting for it finds no handle open.
+        drop(pin);
         let mut state = self.lock();
         if state.opening == Some(generation) {
             state.opening = None;
@@ -125,8 +184,10 @@ impl Cell {
         self: &Arc<Self>,
         generation: u64,
         watcher: RecommendedWatcher,
+        pin: Option<Pin>,
         trouble: Arc<Trouble>,
     ) -> bool {
+        let watching = Watching { pin, watcher };
         let mut state = self.lock();
         let ours = state.opening == Some(generation);
         if ours {
@@ -135,7 +196,7 @@ impl Cell {
         if ours && state.phase == Phase::Active && state.current.is_none() {
             state.current = Some(Current {
                 generation,
-                watcher,
+                watching,
                 trouble,
             });
             self.idle.notify_all();
@@ -143,8 +204,18 @@ impl Cell {
         }
         state.closing += 1;
         drop(state);
-        Cell::close(self, watcher);
+        Cell::close(self, watching);
         false
+    }
+
+    pub(super) fn verify(&self) {
+        let state = self.lock();
+        let Some(current) = &state.current else {
+            return;
+        };
+        if let Some(reason) = current.watching.pin.as_ref().and_then(Pin::lost) {
+            current.trouble.report(Report::Ended, reason.into());
+        }
     }
 
     pub(super) fn retire(self: &Arc<Self>, generation: u64) {
@@ -169,19 +240,19 @@ impl Cell {
         if let Some(current) = state.current.take() {
             state.closing += 1;
             drop(state);
-            Cell::close(self, current.watcher);
+            Cell::close(self, current.watching);
         }
     }
 
-    fn close(cell: &Arc<Self>, watcher: RecommendedWatcher) {
-        let slot = Arc::new(Mutex::new(Some(watcher)));
+    fn close(cell: &Arc<Self>, watching: Watching) {
+        let slot = Arc::new(Mutex::new(Some(watching)));
         let (closer, held) = (Arc::clone(cell), Arc::clone(&slot));
         let spawned = std::thread::Builder::new()
             .name("compass-watch-close".into())
             .spawn(move || {
                 let taken = held.lock().unwrap_or_else(PoisonError::into_inner).take();
-                if let Some(watcher) = taken {
-                    closer.closed(watcher);
+                if let Some(watching) = taken {
+                    closer.closed(watching);
                 }
             });
         if let Err(err) = spawned {
@@ -190,13 +261,16 @@ impl Cell {
                 cell.root.display()
             ));
             let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(watcher) = taken {
-                cell.closed(watcher);
+            if let Some(watching) = taken {
+                cell.closed(watching);
             }
         }
     }
 
-    fn closed(&self, mut watcher: RecommendedWatcher) {
+    fn closed(&self, watching: Watching) {
+        let Watching { pin, mut watcher } = watching;
+        // First, so that a watcher that never finishes closing strands no second handle.
+        drop(pin);
         // An error means notify had ended the watch already: nothing is left to close.
         let _ = watcher.unwatch(&self.root);
         drop(watcher);
@@ -233,7 +307,7 @@ impl Cell {
         }
     }
 
-    fn leave(&self, epoch: u64, gone: bool) -> Option<Option<RecommendedWatcher>> {
+    fn leave(&self, epoch: u64, gone: bool) -> Option<Option<Watching>> {
         let mut state = self.lock();
         if epoch == 0 || state.epoch != epoch {
             return None;
@@ -242,16 +316,16 @@ impl Cell {
             (true, _) | (_, Phase::Gone) => Phase::Gone,
             _ => Phase::Leaving,
         };
-        let watcher = state.current.take().map(|current| {
+        let watching = state.current.take().map(|current| {
             current
                 .trouble
                 .report(Report::Ended, "its drive is being removed".into());
-            current.watcher
+            current.watching
         });
-        if watcher.is_some() {
+        if watching.is_some() {
             state.closing += 1;
         }
-        Some(watcher)
+        Some(watching)
     }
 
     fn stay(&self, epoch: u64) -> bool {
@@ -336,28 +410,36 @@ fn open_root(root: &Path) -> std::io::Result<Handle> {
 }
 
 pub(super) fn final_path(root: &Path) -> Option<String> {
-    final_path_of(&open_root(root).ok()?)
+    final_path_of(&open_root(root).ok()?).ok()
 }
 
-fn final_path_of(handle: &Handle) -> Option<String> {
+fn final_path_of(handle: &Handle) -> std::io::Result<String> {
     let mut opened = vec![0u16; 1024];
-    // SAFETY: the buffer is as long as the length given.
-    let length = unsafe {
-        GetFinalPathNameByHandleW(
-            handle.0,
-            opened.as_mut_ptr(),
-            opened.len() as u32,
-            VOLUME_NAME_GUID,
-        )
-    } as usize;
-    (length != 0 && length < opened.len()).then(|| String::from_utf16_lossy(&opened[..length]))
+    loop {
+        // SAFETY: the buffer is as long as the length given.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                handle.0,
+                opened.as_mut_ptr(),
+                opened.len() as u32,
+                VOLUME_NAME_GUID,
+            )
+        } as usize;
+        if length == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if length < opened.len() {
+            return Ok(String::from_utf16_lossy(&opened[..length]));
+        }
+        opened.resize(length + 1, 0);
+    }
 }
 
 fn on_its_own_volume(root: &Path, handle: &Handle) -> bool {
     let Ok(letter) = volume_root(root) else {
         return false;
     };
-    let Some(opened) = final_path_of(handle) else {
+    let Ok(opened) = final_path_of(handle) else {
         return false;
     };
     let mut mounted = [0u16; 64];
@@ -402,7 +484,7 @@ impl Context {
             || gone
         {
             let deadline = Instant::now() + self.wait;
-            let Some(watcher) = self.cell.leave(self.epoch, gone) else {
+            let Some(watching) = self.cell.leave(self.epoch, gone) else {
                 return;
             };
             drop(
@@ -411,8 +493,8 @@ impl Context {
                     .unwrap_or_else(PoisonError::into_inner)
                     .take(),
             );
-            if let Some(watcher) = watcher {
-                Cell::close(&self.cell, watcher);
+            if let Some(watching) = watching {
+                Cell::close(&self.cell, watching);
             }
             if !self.cell.wait_idle(deadline) {
                 log::warn(&format!(
