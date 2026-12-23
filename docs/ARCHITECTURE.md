@@ -1025,8 +1025,8 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   60 to 120 ms on 1.35 million names. Narrowing the typo rules or adding a
   word-start index was declined for now (user decision 2026-12-19,
   [several words](architecture/compass-core.md#search)).
-- **Memory.** The index, the volume's namespace included, costs about 143
-  bytes per entry (73.0 MiB for 536,153 entries, measured in 2026-12; at 180
+- **Memory.** The index, the volume's namespace included, costs about 136
+  bytes per entry (68.5 MiB for 528,141 entries, measured in 2026-12; at 180
   bytes per entry, 87.2 MiB for 509,576 entries, the service idled at about
   110 MiB private on that drive). The `VolumeTree` used to hold another 34.5
   MiB for 422,498 MFT records. The merge of the tree into the index
@@ -1035,7 +1035,7 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   instead of 24 (about 4 MiB), a file-ID table per volume (2.5 MiB), a node
   for each file outside the indexed scope, and file IDs inside the portable
   core (opaque 64-bit numbers there). What remains is mostly the trigram
-  postings (28% of the index) and names (20%). A resumed start peaks about 54
+  postings (24% of the index) and names (21%). A resumed start peaks about 54
   MiB above where it settles, while the saved names are placed in the index
   (measurements in [BENCHMARKS.md](BENCHMARKS.md)).
 - **Toward Linux:** `protocol`, `launch` and `log` are already portable;

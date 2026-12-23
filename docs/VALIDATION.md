@@ -57,8 +57,8 @@ is closed, and rebuilding the index does not reliably refresh them while it
 stays open ([BENCHMARKS.md](BENCHMARKS.md#files-held-open-while-written-2026-12-10)). The index stores each
 folder name once and rebuilds paths only for results, and it also serves as
 the namespace the change journal is followed in, so no name is kept twice. It
-needs about 143 bytes per entry, the namespace included
-([BENCHMARKS.md](BENCHMARKS.md#posting-lists-in-patched-blocks-2026-12-18)); at 180
+needs about 136 bytes per entry, the namespace included
+([BENCHMARKS.md](BENCHMARKS.md#posting-lists-found-by-position-2026-12-23)); at 180
 bytes per entry, on a drive with 510,000 files, the service used about
 110 MiB of memory in all (see
 [BENCHMARKS.md](BENCHMARKS.md#one-index-for-searching-and-for-the-journal-differential-saves-2026-11-11)).
