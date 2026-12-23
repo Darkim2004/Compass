@@ -782,6 +782,57 @@ TypeScript and Tailwind v4, in the system's WebView2.
   words would match a short text by typo) and `2 * CLASS_STEP` lower; a
   negative score is kept. The top `limit` stays exact: every setting is a
   candidate and no file's score changes.
+- `drag.rs` drags a file or folder row out of the window (issue #192, user
+  decisions 2026-12-23): a native OLE drag with the Shell's data object
+  (`SHCreateItemFromIDList`, `BHID_DataObject`) and `SHDoDragDrop` with no
+  window and no drop source, so that the Shell provides the drag image and
+  the source. Copy, move
+  and link are offered. Compass never deletes the source: Explorer and the
+  desktop move files themselves (the optimized move), and a target that
+  expects the source to delete ends with a copy.
+  - Where the loop runs. On a thread of its own, `compass-drag`, a
+    single-threaded apartment started with the window. `SHDoDragDrop` is a
+    modal loop, and a target that takes a drop synchronously holds it until it
+    is done: on the UI thread no search reply, hotkey or other event of tao's
+    loop got through meanwhile (measured: a reply 4.9 s late against a target
+    that took 5 s). The thread stays for the life of the process and dispatches
+    its messages while idle, since a target may keep the data object after the
+    loop has returned. It is woken by an event (`event_bell.rs`), not by a
+    thread message, which a modal loop nested in it would take and drop.
+  - Input. The loop reads the mouse button from its own thread's input state,
+    which never saw the press. For the length of a drag the thread attaches its
+    input to the window's (`AttachThreadInput`) and, since attaching resets
+    the key state, writes back the buttons and modifiers that are held. While
+    attached the two input queues are one, so this lasts only from the final
+    check to the reading of the drop's effect.
+  - Preparation. The command checks the path and parses it into an item ID
+    list on a blocking thread, where a slow disk or share may take its time.
+    The drag thread builds the data object from the list and attaches, then
+    checks again, right before the loop, that the drag is still wanted: the
+    press is the newest one and not cancelled, no show or hide happened since,
+    the primary button is still down (else the loop would drop at once under
+    the pointer) and the launcher is still in the foreground.
+  - Press numbers. The page numbers each press before any call and sends the
+    number with `drag` and `drag_cancel`, so a cancellation that overtakes its
+    drag still stops it, and a late one never stops a newer drag. A press is
+    admitted once. One made while a drop is still running is refused for good,
+    with a sentence for the error row.
+  - Outcome. A drop is an effect of copy, move or link, or, for a target that
+    moved the file itself and answered none, the move it recorded in "Logical
+    Performed DropEffect". After a
+    drop the window hides and the item is recorded like an opened one;
+    otherwise it hides only if another window has taken the foreground.
+    Neither hides a window hidden or shown again meanwhile. While the loop
+    runs and the button is held, losing focus does not hide the window; once it
+    is up the target has the drop, and taking the foreground hides it as usual.
+  - The launcher takes no drops, so that a release over it is never one: the
+    loop's drop target (`drag_and_drop(false)`), wry's (`dragDropEnabled:
+    false`) and WebView2's (`SetAllowExternalDrop(false)`, or a dropped file
+    would be opened in the page) are all off.
+
+- `event_bell.rs` is an auto-reset event whose wait dispatches the thread's
+  window messages meanwhile, as a single-threaded apartment needs: the
+  doorbell of the icon workers and of the drag thread.
 - `actions.rs` is what a result can be asked to do: `open` (`ShellExecuteExW`
   with the default verb and the item's folder as working directory; "Open
   with" when nothing is associated; a cancelled prompt is not an error),
@@ -822,7 +873,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   the request (`parse`, `Key`, `Icons::handle`, the response) and the LRU
   caches; `shell_icon/workers.rs` the queue, the supervisor and the abandoned
   workers (generic over `Extractor` and `Doorbell`); `shell_icon/extract.rs`
-  the Win32 side (`Shell`, `shell_icon_png`, `Bitmap`, `EventBell`, `straighten`,
+  the Win32 side (`Shell`, `shell_icon_png`, `Bitmap`, `straighten`,
   `encode_png`).
 - `catalog/` is the per-user application catalog (issue #16), merged into
   the results by `search.rs` ([the search flow](ui.md#the-search-flow)). The index, the service and the CLI do
@@ -1499,6 +1550,8 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `probe` (command) | page to Rust | `{ seq }`. Ask whether the service answers, with `Request::Status` and the same 2 s deadline as a search. Returns at once; the answer comes as `compass://service` with the same `seq`. A probe overtaken before it started is never answered; a waiting search runs first. |
 | `set_view` (command) | page to Rust | `{ view }`: `bar`, `results`, `settings` or `alert`. Size the window as the bar alone (56 px), as bar, rows and footer, as the settings view (the same height as the results), or as bar and the fatal screen (272 px); the top stays where `show` put it. The window grows or shrinks to it over 150 ms (`resize.rs`). |
 | `open`, `reveal`, `copy_path` (commands) | page to Rust | `{ path, query }`: `query` is the text of the search the row came from, or null. Resolve once the action has worked (the window is then hidden, and the row's item, with the pick of the search's plain query, and the values the search used are recorded in the histories); reject with a sentence for the error row. |
+| `drag` (command) | page to Rust | `{ press, path, query }`: `press` is the page's number of the press that became a drag, `path` a file or folder row's (an app or Windows setting is refused). Resolves when the drag ends or is given up before it starts; after a drop the window is hidden and the item and the values the search used are recorded as for `open`. Rejects with a sentence for the error row. |
+| `drag_cancel` (command) | page to Rust | `{ press }`: that press was released, or another began, or the window lost focus, or Escape was pressed; a drag of it, or of an older one, that has not started does not start. |
 | `index_status` (command) | page to Rust | No payload. Ask the service for a `Status` with the same 2 s deadline as a search. Returns an `IndexStatus` told by `state`: `up` (`entries`, `complete`, `indexing`, `volumes`, each the service's `VolumeStatus` with its own `conditions`, and the `conditions` of no volume), `down` (`severity`, `code`, `message`, as `compass://service`) or `failed` (`message`: the service answered, but not with a status). |
 | `drive_names` (command) | page to Rust | `{ paths }`. Returns a `DriveName { path, label, file_system }` for each path that is the root of a local drive Windows could read within 1 s for all of them; the others are left out. |
 | `copy_text` (command) | page to Rust | `{ value }`. Put the text on the clipboard; it does not hide the window. Resolves once copied; rejects with the reason (logged as `action.failed`). |
@@ -1580,6 +1633,16 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
 
 ## Known limits
 
+- The window stays on top while a result is dragged out of it, so the part of
+  a target under it is not reachable.
+- While a target is still taking a drop the launcher stays usable, but it does
+  not start another drag. Explorer copies inside the drop, so a large folder
+  dragged to it holds the next drag back until it is copied. On the Windows 11 build tested, asking the Shell's
+  data object for asynchronous extraction changes nothing: it accepts the
+  request and stays synchronous. A data object of
+  Compass's own around the Shell's was judged not worth its risk.
+- A target that expects the source of a drag to delete the file after a move
+  ends with a copy (user decision: Compass never deletes it).
 - Searches have no server-side cancellation: an old query that the service is
   still running delays the newest by up to one search (3 ms at the median
   through the pipe on a 1.36M-entry index, about 40 ms for a search that must

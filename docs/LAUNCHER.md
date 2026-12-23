@@ -215,6 +215,32 @@ deleted, say) leaves it open with the reason in an error row, which goes away wi
 the next query. Enter pressed before the results arrive opens the first one
 when they do, unless you move the selection or change the text first.
 
+## Dragging a result
+
+A file or folder row can be dragged out of the bar and dropped on another app
+or folder, as from Explorer: to attach it to a mail, open it in an editor or
+put it somewhere else. The drag starts once the pointer has moved more than 8 pixels
+with the button held, so a click still opens. Rows from the list of
+applications and Windows settings cannot be dragged; a program found as a
+file can.
+
+Copy, move and link are offered and the target chooses, as when the drag
+starts in Explorer: onto a folder of the same drive it moves, onto another
+drive it copies, Ctrl copies, Shift moves and Alt makes a shortcut. Compass
+never deletes the original itself. Explorer and the desktop move the file on
+their own; an app that expects the program the drag came from to delete it
+ends up with a copy, and the original stays.
+
+The bar closes when the drop completes or the target takes the keyboard, and
+stays when the drag is cancelled, with Esc (which leaves what you typed) or by
+releasing where nothing takes the file. While you drag, the bar stays on top, so a window behind it has to
+be reached outside it. A completed drop counts in the
+[history](#the-launchers-files) as opening the item does.
+
+While Explorer is still copying what you dropped, another drag is refused and
+the bar says so: try it again once the copy is done. You can go on searching
+and opening meanwhile.
+
 ## Status and errors
 
 Notes and errors are compact cards above the results, with the rows' margins
@@ -488,10 +514,10 @@ The launcher's history is two separate files in `%LOCALAPPDATA%\Compass`.
 `ui-history.json` keeps the values you used with `:type`, `:kind` and `:in`,
 each with how often and when it was last used, so that completion offers them
 first; at most 200 values per flag, the least used dropped first.
-`ui-opened.json` keeps the files, folders and apps you opened, showed or
-copied from the results, each with how often and when, and the letters you
+`ui-opened.json` keeps the files, folders and apps you opened, showed,
+copied or dragged from the results, each with how often and when, and the letters you
 had typed when you chose it; at most 500 items, the least used dropped first.
-Both are recorded when you open, show or copy a result, not as you type, and
+Both are recorded when you open, show, copy or drop a result, not as you type, and
 both fade: a use counts half as much after 30 days without another. A
 chooser ("Open with") or a permission prompt that you cancel still counts.
 

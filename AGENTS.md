@@ -431,6 +431,16 @@ User decisions (2026-11-24):
   has Pause refresh. The light on a volume being indexed and the needle of
   the mark, turning on the fatal screen, last as long as what they show, with
   reduced motion as the only way to stop them.
+- Dragging a result out (issue #192, user decisions 2026-12-23): file and
+  folder rows only, after 8 logical px with the button held; copy, move and
+  link are offered, and Compass never deletes the source (a target that
+  expects it to ends with a copy). A completed drop is recorded in the
+  histories like Open, a cancelled drag records nothing; the window closes
+  when the drop completes or the target takes the foreground. The OLE loop
+  runs on a resident thread of its own (`drag.rs`, user decision 2026-12-23),
+  never on the UI thread, where a target slow to take the drop held back every
+  event until it was done; its input is attached to the window's for the drag
+  only. The launcher takes no drops.
 - The window's keys (Open, Open folder, Copy path) are the settings
   `open_key`, `open_folder_key` and `copy_path_key`, parsed and checked only
   in `settings/keys.rs` (Rust) and matched by the page by virtual key and
