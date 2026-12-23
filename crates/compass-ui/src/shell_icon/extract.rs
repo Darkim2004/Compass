@@ -1,5 +1,6 @@
 use super::workers::{Doorbell, Extractor, Icon};
 use crate::actions::Apartment;
+use crate::event_bell::EventBell;
 use std::thread;
 use std::time::Duration;
 
@@ -164,70 +165,16 @@ impl Drop for Bitmap {
     }
 }
 
-pub(super) struct EventBell(windows_sys::Win32::Foundation::HANDLE);
-
-// SAFETY: an event handle may be set and waited on from any thread.
-unsafe impl Send for EventBell {}
-// SAFETY: as above; both operations are thread-safe in the kernel.
-unsafe impl Sync for EventBell {}
-
-impl EventBell {
-    fn new() -> Result<Self, String> {
-        use windows_sys::Win32::System::Threading::CreateEventW;
-        // SAFETY: an anonymous auto-reset event, initially unset, with
-        // default security; closed on drop.
-        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
-        if event.is_null() {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        Ok(Self(event))
-    }
-}
-
 impl Doorbell for EventBell {
     fn ring(&self) {
-        // SAFETY: a live event handle.
-        unsafe { windows_sys::Win32::System::Threading::SetEvent(self.0) };
+        self.signal();
     }
 
     fn wait(&self) {
-        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-        use windows_sys::Win32::System::Threading::INFINITE;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage, MSG,
-            MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
-        };
-        loop {
-            // SAFETY: one live handle; wakes for the event or for any
-            // message, including ones already seen but not removed.
-            let woke = unsafe {
-                MsgWaitForMultipleObjectsEx(1, &self.0, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
-            };
-            if woke == WAIT_OBJECT_0 {
-                return;
-            }
-            if woke != WAIT_OBJECT_0 + 1 {
-                // The wait failed: the pause keeps a lasting failure from spinning.
-                thread::sleep(Duration::from_millis(10));
-                return;
-            }
-            // SAFETY: MSG is plain data; every message taken from this
-            // thread's queue is dispatched to its window procedure.
-            unsafe {
-                let mut message: MSG = std::mem::zeroed();
-                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                }
-            }
+        if !self.pump_until_signalled() {
+            // The wait failed: the pause keeps a lasting failure from spinning.
+            thread::sleep(Duration::from_millis(10));
         }
-    }
-}
-
-impl Drop for EventBell {
-    fn drop(&mut self) {
-        // SAFETY: the event created in `new`, closed once.
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
     }
 }
 
