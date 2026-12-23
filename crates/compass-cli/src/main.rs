@@ -5,6 +5,7 @@ use compass_core::input::{self, Extensions, Kind};
 use compass_core::{Condition, Response, SearchRequest};
 use compass_service::{Reply, Request};
 use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
 
 mod update_check;
 
@@ -197,7 +198,7 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
         Some(path) => {
             let path = input::expand_home(&path, home)?;
             Some(
-                std::path::absolute(&path)
+                absolute_folder(&path)
                     .map(|absolute| absolute.to_string_lossy().into_owned())
                     .unwrap_or(path),
             )
@@ -236,6 +237,39 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
         request: (extensions != Extensions::Disjoint).then_some(request),
         note,
     })
+}
+
+fn absolute_folder(typed: &str) -> io::Result<PathBuf> {
+    let read = std::path::absolute(typed)?;
+    let path = Path::new(typed);
+    let is_shortened = |part| match part {
+        Component::Normal(name) => name.to_string_lossy().ends_with(['.', ' ']),
+        _ => false,
+    };
+    if read.as_os_str() == typed || !path.components().any(is_shortened) {
+        return Ok(read);
+    }
+    let is_start = |part: &Component| matches!(part, Component::Prefix(_) | Component::RootDir);
+    let start: PathBuf = path.components().take_while(is_start).collect();
+    let mut folder = if start.as_os_str().is_empty() {
+        std::env::current_dir()?
+    } else {
+        std::path::absolute(start)?
+    };
+    for part in path.components().skip_while(is_start) {
+        match part {
+            Component::ParentDir => {
+                folder.pop();
+            }
+            Component::Normal(name) => {
+                // Pushed as a path, a name such as `D:x` would replace the folder.
+                folder.push("");
+                folder.as_mut_os_string().push(name);
+            }
+            _ => {}
+        }
+    }
+    Ok(folder)
 }
 
 fn status_output(reply: Reply, update: Option<Condition>) -> Result<String> {
