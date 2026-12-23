@@ -24,6 +24,53 @@ fn a_missing_item_is_reported_without_asking_the_shell() {
 }
 
 #[test]
+fn a_path_windows_may_take_for_another_is_refused() {
+    let folder = std::env::temp_dir().join(format!("compass-twins-test-{}", std::process::id()));
+    let folder = folder.to_str().unwrap();
+    let exact = format!("\\\\?\\{folder}");
+    for name in ["dotted.", "dotted", "spaced ", "spaced", "alone "] {
+        std::fs::create_dir_all(format!("{exact}\\{name}")).unwrap();
+        std::fs::write(format!("{exact}\\{name}\\a.txt"), "x").unwrap();
+    }
+    for name in ["twin.txt.", "twin.txt", "nul"] {
+        std::fs::write(format!("{exact}\\{name}"), "x").unwrap();
+    }
+    let drag = |path: String| {
+        let error = drag_item(&path).err().map(|error| error.to_string());
+        (path, error)
+    };
+    let refused = [
+        format!("{folder}\\twin.txt."),
+        format!("{exact}\\twin.txt."),
+        format!("{folder}\\dotted."),
+        format!("{folder}\\dotted.\\a.txt"),
+        format!("{folder}\\alone "),
+        format!("{exact}\\alone "),
+        format!("{folder}\\spaced \\a.txt"),
+        format!("{folder}\\nul"),
+    ]
+    .map(drag);
+    let accepted = [
+        format!("{folder}\\twin.txt"),
+        format!("{folder}\\dotted\\a.txt"),
+        format!("{folder}\\alone \\a.txt"),
+    ]
+    .map(drag);
+    std::fs::remove_dir_all(&exact).unwrap();
+    for (path, error) in refused {
+        let expected = format!(
+            "Cannot drag {path}: Windows may take this path for another, as a name in it \
+             ends in a dot or a space or is reserved."
+        );
+        assert_eq!(error, Some(expected));
+    }
+    for (path, error) in accepted {
+        assert_eq!(error, None, "{path}");
+    }
+    assert!(!is_misread("C:\\Apps\\bin\\..\\app.exe"));
+}
+
+#[test]
 fn only_full_paths_are_acted_on() {
     for path in ["notes.txt", "C:notes.txt", "", "\\notes.txt"] {
         let error = open(path).unwrap_err().to_string();

@@ -889,7 +889,16 @@ TypeScript and Tailwind v4, in the system's WebView2.
   longer exists is reported before the Shell is asked, since the index can be a
   moment behind the disk; any other problem (access denied, say) is left to
   the Shell, since the item may still be there. A relative path is refused
-  (it would resolve against the launcher's own folder). `open` passes
+  (it would resolve against the launcher's own folder). So is a path Windows
+  may take for another (`is_misread`, issue #245), before anything else is
+  asked: opening `folder.\run.cmd` ran `folder\run.cmd`, and no route through
+  the Shell reaches the right file (it refuses `\\?\` paths, or drops the dot
+  all the same). Refused are a last name that `std::path::absolute` changes (a
+  dot or a space at its end, a device name such as `nul`), a folder above
+  ending in a dot, and one ending in a space only when the folder without it
+  exists, or that cannot be told: with no such twin Windows finds the right
+  file, and these folders come from Macs and network drives (user decision
+  2026-12-23). `open` passes
   `SEE_MASK_NOASYNC` (the thread may end once the call returns) and
   `SEE_MASK_FLAG_NO_UI` (a failure comes back for the error row, not as a
   system dialog); the retry with "Open with" has UI, since the dialog is what
@@ -1822,6 +1831,11 @@ isolation (the policy, in `workers.rs`, is generic over the extraction, in
   feed) refuse every download until the ECB reaches that day, unless
   `rates.json` is deleted with the launcher stopped.
 - Only `:type`, `:kind` and `:in` have completion and history; `:modified`
-  and the other value flags suggest nothing.
+  and the other value flags suggest nothing. After `:in C:\x\folder.\` the
+  folders suggested are those of `C:\x\folder`.
+- A file below a folder ending in a space can still be taken for another if
+  the folder without the space appears between the check and the Shell's own
+  lookup. A program started from such a folder does not have it as its working
+  directory, and `cmd.exe` does not find a script there.
 
 The page is described in [ui.md](ui.md). Back to the overview: [ARCHITECTURE.md](../ARCHITECTURE.md)

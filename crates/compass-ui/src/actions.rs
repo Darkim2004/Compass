@@ -37,7 +37,7 @@ pub fn open(path: &str) -> Result<()> {
     }
     let context = format!("Cannot open {path}");
     let item = full_path(path, &context)?;
-    ensure_exists(path, &context)?;
+    ensure_usable(path, &context)?;
     let directory = working_directory(path).map(|folder| wide(&folder.to_string_lossy()));
     let directory = directory
         .as_ref()
@@ -138,7 +138,7 @@ pub fn open_item(name: &str, item: &[u8]) -> Result<()> {
 pub fn reveal(path: &str) -> Result<()> {
     let context = format!("Cannot show {path} in its folder");
     let item = full_path(path, &context)?;
-    ensure_exists(path, &context)?;
+    ensure_usable(path, &context)?;
     let _apartment = Apartment::enter().map_err(|error| because(&context, &error))?;
     let list = ItemList::parse(&item).map_err(|error| because(&context, &error))?;
     // SAFETY: `list` is the absolute item ID list of the item, alive until
@@ -151,7 +151,7 @@ pub fn reveal(path: &str) -> Result<()> {
 pub(crate) fn drag_item(path: &str) -> Result<ItemList> {
     let context = format!("Cannot drag {path}");
     let item = full_path(path, &context)?;
-    ensure_exists(path, &context)?;
+    ensure_usable(path, &context)?;
     let _apartment = Apartment::enter().map_err(|error| because(&context, &error))?;
     ItemList::parse(&item).map_err(|error| because(&context, &error))
 }
@@ -382,7 +382,27 @@ fn full_path(path: &str, context: &str) -> Result<Vec<u16>> {
     Ok(wide(path))
 }
 
-fn ensure_exists(path: &str, context: &str) -> Result<()> {
+fn is_misread(path: &str) -> bool {
+    let path = Path::new(path);
+    let kept = std::path::absolute(path).is_ok_and(|read| read.file_name() == path.file_name());
+    !kept
+        || path.ancestors().any(|item| {
+            let Some(name) = item.file_name().map(|name| name.to_string_lossy()) else {
+                return false;
+            };
+            let twin = || item.with_file_name(name.trim_end_matches(['.', ' ']));
+            name.ends_with('.')
+                || (name.ends_with(' ') && (item == path || twin().try_exists().unwrap_or(true)))
+        })
+}
+
+fn ensure_usable(path: &str, context: &str) -> Result<()> {
+    if is_misread(path) {
+        bail!(
+            "{context}: Windows may take this path for another, as a name in it ends in a dot \
+             or a space or is reserved."
+        );
+    }
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             bail!("{context}: it no longer exists.")

@@ -467,6 +467,11 @@ User decisions (2026-11-24):
   never on the UI thread, where a target slow to take the drop held back every
   event until it was done; its input is attached to the window's for the drag
   only. The launcher takes no drops.
+- An item whose path Windows may take for another (a name ending in a dot or a
+  space, a device name) is refused by Open, Open folder and the drag, never
+  handed to the Shell (issue #245). A file below a folder ending in a space is
+  refused only when the folder without the space exists, or that cannot be told
+  (user decision 2026-12-23).
 - The window's keys (Open, Open folder, Copy path) are the settings
   `open_key`, `open_folder_key` and `copy_path_key`, parsed and checked only
   in `settings/keys.rs` (Rust) and matched by the page by virtual key and
