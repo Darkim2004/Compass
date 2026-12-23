@@ -1,6 +1,6 @@
 use super::parked::is_drive_key;
 use super::scope::{identity, path_eq, path_is_under, Scope};
-use compass_windows::volume_root;
+use compass_windows::{verbatim, volume_root};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -59,7 +59,8 @@ fn through_a_link(root: &Path) -> bool {
     // Rebuilt from its components: with a trailing separator a link is followed.
     let named: PathBuf = root.components().collect();
     named.ancestors().any(|folder| {
-        std::fs::symlink_metadata(folder).is_ok_and(|found| found.file_type().is_symlink())
+        std::fs::symlink_metadata(verbatim(folder))
+            .is_ok_and(|found| found.file_type().is_symlink())
     })
 }
 

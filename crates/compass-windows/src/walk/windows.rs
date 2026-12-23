@@ -1,6 +1,6 @@
 use super::{FileRef, ScanResult};
 use crate::ffi::{
-    final_path, information, open_directory_below, open_path, volume_guid, volume_root,
+    final_path, information, open_directory_below, open_path, verbatim, volume_guid, volume_root,
     DeviceIoControl, FileIdDescriptor, FileInformation, FileTime, Handle, OpenFileById,
     OwnedHandle, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_ID_TYPE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FSCTL_READ_FILE_USN_DATA,
@@ -153,7 +153,7 @@ fn open_directory(path: impl AsRef<Path>, access: u32) -> io::Result<fs::File> {
         .access_mode(access)
         .share_mode(SHARE_ALL)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
+        .open(verbatim(path.as_ref()))
 }
 
 fn is_link_refusal(error: &io::Error) -> bool {
@@ -302,7 +302,7 @@ pub(super) fn walk_from(
     if cancel.load(Ordering::Relaxed) {
         return false;
     }
-    let metadata = match fs::symlink_metadata(start) {
+    let metadata = match fs::symlink_metadata(verbatim(start)) {
         Ok(metadata) => metadata,
         Err(error) => {
             result.warnings.push(super::unreadable(
@@ -327,7 +327,7 @@ pub(super) fn walk_from(
     let listable = metadata.is_dir()
         || (below.is_none()
             && metadata.file_type().is_symlink()
-            && fs::metadata(start).is_ok_and(|target| target.is_dir()));
+            && fs::metadata(verbatim(start)).is_ok_and(|target| target.is_dir()));
     let entry = super::entry_from_metadata(start_text.clone(), name, &metadata);
     let mut unopened_start = if metadata.is_dir() && start.parent().is_some() {
         Some(entry)

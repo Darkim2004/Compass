@@ -5,6 +5,8 @@ mod usn;
 mod volume;
 mod walk;
 
+#[cfg(windows)]
+pub use ffi::verbatim;
 pub use mft::{
     enumerate_linked_names, enumerate_ntfs, enumerate_ntfs_with_ids, enumerate_volume,
     file_reference_number, path_from_file_reference, NtfsEntry, NtfsRecord, VolumeSnapshot,

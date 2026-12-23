@@ -291,7 +291,9 @@ its letter holds now: `Here`, `Replaced`, `Gone` or `Unknown`.
 (`own_exclusions`) by identity. Raise `RESUME_FORMAT` when a change to indexing makes a saved
 index unfit to resume from: 2 stopped replay indexing NTFS's own files under
 `$Extend` (issue #1), which a saved index may still hold; 3 keeps what a
-saved index says about itself by volume (issue #93). `unit_notes` marks a
+saved index says about itself by volume (issue #93); 4 stopped replay dropping
+names that end in a dot or a space, or reading another file for them (issue
+#212), which a saved index may lack or hold wrong. `unit_notes` marks a
 unit resumable when NTFS is enabled, one of the journals follows it with no
 rename half read, and nothing is outstanding on it (`State::due`).
 
@@ -737,8 +739,9 @@ volume into a new index that already holds the volume's records
 placed are kept, since nothing about the volume changed). An earlier `usn-cursors.json` file is
 no longer written; a leftover one is deleted at start.
 
-**`metadata.rs`**: `entry_from_path` stats a single path into an `Entry`.
-The entry's attributes come from the same read as its size and times, never
+**`metadata.rs`**: `entry_from_path` stats a single path, exactly as spelled
+([`verbatim`](../compass-windows.md#paths-read-as-they-are-spelled)), into an
+`Entry`. The entry's attributes come from the same read as its size and times, never
 from the journal record: replay reads metadata after the buffer's records
 were written, and even the last record can carry older attributes (issue
 #199: a file created and then made sparse or hidden in one buffer kept its

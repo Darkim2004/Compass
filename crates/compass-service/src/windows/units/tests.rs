@@ -108,6 +108,37 @@ fn a_root_that_is_a_link_or_inside_one_is_a_unit_of_its_own() {
 }
 
 #[test]
+fn a_root_whose_name_ends_in_a_space_is_classified_and_walked_as_one_folder() {
+    use compass_windows::verbatim;
+
+    let temp = TempDir::new();
+    let (target, twin) = (temp.0.join("target"), temp.0.join("root"));
+    for (folder, file) in [(&target, "linked.txt"), (&twin, "twin.txt")] {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join(file), "x").unwrap();
+    }
+    let (staged, spaced) = (temp.0.join("staged"), temp.0.join("root "));
+    junction(&staged, &target);
+    std::fs::rename(&staged, verbatim(&spaced)).unwrap();
+
+    let configured = PathBuf::from(format!("{}\\", spaced.display()));
+    let units = units_of(std::slice::from_ref(&configured));
+    assert!(!units[0].is_drive(), "{units:?}");
+    let scope = Scope {
+        roots: &units[0].roots,
+        exclusions: &[],
+        cancel: &AtomicBool::new(false),
+    };
+    let walked = scope.walk(scope.roots).unwrap();
+    let paths: Vec<&Path> = walked
+        .entries
+        .iter()
+        .map(|entry| Path::new(&entry.path))
+        .collect();
+    assert_eq!(paths, [spaced.as_path(), &spaced.join("linked.txt")]);
+}
+
+#[test]
 fn a_saved_unit_leaves_whole_only_when_no_unit_indexed_now_shares_its_paths() {
     let units = group(&paths(&["C:\\Users", "\\\\server\\share\\a"]), drive);
     assert!(leaves_whole("d:", &units));

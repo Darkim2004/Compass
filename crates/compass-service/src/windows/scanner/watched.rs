@@ -8,7 +8,7 @@ use crate::windows::persistence::commit_delta;
 use crate::windows::scope::{path_eq, path_is_under, Scope};
 use crate::windows::units::{nested_in, unit_of, Unit, UnitScope};
 use crate::windows::watch::{watch_targets, WatchSignal};
-use compass_windows::unreadable;
+use compass_windows::{unreadable, verbatim};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -293,7 +293,7 @@ fn watched_delta(changed_paths: &[PathBuf], scope: &Scope) -> Option<Delta> {
         if settle_unreached(&path, scope, &mut delta) {
             continue;
         }
-        match std::fs::symlink_metadata(&path) {
+        match std::fs::symlink_metadata(verbatim(&path)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 delta.remove(&path);
                 continue;

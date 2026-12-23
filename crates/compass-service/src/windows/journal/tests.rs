@@ -1735,3 +1735,55 @@ fn a_buffer_a_stop_cut_short_is_abandoned() {
     );
     assert!(delta.is_none());
 }
+
+#[test]
+fn a_name_windows_would_rewrite_stays_and_is_read_from_its_own_file() {
+    use compass_windows::verbatim;
+
+    let (_temp, root) = real_temp();
+    let (dotted, spaced) = (root.join("folder."), root.join("space "));
+    let moved = dotted.join("moved.");
+    let twin = root.join("twin.txt.");
+    let files = [
+        twin.clone(),
+        root.join("nul"),
+        spaced.join("inside.txt"),
+        moved.join("inside.txt"),
+    ];
+    std::fs::create_dir_all(verbatim(&moved)).unwrap();
+    std::fs::create_dir(verbatim(&spaced)).unwrap();
+    for file in &files {
+        std::fs::write(verbatim(file), "own").unwrap();
+    }
+    std::fs::write(root.join("twin.txt"), "the longer twin").unwrap();
+
+    let mut journal = journal_at(&root);
+    let roots = std::slice::from_ref(&root);
+    let written = file(10, ROOT_ID, "twin.txt.", usn_reason::DATA_EXTEND);
+    let records = [
+        written.clone(),
+        file(11, ROOT_ID, "nul", usn_reason::DATA_EXTEND),
+        directory(20, ROOT_ID, "space ", usn_reason::FILE_CREATE),
+        file(21, 20, "inside.txt", usn_reason::DATA_EXTEND),
+        directory(30, ROOT_ID, "folder.", usn_reason::FILE_CREATE),
+        directory(31, 30, "moved", usn_reason::RENAME_OLD_NAME),
+        directory(31, 30, "moved.", usn_reason::RENAME_NEW_NAME),
+    ];
+    let parts = apply_all(&mut journal, roots, &records).finish();
+    assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
+    for folder in [&spaced, &dotted, &moved] {
+        assert!(
+            upsert_at(&parts, folder).is_some_and(|entry| entry.is_dir),
+            "{folder:?}"
+        );
+    }
+    for file in &files {
+        let size = upsert_at(&parts, file).and_then(|entry| entry.size);
+        assert_eq!(size, Some(3), "{file:?}");
+    }
+
+    std::fs::remove_file(verbatim(&twin)).unwrap();
+    let parts = apply_all(&mut journal, roots, &[written]).finish();
+    assert_eq!(removed(&parts), [key(&twin)]);
+    assert!(parts.upserts.is_empty(), "{:?}", parts.upserts);
+}
