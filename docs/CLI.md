@@ -177,7 +177,9 @@ only filters, e.g. `compass --type iso --size '>1GiB'`.
   depth). A relative path is resolved against the current directory, so
   `compass notes --under .` searches the current folder. A leading `~` is your
   profile folder (`--under ~\Documents`); for a folder literally named `~`,
-  write `.\~`.
+  write `.\~`. A dot or a space at the end of a name is part of it, as on disk:
+  `C:\Work.` is not `C:\Work`. A folder with a name Windows reserves, such as
+  `nul`, cannot be given.
 - `--path PATTERN` matches the **full path**. Without wildcards it is a
   substring test (`--path 'Projects\2026'`); with wildcards the pattern must
   match the whole path, and `*` does not cross a `\`, so use `**` for "any

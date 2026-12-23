@@ -291,6 +291,39 @@ fn shared_values_are_resolved_before_sending() {
     assert_eq!(sent(&["x", "--kind", "folder"]).kind, "dir");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_folder_is_sent_as_it_is_named() {
+    let under = |typed: &str| sent(&["x", "--under", typed]).under.unwrap();
+    for (typed, named) in [
+        ("C:\\x\\folder.", "C:\\x\\folder."),
+        ("C:\\x\\folder ", "C:\\x\\folder "),
+        ("C:/x/folder./sub", "C:\\x\\folder.\\sub"),
+        ("C:\\a\\..\\folder.\\.\\sub", "C:\\folder.\\sub"),
+        ("C:\\..\\folder.", "C:\\folder."),
+        ("C:\\x\\D:sub\\folder.", "C:\\x\\D:sub\\folder."),
+        ("\\\\server\\share\\folder.", "\\\\server\\share\\folder."),
+        ("~\\folder.", "C:\\Users\\A\\folder."),
+    ] {
+        assert_eq!(under(typed), named, "{typed:?}");
+    }
+    let here = std::env::current_dir().unwrap();
+    assert_eq!(under("folder."), here.join("folder.").to_str().unwrap());
+    let above = here.parent().unwrap().join("folder.");
+    assert_eq!(under("..\\folder."), above.to_str().unwrap());
+    for typed in [
+        ".",
+        "C:",
+        "\\x",
+        "C:\\a\\..\\b",
+        "\\\\server",
+        "\\\\?\\C:\\x.",
+    ] {
+        let read = std::path::absolute(typed).unwrap();
+        assert_eq!(under(typed), read.to_str().unwrap(), "{typed:?}");
+    }
+}
+
 #[test]
 fn a_category_and_the_types_intersect() {
     let search_ = search(&["x", "--kind", "image", "--type", "png,pdf"]).unwrap();

@@ -49,4 +49,12 @@ unless `--no-multi-word` is given; the request's own default stays
 reserved-word dispatch is unchanged: `compass status report` is still the
 status usage error, and `compass search status report` searches.
 
+`--under` is made absolute by `absolute_folder`. `std::path::absolute` drops the
+dots and spaces names end in, which are part of the names in the index (issue
+#245), so a path with such a name is put together here: the standard library
+gives only its start (a drive, a share, the current folder), and the names are
+appended as typed. Any other path is the standard library's, a device name
+(`nul`) included. A typed value is taken as it is, with no look at the disk to
+guess what was meant, as the launcher's `:in` does.
+
 Back to the overview: [ARCHITECTURE.md](../ARCHITECTURE.md)
