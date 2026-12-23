@@ -5,7 +5,7 @@
 <h1 align="center">Compass</h1>
 
 <p align="center">
-  <strong>Instant file search for Windows</strong>, from the terminal or a hotkey launcher.
+  <strong>Fast, open-source file search and app launcher for Windows 11</strong>, from a hotkey or the terminal.
 </p>
 
 <p align="center">
@@ -16,34 +16,58 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Darkim2004/Compass/releases/latest"><strong>Download</strong></a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="#searching">Searching</a> ·
-  <a href="#launcher-preview">Launcher</a> ·
+  <a href="#launcher">Launcher</a> ·
+  <a href="#command-line">Command line</a> ·
+  <a href="#privacy-and-permissions">Privacy</a> ·
   <a href="#documentation">Documentation</a>
 </p>
 
-Compass indexes file and folder names in the background so you can search
-as files change. Results are ranked by default, and plain-text searches
-tolerate typos. You can narrow a search by folder, file type, size or date.
+[![Compass demo showing launcher search, filters, and PowerShell](docs/assets/compass-demo.webp)](docs/assets/compass-demo.mp4)
 
-Any local user can search indexed names and metadata, including for files
-they cannot open. Windows still controls who can open each file. Compass
-does not read file contents.
+Press **Alt+Space**, type a few letters and open the file, folder or app you
+were looking for. Compass keeps its own index of file and folder names and
+updates it as files change, so it needs neither Windows Search nor another
+search tool.
+
+- **Forgiving search:** `notpead` finds Notepad, and `report q3` finds
+  `Q3 Sales Report.xlsx`. The best matches come first, and what you open
+  often moves up.
+- **Filters:** narrow a search by type, folder, size or date, as in
+  `report :type pdf :modified 7d`.
+- **Quick answers:** `2*21`, `10 km in mi` and `100 usd in eur` are answered
+  in the bar. Currencies use the European Central Bank's daily rates.
+- **Command line:** the same index from the terminal, with JSON output for
+  scripts.
 
 ## Quick start
 
-Compass runs on **Windows 11 x64**. [Build the installer from source](docs/INSTALLATION.md#building-from-source).
-Published installers will appear on [GitHub Releases](https://github.com/Darkim2004/Compass/releases).
+Compass runs on **Windows 11 x64**.
 
-1. Run the setup program as an administrator. The installer is unsigned, so
-   Windows SmartScreen may ask for confirmation.
-2. Open a new PowerShell window and run `compass report`, or open Compass
-   from the Start menu and press **Alt+Space** to search with the launcher.
+1. Download `Compass_<version>_x64-setup.exe` from the
+   [latest release](https://github.com/Darkim2004/Compass/releases/latest)
+   and run it. It asks for administrator rights. It is not signed yet, so
+   Windows SmartScreen may warn you first: choose **More info**, then
+   **Run anyway**.
+2. Leave **Run Compass** ticked at the end, then press **Alt+Space** and type.
 
-The service begins indexing fixed drives with drive letters during setup.
-You can search during the first scan. Run `compass status` to check its progress.
+Compass starts indexing your fixed drives during setup, and you can search
+during the first scan. To remove it, use Settings > Apps > Installed apps.
+You can also [build the installer from source](docs/INSTALLATION.md#building-from-source).
 
-## Searching
+## Launcher
+
+Press **Enter** to open the selected result, **Ctrl+Enter** to show it in
+Explorer or **Ctrl+Shift+C** to copy its path. The hotkey and these keys can
+be changed in Settings.
+
+See the [launcher guide](docs/LAUNCHER.md) for filters, calculations and
+conversions, keyboard shortcuts, settings and updates.
+
+## Command line
+
+Open a new terminal after installing:
 
 ```powershell
 compass report                        # Best matches for "report"
@@ -54,28 +78,37 @@ compass invoice --modified 7d         # Invoices modified in the last seven days
 
 The CLI searches files by default. Add `--kind any` to include folders.
 Use `--json` for structured output or `--print0` for NUL-separated paths.
-See the [CLI reference](docs/CLI.md) for all options and exit codes.
-The size and date of a file that a program keeps open while writing to it,
-such as a log, can lag until it is closed (see the size filter in the
-[CLI reference](docs/CLI.md#filters)).
+Run `compass status` to check the index, and see the
+[CLI reference](docs/CLI.md) for all options and exit codes.
 
-## Launcher
+## Privacy and permissions
 
-Press **Alt+Space** and type to find files, folders and applications. Press
-**Enter** to open the selected result or **Ctrl+Enter** to show it in Explorer.
-These are the defaults; the keys of the window's actions can be changed in
-Settings. The bar also answers calculations and unit conversions (`2*21`,
-`10 km in mi`; [details](docs/LAUNCHER.md#calculations-and-conversions)).
+- **Why administrator rights?** Setup installs a Windows service that reads
+  the drives' file tables and change journals to build the index and keep it
+  current. The launcher itself runs without administrator rights.
+- **What is indexed?** Names, sizes, dates and attributes, never file
+  contents. [You choose](docs/INSTALLATION.md#configuration-and-management)
+  which drives and folders.
+- **Who can search?** Any local user can search all indexed names and
+  metadata, including for files they cannot open. Windows still controls who
+  can open each file.
+- **What goes online?** The service never uses the network. The launcher
+  checks GitHub for updates and downloads the exchange rates; both can be
+  turned off in Settings. `compass status` also checks for a new version.
+- **What is remembered?** What you open from the launcher and the filter
+  values you use, on this computer only, to rank and suggest them. You can
+  clear this history or [turn it off](docs/LAUNCHER.md#settings).
 
-The launcher remembers what you open from it and the filter values you use,
-on this computer only (`%LOCALAPPDATA%\Compass`), to rank and suggest them.
-Clear history forgets them, and the history setting turns this off
-([details](docs/LAUNCHER.md#settings)).
+## Current limits
 
-[![Compass demo showing launcher search, filters, and PowerShell](docs/assets/compass-demo.webp)](docs/assets/compass-demo.mp4)
-
-See the [launcher guide](docs/LAUNCHER.md) for search filters, keyboard
-shortcuts, settings and updates.
+- Windows 11 x64 only; [Linux support](https://github.com/Darkim2004/Compass/issues/46)
+  is planned.
+- It searches names, not the text inside files, and has no plugins.
+- Only fixed drives are indexed by default, not network shares or removable
+  drives ([details](docs/INSTALLATION.md#configuration-and-management)).
+- The size and date of a file that a program keeps open while writing to it,
+  such as a log, can lag until it is closed
+  ([details](docs/CLI.md#filters)).
 
 ## Documentation
 

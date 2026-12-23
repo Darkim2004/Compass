@@ -2,9 +2,9 @@
 
 ## Setup program
 
-The setup program is named `Compass_<version>_x64-setup.exe`.
-[Build it from source](#building-from-source) or download it from
-[GitHub Releases](https://github.com/Darkim2004/Compass/releases) when available.
+The setup program is named `Compass_<version>_x64-setup.exe`. Download it from
+the [latest release](https://github.com/Darkim2004/Compass/releases/latest) or
+[build it from source](#building-from-source).
 
 It installs the service, the `compass` CLI and
 the [launcher](LAUNCHER.md) in `C:\Program Files\Compass` (the folder
