@@ -129,7 +129,7 @@ export const ResultRow = memo(function ResultRow({ entry, index, selected, stale
       onClick={() => onOpen(index)}
       className={`squircle relative mx-2 flex h-row cursor-default items-center gap-3 px-3 [--r:8px] ${selected ? 'bg-selection' : ''}`}
     >
-      {entry.setting === undefined ? (
+      {entry.setting === undefined || entry.setting.symbol === null ? (
         <RowIcon entry={entry} faded={faded} />
       ) : (
         <SettingSymbol setting={entry.setting} faded={faded} />

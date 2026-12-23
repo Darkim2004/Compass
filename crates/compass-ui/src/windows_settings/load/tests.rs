@@ -1,4 +1,9 @@
+use super::super::{Destination, Kind};
 use super::*;
+use crate::actions::is_item_list;
+use std::time::{Duration, Instant};
+
+const DEVICE_MANAGER: &str = "::{74246BFC-4C96-11D0-ABEF-0020AF6B0B7A}";
 
 fn entry(page: &str, name: &str) -> String {
     format!(
@@ -96,11 +101,47 @@ fn nothing_is_read_until_it_is_started() {
 }
 
 #[test]
+fn a_start_publishes_the_control_panel_after_what_settings_has() {
+    let settings = load();
+    let loaded = Arc::new(Loaded::default());
+    loaded.start();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while loaded.current().get(DEVICE_MANAGER).is_none() {
+        assert!(Instant::now() < deadline, "never published");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(loaded.current().all.starts_with(&settings.all));
+}
+
+#[test]
+fn the_control_panel_of_this_machine_is_listed() {
+    let listed = control_panel();
+    let kinds = |kind| listed.iter().filter(move |one| one.kind() == kind);
+    let mut ids: Vec<&str> = listed.iter().map(|one| one.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), listed.len());
+    assert!(ids.contains(&DEVICE_MANAGER));
+    assert!(kinds(Kind::Tool).count() > 10);
+    assert!(kinds(Kind::Single).any(|task| task.page_name.is_some() && !task.words.is_empty()));
+    for one in &listed {
+        let Destination::ControlPanel { item, .. } = &one.destination else {
+            panic!("{one:?}");
+        };
+        assert!(is_item_list(item) && item.len() > 2, "{one:?}");
+    }
+}
+
+#[test]
 #[ignore = "reads this machine's Windows settings"]
 fn live_windows_settings_are_read() {
     let clock = std::time::Instant::now();
     let settings = load();
-    let pages: Vec<_> = settings.all.iter().filter(|one| one.is_page()).collect();
+    let pages: Vec<_> = settings
+        .all
+        .iter()
+        .filter(|one| one.kind() == Kind::Page)
+        .collect();
     println!(
         "{} settings, {} pages, {:?}",
         settings.all.len(),
@@ -120,7 +161,7 @@ fn live_windows_settings_are_read() {
     let orphans = settings
         .all
         .iter()
-        .filter(|one| !one.is_page() && one.page_name.is_none());
+        .filter(|one| one.kind() == Kind::Single && one.page_name.is_none());
     println!("{} settings without a named page", orphans.count());
     assert!(symbols_file().is_some_and(|file| file.is_file()));
 }

@@ -56,6 +56,33 @@ fn items_open_in_their_parent_folder() {
 }
 
 #[test]
+fn only_a_whole_item_id_list_is_handed_to_the_shell() {
+    assert!(is_item_list(&[0, 0]));
+    assert!(is_item_list(&[3, 0, 9, 4, 0, 9, 9, 0, 0]));
+    for broken in [
+        &[][..],
+        &[0],
+        &[1, 0, 0, 0],
+        &[3, 0, 9],
+        &[4, 0, 9],
+        &[3, 0, 9, 0],
+    ] {
+        assert!(!is_item_list(broken), "{broken:?}");
+        let error = open_item("Mouse", broken).unwrap_err().to_string();
+        assert!(error.starts_with("Cannot open Mouse: "), "{error}");
+    }
+}
+
+#[test]
+fn an_item_id_list_is_copied_whole() {
+    let _apartment = Apartment::enter().unwrap();
+    let list = ItemList::parse(&wide("C:\\Windows")).unwrap();
+    let bytes = list.to_bytes();
+    assert!(is_item_list(&bytes));
+    assert!(!is_item_list(&bytes[..bytes.len() - 2]));
+}
+
+#[test]
 fn clipboard_text_is_the_plain_path_with_a_terminator() {
     let text = clipboard_text("C:\\caf\u{e9} \"x\"\\a.txt").unwrap();
     assert_eq!(text.last(), Some(&0));

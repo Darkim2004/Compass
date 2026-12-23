@@ -88,7 +88,8 @@ fn the_three_shapes_of_the_catalogue_give_the_same_settings() {
         ["Mouse", "Mouse/Mouse_Speed", "Mouse/Pointer"]
     );
     assert_eq!(expected.all[1].page_name.as_deref(), Some("Mouse"));
-    assert!(expected.all[0].is_page() && !expected.all[1].is_page());
+    assert_eq!(expected.all[0].kind(), Kind::Page);
+    assert_eq!(expected.all[1].kind(), Kind::Single);
     assert_eq!(expected.all[0].page_name, None);
     let in_paths = settings(&by_tags(&|tags| paths(&[format!("<Path>{tags}</Path>")])));
     assert_eq!(in_paths.all, expected.all);
@@ -112,7 +113,7 @@ fn the_variants_of_one_setting_become_one() {
     let speed = settings.get("Mouse/Speed").unwrap();
     assert_eq!(speed.names, ["Mouse speed", "Pointer speed"]);
     assert_eq!(speed.words, ["cursor", "pointer", "arrow"]);
-    assert_eq!(speed.places.len(), 2);
+    assert_eq!(speed.places().len(), 2);
     assert_eq!(settings.get("Mouse"), None);
 }
 
@@ -171,7 +172,7 @@ fn the_page_is_asked_for_first_and_the_best_place_last() {
     let old_shape = "<SettingPaths><Path><PageGroupID>Network</PageGroupID></Path></SettingPaths>";
     let network = settings(&[entry(old_shape, "Network", "")]);
     assert_eq!(network.all[0].requests(), ["pagegroup=Network"]);
-    assert!(network.all[0].is_page());
+    assert_eq!(network.all[0].kind(), Kind::Page);
 }
 
 #[test]
@@ -182,6 +183,7 @@ fn a_symbol_no_font_can_draw_is_the_gear() {
             .unwrap()
             .all[0]
             .symbol
+            .unwrap()
     };
     let gear = Symbol {
         glyph: '\u{E713}',

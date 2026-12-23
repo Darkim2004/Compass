@@ -252,7 +252,7 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
       <SettingRow
         id="windows_settings"
         label="Windows settings"
-        description="Finds the pages of Windows Settings and the settings on them."
+        description="Finds the pages of Windows Settings, the settings on them and the Control Panel's tools."
         feedback={rowFeedback(state, 'windows_settings')}
       >
         <Switch
