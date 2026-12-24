@@ -148,6 +148,9 @@ replay.
   folders than 80% of `max_user_watches` is not watched in part but left to the
   15-minute walk; folders that cannot be read keep `complete` false, and nothing
   more is excluded by default than the caches and the trash of the home folder.
+- On Linux a foreground host keeps `config.json` in `~/.config/compass` and the
+  index and the log in `~/.local/share/compass` (user decision 2026-12-24);
+  `COMPASS_DATA_DIR` puts them all in one folder.
 - What no watch reports (issue #123): a forced dismount, and a watched folder
   renamed or moved. A watch pins its root where it can (a handle and its final
   path by volume GUID; a share has none; on Linux its device and inode, with
@@ -322,7 +325,8 @@ User decisions (2026-11-24):
   seals them until that attempt ends.
 - The feed is the latest GitHub Release's `latest.json`
   (`compass_service::release`), so the repository must be public.
-  `compass status` only adds `update.available`; the CLI installs nothing.
+  `compass status` only adds `update.available`; the CLI installs nothing, and
+  asks nothing outside Windows until there are Linux releases.
   The service never touches the network.
 - The updater public key in `tauri.conf.json` is permanent: never change
   it. The private key is the `Release` workflow's secret only; test builds

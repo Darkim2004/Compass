@@ -101,8 +101,9 @@ Run `compass status` to check the index, and see the
 
 ## Current limits
 
-- Windows 11 x64 only; [Linux support](https://github.com/Darkim2004/Compass/issues/46)
-  is planned.
+- Windows 11 x64 only. [Linux support](https://github.com/Darkim2004/Compass/issues/46)
+  is under way: the command line can already be
+  [tried from source](docs/INSTALLATION.md#linux-from-source-in-the-foreground).
 - It searches names, not the text inside files, and has no plugins.
 - Only fixed drives are indexed by default, not network shares or removable
   drives ([details](docs/INSTALLATION.md#configuration-and-management)).
@@ -113,7 +114,8 @@ Run `compass status` to check the index, and see the
 ## Documentation
 
 - [Installation and service management](docs/INSTALLATION.md) covers
-  building from source, choosing what gets indexed, upgrades and uninstalling.
+  building from source, choosing what gets indexed, upgrades, uninstalling and
+  trying Compass on Linux.
 - [CLI reference](docs/CLI.md) covers search syntax, ranking, options, output
   and exit codes.
 - [Launcher guide](docs/LAUNCHER.md) covers filters, keyboard shortcuts,

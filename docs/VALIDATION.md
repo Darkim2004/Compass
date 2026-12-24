@@ -1,8 +1,8 @@
 # Validation and current limits
 
 CI runs formatting, Clippy (warnings denied), the whole test suite and an
-end-to-end smoke test on Windows, Clippy and the tests of every crate but the
-launcher on Ubuntu, and the launcher page's checks. A few tests are run by hand, because they need an
+end-to-end smoke test on Windows, the same for every crate but the launcher on
+Ubuntu, and the launcher page's checks. A few tests are run by hand, because they need an
 administrator, a real volume, a long benchmark, this machine's Start menu or
 the clipboard (see [DEVELOPMENT.md](../DEVELOPMENT.md#5-tests)).
 The foreground smoke test covers search, fuzzy matching, filters, creation,
