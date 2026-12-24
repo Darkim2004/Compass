@@ -143,6 +143,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy ${{ needs.changes.outputs.linux }} --all-targets -- -D warnings
       - run: cargo test ${{ needs.changes.outputs.linux }}
+      - name: Build debug binaries
+        if: needs.changes.outputs.smoke == 'true'
+        run: cargo build -p compass-cli -p compass-service
+      - name: Smoke test (debug)
+        if: needs.changes.outputs.smoke == 'true'
+        timeout-minutes: 5
+        run: bash scripts/smoke-test.sh target/debug
   actionlint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
