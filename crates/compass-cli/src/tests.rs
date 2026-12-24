@@ -322,6 +322,27 @@ fn a_folder_is_sent_as_it_is_named() {
         let read = std::path::absolute(typed).unwrap();
         assert_eq!(under(typed), read.to_str().unwrap(), "{typed:?}");
     }
+    assert_eq!(under("\\\\?\\C:\\a\\..\\b"), "\\\\?\\C:\\b");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_folder_is_sent_without_the_steps_back_up_in_it() {
+    let under = |typed: &str| sent(&["x", "--under", typed]).under.unwrap();
+    for (typed, named) in [
+        ("/a/b/..", "/a"),
+        ("/a/../b./c", "/b./c"),
+        ("/..", "/"),
+        ("/a/b/", "/a/b/"),
+        ("/a\\b/c ", "/a\\b/c "),
+    ] {
+        assert_eq!(under(typed), named, "{typed:?}");
+    }
+    let here = std::env::current_dir().unwrap();
+    let above = here.parent().unwrap();
+    assert_eq!(under("."), here.to_str().unwrap());
+    assert_eq!(under(".."), above.to_str().unwrap());
+    assert_eq!(under("../x"), above.join("x").to_str().unwrap());
 }
 
 #[test]

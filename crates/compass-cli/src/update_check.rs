@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 pub const DISABLE_VARIABLE: &str = "COMPASS_NO_UPDATE_CHECK";
 
+const HAS_RELEASES: bool = cfg!(windows);
+
 const BUDGET: Duration = Duration::from_secs(2);
 
 const MAX_FEED_BYTES: u64 = 64 * 1024;
@@ -16,7 +18,8 @@ pub struct Pending {
 
 pub fn start() -> Pending {
     let started = Instant::now();
-    if std::env::var_os(DISABLE_VARIABLE).is_some_and(|value| !value.is_empty()) {
+    let is_disabled = std::env::var_os(DISABLE_VARIABLE).is_some_and(|value| !value.is_empty());
+    if is_disabled || !HAS_RELEASES {
         return Pending {
             started,
             latest: None,
