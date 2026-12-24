@@ -71,8 +71,9 @@ changes a watch reports, `take_in`, the retry of unreadable paths),
 `scanner/drives.rs` (following the drive polls: `follow_drives`, `depart`,
 `arrive`, `resume_parked`, the removal signals; not the crate's `drives.rs`, which
 probes the drives) and `scanner/journals.rs` (draining the journals and what
-becomes of one that fails). Its tests are in `scanner/tests.rs` (shared
-fixtures) and `scanner/tests/` (`start`, `plan`, `watched`, `drives`,
+becomes of one that fails), and `scanner/mounts.rs` (following the mounts on
+Linux: [disks and mounts](mounts.md)). Its tests are in `scanner/tests.rs` (shared
+fixtures) and `scanner/tests/` (`start`, `plan`, `watched`, `drives`, `mounts`,
 `journals`, `links`, `removal` and `watch_loss`, by what each test exercises).
 `start_scanner` probes the drives (`Attached::start`) for the units to
 index, creates the `WatchSet`, watches the roots that will not have a
@@ -90,7 +91,8 @@ reads):
 
 1. stops if the stop flag is set;
 2. collects `ScanTrigger::Full` (a rebuild request: every unit);
-3. every 5 s, probes the drives (`Scanner::follow_drives`, `drives.rs`). A
+3. every 5 s, probes the drives (`Scanner::follow_drives`, `drives.rs`), then on
+   Linux the mount table (`follow_mounts`, [disks and mounts](mounts.md)). A
    departed unit leaves at once (`Scanner::depart`): its journal and watch
    are dropped, the store parks it when a start could resume it
    (`parked.rs`) and forgets it in one write either way

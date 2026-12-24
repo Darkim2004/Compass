@@ -438,7 +438,7 @@ drive it is on:
 
 | Field | Meaning |
 | --- | --- |
-| `path` | the drive (`C:\`), the share, or the folder that is a link; on Linux, the root as configured |
+| `path` | the drive (`C:\`), the share, or the folder that is a link; on Linux, where a disk is mounted, or the root as configured |
 | `state` | `ready`; `indexing` while its content is being read or checked; `unreadable` when the service cannot open the drive; `unsupported` when that is the one Google Drive creates, which Compass does not index; `missing` when a drive named in `config.json` is not connected; `unknown` for a state newer than this version of the CLI |
 | `complete` | whether the index covers everything on it |
 | `files`, `folders` | how many of each the index holds, including those not searchable yet while it is `indexing` |
@@ -486,8 +486,10 @@ foreground mode) are rescanned at every start and every 15 minutes. If results e
 wrong, an administrator can force a fresh scan with `compass index rebuild`.
 
 On Linux there is no change journal: every start reads everything again, and
-the folders are watched while the host runs. The account that started the host
-can ask for a rebuild. `compass service` works on Windows only (exit code 2).
+the folders are watched while the host runs. A rebuild is for root or, on a host
+started in a terminal, for the account that started it. `compass service` works on
+Windows only (exit code 2); on Linux systemd manages
+[the service](INSTALLATION.md#linux-as-a-service).
 
 ## Changes to search options
 

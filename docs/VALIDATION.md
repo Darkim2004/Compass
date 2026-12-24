@@ -6,7 +6,9 @@ Ubuntu, and the launcher page's checks. A few tests are run by hand, because the
 administrator, a real volume, a long benchmark, this machine's Start menu or
 the clipboard (see [DEVELOPMENT.md](../DEVELOPMENT.md#5-tests)).
 The foreground smoke test covers search, fuzzy matching, filters, creation,
-directory rename, deletion and restart reconciliation.
+directory rename, deletion and restart reconciliation. On Linux a second test
+installs the service under systemd and checks who may search, disks that are
+mounted and unmounted, a crash and the stop.
 
 The installed service was validated by hand on a disposable Windows 11 VM,
 first with one small folder and then with the whole C: drive (about 400,000

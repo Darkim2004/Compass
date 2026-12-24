@@ -151,6 +151,14 @@ replay.
 - On Linux a foreground host keeps `config.json` in `~/.config/compass` and the
   index and the log in `~/.local/share/compass` (user decision 2026-12-24);
   `COMPASS_DATA_DIR` puts them all in one folder.
+- The Linux service ([host](docs/architecture/compass-service/host.md#the-service-on-linux),
+  [disks and mounts](docs/architecture/compass-service/mounts.md), issue #220):
+  without `roots`, one root per disk of the computer, chosen from the mount table;
+  a mount that is not on a block device is never touched for it. User decisions 2026-12-24: USB disks and sticks
+  and SD cards are not indexed unless listed; Linux 5.10 is the oldest kernel.
+  A folder mounted on itself is part of the disk around it, since systemd does that
+  to the service. The unit grants only what the code uses, and nothing that hides or
+  replaces a folder.
 - What no watch reports (issue #123): a forced dismount, and a watched folder
   renamed or moved. A watch pins its root where it can (a handle and its final
   path by volume GUID; a share has none; on Linux its device and inode, with
