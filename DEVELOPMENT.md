@@ -211,7 +211,8 @@ $env:COMPASS_PIPE_NAME = '\\.\pipe\Compass.Development'
 .\target\debug\compass.exe report --kind any
 ```
 
-`COMPASS_EXCLUSIONS` (also `;`-separated) adds excluded subtrees. Logs go to
+`COMPASS_EXCLUSIONS` (also `;`-separated) adds excluded subtrees. On Linux both
+are `:`-separated, and the default is the home folder. Logs go to
 `<data dir>\logs\service.log` (written by `compass-log`) and are mirrored to
 the terminal. The data
 directory is always excluded from indexing.
@@ -972,9 +973,8 @@ CARGO_TARGET_DIR=target/linux cargo clippy --workspace --exclude compass-ui --al
 CARGO_TARGET_DIR=target/linux cargo test --workspace --exclude compass-ui
 ```
 
-The foreground host and the CLI run there too, for development only: the
-watcher does not yet handle a large tree. Keep the data directory on Linux's
-own file system.
+The foreground host and the CLI run there too. Without `COMPASS_ROOTS` the host
+indexes the home folder. Keep the data directory on Linux's own file system.
 
 ```bash
 export COMPASS_ROOTS=$HOME/files COMPASS_DATA_DIR=/tmp/compass-dev

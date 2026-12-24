@@ -200,7 +200,11 @@ drops the marks of files no longer in it. A listing that failed, or lost an
 entry to a read error, drops nothing.
 
 **`watch.rs`: `WatchSet`** keeps a record per watched root, which outlives
-its watches, and one `notify` watcher (notify 9) per watch.
+its watches, and one `platform::TreeWatcher` per watch: `arm` watches a tree and
+calls a handler with the changed paths and what they mean for the watch (a
+`Report`), and `close` ends it. On Windows it is a `notify` watcher (notify 9,
+`windows/watcher.rs`), on Linux [a watch on every folder](inotify.md); what follows
+names notify where only Windows is meant.
 
 - Each watcher's callback forwards changed paths (except under the data
   directory, compared by path identity like everything else) as
@@ -217,7 +221,8 @@ its watches, and one `notify` watcher (notify 9) per watch.
   overflow) and a mark, kept by every later report, once the watch has
   ended (any watcher error, which notify 9 sends for a read that failed or
   could not be started again before it stops the watch; or the removal of
-  the watched folder itself). The callback never takes the state's lock.
+  the watched folder itself). On Linux an overflow ends the watch as well
+  ([why](inotify.md#reading)). The callback never takes the state's lock.
 - Some ways a watch stops seeing changes end no read and report nothing
   (issue #123): after a forced dismount the pending read never completes,
   even once the volume is mounted again, and a watch follows its folder when
@@ -238,7 +243,8 @@ its watches, and one `notify` watcher (notify 9) per watch.
   `FileIdInfo` failed on the FAT32 and exFAT volumes tested. A root with no
   pin (a share, which has no volume GUID, or one that could not be opened or
   named) is not checked; verification asks a server nothing, though the
-  scheduled walks still read a share.
+  scheduled walks still read a share. On Linux a pin is the root's device and
+  inode ([a root renamed or replaced](inotify.md#a-root-renamed-or-replaced)).
 - The scanner takes the words in (`absorb`, in `take_in` after the drive
   probe, and at the start of every `sync`, before any watch is replaced):
   a root whose word moved is unsettled and gets `watch.events_lost`, at
@@ -354,7 +360,7 @@ anything takes its place.
   on after the wait gives up. It never vetoes the removal. A failed removal makes a `Leaving`
   root `Stayed`; a failure without a query of ours changes nothing.
 - Arming takes three steps: under the lock, a root that is `Active` and has
-  no watch, opening or closing, is marked opening; notify's `watch` runs
+  no watch, opening or closing, is marked opening; the `TreeWatcher` is armed
   without the lock; under the lock again, the watch becomes the root's
   watch if the root is still `Active`, and is otherwise handed to a closer
   in the same step that ends `opening`, so a removal's callback never finds

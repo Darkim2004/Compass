@@ -160,7 +160,7 @@ permissions, so it is saved as recovery state and retried path by path, not by
 full scans ([§4.3](../ARCHITECTURE.md#43-live-updates)).
 `discover_roots()` returns the fixed drives that have drive letters, from
 `logical_drives()` (every assigned letter with its `DriveKind`; an error, not
-an empty list, when `GetLogicalDrives` fails). `volume_identity(root,
+an empty list, when `GetLogicalDrives` fails; always empty outside Windows). `volume_identity(root,
 with_journal)` says which volume is mounted at a drive root: its volume GUID,
 its root directory's file ID and, when asked (it needs administrator rights),
 its `JournalState` (`Active(id)`, `Absent` when the file system says there is
@@ -271,8 +271,10 @@ Some exports (`scan`, `enumerate_ntfs`, `enumerate_ntfs_with_ids`) are only
 used by this crate's own tests. The service uses `scan_with_cancel`,
 `scan_each`, `scan_each_with_refs`, `enumerate_volume`,
 `enumerate_linked_names`, `FileIdReader`, the journal functions (including
-`create_usn_journal`) and `file_reference_number`. This crate watches
-nothing: the service's watched roots use `notify` directly (`WatchSet` in
-`watch.rs`, [indexing](compass-service/indexing.md)).
+`create_usn_journal`), `file_reference_number` and, on Linux, `lexical_absolute`,
+`is_excluded`, `HeldRoot` and `subfolders`, by which its watches enter the same
+folders as the walk, in the same way ([inotify](compass-service/inotify.md)). This crate
+watches nothing: the service watches its roots itself (`WatchSet` in `watch.rs`,
+[watched roots](compass-service/drives.md)).
 
 Back to the overview: [ARCHITECTURE.md](../ARCHITECTURE.md)

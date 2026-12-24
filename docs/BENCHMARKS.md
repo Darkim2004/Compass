@@ -56,6 +56,63 @@ is deeper than most: part of the gain is that a name is no longer looked up
 through all the folders above it. Not measured: a cold cache, a network
 mount and a shallow tree.
 
+## Watching a tree on Linux (2026-12-24)
+
+Issue #217: one inotify watch per folder
+([how it works](architecture/compass-service/inotify.md)). Release builds on
+WSL 2 (kernel 6.6, ext4, Ryzen 5 7600X), an otherwise idle machine, files in the
+cache.
+
+**A tree of 102,051 folders**, armed four times in each of three runs:
+
+| | |
+| --- | --- |
+| Armed in | 1,241 to 1,276 ms |
+| Closed in | 109 to 146 ms |
+| Resident memory of the process | 4.7 MiB before, 23.1 to 23.4 MiB with the first watch |
+| Processor time with nothing changing | 0.00 s in 10 s |
+| Told to stop while arming | ended in 18 to 19 ms |
+
+The memory is Compass's own table. The kernel's part, about 1 KiB a folder, is
+not in it.
+
+**Files written without end**, 3 s each: every writer overwrites a 4 KiB file of
+its own.
+
+| Writers | Pause between writes | Writes | The reader, of one core | Lost events |
+| ---: | ---: | ---: | ---: | --- |
+| 1 | none | 1.6 million | 87% | no |
+| 2 | none | 3.3 million | 98% | no |
+| 4 | none | 6.4 million | 100% | yes |
+| 1 | 0.25 ms | 8,879 | 3.3% | no |
+| 4 | 1 ms | 10,998 | 3.3% | no |
+
+So it takes about two million writes a second to lose an event. The tree is then
+watched anew and walked.
+
+**A tree copied into a watched folder** (`cp -a`, four times): every new folder is
+watched, listed and told.
+
+| Copied | Took | Processor time of the reader | Lost events |
+| --- | ---: | ---: | --- |
+| `/usr/share`: 3,065 folders, 29,000 files | 3.1 s, the first time 8.1 s | 1.2 to 1.6 s | no |
+| 2,042 empty folders | 0.6 s | 0.4 s | no |
+| `/usr/include`: 131 folders, 2,674 files | 0.3 s, the first time 0.8 s | 0.1 s | no |
+
+**Many files changed at once.** The time from the end of the change until a file
+made after it is found by `compass`, with a foreground host. "Before" compares
+every changed path with every other one to leave out those below another; "now"
+looks its folders up.
+
+| Change | Before | Now |
+| --- | ---: | ---: |
+| 20,000 files of one folder deleted | 8.6 s | 0.19 s |
+| 20,000 files in 100 folders rewritten | 11.6 s | 0.24 s |
+| 50,000 files of one folder deleted | not run | 0.18 s |
+| 50,000 files in 250 folders rewritten | not run | 0.12 s |
+
+One run each. Not measured: a cold cache, other file systems and kernels.
+
 ## Long ranked walks split over threads (2026-12-23)
 
 Issue #186: a ranked search still walking after 1 ms, with at least 32,768
