@@ -5,7 +5,8 @@ use crate::store::tests::{
     stored_entries,
 };
 use crate::store::{not_as_kept, Checkpoint};
-use crate::tests::entry;
+use crate::tests::{entry, exact, folded};
+use crate::PathRule;
 use crate::{condition, NameVisitor};
 
 #[test]
@@ -25,8 +26,8 @@ fn save_index_into_an_empty_store_round_trips() {
 
 #[test]
 fn save_index_writes_only_the_rows_that_changed() {
-    let mut index = SearchIndex::new((0..200).map(|n| file(n, 10)).collect());
-    let mut store = Store::in_memory().unwrap();
+    let mut index = folded((0..200).map(|n| file(n, 10)).collect());
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
     store.save_index(&index, &[], &[]).unwrap();
 
     index.insert(entry(
@@ -197,13 +198,13 @@ fn names_with_the_top_bit_set_are_ordered_as_signed_integers() {
 
 #[test]
 fn a_forgotten_volume_leaves_nothing_but_the_other_volumes() {
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         entry("C:/a.txt", "a.txt", Some(1), false, 0),
         entry("D:/w", "w", None, true, 0),
         entry("D:/w/b.txt", "b.txt", Some(1), false, 0),
     ]);
     let names = names_of(&[(10, 5, "a")]);
-    let mut store = Store::in_memory().unwrap();
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
     store
         .save_index_with_recovery(
             &index,
@@ -259,10 +260,10 @@ fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
         paths
     };
     for doomed_limit in [MAX_DOOMED_KEYS, 0] {
-        let mut store = Store::in_memory().unwrap();
+        let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
         store
             .save_index_with_recovery(
-                &SearchIndex::new(vec![
+                &folded(vec![
                     entry("C:/a.txt", "a.txt", Some(1), false, 0),
                     entry("C:/gone.txt", "gone.txt", Some(1), false, 0),
                     entry("E:/old.txt", "old.txt", Some(1), false, 0),
@@ -283,7 +284,7 @@ fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
             )
             .unwrap();
 
-        let index = SearchIndex::new(vec![
+        let index = folded(vec![
             entry("C:/a.txt", "a.txt", Some(2), false, 0),
             entry("C:/b.txt", "b.txt", Some(1), false, 0),
             entry("E:/new.txt", "new.txt", Some(1), false, 0),
@@ -347,10 +348,10 @@ fn a_kept_volume_is_left_as_stored_by_a_whole_save() {
 #[test]
 fn a_save_with_kept_roots_reads_and_writes_only_what_is_not_kept() {
     for doomed_limit in [MAX_DOOMED_KEYS, 0] {
-        let mut store = Store::in_memory().unwrap();
+        let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
         store
             .save_index(
-                &SearchIndex::new(vec![
+                &folded(vec![
                     entry("C:/work/a.txt", "a.txt", Some(1), false, 0),
                     entry("C:/work/sub/b.txt", "b.txt", Some(1), false, 0),
                     entry("C:/work-old/x.txt", "x.txt", Some(1), false, 0),
@@ -370,7 +371,7 @@ fn a_save_with_kept_roots_reads_and_writes_only_what_is_not_kept() {
             )
             .unwrap();
 
-        let index = SearchIndex::new(vec![
+        let index = folded(vec![
             entry("D:/d.txt", "d.txt", Some(2), false, 0),
             entry("D:/e.txt", "e.txt", Some(1), false, 0),
         ]);
@@ -424,10 +425,10 @@ fn a_save_with_kept_roots_reads_and_writes_only_what_is_not_kept() {
 #[test]
 fn stored_hints_out_of_range_give_way_to_what_the_save_counted() {
     for (entries, name_bytes) in [(usize::MAX, usize::MAX), (0, 0)] {
-        let mut store = Store::in_memory().unwrap();
+        let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
         store
             .save_index(
-                &SearchIndex::new(vec![
+                &folded(vec![
                     entry("C:/a.txt", "a.txt", Some(1), false, 0),
                     entry("D:/old.txt", "old.txt", Some(1), false, 0),
                 ]),
@@ -439,7 +440,7 @@ fn stored_hints_out_of_range_give_way_to_what_the_save_counted() {
         store.set_meta(NAME_BYTES, &name_bytes.to_string()).unwrap();
         store
             .save_index_keeping(
-                &SearchIndex::new(vec![entry("D:/d.txt", "d.txt", Some(1), false, 0)]),
+                &folded(vec![entry("D:/d.txt", "d.txt", Some(1), false, 0)]),
                 &[],
                 &[],
                 &[],
@@ -465,10 +466,10 @@ fn stored_hints_out_of_range_give_way_to_what_the_save_counted() {
 #[test]
 fn a_kept_volume_must_be_stored_as_expected_or_nothing_is_written() {
     let names = names_of(&[(10, 5, "a")]);
-    let mut store = Store::in_memory().unwrap();
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
     store
         .save_index(
-            &SearchIndex::new(vec![
+            &folded(vec![
                 entry("C:/a.txt", "a.txt", Some(1), false, 0),
                 entry("E:/e.txt", "e.txt", Some(1), false, 0),
             ]),
@@ -480,7 +481,7 @@ fn a_kept_volume_must_be_stored_as_expected_or_nothing_is_written() {
         )
         .unwrap();
     let before = stored_entries(&store);
-    let index = SearchIndex::new(vec![entry("E:/f.txt", "f.txt", Some(1), false, 0)]);
+    let index = folded(vec![entry("E:/f.txt", "f.txt", Some(1), false, 0)]);
     let save = |store: &mut Store, expected: &[Checkpoint], absent: &[String]| {
         store.save_index_keeping(
             &index,
@@ -539,10 +540,10 @@ fn recovery_paths(store: &Store) -> Vec<String> {
 
 #[test]
 fn nothing_is_stored_under_a_left_out_root() {
-    let mut store = Store::in_memory().unwrap();
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
     store
         .save_index_with_recovery(
-            &SearchIndex::new(vec![
+            &folded(vec![
                 entry("C:/a.txt", "a.txt", Some(1), false, 0),
                 entry("E:/one.txt", "one.txt", Some(1), false, 0),
                 entry("E:/two.txt", "two.txt", Some(1), false, 0),
@@ -553,7 +554,7 @@ fn nothing_is_stored_under_a_left_out_root() {
         )
         .unwrap();
 
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         entry("C:/a.txt", "a.txt", Some(1), false, 0),
         entry("C:/bb.txt", "bb.txt", Some(1), false, 0),
         entry("E:/one.txt", "one.txt", Some(1), false, 0),
@@ -597,15 +598,13 @@ fn rows_left_out_are_deleted_without_rewriting_the_rest() {
         .map(|n| entry(&format!("C:/f{n}"), &format!("f{n}"), Some(1), false, 0))
         .chain((0..30).map(|n| entry(&format!("E:/w{n}"), &format!("w{n}"), Some(1), false, 0)))
         .collect();
-    let mut store = Store::in_memory().unwrap();
-    store
-        .save_index(&SearchIndex::new(stored.clone()), &[], &[])
-        .unwrap();
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
+    store.save_index(&folded(stored.clone()), &[], &[]).unwrap();
 
     let before = rows_changed(&store);
     store
         .save_index_limited(
-            &SearchIndex::new(stored),
+            &folded(stored),
             &[],
             &[],
             &[],
@@ -626,10 +625,10 @@ fn rows_left_out_are_deleted_without_rewriting_the_rest() {
 #[test]
 fn a_path_both_kept_and_left_out_is_refused_and_changes_nothing() {
     let names = names_of(&[(10, 5, "a.txt")]);
-    let mut store = Store::in_memory().unwrap();
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
     store
         .save_index_with_recovery(
-            &SearchIndex::new(vec![
+            &folded(vec![
                 entry("E:/Pending/a.txt", "a.txt", Some(1), false, 0),
                 entry("D:/d.txt", "d.txt", Some(1), false, 0),
             ]),
@@ -649,7 +648,7 @@ fn a_path_both_kept_and_left_out_is_refused_and_changes_nothing() {
     };
     for left_out in ["e:/", "E:\\PENDING\\", "e:/pending/deeper"] {
         let refused = store.save_index_keeping(
-            &SearchIndex::default(),
+            &SearchIndex::with_rule(PathRule::Folded),
             &[],
             &[],
             &[],
@@ -666,7 +665,7 @@ fn a_path_both_kept_and_left_out_is_refused_and_changes_nothing() {
 
     store
         .save_index_keeping(
-            &SearchIndex::default(),
+            &SearchIndex::with_rule(PathRule::Folded),
             &[],
             &[],
             &[],
@@ -684,10 +683,10 @@ fn a_path_both_kept_and_left_out_is_refused_and_changes_nothing() {
 #[test]
 fn a_root_left_out_inside_a_kept_volume_is_not_kept_with_it() {
     let names = names_of(&[(10, 5, "a.txt"), (11, 5, "mnt")]);
-    let mut store = Store::in_memory().unwrap();
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
     store
         .save_index(
-            &SearchIndex::new(vec![
+            &folded(vec![
                 entry("E:/a.txt", "a.txt", Some(1), false, 0),
                 entry("E:/mnt/before.txt", "before.txt", Some(1), false, 0),
             ]),
@@ -698,7 +697,7 @@ fn a_root_left_out_inside_a_kept_volume_is_not_kept_with_it() {
             &[],
         )
         .unwrap();
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         entry("E:/a.txt", "a.txt", Some(2), false, 0),
         entry("E:/mnt/linked.txt", "linked.txt", Some(1), false, 0),
         entry("D:/d.txt", "d.txt", Some(1), false, 0),
@@ -748,8 +747,8 @@ fn recovery_paths_are_saved_with_the_index_and_follow_its_changes() {
         )
         .with_path(path)
     };
-    let mut store = Store::in_memory().unwrap();
-    let index = SearchIndex::new(vec![entry("C:/w", "w", None, true, 0)]);
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
+    let index = folded(vec![entry("C:/w", "w", None, true, 0)]);
     store
         .save_index_with_recovery(
             &index,
@@ -909,4 +908,74 @@ fn too_many_stale_keys_fall_back_to_rewriting_the_table() {
         .unwrap();
     assert!(rows_changed(&store) - before <= 3 + 1 + 2);
     assert_eq!(stored_entries(&store), live_entries(&second));
+}
+
+#[test]
+fn a_rescan_settles_only_the_denied_paths_spelled_as_its_root_under_the_exact_rule() {
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Exact);
+    store
+        .save_index_with_recovery(
+            &exact(&["/r/a.txt"]),
+            &[],
+            &[],
+            &[
+                denied("/r/Case"),
+                denied("/r/Case/in"),
+                denied("/r/case/in"),
+            ],
+        )
+        .unwrap();
+    store
+        .apply_checkpointed_with_recovery(
+            &[],
+            &[],
+            &[],
+            &[],
+            &Recovery {
+                add: &[],
+                rescanned: &["/r/case".to_owned()],
+            },
+        )
+        .unwrap();
+    assert_eq!(recovery_paths(&store), ["/r/Case", "/r/Case/in"]);
+}
+
+#[test]
+fn a_kept_or_left_out_root_does_not_cover_its_namesake_under_the_exact_rule() {
+    for doomed_limit in [MAX_DOOMED_KEYS, 0] {
+        let mut store = Store::in_memory().unwrap().with_rule(PathRule::Exact);
+        store
+            .save_index(&exact(&["/Kept/old", "/kept/old"]), &[], &[])
+            .unwrap();
+        store
+            .save_index_limited(
+                &exact(&["/Kept/new", "/kept/new", "/Out/a", "/out/a"]),
+                &[],
+                &[],
+                &[denied("/Out"), denied("/out")],
+                &Kept {
+                    roots: &["/Kept".to_owned()],
+                    ..Kept::default()
+                },
+                &LeftOut {
+                    roots: &["/Out".to_owned()],
+                },
+                doomed_limit,
+            )
+            .unwrap();
+        assert_eq!(stored_paths(&store), ["/Kept/old", "/kept/new", "/out/a"]);
+        assert_eq!(recovery_paths(&store), ["/out"]);
+    }
+}
+
+#[test]
+fn an_index_of_the_other_rule_is_refused_and_changes_nothing() {
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
+    let stored = entry("/r/a.txt", "a.txt", Some(1), false, 0);
+    store
+        .save_index(&folded(vec![stored.clone()]), &[], &[])
+        .unwrap();
+    let other = exact(&["/r/Case/b.txt", "/r/case/b.txt"]);
+    assert!(store.save_index(&other, &[], &[]).is_err());
+    assert_eq!(stored_entries(&store), [stored]);
 }

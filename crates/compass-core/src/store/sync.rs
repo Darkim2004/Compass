@@ -5,7 +5,6 @@ use rusqlite::{params, params_from_iter, OptionalExtension, Transaction};
 
 use crate::index::SearchIndex;
 use crate::model::Entry;
-use crate::path::path_identity_key;
 
 use super::rows::{insert_entries, write_checkpoint, write_meta, INSERT_NAME};
 use super::spans::Span;
@@ -64,7 +63,7 @@ pub(super) fn sync_entries(
                 is_dir: row.get::<_, i64>(6)? != 0,
                 attributes: row.get::<_, i64>(7)? as u32,
             };
-            let key_differs = key != path_identity_key(&current.path);
+            let key_differs = key != index.rule().key(&current.path);
             if key_differs || stored != current {
                 if key_differs {
                     doomed.push(key);
@@ -83,7 +82,7 @@ pub(super) fn sync_entries(
         if kept.roots.is_empty() && left_out.is_empty() {
             return Some(entry);
         }
-        let key = path_identity_key(&entry.path);
+        let key = index.rule().key(&entry.path);
         if left_out.holds(&key) {
             let mut counted = unstored.get();
             counted.entries += 1;
@@ -101,7 +100,11 @@ pub(super) fn sync_entries(
                 params_from_iter(values),
             )?;
         }
-        insert_entries(transaction, (0..seen.len() as u32).filter_map(live))?;
+        insert_entries(
+            transaction,
+            index.rule(),
+            (0..seen.len() as u32).filter_map(live),
+        )?;
         return Ok(unstored.get());
     }
     {
@@ -114,7 +117,7 @@ pub(super) fn sync_entries(
         seen[slot as usize] = false;
     }
     let missing = (0..seen.len() as u32).filter(|&slot| !seen[slot as usize]);
-    insert_entries(transaction, missing.filter_map(live))?;
+    insert_entries(transaction, index.rule(), missing.filter_map(live))?;
     Ok(unstored.get())
 }
 

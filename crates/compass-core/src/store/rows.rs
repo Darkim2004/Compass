@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, Transaction};
 
 use crate::condition::Condition;
 use crate::model::Entry;
-use crate::path::{descendant_key_range, path_identity_key};
+use crate::path::{descendant_key_range, PathRule};
 
 use super::{Checkpoint, FileName};
 
@@ -105,6 +105,7 @@ pub(super) fn write_meta(transaction: &Transaction<'_>, meta: &[(&str, &str)]) -
 
 pub(super) fn insert_entries<E: Borrow<Entry>>(
     transaction: &Transaction<'_>,
+    rule: PathRule,
     entries: impl IntoIterator<Item = E>,
 ) -> Result<(usize, usize)> {
     let (mut count, mut name_bytes) = (0usize, 0usize);
@@ -123,7 +124,7 @@ pub(super) fn insert_entries<E: Borrow<Entry>>(
             .map(|value| i64::try_from(value).context("file size exceeds SQLite integer range"))
             .transpose()?;
         statement.execute(params![
-            path_identity_key(&entry.path),
+            rule.key(&entry.path),
             entry.path,
             entry.name,
             size,
@@ -138,8 +139,12 @@ pub(super) fn insert_entries<E: Borrow<Entry>>(
     Ok((count, name_bytes))
 }
 
-pub(super) fn delete_subtree_in(transaction: &Transaction<'_>, path: &str) -> Result<()> {
-    let key = path_identity_key(path);
+pub(super) fn delete_subtree_in(
+    transaction: &Transaction<'_>,
+    rule: PathRule,
+    path: &str,
+) -> Result<()> {
+    let key = rule.key(path);
     let (lower, upper) = descendant_key_range(&key);
     transaction
         .prepare_cached("DELETE FROM entries WHERE key = ?1")?
@@ -158,7 +163,11 @@ pub(super) fn delete_recovery_subtree(transaction: &Transaction<'_>, key: &str) 
     Ok(())
 }
 
-pub(super) fn insert_recovery(transaction: &Transaction<'_>, recovery: &[Condition]) -> Result<()> {
+pub(super) fn insert_recovery(
+    transaction: &Transaction<'_>,
+    rule: PathRule,
+    recovery: &[Condition],
+) -> Result<()> {
     let mut statement = transaction.prepare_cached(
         "INSERT INTO recovery (key, path, severity, code, message) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(key) DO UPDATE SET path=excluded.path, severity=excluded.severity,
@@ -169,7 +178,7 @@ pub(super) fn insert_recovery(transaction: &Transaction<'_>, recovery: &[Conditi
             continue;
         };
         statement.execute(params![
-            path_identity_key(path),
+            rule.key(path),
             path,
             condition.severity.name(),
             condition.code,

@@ -5,7 +5,7 @@ use rusqlite::Connection;
 
 use crate::condition::{Condition, Severity};
 use crate::model::Entry;
-use crate::path::{descendant_key_range, path_identity_key};
+use crate::path::{descendant_key_range, PathRule};
 
 mod load;
 mod rows;
@@ -83,12 +83,12 @@ pub struct LeftOut<'a> {
 struct KeyRanges(Vec<(String, String, String)>);
 
 impl KeyRanges {
-    fn of(paths: &[String]) -> Self {
+    fn of(rule: PathRule, paths: &[String]) -> Self {
         Self(
             paths
                 .iter()
                 .map(|path| {
-                    let key = path_identity_key(path);
+                    let key = rule.key(path);
                     let (lower, upper) = descendant_key_range(&key);
                     (key, lower, upper)
                 })
@@ -118,10 +118,10 @@ struct KeptKeys {
 }
 
 impl KeptKeys {
-    fn of(kept: &Kept<'_>) -> Self {
+    fn of(rule: PathRule, kept: &Kept<'_>) -> Self {
         Self {
-            roots: KeyRanges::of(kept.roots),
-            inside: KeyRanges::of(kept.inside),
+            roots: KeyRanges::of(rule, kept.roots),
+            inside: KeyRanges::of(rule, kept.inside),
             volumes: kept.volumes.to_vec(),
         }
     }
@@ -153,6 +153,7 @@ pub struct VolumeChange {
 
 pub struct Store {
     connection: Connection,
+    rule: PathRule,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,6 +222,11 @@ impl Store {
         Self::from_connection(Connection::open_in_memory()?)
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_rule(self, rule: PathRule) -> Self {
+        Self { rule, ..self }
+    }
+
     fn from_connection(connection: Connection) -> Result<Self> {
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -285,7 +291,10 @@ impl Store {
                  COMMIT;",
             )?;
         }
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            rule: PathRule::NATIVE,
+        })
     }
 
     pub fn forget_volume(
@@ -296,7 +305,7 @@ impl Store {
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
         for root in roots {
-            delete_subtree_in(&transaction, root)?;
+            delete_subtree_in(&transaction, self.rule, root)?;
         }
         transaction.execute("DELETE FROM volumes WHERE volume = ?1", [volume])?;
         transaction.execute("DELETE FROM names WHERE volume = ?1", [volume])?;
@@ -382,7 +391,7 @@ impl Store {
 
     pub fn delete_subtree(&mut self, path: &str) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        delete_subtree_in(&transaction, path)?;
+        delete_subtree_in(&transaction, self.rule, path)?;
         transaction.commit()?;
         Ok(())
     }

@@ -3,7 +3,7 @@ use std::path::Path as FsPath;
 use anyhow::{anyhow, ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags};
 
-use crate::path::{descendant_key_range, path_identity_key};
+use crate::path::descendant_key_range;
 
 use super::rows::{delete_subtree_in, read_checkpoints, write_meta};
 use super::{ExportedVolume, Store, SCHEMA_VERSION};
@@ -33,7 +33,7 @@ impl Store {
             )?;
             ensure!(saved == 1, "nothing is saved of the volume {volume}");
             for root in roots {
-                let key = path_identity_key(root);
+                let key = self.rule.key(root);
                 let (lower, upper) = descendant_key_range(&key);
                 for table in ["entries", "recovery"] {
                     transaction.execute(
@@ -153,7 +153,7 @@ impl Store {
                 path.to_string_lossy()
             );
             for root in roots {
-                delete_subtree_in(&transaction, root)?;
+                delete_subtree_in(&transaction, self.rule, root)?;
             }
             transaction.execute("DELETE FROM main.names WHERE volume = ?1", [&volume])?;
             transaction.execute("DELETE FROM main.renames WHERE volume = ?1", [&volume])?;

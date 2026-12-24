@@ -1,4 +1,4 @@
-use crate::tests::entry;
+use crate::tests::{entry, exact, folded};
 use crate::{SearchIndex, SearchRequest};
 
 #[test]
@@ -76,4 +76,79 @@ fn fuzzy_options_are_validated_before_scanning_even_an_empty_index() {
         ..Default::default()
     };
     assert!(index.search(&request).is_err());
+}
+
+fn found_by_path(index: &SearchIndex, pattern: &str, case_sensitive: bool) -> Vec<String> {
+    let request = SearchRequest {
+        path: Some(pattern.into()),
+        case_sensitive,
+        ..Default::default()
+    };
+    index
+        .search(&request)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect()
+}
+
+#[test]
+fn a_path_filter_reads_either_separator_under_the_folded_rule() {
+    let index = folded(vec![entry("C:\\Work\\a.txt", "a.txt", Some(1), false, 0)]);
+    for (pattern, case_sensitive, matches) in [
+        ("work/A", false, true),
+        ("work\\A", false, true),
+        ("Work/a", true, true),
+        ("work\\a", true, false),
+        ("c:\\WORK\\*", false, true),
+        ("C:/Work/*", true, true),
+        ("c:/work/*", true, false),
+    ] {
+        assert_eq!(
+            !found_by_path(&index, pattern, case_sensitive).is_empty(),
+            matches,
+            "{pattern}, case sensitive {case_sensitive}"
+        );
+    }
+}
+
+#[test]
+fn a_path_filter_keeps_backslashes_apart_under_the_exact_rule() {
+    let index = exact(&["/r/a\\b/c.txt", "/r/a/b/c.txt"]);
+    assert_eq!(found_by_path(&index, "A\\B", false), ["/r/a\\b/c.txt"]);
+    assert_eq!(found_by_path(&index, "a\\b", true), ["/r/a\\b/c.txt"]);
+    assert_eq!(found_by_path(&index, "a/b", false), ["/r/a/b/c.txt"]);
+    assert!(found_by_path(&index, "A\\B", true).is_empty());
+}
+
+#[test]
+fn path_wildcards_fold_as_names_do_under_the_exact_rule() {
+    let index = exact(&["/r/ΟΔΟΣ/a.txt", "/r/οδος/a.txt", "/r/z/a.txt"]);
+    assert_eq!(found_by_path(&index, "/r/οδοσ/*", false).len(), 2);
+    assert_eq!(found_by_path(&index, "/R/ΟΔΟΣ/*.TXT", false).len(), 2);
+    assert_eq!(found_by_path(&index, "/r/οδος/*", true), ["/r/οδος/a.txt"]);
+    assert_eq!(found_by_path(&index, "/r/[Z-a]/*", false), ["/r/z/a.txt"]);
+}
+
+#[test]
+fn path_wildcards_ignore_only_ascii_case_under_the_folded_rule() {
+    let index = folded(
+        ["C:/_/a.txt", "C:/ΟΔΟΣ/a.txt", "C:/B/a.txt"]
+            .map(|path| entry(path, "a.txt", Some(1), false, 0))
+            .to_vec(),
+    );
+    assert_eq!(found_by_path(&index, "c:/[A-z]/*", false).len(), 2);
+    assert_eq!(found_by_path(&index, "c:/ΟΔΟΣ/*", false).len(), 1);
+    assert!(found_by_path(&index, "c:/οδοσ/*", false).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backslash_escapes_a_path_wildcard_where_it_is_no_separator() {
+    let index = exact(&["/r/a*b/c.txt", "/r/a\\b/c.txt", "/r/axb/c.txt"]);
+    assert_eq!(found_by_path(&index, "/r/a\\*b/*", false), ["/r/a*b/c.txt"]);
+    assert_eq!(
+        found_by_path(&index, "/r/a\\\\b/*", false),
+        ["/r/a\\b/c.txt"]
+    );
 }

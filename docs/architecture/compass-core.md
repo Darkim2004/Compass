@@ -87,12 +87,32 @@ table of [§5.1](../ARCHITECTURE.md#51-conditions)).
 
 ## Path identity
 
-Two spellings of the same path must map to the same record.
-`path_identity_key` produces that key: backslashes become `/`, trailing
-separators are dropped, and the result is case-folded (Unicode lowercase, one
+Two spellings of the same path must map to the same record. Which spellings
+are the same depends on the file system, so it is a value, `PathRule`:
+
+| | `Folded` (Windows) | `Exact` (every other system) |
+| --- | --- | --- |
+| Separators | `/` and `\`, equal | `/` only; `\` is a character of a name |
+| Case | folded | kept: `README.txt` and `Readme.txt` are two files |
+| Trailing separators | dropped | dropped |
+
+`PathRule::key` produces the key of a path. Folding is Unicode lowercase, one
 character at a time, with final sigma `ς` treated as `σ`, so that a single
-component can be folded on its own). `C:\Work\` and `c:/work` are therefore
-one record. The index applies the same rule component by component.
+component can be folded on its own: under `Folded`, `C:\Work\` and `c:/work`
+are one record. The index applies the same rule component by component.
+
+`PathRule::NATIVE` is the rule of the system Compass is built for, and the
+only one in use there: a new index, a new store and the free function
+`path_identity_key`, which is all the other crates call, have it. An index and
+a store carry their rule as a field so that the tests of either rule run on
+both systems (`SearchIndex::with_rule`, and `Store::with_rule` in tests);
+nothing chooses it while running and the store does not save it, since a
+database never moves between systems. Saving an index in a store of the other
+rule is refused.
+
+The rule decides which paths are the same, never what a search matches: names
+are found in any case under both ([search](#search)), and `--case-sensitive`
+changes matching, not identity.
 
 The key is also what makes subtree operations cheap in the store.
 `descendant_key_range(key)` returns the half-open range `[key + "/", key +
@@ -102,9 +122,9 @@ that a sibling like `c:/work-old` sorts *between* `c:/work` and `c:/work/`,
 which is why the root itself is looked up separately. SQLite deletes a subtree
 as a primary-key range this way; the in-memory index uses its tree instead.
 
-> Identity folds case unconditionally, even for `--case-sensitive` searches
-> (that flag changes matching, not identity). This is fine on Windows, but must
-> change before supporting case-sensitive filesystems such as Linux.
+> `Folded` is not exact for a Windows folder made case-sensitive (`fsutil file
+> setCaseSensitiveInfo`): two of its names that differ only in case are one
+> record.
 
 ## `SearchIndex` (`index.rs`, `postings.rs`)
 
@@ -348,11 +368,11 @@ removes such nodes, and files outside the indexed scope cost one node each
 and nothing else. A node known only by its ID is kept just for the children
 placed under it.
 
-**Displacement.** Names are identified as paths are, without regard to case.
-If two files of one directory have names that differ only in case, the one
+**Displacement.** Names are identified as paths are
+([path identity](#path-identity)), on Windows without regard to case. If two
+files of one directory have names that differ only in case there, the one
 noted last has the name, and the other is reported by `take_displaced`, so
-that the tree saves that file's names again. This replaces nothing in the
-limits of path identity ([path identity](#path-identity)): it was already case-folded.
+that the tree saves that file's names again.
 
 **Records need a path.** When a directory is moved under a parent known only
 by ID, or gets a name that is not valid Unicode, the records below it cannot
@@ -385,9 +405,11 @@ back in the order the paths were given.
 1. **Validate and parse.** `validate_query` rejects contradictory options
    (fuzzy without a query, fuzzy with wildcards or `--exact`, and so on) and
    more than `MAX_ALSO` paths in `also`. Size,
-   date, kind, attribute, extension and path filters are parsed once. A
-   case-insensitive `--under` is resolved to its node once (no node means no
-   results, `also` included).
+   date, kind, attribute, extension and path filters are parsed once.
+   `--under` is resolved to its node once (no node means no results, `also`
+   included), except in a case-sensitive search under the `Folded` rule,
+   whose nodes do not tell spellings apart. Under `Exact` the folder is the
+   one so spelled, whatever the search's case sensitivity.
 2. **Pick candidates** (a superset of the answer):
    - *substring* and *exact* queries: intersect the postings of every query
      trigram, shortest list first (any missing trigram means no results),
@@ -432,8 +454,8 @@ back in the order the paths were given.
    compiled query (`matcher::NameMatcher`: substring, exact, glob via
    `globset`, or OSA edit distance, which counts insertions, deletions,
    substitutions and adjacent swaps), and last `--path` (glob or substring
-   on the rebuilt path) and a case-sensitive `--under`, the only ones that
-   need the path text. All different filters are ANDed. Candidate selection
+   on the rebuilt path) and the `--under` that was not resolved to a node, the
+   only ones that need the path text. All different filters are ANDed. Candidate selection
    only prunes; correctness always comes from this phase.
 4. **Order and limit.** Non-fuzzy results keep slot order (insertion order),
    and matching stops once `limit` results are found. Fuzzy results are ranked
@@ -725,6 +747,10 @@ so that checking a candidate allocates nothing:
   class whose bounds fold out of order (`[Z-a]`); that pattern keeps the
   pattern compiler's own case folding and has no trigram filter (every
   record is a candidate). A pattern invalid as written is rejected either way.
+  `Glob` (`query.rs`) holds the two forms, for a name and, under the `Exact`
+  path rule, for a `--path` wildcard. Under `Folded` a `--path` wildcard still
+  has the pattern compiler's case folding, which covers ASCII letters only: a
+  known limit (issue #255).
 - *Trigrams a query requires* (`Required`). `glob_requirements` understands
   what `build_glob` accepts; a pattern with a backslash, nesting deeper than
   any real pattern, or anything it does not follow requires nothing, which is

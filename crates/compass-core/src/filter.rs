@@ -158,12 +158,7 @@ impl AttributeFilter {
     pub(crate) fn matches(self, attributes: u32, is_dir: bool, name: &str) -> bool {
         let present = (attributes & self.mask) != 0
             || (self.directory && is_dir)
-            || (self.dotted_hidden
-                && name
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or(name)
-                    .starts_with('.'));
+            || (self.dotted_hidden && name.starts_with('.'));
         present == self.set
     }
 }

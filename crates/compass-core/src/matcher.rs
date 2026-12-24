@@ -1,8 +1,7 @@
 use crate::query::{first_key, last_key};
-use crate::{build_glob, contains_glob_meta, default_max_edits, fold, fold_chars, trigram_keys};
-use crate::{fold_eq, SearchRequest};
+use crate::{contains_glob_meta, default_max_edits, fold, fold_chars, trigram_keys};
+use crate::{fold_eq, Glob, SearchRequest};
 use anyhow::Result;
-use globset::GlobMatcher;
 
 pub(crate) const RANKED_FUZZY_MIN_CHARS: usize = 3;
 
@@ -16,10 +15,7 @@ pub(crate) enum NameMatcher {
         query: String,
         case_sensitive: bool,
     },
-    Glob {
-        matcher: GlobMatcher,
-        folded: bool,
-    },
+    Glob(Glob),
     Fuzzy(Box<FuzzyMatcher>),
     Tolerant {
         query: String,
@@ -51,35 +47,15 @@ impl NameMatcher {
         };
         let case_sensitive = request.case_sensitive;
         if contains_glob_meta(query) {
-            if case_sensitive {
-                let matcher = build_glob(query, true)?;
-                return Ok((
-                    Self::Glob {
-                        matcher,
-                        folded: false,
-                    },
-                    glob_requirements(query),
-                ));
-            }
-            let unfolded = build_glob(query, false)?;
-            // Folding breaks a class whose bounds fold out of order (`[Z-a]`): keep the unfolded one.
-            let pattern = fold(query);
-            return Ok(match build_glob(&pattern, true) {
-                Ok(matcher) => (
-                    Self::Glob {
-                        matcher,
-                        folded: true,
-                    },
-                    glob_requirements(&pattern),
-                ),
-                Err(_) => (
-                    Self::Glob {
-                        matcher: unfolded,
-                        folded: false,
-                    },
-                    Required::default(),
-                ),
-            });
+            let glob = Glob::compile(query, case_sensitive)?;
+            let required = if case_sensitive {
+                glob_requirements(query)
+            } else if glob.is_folded() {
+                glob_requirements(&fold(query))
+            } else {
+                Required::default()
+            };
+            return Ok((Self::Glob(glob), required));
         }
         if request.multi_word && !request.exact {
             let words: Vec<&str> = query.split_whitespace().collect();
@@ -182,14 +158,7 @@ impl NameMatcher {
                 case_sensitive: true,
             } => name == query,
             Self::Exact { query, .. } => fold_eq(name, query),
-            Self::Glob {
-                matcher,
-                folded: false,
-            } => matcher.is_match(name),
-            Self::Glob { matcher, .. } => {
-                fold_into(name, scratch);
-                matcher.is_match(scratch.as_str())
-            }
+            Self::Glob(glob) => glob.is_match(name, scratch),
             Self::Fuzzy(matcher) => return matcher.distance(name),
             Self::Words(words) => return words.distance(name, signature, typos, scratch),
         };

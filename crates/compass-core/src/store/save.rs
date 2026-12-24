@@ -6,7 +6,6 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use crate::condition::Condition;
 use crate::index::SearchIndex;
 use crate::model::Entry;
-use crate::path::path_identity_key;
 
 use super::rows::{
     delete_recovery_subtree, delete_subtree_in, insert_entries, insert_recovery, read_checkpoints,
@@ -38,7 +37,7 @@ impl Store {
             "DELETE FROM entries; DELETE FROM volumes; DELETE FROM names; DELETE FROM meta;
              DELETE FROM recovery; DELETE FROM renames;",
         )?;
-        let (count, name_bytes) = insert_entries(&transaction, entries)?;
+        let (count, name_bytes) = insert_entries(&transaction, self.rule, entries)?;
         write_meta(
             &transaction,
             &[
@@ -143,9 +142,13 @@ impl Store {
         left_out: &LeftOut<'_>,
         doomed_limit: usize,
     ) -> Result<()> {
+        ensure!(
+            index.rule() == self.rule,
+            "the index and the store compare paths by different rules"
+        );
         let expected = *kept;
-        let kept = KeptKeys::of(kept);
-        let left_out = KeyRanges::of(left_out.roots);
+        let kept = KeptKeys::of(self.rule, kept);
+        let left_out = KeyRanges::of(self.rule, left_out.roots);
         ensure!(
             !kept.clash_with(&left_out),
             "a path cannot be both kept as stored and left out of the store"
@@ -161,7 +164,7 @@ impl Store {
                 .transpose()?,
         };
         for (root, _, _) in &left_out.0 {
-            delete_subtree_in(&transaction, root)?;
+            delete_subtree_in(&transaction, self.rule, root)?;
         }
         let unstored = sync_entries(&transaction, index, &kept, &left_out, doomed_limit)?;
         sync_volumes(&transaction, volumes, &kept)?;
@@ -175,7 +178,7 @@ impl Store {
                     !condition
                         .path
                         .as_deref()
-                        .is_some_and(|path| left_out.holds(&path_identity_key(path)))
+                        .is_some_and(|path| left_out.holds(&self.rule.key(path)))
                 })
                 .cloned()
                 .collect();
@@ -183,7 +186,7 @@ impl Store {
         };
         if kept.is_empty() {
             transaction.execute("DELETE FROM recovery", [])?;
-            insert_recovery(&transaction, recovery)?;
+            insert_recovery(&transaction, self.rule, recovery)?;
         } else {
             let stored: Vec<String> = {
                 let mut statement = transaction.prepare("SELECT key FROM recovery")?;
@@ -200,11 +203,11 @@ impl Store {
                     !condition
                         .path
                         .as_deref()
-                        .is_some_and(|path| kept.holds(&path_identity_key(path)))
+                        .is_some_and(|path| kept.holds(&self.rule.key(path)))
                 })
                 .cloned()
                 .collect();
-            insert_recovery(&transaction, &recovery)?;
+            insert_recovery(&transaction, self.rule, &recovery)?;
         }
         let hints = match previous {
             Some((hints, before)) => {
@@ -236,7 +239,7 @@ impl Store {
 
     pub fn upsert_entries(&mut self, entries: &[Entry]) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        insert_entries(&transaction, entries)?;
+        insert_entries(&transaction, self.rule, entries)?;
         transaction.commit()?;
         Ok(())
     }
@@ -271,19 +274,19 @@ impl Store {
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
         for path in removed_paths {
-            delete_subtree_in(&transaction, path)?;
+            delete_subtree_in(&transaction, self.rule, path)?;
         }
         for path in recovery.rescanned {
-            delete_recovery_subtree(&transaction, &path_identity_key(path))?;
+            delete_recovery_subtree(&transaction, &self.rule.key(path))?;
         }
-        insert_entries(&transaction, upserts)?;
+        insert_entries(&transaction, self.rule, upserts)?;
         {
             let mut forget = transaction.prepare_cached("DELETE FROM recovery WHERE key = ?1")?;
             for entry in upserts.iter().filter(|entry| !entry.is_dir) {
-                forget.execute([path_identity_key(&entry.path)])?;
+                forget.execute([self.rule.key(&entry.path)])?;
             }
         }
-        insert_recovery(&transaction, recovery.add)?;
+        insert_recovery(&transaction, self.rule, recovery.add)?;
         for volume in volumes {
             let key = &volume.checkpoint.volume;
             write_checkpoint(&transaction, &volume.checkpoint)?;

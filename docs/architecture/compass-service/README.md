@@ -62,9 +62,10 @@ moved is noticed only by the 15-minute walk.
 
 A test that only Windows can run is `#[cfg(windows)]`. Its name or its module
 (`journal`, `drives`, `volume`) says why, or a few words beside the attribute.
-The other tests of these modules run on both systems, those of the journal and
-of drives included. Many still pass on Linux only because path identity folds
-case and `\` everywhere ([path identity](../compass-core.md#path-identity)).
+The other tests of these modules run on both systems. Where it matters how two
+paths relate, they use `/` paths in one spelling, which mean the same under the
+rule of either ([path identity](../compass-core.md#path-identity)); a path that
+is only data may be a Windows one.
 
 ## Crate root and portable modules
 

@@ -3,8 +3,8 @@ use std::time::Instant;
 use anyhow::anyhow;
 
 use super::*;
-use crate::tests::entry;
-use crate::{attribute, input, SearchIndex, SearchRequest};
+use crate::tests::{entry, exact, slashed};
+use crate::{attribute, input, PathRule, SearchIndex, SearchRequest};
 
 #[test]
 fn sqlite_round_trip_and_schema_version() {
@@ -169,7 +169,7 @@ fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
 
 #[test]
 fn sqlite_apply_changes_deletes_only_separator_bounded_subtrees() {
-    let mut store = Store::in_memory().unwrap();
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
     store
         .save_entries(&[
             entry("C:/work/project/a.rs", "a.rs", Some(5), false, 0),
@@ -200,7 +200,7 @@ fn sqlite_apply_changes_deletes_only_separator_bounded_subtrees() {
 
 #[test]
 fn sqlite_uses_index_identity_for_upserts_and_subtree_deletes() {
-    let mut store = Store::in_memory().unwrap();
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
     store
         .save_entries(&[
             entry("C:\\Été", "Été", None, true, attribute::DIRECTORY),
@@ -610,4 +610,30 @@ pub(super) fn expected_names(list: &[(u64, u64, &'static str)]) -> Vec<(u64, Fil
     list.iter()
         .map(|&(id, parent, name)| (id, file_name(parent, name)))
         .collect()
+}
+
+#[test]
+fn paths_differing_only_in_case_are_stored_apart_under_the_exact_rule() {
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Exact);
+    let mut index = exact(&["/r/Case/a.txt", "/r/case/a.txt", "/r/x\\", "/r/x/y"]);
+    store.save_index(&index, &[], &[]).unwrap();
+    let loaded = store.load_index().unwrap();
+    assert_eq!(live_entries(&loaded), live_entries(&index));
+
+    let added = slashed("/r/CASE/a.txt");
+    index.apply_changes(vec![added], &["/r/Case".to_owned()]);
+    store.save_index(&index, &[], &[]).unwrap();
+    assert_eq!(stored_entries(&store), live_entries(&index));
+
+    store
+        .apply_changes(&[slashed("/r/case/B.txt")], &["/r/x".to_owned()])
+        .unwrap();
+    let paths: Vec<String> = stored_entries(&store)
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    assert_eq!(
+        paths,
+        ["/r/CASE/a.txt", "/r/case/B.txt", "/r/case/a.txt", "/r/x\\"]
+    );
 }

@@ -1,5 +1,6 @@
 use super::*;
-use crate::{path_identity_key, SearchRequest};
+use crate::tests::{exact, folded};
+use crate::{PathRule, SearchRequest};
 
 pub(super) fn record(path: &str) -> Entry {
     let name = path.rsplit(['/', '\\']).next().unwrap().to_owned();
@@ -20,7 +21,7 @@ pub(super) fn paths(index: &SearchIndex) -> Vec<String> {
 
 #[test]
 fn a_hidden_subtree_is_kept_but_never_returned_until_revealed() {
-    let mut index = SearchIndex::new(vec![
+    let mut index = folded(vec![
         record("C:\\a\\report.txt"),
         record("E:\\report.txt"),
         record("E:\\docs\\report2.txt"),
@@ -99,7 +100,7 @@ fn paths_are_rebuilt_exactly_with_their_separators_and_roots() {
 
 #[test]
 fn identity_ignores_case_separators_and_trailing_separators() {
-    let mut index = SearchIndex::new(vec![record("C:\\Dir\\File.txt")]);
+    let mut index = folded(vec![record("C:\\Dir\\File.txt")]);
     assert!(index.contains_path("c:/dir/FILE.TXT"));
     assert!(index.contains_path("C:\\DIR\\file.txt\\"));
     assert!(!index.contains_path("C:\\Dir"));
@@ -108,10 +109,7 @@ fn identity_ignores_case_separators_and_trailing_separators() {
     assert_eq!(paths(&index), vec!["c:\\DIR\\file.TXT"]);
     index.insert(record("C:\\ΟΔΟΣ"));
     assert!(index.contains_path("c:\\οδοσ"));
-    assert_eq!(
-        crate::path_identity_key("ΟΔΟΣ"),
-        crate::path_identity_key("οδοσ")
-    );
+    assert_eq!(PathRule::Folded.key("ΟΔΟΣ"), PathRule::Folded.key("οδοσ"));
 }
 
 #[test]
@@ -129,7 +127,7 @@ fn refreshing_metadata_reuses_the_slot_and_keeps_the_order() {
 
 #[test]
 fn removals_prune_unused_directories_and_compaction_keeps_the_rest() {
-    let mut index = SearchIndex::default();
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
     for directory in 0..40 {
         for file in 0..20 {
             index.insert(record(&format!("C:\\root\\d{directory}\\f{file}.txt")));
@@ -164,7 +162,7 @@ fn removals_prune_unused_directories_and_compaction_keeps_the_rest() {
 
 #[test]
 fn a_directory_removed_and_recreated_in_one_batch_is_rebuilt() {
-    let mut index = SearchIndex::new(vec![
+    let mut index = folded(vec![
         Entry {
             is_dir: true,
             ..record("C:\\w\\sub")
@@ -182,7 +180,7 @@ fn a_directory_removed_and_recreated_in_one_batch_is_rebuilt() {
 
 #[test]
 fn a_record_and_the_records_under_a_path() {
-    let mut index = SearchIndex::new(vec![
+    let mut index = folded(vec![
         record(r"C:\w"),
         record(r"C:\w\sub\a.txt"),
         record(r"C:\other.txt"),
@@ -231,7 +229,7 @@ fn folder(path: &str) -> Entry {
 }
 
 fn counted_one_by_one(index: &SearchIndex, roots: &[String]) -> Vec<Counts> {
-    let key = |path: &str| path_identity_key(path).trim_end_matches('/').to_owned();
+    let key = |path: &str| PathRule::Folded.key(path).trim_end_matches('/').to_owned();
     let roots: Vec<String> = roots.iter().map(|root| key(root)).collect();
     let mut counts = vec![Counts::default(); roots.len()];
     for entry in index.active_entries() {
@@ -250,7 +248,7 @@ fn counted_one_by_one(index: &SearchIndex, roots: &[String]) -> Vec<Counts> {
 
 #[test]
 fn each_entry_counts_for_the_innermost_root_that_holds_it() {
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         folder(r"C:\w"),
         record(r"C:\w\a.txt"),
         folder(r"C:\w\link"),
@@ -492,7 +490,7 @@ fn a_wide_modification_time_still_earns_the_recency_bonus() {
 
 #[test]
 fn wide_values_follow_their_record_through_overwrites_renames_and_compaction() {
-    let mut index = SearchIndex::default();
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
     index.add_name(volume, 10, 5, "first.txt", true);
     index.add_name(volume, 11, 5, "big.bin", true);
@@ -551,7 +549,7 @@ fn settle(index: &mut SearchIndex) {
 
 #[test]
 fn a_record_moved_under_another_name_is_keyed_by_it_before_and_after_compaction() {
-    let mut index = SearchIndex::default();
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
     for (file, parent, name) in [
         (10, 5, "alpha"),
@@ -651,7 +649,7 @@ fn a_record_moved_under_another_name_is_keyed_by_it_before_and_after_compaction(
 fn a_name_past_the_limit_is_keyed_as_it_was_cut() {
     let name = format!("{}é tail", "a".repeat(MAX_NAME - 1));
     let path = format!("C:\\{name}");
-    let mut index = SearchIndex::new(vec![record(&path), record("C:\\other")]);
+    let mut index = folded(vec![record(&path), record("C:\\other")]);
     let slot = index.slot_of(&path).unwrap();
     assert_eq!(index.entry_name(slot).len(), MAX_NAME - 1);
     assert_keys_follow_names(&index);
@@ -694,7 +692,7 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
         "straße",
         "notes.txt",
     ];
-    let mut index = SearchIndex::default();
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
     let mut folders = vec![5u64];
     let mut files: Vec<u64> = Vec::new();
@@ -767,8 +765,10 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
                 let old = path_of(&index, moved);
                 let target_path = path_of(&index, target);
                 let path = child(&target_path, &name);
-                let (old_key, target_key) =
-                    (path_identity_key(&old), path_identity_key(&target_path));
+                let (old_key, target_key) = (
+                    PathRule::Folded.key(&old),
+                    PathRule::Folded.key(&target_path),
+                );
                 if target_key == old_key
                     || target_key.starts_with(&format!("{old_key}/"))
                     || index.find_node(&path).is_some()
@@ -804,7 +804,7 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
         assert_wide_values_follow_cells(&index);
         let nested = path_of(&index, folders[roll(folders.len())]);
         let roots = ["C:\\".to_owned(), nested];
-        if path_identity_key(&roots[0]) != path_identity_key(&roots[1]) {
+        if PathRule::Folded.key(&roots[0]) != PathRule::Folded.key(&roots[1]) {
             assert_eq!(
                 index.count_under(&roots),
                 counted_one_by_one(&index, &roots)
@@ -815,4 +815,62 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
         }
     }
     assert!(compactions >= 3, "only {compactions} compactions");
+}
+
+#[test]
+fn names_differing_only_in_case_are_different_paths_under_the_exact_rule() {
+    let mut index = exact(&[
+        "/r/Case/a.txt",
+        "/r/case/a.txt",
+        "/r/README.txt",
+        "/r/Readme.txt",
+    ]);
+    assert_eq!(index.len(), 4);
+    assert!(!index.contains_path("/r/CASE/a.txt"));
+    assert!(!index.contains_path("/r/readme.txt"));
+
+    index.apply_changes(Vec::new(), &["/r/README.txt".to_owned()]);
+    index.delete_subtree("/r/Case");
+    assert_eq!(paths(&index), ["/r/case/a.txt", "/r/Readme.txt"]);
+
+    index.hide("/r/case");
+    assert_eq!(found(&index, "txt"), ["/r/Readme.txt"]);
+    index.reveal("/r/CASE");
+    assert_eq!(found(&index, "txt"), ["/r/Readme.txt"]);
+    index.reveal("/r/case/");
+    assert_eq!(found(&index, "txt").len(), 2);
+}
+
+#[test]
+fn a_backslash_belongs_to_the_name_under_the_exact_rule() {
+    let mut index = exact(&["/r/a\\b/inner.txt", "/r/a/b", "/r/x\\", "/r/x"]);
+    assert_eq!(
+        paths(&index),
+        ["/r/a\\b/inner.txt", "/r/a/b", "/r/x\\", "/r/x"]
+    );
+    assert!(!index.contains_path("\\r\\a\\b"));
+    index.delete_subtree("/r/a");
+    index.delete_subtree("/r/x");
+    assert_eq!(paths(&index), ["/r/a\\b/inner.txt", "/r/x\\"]);
+}
+
+#[test]
+fn a_volume_at_the_slash_places_its_files_by_id_under_the_exact_rule() {
+    let mut index = SearchIndex::with_rule(PathRule::Exact);
+    let volume = index.add_volume("/", 2);
+    index.add_name(volume, 10, 2, "Case", true);
+    index.add_name(volume, 11, 2, "case", true);
+    index.add_name(volume, 12, 10, "a\\b", true);
+    index.add_name(volume, 13, 11, "a\\b", true);
+    let path = |file| index.file_path(volume, file).unwrap();
+    assert_eq!(path(12), "/Case/a\\b");
+    assert_eq!(path(13), "/case/a\\b");
+    assert_eq!(index.volume_at("/"), Some(volume));
+
+    let mut placed = exact(&["/mnt/A/f", "/mnt/a/f"]);
+    let volume = placed.add_volume("/mnt", 2);
+    placed.place_file(volume, 20, "/mnt/A/f");
+    placed.place_file(volume, 21, "/mnt/a/f");
+    assert_eq!(placed.file_path(volume, 20).as_deref(), Ok("/mnt/A/f"));
+    assert_eq!(placed.file_path(volume, 21).as_deref(), Ok("/mnt/a/f"));
 }

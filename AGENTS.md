@@ -51,8 +51,10 @@ service and the CLI.
 [the search index](docs/architecture/compass-core.md#searchindex-indexrs-postingsrs)).
 - Every case-insensitive match folds with `fold`, the folding behind the
   trigram index, wildcards included; candidates are always verified.
-- Path identity replaces `\` with `/` and folds case, whatever the search's
-  case sensitivity.
+- Path identity is a rule (`PathRule`), whatever the search's case
+  sensitivity: on Windows `\` equals `/` and case is folded; elsewhere paths
+  are compared byte for byte, `/` being the only separator. An index and its
+  store share one rule. Names are still found in any case.
 - Unknown metadata is `None`, never zero, and fails metadata filters.
 - `SearchRequest`/`Response` are a contract shared by CLI and service; new
   fields default to "no change". Preserve the behaviour and exit codes

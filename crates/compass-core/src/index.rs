@@ -1,6 +1,6 @@
 use crate::matcher::stem_signature;
 use crate::query::name_keys;
-use crate::{fold, fold_chars, fold_eq, Entry};
+use crate::{fold, fold_chars, fold_eq, Entry, PathRule};
 use hashbrown::hash_map::DefaultHashBuilder;
 use hashbrown::HashTable;
 use std::collections::HashMap;
@@ -169,6 +169,7 @@ impl MemoryReport {
 
 #[derive(Default)]
 pub struct SearchIndex {
+    rule: PathRule,
     nodes: Vec<Node>,
     slots: Vec<Slot>,
     wide: HashMap<u32, Wide>,
@@ -212,6 +213,17 @@ impl Extend<Entry> for SearchIndex {
 impl SearchIndex {
     pub fn new(entries: Vec<Entry>) -> Self {
         entries.into_iter().collect()
+    }
+
+    pub fn with_rule(rule: PathRule) -> Self {
+        Self {
+            rule,
+            ..Self::default()
+        }
+    }
+
+    pub fn rule(&self) -> PathRule {
+        self.rule
     }
 
     pub fn len(&self) -> usize {
@@ -403,9 +415,9 @@ impl SearchIndex {
         self.names.shrink_to_fit();
         self.odd_names.shrink_to_fit();
         self.trigrams.shrink_to_fit();
-        let (nodes, names, hasher) = (&self.nodes, &self.names, &self.hasher);
+        let (nodes, names, hasher, rule) = (&self.nodes, &self.names, &self.hasher, self.rule);
         self.children
-            .shrink_to_fit(|&id| node_hash(nodes, names, hasher, id));
+            .shrink_to_fit(|&id| node_hash(nodes, names, hasher, rule, id));
         for volume in &mut self.volumes {
             volume
                 .ids
@@ -454,14 +466,14 @@ impl SearchIndex {
     }
 
     pub fn hide(&mut self, path: &str) {
-        let key = crate::path_identity_key(path);
+        let key = self.rule.key(path);
         if !self.hidden.contains(&key) {
             self.hidden.push(key);
         }
     }
 
     pub fn reveal(&mut self, path: &str) {
-        let key = crate::path_identity_key(path);
+        let key = self.rule.key(path);
         self.hidden.retain(|hidden| *hidden != key);
     }
 
@@ -554,28 +566,28 @@ impl SearchIndex {
 
     fn find_child(&self, parent: u32, name: &str) -> Option<u32> {
         let name = clip(name);
-        let hash = component_hash(&self.hasher, parent, name);
-        let (nodes, names) = (&self.nodes, &self.names);
+        let hash = component_hash(&self.hasher, self.rule, parent, name);
+        let (nodes, names, rule) = (&self.nodes, &self.names, self.rule);
         self.children
             .find(hash, |&id| {
                 let node = &nodes[id as usize];
-                node.parent == parent && fold_eq(node_name(names, node), name)
+                node.parent == parent && rule.same_name(node_name(names, node), name)
             })
             .copied()
     }
 
     fn find_node(&self, path: &str) -> Option<u32> {
-        let (trimmed, _) = trim_trailing(path);
+        let (trimmed, _) = trim_trailing(self.rule, path);
         let mut node = NONE;
-        for (_, name) in components(trimmed) {
+        for (_, name) in components(self.rule, trimmed) {
             node = self.find_child(node, name)?;
         }
         Some(node)
     }
 
     fn place<'a>(&mut self, path: &'a str) -> (u32, u16, &'a str) {
-        let (trimmed, trailing) = trim_trailing(path);
-        let (parent, backslash, last) = match trimmed.rfind(['/', '\\']) {
+        let (trimmed, trailing) = trim_trailing(self.rule, path);
+        let (parent, backslash, last) = match trimmed.rfind(self.rule.separators()) {
             None => (NONE, false, trimmed),
             Some(split) => {
                 let prefix = &trimmed[..split];
@@ -612,7 +624,7 @@ impl SearchIndex {
 
     fn place_components(&mut self, path: &str) -> u32 {
         let mut node = NONE;
-        for (backslash, name) in components(path) {
+        for (backslash, name) in components(self.rule, path) {
             node = match self.find_child(node, name) {
                 Some(child) => {
                     if self.nodes[child as usize].slot == NONE {
@@ -659,14 +671,14 @@ impl SearchIndex {
     }
 
     fn key(&mut self, node: u32) {
-        let hash = node_hash(&self.nodes, &self.names, &self.hasher, node);
-        let (nodes, names, hasher) = (&self.nodes, &self.names, &self.hasher);
+        let hash = node_hash(&self.nodes, &self.names, &self.hasher, self.rule, node);
+        let (nodes, names, hasher, rule) = (&self.nodes, &self.names, &self.hasher, self.rule);
         self.children
-            .insert_unique(hash, node, |&id| node_hash(nodes, names, hasher, id));
+            .insert_unique(hash, node, |&id| node_hash(nodes, names, hasher, rule, id));
     }
 
     fn unkey(&mut self, node: u32) {
-        let hash = node_hash(&self.nodes, &self.names, &self.hasher, node);
+        let hash = node_hash(&self.nodes, &self.names, &self.hasher, self.rule, node);
         if let Ok(found) = self.children.find_entry(hash, |&id| id == node) {
             found.remove();
         }
@@ -993,10 +1005,12 @@ fn separator(flags: u16) -> char {
     }
 }
 
-fn component_hash(hasher: &DefaultHashBuilder, parent: u32, name: &str) -> u64 {
+fn component_hash(hasher: &DefaultHashBuilder, rule: PathRule, parent: u32, name: &str) -> u64 {
     let mut state = hasher.build_hasher();
     state.write_u32(parent);
-    if name.is_ascii() {
+    if rule == PathRule::Exact {
+        state.write(name.as_bytes());
+    } else if name.is_ascii() {
         for byte in name.bytes() {
             state.write_u32(u32::from(byte.to_ascii_lowercase()));
         }
@@ -1008,9 +1022,15 @@ fn component_hash(hasher: &DefaultHashBuilder, parent: u32, name: &str) -> u64 {
     state.finish()
 }
 
-fn node_hash(nodes: &[Node], names: &str, hasher: &DefaultHashBuilder, id: u32) -> u64 {
+fn node_hash(
+    nodes: &[Node],
+    names: &str,
+    hasher: &DefaultHashBuilder,
+    rule: PathRule,
+    id: u32,
+) -> u64 {
     let node = &nodes[id as usize];
-    component_hash(hasher, node.parent, node_name(names, node))
+    component_hash(hasher, rule, node.parent, node_name(names, node))
 }
 
 fn file_hash(hasher: &DefaultHashBuilder, file: u64) -> u64 {
@@ -1030,8 +1050,8 @@ fn clip(name: &str) -> &str {
     &name[..end]
 }
 
-fn trim_trailing(path: &str) -> (&str, u16) {
-    let trimmed = path.trim_end_matches(['/', '\\']);
+fn trim_trailing(rule: PathRule, path: &str) -> (&str, u16) {
+    let trimmed = path.trim_end_matches(rule.separators());
     let trailing = match path.as_bytes().get(trimmed.len()) {
         Some(b'\\') => TRAILING_BACKSLASH,
         Some(_) => TRAILING_SLASH,
@@ -1040,12 +1060,12 @@ fn trim_trailing(path: &str) -> (&str, u16) {
     (trimmed, trailing)
 }
 
-fn components(path: &str) -> impl Iterator<Item = (bool, &str)> {
+fn components(rule: PathRule, path: &str) -> impl Iterator<Item = (bool, &str)> {
     let mut rest = Some(path);
     let mut backslash = false;
     std::iter::from_fn(move || {
         let text = rest?;
-        match text.find(['/', '\\']) {
+        match text.find(rule.separators()) {
             Some(split) => {
                 let item = (backslash, &text[..split]);
                 backslash = text.as_bytes()[split] == b'\\';

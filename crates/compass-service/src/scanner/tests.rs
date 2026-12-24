@@ -14,6 +14,8 @@ use std::sync::{Mutex, RwLock};
 mod drives;
 mod journals;
 mod links;
+#[cfg(not(windows))]
+mod names;
 mod plan;
 #[cfg(windows)]
 mod removal;

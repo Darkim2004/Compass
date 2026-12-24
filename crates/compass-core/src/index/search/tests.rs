@@ -1,12 +1,13 @@
 use crate::index::crew::Crew;
 use crate::index::tests::record;
 use crate::index::{SearchIndex, NONE};
+use crate::tests::{exact, folded};
 use crate::{fold, Entry, Found, SearchRequest};
 use std::sync::atomic::AtomicUsize;
 
 #[test]
 fn under_follows_the_tree_and_case_sensitive_under_compares_text() {
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         record("C:\\Work\\a.rs"),
         record("C:\\Work-old\\b.rs"),
         record("C:\\Other\\c.rs"),
@@ -31,6 +32,43 @@ fn under_follows_the_tree_and_case_sensitive_under_compares_text() {
     request.under = Some("C:\\missing".into());
     request.case_sensitive = false;
     assert!(found(&request).is_empty());
+}
+
+#[test]
+fn under_names_one_folder_whatever_the_case_sensitivity_under_the_exact_rule() {
+    let index = exact(&["/r/Case/a.txt", "/r/case/b.txt", "/r/a\\b/c.txt"]);
+    let under = |root: &str, case_sensitive| {
+        names(
+            &index,
+            &SearchRequest {
+                under: Some(root.into()),
+                case_sensitive,
+                ..Default::default()
+            },
+        )
+    };
+    for case_sensitive in [false, true] {
+        assert_eq!(under("/r/Case", case_sensitive), ["a.txt"]);
+        assert_eq!(under("/r/case/", case_sensitive), ["b.txt"]);
+        assert_eq!(under("/r/a\\b", case_sensitive), ["c.txt"]);
+        assert!(under("/r/CASE", case_sensitive).is_empty());
+        assert!(under("/r/a", case_sensitive).is_empty());
+        assert!(under("\\r\\Case", case_sensitive).is_empty());
+        assert_eq!(under("/", case_sensitive).len(), 3);
+    }
+}
+
+#[test]
+fn names_are_matched_in_any_case_under_the_exact_rule() {
+    let index = exact(&["/r/README.txt", "/r/Readme.txt", "/r/other.txt"]);
+    for query in ["readme", "README*", "raedme"] {
+        let request = SearchRequest {
+            query: Some(query.into()),
+            fuzzy: query == "raedme",
+            ..Default::default()
+        };
+        assert_eq!(names(&index, &request).len(), 2, "{query}");
+    }
 }
 
 #[test]
@@ -112,7 +150,7 @@ fn ranking_puts_exact_names_before_prefixes_before_substrings() {
 fn a_start_menu_shortcut_beats_a_deep_cache_file_of_the_same_name() {
     let menu =
         "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Discord Inc\\Discord.lnk";
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         record("C:\\Users\\a\\AppData\\Local\\Temp\\Discord.lnk"),
         record("C:\\Users\\a\\AppData\\Roaming\\discord\\Cache\\Discord.png"),
         Entry {
@@ -145,7 +183,7 @@ fn a_start_menu_shortcut_and_the_application_beat_a_recent_folder_of_the_same_na
     let program = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
     let folder = "C:\\Program Files\\Google\\Chrome";
     let recent = "C:\\Users\\a\\AppData\\Roaming\\Microsoft\\Windows\\Recent\\chrome.lnk";
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         record(recent),
         Entry {
             is_dir: true,
@@ -167,7 +205,7 @@ fn a_start_menu_shortcut_and_the_application_beat_a_recent_folder_of_the_same_na
 fn a_32_bit_copy_comes_after_the_64_bit_program() {
     let wow = "C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe";
     let native = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-    let index = SearchIndex::new(vec![record(wow), record(native)]);
+    let index = folded(vec![record(wow), record(native)]);
     assert_eq!(ranked(&index, "powershell", false, None), vec![native, wow]);
 }
 
@@ -259,7 +297,7 @@ fn a_start_menu_application_outranks_a_flood_of_shallower_equal_ones() {
         .map(|i| record(&format!("C:\\d{i}\\x\\setup.exe")))
         .collect();
     records.push(record(menu));
-    let index = SearchIndex::new(records);
+    let index = folded(records);
     assert_eq!(ranked(&index, "setup", false, Some(1)), vec![menu]);
 }
 
@@ -270,14 +308,14 @@ fn a_flood_of_noisy_matches_does_not_hide_the_best_plain_one() {
         .map(|i| record(&format!("C:\\p\\node_modules\\m{i}\\index.js")))
         .collect();
     records.push(record(plain));
-    let index = SearchIndex::new(records);
+    let index = folded(records);
     assert_eq!(ranked(&index, "index", false, Some(5))[0], plain);
 }
 
 #[test]
 fn ties_go_to_the_shallower_path_then_the_index_order_not_the_path_text() {
     let deep = |levels: usize, top: &str| format!("C:\\{top}{}\\notes.txt", "\\d".repeat(levels));
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         record(&deep(30, "a")),
         record(&deep(25, "b")),
         record("C:\\z\\same.txt"),
@@ -407,7 +445,7 @@ fn ranked_results_equal_a_full_score_and_sort_of_every_match() {
                 ..record(&path)
             });
         }
-        let index = SearchIndex::new(records);
+        let index = folded(records);
         for (id, slot) in index.slots.iter().enumerate() {
             if slot.node == NONE {
                 continue;
@@ -602,7 +640,7 @@ fn admitted(
 
 #[test]
 fn the_paths_to_report_too_meet_every_filter_and_skip_hidden_or_unknown_ones() {
-    let mut index = SearchIndex::new(vec![
+    let mut index = folded(vec![
         Entry {
             size: Some(10),
             ..record("C:\\work\\report.txt")
@@ -658,7 +696,7 @@ fn the_paths_to_report_too_meet_every_filter_and_skip_hidden_or_unknown_ones() {
 
 #[test]
 fn a_unc_path_scores_its_empty_prefix_components_as_the_index_ranks_them() {
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         record("\\\\host\\share\\note.txt"),
         record("C:\\a\\b\\note.txt"),
     ]);
@@ -727,7 +765,7 @@ fn names(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
 fn with_filler(paths: &[&str], filler: usize) -> SearchIndex {
     let mut records: Vec<Entry> = paths.iter().map(|path| record(path)).collect();
     records.extend((0..filler).map(|i| record(&format!("C:\\f\\zz{i}.txt"))));
-    SearchIndex::new(records)
+    folded(records)
 }
 
 #[test]
@@ -923,7 +961,7 @@ fn random_index(seed: u64) -> SearchIndex {
             ..record(&path)
         });
     }
-    let mut index = SearchIndex::new(records.clone());
+    let mut index = folded(records.clone());
     let doomed: Vec<String> = records
         .iter()
         .skip(1)
