@@ -8,6 +8,15 @@ use std::path::{Path, PathBuf};
 
 const PATH_LIST_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
 
+const CHOSEN_DIRECTORY: &str = "COMPASS_DATA_DIR";
+
+type UserFolder = (&'static str, &'static str);
+
+const CONFIG_HOME: UserFolder = ("XDG_CONFIG_HOME", ".config");
+const DATA_HOME: UserFolder = ("XDG_DATA_HOME", ".local/share");
+#[cfg(not(windows))]
+const CACHE_HOME: UserFolder = ("XDG_CACHE_HOME", ".cache");
+
 fn absolute(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
@@ -22,14 +31,59 @@ fn absolute(path: PathBuf) -> PathBuf {
 
 pub(super) fn data_dir(foreground: bool) -> Result<PathBuf> {
     if foreground {
-        if let Some(path) = std::env::var_os("COMPASS_DATA_DIR") {
-            return Ok(absolute(PathBuf::from(path)));
-        }
-        return Ok(std::env::current_dir()?.join(".compass-dev"));
+        return foreground_dir(DATA_HOME);
     }
     let program_data = std::env::var_os("ProgramData")
         .ok_or_else(|| anyhow!("ProgramData environment variable is unavailable"))?;
     Ok(PathBuf::from(program_data).join("Compass"))
+}
+
+pub(super) fn config_dir(foreground: bool) -> Result<PathBuf> {
+    if foreground {
+        return foreground_dir(CONFIG_HOME);
+    }
+    data_dir(false)
+}
+
+#[cfg(windows)]
+fn foreground_dir(_: UserFolder) -> Result<PathBuf> {
+    match std::env::var_os(CHOSEN_DIRECTORY) {
+        Some(chosen) => Ok(absolute(chosen.into())),
+        None => Ok(std::env::current_dir()?.join(".compass-dev")),
+    }
+}
+
+#[cfg(not(windows))]
+fn foreground_dir(folder: UserFolder) -> Result<PathBuf> {
+    own_dir(folder, std::env::home_dir(), |name| std::env::var_os(name))
+}
+
+#[cfg(not(windows))]
+fn own_dir(
+    folder: UserFolder,
+    home: Option<PathBuf>,
+    variable: impl Fn(&str) -> Option<OsString>,
+) -> Result<PathBuf> {
+    if let Some(chosen) = variable(CHOSEN_DIRECTORY) {
+        return Ok(absolute(chosen.into()));
+    }
+    user_folder(folder, home.as_deref(), variable)
+        .map(|folder| folder.join("compass"))
+        .ok_or_else(|| anyhow!("the home folder is not known: set HOME, or {CHOSEN_DIRECTORY}"))
+}
+
+#[cfg(not(windows))]
+fn user_folder(
+    (name, default): UserFolder,
+    home: Option<&Path>,
+    variable: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    let home = || Some(home.filter(|home| home.is_absolute())?.join(default));
+    variable(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(home)
+        .map(absolute)
 }
 
 pub(super) fn store_path(dir: &Path) -> PathBuf {
@@ -151,17 +205,12 @@ fn home_scope(
         .ok_or_else(|| {
             anyhow!("the home folder is not known: set HOME, or list the folders to index")
         })?;
-    let folder = |name: &str, default: &str| {
-        variable(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .map_or_else(|| home.join(default), absolute)
-    };
     let left_out = [
-        folder("XDG_CACHE_HOME", ".cache"),
-        folder("XDG_DATA_HOME", ".local/share").join("Trash"),
+        user_folder(CACHE_HOME, Some(&home), &variable),
+        user_folder(DATA_HOME, Some(&home), &variable).map(|data| data.join("Trash")),
     ]
     .into_iter()
+    .flatten()
     .filter(|path| !path_is_under(&home, path))
     .collect();
     Ok((home, left_out))
