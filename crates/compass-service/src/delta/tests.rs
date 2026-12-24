@@ -28,6 +28,30 @@ fn rescanning_a_path_that_vanished_removes_it_without_an_issue() {
 }
 
 #[test]
+fn rescanning_a_path_left_out_since_removes_it_unread() {
+    use crate::test_support::TempDir;
+    use std::sync::atomic::AtomicBool;
+
+    let temp = TempDir::new();
+    let roots = vec![temp.0.clone()];
+    let mounted = temp.0.join("mounted");
+    std::fs::create_dir_all(mounted.join("denied")).unwrap();
+    let cancel = AtomicBool::new(false);
+    let scope = Scope {
+        roots: &roots,
+        exclusions: std::slice::from_ref(&mounted),
+        cancel: &cancel,
+    };
+    let denied = mounted.join("denied");
+    let mut delta = Delta::default();
+    rescan_into(&denied, &scope, &mut delta);
+    let parts = delta.finish();
+    assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
+    assert!(parts.upserts.is_empty());
+    assert_eq!(parts.removals, vec![denied.to_string_lossy().into_owned()]);
+}
+
+#[test]
 fn rescanning_a_junction_below_a_root_indexes_only_the_link() {
     use crate::test_support::{directory_link, TempDir};
     use std::sync::atomic::AtomicBool;

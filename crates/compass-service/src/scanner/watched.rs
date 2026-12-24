@@ -79,7 +79,13 @@ impl Scanner {
         let mut unsettled = Vec::new();
         for (unit, paths) in by_unit.into_values() {
             let whole = self.coverage.scope();
-            let own = UnitScope::of(&unit, &self.units, &whole);
+            let own = match UnitScope::as_mounted(&unit, &self.units, &whole) {
+                Ok(own) => own,
+                Err(error) => {
+                    warn_unmapped(&unit, &error);
+                    continue;
+                }
+            };
             let scope = own.scope();
             let still_readable = || self.readable(&unit);
             if !still_readable() {
@@ -176,10 +182,15 @@ impl Scanner {
             let delta = match self.readable(&unit) {
                 true => {
                     let whole = self.coverage.scope();
-                    let own = UnitScope::of(&unit, &self.units, &whole);
-                    match watched_delta(&paths, &own.scope()) {
-                        Some(delta) => Some(delta),
-                        None => return,
+                    match UnitScope::as_mounted(&unit, &self.units, &whole) {
+                        Ok(own) => match watched_delta(&paths, &own.scope()) {
+                            Some(delta) => Some(delta),
+                            None => return,
+                        },
+                        Err(error) => {
+                            warn_unmapped(&unit, &error);
+                            None
+                        }
                     }
                 }
                 false => None,
@@ -264,6 +275,13 @@ impl Scanner {
 pub(super) struct Unsettled {
     unit: Unit,
     rebound: bool,
+}
+
+fn warn_unmapped(unit: &Unit, error: &anyhow::Error) {
+    log::warn(&format!(
+        "{} cannot be read as it is: {error:#}",
+        unit.volume.display()
+    ));
 }
 
 pub(super) fn unsettled_by(delta: &Delta, read: &Unit, units: &[Unit]) -> Vec<Unsettled> {

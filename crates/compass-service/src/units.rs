@@ -1,5 +1,7 @@
 use super::parked::is_drive_key;
 use super::scope::{identity, path_eq, path_is_under, Scope};
+use crate::platform::mounts_below;
+use anyhow::Result;
 use compass_windows::{verbatim, volume_root};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -38,6 +40,14 @@ impl<'a> UnitScope<'a> {
             exclusions: own_exclusions(unit, units, whole.exclusions),
             cancel: whole.cancel,
         }
+    }
+
+    pub(super) fn as_mounted(unit: &'a Unit, units: &[Unit], whole: &Scope<'a>) -> Result<Self> {
+        let mut own = Self::of(unit, units, whole);
+        for root in &unit.roots {
+            own.exclusions.extend(mounts_below(root)?);
+        }
+        Ok(own)
     }
 
     pub(super) fn scope(&self) -> Scope<'_> {

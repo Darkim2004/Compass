@@ -170,6 +170,11 @@ pub(super) fn replace_into(path: &Path, scope: &Scope, delta: &mut Delta) {
 }
 
 fn read_into(path: &Path, replace: bool, scope: &Scope, delta: &mut Delta) {
+    // Before anything touches it: a file system mounted there since may not answer.
+    if !scope.contains(path) {
+        delta.remove(path);
+        return;
+    }
     if settle_unreached(path, scope, delta) {
         return;
     }
