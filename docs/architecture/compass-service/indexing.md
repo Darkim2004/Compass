@@ -144,8 +144,9 @@ reads):
    scans asked only for units that left are dropped. With every listed
    root on a missing drive, a scan has no root to read and that is no gap
    of its own (`Rebuild::missing_roots`: no `scan.no_roots`);
-4. every 15 minutes, adds what is due (`Scanner::due`, [§4.3](../../ARCHITECTURE.md#43-live-updates)): the units no
-   journal follows and those with something outstanding. It also reads
+4. every 15 minutes, adds what is due (`Scanner::due`, [§4.3](../../ARCHITECTURE.md#43-live-updates)): the units that neither a
+   journal nor [a mark on their disk](fanotify.md#no-walk-every-15-minutes) follows, and
+   those with something outstanding. It also reads
    again the paths denied to the service whose retry is due
    (`retry_unreadable`, [§4.3](../../ARCHITECTURE.md#43-live-updates)), except on units about to be scanned;
 5. **scans** what was asked for (a `Plan`: every unit, or some) with

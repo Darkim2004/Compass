@@ -57,9 +57,17 @@ starts `compass-service` without arguments, which runs the same host as root, wi
   one datagram, so `systemctl start` fails when the configuration is wrong or the
   socket is taken. The error is also printed, for the journal; the exit code is 1.
   A missing `compass` group fails sooner, in systemd itself (`216/GROUP`).
-- **One capability**, `CAP_DAC_READ_SEARCH`, to list every folder. The disks are
-  read-only to it but for its own folders; it has no network and starts no program
-  that gains rights. `ProtectSystem=strict` leaves out `/dev`, `/proc` and `/sys`,
+- **Two capabilities**: `CAP_DAC_READ_SEARCH`, to list every folder, and
+  `CAP_SYS_ADMIN`, to [follow a whole disk](fanotify.md). The second could mount a
+  disk again to write to it, but `@system-service` has no system call that mounts;
+  the three that fanotify needs are added to it.
+- **What the unit protects from is a mistake, not a break-in.** The disks mounted at
+  its start are read-only to it but for its own folders, and it has no network. But
+  it is root, and someone who ran code of their own inside it could still ask systemd,
+  over its socket, to start a program with every right, or open files that root may
+  write by their handles, through the writable folder it has on the same disk.
+  Closing both would take an account of its own.
+- **Beyond the disks:** `ProtectSystem=strict` leaves out `/dev`, `/proc` and `/sys`,
   which root may write without any capability, a raw disk or the program that the
   kernel starts at a crash (`core_pattern`) included: `DevicePolicy=closed`,
   `ProtectKernelTunables` and `ProtectControlGroups` close them. `PrivateDevices`,

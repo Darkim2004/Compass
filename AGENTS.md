@@ -139,7 +139,14 @@ replay.
   while one watch stayed whole and quiet, from before the walk until the
   scan is published, settles it. A recovery walk that fails leaves the root
   waiting `RECOVERY_RETRY`.
-- Watches on Linux ([inotify](docs/architecture/compass-service/inotify.md), issue
+- Whole disks on Linux ([fanotify](docs/architecture/compass-service/fanotify.md),
+  issue #220): as root, one mark follows an ext4 or XFS file system, no others,
+  since a file handle that another one calls stale would lose a change in silence.
+  Such a disk has no 15-minute walk and no daily one either (user decision
+  2026-12-24, issue #261 is open for it), so what the mark misses stays missed: an
+  overflow has it walked, a mark that went with its disk ends the watch, and an
+  event that cannot be read is an error.
+- Watches on Linux elsewhere ([inotify](docs/architecture/compass-service/inotify.md), issue
   #217): a path is sent only after every folder at or below it that the walk
   would enter has its watch, added through the descriptor that then lists it,
   never by path. Watches and walks leave out the same things: the exclusions and

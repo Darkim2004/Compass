@@ -150,6 +150,7 @@ sequenceDiagram
 | [index state](architecture/compass-service/state.md) | `State`, deltas, scopes and persistence |
 | [indexing](architecture/compass-service/indexing.md) | units, the scanner worker, scans, journal creation, volume trees, journal replay, metadata |
 | [drives and watched roots](architecture/compass-service/drives.md) | drive polls, parked volumes, watched roots and safe removal |
+| [following a whole disk on Linux](architecture/compass-service/fanotify.md) | how fanotify follows a file system, why it needs no walk, its limits |
 | [watching a tree on Linux](architecture/compass-service/inotify.md) | how inotify watches a tree without a gap, its limits |
 | [disks and mounts on Linux](architecture/compass-service/mounts.md) | the disks indexed by default, what is mounted below a root, mounts that come and go |
 | [compass-cli](architecture/compass-cli.md) | the `compass` command |
@@ -473,18 +474,20 @@ index already holds, a pass over the live index outside the write lock.
 | Source | Covers | Granularity |
 | --- | --- | --- |
 | USN journal | Roots on journaled NTFS volumes (service mode), except those that are links or inside one | Exact per-record changes, every 2 s |
+| A mark on the whole disk ([fanotify](architecture/compass-service/fanotify.md)) | On Linux, as root: roots on ext4 and XFS | Changed paths, re-walked as subtrees |
 | Watches (`notify` on Windows, [inotify](architecture/compass-service/inotify.md) on Linux) | Every other root (all roots in foreground mode) | Changed paths, re-walked as subtrees |
 | Periodic full scan | Every 15 min, **only when one is due** | Full reconciliation |
 | Retry of denied paths | Paths the service may not read, checked every 15 min when no full scan is due | Each path, an hour after it is first seen, then daily |
 | Drive probes | The eligible drive letters, every 5 s ([indexing](architecture/compass-service/indexing.md)) | A drive that leaves is dropped, one that arrives is scanned |
 | Removal guards | Watched roots on a volume of their own letter ([indexing](architecture/compass-service/indexing.md), issue #104) | A volume about to be removed has its watches released and is not read; a probe follows at once |
 
-The periodic scan is the only thing that notices a change on a root no journal
-covers when a notification is lost, and the only thing that settles
+The periodic scan is the only thing that notices a change on a root that is only
+watched when a notification is lost, and the only thing that settles
 outstanding conditions. The scanner checks every 15 minutes, and scans the
 units that are due (`Scanner::due`), keeping the others as they are ([§4.2](#42-full-scans)):
 
-- a unit not followed through a journal (every unit in foreground mode); and
+- a unit followed neither through a journal nor by marks on its disks (every unit
+  in foreground mode); and
 - the units of `State::due()`: the unit's last scan did not complete its
   coverage, a path on it could not be read for a reason other than denied
   access, a journal record on it could not be placed, or one of its roots
@@ -768,7 +771,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `compass-pipe` | `host` | The accept loop, `Listener::serve`: of the pipe, or of the socket on Linux. |
 | `compass-pipe-client` (`compass-client` on Linux; one per connection) | `Listener::serve` | Reads one request, takes the state **read** lock, writes the reply. |
 | `compass-search` (at most three in the process) | `SearchIndex::find`, for a ranked search still walking after 1 ms | Walks part of the candidates for the client's thread, under the read locks that thread holds, and ends with the walk ([compass-core](architecture/compass-core.md#search)). Takes no lock. |
-| notify's internal thread; on Linux `compass-inotify`, one per watched root | `TreeWatcher::arm` | Sends `WatchSignal`s to the scanner through a channel; on Linux it also adds the watches of new folders. |
+| notify's internal thread; on Linux `compass-watch`, one per watched root | `TreeWatcher::arm` | Sends `WatchSignal`s to the scanner through a channel; with inotify it also adds the watches of new folders. |
 | `compass-watch-close` (one per watch being closed) | `RootCell` | Closes a retired watch (`TreeWatcher::close`), then tells the root's cell; sends `WatchSignal::Idle`. |
 | The system's thread pool | `CM_Register_Notification` (`removal::Guard`) | Runs a guard's callback when its volume is about to be removed ([indexing](architecture/compass-service/indexing.md)): takes only its root's cell lock, closes handles and waits for the watch to close (how long, and what the wait does not bound: [drives](architecture/compass-service/drives.md)); never the state's or the index's lock. |
 | A scoped thread per NTFS volume, during a full scan | `seed_ntfs` | Reads the volume's linked names (`read_linked_names`, [§4.2](#42-full-scans)) and returns them to the scanner when it joins; takes no lock. |
@@ -846,9 +849,12 @@ kept deliberately small. On Windows (Linux is below):
 On Linux ([IPC](architecture/compass-service/ipc.md),
 [the service](architecture/compass-service/host.md#the-service-on-linux)):
 
-- **The service** runs as root with one capability left, that of reading every
-  folder. systemd keeps the disks read-only to it but for its own folders, closes
-  the devices and the kernel's settings to it, and gives it no network. The index
+- **The service** runs as root with two capabilities left, for reading every
+  folder and for following whole disks. systemd keeps the disks read-only to it but
+  for its own folders, closes the devices and the kernel's settings to it, and gives
+  it no network. That limits what a mistake can touch; it is no boundary for code
+  that someone else runs inside the service
+  ([why](architecture/compass-service/host.md#the-service-on-linux)). The index
   and the log (`/var/lib/compass`) are root's alone.
 - **Who may connect** is decided by the kernel, from the socket's owner and
   mode: only the user who started it for a foreground host (0600), root and the
@@ -1044,10 +1050,12 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   is read by path, so a parent replaced by a
   link at that moment can give it the size and times of another file; no name
   is learnt that way (user decision 2026-12-21).
-- **On Linux a tree is watched folder by folder**, within a limit of the system,
-  and some changes give no event: those made by another machine on a network
-  file system or through a memory map. The 15-minute walk finds them
-  ([known limits](architecture/compass-service/inotify.md#known-limits)).
+- **On Linux some changes give no event**: those made by another machine on a
+  network file system or, until the file is closed, through a memory map. A tree
+  watched folder by folder, within a limit of the system, has the 15-minute walk to
+  find them ([known limits](architecture/compass-service/inotify.md#known-limits)). A
+  disk followed whole has not, until the next start
+  ([known limits](architecture/compass-service/fanotify.md#known-limits), issue #261).
 - **Two watch failures are not reported by notify 9.0.0** (Windows): a read that fails
   with access denied and is silently started again, and a read cancelled by
   someone else, which leaves the watch dead until its drive goes or the

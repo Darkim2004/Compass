@@ -343,9 +343,17 @@ and containers included.
 `/var/lib/compass/logs/service.log`, which only root can read. While a host you
 started in a terminal runs, `compass` asks that one, not the service.
 
-The limit on watched folders and the known limits [above](#linux-from-source-in-the-foreground)
-hold for the service too. The limit counts for root, and a whole disk has many
-folders, so you may have to raise it.
+**How changes are followed.** Disks with ext4 or XFS are followed whole, with no
+limit on folders and no scan every 15 minutes. Other disks are watched folder by
+folder, as [above](#linux-from-source-in-the-foreground), with the same limit, which
+counts for root here: you may have to raise it. The known limits above hold too.
+
+On a disk followed whole, these are noticed only at the next start or after
+`sudo compass index rebuild`:
+
+- files that other computers write over NFS to a disk that this one shares;
+- the names in an encrypted home (fscrypt) unlocked after the service started;
+- the size and date of a file that has several hard links, under its other names.
 
 **To remove it**, with its index, log and configuration:
 
