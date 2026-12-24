@@ -139,9 +139,19 @@ replay.
   while one watch stayed whole and quiet, from before the walk until the
   scan is published, settles it. A recovery walk that fails leaves the root
   waiting `RECOVERY_RETRY`.
+- Watches on Linux ([inotify](docs/architecture/compass-service/inotify.md), issue
+  #217): a path is sent only after every folder at or below it that the walk
+  would enter has its watch, added through the descriptor that then lists it,
+  never by path. Watches and walks leave out the same things: the exclusions and
+  whatever is mounted below a root, and a mount table that cannot be read is an
+  error. An overflow ends the watch. User decisions 2026-12-24: a root with more
+  folders than 80% of `max_user_watches` is not watched in part but left to the
+  15-minute walk; folders that cannot be read keep `complete` false, and nothing
+  more is excluded by default than the caches and the trash of the home folder.
 - What no watch reports (issue #123): a forced dismount, and a watched folder
   renamed or moved. A watch pins its root where it can (a handle and its final
-  path by volume GUID; a share has none), checked after each drive poll and as
+  path by volume GUID; a share has none; on Linux its device and inode, with
+  nothing held open), checked after each drive poll and as
   a scan is published; a mismatch ends the watch and keeps the guard. The pin
   is closed with the watch, before notify's `unwatch`, a guard's release
   included.

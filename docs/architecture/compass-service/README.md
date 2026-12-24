@@ -23,6 +23,7 @@ src/
 ├── linux/            the platform module outside Windows
 │   ├── mod.rs        module list, what is still refused or empty there
 │   │   IPC ──────────── endpoint.rs  client.rs  server.rs  stream.rs
+│   │   watched roots ── inotify.rs  budget.rs  pin.rs  mounts.rs
 │   └── test_support.rs  test sockets
 └── windows/          the platform module on Windows: what needs Win32
     ├── mod.rs        module list, constants, Handle, wide()
@@ -30,7 +31,7 @@ src/
     │                    startup.rs  running.rs
     │   IPC ──────────── client.rs  server.rs  security.rs
     │                    known_drives.rs
-    │   watched roots ── removal.rs
+    │   watched roots ── watcher.rs  removal.rs
     └── test_support.rs  test pipes
 ```
 
@@ -52,8 +53,11 @@ stubs, and what the service itself keeps per system through
 | `test_support` | test pipes, for the tests that run on both | test sockets |
 | `protect_data_directory` | its ACL | an error |
 | `Guard` | a watched root's device notification (`removal.rs`) | guards nothing: no drive announces its removal |
-| `Pin` | a handle on a watched root and its final path (`removal.rs`) | pins nothing |
+| `TreeWatcher` (`arm`, `close`) | `notify` (`watcher.rs`) | a watch on every folder ([inotify](inotify.md)) |
+| `WatchLimits` | nothing to limit | the roots' exclusions, how many folders may be watched, the stop flag |
+| `Pin` | a handle on a watched root and its final path (`removal.rs`) | the root's device and inode (`pin.rs`) |
 | `final_path` | where a root really is, for journal creation | unknown |
+| `mounts_below` | none: a mounted folder below a root is walked | what is mounted below a root, or an error ([mounts](#mounts-below-a-root-on-linux)) |
 | `google_drives` | which drives are Google Drive's own, for a client (`known_drives.rs`) | none |
 
 Outside Windows `compass-windows` finds no volume and no drive, so there every
@@ -68,10 +72,9 @@ not compile, and none is a target.
 Only the foreground host runs there. What nothing uses there for now carries an
 `allow(dead_code)` outside Windows, with its reason: the exit code and the
 stopping step, which only the service control manager is told; the two
-operations of `ListenerReports` that create pipe instances; and `root_cell`,
+operations of `ListenerReports` that create pipe instances; `Report::Missed`,
+since a lost event ends the watch there ([inotify](inotify.md)); and `root_cell`,
 part of which only serves a drive that announces its removal.
-No watched root is pinned there either, so a watched folder that is renamed or
-moved is noticed only by the 15-minute walk.
 
 A test that only Windows can run is `#[cfg(windows)]`. Its name or its module
 (`journal`, `drives`, `volume`) says why, or a few words beside the attribute.
@@ -79,6 +82,24 @@ The other tests of these modules run on both systems. Where it matters how two
 paths relate, they use `/` paths in one spelling, which mean the same under the
 rule of either ([path identity](../compass-core.md#path-identity)); a path that
 is only data may be a Windows one.
+
+### Mounts below a root on Linux
+
+Another file system mounted below a root is not entered unless it is listed as
+a root itself: it may be a network share, a removable disk or a virtual one.
+`mounts_below(root)` (`linux/mounts.rs`) reads the mount points strictly below a
+root from `/proc/self/mountinfo` (its octal escapes decoded), compares them with
+the root as the system resolves it, and returns them under the root as it is
+spelled. `UnitScope::as_mounted` adds them to the unit's exclusions, so the
+scan, the changes its watch reports and the paths read again all leave them out.
+
+- **Not by device number:** a bind mount has its parent's, a btrfs subvolume has
+  one of its own, and reading it touches the mount.
+- **A table that cannot be read is an error, never "no mounts":** the scan of the
+  unit fails (`scan.failed`), and a watched change has the unit scanned again.
+- **The table is read for each scan and each batch of changes** (56 µs with 38
+  mounts). Known limits: the mount point itself has no row, and a folder mounted
+  over while Compass runs keeps its old rows until the next scan.
 
 ## Crate root and portable modules
 
@@ -251,6 +272,7 @@ history failures).
 - [IPC](ipc.md): `exchange.rs`, `serving.rs`; `client.rs`, `server.rs`, `security.rs` of `windows/`; `endpoint.rs`, `client.rs`, `server.rs`, `stream.rs` of `linux/`.
 - [Index state](state.md): `state.rs`, `changes.rs`, `delta.rs`, `scope.rs`, `persistence.rs`.
 - [Indexing](indexing.md): `units.rs`, `scanner.rs`, `seed.rs`, `journal_creation.rs`, `volume.rs`, `journal.rs`, `metadata.rs`.
-- [Drives and watched roots](drives.md): `drives.rs`, `parked.rs`, `watch.rs`, `root_cell.rs`, `removal.rs`.
+- [Drives and watched roots](drives.md): `drives.rs`, `parked.rs`, `watch.rs`, `root_cell.rs`; `watcher.rs`, `removal.rs` of `windows/`.
+- [Watching a tree on Linux](inotify.md): `inotify.rs`, `budget.rs`, `pin.rs` of `linux/`.
 
 Back to the overview: [ARCHITECTURE.md](../../ARCHITECTURE.md)

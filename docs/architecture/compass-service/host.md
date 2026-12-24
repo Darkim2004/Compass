@@ -56,13 +56,21 @@ process exit.
   the key is missing: whether the service creates the change journal of an
   NTFS volume that has none ([indexing](indexing.md), issue #95). In the
   foreground it also applies `COMPASS_ROOTS` (replaces the roots) and
-  `COMPASS_EXCLUSIONS` (adds to them); both are `;`-separated. Every path is
-  made absolute once, so later comparisons are simple. It returns `Settings`
+  `COMPASS_EXCLUSIONS` (adds to them); both are separated by `;`, or by `:` on
+  Linux. Every path is made absolute once, so later comparisons are simple; on
+  Linux by the walk's own rule (`lexical_absolute`), which also resolves `..`,
+  so that units, exclusions and rows agree. It returns `Settings`
   (`roots`, `exclusions`, `create_journals`), where `roots` is a `Roots`:
-  `Listed` (the configured roots; with none, the foreground's current
-  directory) or, for the service with no configured roots, `FixedDrives`,
+  `Listed` (the configured roots; with none, the foreground's default, below)
+  or, for the service with no configured roots, `FixedDrives`,
   which the scanner resolves to the fixed drives mounted now and follows as
   drives come and go ([indexing](indexing.md)).
+- **The foreground's default** is the current directory on Windows, and the home
+  folder on Linux (`home_scope`), hidden files included, without
+  `$XDG_CACHE_HOME` (`~/.cache`) and the trash (`$XDG_DATA_HOME/Trash`,
+  `~/.local/share/Trash`). A variable that is relative is ignored, as the
+  specification asks, and a folder that is the home or holds it is not left out,
+  since nothing would remain. A home that is not known is a configuration error.
 - The host always adds its own data directory to the exclusions, so it never
   indexes its own database and log.
 
