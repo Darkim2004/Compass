@@ -1,7 +1,7 @@
 # `compass-service`: host lifecycle
 
-**`host.rs`** and **`windows/service_manager.rs`** own process start to
-process exit.
+**`host.rs`**, **`windows/service_manager.rs`** and **`linux/service.rs`** own
+process start to process exit.
 
 - `run_service` (`service_manager.rs`) hands control to the SCM dispatcher,
   which calls `service_main` on a new thread. `service_main` registers the SCM
@@ -43,18 +43,45 @@ process exit.
   as `serve` creates the first instance. The host keeps the listener until the
   scanner has ended, since on Linux it holds the lock that keeps the next host
   out.
-- On Linux only the foreground host runs: `run_service` and `manage_service`
-  refuse. It stops on Ctrl+C; any other signal ends the process at once. Either
-  way its socket stays, and the next host removes it.
+- On Linux SIGTERM and SIGHUP stop a host as Ctrl+C does, in the foreground too,
+  so it ends with its terminal even under `nohup`. Any other signal ends the
+  process at once. Either way its socket stays, and the next host removes it.
+
+### The service on Linux
+
+`linux/service.rs` and `packaging/linux/compass.service` (issue #220). The unit
+starts `compass-service` without arguments, which runs the same host as root, with
+`foreground` false.
+
+- **`Type=notify`**: `HostProgress::Running` sends `READY=1` to `NOTIFY_SOCKET`,
+  one datagram, so `systemctl start` fails when the configuration is wrong or the
+  socket is taken. The error is also printed, for the journal; the exit code is 1.
+  A missing `compass` group fails sooner, in systemd itself (`216/GROUP`).
+- **One capability**, `CAP_DAC_READ_SEARCH`, to list every folder. The disks are
+  read-only to it but for its own folders; it has no network and starts no program
+  that gains rights. `ProtectSystem=strict` leaves out `/dev`, `/proc` and `/sys`,
+  which root may write without any capability, a raw disk or the program that the
+  kernel starts at a crash (`core_pattern`) included: `DevicePolicy=closed`,
+  `ProtectKernelTunables` and `ProtectControlGroups` close them. `PrivateDevices`,
+  `PrivateTmp` and `ProtectKernelModules` are left out on purpose, since
+  they replace folders, which would then be missing from the index.
+- **`Group=compass`** is who may connect ([IPC](ipc.md)); the files it writes stay
+  root's alone (`UMask=0077`, and 0700 on `/var/lib/compass`, which the host sets
+  too).
+- Starting, stopping and removing it is `systemctl`'s, so `manage_service` refuses.
+  `ExecStart` has no path: systemd finds the program in `/usr/local/bin`, where the
+  guide puts it, or `/usr/bin`, where a package would.
+- Every start reads everything again: there is no journal to resume from.
 
 **`config.rs`** decides where data lives and what gets indexed.
 
-- `data_dir`: `%ProgramData%\Compass` for the service; in the foreground,
+- `data_dir`: `%ProgramData%\Compass` for the service, `/var/lib/compass` on Linux; in the foreground,
   `COMPASS_DATA_DIR` or `.\.compass-dev`. On Linux the foreground host is what
   a user runs, so without the variable it is `$XDG_DATA_HOME/compass`
   (`~/.local/share/compass`).
-- `config_dir`, where `config.json` is: the data directory, but
-  `$XDG_CONFIG_HOME/compass` (`~/.config/compass`) for a Linux foreground host
+- `config_dir`, where `config.json` is: the data directory, but on Linux
+  `/etc/compass` for the service, and
+  `$XDG_CONFIG_HOME/compass` (`~/.config/compass`) for a foreground host
   without `COMPASS_DATA_DIR` (user decision 2026-12-24). The variable keeps
   everything in one folder, so that a second host shares nothing with the first.
   The host never creates the configuration folder.
@@ -71,7 +98,9 @@ process exit.
   `Listed` (the configured roots; with none, the foreground's default, below)
   or, for the service with no configured roots, `FixedDrives`,
   which the scanner resolves to the fixed drives mounted now and follows as
-  drives come and go ([indexing](indexing.md)).
+  drives come and go ([indexing](indexing.md)); on Linux to the
+  [disks of the computer](mounts.md#the-disks-indexed-by-default), with the caches
+  and the snapshots added to the exclusions.
 - **The foreground's default** is the current directory on Windows, and the home
   folder on Linux (`home_scope`), hidden files included, without
   `$XDG_CACHE_HOME` (`~/.cache`) and the trash (`$XDG_DATA_HOME/Trash`,

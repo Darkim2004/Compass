@@ -50,7 +50,7 @@ event.
   "all at or below". inotify gives a folder it already watches the same
   descriptor, so the last path it was entered by is the one kept. Events of a
   forgotten descriptor are ignored: the event that dropped it has its path read.
-- **Exclusions and mounts** ([mounts](README.md#mounts-below-a-root-on-linux)) are
+- **Exclusions and mounts** ([mounts](mounts.md#mounts-below-a-root)) are
   left out before anything touches them, as the scan leaves them out. They, and
   the root's own handle (`Ground`), are read again for each batch that enters
   folders, and nothing stays open in between, so the root's file system can be
@@ -114,8 +114,8 @@ The scan every 15 minutes repairs these:
   memory map, give no event.
 - A folder's own times are read again only when an event names it or a folder
   above it.
-- A folder mounted over while Compass runs keeps its old rows, and one uncovered
-  by an unmount is watched only if its watch was there before.
+- A folder uncovered by an unmount is read at once ([mounts](mounts.md)), but
+  watched only if its watch was there before.
 
 And three that it does not:
 

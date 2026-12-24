@@ -74,7 +74,9 @@ The host runs in one of two modes:
   (SCM), running as LocalSystem, indexing the roots in `config.json` (every
   fixed drive by default). Because it is
   privileged it can read the NTFS Master File Table and USN change journal
-  directly, which is much faster than walking directories.
+  directly, which is much faster than walking directories. On Linux it runs as
+  root under systemd, indexes every disk of the computer by default, and walks and
+  watches them ([disks and mounts](architecture/compass-service/mounts.md)).
 - **Foreground**: started by hand with `compass-service --foreground` for
   development. It runs as the current user, indexes the current directory (on
   Linux the home folder; or `COMPASS_ROOTS`), and uses a directory walk plus filesystem notifications
@@ -149,6 +151,7 @@ sequenceDiagram
 | [indexing](architecture/compass-service/indexing.md) | units, the scanner worker, scans, journal creation, volume trees, journal replay, metadata |
 | [drives and watched roots](architecture/compass-service/drives.md) | drive polls, parked volumes, watched roots and safe removal |
 | [watching a tree on Linux](architecture/compass-service/inotify.md) | how inotify watches a tree without a gap, its limits |
+| [disks and mounts on Linux](architecture/compass-service/mounts.md) | the disks indexed by default, what is mounted below a root, mounts that come and go |
 | [compass-cli](architecture/compass-cli.md) | the `compass` command |
 | [compass-ui](architecture/compass-ui.md) | the launcher's Rust side: modules, page bridge, shell icons, known limits |
 | [ui](architecture/ui.md) | the launcher's page and its search flow |
@@ -589,7 +592,7 @@ before a save succeeds starts from an older cache.
 
 ### 4.5 Shutdown
 
-When a stop arrives (SCM Stop/Shutdown or Ctrl+C):
+When a stop arrives (SCM Stop/Shutdown or Ctrl+C; on Linux also SIGTERM and SIGHUP):
 
 1. The host reports `StopPending` (checkpoint 1, 30 s wait hint) and sets the
    shared stop flag. Walks, MFT enumeration and journal draining all check it
@@ -840,9 +843,13 @@ kept deliberately small. On Windows (Linux is below):
   ([the launcher's Rust modules](architecture/compass-ui.md#rust-modules),
   `rates.rs`).
 
-On Linux only the foreground host runs so far; the transport already has the
-service's rules ([IPC](architecture/compass-service/ipc.md)):
+On Linux ([IPC](architecture/compass-service/ipc.md),
+[the service](architecture/compass-service/host.md#the-service-on-linux)):
 
+- **The service** runs as root with one capability left, that of reading every
+  folder. systemd keeps the disks read-only to it but for its own folders, closes
+  the devices and the kernel's settings to it, and gives it no network. The index
+  and the log (`/var/lib/compass`) are root's alone.
 - **Who may connect** is decided by the kernel, from the socket's owner and
   mode: only the user who started it for a foreground host (0600), root and the
   members of the `compass` group for the service (`root:compass`, 0660). The
@@ -1039,8 +1046,7 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   is learnt that way (user decision 2026-12-21).
 - **On Linux a tree is watched folder by folder**, within a limit of the system,
   and some changes give no event: those made by another machine on a network
-  file system or through a memory map, and what is mounted or unmounted below a
-  root. The 15-minute walk finds them
+  file system or through a memory map. The 15-minute walk finds them
   ([known limits](architecture/compass-service/inotify.md#known-limits)).
 - **Two watch failures are not reported by notify 9.0.0** (Windows): a read that fails
   with access denied and is silently started again, and a read cancelled by
@@ -1081,9 +1087,10 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
 - **Toward Linux:** every module of the service that does not need Win32 is
   outside `windows/`, and builds and is tested on Linux, where every root is
   walked and watched ([the platform module](architecture/compass-service/README.md#the-platform-module)).
-  The foreground host runs there, on the home folder by default, and is reached
-  over a Unix socket ([IPC](architecture/compass-service/ipc.md)). A way to run as a
-  service is missing. There is no NTFS-style journal to rely on there.
+  The foreground host runs there, on the home folder by default, and the service
+  under systemd, on every disk of the computer; both are reached
+  over a Unix socket ([IPC](architecture/compass-service/ipc.md)). There is no
+  NTFS-style journal to rely on there, so every start reads everything again.
 - **Content search** (local embeddings) is a later, separate pipeline. Its
   authorization must not inherit the "everyone sees every filename" decision.
 

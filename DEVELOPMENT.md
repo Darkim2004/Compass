@@ -65,10 +65,12 @@ crates/
 ui/                     the launcher's page (Vite, React, TypeScript, Tailwind)
   scripts/              page checks (check-search.ts, check-settings.ts, check-index.ts, check-icons.ts, check-artwork.ts), the icon
                         generators, and window/ (start, check and measure scripts for the real window, §4)
+packaging/linux/        the systemd unit of the Linux service
 scripts/
   dev-env.ps1           select the optional workspace-local toolchain
   smoke-test.ps1        end-to-end test of a foreground host through the real CLI
   smoke-test.sh         the same on Linux
+  service-test.sh       install, check and remove the Linux service (CI runner or container only, §7)
   build-installer.ps1   build the setup program (NSIS) with the three programs
   setup-test.ps1        install, check and uninstall the setup (CI runner or VM only, §6)
   upgrade-test.ps1      upgrade the latest release with the setup (CI runner or VM only, §6)
@@ -134,7 +136,7 @@ rename counting as both of its paths.
 | `changes` | Ubuntu | always | the classifier's tests, then the selection (listed in the run's summary) |
 | `rustfmt` | Ubuntu | any crate is selected | `cargo fmt --all -- --check` |
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
-| `linux` | Ubuntu | any crate but `compass-ui` is selected | Clippy and `cargo test` on the selected crates except `compass-ui`; when the CLI or the service is selected, a debug build of both and `scripts/smoke-test.sh` |
+| `linux` | Ubuntu | any crate but `compass-ui` is selected | Clippy and `cargo test` on the selected crates except `compass-ui`; when the CLI or the service is selected, a debug build of both, `scripts/smoke-test.sh` and `scripts/service-test.sh` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-index.ts`, `check-icons`, `check-artwork` |
 | `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
@@ -970,7 +972,7 @@ scripts/vm/vm.sh log setup-1
 
 ## 7. Checking Linux
 
-Compass is a service only on Windows for now, but every crate except the
+Every crate except the
 launcher must keep building and passing its tests on Linux; CI's `linux` job
 checks it (§3). A test only Windows can run is gated with `#[cfg(windows)]`
 ([coding standards](docs/CODING_STANDARDS.md#platform-boundaries)). In WSL, use a separate target directory so Linux and
@@ -1007,6 +1009,14 @@ cargo test -p compass-service --lib --no-run      # prints the binary's path
 docker run --rm --network none -v <its folder>:/box:ro ubuntu:24.04 \
   /box/<binary> --ignored as_root_only_the_group_is_admitted
 ```
+
+`scripts/service-test.sh --disposable [folder of the binaries]` installs the
+service with its unit, makes two accounts and mounts a small disk, checks it all
+through the CLI and removes it. It changes the computer it runs on, so it refuses
+without `--disposable`, and where Compass is installed. CI runs it on its runner.
+Elsewhere use a container that starts systemd (`--privileged --cgroupns private`),
+with `dmsetup` and `e2fsprogs` in it. Run `mount --make-rshared /` before systemd:
+in a container the service would not see disks mounted later otherwise.
 
 ## 8. Checklists for common changes
 

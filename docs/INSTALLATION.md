@@ -220,10 +220,11 @@ example while a launcher runs from `target\release`.
 
 ## Linux: from source, in the foreground
 
-Linux has no service, package or launcher yet
-([planned](https://github.com/Darkim2004/Compass/issues/46)). What works is a
-host you start in a terminal and the `compass` command. They need Linux 5.10 or
-later and, to build, a C compiler and Rust 1.89 or later (from
+Linux has no package or launcher yet
+([planned](https://github.com/Darkim2004/Compass/issues/46)). What works is the
+`compass` command and what it searches: a host you start in a terminal, for your
+own files, or [a service](#linux-as-a-service) for the whole computer. They need
+Linux 5.10 or later and, to build, a C compiler and Rust 1.89 or later (from
 [rustup](https://rustup.rs); a distribution's own may be older):
 
 ```bash
@@ -238,7 +239,8 @@ target/release/compass report
 ```
 
 The host follows changes while it runs. Each start reads everything again, and
-until that ends results are incomplete (exit code 3).
+until that ends results are incomplete (exit code 3). It ends with its terminal,
+under `nohup` too.
 
 The index and the log (`logs/service.log`) are in `~/.local/share/compass`, or
 `$XDG_DATA_HOME/compass`. The configuration is
@@ -288,3 +290,69 @@ limit.
 - Changes another computer makes on a network share are found by the scan every
   15 minutes.
 - Files whose names are not valid Unicode are skipped.
+
+## Linux: as a service
+
+The service starts with the computer, indexes all its disks, and answers the
+accounts you allow. It needs a distribution with systemd. In the folder where you
+built Compass:
+
+```bash
+sudo install -m 755 target/release/compass target/release/compass-service /usr/local/bin/
+sudo install -m 644 packaging/linux/compass.service /etc/systemd/system/
+sudo groupadd --system compass
+sudo usermod -aG compass "$USER"
+sudo systemctl daemon-reload
+sudo systemctl enable --now compass
+```
+
+Sign out and back in, so that your session is in the new group, then run
+`compass report`. To update Compass, build it, repeat the first two commands and
+`daemon-reload`, then `sudo systemctl restart compass`.
+
+**Who can search it.** root and the members of the `compass` group. A member finds
+the name, size and dates of every file indexed, also in folders they cannot open,
+and so does every program they run. Add an account with
+`sudo usermod -aG compass NAME`. Only root can ask for a rebuild
+(`sudo compass index rebuild`).
+
+**What is indexed.** Every disk inside the computer, wherever it is mounted, hidden
+files included; one that is mounted or unmounted later is added or left out within
+seconds. Not indexed unless you list them: USB disks and sticks, SD cards, network
+shares, and images such as snaps. Left out are `/var/cache`, the copies in
+`/timeshift`, and the cache and trash of each account. The cache of an account made
+while the service runs is left out from its next start.
+
+A folder mounted in two places, as with `mount --bind`, is found in one: where
+more of its disk is shown. To choose another place, list `roots`.
+
+To choose, write `/etc/compass/config.json` and run
+`sudo systemctl restart compass`. It has the same form as above: `exclusions` are
+added to what is left out, and `roots` takes the place of the disks and of
+everything left out with them.
+
+```json
+{ "exclusions": ["/var/lib/docker"] }
+```
+
+This example leaves out Docker's storage, which is indexed otherwise, images
+and containers included.
+
+**If it does not work.** `systemctl status compass` says why it did not start;
+`status=216/GROUP` means that the `compass` group does not exist. The log is
+`/var/lib/compass/logs/service.log`, which only root can read. While a host you
+started in a terminal runs, `compass` asks that one, not the service.
+
+The limit on watched folders and the known limits [above](#linux-from-source-in-the-foreground)
+hold for the service too. The limit counts for root, and a whole disk has many
+folders, so you may have to raise it.
+
+**To remove it**, with its index, log and configuration:
+
+```bash
+sudo systemctl disable --now compass
+sudo rm -r /etc/systemd/system/compass.service /usr/local/bin/compass /usr/local/bin/compass-service
+sudo rm -r /var/lib/compass /etc/compass
+sudo systemctl daemon-reload
+sudo groupdel compass
+```
