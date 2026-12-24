@@ -1,32 +1,17 @@
+use super::super::test_trees::{on_disk, root_in, set_mode, Index, Moves};
+use super::super::TreeWatcher;
 use super::*;
 use crate::test_support::TempDir;
-use compass_windows::{scan, scan_below_root};
-use rustix::fs::{renameat_with, RenameFlags, CWD};
-use std::collections::BTreeSet;
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::PipeWriter;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::symlink;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-
-struct Index {
-    root: PathBuf,
-    known: BTreeSet<PathBuf>,
-}
-
-impl Index {
-    fn read_again(&mut self, changed: &HashSet<PathBuf>) {
-        for path in changed {
-            self.known.retain(|known| !known.starts_with(path));
-            if path.symlink_metadata().is_ok() {
-                let read = scan_below_root(&self.root, path, &[], &AtomicBool::new(false));
-                let read = read.unwrap().entries.into_iter();
-                self.known.extend(read.map(|entry| entry.path.into()));
-            }
-        }
-    }
-}
 
 struct Followed {
     tree: Tree,
@@ -44,28 +29,25 @@ impl Followed {
     }
 
     fn hooked(root: &Path, limits: &WatchLimits, hook: Option<Box<Hook>>) -> Result<Self> {
-        let (closed, closing) = std::io::pipe()?;
-        let mut tree = Tree::new(root, limits, closed)?;
+        let (ending, closing) = Ending::new(limits)?;
+        let mut tree = Tree::new(root, limits, ending)?;
         tree.hook = hook;
         tree.watch_tree(&tree.ground()?, root)?;
         tree.hook = None;
         Ok(Self {
-            index: Index {
-                root: root.to_path_buf(),
-                known: on_disk(root),
-            },
+            index: Index::of(root),
             tree,
             _closing: closing,
         })
     }
 
-    fn take_batch(&mut self, within: Duration) -> Result<Option<HashSet<PathBuf>>> {
+    fn take_batch(&mut self, within: Duration) -> Result<Option<Changed>> {
         take_batch(&mut self.tree, within)
     }
 
     fn follow_until_quiet(&mut self) -> Result<()> {
         while let Some(changed) = self.take_batch(Duration::ZERO)? {
-            self.index.read_again(&changed);
+            self.index.read_again(&changed.paths);
         }
         Ok(())
     }
@@ -98,7 +80,7 @@ impl Followed {
     }
 }
 
-fn take_batch(tree: &mut Tree, within: Duration) -> Result<Option<HashSet<PathBuf>>> {
+fn take_batch(tree: &mut Tree, within: Duration) -> Result<Option<Changed>> {
     let within = Timespec {
         tv_sec: 0,
         tv_nsec: within.as_nanos().try_into().unwrap(),
@@ -107,9 +89,8 @@ fn take_batch(tree: &mut Tree, within: Duration) -> Result<Option<HashSet<PathBu
     if poll(&mut ready, Some(&within)) == Ok(0) {
         return Ok(None);
     }
-    let mut changed = HashSet::new();
-    let mut buffer = vec![MaybeUninit::uninit(); BUFFER];
-    tree.take_batch(&mut buffer, &mut changed)?;
+    let mut changed = Changed::default();
+    tree.take_batch(&mut changed)?;
     Ok(Some(changed))
 }
 
@@ -118,21 +99,6 @@ fn write_until_told(file: &Path, writing: &AtomicBool) {
     while writing.load(Ordering::Relaxed) {
         fs::write(file, "x").unwrap();
     }
-}
-
-fn on_disk(root: &Path) -> BTreeSet<PathBuf> {
-    let found = scan(&[root.to_path_buf()], &[]).unwrap();
-    found
-        .entries
-        .into_iter()
-        .map(|entry| entry.path.into())
-        .collect()
-}
-
-fn root_in(temp: &TempDir) -> PathBuf {
-    let root = temp.0.join("root");
-    fs::create_dir_all(&root).unwrap();
-    root
 }
 
 fn limited(allowed: usize) -> WatchLimits {
@@ -149,21 +115,20 @@ fn used(limits: &WatchLimits) -> usize {
     limits.budget.used.load(Ordering::Relaxed)
 }
 
-fn set_mode(path: &Path, mode: u32) {
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-}
-
 #[test]
 fn trees_made_at_once_while_another_writes_are_reported_and_watched() {
     let temp = TempDir::new();
     let root = root_in(&temp);
     let mut followed = Followed::over(&root);
     let writing = AtomicBool::new(true);
-    let (sender, told) = mpsc::channel();
+    let (sender, told) = mpsc::channel::<Changed>();
     let (tree, index) = (&mut followed.tree, &mut followed.index);
     std::thread::scope(|scope| {
         scope.spawn(|| write_until_told(&root.join("busy"), &writing));
-        scope.spawn(move || told.iter().for_each(|changed| index.read_again(&changed)));
+        scope.spawn(move || {
+            told.iter()
+                .for_each(|changed| index.read_again(&changed.paths))
+        });
         let maker = scope.spawn(|| {
             for made in 0..200 {
                 let mut folder = root.join(format!("tree-{made}"));
@@ -185,61 +150,6 @@ fn trees_made_at_once_while_another_writes_are_reported_and_watched() {
     followed.follow_until_quiet().unwrap();
     followed.assert_as_on_disk();
     assert_eq!(followed.watched().len(), 1 + 200 * 3);
-}
-
-struct Moves {
-    root: PathBuf,
-    outside: PathBuf,
-}
-
-impl Moves {
-    const KINDS: usize = 7;
-
-    fn in_a_new_tree(temp: &TempDir) -> Self {
-        let (root, outside) = (root_in(temp), temp.0.join("outside"));
-        fs::create_dir(&outside).unwrap();
-        for top in 0..4 {
-            fs::create_dir_all(root.join(format!("{top}/inner/deep-{top}"))).unwrap();
-            fs::write(root.join(format!("{top}/inner/file")), "").unwrap();
-        }
-        Self { root, outside }
-    }
-
-    fn make(&self, kind: usize, round: usize) {
-        let at = |top: usize| self.root.join((top % 4).to_string());
-        let (one, other) = (at(round), at(round + 1));
-        match kind {
-            0 => renameat_with(CWD, &one, CWD, &other, RenameFlags::EXCHANGE).unwrap(),
-            1 => {
-                fs::rename(&one, self.outside.join("away")).unwrap();
-                fs::create_dir_all(one.join("inner/new")).unwrap();
-                fs::rename(self.outside.join("away"), one.join("back")).unwrap();
-            }
-            2 => {
-                fs::rename(one.join("inner"), self.root.join("twice")).unwrap();
-                fs::rename(self.root.join("twice"), one.join("inner")).unwrap();
-            }
-            3 => {
-                fs::remove_dir_all(&one).unwrap();
-                fs::create_dir_all(one.join("inner/deep")).unwrap();
-            }
-            4 => {
-                fs::rename(other.join("inner"), one.join("moved")).unwrap();
-                fs::create_dir(other.join("inner")).unwrap();
-                fs::remove_dir_all(one.join("moved")).unwrap();
-            }
-            5 => {
-                let mode = [0o700, 0o755][round % 2];
-                set_mode(&one, mode);
-                set_mode(&other.join("inner"), mode);
-            }
-            _ => {
-                let gone = self.outside.join(format!("gone-{round}"));
-                fs::rename(one.join("inner"), gone).unwrap();
-                fs::create_dir(one.join("inner")).unwrap();
-            }
-        }
-    }
 }
 
 #[test]
@@ -272,13 +182,33 @@ fn moves_made_while_the_watches_are_added_leave_the_index_and_the_watches_right(
         });
         while !mover.is_finished() {
             if let Some(changed) = followed.take_batch(Duration::from_millis(1)).unwrap() {
-                followed.index.read_again(&changed);
+                followed.index.read_again(&changed.paths);
             }
             behind.try_iter().for_each(drop);
         }
     });
     followed.follow_until_quiet().unwrap();
     followed.assert_as_on_disk();
+}
+
+#[test]
+fn a_folder_whose_names_change_has_its_own_row_read_and_no_more() {
+    let temp = TempDir::new();
+    let root = root_in(&temp);
+    let file = root.join("file");
+    fs::write(&file, "").unwrap();
+    let mut followed = Followed::over(&root);
+    let mut told = |change: &dyn Fn()| {
+        change();
+        followed.take_batch(Duration::ZERO).unwrap().unwrap()
+    };
+    let written = told(&|| fs::write(&file, "x").unwrap());
+    assert_eq!(written.paths, HashSet::from([file.clone()]));
+    assert!(written.folders.is_empty(), "{written:?}");
+    let renamed = told(&|| fs::rename(&file, root.join("other")).unwrap());
+    assert_eq!(renamed.folders, HashSet::from([root.clone()]));
+    let removed = told(&|| fs::remove_file(root.join("other")).unwrap());
+    assert_eq!(removed.folders, HashSet::from([root.clone()]));
 }
 
 #[test]
@@ -335,10 +265,8 @@ fn nothing_behind_a_link_is_watched() {
     followed.follow_until_quiet().unwrap();
     assert_eq!(followed.watched(), [root.clone()].into());
     fs::write(outside.join("inner/new.txt"), "").unwrap();
-    assert_eq!(
-        followed.take_batch(Duration::from_millis(100)).unwrap(),
-        None
-    );
+    let more = followed.take_batch(Duration::from_millis(100)).unwrap();
+    assert!(more.is_none(), "{more:?}");
 }
 
 #[test]
@@ -486,9 +414,9 @@ fn a_queue_that_never_empties_delivers_its_changes_and_lets_the_watch_close() {
     let root = root_in(&temp);
     let limits = WatchLimits::default();
     let (sender, told) = mpsc::channel();
-    let watcher = TreeWatcher::arm(&root, &limits, move |paths, report, reason| {
+    let watcher = TreeWatcher::arm(&root, &limits, move |changed, report, reason| {
         assert_eq!(report, Report::Fine, "{reason}");
-        for path in paths {
+        for path in changed.paths {
             let _ = sender.send(path);
         }
     })

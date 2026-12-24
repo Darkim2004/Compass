@@ -149,7 +149,7 @@ fn a_link_reported_by_a_watch_is_indexed_without_its_target() {
     let link = root.join("linkjunction");
     directory_link(&link, &outside);
 
-    scanner.apply_watched(std::slice::from_ref(&link));
+    scanner.apply_watched(&Changed::at([link.clone()]));
     assert_eq!(
         found_complete(&shared, &["linkjunction", "insidejunction.txt"]),
         [1, 0]
@@ -163,7 +163,7 @@ fn a_path_reported_below_a_folder_that_became_a_link_is_removed() {
     let reported = scanner.units[0].roots[0].join("a").join("b");
     replace_a_with_a_junction(&temp, &temp.0.join("outside"));
 
-    scanner.apply_watched(std::slice::from_ref(&reported));
+    scanner.apply_watched(&Changed::at([reported.clone()]));
     assert_eq!(found_complete(&shared, &["leak.txt", "x.txt"]), [0, 0]);
 }
 
@@ -180,7 +180,7 @@ fn a_link_above_a_path_is_ruled_out_before_the_path_is_read() {
     assert_ne!(error.kind(), std::io::ErrorKind::NotFound, "{error:?}");
     assert!(std::fs::symlink_metadata(&a).is_ok());
 
-    scanner.apply_watched(std::slice::from_ref(&reported));
+    scanner.apply_watched(&Changed::at([reported.clone()]));
     assert_eq!(found_complete(&shared, &["x.txt"]), [0]);
 }
 
@@ -235,7 +235,7 @@ fn a_change_reported_in_a_folder_whose_name_ends_in_a_dot_is_read() {
         std::fs::write(verbatim(file), "x").unwrap();
     }
 
-    scanner.apply_watched(&changed);
+    scanner.apply_watched(&Changed::at(changed));
     assert_eq!(
         found_complete(&shared, &["inside.txt", "dotted.txt."]),
         [1, 1]
@@ -252,7 +252,7 @@ fn watched_changes_wait_while_the_drive_may_be_going_away() {
     let gone = root.join("here.txt");
     std::fs::remove_file(&gone).unwrap();
     scanner.attached.observe(Probed::default());
-    scanner.apply_watched(std::slice::from_ref(&gone));
+    scanner.apply_watched(&Changed::at([gone.clone()]));
     let found = |name: &str| {
         let request = SearchRequest {
             query: Some(name.into()),
@@ -311,7 +311,7 @@ fn a_change_told_of_a_mount_below_the_root_is_not_read() {
     let (mut scanner, shared) =
         watched_scanner(vec!["/dev".into()], temp.0.join("data"), |_| false);
     scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
-    scanner.apply_watched(std::slice::from_ref(mount));
+    scanner.apply_watched(&Changed::at([mount.clone()]));
     let request = SearchRequest {
         kind: "any".into(),
         ..SearchRequest::default()

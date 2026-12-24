@@ -48,7 +48,7 @@ windows-sys = { version = "0.59", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # systemd stops a service with SIGTERM.
 ctrlc = { version = "3", features = ["termination"] }
-nix = { version = "0.31", features = ["socket", "user"] }
+nix = { version = "0.31", features = ["fanotify", "socket", "user"] }
 # Its safe inotify and `poll`; notify's own inotify source loses changes in new folders.
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event"] }
 

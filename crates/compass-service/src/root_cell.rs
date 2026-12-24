@@ -143,7 +143,9 @@ impl RootCell {
         let Some(current) = &state.current else {
             return;
         };
-        if let Some(reason) = current.watching.pin.as_ref().and_then(Pin::lost) {
+        let Watching { pin, watcher } = &current.watching;
+        let lost = pin.as_ref().and_then(Pin::lost).or_else(|| watcher.lost());
+        if let Some(reason) = lost {
             current.trouble.report(Report::Ended, reason.into());
         }
     }

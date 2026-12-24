@@ -206,7 +206,7 @@ fn changes_reported_on_a_drive_being_removed_are_not_read() {
     scanner
         .watches
         .notify_removal(&root, CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);
-    scanner.apply_watched(&[root.join("late.txt")]);
+    scanner.apply_watched(&Changed::at([root.join("late.txt")]));
     assert_eq!(entries_named(&shared, "late.txt"), 0);
     assert!(scanner.held.contains(&key));
 }

@@ -177,7 +177,9 @@ fn a_link_is_scanned_again_when_the_folder_above_it_goes_and_comes_back() {
     linked.scanner.watches.rearm(&link);
 
     rename_with_retry(&above, &away).unwrap();
-    linked.scanner.apply_watched(&[above.clone(), away.clone()]);
+    linked
+        .scanner
+        .apply_watched(&Changed::at([above.clone(), away.clone()]));
     assert_eq!(linked.found("linked.txt"), 0);
     let plan = linked.polled(as_it_is(&drive));
     assert_eq!(plan, Some(link_alone.clone()));
@@ -186,7 +188,7 @@ fn a_link_is_scanned_again_when_the_folder_above_it_goes_and_comes_back() {
     assert!(!linked.shared.read().unwrap().status().complete);
 
     rename_with_retry(&away, &above).unwrap();
-    linked.scanner.apply_watched(&[above, away]);
+    linked.scanner.apply_watched(&Changed::at([above, away]));
     let plan = linked.polled(as_it_is(&drive));
     assert_eq!(plan, Some(link_alone));
     linked.scan(plan.unwrap());

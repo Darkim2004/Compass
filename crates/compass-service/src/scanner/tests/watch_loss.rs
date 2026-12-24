@@ -111,8 +111,8 @@ fn a_watch_that_ends_says_so_at_once_and_its_root_is_watched_and_walked_again() 
     let tag = loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match scanner.watch_rx.recv_timeout(left) {
-            Ok(WatchSignal::Paths(tag, paths))
-                if paths.iter().any(|path| path.ends_with("after.txt")) =>
+            Ok(WatchSignal::Changes(tag, changed))
+                if changed.paths.iter().any(|path| path.ends_with("after.txt")) =>
             {
                 break tag
             }
@@ -345,7 +345,7 @@ fn a_signal_of_a_watch_the_poll_drops_is_ignored() {
     let root = scanner.units[0].roots[0].clone();
     std::fs::write(root.join("later.txt"), "x").unwrap();
     let tag = loop {
-        if let WatchSignal::Paths(tag, _) = scanner
+        if let WatchSignal::Changes(tag, _) = scanner
             .watch_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("the watch reported something")
@@ -357,7 +357,10 @@ fn a_signal_of_a_watch_the_poll_drops_is_ignored() {
     let (signals, watch_rx) = mpsc::channel();
     scanner.watch_rx = watch_rx;
     signals
-        .send(WatchSignal::Paths(tag, vec![root.join("later.txt")]))
+        .send(WatchSignal::Changes(
+            tag,
+            Changed::at([root.join("later.txt")]),
+        ))
         .unwrap();
     scanner.watches.disturb(&root, false);
 

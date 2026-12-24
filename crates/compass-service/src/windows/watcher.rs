@@ -1,6 +1,6 @@
 use crate::scope::path_eq;
 use crate::units::Unit;
-use crate::watch::Report;
+use crate::watch::{Changed, Report};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -21,15 +21,23 @@ impl TreeWatcher {
     pub(crate) fn arm(
         root: &Path,
         _: &WatchLimits,
-        handler: impl Fn(Vec<PathBuf>, Report, String) + Send + 'static,
+        handler: impl Fn(Changed, Report, String) + Send + 'static,
     ) -> anyhow::Result<Self> {
         let watched = root.to_path_buf();
         let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
             let (paths, report, reason) = classify(result, &watched);
-            handler(paths, report, reason);
+            handler(Changed::at(paths), report, reason);
         })?;
         watcher.watch(root, RecursiveMode::Recursive)?;
         Ok(Self(watcher))
+    }
+
+    pub(crate) fn follows_the_disk(&self) -> bool {
+        false
+    }
+
+    pub(crate) fn lost(&self) -> Option<&'static str> {
+        None
     }
 
     pub(crate) fn close(mut self, root: &Path) {

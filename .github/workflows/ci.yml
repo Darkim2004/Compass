@@ -143,6 +143,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy ${{ needs.changes.outputs.linux }} --all-targets -- -D warnings
       - run: cargo test ${{ needs.changes.outputs.linux }}
+      - name: Tests that need root
+        if: needs.changes.outputs.smoke == 'true'
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+        run: cargo test -p compass-service --lib -- --ignored as_root --test-threads=1
       - name: Build debug binaries
         if: needs.changes.outputs.smoke == 'true'
         run: cargo build -p compass-cli -p compass-service
