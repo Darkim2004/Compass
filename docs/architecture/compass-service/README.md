@@ -24,7 +24,8 @@ src/
 │   ├── mod.rs        module list, what is still refused or empty there
 │   │   IPC ──────────── endpoint.rs  client.rs  server.rs  stream.rs
 │   │   host lifecycle ─ service.rs
-│   │   watched roots ── inotify.rs  budget.rs  pin.rs
+│   │   watched roots ── watcher.rs  fanotify.rs  inotify.rs  budget.rs
+│   │                    pin.rs
 │   │   disks ────────── mounts.rs  disks.rs
 │   └── test_support.rs  test sockets
 └── windows/          the platform module on Windows: what needs Win32
@@ -56,7 +57,7 @@ stubs, and what the service itself keeps per system through
 | `test_support` | test pipes, for the tests that run on both | test sockets |
 | `protect_data_directory` | its ACL | its mode, 0700 |
 | `Guard` | a watched root's device notification (`removal.rs`) | guards nothing: no drive announces its removal |
-| `TreeWatcher` (`arm`, `close`) | `notify` (`watcher.rs`) | a watch on every folder ([inotify](inotify.md)) |
+| `TreeWatcher` (`arm`, `close`, `follows_the_disk`, `lost`) | `notify` (`watcher.rs`) | a mark on the whole disk ([fanotify](fanotify.md)) or a watch on every folder ([inotify](inotify.md)) |
 | `WatchLimits` | nothing to limit | the roots' exclusions, how many folders may be watched, the stop flag |
 | `Pin` | a handle on a watched root and its final path (`removal.rs`) | the root's device and inode (`pin.rs`) |
 | `final_path` | where a root really is, for journal creation | unknown |
@@ -76,8 +77,7 @@ not compile, and none is a target.
 What nothing uses there for now carries an
 `allow(dead_code)` outside Windows, with its reason: the exit code and the
 stopping step, which only the service control manager is told; the two
-operations of `ListenerReports` that create pipe instances; `Report::Missed`,
-since a lost event ends the watch there ([inotify](inotify.md)); and `root_cell`,
+operations of `ListenerReports` that create pipe instances; and `root_cell`,
 part of which only serves a drive that announces its removal.
 
 A test that only Windows can run is `#[cfg(windows)]`. Its name or its module
@@ -259,6 +259,7 @@ history failures).
 - [Index state](state.md): `state.rs`, `changes.rs`, `delta.rs`, `scope.rs`, `persistence.rs`.
 - [Indexing](indexing.md): `units.rs`, `scanner.rs`, `seed.rs`, `journal_creation.rs`, `volume.rs`, `journal.rs`, `metadata.rs`.
 - [Drives and watched roots](drives.md): `drives.rs`, `parked.rs`, `watch.rs`, `root_cell.rs`; `watcher.rs`, `removal.rs` of `windows/`.
+- [Following a whole disk on Linux](fanotify.md): `fanotify.rs`, `watcher.rs` of `linux/`.
 - [Watching a tree on Linux](inotify.md): `inotify.rs`, `budget.rs`, `pin.rs` of `linux/`.
 - [Disks and mounts on Linux](mounts.md): `mounts.rs`, `disks.rs` of `linux/`, `scanner/mounts.rs`.
 

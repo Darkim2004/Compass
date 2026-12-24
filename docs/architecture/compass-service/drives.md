@@ -201,14 +201,16 @@ entry to a read error, drops nothing.
 
 **`watch.rs`: `WatchSet`** keeps a record per watched root, which outlives
 its watches, and one `platform::TreeWatcher` per watch: `arm` watches a tree and
-calls a handler with the changed paths and what they mean for the watch (a
+calls a handler with what changed and what that means for the watch (a
 `Report`), and `close` ends it. On Windows it is a `notify` watcher (notify 9,
-`windows/watcher.rs`), on Linux [a watch on every folder](inotify.md); what follows
-names notify where only Windows is meant.
+`windows/watcher.rs`), on Linux [a mark on the whole disk](fanotify.md) or
+[a watch on every folder](inotify.md); what follows names notify where only Windows
+is meant. What changed (`Changed`) is `paths`, read again with all that is below
+them, and `folders`, whose own row alone is read again (none on Windows).
 
 - Each watcher's callback forwards changed paths (except under the data
   directory, compared by path identity like everything else) as
-  `WatchSignal::Paths`, carrying the watch's `Tag`: its root and a
+  `WatchSignal::Changes`, carrying the watch's `Tag`: its root and a
   generation that is new each time the root is watched, so a signal from a
   watch since dropped (its drive removed, maybe another volume on the
   letter now; issue #94) is not taken for the current watch's
@@ -221,7 +223,7 @@ names notify where only Windows is meant.
   overflow) and a mark, kept by every later report, once the watch has
   ended (any watcher error, which notify 9 sends for a read that failed or
   could not be started again before it stops the watch; or the removal of
-  the watched folder itself). On Linux an overflow ends the watch as well
+  the watched folder itself). With inotify an overflow ends the watch as well
   ([why](inotify.md#reading)). The callback never takes the state's lock.
 - Some ways a watch stops seeing changes end no read and report nothing
   (issue #123): after a forced dismount the pending read never completes,
@@ -244,7 +246,9 @@ names notify where only Windows is meant.
   pin (a share, which has no volume GUID, or one that could not be opened or
   named) is not checked; verification asks a server nothing, though the
   scheduled walks still read a share. On Linux a pin is the root's device and
-  inode ([a root renamed or replaced](inotify.md#a-root-renamed-or-replaced)).
+  inode ([a root renamed or replaced](inotify.md#a-root-renamed-or-replaced)), and
+  the watcher itself is asked as well (`TreeWatcher::lost`): a mark goes when its
+  disk is [unmounted and mounted again](fanotify.md#a-disk-mounted-again).
 - The scanner takes the words in (`absorb`, in `take_in` after the drive
   probe, and at the start of every `sync`, before any watch is replaced):
   a root whose word moved is unsettled and gets `watch.events_lost`, at

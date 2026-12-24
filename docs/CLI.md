@@ -443,7 +443,7 @@ drive it is on:
 | `complete` | whether the index covers everything on it |
 | `files`, `folders` | how many of each the index holds, including those not searchable yet while it is `indexing` |
 | `metadata_pending` | `true` while only its names are known, not yet the sizes and dates |
-| `followed` | how changes are noticed: `journal` (the change journal), `watch` (watched while the service runs, and scanned every 15 minutes and at each start), or `unknown` before its first scan |
+| `followed` | how changes are noticed: `journal` (the change journal), `watch` (watched while the service runs, and scanned at each start and every 15 minutes, except a whole disk that the Linux service follows, which is scanned at each start only), or `unknown` before its first scan |
 | `denied` | how many files and folders the service was refused access to (a folder that failed for several reasons at once is not counted, only reported in `conditions`) |
 | `last_caught_up_unix` | when the service last saw that it had read the change journal to its end, so `null` for a drive without one (Unix seconds) |
 | `last_update_unix` | when something read from it last went into the index, `null` after a restart until something does (Unix seconds) |
@@ -486,7 +486,9 @@ foreground mode) are rescanned at every start and every 15 minutes. If results e
 wrong, an administrator can force a fresh scan with `compass index rebuild`.
 
 On Linux there is no change journal: every start reads everything again, and
-the folders are watched while the host runs. A rebuild is for root or, on a host
+changes are followed while the host runs. The service follows disks with ext4 or
+XFS whole; other disks, and everything in a host started in a terminal, are watched
+folder by folder and read again every 15 minutes. A rebuild is for root or, on a host
 started in a terminal, for the account that started it. `compass service` works on
 Windows only (exit code 2); on Linux systemd manages
 [the service](INSTALLATION.md#linux-as-a-service).

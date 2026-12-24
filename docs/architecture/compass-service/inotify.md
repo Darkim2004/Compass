@@ -1,7 +1,9 @@
 # `compass-service`: watching a tree on Linux
 
 `linux/inotify.rs`, `linux/budget.rs` and `linux/pin.rs` (issue #217) are what
-stands behind `platform::TreeWatcher`, `WatchLimits` and `Pin` on Linux. The
+stands behind `platform::TreeWatcher`, `WatchLimits` and `Pin` on Linux, unless
+one mark can [follow the whole disk](fanotify.md): in a host that does not run as
+root, and as root on file systems other than ext4 and XFS. The
 records of the watched roots, their recovery and their conditions are the same
 on both systems ([drives and watched roots](drives.md)); this is only the source
 of the changes.
@@ -58,11 +60,13 @@ event.
 
 ## Reading
 
-One thread per root, `compass-inotify`, sleeps until there are events or the
-watch is closed. It reads once, at most 64 KiB (about 2,000 events), updates the
+One thread per root, `compass-watch` (`linux/watcher.rs`, for both sources), sleeps
+until there are events or the watch is closed. It reads once, at most 64 KiB (about 2,000 events), updates the
 watches, sends the distinct paths, and starts over: a queue that never empties
 delays neither the changes nor the close. There is no timer.
 
+- **The folder in which a name appeared or went** is sent as well
+  (`Changed::folders`), to have its own row read again: its time changed.
 - **No pause between reads.** With one, a file written without pause costs less
   processor time, but the queue then overflows with several, and each
   overflow costs a new watch of the whole tree and a walk.
@@ -112,8 +116,6 @@ The scan every 15 minutes repairs these:
 
 - Changes made by another machine on a network file system, and writes through a
   memory map, give no event.
-- A folder's own times are read again only when an event names it or a folder
-  above it.
 - A folder uncovered by an unmount is read at once ([mounts](mounts.md)), but
   watched only if its watch was there before.
 
