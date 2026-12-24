@@ -117,6 +117,7 @@ fn a_drive_not_recognised_and_one_that_gets_no_answer_stay_as_they_were_sent() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn the_index_is_complete_only_if_every_drive_offered_is_recognised_and_nothing_else_is_wrong() {
     let both = || [drive_and_watch(G), drive_and_watch("H:\\")].concat();

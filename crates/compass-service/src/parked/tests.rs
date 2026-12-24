@@ -4,6 +4,7 @@ use crate::test_support::TempDir;
 const DAY: i64 = 24 * 60 * 60;
 const MIB: u64 = 1024 * 1024;
 
+#[cfg(windows)]
 #[test]
 fn a_scope_moves_to_another_letter_path_by_path() {
     let scope = "format 3\nntfs true\nroots\ne:\nexclusions\ne:/tmp\nee:/x";
@@ -227,6 +228,7 @@ fn parked_files_are_found_restamped_and_pruned() {
     assert!(list(&folder).is_empty());
 }
 
+#[cfg(windows)]
 #[test]
 fn a_drive_key_names_its_drive_root() {
     assert_eq!(volume_of("e:"), PathBuf::from("E:\\"));

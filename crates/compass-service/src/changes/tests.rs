@@ -120,20 +120,20 @@ fn a_key_is_gone_only_when_nothing_of_it_is_left() {
 
 #[test]
 fn a_blocking_condition_covers_its_path_and_what_is_under_it_only() {
-    let read = on("e:/", &[denied("E:\\a")]);
+    let read = on("/mnt/e", &[denied("/mnt/e/a")]);
     let gone = on(
-        "e:/",
+        "/mnt/e",
         &[
-            denied("E:\\ab"),
-            denied("E:\\a\\b"),
-            Condition::warning(code::SCAN_FAILED, "busy").with_path("E:\\a"),
+            denied("/mnt/e/ab"),
+            denied("/mnt/e/a/b"),
+            Condition::warning(code::SCAN_FAILED, "busy").with_path("/mnt/e/a"),
         ],
     );
     let cleared = settled(gone, &evidence_from(&read));
-    assert_eq!(cleared, [readable("E:\\ab")]);
+    assert_eq!(cleared, [readable("/mnt/e/ab")]);
 
-    let root = on("e:/", &[denied("E:\\")]);
-    assert!(settled(on("e:/", &[denied("E:\\x")]), &evidence_from(&root)).is_empty());
+    let root = on("/mnt/e", &[denied("/mnt/e")]);
+    assert!(settled(on("/mnt/e", &[denied("/mnt/e/x")]), &evidence_from(&root)).is_empty());
 }
 
 #[test]

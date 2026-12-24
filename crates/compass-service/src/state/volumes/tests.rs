@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::tests::{scan_of, two_units};
+use crate::state::tests::{scan_of, two_mounts, two_units};
 use crate::state::{new_index_cell, write_index, FullScan, JOURNAL_READ_ISSUE};
 use crate::test_support::entry;
 use crate::Followed;
@@ -10,16 +10,25 @@ use VolumeState::{Indexing, Ready};
 use VolumeState::{Missing, Unreadable};
 
 fn scanned_drives() -> State {
+    scanned(two_units(), ["C:\\w\\a.txt", "E:\\b.txt", "E:\\c.txt"])
+}
+
+fn scanned_mounts() -> State {
+    scanned(
+        two_mounts(),
+        ["/mnt/c/w/a.txt", "/mnt/e/b.txt", "/mnt/e/c.txt"],
+    )
+}
+
+fn scanned(units: Vec<Unit>, paths: [&str; 3]) -> State {
+    let keys: Vec<String> = units.iter().map(|unit| unit.key.clone()).collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
     let mut state = State::new(Vec::new());
-    state.set_units(two_units());
+    state.set_units(units);
     state.finish_full_scan(FullScan {
         whole: true,
-        index: new_index_cell(SearchIndex::new(vec![
-            entry("C:\\w\\a.txt"),
-            entry("E:\\b.txt"),
-            entry("E:\\c.txt"),
-        ])),
-        ..scan_of(&["c:/", "e:/"], Vec::new())
+        index: new_index_cell(SearchIndex::new(paths.map(entry).into())),
+        ..scan_of(&keys, Vec::new())
     });
     state
 }
@@ -94,34 +103,34 @@ fn a_loading_index_has_every_volume_indexing() {
 
 #[test]
 fn a_volume_counts_what_it_holds_served_or_hidden() {
-    let state = scanned_drives();
-    write_index(&state.search).hide("E:\\");
+    let state = scanned_mounts();
+    write_index(&state.search).hide("/mnt/e");
     let counted = |path| {
         let row = on(&state, path);
         (row.files, row.folders)
     };
-    assert_eq!(counted("C:\\"), (1, 0));
-    assert_eq!(counted("E:\\"), (2, 0));
+    assert_eq!(counted("/mnt/c"), (1, 0));
+    assert_eq!(counted("/mnt/e"), (2, 0));
 }
 
 #[test]
 fn a_gap_leaves_only_its_own_volume_incomplete_and_every_denied_path_is_counted() {
-    let mut state = scanned_drives();
+    let mut state = scanned_mounts();
     let denied = |n: usize| {
-        let path = format!("E:\\locked\\{n}");
+        let path = format!("/mnt/e/locked/{n}");
         Condition::warning(code::SCAN_ACCESS_DENIED, "denied").with_path(path)
     };
     let grouped = denied(40).with_count(3);
     state.add_path_issues((0..40).map(denied).chain([grouped]).collect());
-    assert!(on(&state, "C:\\").complete);
-    let e = on(&state, "E:\\");
+    assert!(on(&state, "/mnt/c").complete);
+    let e = on(&state, "/mnt/e");
     assert_eq!((e.state, e.complete, e.denied), (Ready, false, 43));
 
-    let mut state = scanned_drives();
+    let mut state = scanned_mounts();
     let failed = Condition::error(code::JOURNAL_READ_FAILED, "gone");
-    state.set_issue(format!("{JOURNAL_READ_ISSUE}e:/"), Some(failed));
-    assert!(on(&state, "C:\\").complete);
-    let e = on(&state, "E:\\");
+    state.set_issue(format!("{JOURNAL_READ_ISSUE}/mnt/e"), Some(failed));
+    assert!(on(&state, "/mnt/c").complete);
+    let e = on(&state, "/mnt/e");
     assert_eq!((e.state, e.complete, e.denied), (Ready, false, 0));
 }
 
@@ -183,14 +192,14 @@ fn names_published_early_are_pending_until_the_scan_ends() {
 
 #[test]
 fn a_resumed_volume_is_indexing_until_its_entries_are_revealed() {
-    let mut state = scanned_drives();
-    let unit = two_units().remove(1);
+    let mut state = scanned_mounts();
+    let unit = two_mounts().remove(1);
     state.resume_unit(unit, Vec::new(), Some(5));
-    let e = on(&state, "E:\\");
+    let e = on(&state, "/mnt/e");
     assert_eq!((e.state, e.complete, e.files), (Indexing, false, 2));
     assert_eq!((e.followed, e.last_scan_unix), (Followed::Journal, Some(5)));
-    write_index(&state.search).reveal("E:\\");
-    assert_eq!(on(&state, "E:\\").state, Ready);
+    write_index(&state.search).reveal("/mnt/e");
+    assert_eq!(on(&state, "/mnt/e").state, Ready);
 }
 
 #[test]

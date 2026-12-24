@@ -40,7 +40,9 @@ struct Drives {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Withdraw {
+    #[cfg(windows)]
     OnProbe,
+    #[cfg(windows)]
     OnFailedProbe,
     InCreator,
 }
@@ -75,7 +77,9 @@ impl Drives {
         let mounted = |_: &Path| self.on_letter.clone();
         let final_path = |root: &Path| {
             match self.withdraw {
+                #[cfg(windows)]
                 Some(Withdraw::OnProbe) => self.withdrawn.set(true),
+                #[cfg(windows)]
                 Some(Withdraw::OnFailedProbe) => {
                     self.withdrawn.set(true);
                     return None;
@@ -118,6 +122,7 @@ impl Drives {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn a_journal_is_created_on_the_volume_the_polls_saw_named_by_its_guid() {
     let drives = Drives::new();
@@ -176,6 +181,7 @@ fn nothing_is_created_when_the_letter_does_not_hold_the_volume_the_polls_saw() {
     ));
 }
 
+#[cfg(windows)]
 #[test]
 fn nothing_is_created_or_read_when_the_unit_is_withdrawn_during_the_checks() {
     for withdraw in [
@@ -245,6 +251,7 @@ fn nothing_is_created_when_it_is_turned_off_or_every_root_is_excluded() {
     assert!(drives.asked.borrow().is_empty());
 }
 
+#[cfg(windows)]
 #[test]
 fn what_the_volume_answers_is_reported_as_it_is() {
     let mut drives = Drives::new();

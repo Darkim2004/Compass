@@ -9,7 +9,9 @@ use crate::scope::Scope;
 #[cfg(windows)]
 use crate::state::write_index;
 use compass_core::Checkpoint;
-use compass_windows::{JournalState, UsnCursor, UsnJournal, VolumeIdentity};
+#[cfg(windows)]
+use compass_windows::UsnJournal;
+use compass_windows::{JournalState, UsnCursor, VolumeIdentity};
 use std::collections::HashSet;
 
 fn volume_numbered(n: u32, journal: u64) -> VolumeIdentity {
@@ -21,6 +23,7 @@ fn volume_numbered(n: u32, journal: u64) -> VolumeIdentity {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn a_start_resumes_and_serves_only_units_verified_on_their_letter() {
     let temp = TempDir::new();

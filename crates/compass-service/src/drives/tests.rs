@@ -422,6 +422,7 @@ fn a_journal_that_changes_is_a_remount_and_one_that_cannot_be_read_is_not() {
         .is_empty());
 }
 
+#[cfg(windows)]
 #[test]
 fn eligible_letters_are_the_fixed_drives_or_the_configured_ones() {
     let fixed = Eligible::FixedDrives;

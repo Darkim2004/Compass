@@ -13,16 +13,16 @@ fn denied_files_are_saved_as_the_unlisted_folder_that_holds_them() {
         Condition::warning(code, format!("cannot read {path}")).with_path(path)
     };
     let unlisted = vec![
-        condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private"),
-        condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\deeper"),
-        condition(code::SCAN_ACCESS_DENIED, "C:\\w\\listable-by-name"),
-        condition(code::SCAN_FAILED, "C:\\w\\busy"),
+        condition(code::SCAN_ACCESS_DENIED, "/mnt/c/w/private"),
+        condition(code::SCAN_ACCESS_DENIED, "/mnt/c/w/private/deeper"),
+        condition(code::SCAN_ACCESS_DENIED, "/mnt/c/w/listable-by-name"),
+        condition(code::SCAN_FAILED, "/mnt/c/w/busy"),
     ];
     let denied = vec![
-        condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\a.txt"),
-        condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\deeper\\b.txt"),
-        condition(code::SCAN_ACCESS_DENIED, "C:\\w\\private\\c.txt"),
-        condition(code::SCAN_ACCESS_DENIED, "C:\\w\\locked.txt"),
+        condition(code::SCAN_ACCESS_DENIED, "/mnt/c/w/private/a.txt"),
+        condition(code::SCAN_ACCESS_DENIED, "/mnt/c/w/private/deeper/b.txt"),
+        condition(code::SCAN_ACCESS_DENIED, "/mnt/c/w/private/c.txt"),
+        condition(code::SCAN_ACCESS_DENIED, "/mnt/c/w/locked.txt"),
     ];
     let (unreadable, listing) = unreadable_subtrees(unlisted, denied);
     let paths = |conditions: &[Condition]| -> Vec<String> {
@@ -34,15 +34,18 @@ fn denied_files_are_saved_as_the_unlisted_folder_that_holds_them() {
     assert_eq!(
         paths(&unreadable),
         [
-            "C:\\w\\locked.txt",
-            "C:\\w\\private",
-            "C:\\w\\private\\deeper"
+            "/mnt/c/w/locked.txt",
+            "/mnt/c/w/private",
+            "/mnt/c/w/private/deeper"
         ]
     );
     assert!(unreadable
         .iter()
         .all(|condition| condition.severity == Severity::Warning));
-    assert_eq!(paths(&listing), ["C:\\w\\listable-by-name", "C:\\w\\busy"]);
+    assert_eq!(
+        paths(&listing),
+        ["/mnt/c/w/listable-by-name", "/mnt/c/w/busy"]
+    );
     assert!(listing
         .iter()
         .all(|condition| condition.severity == Severity::Info));
@@ -189,17 +192,17 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
 #[test]
 fn partial_publish_keeps_the_cached_results_of_other_volumes_and_links() {
     let shared = Arc::new(RwLock::new(State::new(vec![
-        entry("C:\\old\\stale.txt"),
-        entry("C:\\mnt\\linked.txt"),
-        entry("D:\\keep\\cached.txt"),
+        entry("/mnt/c/old/stale.txt"),
+        entry("/mnt/c/mnt/linked.txt"),
+        entry("/mnt/d/keep/cached.txt"),
     ])));
     let scope = Scope {
-        roots: &[PathBuf::from("C:\\")],
-        exclusions: &[PathBuf::from("C:\\mnt")],
+        roots: &[PathBuf::from("/mnt/c")],
+        exclusions: &[PathBuf::from("/mnt/c/mnt")],
         cancel: &std::sync::atomic::AtomicBool::new(false),
     };
-    publish_partial_volume(&shared, &scope, "c:", |index| {
-        index.insert(entry("C:\\fresh\\named.txt"))
+    publish_partial_volume(&shared, &scope, "/mnt/c", |index| {
+        index.insert(entry("/mnt/c/fresh/named.txt"))
     });
     let state = shared.read().unwrap();
     let mut paths: Vec<_> = state
@@ -211,9 +214,9 @@ fn partial_publish_keeps_the_cached_results_of_other_volumes_and_links() {
     assert_eq!(
         paths,
         [
-            "C:\\fresh\\named.txt",
-            "C:\\mnt\\linked.txt",
-            "D:\\keep\\cached.txt"
+            "/mnt/c/fresh/named.txt",
+            "/mnt/c/mnt/linked.txt",
+            "/mnt/d/keep/cached.txt"
         ]
     );
     assert!(state.status().scan_in_progress);
@@ -806,6 +809,7 @@ fn a_volume_whose_old_names_would_not_fit_twice_is_not_scanned_alone() {
     assert!(!names_fit(&live, scan, 2 * names - 1));
 }
 
+#[cfg(windows)]
 struct FreshCase {
     shared: SharedState,
     persistence: Persistence,
@@ -813,6 +817,7 @@ struct FreshCase {
     appended: bool,
 }
 
+#[cfg(windows)]
 fn journal_in(cell: &IndexCell, volume: &str, names: &[(u64, u64, &str)]) -> VolumeJournal {
     let mut tree = VolumeTree::in_index(Arc::clone(cell), PathBuf::from(volume), 5);
     for &(id, parent, name) in names {
@@ -828,6 +833,7 @@ fn journal_in(cell: &IndexCell, volume: &str, names: &[(u64, u64, &str)]) -> Vol
     )
 }
 
+#[cfg(windows)]
 fn no_notes() -> UnitNotes {
     UnitNotes::from([
         (
@@ -851,6 +857,7 @@ fn no_notes() -> UnitNotes {
     ])
 }
 
+#[cfg(windows)]
 fn fresh_units() -> (Unit, Unit) {
     (
         drive_unit("c:", "C:\\", "C:\\"),
@@ -858,6 +865,7 @@ fn fresh_units() -> (Unit, Unit) {
     )
 }
 
+#[cfg(windows)]
 #[derive(Clone, Copy, PartialEq)]
 enum Stop {
     Never,
@@ -865,10 +873,12 @@ enum Stop {
     AfterPreparing,
 }
 
+#[cfg(windows)]
 fn fresh_case(append_limit: usize, tamper: fn(&mut Persistence)) -> FreshCase {
     fresh_case_with(append_limit, tamper, true, Stop::Never)
 }
 
+#[cfg(windows)]
 fn fresh_shared() -> SharedState {
     let shared: SharedState = Arc::new(RwLock::new(State::new(vec![
         named("C:\\keep"),
@@ -880,6 +890,7 @@ fn fresh_shared() -> SharedState {
     shared
 }
 
+#[cfg(windows)]
 fn fresh_case_with(
     append_limit: usize,
     tamper: fn(&mut Persistence),
@@ -912,6 +923,7 @@ fn fresh_case_with(
     }
 }
 
+#[cfg(windows)]
 fn stored_before(
     shared: &SharedState,
     tamper: fn(&mut Persistence),
@@ -947,6 +959,7 @@ fn stored_before(
     (kept_journal, persistence)
 }
 
+#[cfg(windows)]
 fn publish_case(
     shared: &SharedState,
     append_limit: usize,
@@ -1031,6 +1044,7 @@ fn publish_case(
     (journals, persistence)
 }
 
+#[cfg(windows)]
 fn slot_order(shared: &SharedState) -> Vec<String> {
     shared
         .read()
@@ -1041,6 +1055,7 @@ fn slot_order(shared: &SharedState) -> Vec<String> {
         .collect()
 }
 
+#[cfg(windows)]
 fn names_of(case: &FreshCase) -> Vec<Vec<(u64, u64, String)>> {
     let state = case.shared.read().unwrap();
     let index = state.index();
@@ -1056,6 +1071,7 @@ fn names_of(case: &FreshCase) -> Vec<Vec<(u64, u64, String)>> {
         .collect()
 }
 
+#[cfg(windows)]
 fn stored(persistence: &mut Persistence) -> (Vec<Entry>, Vec<compass_core::Checkpoint>, usize) {
     let store = persistence.store().unwrap();
     let mut entries = store.load_entries().unwrap();
@@ -1072,6 +1088,7 @@ fn stored(persistence: &mut Persistence) -> (Vec<Entry>, Vec<compass_core::Check
     (entries, store.checkpoints().unwrap(), names)
 }
 
+#[cfg(windows)]
 #[test]
 fn a_fresh_volume_appended_in_place_equals_one_rebuilt_with_the_others() {
     let mut appended = fresh_case(usize::MAX, |_| {});
@@ -1119,6 +1136,7 @@ fn a_fresh_volume_appended_in_place_equals_one_rebuilt_with_the_others() {
     );
 }
 
+#[cfg(windows)]
 fn whole_save(case: &mut FreshCase) -> Persistence {
     let mut whole = Persistence::new(compass_core::Store::in_memory().unwrap());
     let note_units = no_notes();
@@ -1139,6 +1157,7 @@ fn whole_save(case: &mut FreshCase) -> Persistence {
     whole
 }
 
+#[cfg(windows)]
 fn admitted(tamper: fn(&mut Persistence), journaled: bool) -> bool {
     let shared = fresh_shared();
     let (journal, mut persistence) = stored_before(&shared, tamper);
@@ -1150,6 +1169,7 @@ fn admitted(tamper: fn(&mut Persistence), journaled: bool) -> bool {
     persistence.admits_scanned(&journals, &[kept, arriving.clone()], &[arriving])
 }
 
+#[cfg(windows)]
 fn tamper_row(persistence: &mut Persistence) {
     persistence
         .store()
@@ -1161,6 +1181,7 @@ fn tamper_row(persistence: &mut Persistence) {
         .unwrap();
 }
 
+#[cfg(windows)]
 fn moved_on(persistence: &mut Persistence) {
     let mut checkpoint = persistence.store().unwrap().checkpoints().unwrap()[0].clone();
     checkpoint.next_usn += 1;
@@ -1179,6 +1200,7 @@ fn moved_on(persistence: &mut Persistence) {
         .unwrap();
 }
 
+#[cfg(windows)]
 #[test]
 fn a_kept_volume_is_neither_read_nor_written_by_a_fresh_save() {
     assert!(admitted(tamper_row, true));
@@ -1192,6 +1214,7 @@ fn a_kept_volume_is_neither_read_nor_written_by_a_fresh_save() {
     assert!(!case.persistence.dirty());
 }
 
+#[cfg(windows)]
 #[test]
 fn a_store_that_does_not_hold_the_kept_volumes_as_their_journals_do_is_saved_whole() {
     assert!(!admitted(moved_on, true), "C: is saved at another position");
@@ -1221,6 +1244,7 @@ fn a_store_that_does_not_hold_the_kept_volumes_as_their_journals_do_is_saved_who
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn a_stop_on_either_side_of_the_append_limit_publishes_and_saves_nothing() {
     for append_limit in [usize::MAX, 0] {
@@ -1243,6 +1267,7 @@ fn a_stop_on_either_side_of_the_append_limit_publishes_and_saves_nothing() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn the_append_limit_counts_every_name_of_the_scanned_volume() {
     let records = 3;
@@ -1295,6 +1320,7 @@ fn a_link_is_walked_and_its_drives_journal_is_neither_read_nor_created() {
     assert_eq!(codes, [code::SCAN_JOURNAL_UNAVAILABLE]);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_rescan_replaces_the_names_of_a_journaled_volume() {
     let case = fresh_case(usize::MAX, |_| {});

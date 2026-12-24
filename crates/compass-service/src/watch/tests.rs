@@ -41,8 +41,8 @@ fn next_paths(events: &mpsc::Receiver<WatchSignal>, name: &str) -> Tag {
 
 #[test]
 fn notifications_say_what_they_mean_for_the_watch() {
-    let root = PathBuf::from("D:\\watched");
-    let data = PathBuf::from("D:\\watched\\data");
+    let root = PathBuf::from("/mnt/d/watched");
+    let data = PathBuf::from("/mnt/d/watched/data");
     let event = |kind: EventKind, path: &str| notify::Event::new(kind).add_path(path.into());
     let report = |result| classify(result, &root, &data);
 
@@ -50,29 +50,43 @@ fn notifications_say_what_they_mean_for_the_watch() {
     assert_eq!((paths, said), (vec![], Report::Ended));
     let rescan = notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
     assert_eq!(report(Ok(rescan)).1, Report::Missed);
-    let flagged = event(EventKind::Any, "D:\\watched\\a.txt").set_flag(Flag::Rescan);
+    let flagged = event(EventKind::Any, "/mnt/d/watched/a.txt").set_flag(Flag::Rescan);
     assert_eq!(report(Ok(flagged)).1, Report::Missed);
     let (paths, said, _) = report(Ok(event(
         EventKind::Remove(RemoveKind::Folder),
-        "d:/WATCHED",
+        "/mnt/d/watched",
     )));
+    assert_eq!(
+        (paths, said),
+        (vec![PathBuf::from("/mnt/d/watched")], Report::Ended)
+    );
+    let (paths, said, _) = report(Ok(event(
+        EventKind::Remove(RemoveKind::Any),
+        "/mnt/d/watched/sub",
+    )));
+    assert_eq!(
+        (paths, said),
+        (vec![PathBuf::from("/mnt/d/watched/sub")], Report::Fine)
+    );
+    let (paths, said, _) = report(Ok(event(
+        EventKind::Create(notify::event::CreateKind::File),
+        "/mnt/d/watched/data/index.db",
+    )));
+    assert_eq!((paths, said), (vec![], Report::Fine));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_watched_folder_reported_removed_in_another_spelling_ends_its_watch() {
+    let root = PathBuf::from("D:\\watched");
+    let data = PathBuf::from("D:\\watched\\data");
+    let kind = EventKind::Remove(RemoveKind::Folder);
+    let removed = notify::Event::new(kind).add_path("d:/WATCHED".into());
+    let (paths, said, _) = classify(Ok(removed), &root, &data);
     assert_eq!(
         (paths, said),
         (vec![PathBuf::from("d:/WATCHED")], Report::Ended)
     );
-    let (paths, said, _) = report(Ok(event(
-        EventKind::Remove(RemoveKind::Any),
-        "D:\\watched\\sub",
-    )));
-    assert_eq!(
-        (paths, said),
-        (vec![PathBuf::from("D:\\watched\\sub")], Report::Fine)
-    );
-    let (paths, said, _) = report(Ok(event(
-        EventKind::Create(notify::event::CreateKind::File),
-        "D:\\watched\\data\\index.db",
-    )));
-    assert_eq!((paths, said), (vec![], Report::Fine));
 }
 
 #[test]
@@ -673,12 +687,12 @@ fn a_watch_opened_as_its_drive_leaves_is_closed_and_the_sync_goes_on() {
 #[test]
 fn watch_targets_skip_the_units_a_journal_follows_and_not_the_links_on_them() {
     let journals = vec![VolumeJournal::new(
-        PathBuf::from("C:\\"),
+        PathBuf::from("/mnt/c"),
         UsnCursor {
             journal_id: 0,
             next_usn: 0,
         },
-        VolumeTree::new(PathBuf::from("C:\\"), 5),
+        VolumeTree::new(PathBuf::from("/mnt/c"), 5),
     )];
     let unit = |volume: &str, root: &str| Unit {
         key: identity(Path::new(volume)),
@@ -686,11 +700,11 @@ fn watch_targets_skip_the_units_a_journal_follows_and_not_the_links_on_them() {
         roots: vec![PathBuf::from(root)],
     };
     let units = [
-        unit("C:\\", "c:\\Users"),
-        unit("C:\\mnt", "C:\\mnt"),
-        unit("D:\\", "D:\\data"),
+        unit("/mnt/c", "/mnt/c/Users"),
+        unit("/mnt/c/mnt", "/mnt/c/mnt"),
+        unit("/mnt/d", "/mnt/d/data"),
     ];
-    let roots = ["c:\\Users", "C:\\mnt", "D:\\data"].map(PathBuf::from);
+    let roots = ["/mnt/c/Users", "/mnt/c/mnt", "/mnt/d/data"].map(PathBuf::from);
     assert_eq!(watch_targets(&units, &journals, true), roots[1..]);
     assert_eq!(watch_targets(&units, &journals, false), roots);
     assert_eq!(watch_targets(&units, &[], true), roots);

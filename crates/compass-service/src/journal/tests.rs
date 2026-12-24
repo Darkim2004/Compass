@@ -1595,6 +1595,7 @@ fn a_volume_root_read_again_is_named_as_a_scan_names_it() {
     assert_eq!((entry.path.as_str(), entry.name.as_str()), ("C:\\", "C:\\"));
 }
 
+#[cfg(windows)]
 #[test]
 fn what_is_no_longer_a_directory_or_cannot_be_read_is_left_alone() {
     let (_temp, mut journal) = linked_rows();

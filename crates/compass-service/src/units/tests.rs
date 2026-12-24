@@ -6,6 +6,12 @@ fn paths(paths: &[&str]) -> Vec<PathBuf> {
     paths.iter().map(PathBuf::from).collect()
 }
 
+fn mount(path: &Path) -> Option<PathBuf> {
+    path.starts_with("/mnt")
+        .then(|| path.components().take(3).collect())
+}
+
+#[cfg(windows)]
 fn drive(path: &Path) -> Option<PathBuf> {
     let text = path.to_string_lossy();
     (text.len() >= 2 && text.as_bytes()[1] == b':')
@@ -15,59 +21,81 @@ fn drive(path: &Path) -> Option<PathBuf> {
 #[test]
 fn roots_on_one_volume_share_a_unit() {
     let units = group(
-        &paths(&["C:\\Users", "D:\\", "c:\\Work", "\\\\server\\share"]),
-        drive,
+        &paths(&["/mnt/c/Users", "/mnt/d", "/mnt/c/Work", "/srv/share"]),
+        mount,
     );
     assert_eq!(
         units,
         [
             Unit {
-                key: identity(Path::new("C:\\")),
-                volume: PathBuf::from("C:\\"),
-                roots: paths(&["C:\\Users", "c:\\Work"]),
+                key: identity(Path::new("/mnt/c")),
+                volume: PathBuf::from("/mnt/c"),
+                roots: paths(&["/mnt/c/Users", "/mnt/c/Work"]),
             },
             Unit {
-                key: identity(Path::new("D:\\")),
-                volume: PathBuf::from("D:\\"),
-                roots: paths(&["D:\\"]),
+                key: identity(Path::new("/mnt/d")),
+                volume: PathBuf::from("/mnt/d"),
+                roots: paths(&["/mnt/d"]),
             },
             Unit {
-                key: identity(Path::new("\\\\server\\share")),
-                volume: PathBuf::from("\\\\server\\share"),
-                roots: paths(&["\\\\server\\share"]),
+                key: identity(Path::new("/srv/share")),
+                volume: PathBuf::from("/srv/share"),
+                roots: paths(&["/srv/share"]),
             },
         ]
     );
     assert_eq!(
-        unit_of(&units, Path::new("c:\\work\\a.txt")).map(|unit| &unit.key),
+        unit_of(&units, Path::new("/mnt/c/Work/a.txt")).map(|unit| &unit.key),
         Some(&units[0].key)
     );
-    assert_eq!(unit_of(&units, Path::new("C:\\Windows")), None);
+    assert_eq!(unit_of(&units, Path::new("/mnt/c/Windows")), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn drives_and_shares_are_told_apart_whatever_their_spelling() {
+    let units = group(
+        &paths(&["C:\\Users", "c:\\Work", "\\\\server\\share\\a"]),
+        drive,
+    );
+    assert_eq!(units.len(), 2);
+    assert_eq!(
+        unit_of(&units, Path::new("c:\\work\\a.txt")),
+        Some(&units[0])
+    );
+    assert!(leaves_whole("d:", &units));
+    assert!(leaves_whole("//server/share/b", &units));
+    assert!(!leaves_whole("C:", &units));
+    assert!(!leaves_whole("//server/share", &units));
+    let exclusions = paths(&["c:\\users\\me\\cache", "C:\\", "D:\\Temp"]);
+    assert_eq!(
+        exclusions_of(&units[0], &exclusions),
+        [&exclusions[0], &exclusions[1]]
+    );
 }
 
 #[test]
 fn an_entry_is_the_innermost_units_that_holds_it() {
     let volume = |root: &Path| {
-        let text = root.to_string_lossy().to_lowercase();
-        Some(if text.starts_with("c:\\mnt\\vol") {
-            PathBuf::from("C:\\mnt\\vol")
+        Some(if root.starts_with("/mnt/c/mnt/vol") {
+            PathBuf::from("/mnt/c/mnt/vol")
         } else {
-            drive(root)?
+            mount(root)?
         })
     };
-    let units = group(&paths(&["C:\\", "C:\\mnt\\vol"]), volume);
+    let units = group(&paths(&["/mnt/c", "/mnt/c/mnt/vol"]), volume);
     let owner = |path: &str| unit_of(&units, Path::new(path)).map(|unit| unit.key.as_str());
-    assert_eq!(owner("c:\\mnt\\vol\\a.txt"), Some(units[1].key.as_str()));
-    assert_eq!(owner("C:\\mnt\\other.txt"), Some(units[0].key.as_str()));
-    assert_eq!(owner("D:\\x"), None);
+    assert_eq!(owner("/mnt/c/mnt/vol/a.txt"), Some(units[1].key.as_str()));
+    assert_eq!(owner("/mnt/c/mnt/other.txt"), Some(units[0].key.as_str()));
+    assert_eq!(owner("/mnt/d/x"), None);
 
     let nested = |at: usize| -> Vec<&Unit> { nested_in(&units[at], &units).collect() };
     assert_eq!(nested(0), [&units[1]]);
     assert!(nested(1).is_empty());
-    let excluded = paths(&["c:\\mnt\\vol\\cache", "C:\\Temp"]);
+    let excluded = paths(&["/mnt/c/mnt/vol/cache", "/mnt/c/Temp"]);
     assert_eq!(
         own_exclusions(&units[0], &units, &excluded),
-        paths(&["c:\\mnt\\vol\\cache", "C:\\Temp", "C:\\mnt\\vol"])
+        paths(&["/mnt/c/mnt/vol/cache", "/mnt/c/Temp", "/mnt/c/mnt/vol"])
     );
     assert_eq!(own_exclusions(&units[1], &units, &excluded), excluded[..1]);
 }
@@ -143,19 +171,24 @@ fn a_root_whose_name_ends_in_a_space_is_classified_and_walked_as_one_folder() {
 
 #[test]
 fn a_saved_unit_leaves_whole_only_when_no_unit_indexed_now_shares_its_paths() {
-    let units = group(&paths(&["C:\\Users", "\\\\server\\share\\a"]), drive);
-    assert!(leaves_whole("d:", &units));
-    assert!(leaves_whole("//server/share/b", &units));
-    assert!(!leaves_whole("C:", &units));
-    assert!(!leaves_whole("c:/mnt/vol", &units));
-    assert!(!leaves_whole("//server/share", &units));
-    assert!(leaves_whole("c:", &[]));
+    let units = group(&paths(&["/mnt/c/Users", "/srv/share/a"]), mount);
+    assert!(leaves_whole("/mnt/d", &units));
+    assert!(leaves_whole("/srv/share/b", &units));
+    assert!(!leaves_whole("/mnt/c", &units));
+    assert!(!leaves_whole("/mnt/c/mnt/vol", &units));
+    assert!(!leaves_whole("/srv/share", &units));
+    assert!(leaves_whole("/mnt/c", &[]));
 }
 
 #[test]
 fn a_unit_sees_the_exclusions_inside_its_roots_and_those_holding_them() {
-    let unit = &group(&paths(&["C:\\Users", "D:\\Data"]), drive)[0];
-    let exclusions = paths(&["c:\\users\\me\\cache", "C:\\", "C:\\Temp", "D:\\Data\\x"]);
+    let unit = &group(&paths(&["/mnt/c/Users", "/mnt/d/Data"]), mount)[0];
+    let exclusions = paths(&[
+        "/mnt/c/Users/me/cache",
+        "/mnt/c",
+        "/mnt/c/Temp",
+        "/mnt/d/Data/x",
+    ]);
     assert_eq!(
         exclusions_of(unit, &exclusions),
         [&exclusions[0], &exclusions[1]]

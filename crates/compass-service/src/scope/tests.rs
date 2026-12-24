@@ -1,5 +1,7 @@
+#[cfg(windows)]
 use super::*;
 
+#[cfg(windows)]
 #[test]
 fn paths_are_compared_by_identity_not_by_spelling() {
     let data = Path::new("C:\\ProgramData\\Compass");

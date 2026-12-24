@@ -1,7 +1,8 @@
+#![cfg(windows)] // Only drives are probed, and a unit is matched to its drive by Windows.
+
 use super::*;
 use crate::state::tests::{scan_of, two_units};
 use crate::state::{FullScan, JOURNAL_ISSUE, WATCH_ISSUE};
-#[cfg(windows)]
 use compass_core::SearchIndex;
 
 const E: &str = "E:\\";
@@ -50,7 +51,6 @@ fn complete_without(state: &State) -> bool {
     state.status().unopened.unwrap().complete_without
 }
 
-#[cfg(windows)] // Only drives are probed.
 #[test]
 fn a_drive_never_served_is_offered_with_its_device_and_what_is_complete_without_it() {
     let mut state = cold_start();
@@ -103,7 +103,6 @@ fn a_gap_elsewhere_and_an_index_at_work_are_not_complete_without_the_drive() {
     assert!(!complete_without(&state), "G is a gap of its own");
 }
 
-#[cfg(windows)] // Only drives are probed.
 #[test]
 fn a_drive_whose_entries_were_ever_published_is_not_offered_until_it_departs() {
     let scanned = |state: &mut State| {
