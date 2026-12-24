@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Usage: sudo scripts/service-test.sh --disposable [folder with compass and compass-service], target/debug by default.
+# Installs the service on this computer, checks it and removes it with its data: only for a disposable computer.
+set -euo pipefail
+
+here=$(realpath "$(dirname "$0")")
+unit=/etc/systemd/system/compass.service
+member=compass-member stranger=compass-stranger
+home=/home/$member
+disk=compass-test-disk
+loop=
+work=$(mktemp -d)
+
+die() {
+  echo "$*" >&2
+  rm -rf "$work"
+  exit 2
+}
+
+[ "${1:-}" = --disposable ] || die 'it changes this computer: pass --disposable if that is what it is for'
+[ "$(id -u)" -eq 0 ] || die 'it needs root'
+[ -d /run/systemd/system ] || die 'it needs systemd'
+build=$(realpath "${2:-$here/../target/debug}")
+for left in "$unit" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} "$home"; do
+  [ ! -e "$left" ] || die "$left is there already"
+done
+unset COMPASS_SOCKET XDG_RUNTIME_DIR
+export COMPASS_NO_UPDATE_CHECK=1
+cd /
+
+finish() {
+  local code=$?
+  if [ $code -ne 0 ]; then
+    systemctl status compass --no-pager || true
+    journalctl -u compass --no-pager -n 20 || true
+    tail -n 60 /var/lib/compass/logs/service.log || true
+  fi >&2
+  systemctl stop compass 2>/dev/null || true
+  unmount_disk
+  rm -rf "$unit" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} "$work"
+  systemctl daemon-reload
+  for account in "$member" "$stranger"; do userdel -r "$account" 2>/dev/null || true; done
+  groupdel compass 2>/dev/null || true
+}
+trap finish EXIT
+
+fail() {
+  echo "FAILED: $*" >&2
+  exit 1
+}
+
+as() {
+  runuser -u "$1" -- /usr/local/bin/compass "${@:2}"
+}
+
+# expect ACCOUNT CODE OUTPUT ARGUMENTS...: waits until `compass ARGUMENTS` ends with both.
+expect() {
+  local code output deadline=$((SECONDS + 300))
+  while true; do
+    code=0
+    output=$(as "$1" "${@:4}" 2>"$work/stderr.txt") || code=$?
+    if [ "$code" = "$2" ] && [ "$output" = "$3" ]; then return; fi
+    if [ $SECONDS -ge $deadline ]; then
+      fail "compass ${*:4}: exit code $code instead of $2, output '$output' instead of '$3'. $(cat "$work/stderr.txt")"
+    fi
+    sleep 0.1
+  done
+}
+
+refused() {
+  local code=0
+  "${@:2}" >"$work/stdout.txt" 2>"$work/stderr.txt" || code=$?
+  [ $code -ne 0 ] || fail "${*:2}: it was not refused"
+  grep -q "$1" "$work/stderr.txt" || fail "${*:2}: no '$1' in: $(cat "$work/stderr.txt")"
+}
+
+# systemd starts a service that failed again by itself, and gives up after five times.
+start_over() {
+  systemctl stop compass
+  systemctl reset-failed compass 2>/dev/null || true
+}
+
+property() {
+  systemctl show compass --property "$1" --value
+}
+
+# A loop device is an image, not a disk of the computer, but one mapped onto it passes for one.
+mount_disk() {
+  truncate -s 32M "$work/disk.img"
+  mkfs.ext4 -q "$work/disk.img"
+  loop=$(losetup --find --show "$work/disk.img")
+  dmsetup create "$disk" --table "0 65536 linear $loop 0"
+  dmsetup mknodes "$disk"
+  mount "/dev/mapper/$disk" "$1"
+}
+
+unmount_disk() {
+  [ -n "$loop" ] || return 0
+  umount "/dev/mapper/$disk" 2>/dev/null || true
+  dmsetup remove "$disk" 2>/dev/null || true
+  losetup --detach "$loop" 2>/dev/null || true
+  loop=
+}
+
+install -m 755 "$build/compass" "$build/compass-service" /usr/local/bin/
+install -m 644 "$here/../packaging/linux/compass.service" "$unit"
+systemd-analyze verify "$unit"
+systemctl daemon-reload
+refused . systemctl start compass
+[ "$(property ExecMainStatus)" = 216 ] || fail 'a missing group is not what stopped the service'
+start_over
+
+groupadd --system compass
+useradd --create-home --groups compass "$member"
+useradd --create-home "$stranger"
+mkdir -p "$home"/{docs,point,closed,.cache} /etc/compass
+touch "$home"/{docs,closed,.cache}/compass-report.pdf "$home/point/compass-covered.txt"
+chown -R "$member:$member" "$home"
+chown root:root "$home/closed"
+chmod 700 "$home" "$home/closed"
+
+echo '{"roots": 1}' >/etc/compass/config.json
+refused . systemctl start compass
+grep -q 'FATAL host.configuration' /var/lib/compass/logs/service.log || fail 'the log does not name the configuration'
+start_over
+rm /etc/compass/config.json
+systemctl start compass
+
+expect "$member" 0 "$home/closed/compass-report.pdf" compass-report.pdf --under "$home/closed"
+expect "$member" 0 "$home/docs/compass-report.pdf" compass-report.pdf --under "$home/docs"
+expect "$member" 1 '' compass-report.pdf --under "$home/.cache"
+refused 'only root and members of the `compass` group may search' as "$stranger" compass-report.pdf
+refused 'administrator privileges are required' as "$member" index rebuild
+status=$(as "$member" status)
+[[ $status == *'"path": "/"'* && $status != *'"path": "/home'* ]] || fail "the disk is not one volume: $status"
+[ "$(stat -c %a /var/lib/compass)" = 700 ] || fail 'others can read the index'
+
+touch "$home/closed/compass-created.txt"
+expect "$member" 0 "$home/closed/compass-created.txt" compass-created.txt
+mv "$home/docs" "$home/compass-renamed"
+expect "$member" 0 "$home/compass-renamed/compass-report.pdf" compass-report.pdf --under "$home/compass-renamed"
+rm "$home/closed/compass-created.txt"
+expect "$member" 1 '' compass-created.txt
+
+expect "$member" 0 "$home/point/compass-covered.txt" compass-covered.txt
+mount_disk "$home/point"
+touch "$home/point/compass-on-disk.txt"
+expect "$member" 0 "$home/point/compass-on-disk.txt" compass-on-disk.txt
+expect "$member" 1 '' compass-covered.txt
+umount "$home/point" || fail 'the service keeps the disk busy'
+unmount_disk
+expect "$member" 0 "$home/point/compass-covered.txt" compass-covered.txt
+expect "$member" 1 '' compass-on-disk.txt
+
+before=$(property MainPID)
+kill -9 "$before"
+for _ in {1..100}; do
+  if [ "$(property ActiveState)" = active ] && [ "$(property MainPID)" != "$before" ]; then break; fi
+  sleep 0.1
+done
+[ "$(property MainPID)" != "$before" ] || fail 'systemd did not start it again'
+expect "$member" 0 "$home/compass-renamed/compass-report.pdf" compass-report.pdf --under "$home/compass-renamed"
+/usr/local/bin/compass index rebuild >/dev/null
+
+began=$SECONDS
+systemctl stop compass
+[ $((SECONDS - began)) -lt 10 ] || fail "stopping took $((SECONDS - began)) s"
+[ "$(property Result)" = success ] || fail "the service ended with $(property Result)"
+grep -q 'stopped$' /var/lib/compass/logs/service.log || fail 'the service was killed, not stopped'
+
+echo 'PASS: missing group, invalid configuration, who may search and rebuild, one volume, closed folders, changes, a disk mounted and unmounted, crash and restart, stop'

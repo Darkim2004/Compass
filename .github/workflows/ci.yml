@@ -150,6 +150,13 @@ jobs:
         if: needs.changes.outputs.smoke == 'true'
         timeout-minutes: 5
         run: bash scripts/smoke-test.sh target/debug
+      - name: Service test (debug)
+        if: needs.changes.outputs.smoke == 'true'
+        timeout-minutes: 10
+        run: |
+          # The runner's disk has more folders than the default lets one account watch.
+          sudo sysctl -q fs.inotify.max_user_watches=4000000
+          sudo bash scripts/service-test.sh --disposable target/debug
   actionlint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
