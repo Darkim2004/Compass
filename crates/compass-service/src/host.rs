@@ -1,4 +1,4 @@
-use super::config::{configured_settings, data_dir, store_path, Roots, Settings};
+use super::config::{config_dir, configured_settings, data_dir, store_path, Roots, Settings};
 use super::persistence::Persistence;
 use super::scanner::{start_scanner, ScanTrigger};
 use super::scope::path_eq;
@@ -63,11 +63,13 @@ fn host(
     if let Err(err) = log::init(&dir.join("logs"), "service.log", foreground) {
         log::warn(&format!("cannot open the service log: {err}"));
     }
+    let config = config_dir(foreground).context(HostFailure::Configuration)?;
     log::info(&format!(
-        "Compass {} host starting (version {}, data directory {})",
+        "Compass {} host starting (version {}, data directory {}, configuration {})",
         if foreground { "foreground" } else { "service" },
         env!("CARGO_PKG_VERSION"),
-        dir.display()
+        dir.display(),
+        config.join("config.json").display()
     ));
     let shared = Arc::new(RwLock::new(State::loading()));
     let (scan_tx, scan_rx) = mpsc::channel::<ScanTrigger>();
@@ -75,7 +77,7 @@ fn host(
         roots,
         mut exclusions,
         create_journals,
-    } = configured_settings(&dir, foreground).context(HostFailure::Configuration)?;
+    } = configured_settings(&config, foreground).context(HostFailure::Configuration)?;
     if !exclusions.iter().any(|excluded| path_eq(excluded, &dir)) {
         exclusions.push(dir.clone());
     }

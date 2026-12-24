@@ -96,6 +96,33 @@ mod home {
     }
 
     #[test]
+    fn the_hosts_own_folders_are_the_users_or_one_chosen() {
+        let own = |home: Option<&str>, variables: &[(&str, &str)]| {
+            [DATA_HOME, CONFIG_HOME].map(|folder| {
+                let variable = |name: &str| {
+                    let known = variables.iter().find(|(known, _)| *known == name);
+                    known.map(|(_, value)| value.into())
+                };
+                own_dir(folder, home.map(PathBuf::from), variable)
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_default()
+            })
+        };
+        let ada = Some("/home/ada");
+        let data = "/home/ada/.local/share/compass";
+        let config = "/home/ada/.config/compass";
+        assert_eq!(own(ada, &[]), [data, config]);
+        let named = [("XDG_DATA_HOME", "/d"), ("XDG_CONFIG_HOME", "/c/../e")];
+        assert_eq!(own(ada, &named), ["/d/compass", "/e/compass"]);
+        assert_eq!(own(None, &named), ["/d/compass", "/e/compass"]);
+        assert_eq!(own(ada, &[("XDG_CONFIG_HOME", "e")]), [data, config]);
+        let chosen = [named[0], named[1], ("COMPASS_DATA_DIR", "/chosen")];
+        assert_eq!(own(ada, &chosen), ["/chosen", "/chosen"]);
+        assert_eq!(own(None, &named[..1]), ["/d/compass", ""]);
+        assert_eq!(own(Some("ada"), &[]), ["", ""]);
+    }
+
+    #[test]
     fn a_home_that_is_not_known_is_a_configuration_error() {
         assert!(home_scope(None, |_| None).is_err());
         assert!(home_scope(Some("ada".into()), |_| None).is_err());
