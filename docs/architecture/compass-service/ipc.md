@@ -1,38 +1,81 @@
 # `compass-service`: IPC
 
-**`client.rs`**:
+One client connection carries one request and its reply
+([`protocol.rs`](README.md#crate-root-and-portable-modules)), over a named pipe
+on Windows and a Unix socket on Linux. What does not touch either is written
+once, in `exchange.rs` (the client's half) and `serving.rs` (the server's);
+`windows/` and `linux/` each keep the connection, its deadlines and who is let
+in.
+
+## The shared halves
+
+**`exchange.rs`**:
+
+- `Limit` is how long a request may take: `Idle`, how long each operation may
+  stall, or `Total`, one deadline for all of them. `request` allows each
+  operation 30 s (`DEFAULT_REPLY_TIMEOUT`; a reply is sent only once its search
+  has run, so this also bounds the slowest search, and listing all 510k entries
+  of the test VM took about 1.5 s), with no bound on the request as a whole,
+  since a large listing may take a while and nobody is typing.
+  `request_with_timeout` (the launcher) is one total deadline shared by
+  connecting and every operation, so an old request cannot hold the newest back
+  for long. `CONNECT_PATIENCE` (5 s) bounds connecting under either.
+- `converse` sends the request over a connected stream and reads the reply
+  frames; a reply completed after the deadline is rejected. The stream itself
+  keeps the limit during each read and write, and checks it before each one, so
+  buffered data is not read past it either.
+- `not_replying` turns a timeout into `NoReply`, which names the limit.
+
+**`serving.rs`**:
+
+- `serve_client` reads one request and answers it:
+  - `Search` and `Status` take the state read lock;
+  - `Rebuild` first asks `may_rebuild`, a closure of the platform's, then sends
+    `ScanTrigger::Full` to the scanner and replies `Ack`. It is a closure and
+    not an answer known beforehand because Windows can tell who the client is
+    only after reading from the pipe.
+- `ListenerReports` keeps a failing listener from filling the log. It holds one
+  `Recurring` per operation (creating a pipe instance when none waits, creating
+  the next instance while one waits, accepting a client, starting a client
+  handler; the first two only on Windows) and logs a failure of an operation (a
+  warning) only when it is new or its text changes, and, when that operation
+  succeeds again, one info line that it works again. A success of one operation
+  never clears another's failure, so a lasting failure writes one line, not one
+  every 1.6 s.
+- `listener_backoff` waits before a retry: 50 ms doubling up to about 1.6 s.
+
+A platform gives a `Listener`, which the host drives ([host lifecycle](host.md)):
+`open(foreground)`, `serve` (the accept loop, until the stop flag) and `wake`,
+which ends a wait for a client so the loop sees the flag.
+
+## Windows: the named pipe
+
+**`windows/client.rs`**:
 
 - `request` uses `pipe_name_from_env()`, which is the fixed
   `\\.\pipe\Compass.Index.v1` unless `COMPASS_PIPE_NAME` overrides it.
 - `open_pipe_client` opens the pipe with `SECURITY_SQOS_PRESENT |
   SECURITY_IDENTIFICATION`: the server may learn *who* the client is, but can
   never act as the client. When every pipe instance is busy it waits with
-  `WaitNamedPipeW`, up to 5 s.
-- `request_on` verifies the server's identity (`verify_server_owner`), writes
-  the request and reads the reply frames. It opens the pipe with
-  `FILE_FLAG_OVERLAPPED` and goes through `TimedPipe`, whose every read and
-  write is cancelled when its `Limit` runs out, so a service that accepts and
-  never replies gives an error instead of a hung client. `request` allows
-  each operation to stall 30 s (`DEFAULT_REPLY_TIMEOUT`; a reply is sent only
-  once its search has run, so this also bounds the slowest search, and listing
-  all 510k entries of the test VM took about 1.5 s), with no bound on the
-  request as a whole, since a large listing may take a while and nobody is
-  typing. `request_with_timeout` (the launcher) is one total deadline shared
-  by the wait for a free instance and every operation, so an old request
-  cannot hold the newest back for long. Each operation first checks it
-  (`Limit::expired`), so buffered data is not read past it, and a reply
-  completed after it is rejected. A timed-out operation is cancelled
-  (`CancelIoEx`) and its completion awaited before the buffer and `OVERLAPPED`
-  are released, since it may have finished in the meantime. A read that fails
-  with a broken pipe is the end of the data.
+  `WaitNamedPipeW`, up to 5 s, and never past a total deadline.
+- `exchange` opens the pipe with `FILE_FLAG_OVERLAPPED`, verifies the server's
+  identity (`verify_server_owner`) before anything is sent, and converses
+  through `TimedPipe`, whose every read and write is cancelled when its `Limit`
+  runs out, so a service that accepts and never replies gives an error instead
+  of a hung client. A timed-out operation is cancelled (`CancelIoEx`) and its
+  completion awaited before the buffer and `OVERLAPPED` are released, since it
+  may have finished in the meantime. A read that fails with a broken pipe is
+  the end of the data.
 - `connect_wakeup_pipe` connects and disconnects at once, waking a listener
   blocked in `ConnectNamedPipe` so it sees the stop flag.
 - The client never calls `SetNamedPipeHandleState`: the pipe ACL grants
   clients only read and write data, and the call failed with `Access is
   denied`, taking every query down with it.
 
-**`server.rs`**:
+**`windows/server.rs`**:
 
+- `Listener::open` only picks the pipe's name; the first instance is created as
+  `serve` starts.
 - `pipe_server` loops: wait for a client on the waiting instance, create the
   next instance, then hand the connection to a new `compass-pipe-client`
   thread (or drop it, when the client left before the wait), repeat. The next
@@ -43,17 +86,9 @@
   `FILE_FLAG_FIRST_PIPE_INSTANCE`. If another process already owns the name,
   that call fails and the host stops: this is the protection against
   pipe-name squatting. Later failures (including `ERROR_NO_DATA`, a client
-  that left before the wait started) are retried with backoff (50 ms
-  doubling up to about 1.6 s), so one bad connection never ends IPC for the
-  life of the process; a failure to create a later instance backs off and
-  retries. The log is not written at each retry: `ListenerReports` keeps one
-  `Recurring` per operation (creating an instance when none waits, creating
-  the next instance while one waits, accepting a client, starting a client
-  handler) and logs a failure of an operation (a warning)
-  only when it is new or its text changes, and, when that operation succeeds
-  again, one info line that it works again. A success of one operation never
-  clears another's failure, so a lasting failure writes one line, not one
-  every 1.6 s.
+  that left before the wait started) are retried with backoff, so one bad
+  connection never ends IPC for the life of the process; a failure to create a
+  later instance backs off and retries.
 - `create_pipe` builds the instance with an explicit ACL ([§7](../../ARCHITECTURE.md#7-security-model)), byte mode,
   64 KiB buffers and `PIPE_REJECT_REMOTE_CLIENTS`. The ACL gives SYSTEM,
   Administrators and the owner full access and Authenticated Users only read
@@ -62,12 +97,8 @@
   checking the caller's token, not by the ACL. The owner keeps full access
   because a foreground host, running as the user, must create the later
   instances as the object owner.
-- `serve_client` reads one request and answers it:
-  - `Search` and `Status` take the state read lock;
-  - `Rebuild` first checks that the caller is an administrator, then sends
-    `ScanTrigger::Full` to the scanner and replies `Ack`.
 
-**`security.rs`**:
+**`windows/security.rs`**:
 
 - `LocalMemory<T>` frees Windows-allocated memory on drop, and
   `security_descriptor(sddl)` turns an SDDL string into a descriptor.
@@ -83,5 +114,94 @@
   client (the connection is at identification level, enough for this check),
   runs it, and reverts.
 - `protect_directory` applies a protected (non-inherited) DACL to a directory.
+
+## Linux: the Unix socket
+
+**`linux/endpoint.rs`** decides where the socket is.
+
+- The service's is `/run/compass/compass.sock`. Its folder is root's and open
+  to everyone (0755): in a folder an outsider cannot enter, a service that is
+  not running would look like one that refuses.
+- A foreground host's is `$XDG_RUNTIME_DIR/compass.sock`, only if that folder
+  belongs to the effective user. `su` keeps the caller's variable: without the
+  check a member of the group would be refused by the other user's folder and
+  never reach the service, and a host started as root would leave a lock file
+  of root's there, which stops the user's own host.
+- `COMPASS_SOCKET`, an absolute path, replaces both for a foreground host and
+  for clients. The service ignores it.
+- With no usable folder and no override the host stops and says to set
+  `COMPASS_SOCKET`. There is no fallback in `/tmp`, where another account could
+  take the name first.
+- A client without the override tries the user's own host, then the service
+  (user decision 2026-12-24), and goes on only when the first is not running.
+- `choose` is a pure function of the two variables and of the folder's owner,
+  so its tests set no environment variables.
+
+**`linux/client.rs`**:
+
+- `connect` makes the socket first and sets its write timeout, because that
+  also bounds `connect`, which on Linux waits without limit while the
+  listener's queue is full.
+- A missing socket (`ENOENT`) and one nobody listens on (`ECONNREFUSED`, a file
+  left by a host that was killed) both mean "the Compass service is not
+  running". `EACCES` on the service's socket is explained: only root and the
+  members of the `compass` group may search, and how to add an account.
+- `verify_server` reads the account of the process that listens (`SO_PEERCRED`)
+  before the request is sent, and accepts root, or the user's own account
+  anywhere but on the service's socket. The file's owner is not asked: it says
+  who made the file, not who listens.
+
+**`linux/stream.rs`**: `TimedSocket` asks its `Limit` what is left before each
+read and write and sets that as the socket's timeout, so many small reads
+cannot stretch a total budget. It passes at most 32 KiB to the kernel at a
+time: the timeout of a write applies to each buffer the kernel fills, not to
+the call. A buffer took about 36 KiB when measured, and a write of 64 KiB with
+a timeout of 0.5 s returned after 1.03 s. It has a limit for receiving and one
+for sending, which the server sets apart.
+
+**`linux/server.rs`**:
+
+- `Listener::claim` makes one host own the path, in this order:
+  1. It takes a lock (`flock`) on `<socket>.lock`, or refuses because another
+     host serves the path. The kernel releases the lock when the process dies,
+     however it dies.
+  2. With the lock held, it looks at the path. Nothing there: it goes on. A
+     socket: it connects once, and removes the file only if the connection is
+     refused, which means nobody listens. Anything else is refused and left
+     alone, so a mistyped `COMPASS_SOCKET` deletes neither a file nor the live
+     socket of another program.
+  3. It binds, sets the owner and the mode, and only then listens. Until it
+     listens every connection is refused, so there is no moment at which the
+     mode the umask gave the file matters (`UnixListener::bind` listens at
+     once).
+
+  Connecting to tell whether a socket is stale, without the lock, is a race:
+  two hosts find the same stale file and the second removes the first one's
+  live socket. A socket in the abstract namespace leaves no file, but has no
+  permissions either.
+- Neither file is removed when the host stops. A stale socket is harmless, and
+  removing it by its path could take the socket of a host that started after
+  the folder was made again. The lock file stays because a host could otherwise
+  hold the old one while another locks a new one. If somebody deletes it by
+  hand under a running host, the next host locks a new file, finds the first
+  one listening and refuses.
+- The lock lives as long as the `Listener`, which the host drops after the
+  scanner has ended, so it covers the store during a slow stop as well.
+- `Access` is who may connect, which the kernel decides by the socket's mode:
+  0600 for a foreground host, 0660 with owner root and group `compass` for the
+  service. `open` fails when the group does not exist, rather than serving
+  nobody but root in silence. The server does not check the caller again: a
+  second rule would have to be kept equal to the first.
+- `may_rebuild` admits root and the host's own account: on the service that is
+  root alone, in the foreground also the user who started it. (Compass's own
+  client, run as root, never asks another user's host: it refuses it as untrusted.)
+- A client has 30 s in all to send its request and 30 s without progress while
+  it takes the reply, so one that is suspended does not hold a thread and a
+  reply in memory for ever. (The Windows server has no such limit.)
+- `wake` shuts the listening socket down: `accept` then fails at once, also when
+  it is called later. Connecting to oneself, as on Windows, fails when the
+  socket's file is gone, as after a logout that removes `/run/user/<uid>`, and
+  the host would never stop. Clients already queued are still handed out first,
+  so the loop checks the stop flag after each `accept`.
 
 Part of [compass-service](README.md); back to the overview: [ARCHITECTURE.md](../../ARCHITECTURE.md)

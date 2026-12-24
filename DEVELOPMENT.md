@@ -624,8 +624,11 @@ scanner::tests::` runs one module's tests. Shared fixtures:
 - `compass-service/src/test_support.rs`: `entry(path)` builds a test `Entry`,
   `TempDir` is a unique temporary directory removed on drop, and
   `directory_link` makes a junction (a symbolic link on Linux).
-- `compass-service/src/windows/test_support.rs`: unique test pipe names and a
-  test pipe server.
+  `TestServer` serves the real listener of either system on an address of its
+  own, for the tests that run on both.
+- `compass-service/src/windows/test_support.rs` and
+  `linux/test_support.rs`: that address (`TestAddress`), a unique pipe name or
+  a socket in a temporary directory, with the same functions.
 
 Tests create everything they touch under the temporary directory and clean it
 up. Several use real filesystem features: junctions (via `mklink /J`, which
@@ -647,6 +650,7 @@ of hard-coding UTC values.
 | `cargo test -p compass-service live_resume -- --ignored --nocapture` | An **elevated** terminal; enumerates the whole volume of `%TEMP%` (NTFS) | The restart path against the real journal (`live_resume_replays_what_changed_while_nothing_was_running`): a scan is saved, files change while nothing runs, and a second run resumes from the store and replays the journal. The index must then equal the disk, and a third run must start from the end of the replay. |
 | `cargo test -p compass-service live_a_failed_journal -- --ignored --nocapture` | An **elevated** terminal; enumerates the whole volume of `%TEMP%` (NTFS); a free drive letter | One poll reads the `%TEMP%` volume's journal and then fails on a volume that does not exist (`live_a_failed_journal_keeps_what_the_others_committed`): the store, reopened, must hold the first volume's new file, names and position, and only the missing volume must be due. |
 | `cargo test -p compass-service watch_churn -- --ignored --nocapture` | Nothing special; runs `COMPASS_WATCH_CHURN_SECS` (default 20) | Twelve threads arm a watch, write in its folder, drop the watch and remove the folder, over and over, and fail if one makes no progress for `COMPASS_WATCH_CHURN_STUCK_SECS` (default 30). notify before 8.2.2 could deadlock there (issue #108). |
+| `cargo test -p compass-service --lib as_root_only_the_group_is_admitted -- --ignored` | Linux, root: a throwaway container (§7) | The service's socket refuses an account outside its group, with the message that says how to join, and admits one with the group. It creates no account. |
 | `cargo test -p compass-service --release live_memory_breakdown -- --ignored --nocapture --test-threads=1` | An **elevated** terminal; reads a whole volume (`COMPASS_MEASURE_VOLUME`, default `C:\`) | Exact live heap after each step of the NTFS full-scan pipeline (the early index of enumerated names, the index the metadata walk builds, the names adopted from the early one, the open store), and where the index memory goes, file-ID tables included, then the index's census. |
 | `cargo test -p compass-service --release scan_pipeline_memory_peak -- --ignored --nocapture --test-threads=1` | No elevation; walks a tree twice (`COMPASS_MEASURE_ROOT`, default `C:\Windows`) | Peak heap of a full scan after enumeration, and the final index breakdown, on real paths. |
 | `cargo test -p compass-ui -- --ignored --exact update::tests::the_release_feed_verifies_against_the_built_in_key` | A setup built with `-UpdaterArtifacts` and its feed: `COMPASS_RELEASE_SETUP` and `COMPASS_RELEASE_FEED` | The feed's signature verifies the setup against the public key in `tauri.conf.json`, is bound to the workspace's version, and the feed names the release's download URL. The `Release` workflow runs it before publishing. |
@@ -955,9 +959,9 @@ scripts/vm/vm.sh log setup-1
 
 ## 7. Checking Linux
 
-The service runs only on Windows for now, but every crate except the launcher
-must keep building and passing its tests on Linux; CI's `linux` job checks it
-(§3). A test only Windows can run is gated with `#[cfg(windows)]`
+Compass is a service only on Windows for now, but every crate except the
+launcher must keep building and passing its tests on Linux; CI's `linux` job
+checks it (§3). A test only Windows can run is gated with `#[cfg(windows)]`
 ([coding standards](docs/CODING_STANDARDS.md#platform-boundaries)). In WSL, use a separate target directory so Linux and
 Windows artifacts do not mix, and the Linux Rust toolchain rather than the
 Windows `.tools` one:
@@ -966,6 +970,32 @@ Windows `.tools` one:
 cd /mnt/c/path/to/compass
 CARGO_TARGET_DIR=target/linux cargo clippy --workspace --exclude compass-ui --all-targets -- -D warnings
 CARGO_TARGET_DIR=target/linux cargo test --workspace --exclude compass-ui
+```
+
+The foreground host and the CLI run there too, for development only: the
+watcher does not yet handle a large tree. Keep the data directory on Linux's
+own file system.
+
+```bash
+export COMPASS_ROOTS=$HOME/files COMPASS_DATA_DIR=/tmp/compass-dev
+target/linux/debug/compass-service --foreground   # Ctrl+C stops it
+target/linux/debug/compass report --kind any      # in another terminal
+```
+
+They meet on `$XDG_RUNTIME_DIR/compass.sock`. Without that variable, or to run
+a second host beside the first, set `COMPASS_SOCKET` to the same absolute path
+for the host and the CLI; a second host also needs a `COMPASS_DATA_DIR` of its
+own ([IPC](docs/architecture/compass-service/ipc.md#linux-the-unix-socket)).
+
+Who the service's socket admits can only be tested as root
+(`as_root_only_the_group_is_admitted`, [ignored tests](#ignored-manual-tests)).
+Run it in a throwaway container rather than with `sudo`, from a target folder
+the container can read:
+
+```bash
+cargo test -p compass-service --lib --no-run      # prints the binary's path
+docker run --rm --network none -v <its folder>:/box:ro ubuntu:24.04 \
+  /box/<binary> --ignored as_root_only_the_group_is_admitted
 ```
 
 ## 8. Checklists for common changes
@@ -985,9 +1015,12 @@ CARGO_TARGET_DIR=target/linux cargo test --workspace --exclude compass-ui
 **A new IPC request**
 
 1. Add the `Request` and `Reply` variants in `compass-service/src/protocol.rs`,
-   handle them in `windows/server.rs`, and add a pipe test.
-2. Decide who may call it. Searches and status are open to every local user;
-   anything that changes state checks `client_is_administrator`. Never add
+   handle them in `serve_client` (`serving.rs`), and add a test in
+   `serving/tests.rs`, which runs over the pipe and over the socket.
+2. Decide who may call it. Searches and status are open to whoever may connect
+   (every local user on Windows, the `compass` group on Linux); anything that
+   changes state asks the platform first, as a rebuild does with `may_rebuild`
+   (`client_is_administrator` on Windows, `SO_PEERCRED` on Linux). Never add
    file-content reads or command execution to this privileged surface.
 
 **A new service management command or option**
@@ -1181,8 +1214,8 @@ and, if a rule for agents changes, [AGENTS.md](AGENTS.md) in the same pull reque
 | Win32 error **1** from an `FSCTL_*` call | NTFS did not recognize the control code; check it against the SDK (§8). |
 | `64-bit mode not compiled in` / `Invalid bfd target` | A 32-bit MinGW is first on `PATH`; put `.tools\mingw64\bin` first. |
 | CLI exit code **3** | Not an error: the index is incomplete (scan in progress, or an unresolved warning), so results may be missing entries. `compass status` lists why, each condition with a severity and a code ([ARCHITECTURE.md §5.1](docs/ARCHITECTURE.md#51-conditions)). |
-| The service stops with a service-specific exit code **1** to **4** | Its last `FATAL` line in `service.log` has the cause: 1 `host.failed` (any other), 2 `host.data_directory` (the data directory cannot be created or protected), 3 `host.configuration` (`config.json` unreadable or invalid), 4 `host.pipe` (the pipe cannot be served, for example another process owns the name). |
+| The service stops with a service-specific exit code **1** to **4** | Its last `FATAL` line in `service.log` has the cause: 1 `host.failed` (any other), 2 `host.data_directory` (the data directory cannot be created or protected), 3 `host.configuration` (`config.json` unreadable or invalid), 4 `host.pipe` (the pipe, or the socket on Linux, cannot be served, for example another process owns the name). |
 | `compass status` warns about the cached index, or searches return nothing right after a start | The pipe answers before the cache is loaded; results are flagged incomplete (exit code 3) until the load finishes and, after a restart, the journal replay catches up. |
-| CLI cannot connect to a foreground host | The CLI and the host must use the same `COMPASS_PIPE_NAME`. |
+| CLI cannot connect to a foreground host | The CLI and the host must use the same `COMPASS_PIPE_NAME` (on Linux the same `COMPASS_SOCKET`, or the same `XDG_RUNTIME_DIR`). |
 | "cannot find the path specified" for a pipe name set in Git Bash | Git Bash rewrote the `\\.\pipe\...` value; set `COMPASS_PIPE_NAME` from PowerShell. |
 | `Ã`, `Â` or `â€` in a source file or document | The file was re-encoded (for example by PowerShell 5.1). Restore it from git and edit it as UTF-8; in Rust literals, write non-ASCII characters as `\u{...}`. |

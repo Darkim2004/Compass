@@ -1,28 +1,30 @@
+mod client;
+mod endpoint;
+mod server;
+mod stream;
+#[cfg(test)]
+pub(crate) mod test_support;
+
+pub(crate) use crate::host::run_foreground;
+pub(crate) use client::{request, request_with_timeout};
+pub(crate) use server::Listener;
+
 use crate::root_cell::{RootCell, Unguarded};
-use crate::scanner::ScanSignal;
-use crate::state::SharedState;
-use crate::{Reply, Request, ServiceCommand};
+use crate::ServiceCommand;
 use anyhow::{anyhow, Result};
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+pub(crate) const CHANNEL: &str = "socket";
+pub(crate) const REBUILDER: &str = "root or the account of the host";
+
 fn unsupported() -> anyhow::Error {
-    anyhow!("Compass service host is supported only on Windows")
+    anyhow!("Compass runs as a service only on Windows")
 }
 pub(super) fn google_drives(_: Vec<String>) -> Vec<bool> {
     Vec::new()
 }
-pub(super) fn request(_: Request) -> Result<Reply> {
-    Err(unsupported())
-}
-pub(super) fn request_with_timeout(_: Request, _: std::time::Duration) -> Result<Reply> {
-    Err(unsupported())
-}
 pub(super) fn manage_service(_: ServiceCommand) -> Result<Vec<String>> {
-    Err(unsupported())
-}
-pub(super) fn run_foreground() -> Result<()> {
     Err(unsupported())
 }
 pub(super) fn run_service() -> Result<()> {
@@ -33,20 +35,6 @@ pub(super) fn protect_data_directory(_: &Path) -> Result<()> {
 }
 pub(super) fn final_path(_: &Path) -> Option<String> {
     None
-}
-
-pub(super) struct Listener;
-
-impl Listener {
-    pub(super) fn open(_foreground: bool) -> Result<Self> {
-        Err(unsupported())
-    }
-
-    pub(super) fn serve(&self, _: SharedState, _: ScanSignal, _: &AtomicBool) -> Result<()> {
-        Err(unsupported())
-    }
-
-    pub(super) fn wake(&self) {}
 }
 
 pub(super) struct Pin;

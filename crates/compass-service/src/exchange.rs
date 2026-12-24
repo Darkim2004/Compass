@@ -1,3 +1,4 @@
+use crate::platform::CHANNEL;
 use crate::protocol::{read_reply_frames, write_request, NoReply};
 use crate::{Reply, Request};
 use anyhow::{anyhow, Result};
@@ -74,9 +75,9 @@ pub(crate) fn not_replying(error: anyhow::Error, limit: Limit, timed_out: bool) 
 pub(crate) fn timed_out() -> io::Error {
     io::Error::new(
         io::ErrorKind::TimedOut,
-        "no progress on the service pipe in time",
+        format!("no progress on the service {CHANNEL} in time"),
     )
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;

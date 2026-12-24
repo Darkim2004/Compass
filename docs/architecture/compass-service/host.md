@@ -25,7 +25,7 @@ process exit.
   | 1 | any other failure | `FATAL host.failed` |
   | 2 | the data directory cannot be created or protected | `FATAL host.data_directory` |
   | 3 | `config.json` cannot be read or is invalid | `FATAL host.configuration` |
-  | 4 | the pipe cannot be served, for example the first instance is owned by another process, or the listener failed | `FATAL host.pipe` |
+  | 4 | the pipe (on Linux the socket) cannot be served, for example the first instance is owned by another process, another host serves the socket, or the listener failed | `FATAL host.pipe` |
 
   `run_host` logs the failure before the status is reported, with the `FATAL`
   level; the service never sends a fatal condition in a reply ([§5.1](../../ARCHITECTURE.md#51-conditions)).
@@ -35,7 +35,17 @@ process exit.
   (the Ctrl+C handler, an unsupported platform) is returned and printed as it
   is.
 - `host` performs the startup sequence in [§4.1](../../ARCHITECTURE.md#41-startup), waits for a stop, and shuts
-  down cleanly ([§4.5](../../ARCHITECTURE.md#45-shutdown)).
+  down cleanly ([§4.5](../../ARCHITECTURE.md#45-shutdown)). It drives the platform's `Listener`
+  ([IPC](ipc.md)): `open` just before the scanner starts, `serve` on the
+  `compass-pipe` thread and `wake` once the stop flag is set. On Linux `open`
+  claims the socket, so a second host stops before it opens the first one's
+  `index.db`; on Windows it only picks the pipe's name, and a second host fails
+  as `serve` creates the first instance. The host keeps the listener until the
+  scanner has ended, since on Linux it holds the lock that keeps the next host
+  out.
+- On Linux only the foreground host runs: `run_service` and `manage_service`
+  refuse. It stops on Ctrl+C; any other signal ends the process at once. Either
+  way its socket stays, and the next host removes it.
 
 **`config.rs`** decides where data lives and what gets indexed.
 

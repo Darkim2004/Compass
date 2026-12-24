@@ -33,6 +33,7 @@ fn scanned(units: Vec<Unit>, paths: [&str; 3]) -> State {
     state
 }
 
+#[cfg(windows)]
 fn seen(state: &State) -> Vec<(String, VolumeState, bool)> {
     let row = |volume: VolumeStatus| (volume.path, volume.state, volume.complete);
     rows(state).into_iter().map(row).collect()
@@ -49,10 +50,12 @@ fn on(state: &State, path: &str) -> VolumeStatus {
     row
 }
 
+#[cfg(windows)]
 fn unreadable(drive: &str) -> Condition {
     Condition::warning(code::SCAN_DRIVE_UNREADABLE, "cannot be read").with_path(drive)
 }
 
+#[cfg(windows)]
 fn missing(path: &str) -> Condition {
     Condition::warning(code::SCAN_DRIVE_MISSING, "not connected").with_path(path)
 }

@@ -680,6 +680,7 @@ dependencies = [
  "compass-log",
  "compass-windows",
  "ctrlc",
+ "nix",
  "notify",
  "serde",
  "serde_json",
@@ -2665,6 +2666,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

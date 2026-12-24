@@ -32,8 +32,8 @@ the coding conventions; planned work and known bugs are GitHub issues.
 Compass is a file finder in two halves. A long-running **host** process keeps
 an index of every file and directory name (plus size, timestamps and
 attributes) in memory, and keeps it current as the filesystem changes. A short
-**CLI** process sends one query to the host over a local named pipe and prints
-the results. Searching never walks the disk: it only consults the in-memory
+**CLI** process sends one query to the host over a local named pipe (a Unix
+socket on Linux) and prints the results. Searching never walks the disk: it only consults the in-memory
 index, which is why a query over millions of files takes microseconds to
 milliseconds.
 
@@ -61,7 +61,7 @@ graph TD
 | `compass-core` | nothing Compass-specific | The data model (`Entry`, `SearchRequest`, `Response`), the conditions every component reports with (`Condition`, `Severity`, the codes of [§5.1](#51-conditions)), the in-memory `SearchIndex`, query parsing and matching, and the SQLite `Store`. No OS APIs, so it builds and tests on any platform. |
 | `compass-log` | core | The size-capped, rotating log file that the service and the launcher write, one line per message, with the severity and, for a condition, its code ([the service's crate root](architecture/compass-service/README.md#crate-root-and-portable-modules)). Portable. |
 | `compass-windows` | core | Turns the filesystem into `Entry` records: a portable recursive walker, fixed-drive discovery, and the raw NTFS APIs (MFT enumeration, USN journal reads, open-by-file-ID). Windows-only code is behind `cfg(windows)`. |
-| `compass-service` | core, log, windows | The host: Windows service (SCM) integration, the foreground development host, the indexing worker, change tracking, persistence, the named-pipe server and client, and installation. Also a library, so the CLI can reuse its IPC client. |
+| `compass-service` | core, log, windows | The host: Windows service (SCM) integration, the foreground development host, the indexing worker, change tracking, persistence, the named-pipe (on Linux, Unix socket) server and client, and installation. Also a library, so the CLI can reuse its IPC client. |
 | `compass-cli` | core, service | The `compass` command: argument parsing, local query validation, sending requests, formatting output, exit codes. |
 
 A sixth crate, `compass-ui`, is the graphical launcher ([the launcher](architecture/compass-ui.md)). It is a client of
@@ -84,7 +84,9 @@ The host runs in one of two modes:
 
 ## 2. Following one search end to end
 
-Running `compass report --type pdf` touches nearly every layer:
+Running `compass report --type pdf` touches nearly every layer. This is the
+path on Windows; on Linux a Unix socket takes the pipe's place, and the client
+checks the account of the process that listens ([IPC](architecture/compass-service/ipc.md)):
 
 ```mermaid
 sequenceDiagram
@@ -142,7 +144,7 @@ sequenceDiagram
 | [compass-windows](architecture/compass-windows.md) | the directory walker and the NTFS backend (MFT enumeration, USN journal) |
 | [compass-service](architecture/compass-service/README.md) | the service's crate root, portable modules and source tree |
 | [host lifecycle](architecture/compass-service/host.md) | process start to exit, configuration, installation, `PATH`, the launcher's startup entry, the setup program |
-| [IPC](architecture/compass-service/ipc.md) | the pipe client and server and their security descriptors |
+| [IPC](architecture/compass-service/ipc.md) | the client and server halves both transports share, the Windows pipe and its security descriptors, the Linux socket and who may connect to it |
 | [index state](architecture/compass-service/state.md) | `State`, deltas, scopes and persistence |
 | [indexing](architecture/compass-service/indexing.md) | units, the scanner worker, scans, journal creation, volume trees, journal replay, metadata |
 | [drives and watched roots](architecture/compass-service/drives.md) | drive polls, parked volumes, watched roots and safe removal |
@@ -166,8 +168,9 @@ sequenceDiagram
     Host->>Host: data dir, protect ACL (service), log::init
     Host->>Host: State::loading() (no results yet)
     Host->>Host: configured_settings + exclude data dir
+    Host->>Host: Listener::open (Linux: claim the socket)
     Host->>Scanner: start_scanner (watch non-journaled roots)
-    Host->>Pipe: spawn pipe_server
+    Host->>Pipe: spawn Listener::serve
     Host->>Host: report Running to SCM, wait for stop
     Scanner->>Store: open + load_index_while (cached index)
     Scanner->>Host: State::publish_cached
@@ -590,8 +593,10 @@ When a stop arrives (SCM Stop/Shutdown or Ctrl+C):
 1. The host reports `StopPending` (checkpoint 1, 30 s wait hint) and sets the
    shared stop flag. Walks, MFT enumeration and journal draining all check it
    and return promptly.
-2. A throwaway client connects to the pipe, waking the listener from
-   `ConnectNamedPipe` so it notices the flag.
+2. The listener is woken so it notices the flag (`Listener::wake`): on Windows
+   a throwaway client connects to the pipe, ending `ConnectNamedPipe`; on Linux
+   the listening socket is shut down, which ends `accept` even when the
+   socket's file is gone.
 3. The pipe thread is joined (checkpoint 2), then the scanner thread.
    Per-client threads hold nothing the shutdown waits for.
 4. The SCM is told `Stopped`, with a failure exit code if the listener had
@@ -687,7 +692,7 @@ The rules:
 - **The service never sends `fatal`.** If a condition is fatal for the
   service, it has stopped: it logs `FATAL` with the code and exits with a
   service-specific code ([host lifecycle](architecture/compass-service/host.md)). A client derives fatal from the transport (no
-  pipe, no reply in time, a refused connection).
+  pipe or socket, no reply in time, a refused connection).
 - **No client parses message text.** Messages are for people. A client decides
   from `severity`, `code`, `complete` and `indexing`. A reply from a service
   that predates conditions has only `warnings`; `Response::conditions()` turns
@@ -732,7 +737,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `store.corrupt` | warning | An unusable database was set aside as `index.db.bad` and is being rebuilt. Cleared once the replacement holds the whole index. Never makes the index incomplete ([§4.4](#44-persistence-failures)). |
 | `host.data_directory` | fatal | Logged as the service stops (exit code 2), never sent: the data directory cannot be created or protected. |
 | `host.configuration` | fatal | Logged as the service stops (exit code 3), never sent: `config.json` cannot be read or is invalid. |
-| `host.pipe` | fatal | Logged as the service stops (exit code 4), never sent: the pipe cannot be served, for example the first instance is owned by another process. |
+| `host.pipe` | fatal | Logged as the service stops (exit code 4), never sent: the pipe (on Linux the socket) cannot be served, for example the first instance is owned by another process, or another host serves the socket. |
 | `host.failed` | fatal | Logged as the service stops (exit code 1), never sent: any other failure. |
 | `conditions.truncated` | that of the worst it replaces | Stands for the conditions beyond the bound of a reply; its `count` is the number of occurrences they stand for. |
 | `legacy` | warning | Made by a client from a `warnings` string of a service that predates conditions. |
@@ -756,8 +761,8 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | --- | --- | --- |
 | Main / `service_main` | process start / SCM | Startup, then waits for the stop signal and coordinates shutdown. |
 | `compass-scanner` | `start_scanner` | **The only writer of the index.** Loading the cached index, full scans, journal replay, watcher updates, store writes. |
-| `compass-pipe` | `host` | Accept loop. |
-| `compass-pipe-client` (one per connection) | `pipe_server` | Reads one request, takes the state **read** lock, writes the reply. |
+| `compass-pipe` | `host` | The accept loop, `Listener::serve`: of the pipe, or of the socket on Linux. |
+| `compass-pipe-client` (`compass-client` on Linux; one per connection) | `Listener::serve` | Reads one request, takes the state **read** lock, writes the reply. |
 | `compass-search` (at most three in the process) | `SearchIndex::find`, for a ranked search still walking after 1 ms | Walks part of the candidates for the client's thread, under the read locks that thread holds, and ends with the walk ([compass-core](architecture/compass-core.md#search)). Takes no lock. |
 | notify's internal thread | `WatchSet::new` | Sends `WatchSignal`s to the scanner through a channel. |
 | `compass-watch-close` (one per watch being closed) | `RootCell` | Closes a retired watch (notify's `unwatch`), then tells the root's cell; sends `WatchSignal::Idle`. |
@@ -794,7 +799,7 @@ confirmed.
 ## 7. Security model
 
 The service runs as LocalSystem and can see every file, so its IPC surface is
-kept deliberately small:
+kept deliberately small. On Windows (Linux is below):
 
 - **Pipe ACL** `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x0012008b;;;AU)`:
   SYSTEM, Administrators and the owner have full control; Authenticated Users
@@ -834,6 +839,27 @@ kept deliberately small:
   ([the launcher's Rust modules](architecture/compass-ui.md#rust-modules),
   `rates.rs`).
 
+On Linux only the foreground host runs so far; the transport already has the
+service's rules ([IPC](architecture/compass-service/ipc.md)):
+
+- **Who may connect** is decided by the kernel, from the socket's owner and
+  mode: only the user who started it for a foreground host (0600), root and the
+  members of the `compass` group for the service (`root:compass`, 0660). The
+  mode is set before the socket listens, so there is no moment at which
+  others can connect. Accounts are added to the group one by one: `sudo` and
+  `wheel` are not admitted as such (user decision 2026-12-24).
+- **Visibility.** A member can search every indexed name and its metadata, as
+  every local user can on Windows, and so can any program running as a member,
+  without a password.
+- **Rebuild** requires root, or the account the host runs as (`SO_PEERCRED`):
+  on the service that is root alone.
+- **Anti-impersonation.** The client reads which account the listening process
+  runs as before it sends the query, and refuses any but root, or its own user
+  outside the service's path. A foreground socket is only ever made in a folder
+  of the user's own or where `COMPASS_SOCKET` says, never in `/tmp`.
+- **One host per socket**, by a lock the kernel releases with the process. What
+  is at the path is removed only when it is a socket nobody listens on.
+
 ---
 
 ## 8. Testing
@@ -845,7 +871,7 @@ tests` in each module, in `<module>/tests.rs`):
 | --- | --- |
 | core | The compiled query (the bit-parallel edit distance against the table distance on random strings, each kind of edit, patterns longer than a word, stems and extensions against the standard library, the literal text wildcards require, including alternatives and unreadable patterns), that wildcard, extension and stem-signature candidates lose no match against a check of every record, one case folding for every kind of query, bounded growth after trimming, substring/trigram/case behavior, wildcard and filter composition, fuzzy ranking and the completeness of trigram pruning, unknown metadata, local-date semantics, incremental updates and subtree edge cases, exact path rebuilding (separators, `C:\` and `/` roots, UNC), component identity (case, separators, final sigma), paths that differ only in case or in a backslash kept apart under the rule of other systems, in the index and in the store, in-place metadata refreshes, pruning and compaction (every live record's postings and signature checked against its name, before and after compaction, through moves, renames, cut names and mixed changes), batched directory removal and re-creation, tree-based and case-sensitive `--under`, early stop at the limit, ranked searches split over helper threads against the same exhaustive walk, the helpers shared and given back, posting-list encoding, seeking, renumbering and intersection, SQLite round trips, identity-keyed upserts, range deletes, schema replacement, write-ahead-log mode, store faults (a corrupt file, a newer schema) against environment failures, a cancelled load, volume state (renames under way included) saved with the entries and moved by each batch, files known by ID (found at the nodes their records use, a renamed directory taking its names and records along, a parent named before it is known and placed later, every name of a hard-linked file kept until each is removed, a record inserted with its file ID, names that differ only in case, files surviving the removal of their records and compaction, names added in any order), and the differential save (an empty store round trip, only changed rows written, only changed files' names rewritten, notes no longer given removed, the result equal to the index after random changes, the fallback to a rewrite, a kept volume left as stored on both paths), the recovery state (saved with an index, following removals and upserts by path identity, none from a plain save), and the conditions (the serialized form, an unknown severity reading as a warning, a reply without `conditions` reading as legacy warnings, and every code being in the table of [§5.1](#51-conditions)). Plus an ignored one-million-entry benchmark ([BENCHMARKS.md](BENCHMARKS.md)). |
 | windows | USN record parsing (including malformed and unpaired-surrogate records), a root's own file reference (and none for a root that is a junction), when an opened root is on its drive's volume, file layout parsing (only files with several names, never a DOS alias, names past the buffer), the `FSCTL_*` codes against the Windows SDK, when a journal continues from a cursor, file-ID resolution, the batch directory listing (file references, hard links sharing an ID, listed metadata against a metadata read, metadata by file ID, a junction read by ID being no directory, each directory's entry before its contents, a directory's own metadata taken only from the directory listed, directories larger than one buffer, paths beyond `MAX_PATH`, a listing without file IDs), paths and a directory opened as they are spelled, a directory replaced between its listing and its open (by a junction, below one, by a file, by another directory), a start below a root (behind a link, below a root that denies its listing, a root spelled differently), walker exclusions (case-insensitive, below a directory), symlinks and junctions, missing roots, cancellation, non-Unicode names. Plus two ignored live NTFS tests that need elevation (enumeration and the journal; the file layout's names of a hard link; a journal buffer ending between the two records of a rename). |
-| service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, that denied paths leave the index incomplete but resumable and settle when read, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the per-path schedule of the denied-path retry, a resumed index getting its saved unreadable paths back, denied paths saved as recovery state by a delta without marking the index not resumable, denied files saved as the unlisted folder that holds them, the host's exit code and code per cause, a root that is a link as a unit of its own (told from a folder, its name ending in a space or not, scanned beside its drive with the drive's rows, names and journal left as they are, scanned with the drive that holds it, scanned again when a folder above it goes and comes back, leaving and coming back with its drive), tree derivation over the index, hard-link bookkeeping (names adopted from the file layout only for known files), entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, directories whose entries changed read again by file ID after the buffer (create, delete, a rename split across buffers, hard links, an excluded entry, out of scope, read once, below a removed path, replaced at its path, no longer a directory or unreadable, without a row, a hard link first seen in its record, a volume root, a buffer a stop cut short abandoned), non-Unicode names, names Windows would rewrite (one ending in a dot beside its twin, in a folder ending in a space, `nul`, a folder renamed to one ending in a dot), a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, a rename under way saved with the position and finished after a restart, batches saved with their names and position and their unit's resumable mark, partial publishes, units (roots grouped by volume, the exclusions that matter to one, what is due and what a scan settles unit by unit, a resumed unit complete while another is still to be scanned, a scan of one unit keeping the others as they were, on Linux names that differ only in case or in a backslash indexed, removed and excluded apart, a tree copied into another index, something outstanding on one unit marking only it, scan plans), indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file, a file whose other name is outside the roots read from the file, names directly in a root not taken for second names), the scope note of a unit, watch targets, path identity, prompt scanner shutdown, and live pipe tests (early disconnects, concurrent clients, rebuild authorization, owner verification). Plus ignored tests: hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk, directory times included, after a replay stopped mid-buffer saved nothing), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
+| service | Frame round trips and malformed sequences, chunk frames against the message type's own JSON and against the frame limit, request framing, delta ordering, completeness rules (the loading state, which conditions ask for a scan, that denied paths leave the index incomplete but resumable and settle when read, and that info and the store's conditions never make the index incomplete), the bounds on the conditions of a reply, the store's retry back-off and its escalation to an error, the per-path schedule of the denied-path retry, a resumed index getting its saved unreadable paths back, denied paths saved as recovery state by a delta without marking the index not resumable, denied files saved as the unlisted folder that holds them, the host's exit code and code per cause, a root that is a link as a unit of its own (told from a folder, its name ending in a space or not, scanned beside its drive with the drive's rows, names and journal left as they are, scanned with the drive that holds it, scanned again when a folder above it goes and comes back, leaving and coming back with its drive), tree derivation over the index, hard-link bookkeeping (names adopted from the file layout only for known files), entries indexed and named in one step from a walk, change tracking, restoring a tree from its names into an index that already holds the records (sharing their nodes), the index not growing without bound when a node is renamed many times, the cache at start (published when healthy, set aside when corrupt or from a newer version, left alone and retried otherwise, interrupted by a stop), journal replay against real temporary directories (short-lived and renamed directories, a directory renamed below a parent only the file system knows, one the tree never knew, one of unknown origin, unknown parents and how they are settled, files awaiting deletion, scope, stat caching, directories whose entries changed read again by file ID after the buffer (create, delete, a rename split across buffers, hard links, an excluded entry, out of scope, read once, below a removed path, replaced at its path, no longer a directory or unreadable, without a row, a hard link first seen in its record, a volume root, a buffer a stop cut short abandoned), non-Unicode names, names Windows would rewrite (one ending in a dot beside its twin, in a folder ending in a space, `nul`, a folder renamed to one ending in a dot), a moved directory's records following it and being indexed afresh, a directory moved where no path leads losing its records, and real hard links: added, written through either name, renamed, removed under a record naming another name, last name deleted), a volume saved and restored with its names and position, a rename under way saved with the position and finished after a restart, batches saved with their names and position and their unit's resumable mark, partial publishes, units (roots grouped by volume, the exclusions that matter to one, what is due and what a scan settles unit by unit, a resumed unit complete while another is still to be scanned, a scan of one unit keeping the others as they were, on Linux names that differ only in case or in a backslash indexed, removed and excluded apart, a tree copied into another index, something outstanding on one unit marking only it, scan plans), indexing a volume from its walk (vanished MFT names dropped, walk-only hard-link names registered and read from the file, a file whose other name is outside the roots read from the file, names directly in a root not taken for second names), the scope note of a unit, watch targets, path identity, prompt scanner shutdown, tests of the pipe and the socket alike (a silent service under a total and an idle limit, a reply that drips, nothing read or written past the deadline, early disconnects, concurrent clients, the listener's reports), of the pipe (rebuild authorization, owner verification), and of the socket (where it is, one host per path whatever is found there, its mode, a full queue, a silent client, a reader slow to take a large reply, a prompt stop with its file gone, which accounts are trusted and may rebuild). Plus ignored tests: who the service's socket admits (Linux, as root); hard links against the real journal and a whole restart (scan and save, changes while nothing runs, resume, replay, comparison with the disk, directory times included, after a replay stopped mid-buffer saved nothing), both needing elevation; a memory breakdown of a whole volume (elevated; it follows the scan pipeline: the early index, the index the walk builds, and the names adopted from the early one); and the peak memory of the scan pipeline on a real directory tree (no elevation). |
 | log | The size cap and rotation to one old copy, and the line format with and without a code. |
 | launch | Both argument grammars, the options each management action accepts, and the installer/launcher contract. The setup program's hidden operations, and that `compass service` does not take them. |
 | compass-ui | `shell`: the identifier and main binary name in `tauri.conf.json` are the ones `compass_service::startup` uses. `search`: typed text becomes a ranked request for files and folders, nothing typed sends nothing, every built request passes the core's validation with fuzzy on (wildcard queries included), a missing pipe, a silent service and other failures are told apart, a reply serializes to the flat shape the page reads, only the newest waiting search and the newest waiting probe run (a search first), a probe tells an unreachable service from one that answers by the error's type, and a probe's reply serializes flat. `layout`: placement and fitting at several screen sizes and scales, and the alert's height and placement. `settings`: defaults, invalid fields, the `limit` cap, a created file, hotkey normalization and fallbacks, installed copies. `actions`: a missing item reported without asking the Shell, full paths only, the working directory, the clipboard text, the apartment left as found. `shell_icon`: request parsing, cache keys, the LRU, the deduplicated newest-first queue, a full queue, a slow extraction given up and not retried, the cap of abandoned workers (all with a fake extractor), and one real extraction. Ignored: the clipboard round trip, which would overwrite the clipboard, and two `catalog::discover` tests that read this machine's Start menu, packages and aliases (`live_catalog_on_this_machine`, `live_results_on_this_machine`). |
@@ -1047,9 +1073,9 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
 - **Toward Linux:** every module of the service that does not need Win32 is
   outside `windows/`, and builds and is tested on Linux, where every root is
   walked and watched ([the platform module](architecture/compass-service/README.md#the-platform-module)).
-  No host starts there yet: the watcher runs with notify's default inotify
-  settings, and a Unix-socket transport and a way to run as a service are
-  missing. There is no NTFS-style
+  The foreground host runs there and is reached over a Unix socket ([IPC](architecture/compass-service/ipc.md)),
+  for development only: the watcher runs with notify's default inotify
+  settings, and a way to run as a service is missing. There is no NTFS-style
   journal to rely on there.
 - **Content search** (local embeddings) is a later, separate pipeline. Its
   authorization must not inherit the "everyone sees every filename" decision.

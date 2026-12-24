@@ -99,11 +99,13 @@ narrowest scope, with a comment saying why the lint is wrong there.
 - `compass-log`, `compass-windows`, `compass-service` and `compass-cli` also
   build and pass their tests on Linux.
 - Windows-only code sits behind `cfg(windows)`. The non-Windows build still
-  compiles: the service's `unsupported.rs` and the launcher's stub binary
-  answer "unsupported". Tauri dependencies are Windows-only.
-- Keep logic that does not need Win32 out of the service's `windows/`. The
-  portable modules call `compass-windows` for walks, volumes and journals, and
-  `crate::platform` for what is in the service's own `windows/`
+  compiles: the launcher's stub binary answers "unsupported", and the service
+  has its own `linux/`, whose `mod.rs` refuses what does not exist there yet.
+  Tauri dependencies are Windows-only.
+- Keep logic that needs neither Win32 nor Linux's own calls out of the
+  service's `windows/` and `linux/`, so that it is written once and tested on
+  both. The portable modules call `compass-windows` for walks, volumes and
+  journals, and `crate::platform` for what is in the service's own two folders
   ([the platform module](architecture/compass-service/README.md#the-platform-module)).
 - A test only Windows can run is `#[cfg(windows)]`, with the reason visible
   from its name or module, or in a few words beside the attribute.
@@ -175,7 +177,7 @@ narrowest scope, with a comment saying why the lint is wrong there.
   hard links, files that vanish mid-operation, timeouts, a service that is
   down or never replies.
 - **Tests are hermetic.** Create everything under a temporary directory,
-  clean it up, use unique pipe names, and do not depend on the time zone,
+  clean it up, use unique pipe names and sockets, and do not depend on the time zone,
   locale or existing files. Tests do not open programs, Explorer windows or
   the clipboard, and never inject keystrokes. Anything needing elevation, a
   real volume or a desktop is `#[ignore]`d and documented in

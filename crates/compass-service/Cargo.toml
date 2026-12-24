@@ -43,5 +43,14 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# What std lacks for the Unix socket (a mode set before listening, the peer's
+# account, a group by its name), without unsafe code; ctrlc already builds it.
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.31", features = ["socket", "user"] }
+
+# setfsuid, to try the socket's permissions as another account.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "0.31", features = ["fs"] }
+
 [features]
 ts = ["dep:ts-rs"]

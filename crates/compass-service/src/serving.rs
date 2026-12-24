@@ -1,4 +1,5 @@
 use crate::log::{self, Recurring};
+use crate::platform::{CHANNEL, REBUILDER};
 use crate::protocol::{read_request, write_reply};
 use crate::scanner::{ScanSignal, ScanTrigger};
 use crate::state::SharedState;
@@ -37,7 +38,7 @@ pub(crate) fn serve_client<S: Read + Write>(
         }
         Request::Rebuild => match may_rebuild(&stream) {
             Ok(true) => {
-                log::info("rebuild requested by an administrator");
+                log::info(&format!("rebuild requested by {REBUILDER}"));
                 let _ = scan_tx.send(ScanTrigger::Full);
                 Reply::Ack
             }
@@ -54,6 +55,7 @@ pub(crate) fn listener_backoff(failures: &mut u32) {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(windows), allow(dead_code))] // Only a pipe has instances to create.
 pub(crate) enum Operation {
     CreateInstance,
     CreateSuccessor,
@@ -94,12 +96,12 @@ impl ListenerReports {
         let recurring = &mut self.operations[operation as usize];
         match outcome {
             Err(error) => {
-                let line = format!("pipe listener: {failure}: {error}");
+                let line = format!("{CHANNEL} listener: {failure}: {error}");
                 recurring.failed(&line).then_some((Severity::Warning, line))
             }
             Ok(()) => recurring
                 .recovered()
-                .then(|| (Severity::Info, format!("pipe listener: {recovery}"))),
+                .then(|| (Severity::Info, format!("{CHANNEL} listener: {recovery}"))),
         }
     }
 
@@ -117,5 +119,5 @@ pub(crate) fn io_outcome<T>(result: &std::io::Result<T>, context: &str) -> Resul
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;

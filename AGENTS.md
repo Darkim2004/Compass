@@ -40,8 +40,8 @@ under `docs/architecture/`; read it before changing the area.
 
 **Crate boundaries.** `compass-core` has no Windows API. Every crate but the
 launcher builds and tests on Linux. Windows code is `cfg(windows)` with
-non-Windows stubs; in the service it stays in `windows/`, which the portable
-modules reach through `crate::platform`. Tauri
+non-Windows stubs; in the service it stays in `windows/`, and Linux's own code
+in `linux/`, which the portable modules reach through `crate::platform`. Tauri
 dependencies are Windows-only, so the workspace builds on Linux without
 WebKitGTK. The launcher's application catalog is unknown to the index, the
 service and the CLI.
@@ -250,15 +250,26 @@ walk, no resident pool, at most three shared by all searches; a search that
 finds none free goes on alone and never waits, and the results stay exact.
 
 **IPC and privileges** ([§7](docs/ARCHITECTURE.md#7-security-model)).
-- Every local account may search all indexed names and metadata (user
+- On Windows every local account may search all indexed names and metadata (user
   decision). Rebuild and installation need administrator rights.
-- **Never add content-read or command-execution operations to the pipe**,
-  nor a new pipe operation for the launcher.
+- **Never add content-read or command-execution operations to the pipe or the
+  socket**, nor a new operation for the launcher.
 - Keep the explicit pipe ACLs and first-instance protection; clients never
   get instance-creation rights and never call `SetNamedPipeHandleState`.
   The listener creates the next instance before releasing the current one.
 - Every client request has a deadline; `request_with_timeout` is one total
-  budget, and nothing is read or accepted past it.
+  budget, and nothing is read or accepted past it. What the pipe and the socket
+  share is written once (`exchange.rs`, `serving.rs`).
+- On Linux ([the Unix socket](docs/architecture/compass-service/ipc.md#linux-the-unix-socket))
+  the kernel decides who connects, by the socket's mode: 0600 for a foreground
+  host, `root:compass` 0660 for the service, set before it listens. A member of
+  `compass`, and every program that runs as one, sees every indexed name
+  without a password; `sudo` and `wheel` are not admitted as such (user
+  decision 2026-12-24). Rebuild is for root, or a foreground host's own account.
+  The client checks the account that listens before it sends anything.
+- One Linux host per socket: a lock on `<socket>.lock`, taken before the socket
+  is touched and never deleted; only a socket nobody listens on is removed, and
+  a host that stops leaves its own in place. Never fall back to `/tmp`.
 
 **Installation** ([host lifecycle](docs/architecture/compass-service/host.md)).
 User decisions (2026-11-22):

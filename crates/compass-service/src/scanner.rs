@@ -34,7 +34,6 @@ pub(super) type ScanSignal = mpsc::Sender<ScanTrigger>;
 
 #[derive(Debug)]
 pub(super) enum ScanTrigger {
-    #[cfg_attr(not(windows), allow(dead_code))] // Only the pipe server asks for a full scan.
     Full,
 }
 
