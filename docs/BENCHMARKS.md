@@ -113,6 +113,40 @@ looks its folders up.
 
 One run each. Not measured: a cold cache, other file systems and kernels.
 
+## Following a whole disk on Linux (2026-12-24)
+
+Issue #220: one fanotify mark for the disk
+([how it works](architecture/compass-service/fanotify.md)) against one inotify watch
+per folder, the service's only way before. Release builds in a container on WSL 2
+(kernel 6.6, ext4 in an image file, Ryzen 5 7600X); the two alternated, two rounds
+each.
+
+**A disk with a million files in 100,000 folders:**
+
+| | inotify | fanotify |
+| --- | ---: | ---: |
+| Start until the index is complete, nothing in the cache | 27.1, 27.0 s | 26.7, 26.4 s |
+| The same, everything in the cache | 4.8, 4.7 s | 3.3, 3.3 s |
+| Resident memory of the service | 114 to 115 MiB | 102 to 103 MiB |
+| Processor time with nothing changing, in 10 s | 0, 0 ms | 10, 0 ms |
+| Processor time of the service for two million writes to one file | 3.28, 3.26 s | 0.01, 0.03 s |
+| Each of those writes, for the writer (0.80 µs with no service) | 1.71, 1.71 µs | 1.70, 1.70 µs |
+| `cp -a /usr/share` (29,000 entries) | 7.9, 8.0 s | 7.0, 6.9 s |
+| Processor time of the service for that copy | 1.66, 1.68 s | 0.40, 0.38 s |
+
+A cold start is the disk's time to list its folders, which both need. The kernel
+keeps what a scan reads in its cache (1.5 GiB here, given back when memory is
+needed); with inotify the watched folders cannot leave it.
+
+The 15-minute walk that a disk followed whole does without is not in the table: on
+this disk it is the scan again, 3 to 27 s.
+
+**On Linux 5.10** (Debian 11 in a virtual machine, a debug build of the service) a
+write costs 1.53 µs with the service stopped and 2.71 µs with it running.
+
+A mark costs every writer on the disk that much, watched folder or not. It is about
+1 µs for each system call that writes, whatever its size.
+
 ## Long ranked walks split over threads (2026-12-23)
 
 Issue #186: a ranked search still walking after 1 ms, with at least 32,768
