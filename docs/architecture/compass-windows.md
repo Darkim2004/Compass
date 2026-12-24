@@ -3,12 +3,13 @@
 Everything here is in `crates/compass-windows/src/`; `lib.rs` only declares the
 modules and re-exports their public items. The public functions are portable
 signatures; each module keeps its Win32 implementation in a `cfg(windows)`
-child, `windows.rs`, beside the portable part and its non-Windows stub:
+child, `windows.rs`, beside the portable part and its non-Windows stub, or,
+for the walker, its Linux counterpart, `linux.rs`:
 
 - `walk.rs`: the portable directory walker (`scan*`, `ScanResult`, `FileRef`,
   `FileStat`, `unreadable`, exclusions, `entry_from_metadata`, which the
   service uses too); `walk/windows.rs` is its batched Win32 listing and
-  `FileIdReader`.
+  `FileIdReader`, `walk/linux.rs` its Linux listing ([below](#the-walk-on-linux)).
 - `volume.rs`: drives, mounts and volume identity (`logical_drives`,
   `discover_roots`, `mount`, `volume_identity`, `volume_root`);
   `volume/windows.rs` probes them.
@@ -83,7 +84,6 @@ directory's entry therefore always comes before anything in it, though not
 necessarily before what is in an earlier sibling. A file system that cannot
 list with file IDs falls back, per directory, to `FileFullDirectoryInfo` on
 the same handle: the same rows and reparse tags, without file references.
-Other platforms use `walkdir`.
 
 A directory is listed first and opened later, and in between a link can be
 put at its name or at that of a directory above it (issue #120). So only the
@@ -195,9 +195,42 @@ fails when `start` is not below `root` by path identity. When that open meets a
 link, at `start` included if it was put there after its metadata was read, it
 returns `start_refused` and no entry: nothing was read, so nothing is settled.
 A start that is not a directory is not opened: its entry comes from metadata
-read by path.
+read by path on Windows, on its parent's handle on Linux.
 Times are Unix seconds, rounded toward the epoch like the standard
 library's `SystemTime`.
+
+### The walk on Linux
+
+`walk/linux.rs` keeps the same rule with Linux's own calls (issue #219), taken
+from `rustix`, whose wrappers are safe: only the root is opened by path, and
+every folder below it by one `openat2` of its whole relative path from the
+root's handle, with `RESOLVE_NO_SYMLINKS`, by which the kernel refuses a
+symbolic link in any component. `O_NOFOLLOW` would check the last one only. As
+on Windows a refusal, a folder that is gone and one that has become a file
+leave the row the listing gave and nothing below it, with no condition, and an
+ordinary folder put at the name is listed. A mount is not a link and is walked.
+
+- A folder is listed with `getdents64` into one 64 KiB buffer, and each entry
+  is read with `statx` by its name on the handle being listed. So its
+  metadata is that of the folder listed, even if another one, or a link, has
+  taken the folder's path since: this is the read by path that Windows avoids
+  by taking the metadata from the listing.
+- The rows of a folder, subfolders included, come before those of anything
+  below it, and the subfolders are then listed in turn. A subfolder's row is
+  read once, before it is listed, so there is no second read as on Windows.
+- An excluded entry is left out before anything asks about it: it may be a
+  mount that no longer answers, and even `statx` would wait for it.
+- The root is held with `O_PATH`, which needs no permission to list it, and a
+  start below it is read by its name on its parent's handle, held the same
+  way. So a start can be walked below folders that may be entered and not
+  listed. A link or a file met on the way to the start sets `start_refused`; a
+  root that cannot be opened is a condition, whatever the reason.
+- `openat2` needs Linux 5.6 (2020), and there is no second way to walk: one
+  open of the root itself tells whether the call exists. Where it does not, or
+  a sandbox refuses it (`ENOSYS`, `EPERM`), the root is not walked and one
+  `scan.failed` says so. Docker's default profile allows it.
+- `created` is unknown (`None`) where the file system keeps no birth time.
+  Times before 1970 are rounded toward it, as `entry_from_metadata` does.
 
 ## The NTFS backend
 

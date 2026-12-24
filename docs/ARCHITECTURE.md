@@ -999,11 +999,13 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   them. In memory the names are no longer duplicated: the `VolumeTree` is a
   handle on the index ([the search index](architecture/compass-core.md#searchindex-indexrs-postingsrs), [indexing](architecture/compass-service/indexing.md)).
 - **Two reads can still go through a link put in place during them.** A walk
-  of a local volume never follows one below its root ([the walker](architecture/compass-windows.md#the-directory-walker),
-  issue #120). On a network drive the server follows junctions itself, whether
-  the root is written as a share or as a mapped letter. The metadata of a
-  single name (a journal record's file, a name the walk did not list, a walk's
-  start that is not a directory) is read by path, so a parent replaced by a
+  of a local volume, or any walk on Linux, never follows one below its root
+  ([the walker](architecture/compass-windows.md#the-directory-walker),
+  issues #120 and #219). On a Windows network drive the server follows
+  junctions itself, whether the root is written as a share or as a mapped
+  letter. The metadata of a single name (a journal record's file, a name the
+  walk did not list and, on Windows, a walk's start that is not a directory)
+  is read by path, so a parent replaced by a
   link at that moment can give it the size and times of another file; no name
   is learnt that way (user decision 2026-12-21).
 - **Two watch failures are not reported by notify 9.0.0**: a read that fails
