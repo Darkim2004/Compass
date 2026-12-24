@@ -19,6 +19,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod unopened;
+#[cfg_attr(not(windows), allow(dead_code))] // Only the pipe server asks for the status.
 mod volumes;
 use volumes::Held;
 
@@ -556,6 +557,7 @@ impl State {
         bounded(aggregated(all))
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))] // Only the pipe server asks for the status.
     pub(super) fn status(&self) -> Status {
         let conditions = self.conditions();
         let held = Held::of(&self.units, &self.index());

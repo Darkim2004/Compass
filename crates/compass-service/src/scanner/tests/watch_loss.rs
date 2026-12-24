@@ -416,12 +416,14 @@ fn a_root_watched_only_after_the_second_walk_is_walked_again() {
     assert_eq!(found_complete(&shared, &["late.txt"]), [1]);
 }
 
+#[cfg(windows)]
 fn replace_folder(root: &Path, away: &Path) {
     std::fs::rename(root, away).unwrap();
     std::fs::create_dir(root).unwrap();
     std::fs::write(root.join("new.txt"), "x").unwrap();
 }
 
+#[cfg(windows)] // Only Windows pins a watched root.
 #[test]
 fn a_drive_poll_notices_a_root_renamed_away() {
     let temp = TempDir::new();
@@ -444,6 +446,7 @@ fn a_drive_poll_notices_a_root_renamed_away() {
     assert_eq!(found_complete(&shared, &["here.txt", "new.txt"]), [0, 1]);
 }
 
+#[cfg(windows)] // Only Windows pins a watched root.
 #[test]
 fn a_root_renamed_during_its_walk_is_never_published_complete() {
     let temp = TempDir::new();

@@ -531,7 +531,7 @@ impl Attached {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn found_automatically(&mut self) {
         self.listed = None;
     }

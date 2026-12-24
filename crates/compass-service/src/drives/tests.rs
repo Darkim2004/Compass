@@ -130,6 +130,7 @@ fn an_unclear_letter_and_a_guid_that_cannot_be_read_change_nothing() {
     assert!(monitor.confirms(share) && monitor.holds(share));
 }
 
+#[cfg(windows)]
 #[derive(Clone, Copy)]
 enum Poll {
     Unclear,
@@ -140,6 +141,7 @@ enum Poll {
     Failed,
 }
 
+#[cfg(windows)]
 impl Poll {
     fn of_e(self) -> Result<Probed> {
         let e = volume("e", JournalState::Active(2));
@@ -161,6 +163,7 @@ impl Poll {
     }
 }
 
+#[cfg(windows)] // Only drives are probed.
 #[test]
 fn a_drive_is_unreadable_from_two_polls_until_it_is_confirmed_or_leaves() {
     use Poll::*;
@@ -457,6 +460,7 @@ fn a_device_is_kept_only_if_the_open_was_denied_and_the_letter_has_it_before_and
     assert_eq!(look([Some("a"), Some("a")], there), None);
 }
 
+#[cfg(windows)] // Only drives are probed.
 #[test]
 fn an_unreadable_drive_has_the_device_of_the_last_poll_or_none() {
     let mut monitor = DriveMonitor::default();

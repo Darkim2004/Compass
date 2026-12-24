@@ -56,6 +56,11 @@ impl Pin {
     }
 }
 
+// The cell drops a pin where the order matters, as the Windows one needs.
+impl Drop for Pin {
+    fn drop(&mut self) {}
+}
+
 pub(super) struct Guard;
 
 impl Guard {

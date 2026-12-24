@@ -242,6 +242,7 @@ fn a_change_reported_in_a_folder_whose_name_ends_in_a_dot_is_read() {
     );
 }
 
+#[cfg(windows)] // Only drives are probed.
 #[test]
 fn watched_changes_wait_while_the_drive_may_be_going_away() {
     let temp = TempDir::new();

@@ -138,6 +138,7 @@ fn as_it_is(volume: &Path) -> Probed {
     }
 }
 
+#[cfg(windows)]
 fn unclear(volume: &Path) -> Probed {
     Probed {
         unclear: vec![volume.to_path_buf()],

@@ -5,7 +5,9 @@ use crate::test_support::entry;
 use crate::Followed;
 use compass_core::condition::code;
 use compass_core::{Condition, SearchIndex};
-use VolumeState::{Indexing, Missing, Ready, Unreadable};
+use VolumeState::{Indexing, Ready};
+#[cfg(windows)]
+use VolumeState::{Missing, Unreadable};
 
 fn scanned_drives() -> State {
     let mut state = State::new(Vec::new());
@@ -46,6 +48,7 @@ fn missing(path: &str) -> Condition {
     Condition::warning(code::SCAN_DRIVE_MISSING, "not connected").with_path(path)
 }
 
+#[cfg(windows)] // Only drives are probed.
 #[test]
 fn a_volume_is_ready_only_when_its_own_unit_is_scanned_settled_and_served() {
     let with_e = |e: VolumeState| {
@@ -122,6 +125,7 @@ fn a_gap_leaves_only_its_own_volume_incomplete_and_every_denied_path_is_counted(
     assert_eq!((e.state, e.complete, e.denied), (Ready, false, 0));
 }
 
+#[cfg(windows)] // Only drives are probed.
 #[test]
 fn drives_without_a_unit_are_listed_once_and_give_way_to_their_unit() {
     let mut state = scanned_drives();
