@@ -54,9 +54,11 @@ root is a unit of its own, as a share is on Windows: walked and watched
 
 No host starts there yet: `run_foreground` still refuses. What nothing uses
 there for now carries an `allow(dead_code)` outside Windows, with its reason:
-`host`, which nothing starts; `protocol`, `ScanTrigger::Full` and
-`State::query`, which only the pipe uses; and `root_cell`, part of which only
-serves a drive that announces its removal.
+`host`, which nothing starts; `protocol`, `ScanTrigger::Full`, `State::query`,
+`State::status` and `state/volumes.rs`, which only the pipe uses; and
+`root_cell`, part of which only serves a drive that announces its removal.
+No watched root is pinned there either, so a watched folder that is renamed or
+moved is noticed only by the 15-minute walk.
 
 A test that only Windows can run is `#[cfg(windows)]`. Its name or its module
 (`journal`, `drives`, `volume`) says why, or a few words beside the attribute.

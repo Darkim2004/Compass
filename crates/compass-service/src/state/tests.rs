@@ -514,6 +514,7 @@ fn a_unit_waiting_for_a_drive_probe_is_being_indexed() {
     assert!(state.complete() && !state.indexing());
 }
 
+#[cfg(windows)] // Only drives are probed.
 #[test]
 fn an_unreadable_drive_is_a_gap_that_asks_for_no_scan_and_not_indexing() {
     let unreadable = |drive: &str| {

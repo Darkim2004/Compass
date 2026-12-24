@@ -7,6 +7,12 @@ mod walk;
 
 #[cfg(windows)]
 pub use ffi::verbatim;
+
+#[cfg(not(windows))]
+pub fn verbatim(path: &std::path::Path) -> std::path::PathBuf {
+    path.to_path_buf()
+}
+
 pub use mft::{
     enumerate_linked_names, enumerate_ntfs, enumerate_ntfs_with_ids, enumerate_volume,
     file_reference_number, path_from_file_reference, NtfsEntry, NtfsRecord, VolumeSnapshot,

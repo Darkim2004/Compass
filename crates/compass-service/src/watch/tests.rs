@@ -696,6 +696,7 @@ fn watch_targets_skip_the_units_a_journal_follows_and_not_the_links_on_them() {
     assert_eq!(watch_targets(&units, &[], true), roots);
 }
 
+#[cfg(windows)]
 fn watched_and_walked(watches: &mut WatchSet, targets: &[PathBuf], shared: &SharedState) -> Tag {
     watches.sync(targets, shared);
     let walk = walked(watches, targets, shared);
@@ -703,6 +704,7 @@ fn watched_and_walked(watches: &mut WatchSet, targets: &[PathBuf], shared: &Shar
     watches.roots[0].watch.as_ref().unwrap().tag.clone()
 }
 
+#[cfg(windows)] // Only Windows pins a watched root.
 #[test]
 fn a_watched_folder_renamed_away_is_watched_again_where_its_name_leads() {
     let temp = TempDir::new();
@@ -751,6 +753,7 @@ fn a_watched_folder_renamed_away_is_watched_again_where_its_name_leads() {
     );
 }
 
+#[cfg(windows)] // Only Windows pins a watched root.
 #[test]
 fn a_watched_folder_renamed_away_with_nothing_in_its_place_cannot_be_watched() {
     let temp = TempDir::new();
