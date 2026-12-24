@@ -1,5 +1,6 @@
 use super::*;
-use crate::tests::entry;
+use crate::tests::{entry, slashed};
+use crate::PathRule;
 
 #[test]
 fn a_cancelled_load_stops_early_and_returns_nothing() {
@@ -23,7 +24,7 @@ fn a_cancelled_load_stops_early_and_returns_nothing() {
 
 #[test]
 fn a_load_under_roots_reads_only_those_admitted_there() {
-    let mut store = Store::in_memory().unwrap();
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Folded);
     let mut entries = vec![
         entry("C:/a", "a", Some(1), false, 0),
         entry("C:/mnt/vol/b", "b", Some(1), false, 0),
@@ -51,4 +52,18 @@ fn a_load_under_roots_reads_only_those_admitted_there() {
         .load_index_under_while(&roots, |_| true, || false)
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn a_load_under_a_root_leaves_out_its_namesake_under_the_exact_rule() {
+    let mut store = Store::in_memory().unwrap().with_rule(PathRule::Exact);
+    store
+        .save_entries(&[slashed("/r/Case/a.txt"), slashed("/r/case/b.txt")])
+        .unwrap();
+    let loaded = store
+        .load_index_under_while(&["/r/Case".to_owned()], |_| true, || true)
+        .unwrap()
+        .unwrap();
+    let paths: Vec<String> = loaded.active_entries().map(|entry| entry.path).collect();
+    assert_eq!(paths, ["/r/Case/a.txt"]);
 }

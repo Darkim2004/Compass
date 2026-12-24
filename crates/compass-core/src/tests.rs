@@ -2,6 +2,24 @@ use std::path::Path as FsPath;
 
 use super::*;
 
+pub(crate) fn folded(entries: Vec<Entry>) -> SearchIndex {
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
+    index.extend(entries);
+    index.shrink_to_fit();
+    index
+}
+
+pub(crate) fn exact(paths: &[&str]) -> SearchIndex {
+    let mut index = SearchIndex::with_rule(PathRule::Exact);
+    index.extend(paths.iter().map(|path| slashed(path)));
+    index
+}
+
+pub(crate) fn slashed(path: &str) -> Entry {
+    let name = path.rsplit('/').next().unwrap();
+    entry(path, name, Some(1), false, 0)
+}
+
 pub(crate) fn entry(
     path: &str,
     name: &str,
@@ -39,7 +57,7 @@ fn substring_trigram_and_case_sensitivity() {
 
 #[test]
 fn wildcard_under_and_extension_filters_compose() {
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         entry("C:/work/project/a.rs", "a.rs", Some(5), false, 0),
         entry("C:/work/project2/b.rs", "b.rs", Some(5), false, 0),
         entry("C:/work/project/c.txt", "c.txt", Some(5), false, 0),
@@ -103,19 +121,21 @@ fn fuzzy_length_filter_uses_case_folded_unicode_scalar_counts() {
 }
 
 fn named(names: &[&str]) -> SearchIndex {
-    names
-        .iter()
-        .enumerate()
-        .map(|(number, name)| {
-            entry(
-                &format!("C:\\files\\{number}\\{name}"),
-                name,
-                Some(1),
-                false,
-                0,
-            )
-        })
-        .collect()
+    folded(
+        names
+            .iter()
+            .enumerate()
+            .map(|(number, name)| {
+                entry(
+                    &format!("C:\\files\\{number}\\{name}"),
+                    name,
+                    Some(1),
+                    false,
+                    0,
+                )
+            })
+            .collect(),
+    )
 }
 
 fn found(index: &SearchIndex, request: &SearchRequest) -> Vec<String> {
@@ -576,7 +596,7 @@ fn an_insertion_into_a_trimmed_index_does_not_double_its_memory() {
 
 #[test]
 fn incremental_index_updates_remove_subtrees_and_replace_paths() {
-    let mut index = SearchIndex::new(vec![
+    let mut index = folded(vec![
         entry("/work/project/a.rs", "old-a.rs", Some(1), false, 0),
         entry("/work/project/sub/b.rs", "old-b.rs", Some(1), false, 0),
         entry("/work/project2/c.rs", "other.rs", Some(1), false, 0),
@@ -616,7 +636,7 @@ fn deleting_subtree_scans_descendants_past_lexically_interleaved_sibling() {
     let root = entry("C:/work", "work", Some(0), true, attribute::DIRECTORY);
     let descendant = entry("C:/work/a/file.rs", "file.rs", Some(1), false, 0);
     let sibling = entry("C:/work-old/file.rs", "sibling.rs", Some(1), false, 0);
-    let mut index = SearchIndex::new(vec![root, descendant, sibling.clone()]);
+    let mut index = folded(vec![root, descendant, sibling.clone()]);
 
     index.delete_subtree("c:\\work\\");
 
@@ -626,7 +646,7 @@ fn deleting_subtree_scans_descendants_past_lexically_interleaved_sibling() {
 
 #[test]
 fn index_len_counts_live_records_only() {
-    let mut index = SearchIndex::new(vec![
+    let mut index = folded(vec![
         entry("/a/x", "x", Some(1), false, 0),
         entry("/a/y", "y", Some(1), false, 0),
     ]);

@@ -3,7 +3,7 @@ use rusqlite::{params, Rows};
 
 use crate::index::SearchIndex;
 use crate::model::Entry;
-use crate::path::{descendant_key_range, path_identity_key};
+use crate::path::descendant_key_range;
 
 use super::rows::{ENTRY_COUNT, NAME_BYTES};
 use super::Store;
@@ -30,7 +30,7 @@ impl Store {
         &self,
         mut keep_going: impl FnMut() -> bool,
     ) -> Result<Option<SearchIndex>> {
-        let mut index = SearchIndex::default();
+        let mut index = SearchIndex::with_rule(self.rule);
         let hint = |key| -> usize {
             self.meta(key)
                 .ok()
@@ -58,7 +58,7 @@ impl Store {
         mut admit: impl FnMut(&Entry) -> bool,
         mut keep_going: impl FnMut() -> bool,
     ) -> Result<Option<SearchIndex>> {
-        let mut index = SearchIndex::default();
+        let mut index = SearchIndex::with_rule(self.rule);
         let mut read = 0usize;
         let finished = self.for_each_entry_under(roots, |entry| {
             if admit(&entry) {
@@ -92,7 +92,7 @@ impl Store {
              WHERE key = ?1 OR (key >= ?2 AND key < ?3) ORDER BY key",
         )?;
         for root in roots {
-            let key = path_identity_key(root);
+            let key = self.rule.key(root);
             let (lower, upper) = descendant_key_range(&key);
             let rows = statement.query(params![key, lower, upper])?;
             if !visit_entries(rows, &mut visit)? {

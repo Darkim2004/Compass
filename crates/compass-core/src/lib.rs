@@ -16,7 +16,7 @@ mod tests;
 pub use condition::{conditions_or_legacy, Condition, Severity};
 pub use index::{Census, Counts, MemoryReport, NoPath, SearchIndex, VolumeId};
 pub use model::{attribute, Entry, Found, Response, SearchRequest, Unopened, UnopenedDrive};
-pub use path::{descendant_key_range, fold, path_identity_key};
+pub use path::{descendant_key_range, fold, path_identity_key, PathRule};
 pub use rank::{Scorer, CLASS_STEP, MIN_CLASS_GAP};
 pub use store::{
     not_as_kept, store_fault, Checkpoint, ExportedVolume, FileName, Kept, LeftOut, NameVisitor,
@@ -25,8 +25,8 @@ pub use store::{
 
 pub(crate) use filter::{parse_attribute_filter, parse_date_filter, parse_size_filter};
 pub(crate) use model::{parse_kind, EntryKind};
-pub(crate) use path::{fold_chars, fold_eq, is_under, normalize_path};
+pub(crate) use path::{fold_chars, fold_eq, is_under_as_spelled};
 pub(crate) use query::{
-    build_glob, compare_names, contains_glob_meta, default_max_edits, normalize_extensions,
-    trigram_keys, validate_query, PathFilter,
+    compare_names, contains_glob_meta, default_max_edits, normalize_extensions, trigram_keys,
+    validate_query, Glob, PathFilter,
 };

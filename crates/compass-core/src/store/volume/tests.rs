@@ -1,13 +1,13 @@
 use super::*;
 use crate::store::tests::{checkpoint, names_of, saved_names, stored_renames, TempFile};
-use crate::tests::entry;
-use crate::{condition, Condition, SearchIndex, VolumeImage};
+use crate::tests::{entry, folded};
+use crate::{condition, Condition, PathRule, VolumeImage};
 
 #[test]
 fn an_exported_volume_stands_alone_and_comes_back_whole() {
     let main = TempFile::new("export-main");
     let parked = TempFile::new("export-parked");
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         entry("C:/a.txt", "a.txt", Some(1), false, 0),
         entry("D:/w", "w", None, true, 0),
         entry("D:/w/b.txt", "b.txt", Some(2), false, 0),
@@ -15,7 +15,7 @@ fn an_exported_volume_stands_alone_and_comes_back_whole() {
     let names = names_of(&[(10, 5, "w"), (11, 10, "b.txt")]);
     let denied =
         Condition::warning(condition::code::SCAN_ACCESS_DENIED, "denied").with_path("D:/w/locked");
-    let mut store = Store::open(&main.0).unwrap();
+    let mut store = Store::open(&main.0).unwrap().with_rule(PathRule::Folded);
     store
         .save_index_with_recovery(
             &index,
@@ -124,7 +124,7 @@ fn an_exported_volume_stands_alone_and_comes_back_whole() {
 fn an_exported_volume_comes_back_on_another_letter() {
     let main = TempFile::new("reletter-main");
     let parked = TempFile::new("reletter-parked");
-    let index = SearchIndex::new(vec![
+    let index = folded(vec![
         entry("C:/a.txt", "a.txt", Some(1), false, 0),
         entry("D:/", "D:", None, true, 0),
         entry("D:/w", "w", None, true, 0),
@@ -133,7 +133,7 @@ fn an_exported_volume_comes_back_on_another_letter() {
     let names = names_of(&[(10, 5, "w"), (11, 10, "b.txt")]);
     let denied =
         Condition::warning(condition::code::SCAN_ACCESS_DENIED, "denied").with_path("D:/w/locked");
-    let mut store = Store::open(&main.0).unwrap();
+    let mut store = Store::open(&main.0).unwrap().with_rule(PathRule::Folded);
     let image = |volume: &str, journal| VolumeImage {
         checkpoint: checkpoint(volume, journal),
         names: &names,
@@ -152,7 +152,7 @@ fn an_exported_volume_comes_back_on_another_letter() {
     let others = names_of(&[(20, 5, "old")]);
     store
         .save_index(
-            &SearchIndex::new(vec![
+            &folded(vec![
                 entry("C:/a.txt", "a.txt", Some(1), false, 0),
                 entry("F:/old.txt", "old.txt", Some(3), false, 0),
             ]),

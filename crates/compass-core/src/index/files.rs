@@ -3,14 +3,14 @@ use super::{
     VolumeId, BACKSLASH, DEAD, DIRECTORY, MAX_DEPTH, NONE, NON_UNICODE, NO_FILE, ODD_NAME,
     TRAILING_BACKSLASH, TRAILING_SLASH, UNPLACED,
 };
-use crate::{fold_eq, Entry, FileName, NameVisitor};
+use crate::{fold_eq, Entry, FileName, NameVisitor, PathRule};
 use anyhow::Result;
 use hashbrown::HashTable;
 use std::collections::HashMap;
 
 impl SearchIndex {
     pub fn add_volume(&mut self, root: &str, root_file: u64) -> VolumeId {
-        let (trimmed, _) = trim_trailing(root);
+        let (trimmed, _) = trim_trailing(self.rule, root);
         let node = self.place_components(trimmed);
         self.parent_cache = None;
         let volume = match self.volumes.iter().position(|volume| volume.root == node) {
@@ -19,7 +19,8 @@ impl SearchIndex {
                 self.volumes.push(Volume {
                     root: node,
                     root_text: root.into(),
-                    backslash: root.contains('\\') || !root.contains('/'),
+                    backslash: self.rule == PathRule::Folded
+                        && (root.contains('\\') || !root.contains('/')),
                     ids: HashTable::new(),
                 });
                 VolumeId(self.volumes.len() as u32 - 1)
@@ -35,10 +36,10 @@ impl SearchIndex {
     }
 
     pub fn volume_at(&self, root: &str) -> Option<VolumeId> {
-        let key = crate::path_identity_key(root);
+        let key = self.rule.key(root);
         self.volumes
             .iter()
-            .position(|volume| crate::path_identity_key(&volume.root_text) == key)
+            .position(|volume| self.rule.key(&volume.root_text) == key)
             .map(|at| VolumeId(at as u32))
     }
 
@@ -257,8 +258,8 @@ impl SearchIndex {
         if file == NO_FILE {
             return;
         }
-        let (trimmed, _) = trim_trailing(path);
-        let (parent, last) = match trimmed.rfind(['/', '\\']) {
+        let (trimmed, _) = trim_trailing(self.rule, path);
+        let (parent, last) = match trimmed.rfind(self.rule.separators()) {
             None => (NONE, trimmed),
             Some(split) => (
                 self.place_components(&trimmed[..split]),

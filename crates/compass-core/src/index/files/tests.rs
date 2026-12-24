@@ -1,6 +1,6 @@
 use crate::index::tests::{paths, record};
 use crate::index::{NoPath, SearchIndex, VolumeId};
-use crate::{Entry, SearchRequest};
+use crate::{Entry, PathRule, SearchRequest};
 
 fn named(index: &SearchIndex, volume: VolumeId, file: u64) -> Vec<(u64, String)> {
     index
@@ -19,7 +19,7 @@ fn saved_names(index: &SearchIndex, volume: VolumeId) -> Vec<(u64, u64, String)>
 }
 
 fn small_volume() -> (SearchIndex, VolumeId) {
-    let mut index = SearchIndex::default();
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
     index.add_name(volume, 10, 5, "docs", true);
     index.add_name(volume, 11, 10, "a.txt", true);
@@ -132,7 +132,7 @@ fn a_renamed_directory_takes_its_names_and_records_along() {
 
 #[test]
 fn a_parent_named_before_it_is_known_is_placed_later() {
-    let mut index = SearchIndex::default();
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
     index.add_name(volume, 11, 10, "a.txt", true);
     index.add_name(volume, 12, 10, "b.txt", true);
@@ -215,7 +215,7 @@ fn a_file_keeps_every_name_until_each_is_removed() {
 
 #[test]
 fn a_record_inserted_with_its_file_id_names_the_file() {
-    let mut index = SearchIndex::default();
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
     let directory = Entry {
         is_dir: true,
@@ -303,7 +303,7 @@ fn removing_records_keeps_the_files_known_by_id() {
 
 #[test]
 fn compaction_keeps_files_findable_by_id() {
-    let mut index = SearchIndex::default();
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
     index.add_name(volume, 10, 5, "keep", true);
     index.add_name(volume, 20, 5, "late-parent", true);
@@ -355,7 +355,7 @@ fn many_names_can_be_added_in_any_order() {
         (30, 5, "bad\u{FFFD}", false),
         (31, 30, "below.txt", true),
     ];
-    let mut index = SearchIndex::default();
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
     index.insert(record("C:\\a\\b\\c\\deep.txt"));
     let nodes_before = index.memory_report().nodes;

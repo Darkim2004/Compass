@@ -1,14 +1,14 @@
 use super::*;
 use crate::index::tests::record;
 use crate::index::VolumeId;
-use crate::{Entry, Store};
+use crate::{Entry, PathRule, Store};
 
 fn keys(name: &str) -> usize {
     name_keys(&fold(name)).len()
 }
 
 fn sample() -> (SearchIndex, VolumeId) {
-    let mut index = SearchIndex::default();
+    let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
     index.add_name(volume, 10, 5, "cache", true);
     index.insert(Entry {

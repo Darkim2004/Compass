@@ -6,10 +6,9 @@ use crate::postings::Postings;
 use crate::query::{first_key, APPLICATION_KEY};
 use crate::rank::{best_score, unix_now, Match, MatchClass, Ranking};
 use crate::{
-    build_glob, compare_names, contains_glob_meta, fold, fold_chars, fold_eq, is_under,
-    normalize_extensions, normalize_path, parse_attribute_filter, parse_date_filter, parse_kind,
-    parse_size_filter, trigram_keys, validate_query, Entry, EntryKind, Found, PathFilter,
-    SearchRequest,
+    compare_names, fold_chars, fold_eq, is_under_as_spelled, normalize_extensions,
+    parse_attribute_filter, parse_date_filter, parse_kind, parse_size_filter, trigram_keys,
+    validate_query, Entry, EntryKind, Found, PathFilter, PathRule, SearchRequest,
 };
 use anyhow::Result;
 use std::collections::HashSet;
@@ -268,7 +267,7 @@ impl SearchIndex {
         validate_query(request)?;
         let mut filters = self.filters(request)?;
         let (matcher, required) = NameMatcher::compile(request)?;
-        if let Some(root) = request.under.as_deref().filter(|_| !request.case_sensitive) {
+        if let (Some(root), None) = (request.under.as_deref(), filters.under_text) {
             let Some(node) = self.find_node(root) else {
                 return Ok(Found::default());
             };
@@ -411,21 +410,10 @@ impl SearchIndex {
         let path = request
             .path
             .as_deref()
-            .map(|pattern| -> Result<PathFilter> {
-                let pattern = normalize_path(pattern);
-                if contains_glob_meta(&pattern) {
-                    Ok(PathFilter::Glob(build_glob(
-                        &pattern,
-                        request.case_sensitive,
-                    )?))
-                } else if request.case_sensitive {
-                    Ok(PathFilter::Substring(pattern))
-                } else {
-                    Ok(PathFilter::Substring(fold(&pattern)))
-                }
-            })
+            .map(|pattern| PathFilter::compile(self.rule, pattern, request.case_sensitive))
             .transpose()?;
         let under = request.under.as_deref();
+        let as_spelled = request.case_sensitive && self.rule == PathRule::Folded;
         Ok(Filters {
             case_sensitive: request.case_sensitive,
             kind: parse_kind(&request.kind)?,
@@ -440,7 +428,7 @@ impl SearchIndex {
             extensions: normalize_extensions(&request.extensions, request.case_sensitive),
             path,
             under_node: None,
-            under_text: under.filter(|_| request.case_sensitive),
+            under_text: under.filter(|_| as_spelled),
             hidden: self
                 .hidden
                 .iter()
@@ -534,12 +522,12 @@ impl SearchIndex {
         if filters.path.is_some() || filters.under_text.is_some() {
             self.write_path(slot.node, &mut scratch.path, &mut scratch.chain);
             if let Some(filter) = &filters.path {
-                if !filter.matches(&scratch.path, filters.case_sensitive, &mut scratch.text) {
+                if !filter.matches(&scratch.path, &mut scratch.text) {
                     return None;
                 }
             }
             if let Some(root) = filters.under_text {
-                if !is_under(&scratch.path, root, true) {
+                if !is_under_as_spelled(&scratch.path, root) {
                     return None;
                 }
             }

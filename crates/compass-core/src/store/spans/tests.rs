@@ -1,14 +1,18 @@
 use super::{Bound, Span};
 use crate::store::{Kept, KeptKeys};
+use crate::PathRule;
 
 fn spans(roots: &[&str], inside: &[&str]) -> Vec<Span> {
     let roots: Vec<String> = roots.iter().map(|root| root.to_string()).collect();
     let inside: Vec<String> = inside.iter().map(|root| root.to_string()).collect();
-    KeptKeys::of(&Kept {
-        roots: &roots,
-        inside: &inside,
-        ..Kept::default()
-    })
+    KeptKeys::of(
+        PathRule::Folded,
+        &Kept {
+            roots: &roots,
+            inside: &inside,
+            ..Kept::default()
+        },
+    )
     .unkept_spans()
 }
 

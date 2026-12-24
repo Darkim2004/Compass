@@ -1,4 +1,4 @@
-use compass_core::{attribute, path_identity_key, Entry, SearchIndex, Store, VolumeId};
+use compass_core::{attribute, Entry, PathRule, SearchIndex, Store, VolumeId};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -61,6 +61,7 @@ fn peak() -> usize {
 }
 
 const ROOT: &str = "C:\\";
+const RULE: PathRule = PathRule::Folded;
 const ROOT_FILE: u64 = 5;
 const GENERATED_ENTRIES: usize = 1_000_000;
 const FILES_PER_FOLDER: usize = 20;
@@ -203,12 +204,12 @@ struct Journal {
 impl Journal {
     fn scanned(source: &Source) -> Self {
         let baseline = heap();
-        let mut index = SearchIndex::default();
+        let mut index = SearchIndex::with_rule(RULE);
         let volume = index.add_volume(ROOT, ROOT_FILE);
-        let root = path_identity_key(ROOT);
+        let root = RULE.key(ROOT);
         let mut last_file = ROOT_FILE;
         for entry in source.entries() {
-            let file = if path_identity_key(&entry.path) == root {
+            let file = if RULE.key(&entry.path) == root {
                 ROOT_FILE
             } else {
                 last_file += 1;
@@ -293,11 +294,11 @@ impl Journal {
     }
 
     fn upsert(&mut self, entry: Entry) {
-        self.upserts.insert(path_identity_key(&entry.path), entry);
+        self.upserts.insert(RULE.key(&entry.path), entry);
     }
 
     fn remove(&mut self, path: &str) {
-        self.upserts.remove(&path_identity_key(path));
+        self.upserts.remove(&RULE.key(path));
         self.removals.push(path.to_owned());
     }
 

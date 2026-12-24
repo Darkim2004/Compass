@@ -3,26 +3,89 @@ use globset::{GlobBuilder, GlobMatcher};
 
 use crate::matcher;
 use crate::model::{Entry, SearchRequest};
-use crate::path::{fold, normalize_path};
+use crate::path::{fold, PathRule};
 
-pub(crate) enum PathFilter {
-    Glob(GlobMatcher),
+pub(crate) struct Glob {
+    matcher: GlobMatcher,
+    folded: bool,
+}
+
+impl Glob {
+    pub(crate) fn compile(pattern: &str, case_sensitive: bool) -> Result<Self> {
+        let as_typed = Self {
+            matcher: build_glob(pattern, case_sensitive)?,
+            folded: false,
+        };
+        if case_sensitive {
+            return Ok(as_typed);
+        }
+        // Folding breaks a class whose bounds fold out of order (`[Z-a]`): keep the unfolded one.
+        Ok(match build_glob(&fold(pattern), true) {
+            Ok(matcher) => Self {
+                matcher,
+                folded: true,
+            },
+            Err(_) => as_typed,
+        })
+    }
+
+    pub(crate) fn is_folded(&self) -> bool {
+        self.folded
+    }
+
+    pub(crate) fn is_match(&self, text: &str, scratch: &mut String) -> bool {
+        if !self.folded {
+            return self.matcher.is_match(text);
+        }
+        matcher::fold_into(text, scratch);
+        self.matcher.is_match(scratch.as_str())
+    }
+}
+
+pub(crate) struct PathFilter {
+    rule: PathRule,
+    case_sensitive: bool,
+    pattern: PathPattern,
+}
+
+enum PathPattern {
+    AsciiCaseGlob(GlobMatcher),
+    Glob(Glob),
     Substring(String),
 }
 
 impl PathFilter {
-    pub(crate) fn matches(&self, path: &str, case_sensitive: bool, scratch: &mut String) -> bool {
-        match self {
-            Self::Glob(matcher) => matcher.is_match(normalize_path(path)),
-            Self::Substring(pattern) if case_sensitive => {
-                normalize_path(path).contains(pattern.as_str())
-            }
-            Self::Substring(pattern) => {
-                matcher::fold_into(path, scratch);
-                if scratch.contains('\\') {
-                    *scratch = scratch.replace('\\', "/");
+    pub(crate) fn compile(rule: PathRule, pattern: &str, case_sensitive: bool) -> Result<Self> {
+        let pattern = rule.normalized(pattern);
+        let pattern = if contains_glob_meta(&pattern) {
+            match rule {
+                PathRule::Folded => {
+                    PathPattern::AsciiCaseGlob(build_glob(&pattern, case_sensitive)?)
                 }
-                scratch.contains(pattern.as_str())
+                PathRule::Exact => PathPattern::Glob(Glob::compile(&pattern, case_sensitive)?),
+            }
+        } else if case_sensitive {
+            PathPattern::Substring(pattern.into_owned())
+        } else {
+            PathPattern::Substring(fold(&pattern))
+        };
+        Ok(Self {
+            rule,
+            case_sensitive,
+            pattern,
+        })
+    }
+
+    pub(crate) fn matches(&self, path: &str, scratch: &mut String) -> bool {
+        match &self.pattern {
+            PathPattern::AsciiCaseGlob(matcher) => matcher.is_match(&*self.rule.normalized(path)),
+            PathPattern::Glob(glob) => glob.is_match(path, scratch),
+            PathPattern::Substring(pattern) if self.case_sensitive => {
+                self.rule.normalized(path).contains(pattern.as_str())
+            }
+            PathPattern::Substring(pattern) => {
+                matcher::fold_into(path, scratch);
+                self.rule.normalized(scratch).contains(pattern.as_str())
             }
         }
     }

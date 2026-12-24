@@ -1,13 +1,65 @@
-pub(crate) fn normalize_path(path: &str) -> String {
-    path.replace('\\', "/")
+use std::borrow::Cow;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathRule {
+    Folded,
+    Exact,
+}
+
+impl PathRule {
+    pub const NATIVE: Self = if cfg!(windows) {
+        Self::Folded
+    } else {
+        Self::Exact
+    };
+
+    pub fn key(self, path: &str) -> String {
+        let normalized = self.normalized(path);
+        let trimmed = without_trailing_slashes(&normalized);
+        match self {
+            Self::Folded => fold(trimmed),
+            Self::Exact => trimmed.to_owned(),
+        }
+    }
+
+    pub(crate) fn separators(self) -> &'static [char] {
+        match self {
+            Self::Folded => &['/', '\\'],
+            Self::Exact => &['/'],
+        }
+    }
+
+    pub(crate) fn normalized(self, path: &str) -> Cow<'_, str> {
+        if self == Self::Folded && path.contains('\\') {
+            Cow::Owned(path.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(path)
+        }
+    }
+
+    pub(crate) fn same_name(self, left: &str, right: &str) -> bool {
+        match self {
+            Self::Folded => fold_eq(left, right),
+            Self::Exact => left == right,
+        }
+    }
+}
+
+impl Default for PathRule {
+    fn default() -> Self {
+        Self::NATIVE
+    }
 }
 
 pub fn path_identity_key(path: &str) -> String {
-    let mut path = normalize_path(path);
+    PathRule::NATIVE.key(path)
+}
+
+fn without_trailing_slashes(mut path: &str) -> &str {
     while path.len() > 1 && path.ends_with('/') {
-        path.pop();
+        path = &path[..path.len() - 1];
     }
-    fold(&path)
+    path
 }
 
 pub(crate) fn fold_chars(value: &str) -> impl Iterator<Item = char> + '_ {
@@ -47,20 +99,16 @@ pub fn descendant_key_range(key: &str) -> (String, String) {
     (lower, upper)
 }
 
-pub(crate) fn is_under(path: &str, root: &str, case_sensitive: bool) -> bool {
-    let path = normalize_path(path);
-    let mut root = normalize_path(root);
-    while root.len() > 1 && root.ends_with('/') {
-        root.pop();
-    }
-    let (path, root) = if case_sensitive {
-        (path, root)
-    } else {
-        (path.to_lowercase(), root.to_lowercase())
-    };
+pub(crate) fn is_under_as_spelled(path: &str, root: &str) -> bool {
+    let path = PathRule::Folded.normalized(path);
+    let root = PathRule::Folded.normalized(root);
+    let root = without_trailing_slashes(&root);
     path == root
         || (root == "/" && path.starts_with('/'))
         || path
-            .strip_prefix(&root)
+            .strip_prefix(root)
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
+
+#[cfg(test)]
+mod tests;
