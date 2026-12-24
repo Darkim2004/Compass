@@ -17,6 +17,7 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 
+#[derive(Clone)]
 pub(crate) struct TestAddress(String);
 
 impl TestAddress {

@@ -5,18 +5,17 @@ mod changes;
 mod config;
 mod delta;
 mod drives;
-#[cfg_attr(not(windows), allow(dead_code))] // Only the pipe has a client so far.
 mod exchange;
-#[cfg_attr(not(windows), allow(dead_code))] // Nothing starts the host outside Windows yet.
 mod host;
 mod journal;
 mod journal_creation;
 mod known_drives;
 mod launch;
+#[cfg(not(windows))]
+mod linux;
 mod metadata;
 mod parked;
 mod persistence;
-#[cfg_attr(not(windows), allow(dead_code))] // Only the pipe carries messages so far.
 mod protocol;
 pub mod release;
 #[cfg_attr(not(windows), allow(dead_code))] // Only Windows announces that a drive leaves.
@@ -24,14 +23,11 @@ mod root_cell;
 mod scanner;
 mod scope;
 mod seed;
-#[cfg_attr(not(windows), allow(dead_code))] // Only the pipe has a server so far.
 mod serving;
 mod state;
 #[cfg(test)]
 mod test_support;
 mod units;
-#[cfg(not(windows))]
-mod unsupported;
 mod volume;
 mod watch;
 #[cfg(windows)]
@@ -40,7 +36,7 @@ mod windows;
 use compass_log as log;
 
 #[cfg(not(windows))]
-use self::unsupported as platform;
+use self::linux as platform;
 #[cfg(windows)]
 use self::windows as platform;
 

@@ -28,6 +28,9 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
+pub(crate) const CHANNEL: &str = "pipe";
+pub(crate) const REBUILDER: &str = "an administrator";
+
 const PIPE_NAME: &str = r"\\.\pipe\Compass.Index.v1";
 
 fn pipe_name_from_env() -> String {

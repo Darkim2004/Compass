@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use compass_core::{Condition, Entry, SearchRequest, Unopened};
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 
 const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 
@@ -90,18 +90,18 @@ pub enum Unreachable {
 }
 
 pub fn unreachable(error: &anyhow::Error) -> Option<Unreachable> {
-    let io_kind = |kind: std::io::ErrorKind| {
+    let io_kind = |kind: ErrorKind| {
         error.chain().any(|cause| {
             cause
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|error| error.kind() == kind)
         })
     };
-    if error.downcast_ref::<NoReply>().is_some() || io_kind(std::io::ErrorKind::TimedOut) {
+    if error.downcast_ref::<NoReply>().is_some() || io_kind(ErrorKind::TimedOut) {
         Some(Unreachable::NotResponding)
     } else if error.downcast_ref::<Refused>().is_some() {
         Some(Unreachable::Refused)
-    } else if io_kind(std::io::ErrorKind::NotFound) {
+    } else if io_kind(ErrorKind::NotFound) || io_kind(ErrorKind::ConnectionRefused) {
         Some(Unreachable::NotRunning)
     } else {
         None
@@ -126,7 +126,7 @@ pub(crate) struct Refused;
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the pipe does not belong to the Compass service")
+        f.write_str("the connection does not belong to the Compass service")
     }
 }
 

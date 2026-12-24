@@ -8,6 +8,8 @@ src/
 ├── main.rs           compass-service.exe: parse args, dispatch
 ├── launch.rs         Launch modes and argument parsing
 ├── protocol.rs       Request/Reply/Status + wire framing
+├── exchange.rs       a client's side of a request, over any stream
+├── serving.rs        the server's side, over any stream
 ├── release.rs        where releases are published
 ├── known_drives.rs   what a client takes out of a reply
 ├── bounded.rs        a look that may hang, for a client
@@ -17,8 +19,11 @@ src/
 │   indexing ───────── units.rs  scanner.rs  scanner/  seed.rs  journal.rs
 │                      volume.rs  journal_creation.rs  metadata.rs
 │   drives, watches ── drives.rs  parked.rs  watch.rs  root_cell.rs
-├── unsupported.rs    the platform module outside Windows
 ├── test_support.rs   shared test fixtures
+├── linux/            the platform module outside Windows
+│   ├── mod.rs        module list, what is still refused or empty there
+│   │   IPC ──────────── endpoint.rs  client.rs  server.rs  stream.rs
+│   └── test_support.rs  test sockets
 └── windows/          the platform module on Windows: what needs Win32
     ├── mod.rs        module list, constants, Handle, wide()
     │   host lifecycle ─ service_manager.rs  install.rs  path_env.rs
@@ -26,22 +31,25 @@ src/
     │   IPC ──────────── client.rs  server.rs  security.rs
     │                    known_drives.rs
     │   watched roots ── removal.rs
-    └── test_support.rs  test pipe server
+    └── test_support.rs  test pipes
 ```
 
 ## The platform module
 
-Everything outside `windows/` builds and is tested on Windows and Linux. It
-reaches walks, volumes and journals through
+Everything outside `windows/` and `linux/` builds and is tested on Windows and
+Linux. It reaches walks, volumes and journals through
 [`compass-windows`](../compass-windows.md), which has its own non-Windows
-stubs, and what the service itself keeps in `windows/` through
-`crate::platform`, which `lib.rs` sets to `windows` or, elsewhere, to
-`unsupported`:
+stubs, and what the service itself keeps per system through
+`crate::platform`, which `lib.rs` sets to `windows` or, elsewhere, to `linux`:
 
-| Item | Windows | `unsupported.rs` |
+| Item | `windows/` | `linux/` |
 | --- | --- | --- |
-| `request`, `request_with_timeout`, `manage_service`, `run_foreground`, `run_service` | the crate's entry points | an error |
-| `listener_name`, `serve`, `wake_listener` | the pipe's name, `pipe_server`, `connect_wakeup_pipe` | nothing to serve |
+| `request`, `request_with_timeout` | over the named pipe | over the Unix socket |
+| `run_foreground` | `host::run_foreground` | the same |
+| `run_service`, `manage_service` | the service and its installation | an error: there is no service yet |
+| `Listener` (`open`, `serve`, `wake`) | the pipe's server | the socket's ([IPC](ipc.md)) |
+| `CHANNEL`, `REBUILDER` | "pipe", and who may ask for a rebuild, for messages | "socket", likewise |
+| `test_support` | test pipes, for the tests that run on both | test sockets |
 | `protect_data_directory` | its ACL | an error |
 | `Guard` | a watched root's device notification (`removal.rs`) | guards nothing: no drive announces its removal |
 | `Pin` | a handle on a watched root and its final path (`removal.rs`) | pins nothing |
@@ -52,11 +60,16 @@ Outside Windows `compass-windows` finds no volume and no drive, so there every
 root is a unit of its own, as a share is on Windows: walked and watched
 ([indexing](indexing.md)), by the same scanner.
 
-No host starts there yet: `run_foreground` still refuses. What nothing uses
-there for now carries an `allow(dead_code)` outside Windows, with its reason:
-`host`, which nothing starts; `protocol`, `ScanTrigger::Full`, `State::query`,
-`State::status` and `state/volumes.rs`, which only the pipe uses; and
-`root_cell`, part of which only serves a drive that announces its removal.
+`linux/` is compiled wherever Windows is not, so there is no third stub that
+nobody builds. It is named after Linux because it relies on what only Linux
+does (`SO_PEERCRED`, `shutdown` on a listening socket); other Unix systems do
+not compile, and none is a target.
+
+Only the foreground host runs there. What nothing uses there for now carries an
+`allow(dead_code)` outside Windows, with its reason: the exit code and the
+stopping step, which only the service control manager is told; the two
+operations of `ListenerReports` that create pipe instances; and `root_cell`,
+part of which only serves a drive that announces its removal.
 No watched root is pinned there either, so a watched folder that is renamed or
 moved is noticed only by the 15-minute walk.
 
@@ -74,10 +87,10 @@ is only data may be a Windows one.
   `service_launch_arguments`, `SERVICE_LAUNCH_ARGUMENT`, `request`,
   `manage_service`, `run_foreground` and `run_service`. Each public function
   forwards to the platform module (above).
-  - `request` sends one request to the local pipe and decodes one reply;
-    each read or write may stall up to 30 s and a free pipe instance is
-    awaited up to 5 s, with no bound on the whole. `request_with_timeout` is
-    one total budget instead: waiting for an instance, sending and reading
+  - `request` sends one request to the local pipe or socket and decodes one
+    reply; each read or write may stall up to 30 s and connecting may take up
+    to 5 s, with no bound on the whole. `request_with_timeout` is
+    one total budget instead: connecting, sending and reading
     the whole reply all happen within `timeout` of the call, or it fails with
     "the Compass service did not reply within N s". Nothing is read or
     written once the budget is spent, and a reply completed after it is
@@ -162,23 +175,26 @@ is only data may be a Windows one.
     entry chunks themselves are unchanged. `State::query` fills it from
     `SearchIndex::find`, in the same read lock and over the same index as the
     ranked entries.
-  - `Unreachable` (`NotRunning`: the pipe does not exist; `NotResponding`:
-    no answer within the deadline; `Refused`: something that is not the
-    Compass service holds the pipe) tells clients why a request reached no
-    service, without reading the error's text. `unreachable(&error)` finds
-    the marker types `NoReply` and `Refused`, or an `io::Error` of kind
-    `TimedOut` or `NotFound`, at any depth of the error's context chain.
+  - `Unreachable` (`NotRunning`: the pipe or socket does not exist, or nobody
+    listens on the socket; `NotResponding`: no answer within the deadline;
+    `Refused`: something that is not the Compass service holds the pipe or
+    socket) tells clients why a request reached no service, without reading the
+    error's text. `unreachable(&error)` finds the marker types `NoReply` and
+    `Refused`, or an `io::Error` of kind `TimedOut`, `NotFound` or
+    `ConnectionRefused` (which a pipe never gives), at any depth of the error's
+    context chain.
   - `read_request` turns an oversized or malformed request into the error
     reply to send back, and returns `Err` only for a broken stream.
-  - Nothing here is pipe-specific, so a future Unix-socket transport can reuse
-    it. Its tests run on Linux.
+  - Nothing here is specific to the pipe or the socket, which both use it. Its
+    tests run on both systems.
 - **The log** is the `compass-log` crate (below); the service uses it as
   `log` and writes `<data dir>\logs\service.log`.
-- **`unsupported.rs`** makes every entry point return "supported only on
-  Windows" (above).
+- **`exchange.rs`** and **`serving.rs`** are the halves of a request that the
+  pipe and the socket share ([IPC](ipc.md)).
 - **`test_support.rs`** (tests only) holds the fixtures shared on both systems
   (`TempDir`, `entry`, `directory_link`: a junction on Windows, a symbolic link
-  elsewhere) and installs a counting allocator, the system
+  elsewhere; `TestServer`, a listener of the platform's on an address of its
+  own, whose `TestAddress` is in the platform's `test_support.rs`) and installs a counting allocator, the system
   allocator plus live and peak bytes and blocks, for two atomic updates per
   allocation, so the memory tests measure exactly what a structure holds.
 - **`examples/typing_bench.rs`** replays 23 typing traces (typos and three
@@ -226,13 +242,13 @@ the conditions it replaces, with evidence for what it calls resolved
 loop: `failed(message)` says whether the message is new or changed (the
 caller then logs it) and `recovered()` whether one was outstanding, so a
 lasting failure is logged once, when it starts or changes, and again only
-after a success (the pipe listener's operations, the launcher's window and
+after a success (the listener's operations, the launcher's window and
 history failures).
 
 ## Subsystems
 
 - [Host lifecycle](host.md): `host.rs`, `config.rs`, `service_manager.rs`, `install.rs`, `path_env.rs`, `startup.rs`, `running.rs`, the setup program.
-- [IPC](ipc.md): `client.rs`, `server.rs`, `security.rs`.
+- [IPC](ipc.md): `exchange.rs`, `serving.rs`; `client.rs`, `server.rs`, `security.rs` of `windows/`; `endpoint.rs`, `client.rs`, `server.rs`, `stream.rs` of `linux/`.
 - [Index state](state.md): `state.rs`, `changes.rs`, `delta.rs`, `scope.rs`, `persistence.rs`.
 - [Indexing](indexing.md): `units.rs`, `scanner.rs`, `seed.rs`, `journal_creation.rs`, `volume.rs`, `journal.rs`, `metadata.rs`.
 - [Drives and watched roots](drives.md): `drives.rs`, `parked.rs`, `watch.rs`, `root_cell.rs`, `removal.rs`.

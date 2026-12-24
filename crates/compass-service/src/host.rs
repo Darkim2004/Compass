@@ -4,7 +4,7 @@ use super::scanner::{start_scanner, ScanTrigger};
 use super::scope::path_eq;
 use super::state::State;
 use crate::log;
-use crate::platform::{protect_data_directory, Listener};
+use crate::platform::{protect_data_directory, Listener, CHANNEL};
 use crate::Reported;
 use anyhow::{anyhow, Context, Result};
 use compass_core::condition::code;
@@ -15,6 +15,8 @@ use std::thread;
 
 pub(super) enum HostProgress {
     Running,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    // Only the service control manager is told the step.
     Stopping(u32),
 }
 
@@ -172,6 +174,7 @@ impl HostFailure {
         }
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))] // Only the service control manager is told it.
     pub(super) fn exit_code(self) -> u32 {
         match self {
             HostFailure::Other => 1,
@@ -184,12 +187,12 @@ impl HostFailure {
 
 impl std::fmt::Display for HostFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            HostFailure::Other => "the host failed",
-            HostFailure::DataDirectory => "the data directory is not usable",
-            HostFailure::Configuration => "the configuration is not usable",
-            HostFailure::Pipe => "the pipe cannot be served",
-        })
+        match self {
+            HostFailure::Other => f.write_str("the host failed"),
+            HostFailure::DataDirectory => f.write_str("the data directory is not usable"),
+            HostFailure::Configuration => f.write_str("the configuration is not usable"),
+            HostFailure::Pipe => write!(f, "the {CHANNEL} cannot be served"),
+        }
     }
 }
 

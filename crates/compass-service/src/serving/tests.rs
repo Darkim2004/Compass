@@ -45,7 +45,7 @@ fn a_lasting_spawn_failure_is_logged_once() {
     assert_eq!(severity, Severity::Warning);
     assert_eq!(
         line,
-        "pipe listener: cannot start a client handler: no threads"
+        format!("{CHANNEL} listener: cannot start a client handler: no threads")
     );
     for _ in 0..5 {
         assert!(reports
@@ -67,7 +67,10 @@ fn another_operation_succeeding_does_not_recover_a_spawn_failure() {
         .is_none());
     let (severity, line) = reports.record(Operation::StartHandler, Ok(())).unwrap();
     assert_eq!(severity, Severity::Info);
-    assert_eq!(line, "pipe listener: can start client handlers again");
+    assert_eq!(
+        line,
+        format!("{CHANNEL} listener: can start client handlers again")
+    );
     assert!(reports.record(Operation::StartHandler, Ok(())).is_none());
     assert!(reports
         .record(Operation::StartHandler, failure("no threads"))
@@ -85,11 +88,11 @@ fn failures_of_two_operations_in_one_iteration_are_both_logged() {
         .unwrap();
     assert_eq!(
         accept.1,
-        "pipe listener: cannot accept a client: broken pipe"
+        format!("{CHANNEL} listener: cannot accept a client: broken pipe")
     );
     assert_eq!(
         create.1,
-        "pipe listener: cannot create an instance: out of memory"
+        format!("{CHANNEL} listener: cannot create an instance: out of memory")
     );
     assert!(reports
         .record(Operation::AcceptClient, failure("broken pipe"))
@@ -112,7 +115,10 @@ fn a_replacement_instance_does_not_recover_a_failing_successor() {
         .record(Operation::CreateSuccessor, successor())
         .is_none());
     let (_, line) = reports.record(Operation::CreateSuccessor, Ok(())).unwrap();
-    assert_eq!(line, "pipe listener: can create the next instance again");
+    assert_eq!(
+        line,
+        format!("{CHANNEL} listener: can create the next instance again")
+    );
 }
 
 #[test]
@@ -124,5 +130,8 @@ fn a_changed_error_text_is_logged_again() {
     let (_, line) = reports
         .record(Operation::CreateInstance, failure("second"))
         .unwrap();
-    assert_eq!(line, "pipe listener: cannot create an instance: second");
+    assert_eq!(
+        line,
+        format!("{CHANNEL} listener: cannot create an instance: second")
+    );
 }

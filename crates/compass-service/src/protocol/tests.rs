@@ -206,6 +206,9 @@ fn unreachable_services_are_told_apart_by_type_not_text() {
     let missing = anyhow::Error::from(Error::from(ErrorKind::NotFound))
         .context("connect to Compass service pipe");
     assert_eq!(unreachable(&missing), Some(Unreachable::NotRunning));
+    let stale = anyhow::Error::from(Error::from(ErrorKind::ConnectionRefused))
+        .context("connect to /run/compass/compass.sock");
+    assert_eq!(unreachable(&stale), Some(Unreachable::NotRunning));
     let silent = anyhow!("the reply was complete only after the deadline")
         .context(NoReply(std::time::Duration::from_secs(2)))
         .context("search");
