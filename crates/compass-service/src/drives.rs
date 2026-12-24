@@ -2,6 +2,7 @@ use super::config::Roots;
 use super::scope::identity;
 use super::units::{units_of, Unit};
 use crate::log;
+use crate::platform::Mounts;
 use anyhow::Result;
 use compass_core::condition::code;
 use compass_core::{Condition, UnopenedDrive};
@@ -381,6 +382,7 @@ pub(super) struct Attached {
     eligible: Eligible,
     with_journal: bool,
     drives: DriveMonitor,
+    mounts: Mounts,
     pub(super) missing: Vec<Unit>,
     listed_at_start: bool,
 }
@@ -425,13 +427,18 @@ impl Attached {
                 DriveMonitor::assumed(&volumes)
             }
         };
+        let mounts = Mounts::now().unwrap_or_else(|error| {
+            log::warn(&format!("cannot tell what is mounted: {error:#}"));
+            Mounts::default()
+        });
         let (units, missing) = match &listed {
             Some(roots) => units_of(roots).into_iter().partition(|unit| {
                 volume_root(&unit.volume).is_err() || drives.mounted(&unit.volume)
             }),
             None => {
-                let roots: Vec<PathBuf> =
+                let mut roots: Vec<PathBuf> =
                     drives.seen.values().map(|seen| seen.root.clone()).collect();
+                roots.extend(mounts.disks());
                 (units_of(&roots), Vec::new())
             }
         };
@@ -440,6 +447,7 @@ impl Attached {
             eligible,
             with_journal,
             drives,
+            mounts,
             missing,
             listed_at_start,
         };
@@ -468,6 +476,19 @@ impl Attached {
     pub(super) fn poll(&mut self) -> Vec<Change> {
         let probed = probe(&self.eligible, self.with_journal);
         self.drives.observe(probed)
+    }
+
+    pub(super) fn poll_mounts(&mut self) -> Vec<PathBuf> {
+        let Ok(now) = Mounts::now() else {
+            return Vec::new();
+        };
+        let changed = now.changed_since(&self.mounts);
+        self.mounts = now;
+        changed
+    }
+
+    pub(super) fn default_disks(&self) -> Option<Vec<PathBuf>> {
+        self.listed.is_none().then(|| self.mounts.disks())
     }
 
     #[cfg(test)]
@@ -531,9 +552,14 @@ impl Attached {
         }
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     pub(super) fn found_automatically(&mut self) {
         self.listed = None;
+    }
+
+    #[cfg(all(test, not(windows)))]
+    pub(super) fn last_mounts(&mut self, mounts: Mounts) {
+        self.mounts = mounts;
     }
 
     pub(super) fn missing_conditions(&self) -> Vec<Condition> {

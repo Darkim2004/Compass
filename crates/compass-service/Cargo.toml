@@ -18,11 +18,11 @@ serde_json = "1"
 compass-core = { path = "../compass-core" }
 compass-log = { path = "../compass-log" }
 compass-windows = { path = "../compass-windows" }
-ctrlc = "3"
 # The launcher's payload types for its page, in the launcher's tests only.
 ts-rs = { version = "12", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+ctrlc = "3"
 notify = "9.0.0"
 windows-service = "0.7"
 windows-sys = { version = "0.59", features = [
@@ -46,6 +46,8 @@ windows-sys = { version = "0.59", features = [
 # What std lacks for the Unix socket (a mode set before listening, the peer's
 # account, a group by its name), without unsafe code; ctrlc already builds it.
 [target.'cfg(target_os = "linux")'.dependencies]
+# systemd stops a service with SIGTERM.
+ctrlc = { version = "3", features = ["termination"] }
 nix = { version = "0.31", features = ["socket", "user"] }
 # Its safe inotify and `poll`; notify's own inotify source loses changes in new folders.
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event"] }

@@ -399,6 +399,16 @@ fn an_excluded_folder_is_never_watched() {
 }
 
 #[test]
+fn a_disk_that_arrives_later_keeps_the_exclusions() {
+    let temp = TempDir::new();
+    let root = root_in(&temp);
+    fs::create_dir_all(root.join("excluded/below")).unwrap();
+    let limits = WatchLimits::new(&[], &[root.join("excluded")], &Arc::default());
+    let followed = Followed::within(&root, &limits).unwrap();
+    assert_eq!(followed.watched(), BTreeSet::from([root]));
+}
+
+#[test]
 fn a_root_removed_or_replaced_ends_the_watch() {
     let temp = TempDir::new();
     let root = root_in(&temp);

@@ -325,11 +325,14 @@ fn stands_apart(scan: &[Unit], keep: &[Unit]) -> bool {
 fn ordinary(root: &Path) -> bool {
     use std::path::{Component, Prefix};
     let mut components = root.components();
-    matches!(
-        components.next(),
-        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
-    ) && matches!(components.next(), Some(Component::RootDir))
-        && components.all(|component| matches!(component, Component::Normal(_)))
+    let on_a_drive = match components.next() {
+        Some(Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), Prefix::Disk(_))
+                && matches!(components.next(), Some(Component::RootDir))
+        }
+        first => cfg!(not(windows)) && matches!(first, Some(Component::RootDir)),
+    };
+    on_a_drive && components.all(|component| matches!(component, Component::Normal(_)))
 }
 
 fn old_names(live: &SearchIndex, units: &[Unit]) -> usize {

@@ -15,6 +15,8 @@ mod drives;
 mod journals;
 mod links;
 #[cfg(not(windows))]
+mod mounts;
+#[cfg(not(windows))]
 mod names;
 mod plan;
 #[cfg(windows)]

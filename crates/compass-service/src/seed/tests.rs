@@ -749,7 +749,20 @@ fn drive_unit(key: &str, volume: &str, root: &str) -> Unit {
     }
 }
 
-#[cfg(windows)] // A rescan is applied in place only below a drive letter.
+#[cfg(not(windows))]
+#[test]
+fn a_disk_is_scanned_alone_unless_another_is_mounted_in_it() {
+    let disk = |point: &str| drive_unit(point, point, point);
+    let (system, home, boot) = (disk("/"), disk("/home"), disk("/boot/efi"));
+    let one = std::slice::from_ref::<Unit>;
+    assert!(stands_apart(one(&boot), &[system.clone(), home.clone()]));
+    assert!(stands_apart(one(&home), one(&system)));
+    assert!(!stands_apart(one(&system), one(&home)));
+    assert!(!stands_apart(one(&boot), one(&disk("/srv/../boot"))));
+    assert!(!stands_apart(one(&boot), one(&disk("srv"))));
+}
+
+#[cfg(windows)] // Drive letters.
 #[test]
 fn units_are_scanned_alone_only_when_they_hold_no_path_of_another() {
     let kept = drive_unit("c:", "C:\\", "C:\\keep");

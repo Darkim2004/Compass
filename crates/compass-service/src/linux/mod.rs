@@ -1,10 +1,12 @@
 mod budget;
 mod client;
+mod disks;
 mod endpoint;
 mod inotify;
 mod mounts;
 mod pin;
 mod server;
+mod service;
 mod stream;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -12,33 +14,21 @@ pub(crate) mod test_support;
 pub(crate) use crate::host::run_foreground;
 pub(crate) use client::{request, request_with_timeout};
 pub(super) use inotify::{TreeWatcher, WatchLimits};
-pub(super) use mounts::mounts_below;
+pub(super) use mounts::{mounts_below, Mounts};
 pub(super) use pin::Pin;
 pub(crate) use server::Listener;
+pub(super) use service::{manage_service, protect_data_directory, run_service};
 
 use crate::root_cell::{RootCell, Unguarded};
-use crate::ServiceCommand;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::path::Path;
 use std::sync::Arc;
 
 pub(crate) const CHANNEL: &str = "socket";
 pub(crate) const REBUILDER: &str = "root or the account of the host";
 
-fn unsupported() -> anyhow::Error {
-    anyhow!("Compass runs as a service only on Windows")
-}
 pub(super) fn google_drives(_: Vec<String>) -> Vec<bool> {
     Vec::new()
-}
-pub(super) fn manage_service(_: ServiceCommand) -> Result<Vec<String>> {
-    Err(unsupported())
-}
-pub(super) fn run_service() -> Result<()> {
-    Err(unsupported())
-}
-pub(super) fn protect_data_directory(_: &Path) -> Result<()> {
-    Err(unsupported())
 }
 pub(super) fn final_path(_: &Path) -> Option<String> {
     None
