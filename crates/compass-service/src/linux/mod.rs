@@ -1,6 +1,9 @@
+mod budget;
 mod client;
 mod endpoint;
+mod inotify;
 mod mounts;
+mod pin;
 mod server;
 mod stream;
 #[cfg(test)]
@@ -8,7 +11,9 @@ pub(crate) mod test_support;
 
 pub(crate) use crate::host::run_foreground;
 pub(crate) use client::{request, request_with_timeout};
+pub(super) use inotify::{TreeWatcher, WatchLimits};
 pub(super) use mounts::mounts_below;
+pub(super) use pin::Pin;
 pub(crate) use server::Listener;
 
 use crate::root_cell::{RootCell, Unguarded};
@@ -37,23 +42,6 @@ pub(super) fn protect_data_directory(_: &Path) -> Result<()> {
 }
 pub(super) fn final_path(_: &Path) -> Option<String> {
     None
-}
-
-pub(super) struct Pin;
-
-impl Pin {
-    pub(super) fn of(_: &Path) -> Option<Self> {
-        None
-    }
-
-    pub(super) fn lost(&self) -> Option<&'static str> {
-        None
-    }
-}
-
-// The cell drops a pin where the order matters, as the Windows one needs.
-impl Drop for Pin {
-    fn drop(&mut self) {}
 }
 
 pub(super) struct Guard;

@@ -139,6 +139,9 @@ impl Scanner {
             })
             .collect();
         let during = watch_targets(&self.units, &kept_journals, self.ntfs_enabled);
+        if let Ok(mut state) = self.shared.write() {
+            state.begin_full_scan(scan.iter().map(|unit| unit.key.clone()).collect());
+        }
         self.watches.sync(&during, &self.shared);
         let walked: Vec<PathBuf> = scan.iter().flat_map(|unit| unit.roots.clone()).collect();
         let mut walk = self.watches.begin_walk(&walked, &self.shared);

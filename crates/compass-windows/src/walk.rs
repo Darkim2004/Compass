@@ -10,6 +10,8 @@ use compass_core::{path_identity_key, Condition, Entry};
 
 #[cfg(not(windows))]
 use linux::walk_from;
+#[cfg(not(windows))]
+pub use linux::{subfolders, HeldRoot};
 #[cfg(windows)]
 use windows::walk_from;
 
@@ -200,7 +202,7 @@ pub fn lexical_absolute(path: &Path) -> PathBuf {
     normalized
 }
 
-fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
+pub fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
     #[cfg(windows)]
     {
         let folded = |path: &Path| {

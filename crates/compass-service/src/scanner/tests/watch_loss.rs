@@ -181,6 +181,25 @@ fn a_scan_is_not_published_complete_when_a_walked_watch_lost_changes() {
 }
 
 #[test]
+fn a_scan_is_told_from_before_its_watches_are_armed() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let (mut scanner, shared) = watched_scanner(vec![root], temp.0.join("data"), |_| false);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let notes = Arc::clone(&told);
+    scanner.watches.hook_with(move |stage, _, shared| {
+        if stage == Stage::Synced {
+            let status = shared.read().unwrap().status();
+            notes.lock().unwrap().push(status.indexing);
+        }
+    });
+    scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+    assert_eq!(told.lock().unwrap().first(), Some(&true));
+    assert!(!shared.read().unwrap().status().indexing);
+}
+
+#[test]
 fn a_watch_replaced_during_the_scan_of_another_unit_keeps_its_loss() {
     let temp = TempDir::new();
     let (mut scanner, shared, _volume) = scanned_root(&temp);

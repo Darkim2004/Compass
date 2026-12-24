@@ -3,7 +3,7 @@ use super::{FileRef, ScanResult};
 use compass_core::Entry;
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{
-    openat, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags, Statx,
+    fstat, openat, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags, Statx,
     StatxFlags, StatxTimestamp, CWD,
 };
 use rustix::io::Errno;
@@ -21,13 +21,13 @@ const LISTED: OFlags = OFlags::RDONLY
 // Needs no permission on the folder itself.
 const HELD: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
 
-struct Root {
+pub struct HeldRoot {
     handle: OwnedFd,
     path: PathBuf,
 }
 
-impl Root {
-    fn hold(path: &Path) -> io::Result<Self> {
+impl HeldRoot {
+    pub fn hold(path: &Path) -> io::Result<Self> {
         let root = Self {
             handle: openat(CWD, path, HELD, Mode::empty())?,
             path: path.to_path_buf(),
@@ -40,6 +40,15 @@ impl Root {
                 format!("the openat2 system call was refused ({error}); it needs Linux 5.6"),
             )),
         }
+    }
+
+    pub fn open_folder(&self, path: &Path) -> io::Result<OwnedFd> {
+        Ok(self.open(path, LISTED)?)
+    }
+
+    pub fn identity(&self) -> io::Result<(u64, u64)> {
+        let stat = fstat(&self.handle)?;
+        Ok((stat.st_dev, stat.st_ino))
     }
 
     fn open(&self, path: &Path, flags: OFlags) -> Result<OwnedFd, Errno> {
@@ -72,7 +81,7 @@ fn stat(folder: impl AsFd, name: impl rustix::path::Arg) -> Result<Statx, Errno>
     )
 }
 
-fn stat_below(root: &Root, start: &Path) -> Result<Statx, Errno> {
+fn stat_below(root: &HeldRoot, start: &Path) -> Result<Statx, Errno> {
     let (Some(parent), Some(name)) = (start.parent(), start.file_name()) else {
         return Err(Errno::INVAL);
     };
@@ -130,6 +139,49 @@ fn join(folder: &str, name: &str) -> String {
     }
     path.push_str(name);
     path
+}
+
+pub fn subfolders(
+    folder: &Path,
+    handle: &OwnedFd,
+    exclusions: &[PathBuf],
+    buffer: &mut [MaybeUninit<u8>],
+) -> io::Result<Vec<PathBuf>> {
+    let guarded = leads_to_one(folder, exclusions);
+    let mut found = Vec::new();
+    let mut listing = RawDir::new(handle, buffer);
+    while let Some(listed) = listing.next() {
+        let listed = match listed {
+            Err(Errno::NOENT) => break,
+            listed => listed?,
+        };
+        let bytes = listed.file_name().to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        if !matches!(listed.file_type(), FileType::Directory | FileType::Unknown) {
+            continue;
+        }
+        let Ok(name) = std::str::from_utf8(bytes) else {
+            continue;
+        };
+        let path = folder.join(name);
+        if guarded && is_excluded(&path, exclusions) {
+            continue;
+        }
+        let is_folder = listed.file_type() == FileType::Directory
+            || stat(handle, listed.file_name()).is_ok_and(|found| file_type(&found).is_dir());
+        if is_folder {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+fn leads_to_one(folder: &Path, exclusions: &[PathBuf]) -> bool {
+    exclusions
+        .iter()
+        .any(|excluded| excluded.starts_with(folder))
 }
 
 struct Walk<'a> {
@@ -190,8 +242,8 @@ impl Walk<'_> {
         &mut self,
         start: &Path,
         below: Option<&Path>,
-    ) -> Option<(Root, String, OwnedFd)> {
-        let above = below.map(|root| Root::hold(&split_at(root, start).0));
+    ) -> Option<(HeldRoot, String, OwnedFd)> {
+        let above = below.map(|root| HeldRoot::hold(&split_at(root, start).0));
         let above = match above.transpose() {
             Ok(above) => above,
             Err(error) => return self.unopened(start, error),
@@ -222,7 +274,7 @@ impl Walk<'_> {
             (self.sink)(entry, None);
             return None;
         }
-        let root = match above.map_or_else(|| Root::hold(start), Ok) {
+        let root = match above.map_or_else(|| HeldRoot::hold(start), Ok) {
             Ok(root) => root,
             Err(error) => {
                 (self.sink)(entry, None);
@@ -246,7 +298,7 @@ impl Walk<'_> {
         }
     }
 
-    fn tree(&mut self, root: &Root, start: String, handle: OwnedFd) -> bool {
+    fn tree(&mut self, root: &HeldRoot, start: String, handle: OwnedFd) -> bool {
         let mut buffer = vec![MaybeUninit::<u8>::uninit(); LISTING_BUFFER];
         let mut pending = Vec::new();
         if !self.list(&start, &handle, &mut buffer, &mut pending) {
@@ -277,10 +329,7 @@ impl Walk<'_> {
         pending: &mut Vec<String>,
     ) -> bool {
         let folder_path = Path::new(folder);
-        let guarded = self
-            .exclusions
-            .iter()
-            .any(|excluded| excluded.starts_with(folder_path));
+        let guarded = leads_to_one(folder_path, self.exclusions);
         let queued = pending.len();
         let mut listing = RawDir::new(handle, buffer);
         while let Some(listed) = listing.next() {

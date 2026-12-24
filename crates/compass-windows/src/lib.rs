@@ -30,3 +30,5 @@ pub use walk::{
     entry_from_metadata, lexical_absolute, scan, scan_below_root, scan_each, scan_each_with_refs,
     scan_with_cancel, unreadable, FileIdReader, FileRef, FileStat, ScanResult,
 };
+#[cfg(not(windows))]
+pub use walk::{is_excluded, subfolders, HeldRoot};

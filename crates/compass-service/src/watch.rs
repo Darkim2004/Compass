@@ -4,10 +4,9 @@ use super::scope::{identity, path_eq, path_is_under};
 use super::state::{SharedState, WATCH_ISSUE};
 use super::units::Unit;
 use crate::log;
-use crate::platform::{Guard, Pin};
+use crate::platform::{Guard, Pin, TreeWatcher, WatchLimits};
 use compass_core::condition::code;
 use compass_core::Condition;
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,6 +33,7 @@ pub(super) enum WatchSignal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Report {
     Fine,
+    #[cfg_attr(not(windows), allow(dead_code))] // Only a Windows watch goes on after a loss.
     Missed,
     Ended,
 }
@@ -72,43 +72,6 @@ impl Trouble {
             .map(|reason| reason.clone())
             .unwrap_or_default()
     }
-}
-
-fn classify(
-    result: notify::Result<notify::Event>,
-    root: &Path,
-    data_directory: &Path,
-) -> (Vec<PathBuf>, Report, String) {
-    let event = match result {
-        Err(err) => {
-            return (
-                Vec::new(),
-                Report::Ended,
-                format!("filesystem watcher error: {err}"),
-            )
-        }
-        Ok(event) => event,
-    };
-    let removed = matches!(event.kind, EventKind::Remove(_))
-        && event.paths.iter().any(|path| path_eq(path, root));
-    // Judged before any filter by kind or path: a rescan notice may have neither.
-    let missed = event.need_rescan() || matches!(event.kind, EventKind::Other);
-    let (report, reason) = if removed {
-        (Report::Ended, format!("{} was removed", root.display()))
-    } else if missed {
-        (
-            Report::Missed,
-            "the filesystem watcher reported lost changes".to_owned(),
-        )
-    } else {
-        (Report::Fine, String::new())
-    };
-    let paths = event
-        .paths
-        .into_iter()
-        .filter(|path| !path_is_under(path, data_directory))
-        .collect();
-    (paths, report, reason)
 }
 
 struct Watch {
@@ -188,7 +151,7 @@ enum Arming {
     Watch(Watch),
     Busy,
     Leaving,
-    Failed(notify::Error),
+    Failed(anyhow::Error),
 }
 
 struct Armed {
@@ -229,6 +192,7 @@ impl Walk {
 pub(super) struct WatchSet {
     sender: mpsc::Sender<WatchSignal>,
     data_directory: PathBuf,
+    limits: WatchLimits,
     roots: Vec<Root>,
     retiring: Vec<Arc<RootCell>>,
     next_generation: u64,
@@ -289,11 +253,15 @@ impl Gate {
 }
 
 impl WatchSet {
-    pub(super) fn new(data_directory: PathBuf) -> (Self, mpsc::Receiver<WatchSignal>) {
+    pub(super) fn new(
+        data_directory: PathBuf,
+        limits: WatchLimits,
+    ) -> (Self, mpsc::Receiver<WatchSignal>) {
         let (sender, receiver) = mpsc::channel::<WatchSignal>();
         let watches = Self {
             sender,
             data_directory,
+            limits,
             roots: Vec::new(),
             retiring: Vec::new(),
             next_generation: 0,
@@ -427,7 +395,7 @@ impl WatchSet {
                     root.issue = Some(
                         Condition::warning(
                             code::WATCH_UNAVAILABLE,
-                            format!("cannot watch {}: {err}", target.display()),
+                            format!("cannot watch {}: {err:#}", target.display()),
                         )
                         .with_path(target.display().to_string()),
                     );
@@ -735,11 +703,11 @@ impl WatchSet {
         target: &Path,
         tag: &Tag,
         trouble: &Arc<Trouble>,
-    ) -> notify::Result<RecommendedWatcher> {
+    ) -> anyhow::Result<TreeWatcher> {
         #[cfg(test)]
         if let Some(refuse) = self.refuse.as_mut() {
             if refuse(target) {
-                return Err(notify::Error::generic("refused by the test"));
+                anyhow::bail!("refused by the test");
             }
         }
         let (sender, data_directory, from, record) = (
@@ -750,20 +718,17 @@ impl WatchSet {
         );
         #[cfg(test)]
         let gate = self.gate.clone();
-        let mut watcher =
-            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                #[cfg(test)]
-                if let Some(gate) = &gate {
-                    gate.pass();
-                }
-                let (paths, report, reason) = classify(result, &from.root, &data_directory);
-                if !paths.is_empty() {
-                    let _ = sender.send(WatchSignal::Paths(from.clone(), paths));
-                }
-                record.report(report, reason);
-            })?;
-        watcher.watch(target, RecursiveMode::Recursive)?;
-        Ok(watcher)
+        TreeWatcher::arm(target, &self.limits, move |mut paths, report, reason| {
+            #[cfg(test)]
+            if let Some(gate) = &gate {
+                gate.pass();
+            }
+            paths.retain(|path| !path_is_under(path, &data_directory));
+            if !paths.is_empty() {
+                let _ = sender.send(WatchSignal::Paths(from.clone(), paths));
+            }
+            record.report(report, reason);
+        })
     }
 
     #[cfg(test)]

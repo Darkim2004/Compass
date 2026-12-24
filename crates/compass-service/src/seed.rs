@@ -93,9 +93,6 @@ pub(super) fn scan_units(
         Some(reason) => log::info(&format!("{what} started: {reason}")),
         None => log::info(&format!("{what} started")),
     }
-    if let Ok(mut state) = shared.write() {
-        state.begin_full_scan(rebuild.scan.iter().map(|unit| unit.key.clone()).collect());
-    }
     let mut seed = Seed::default();
     let indexed: Vec<Unit> = rebuild.scan.iter().chain(rebuild.keep).cloned().collect();
     let alone = !whole
