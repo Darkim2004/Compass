@@ -2,15 +2,16 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-#[cfg(not(windows))]
-use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{ensure, Result};
 use compass_core::condition::code;
 use compass_core::{path_identity_key, Condition, Entry};
+
 #[cfg(not(windows))]
-use walkdir::WalkDir;
+use linux::walk_from;
+#[cfg(windows)]
+use windows::walk_from;
 
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -138,76 +139,12 @@ fn scan_starts(
         if is_excluded(&start, &exclusions) {
             continue;
         }
-        #[cfg(windows)]
-        let finished =
-            windows::walk_from(&start, below, &exclusions, cancel, &mut result, &mut sink);
-        #[cfg(not(windows))]
-        let finished = walk_from(&start, below, &exclusions, cancel, &mut result, &mut sink);
-        if !finished {
+        if !walk_from(&start, below, &exclusions, cancel, &mut result, &mut sink) {
             result.cancelled = true;
             return Ok(result);
         }
     }
     Ok(result)
-}
-
-#[cfg(not(windows))]
-fn walk_from(
-    start: &Path,
-    below: Option<&Path>,
-    exclusions: &[PathBuf],
-    cancel: &AtomicBool,
-    result: &mut ScanResult,
-    sink: &mut dyn FnMut(Entry, Option<FileRef>),
-) -> bool {
-    let mut walker = WalkDir::new(start)
-        .follow_links(false)
-        .follow_root_links(below.is_none())
-        .into_iter()
-        .filter_entry(|entry| !is_excluded(&lexical_absolute(entry.path()), exclusions));
-    while let Some(item) = walker.next() {
-        if cancel.load(Ordering::Relaxed) {
-            return false;
-        }
-        let entry = match item {
-            Ok(entry) => entry,
-            Err(error) if error.depth() > 0 && is_not_found(error.io_error()) => continue,
-            Err(error) => {
-                let message = match error.path() {
-                    Some(path) => format!("cannot scan {}: {error}", path.display()),
-                    None => format!("cannot scan path: {error}"),
-                };
-                result
-                    .warnings
-                    .push(unreadable(message, error.path(), error.io_error()));
-                continue;
-            }
-        };
-        let path = entry.path();
-        let (Some(path_text), Some(name)) = (
-            strict_os_string(path.as_os_str()),
-            strict_os_string(entry.file_name()),
-        ) else {
-            if entry.file_type().is_dir() {
-                walker.skip_current_dir();
-            }
-            result.notices.push(non_unicode_notice(
-                entry.file_type().is_dir(),
-                path.parent().unwrap_or(path),
-            ));
-            continue;
-        };
-        match fs::symlink_metadata(path) {
-            Ok(metadata) => sink(entry_from_metadata(path_text, name, &metadata), None),
-            Err(error) if entry.depth() > 0 && is_not_found(Some(&error)) => {}
-            Err(error) => result.warnings.push(unreadable(
-                format!("metadata unavailable for {}: {error}", path.display()),
-                Some(path),
-                Some(&error),
-            )),
-        }
-    }
-    true
 }
 
 fn non_unicode_notice(is_dir: bool, parent: &Path) -> Condition {
@@ -239,11 +176,6 @@ pub fn unreadable(
         Some(path) => condition.with_path(path.display().to_string()),
         None => condition,
     }
-}
-
-#[cfg(not(windows))]
-fn is_not_found(error: Option<&std::io::Error>) -> bool {
-    error.is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn lexical_absolute(path: &Path) -> PathBuf {
@@ -309,8 +241,6 @@ pub(crate) fn strict_os_string(value: &OsStr) -> Option<String> {
 
 pub fn entry_from_metadata(path: String, name: String, metadata: &fs::Metadata) -> Entry {
     let is_dir = metadata.is_dir();
-    #[cfg(not(windows))]
-    let is_symlink = metadata.file_type().is_symlink();
     #[cfg(windows)]
     let attributes = {
         use std::os::windows::fs::MetadataExt;
@@ -318,22 +248,8 @@ pub fn entry_from_metadata(path: String, name: String, metadata: &fs::Metadata) 
     };
     #[cfg(not(windows))]
     let attributes = {
-        let mut attributes = 0;
-        if metadata.permissions().readonly() {
-            attributes |= 0x01;
-        }
-        if is_dir {
-            attributes |= 0x10;
-        } else if !is_symlink {
-            attributes |= 0x20;
-        }
-        if name.starts_with('.') {
-            attributes |= 0x02;
-        }
-        if is_symlink {
-            attributes |= 0x400;
-        }
-        attributes
+        use std::os::unix::fs::MetadataExt;
+        linux::attributes(metadata.mode(), &name)
     };
     Entry {
         path,
@@ -353,6 +269,8 @@ fn system_time_seconds(time: SystemTime) -> Option<i64> {
     }
 }
 
+#[cfg(not(windows))]
+mod linux;
 #[cfg(windows)]
 mod windows;
 

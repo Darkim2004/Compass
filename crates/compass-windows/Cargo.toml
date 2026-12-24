@@ -7,4 +7,7 @@ rust-version = "1.75"
 [dependencies]
 anyhow = "1"
 compass-core = { path = "../compass-core" }
-walkdir = "2.5"
+
+[target.'cfg(not(windows))'.dependencies]
+# Its safe `openat2`, `statx` and directory listing; the standard library opens and lists by path.
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }

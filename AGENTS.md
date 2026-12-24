@@ -96,8 +96,9 @@ replay.
   with a rebuilt one on a real volume
   ([checklist](DEVELOPMENT.md#8-checklists-for-common-changes)).
 - A walk opens every directory below its root relative to the root's handle
-  with `OBJ_DONT_REPARSE`, never by path, except on a root written as a share
-  (issue #120): a path is resolved again at each open, and a link put there
+  with `OBJ_DONT_REPARSE` (on Linux `openat2` with `RESOLVE_NO_SYMLINKS`, and
+  each entry is read on the handle that lists it, issue #219), never by path,
+  except on a Windows root written as a share (issue #120): a path is resolved again at each open, and a link put there
   since would be followed. An ordinary directory that replaced the listed one
   is listed (user decision 2026-12-21).
 - An indexed name is read by its path only through `compass_windows::verbatim`

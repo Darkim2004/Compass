@@ -1,0 +1,336 @@
+use super::{is_excluded, non_unicode_notice, split_at, strict_os_string, unreadable};
+use super::{FileRef, ScanResult};
+use compass_core::Entry;
+use rustix::fd::{AsFd, OwnedFd};
+use rustix::fs::{
+    openat, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags, Statx,
+    StatxFlags, StatxTimestamp, CWD,
+};
+use rustix::io::Errno;
+use std::ffi::OsStr;
+use std::io;
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const LISTING_BUFFER: usize = 64 * 1024;
+const LISTED: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+// Needs no permission on the folder itself.
+const HELD: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+
+struct Root {
+    handle: OwnedFd,
+    path: PathBuf,
+}
+
+impl Root {
+    fn hold(path: &Path) -> io::Result<Self> {
+        let root = Self {
+            handle: openat(CWD, path, HELD, Mode::empty())?,
+            path: path.to_path_buf(),
+        };
+        match root.open(path, HELD) {
+            Ok(_) => Ok(root),
+            Err(error) if !matches!(error, Errno::NOSYS | Errno::PERM) => Err(error.into()),
+            Err(error) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("the openat2 system call was refused ({error}); it needs Linux 5.6"),
+            )),
+        }
+    }
+
+    fn open(&self, path: &Path, flags: OFlags) -> Result<OwnedFd, Errno> {
+        let below = path.strip_prefix(&self.path).map_err(|_| Errno::INVAL)?;
+        let below = if below.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            below
+        };
+        openat2(
+            &self.handle,
+            below,
+            flags,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )
+    }
+}
+
+fn is_no_folder(error: Errno) -> bool {
+    matches!(error, Errno::LOOP | Errno::NOTDIR)
+}
+
+fn stat(folder: impl AsFd, name: impl rustix::path::Arg) -> Result<Statx, Errno> {
+    statx(
+        folder,
+        name,
+        AtFlags::SYMLINK_NOFOLLOW,
+        StatxFlags::BASIC_STATS | StatxFlags::BTIME,
+    )
+}
+
+fn stat_below(root: &Root, start: &Path) -> Result<Statx, Errno> {
+    let (Some(parent), Some(name)) = (start.parent(), start.file_name()) else {
+        return Err(Errno::INVAL);
+    };
+    stat(root.open(parent, HELD)?, name)
+}
+
+fn file_type(stat: &Statx) -> FileType {
+    FileType::from_raw_mode(stat.stx_mode.into())
+}
+
+pub(super) fn attributes(mode: u32, name: &str) -> u32 {
+    let kind = FileType::from_raw_mode(mode);
+    let mut attributes = match kind {
+        FileType::Directory => 0x10,
+        FileType::Symlink => 0x400,
+        _ => 0x20,
+    };
+    if mode & 0o222 == 0 {
+        attributes |= 0x01;
+    }
+    if name.starts_with('.') {
+        attributes |= 0x02;
+    }
+    attributes
+}
+
+fn seconds(time: &StatxTimestamp) -> i64 {
+    // Toward the epoch, as `system_time_seconds` rounds.
+    if time.tv_sec < 0 && time.tv_nsec > 0 {
+        time.tv_sec + 1
+    } else {
+        time.tv_sec
+    }
+}
+
+fn entry_from_stat(path: String, name: String, stat: &Statx) -> Entry {
+    let is_dir = file_type(stat).is_dir();
+    let has_created = stat.stx_mask & StatxFlags::BTIME.bits() != 0;
+    Entry {
+        attributes: attributes(stat.stx_mode.into(), &name),
+        path,
+        name,
+        size: (!is_dir).then_some(stat.stx_size),
+        created: has_created.then(|| seconds(&stat.stx_btime)),
+        modified: Some(seconds(&stat.stx_mtime)),
+        is_dir,
+    }
+}
+
+fn join(folder: &str, name: &str) -> String {
+    let mut path = String::with_capacity(folder.len() + 1 + name.len());
+    path.push_str(folder);
+    if !folder.ends_with('/') {
+        path.push('/');
+    }
+    path.push_str(name);
+    path
+}
+
+struct Walk<'a> {
+    exclusions: &'a [PathBuf],
+    cancel: &'a AtomicBool,
+    result: &'a mut ScanResult,
+    sink: &'a mut dyn FnMut(Entry, Option<FileRef>),
+}
+
+pub(super) fn walk_from(
+    start: &Path,
+    below: Option<&Path>,
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+    result: &mut ScanResult,
+    sink: &mut dyn FnMut(Entry, Option<FileRef>),
+) -> bool {
+    let mut walk = Walk {
+        exclusions,
+        cancel,
+        result,
+        sink,
+    };
+    if walk.cancelled() {
+        return false;
+    }
+    match walk.open_start(start, below) {
+        Some((root, start, handle)) => walk.tree(&root, start, handle),
+        None => true,
+    }
+}
+
+impl Walk<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn unscanned(&mut self, path: &Path, error: impl Into<io::Error>) {
+        let error = error.into();
+        self.result.warnings.push(unreadable(
+            format!("cannot scan {}: {error}", path.display()),
+            Some(path),
+            Some(&error),
+        ));
+    }
+
+    fn unopened<T>(&mut self, start: &Path, error: impl Into<io::Error>) -> Option<T> {
+        self.unscanned(start, error);
+        None
+    }
+
+    fn refused<T>(&mut self) -> Option<T> {
+        self.result.start_refused = true;
+        None
+    }
+
+    fn open_start(
+        &mut self,
+        start: &Path,
+        below: Option<&Path>,
+    ) -> Option<(Root, String, OwnedFd)> {
+        let above = below.map(|root| Root::hold(&split_at(root, start).0));
+        let above = match above.transpose() {
+            Ok(above) => above,
+            Err(error) => return self.unopened(start, error),
+        };
+        let found = match &above {
+            Some(root) => stat_below(root, start),
+            None => stat(CWD, start),
+        };
+        let found = match found {
+            Ok(found) => found,
+            Err(error) if above.is_some() && is_no_folder(error) => return self.refused(),
+            Err(error) => return self.unopened(start, error),
+        };
+        let kind = file_type(&found);
+        let name = start.file_name().unwrap_or(start.as_os_str());
+        let (Some(text), Some(name)) =
+            (strict_os_string(start.as_os_str()), strict_os_string(name))
+        else {
+            let parent = start.parent().unwrap_or(start);
+            self.result
+                .notices
+                .push(non_unicode_notice(kind.is_dir(), parent));
+            return None;
+        };
+        let entry = entry_from_stat(text.clone(), name, &found);
+        let followed = above.is_none() && kind.is_symlink();
+        if !kind.is_dir() && !followed {
+            (self.sink)(entry, None);
+            return None;
+        }
+        let root = match above.map_or_else(|| Root::hold(start), Ok) {
+            Ok(root) => root,
+            Err(error) => {
+                (self.sink)(entry, None);
+                // A link to a file has nothing to list.
+                if error.raw_os_error() != Some(Errno::NOTDIR.raw_os_error()) {
+                    self.unscanned(start, error);
+                }
+                return None;
+            }
+        };
+        match root.open(start, LISTED) {
+            Ok(handle) => {
+                (self.sink)(entry, None);
+                Some((root, text, handle))
+            }
+            Err(error) if below.is_some() && is_no_folder(error) => self.refused(),
+            Err(error) => {
+                (self.sink)(entry, None);
+                self.unopened(start, error)
+            }
+        }
+    }
+
+    fn tree(&mut self, root: &Root, start: String, handle: OwnedFd) -> bool {
+        let mut buffer = vec![MaybeUninit::<u8>::uninit(); LISTING_BUFFER];
+        let mut pending = Vec::new();
+        if !self.list(&start, &handle, &mut buffer, &mut pending) {
+            return false;
+        }
+        while let Some(folder) = pending.pop() {
+            if self.cancelled() {
+                return false;
+            }
+            match root.open(Path::new(&folder), LISTED) {
+                Ok(handle) => {
+                    if !self.list(&folder, &handle, &mut buffer, &mut pending) {
+                        return false;
+                    }
+                }
+                Err(error) if error == Errno::NOENT || is_no_folder(error) => {}
+                Err(error) => self.unscanned(Path::new(&folder), error),
+            }
+        }
+        true
+    }
+
+    fn list(
+        &mut self,
+        folder: &str,
+        handle: &OwnedFd,
+        buffer: &mut [MaybeUninit<u8>],
+        pending: &mut Vec<String>,
+    ) -> bool {
+        let folder_path = Path::new(folder);
+        let guarded = self
+            .exclusions
+            .iter()
+            .any(|excluded| excluded.starts_with(folder_path));
+        let queued = pending.len();
+        let mut listing = RawDir::new(handle, buffer);
+        while let Some(listed) = listing.next() {
+            if self.cancelled() {
+                return false;
+            }
+            let listed = match listed {
+                Ok(listed) => listed,
+                // The folder was removed after it was opened.
+                Err(Errno::NOENT) => break,
+                Err(error) => {
+                    self.unscanned(folder_path, error);
+                    break;
+                }
+            };
+            let bytes = listed.file_name().to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            let native = OsStr::from_bytes(bytes);
+            // Before anything touches the entry: it may be a mount that no longer answers.
+            if guarded && is_excluded(&folder_path.join(native), self.exclusions) {
+                continue;
+            }
+            let found = match stat(handle, listed.file_name()) {
+                Ok(found) => found,
+                Err(Errno::NOENT) => continue,
+                Err(error) => {
+                    self.unscanned(&folder_path.join(native), error);
+                    continue;
+                }
+            };
+            let is_dir = file_type(&found).is_dir();
+            let Some(name) = strict_os_string(native) else {
+                self.result
+                    .notices
+                    .push(non_unicode_notice(is_dir, folder_path));
+                continue;
+            };
+            let path = join(folder, &name);
+            if is_dir {
+                pending.push(path.clone());
+            }
+            (self.sink)(entry_from_stat(path, name, &found), None);
+        }
+        // Popped from the end, so reversed to keep listing order.
+        pending[queued..].reverse();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

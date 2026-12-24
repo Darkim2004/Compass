@@ -6,10 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
-struct TempTree(PathBuf);
+pub(super) struct TempTree(PathBuf);
 
 impl TempTree {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -23,7 +23,7 @@ impl TempTree {
         Self(path)
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -34,8 +34,13 @@ impl Drop for TempTree {
     }
 }
 
+#[cfg(unix)]
+fn directory_link(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
 #[cfg(windows)]
-fn make_junction(link: &Path, target: &Path) {
+fn directory_link(link: &Path, target: &Path) {
     let output = std::process::Command::new("cmd.exe")
         .args(["/C", "mklink", "/J"])
         .arg(link)
@@ -147,7 +152,7 @@ fn a_root_that_is_a_junction_is_walked_without_the_targets_file_reference() {
     let junction = temp.path().join("junction");
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("a.txt"), "a").unwrap();
-    make_junction(&junction, &target);
+    directory_link(&junction, &target);
 
     let mut seen: Vec<(String, Option<FileRef>)> = Vec::new();
     scan_each_with_refs(
@@ -179,7 +184,7 @@ fn a_start_below_a_root_that_is_a_link_is_an_entry_not_walked() {
     fs::create_dir_all(&plain).unwrap();
     fs::write(target.join("a.txt"), "a").unwrap();
     fs::write(plain.join("b.txt"), "b").unwrap();
-    make_junction(&junction, &target);
+    directory_link(&junction, &target);
     let cancel = AtomicBool::new(false);
 
     let below = scan_below_root(temp.path(), &junction, &[], &cancel).unwrap();
@@ -263,7 +268,7 @@ fn scan_prunes_and_does_not_follow_excluded_junctions() {
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("secret.txt"), "secret").unwrap();
-    make_junction(&junction, &target);
+    directory_link(&junction, &target);
 
     let result = scan(std::slice::from_ref(&root), &[]).unwrap();
     let paths = result
@@ -368,7 +373,6 @@ fn listed_entries_carry_file_references_and_the_metadata_of_the_files() {
         .is_err());
 }
 
-#[cfg(windows)]
 #[test]
 fn each_directory_entry_arrives_before_its_contents() {
     use super::scan_each_with_refs;
@@ -376,7 +380,7 @@ fn each_directory_entry_arrives_before_its_contents() {
 
     let temp = TempTree::new();
     let root = temp.path().join("root");
-    for directory in ["a", "b", "a\\deeper"] {
+    for directory in ["a", "b", "a/deeper"] {
         fs::create_dir_all(root.join(directory)).unwrap();
         fs::write(root.join(directory).join("in.txt"), "x").unwrap();
     }
@@ -411,7 +415,7 @@ fn a_junction_read_by_id_is_not_a_directory() {
     let root = temp.path().join("root");
     let target = root.join("target");
     fs::create_dir_all(&target).unwrap();
-    make_junction(&root.join("junction"), &target);
+    directory_link(&root.join("junction"), &target);
     let mut ids = std::collections::HashMap::new();
     scan_each_with_refs(
         std::slice::from_ref(&root),
@@ -434,7 +438,6 @@ fn a_junction_read_by_id_is_not_a_directory() {
     assert_eq!(target.reparse_tag, 0);
 }
 
-#[cfg(windows)]
 #[test]
 fn large_and_deep_directories_are_listed_completely() {
     let temp = TempTree::new();
@@ -551,7 +554,6 @@ fn scan_skips_non_unicode_native_names_with_a_notice() {
     assert!(result.warnings.is_empty());
 }
 
-#[cfg(windows)]
 fn rename(from: &Path, to: &Path) {
     for _ in 0..100 {
         if fs::rename(from, to).is_ok() {
@@ -562,38 +564,39 @@ fn rename(from: &Path, to: &Path) {
     fs::rename(from, to).unwrap();
 }
 
-#[cfg(windows)]
 #[test]
 fn a_directory_replaced_between_its_listing_and_its_open_never_leads_through_a_link() {
     type Replace = fn(&Path, &Path);
+    // Reported between the listing of the queued folder's name and its open.
+    let last = |windows, linux| if cfg!(windows) { windows } else { linux };
     let cases: [(&str, &str, Replace, &[&str]); 5] = [
         (
-            "a junction to a directory outside",
-            "a.txt",
-            |queued, outside| make_junction(queued, &outside.join("other")),
+            "a link to a directory outside",
+            last("a.txt", "P"),
+            |queued, outside| directory_link(queued, &outside.join("other")),
             &["P", "a.txt", "root"],
         ),
         (
-            "a junction to the directory itself, moved outside",
-            "a.txt",
-            |queued, outside| make_junction(queued, &outside.join("moved")),
+            "a link to the directory itself, moved outside",
+            last("a.txt", "P"),
+            |queued, outside| directory_link(queued, &outside.join("moved")),
             &["P", "a.txt", "root"],
         ),
         (
-            "a junction above the queued directory",
-            "b.txt",
-            |queued, outside| make_junction(queued, &outside.join("other")),
+            "a link above the queued directory",
+            last("b.txt", "Q"),
+            |queued, outside| directory_link(queued, &outside.join("other")),
             &["P", "Q", "a.txt", "b.txt", "root"],
         ),
         (
             "a file",
-            "a.txt",
+            last("a.txt", "P"),
             |queued, _| fs::write(queued, "").unwrap(),
             &["P", "a.txt", "root"],
         ),
         (
             "another ordinary directory, which is listed",
-            "a.txt",
+            last("a.txt", "P"),
             |queued, _| {
                 fs::create_dir(queued).unwrap();
                 fs::write(queued.join("new.txt"), "").unwrap();
@@ -674,7 +677,6 @@ fn a_start_is_found_below_its_root_however_the_root_is_spelled() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn a_start_behind_a_link_below_its_root_is_refused() {
     let temp = TempTree::new();
@@ -683,7 +685,7 @@ fn a_start_behind_a_link_below_its_root_is_refused() {
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(outside.join("b")).unwrap();
     fs::write(outside.join("b").join("secret.txt"), "").unwrap();
-    make_junction(&root.join("hop"), &outside);
+    directory_link(&root.join("hop"), &outside);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let result = super::scan_below_root(&root, &root.join("hop").join("b"), &[], &cancel).unwrap();
     assert!(result.start_refused);
@@ -691,8 +693,28 @@ fn a_start_behind_a_link_below_its_root_is_refused() {
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
 }
 
-#[cfg(windows)]
 struct ListingDenied(PathBuf);
+
+#[cfg(unix)]
+impl ListingDenied {
+    fn on(directory: &Path) -> Self {
+        set_mode(directory, 0o311);
+        Self(directory.to_path_buf())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ListingDenied {
+    fn drop(&mut self) {
+        set_mode(&self.0, 0o755);
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
 
 #[cfg(windows)]
 impl ListingDenied {
@@ -720,23 +742,68 @@ impl Drop for ListingDenied {
     }
 }
 
-#[cfg(windows)]
 #[test]
-fn a_start_is_walked_below_a_root_that_denies_its_own_listing() {
+fn a_start_is_walked_below_folders_that_deny_their_own_listing() {
     let temp = TempTree::new();
     let root = temp.path().join("root");
-    let child = root.join("child");
+    let closed = root.join("closed");
+    let child = closed.join("child");
     fs::create_dir_all(&child).unwrap();
     fs::write(child.join("in.txt"), "").unwrap();
-    let _denied = ListingDenied::on(&root);
+    let _denied = (ListingDenied::on(&closed), ListingDenied::on(&root));
+    if cfg!(unix) && fs::read_dir(&root).is_ok() {
+        eprintln!("this account may list every folder");
+        return;
+    }
     assert!(fs::read_dir(&root).is_err());
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let result = super::scan_below_root(&root, &child, &[], &cancel).unwrap();
+    for (start, expected) in [
+        (&child, ["child", "in.txt"].as_slice()),
+        (&closed, &["closed"]),
+    ] {
+        let result = super::scan_below_root(&root, start, &[], &cancel).unwrap();
+        let names: Vec<&str> = result
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, expected);
+        let codes: Vec<&str> = result.warnings.iter().map(|w| w.code.as_str()).collect();
+        let listed = start == &child;
+        assert_eq!(codes.is_empty(), listed, "{:?}", result.warnings);
+        assert!(codes.iter().all(|code| *code == "scan.access_denied"));
+    }
+}
+
+#[test]
+fn a_directory_replaced_while_it_is_listed_keeps_the_metadata_of_its_own_files() {
+    let temp = TempTree::new();
+    let root = temp.path().join("root");
+    let outside = temp.path().join("outside");
+    let listed = root.join("listed");
+    fs::create_dir_all(&listed).unwrap();
+    fs::create_dir_all(outside.join("other")).unwrap();
+    for file in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(listed.join(file), "own").unwrap();
+        fs::write(outside.join("other").join(file), "of the namesake").unwrap();
+    }
+    let mut sizes = Vec::new();
+    let mut replaced = false;
+    let result = super::scan_each(
+        std::slice::from_ref(&root),
+        &[],
+        &std::sync::atomic::AtomicBool::new(false),
+        |entry| {
+            if entry.name.ends_with(".txt") {
+                if !std::mem::replace(&mut replaced, true) {
+                    rename(&listed, &outside.join("moved"));
+                    directory_link(&listed, &outside.join("other"));
+                }
+                sizes.push(entry.size);
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(sizes, [Some(3); 3]);
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
-    let names: Vec<&str> = result
-        .entries
-        .iter()
-        .map(|entry| entry.name.as_str())
-        .collect();
-    assert_eq!(names, ["child", "in.txt"]);
 }

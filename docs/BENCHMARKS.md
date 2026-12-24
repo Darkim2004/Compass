@@ -37,6 +37,25 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## The Linux walk without paths (2026-12-24)
+
+Issue #219: `walkdir` with one `symlink_metadata` by path for each entry
+("old", a28d95e) against folders opened below the root's handle and entries
+read on it ("new"). `scan_each` in a release build of each, on WSL 2 (kernel
+6.6, ext4, Ryzen 5 7600X), over a generated tree of 260,463 entries: 20,001
+folders 15 levels deep on average, 240,462 empty files. Seven runs of each,
+alternated, after one to fill the cache.
+
+| | Shortest | Median | Longest |
+| --- | --- | --- | --- |
+| old | 1,203 ms | 1,326 ms | 1,557 ms |
+| new | 482 ms | 570 ms | 683 ms |
+
+Every run of both gave the same rows, by a checksum over every field. The tree
+is deeper than most: part of the gain is that a name is no longer looked up
+through all the folders above it. Not measured: a cold cache, a network
+mount and a shallow tree.
+
 ## Long ranked walks split over threads (2026-12-23)
 
 Issue #186: a ranked search still walking after 1 ms, with at least 32,768
