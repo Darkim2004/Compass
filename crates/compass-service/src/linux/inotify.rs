@@ -1,25 +1,23 @@
 use super::budget::{Budget, Share};
 use super::mounts_below;
+use super::watcher::{Ending, Source, TOO_FAST};
 use crate::units::{own_exclusions, Unit};
-use crate::watch::Report;
+use crate::watch::{Changed, Report};
 use anyhow::{bail, ensure, Context, Result};
 use compass_windows::{is_excluded, subfolders, HeldRoot};
-use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::fs::inotify::{
     add_watch, init, remove_watch, CreateFlags, ReadFlags, Reader, WatchFlags,
 };
 use rustix::io::Errno;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
-use std::io::{PipeReader, PipeWriter};
 use std::mem::MaybeUninit;
 use std::ops::Bound;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::thread::{Builder, JoinHandle};
 
 const BUFFER: usize = 64 * 1024;
 const WATCHED: WatchFlags = WatchFlags::CREATE
@@ -57,39 +55,20 @@ impl WatchLimits {
         }
     }
 
-    fn exclusions_of(&self, root: &Path) -> Vec<PathBuf> {
+    pub(super) fn stop(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
+    pub(super) fn configured_exclusions(&self) -> Vec<PathBuf> {
+        self.every_exclusion.clone()
+    }
+
+    pub(super) fn exclusions_of(&self, root: &Path) -> Vec<PathBuf> {
         self.exclusions
             .iter()
             .find(|(path, _)| path == root)
             .map_or(&self.every_exclusion, |(_, exclusions)| exclusions)
             .clone()
-    }
-}
-
-pub(crate) struct TreeWatcher {
-    closing: PipeWriter,
-    reader: JoinHandle<()>,
-}
-
-impl TreeWatcher {
-    pub(crate) fn arm(
-        root: &Path,
-        limits: &WatchLimits,
-        handler: impl Fn(Vec<PathBuf>, Report, String) + Send + 'static,
-    ) -> Result<Self> {
-        let (closed, closing) = std::io::pipe()?;
-        let mut tree = Tree::new(root, limits, closed)?;
-        tree.watch_tree(&tree.ground()?, root)?;
-        let reader = Builder::new()
-            .name("compass-inotify".into())
-            .spawn(move || tree.follow(handler))?;
-        Ok(Self { closing, reader })
-    }
-
-    pub(crate) fn close(self, _root: &Path) {
-        drop(self.closing);
-        // A reader that panicked has closed its watches too.
-        let _ = self.reader.join();
     }
 }
 
@@ -154,32 +133,38 @@ enum Step {
 #[cfg(test)]
 type Hook = dyn FnMut(Step, &Path) + Send;
 
-struct Tree {
+pub(super) struct Tree {
     root: PathBuf,
     identity: (u64, u64),
     inotify: OwnedFd,
-    closed: PipeReader,
-    stop: Arc<AtomicBool>,
+    ending: Ending,
     exclusions: Vec<PathBuf>,
     share: Share,
     folders: Folders,
     listing: Vec<MaybeUninit<u8>>,
+    buffer: Vec<MaybeUninit<u8>>,
     #[cfg(test)]
     hook: Option<Box<Hook>>,
 }
 
 impl Tree {
-    fn new(root: &Path, limits: &WatchLimits, closed: PipeReader) -> Result<Self> {
+    pub(super) fn over(root: &Path, limits: &WatchLimits, ending: Ending) -> Result<Self> {
+        let mut tree = Self::new(root, limits, ending)?;
+        tree.watch_tree(&tree.ground()?, root)?;
+        Ok(tree)
+    }
+
+    fn new(root: &Path, limits: &WatchLimits, ending: Ending) -> Result<Self> {
         Ok(Self {
             root: root.to_path_buf(),
             identity: HeldRoot::hold(root)?.identity()?,
             inotify: init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).context("start inotify")?,
-            closed,
-            stop: Arc::clone(&limits.stop),
+            ending,
             exclusions: limits.exclusions_of(root),
             share: Share::of(&limits.budget),
             folders: Folders::default(),
             listing: vec![MaybeUninit::uninit(); BUFFER],
+            buffer: vec![MaybeUninit::uninit(); BUFFER],
             #[cfg(test)]
             hook: None,
         })
@@ -196,22 +181,13 @@ impl Tree {
         Ok(Ground { held, exclusions })
     }
 
-    fn closing(&self) -> bool {
-        let now = Timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        let mut closed = [PollFd::new(&self.closed, PollFlags::IN)];
-        self.stop.load(Ordering::Relaxed) || poll(&mut closed, Some(&now)) != Ok(0)
-    }
-
     fn watch_tree(&mut self, ground: &Ground, start: &Path) -> Result<()> {
         let mut pending = Vec::new();
         if start.to_str().is_some() && !is_excluded(start, &ground.exclusions) {
             pending.push(start.to_path_buf());
         }
         while let Some(folder) = pending.pop() {
-            ensure!(!self.closing(), "the watch is being closed");
+            ensure!(!self.ending.asked(), "the watch is being closed");
             match self.enter(ground, &folder) {
                 Ok(found) => pending.extend(found.into_iter().filter(|path| !self.watches(path))),
                 Err(error) if folder != self.root && is_left_to_the_walk(&error) => {}
@@ -276,57 +252,13 @@ impl Tree {
         }
     }
 
-    fn follow(mut self, handler: impl Fn(Vec<PathBuf>, Report, String)) {
-        let mut buffer = vec![MaybeUninit::uninit(); BUFFER];
-        while self.wait() {
-            let mut changed = HashSet::new();
-            let read = self.take_batch(&mut buffer, &mut changed);
-            if self.closing() {
-                return;
-            }
-            let changed = changed.into_iter().collect();
-            if let Err(error) = read {
-                handler(changed, Report::Ended, format!("{error:#}"));
-                return;
-            }
-            handler(changed, Report::Fine, String::new());
-        }
-    }
-
-    fn wait(&self) -> bool {
-        loop {
-            let mut ready = [
-                PollFd::new(&self.closed, PollFlags::IN),
-                PollFd::new(&self.inotify, PollFlags::IN),
-            ];
-            if poll(&mut ready, None) != Err(Errno::INTR) {
-                return ready[0].revents().is_empty();
-            }
-        }
-    }
-
-    fn take_batch(
-        &mut self,
-        buffer: &mut [MaybeUninit<u8>],
-        changed: &mut HashSet<PathBuf>,
-    ) -> Result<()> {
-        let mut ground = None;
-        for told in read_once(&self.inotify, buffer)? {
-            self.take(told, &mut ground, changed)?;
-        }
-        Ok(())
-    }
-
     fn take(
         &mut self,
         told: Told,
         ground: &mut Option<Ground>,
-        changed: &mut HashSet<PathBuf>,
+        changed: &mut Changed,
     ) -> Result<()> {
-        ensure!(
-            !told.events.contains(ReadFlags::QUEUE_OVERFLOW),
-            "changes came faster than they could be read"
-        );
+        ensure!(!told.events.contains(ReadFlags::QUEUE_OVERFLOW), TOO_FAST);
         if told.events.contains(ReadFlags::IGNORED) {
             if let Some(folder) = self.folders.remove(told.descriptor) {
                 self.share.give_back();
@@ -340,6 +272,9 @@ impl Tree {
         ) else {
             return Ok(());
         };
+        if told.events.intersects(NAMED_ANEW | ReadFlags::DELETE) {
+            changed.folders.insert(folder.to_path_buf());
+        }
         let path = folder.join(name);
         if told.events.contains(ReadFlags::ISDIR) {
             let anew = told.events.intersects(NAMED_ANEW);
@@ -355,8 +290,26 @@ impl Tree {
                 self.watch_tree(ground, &path)?;
             }
         }
-        changed.insert(path);
+        changed.paths.insert(path);
         Ok(())
+    }
+}
+
+impl Source for Tree {
+    fn ending(&self) -> &Ending {
+        &self.ending
+    }
+
+    fn events(&self) -> BorrowedFd<'_> {
+        self.inotify.as_fd()
+    }
+
+    fn take_batch(&mut self, changed: &mut Changed) -> Result<Report> {
+        let mut ground = None;
+        for told in read_once(&self.inotify, &mut self.buffer)? {
+            self.take(told, &mut ground, changed)?;
+        }
+        Ok(Report::Fine)
     }
 }
 

@@ -371,7 +371,7 @@ fn a_drive_the_service_cannot_read_is_a_gap_and_is_scanned_once_it_opens() {
     let mut scan = all();
     scanner.hold_back(&mut scan);
     assert_eq!(scan, None, "an unreadable drive is not scanned");
-    scanner.apply_watched(&[temp.0.join("root").join("here.txt")]);
+    scanner.apply_watched(&Changed::at([temp.0.join("root").join("here.txt")]));
     assert_only_unreadable(&shared);
 
     let scan = poll(&mut scanner, as_it_is(&volume));
@@ -414,7 +414,7 @@ fn a_drive_that_arrives_unreadable_is_reported_without_a_unit_until_it_opens() {
     };
     assert_eq!(volumes(&shared), alone(VolumeState::Unreadable));
     assert_eq!(scanner.units.len(), 1);
-    assert_eq!(scanner.due(&[]), scanner.watched(&[]));
+    assert_eq!(scanner.due(&[]), scanner.unfollowed(&[]));
 
     let mut open = as_it_is(&volume);
     open.mounted.extend(another_volume_on(&free).mounted);

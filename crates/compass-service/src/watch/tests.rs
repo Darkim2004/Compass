@@ -30,7 +30,9 @@ fn next_paths(events: &mpsc::Receiver<WatchSignal>, name: &str) -> Tag {
             .recv_timeout(left)
             .expect("the watch reported nothing")
         {
-            WatchSignal::Paths(tag, paths) if paths.iter().any(|path| path.ends_with(name)) => {
+            WatchSignal::Changes(tag, changed)
+                if changed.paths.iter().any(|path| path.ends_with(name)) =>
+            {
                 return tag
             }
             _ => {}
@@ -50,9 +52,11 @@ fn changes_in_the_data_directory_are_not_reported() {
     std::fs::write(root.join("last.txt"), "x").unwrap();
     let mut seen = Vec::new();
     while !seen.contains(&root.join("last.txt")) {
-        if let WatchSignal::Paths(_, paths) = events.recv_timeout(Duration::from_secs(10)).unwrap()
+        if let WatchSignal::Changes(_, changed) =
+            events.recv_timeout(Duration::from_secs(10)).unwrap()
         {
-            seen.extend(paths);
+            seen.extend(changed.paths);
+            seen.extend(changed.folders);
         }
     }
     assert!(

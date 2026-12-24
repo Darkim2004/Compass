@@ -235,11 +235,15 @@ impl Scanner {
                 .any(|journal| VolumeJournal::volume_key(journal.volume()) == unit.key)
     }
 
-    fn watched(&self, journals: &[VolumeJournal]) -> Option<Plan> {
+    fn unfollowed(&self, journals: &[VolumeJournal]) -> Option<Plan> {
         let keys: BTreeSet<String> = self
             .units
             .iter()
             .filter(|unit| !self.journaled(unit, journals))
+            .filter(|unit| {
+                let mut roots = unit.roots.iter();
+                !roots.all(|root| self.watches.follows_the_disk(root))
+            })
             .map(|unit| unit.key.clone())
             .collect();
         (!keys.is_empty()).then_some(Plan::Units(keys))
@@ -280,12 +284,11 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
             scanner.next_drive_poll = Instant::now() + DRIVE_POLL_INTERVAL;
             scanner.attached.poll()
         });
-        let (rescan_reasons, mut changed_paths) =
-            scanner.take_in(changes, &mut journals, &mut scan);
+        let (rescan_reasons, mut changed) = scanner.take_in(changes, &mut journals, &mut scan);
         if std::mem::take(&mut scanner.parked_unit_resumed) {
             catching_up = true;
         }
-        changed_paths.retain(|path| {
+        changed.retain(|path| {
             !path_is_under(path, &scanner.data_directory)
                 && unit_of(&scanner.units, path)
                     .is_some_and(|unit| !scanner.unverified.contains_key(&unit.key))
@@ -309,7 +312,7 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
         }
         scanner.hold_back(&mut scan);
         if let Some(plan) = scan.take() {
-            changed_paths.retain(|path| !scanner.reads(&plan, path));
+            changed.retain(|path| !scanner.reads(&plan, path));
             if plan.reads_all(&scanner.units) {
                 next_periodic = Instant::now() + RESCAN_INTERVAL;
             }
@@ -378,8 +381,8 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
                 scanner.settle_replay();
             }
         }
-        if !changed_paths.is_empty() {
-            scanner.apply_watched(&changed_paths);
+        if !changed.is_empty() {
+            scanner.apply_watched(&changed);
         }
         let (units, exclusions, ntfs_enabled) = (
             &scanner.units,

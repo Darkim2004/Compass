@@ -8,6 +8,7 @@ use crate::platform::{Guard, Pin, TreeWatcher, WatchLimits};
 use compass_core::condition::code;
 use compass_core::Condition;
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -23,9 +24,40 @@ pub(super) struct Tag {
     pub(super) generation: u64,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct Changed {
+    pub(super) paths: HashSet<PathBuf>,
+    // Nothing below them has to be read again.
+    pub(super) folders: HashSet<PathBuf>,
+}
+
+impl Changed {
+    #[cfg(any(windows, test))]
+    pub(super) fn at(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self {
+            paths: paths.into_iter().collect(),
+            folders: HashSet::new(),
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.paths.is_empty() && self.folders.is_empty()
+    }
+
+    pub(super) fn extend(&mut self, more: Self) {
+        self.paths.extend(more.paths);
+        self.folders.extend(more.folders);
+    }
+
+    pub(super) fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.paths.retain(|path| keep(path));
+        self.folders.retain(|path| keep(path));
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum WatchSignal {
-    Paths(Tag, Vec<PathBuf>),
+    Changes(Tag, Changed),
     Removal(PathBuf, u64),
     Idle,
 }
@@ -33,7 +65,6 @@ pub(super) enum WatchSignal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Report {
     Fine,
-    #[cfg_attr(not(windows), allow(dead_code))] // Only a Windows watch goes on after a loss.
     Missed,
     Ended,
 }
@@ -77,6 +108,7 @@ impl Trouble {
 struct Watch {
     tag: Tag,
     trouble: Arc<Trouble>,
+    follows_the_disk: bool,
 }
 
 struct Root {
@@ -609,6 +641,13 @@ impl WatchSet {
             .any(|root| root.deferred && !root.cell.busy() && !root.leaving())
     }
 
+    pub(super) fn follows_the_disk(&self, root: &Path) -> bool {
+        self.roots.iter().any(|watched| {
+            let watch = watched.watch.as_ref();
+            path_eq(&watched.path, root) && watch.is_some_and(|watch| watch.follows_the_disk)
+        })
+    }
+
     pub(super) fn current(&self, tag: &Tag) -> bool {
         self.roots
             .iter()
@@ -691,10 +730,17 @@ impl WatchSet {
                 cell.abort_arm(generation, pin);
                 Arming::Failed(err)
             }
-            Ok(watcher) => match cell.finish_arm(generation, watcher, pin, Arc::clone(&trouble)) {
-                true => Arming::Watch(Watch { tag, trouble }),
-                false => Arming::Leaving,
-            },
+            Ok(watcher) => {
+                let follows_the_disk = watcher.follows_the_disk();
+                match cell.finish_arm(generation, watcher, pin, Arc::clone(&trouble)) {
+                    true => Arming::Watch(Watch {
+                        tag,
+                        trouble,
+                        follows_the_disk,
+                    }),
+                    false => Arming::Leaving,
+                }
+            }
         }
     }
 
@@ -718,14 +764,14 @@ impl WatchSet {
         );
         #[cfg(test)]
         let gate = self.gate.clone();
-        TreeWatcher::arm(target, &self.limits, move |mut paths, report, reason| {
+        TreeWatcher::arm(target, &self.limits, move |mut changed, report, reason| {
             #[cfg(test)]
             if let Some(gate) = &gate {
                 gate.pass();
             }
-            paths.retain(|path| !path_is_under(path, &data_directory));
-            if !paths.is_empty() {
-                let _ = sender.send(WatchSignal::Paths(from.clone(), paths));
+            changed.retain(|path| !path_is_under(path, &data_directory));
+            if !changed.is_empty() {
+                let _ = sender.send(WatchSignal::Changes(from.clone(), changed));
             }
             record.report(report, reason);
         })

@@ -2,6 +2,7 @@ mod budget;
 mod client;
 mod disks;
 mod endpoint;
+mod fanotify;
 mod inotify;
 mod mounts;
 mod pin;
@@ -10,14 +11,18 @@ mod service;
 mod stream;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod test_trees;
+mod watcher;
 
 pub(crate) use crate::host::run_foreground;
 pub(crate) use client::{request, request_with_timeout};
-pub(super) use inotify::{TreeWatcher, WatchLimits};
+pub(super) use inotify::WatchLimits;
 pub(super) use mounts::{mounts_below, Mounts};
 pub(super) use pin::Pin;
 pub(crate) use server::Listener;
 pub(super) use service::{manage_service, protect_data_directory, run_service};
+pub(super) use watcher::TreeWatcher;
 
 use crate::root_cell::{RootCell, Unguarded};
 use anyhow::Result;

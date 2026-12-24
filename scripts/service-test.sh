@@ -53,12 +53,12 @@ as() {
   runuser -u "$1" -- /usr/local/bin/compass "${@:2}"
 }
 
-# expect ACCOUNT CODE OUTPUT ARGUMENTS...: waits until `compass ARGUMENTS` ends with both.
+# expect ACCOUNT CODE OUTPUT ARGUMENTS...: waits until `compass --no-fuzzy ARGUMENTS` ends with both.
 expect() {
   local code output deadline=$((SECONDS + 300))
   while true; do
     code=0
-    output=$(as "$1" "${@:4}" 2>"$work/stderr.txt") || code=$?
+    output=$(as "$1" --no-fuzzy "${@:4}" 2>"$work/stderr.txt") || code=$?
     if [ "$code" = "$2" ] && [ "$output" = "$3" ]; then return; fi
     if [ $SECONDS -ge $deadline ]; then
       fail "compass ${*:4}: exit code $code instead of $2, output '$output' instead of '$3'. $(cat "$work/stderr.txt")"
@@ -147,11 +147,18 @@ mount_disk "$home/point"
 touch "$home/point/compass-on-disk.txt"
 expect "$member" 0 "$home/point/compass-on-disk.txt" compass-on-disk.txt
 expect "$member" 1 '' compass-covered.txt
+grep -q "$home/point is followed folder by folder" /var/lib/compass/logs/service.log && fail 'the disk is not followed whole'
+# Between two looks at the mounts nothing seems to have changed, but the disk is followed no more.
+umount "$home/point" && mount "/dev/mapper/$disk" "$home/point"
+touch "$home/point/compass-remounted.txt"
+expect "$member" 0 "$home/point/compass-remounted.txt" compass-remounted.txt
 umount "$home/point" || fail 'the service keeps the disk busy'
 unmount_disk
 expect "$member" 0 "$home/point/compass-covered.txt" compass-covered.txt
 expect "$member" 1 '' compass-on-disk.txt
 
+mount_disk "$home/point"
+touch "$home/point/compass-second-disk.txt"
 before=$(property MainPID)
 kill -9 "$before"
 for _ in {1..100}; do
@@ -160,6 +167,15 @@ for _ in {1..100}; do
 done
 [ "$(property MainPID)" != "$before" ] || fail 'systemd did not start it again'
 expect "$member" 0 "$home/compass-renamed/compass-report.pdf" compass-report.pdf --under "$home/compass-renamed"
+expect "$member" 0 "$home/point/compass-second-disk.txt" compass-second-disk.txt
+umount "$home/point" || fail 'the service keeps the disk busy'
+unmount_disk
+expect "$member" 0 "$home/point/compass-covered.txt" compass-covered.txt
+# With inotify a folder that was covered at the start is only walked, every 15 minutes.
+if ! grep -q ' / is followed folder by folder' /var/lib/compass/logs/service.log; then
+  touch "$home/point/compass-uncovered.txt"
+  expect "$member" 0 "$home/point/compass-uncovered.txt" compass-uncovered.txt
+fi
 /usr/local/bin/compass index rebuild >/dev/null
 
 began=$SECONDS
@@ -168,4 +184,4 @@ systemctl stop compass
 [ "$(property Result)" = success ] || fail "the service ended with $(property Result)"
 grep -q 'stopped$' /var/lib/compass/logs/service.log || fail 'the service was killed, not stopped'
 
-echo 'PASS: missing group, invalid configuration, who may search and rebuild, one volume, closed folders, changes, a disk mounted and unmounted, crash and restart, stop'
+echo 'PASS: missing group, invalid configuration, who may search and rebuild, one volume, closed folders, changes, a disk mounted, mounted again and unmounted, crash and restart, a disk unmounted that was there at the start, stop'

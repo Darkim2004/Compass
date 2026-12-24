@@ -4,10 +4,11 @@ use crate::delta::{replace_into, rescan_into, settle_unreached, Covered, Delta};
 use crate::drives::Change;
 use crate::journal::VolumeJournal;
 use crate::log;
+use crate::metadata::entry_from_path;
 use crate::persistence::commit_delta;
 use crate::scope::{path_eq, path_is_under, Scope};
 use crate::units::{nested_in, unit_of, Unit, UnitScope};
-use crate::watch::{watch_targets, WatchSignal};
+use crate::watch::{watch_targets, Changed, WatchSignal};
 use compass_windows::{unreadable, verbatim};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -177,24 +178,14 @@ impl Scanner {
             && !self.watches.leaving(&unit.roots)
     }
 
-    pub(super) fn apply_watched(&mut self, changed_paths: &[PathBuf]) {
-        let mut by_unit: BTreeMap<String, (Unit, Vec<PathBuf>)> = BTreeMap::new();
-        for path in changed_paths {
-            if let Some(unit) = unit_of(&self.units, path) {
-                by_unit
-                    .entry(unit.key.clone())
-                    .or_insert_with(|| (unit.clone(), Vec::new()))
-                    .1
-                    .push(path.clone());
-            }
-        }
+    pub(super) fn apply_watched(&mut self, changed: &Changed) {
         let mut unsettled = Vec::new();
-        for (unit, paths) in by_unit.into_values() {
+        for (unit, changed) in by_unit(changed, &self.units).into_values() {
             let delta = match self.readable(&unit) {
                 true => {
                     let whole = self.coverage.scope();
                     match UnitScope::as_mounted(&unit, &self.units, &whole) {
-                        Ok(own) => match watched_delta(&paths, &own.scope()) {
+                        Ok(own) => match watched_delta(&changed, &own.scope()) {
                             Some(delta) => Some(delta),
                             None => return,
                         },
@@ -234,7 +225,7 @@ impl Scanner {
         changes: Option<Vec<Change>>,
         journals: &mut Vec<VolumeJournal>,
         scan: &mut Option<Plan>,
-    ) -> (Vec<String>, Vec<PathBuf>) {
+    ) -> (Vec<String>, Changed) {
         if let Some(changes) = changes {
             if let Some(more) = self.follow_drives(changes, journals) {
                 Plan::add(scan, more);
@@ -242,13 +233,13 @@ impl Scanner {
             self.follow_mounts(journals, scan);
             self.watches.verify();
         }
-        let mut paths = Vec::new();
+        let mut changed = Changed::default();
         let signals: Vec<WatchSignal> = self.watch_rx.try_iter().collect();
         for signal in signals {
             match signal {
-                WatchSignal::Paths(from, changed) => {
+                WatchSignal::Changes(from, more) => {
                     if self.watches.current(&from) {
-                        paths.extend(changed);
+                        changed.extend(more);
                     }
                 }
                 WatchSignal::Removal(root, epoch) => {
@@ -280,7 +271,7 @@ impl Scanner {
             }
             Plan::add(scan, Plan::Units(again));
         }
-        (reasons, paths)
+        (reasons, changed)
     }
 }
 
@@ -313,9 +304,29 @@ pub(super) fn unsettled_by(delta: &Delta, read: &Unit, units: &[Unit]) -> Vec<Un
         .collect()
 }
 
-fn watched_delta(changed_paths: &[PathBuf], scope: &Scope) -> Option<Delta> {
+fn by_unit(changed: &Changed, units: &[Unit]) -> BTreeMap<String, (Unit, Changed)> {
+    let mut split = BTreeMap::new();
+    let paths = changed.paths.iter().map(|path| (path, true));
+    let folders = changed.folders.iter().map(|folder| (folder, false));
+    for (path, whole) in paths.chain(folders) {
+        let Some(unit) = unit_of(units, path) else {
+            continue;
+        };
+        let (_, changed) = split
+            .entry(unit.key.clone())
+            .or_insert_with(|| (unit.clone(), Changed::default()));
+        let to = match whole {
+            true => &mut changed.paths,
+            false => &mut changed.folders,
+        };
+        to.insert(path.clone());
+    }
+    split
+}
+
+fn watched_delta(changed: &Changed, scope: &Scope) -> Option<Delta> {
     let mut delta = Delta::default();
-    for path in dedupe_paths(changed_paths, scope.roots, scope.exclusions) {
+    for path in dedupe_paths(&changed.paths, scope.roots, scope.exclusions) {
         if scope.cancelled() {
             return None;
         }
@@ -343,16 +354,33 @@ fn watched_delta(changed_paths: &[PathBuf], scope: &Scope) -> Option<Delta> {
         }
         replace_into(&path, scope, &mut delta);
     }
+    for folder in &changed.folders {
+        read_row(folder, scope, &mut delta);
+    }
     Some(delta)
 }
 
-pub(super) fn dedupe_paths(
-    paths: &[PathBuf],
+fn read_row(folder: &Path, scope: &Scope, delta: &mut Delta) {
+    let is_indexed = folder.to_str().is_some() && scope.contains(folder);
+    if !is_indexed || settle_unreached(folder, scope, delta) {
+        return;
+    }
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    // What took its place, or took it away, is a change of its own.
+    if let Ok(entry) = entry_from_path(folder, &name.to_string_lossy()) {
+        if entry.is_dir {
+            delta.upsert(entry);
+        }
+    }
+}
+
+pub(super) fn dedupe_paths<'a>(
+    paths: impl IntoIterator<Item = &'a PathBuf>,
     roots: &[PathBuf],
     exclusions: &[PathBuf],
 ) -> Vec<PathBuf> {
     let mut sorted: Vec<_> = paths
-        .iter()
+        .into_iter()
         .filter(|path| {
             !exclusions
                 .iter()

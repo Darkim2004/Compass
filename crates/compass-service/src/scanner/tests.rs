@@ -4,7 +4,7 @@ use crate::state::State;
 use crate::test_support::{directory_link, rename_with_retry, TempDir};
 use crate::units::units_of;
 use crate::volume::VolumeTree;
-use crate::watch::{Stage, RECOVERY_RETRY};
+use crate::watch::{Changed, Stage, RECOVERY_RETRY};
 use compass_core::condition::code;
 use compass_core::{SearchRequest, Store};
 use compass_windows::{file_reference_number, volume_root, UsnCursor};

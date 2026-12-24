@@ -15,8 +15,8 @@ StateDirectoryMode=0700
 RuntimeDirectory=compass
 ConfigurationDirectory=compass
 
-# It reads the names in every folder and writes only to its own.
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+# It reads the names in every folder, follows whole disks and writes only to its own folders.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
@@ -28,7 +28,7 @@ RestrictNamespaces=yes
 MemoryDenyWriteExecute=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
+SystemCallFilter=@system-service fanotify_init fanotify_mark open_by_handle_at
 SystemCallErrorNumber=EPERM
 
 [Install]

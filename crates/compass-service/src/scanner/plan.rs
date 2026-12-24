@@ -277,7 +277,7 @@ impl Scanner {
     }
 
     pub(super) fn due(&self, journals: &[VolumeJournal]) -> Option<Plan> {
-        let mut plan = self.watched(journals);
+        let mut plan = self.unfollowed(journals);
         match self.shared.read() {
             Ok(state) => {
                 let due = state.due();
