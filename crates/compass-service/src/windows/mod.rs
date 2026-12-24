@@ -10,10 +10,10 @@ mod service_manager;
 pub mod startup;
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 pub(crate) use crate::host::run_foreground;
-pub(crate) use client::{connect_wakeup_pipe as wake_listener, request, request_with_timeout};
+pub(crate) use client::{request, request_with_timeout};
 pub(crate) use install::manage_service;
 pub use install::{installed_by_setup, setup_versions, SetupVersions};
 pub(crate) use known_drives::google_drives;
@@ -21,7 +21,7 @@ pub(crate) use removal::{final_path, Guard, Pin};
 #[cfg(test)]
 pub(crate) use removal::{open_alone, open_alone_once};
 pub(crate) use security::protect_data_directory;
-pub(crate) use server::pipe_server as serve;
+pub(crate) use server::Listener;
 pub(crate) use service_manager::run_service;
 
 use std::ffi::OsStr;
@@ -34,7 +34,7 @@ fn pipe_name_from_env() -> String {
     std::env::var("COMPASS_PIPE_NAME").unwrap_or_else(|_| PIPE_NAME.to_string())
 }
 
-pub(crate) fn listener_name(foreground: bool) -> String {
+fn listener_name(foreground: bool) -> String {
     if foreground {
         pipe_name_from_env()
     } else {

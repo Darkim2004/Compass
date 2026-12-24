@@ -1,7 +1,21 @@
+#[cfg(windows)]
+use crate::exchange::{Limit, DEFAULT_REPLY_TIMEOUT};
+#[cfg(windows)]
+use crate::platform::{test_support::TestAddress, Listener};
+#[cfg(windows)]
+use crate::state::State;
+#[cfg(windows)]
+use crate::{Reply, Request};
+#[cfg(windows)]
+use anyhow::Result;
 use compass_core::Entry;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(windows)]
+use std::sync::{atomic::AtomicBool, mpsc, Arc, RwLock};
+#[cfg(windows)]
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct CountingAllocator;
@@ -92,6 +106,58 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct TestServer {
+    pub(crate) address: TestAddress,
+    listener: Arc<Listener>,
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Result<()>>,
+}
+
+#[cfg(windows)]
+impl TestServer {
+    pub(crate) fn start(entries: Vec<Entry>) -> Self {
+        let address = TestAddress::new();
+        let listener = Arc::new(address.listener());
+        let shared = Arc::new(RwLock::new(State::new(entries)));
+        let (scan_tx, scan_rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (listener, stop) = (Arc::clone(&listener), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let _scan_rx = scan_rx;
+                listener.serve(shared, scan_tx, &stop)
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while address.touch().is_err() {
+            assert!(Instant::now() < deadline, "the server never answered");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Self {
+            address,
+            listener,
+            stop,
+            thread,
+        }
+    }
+
+    pub(crate) fn request(&self, request: Request) -> Result<Reply> {
+        self.address
+            .exchange(request, Limit::Idle(DEFAULT_REPLY_TIMEOUT))
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    pub(crate) fn stop(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.listener.wake();
+        self.thread.join().unwrap().unwrap();
     }
 }
 

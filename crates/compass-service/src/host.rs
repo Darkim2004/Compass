@@ -4,7 +4,7 @@ use super::scanner::{start_scanner, ScanTrigger};
 use super::scope::path_eq;
 use super::state::State;
 use crate::log;
-use crate::platform::{listener_name, protect_data_directory, serve, wake_listener};
+use crate::platform::{protect_data_directory, Listener};
 use crate::Reported;
 use anyhow::{anyhow, Context, Result};
 use compass_core::condition::code;
@@ -91,6 +91,7 @@ fn host(
         }
     ));
     let stop = Arc::new(AtomicBool::new(false));
+    let listener = Arc::new(Listener::open(foreground).context(HostFailure::Pipe)?);
     let scanner_thread = start_scanner(
         Arc::clone(&shared),
         Persistence::at(store_path(&dir)),
@@ -103,16 +104,14 @@ fn host(
         Arc::clone(&stop),
     )?;
 
-    let listener = listener_name(foreground);
-
     let pipe_thread = {
         let state = Arc::clone(&shared);
-        let listener = listener.clone();
+        let listener = Arc::clone(&listener);
         let stop = Arc::clone(&stop);
         thread::Builder::new()
             .name("compass-pipe".to_string())
             .spawn(move || {
-                let result = serve(state, scan_tx, stop, listener);
+                let result = listener.serve(state, scan_tx, &stop);
                 if result.is_err() {
                     let _ = stop_tx.send(());
                 }
@@ -127,7 +126,7 @@ fn host(
     log::info("stop requested");
     report(HostProgress::Stopping(1));
     stop.store(true, Ordering::SeqCst);
-    let _ = wake_listener(&listener);
+    listener.wake();
     let pipe_result = pipe_thread
         .join()
         .unwrap_or_else(|_| Err(anyhow!("pipe listener panicked")));
