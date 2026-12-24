@@ -58,7 +58,7 @@ test('a CLI change checks the CLI alone, with the smoke test', () => {
   const result = classify(['crates/compass-cli/src/main.rs'], WORKSPACE)
   assert.equal(result.cargo, '-p compass-cli')
   assert.deepEqual(select('crates/compass-cli/src/main.rs'), expect({ crates: ['compass-cli'], rust: true, linux: '-p compass-cli', smoke: true }))
-  for (const script of ['scripts/smoke-test.ps1', 'scripts/smoke-test.sh']) {
+  for (const script of ['scripts/smoke-test.ps1', 'scripts/smoke-test.sh', 'scripts/service-test.sh', 'packaging/linux/compass.service']) {
     assert.deepEqual(select(script), expect({ crates: ['compass-cli'], rust: true, linux: '-p compass-cli', smoke: true }), script)
   }
 })
