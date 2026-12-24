@@ -637,15 +637,21 @@ fn a_directory_replaced_between_its_listing_and_its_open_never_leads_through_a_l
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+#[cfg(windows)]
 #[test]
-fn a_start_is_found_below_its_root_however_the_root_is_spelled() {
-    use super::{identity, scan_below_root, split_at};
-    use std::sync::atomic::AtomicBool;
+fn a_root_in_another_spelling_splits_the_path_below_it() {
+    use super::{identity, split_at};
 
     let start = Path::new("/w/STRA\u{1E9E}E/Reports/2026");
     let (above, rest) = split_at(Path::new("/w/stra\u{DF}e"), start);
     assert_eq!(identity(&above), identity(Path::new("/w/stra\u{DF}e")));
     assert_eq!(rest, Path::new("Reports/2026"));
+}
+
+#[test]
+fn a_start_is_found_below_its_root_however_the_root_is_spelled() {
+    use super::scan_below_root;
+    use std::sync::atomic::AtomicBool;
 
     let temp = TempTree::new();
     let root = temp.path().join("Data");

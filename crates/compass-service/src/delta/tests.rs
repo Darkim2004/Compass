@@ -220,41 +220,49 @@ fn only_reading_a_folders_contents_settles_its_conditions() {
     let denied =
         |path: &str| Condition::warning(code::SCAN_ACCESS_DENIED, "denied").with_path(path);
     let mut delta = Delta::default();
-    delta.issue(Path::new("C:\\w\\private"), denied("C:\\w\\private"));
-    delta.issue(Path::new("C:\\w\\a.txt"), denied("C:\\w\\a.txt"));
-    delta.issue(Path::new("C:\\w\\b\\c"), denied("C:\\w\\b\\c"));
+    delta.issue(Path::new("/w/private"), denied("/w/private"));
+    delta.issue(Path::new("/w/a.txt"), denied("/w/a.txt"));
+    delta.issue(Path::new("/w/b/c"), denied("/w/b/c"));
     delta.upsert(Entry {
         is_dir: true,
-        ..entry("C:\\w\\private")
+        ..entry("/w/private")
     });
-    delta.upsert(entry("C:\\w\\a.txt"));
-    delta.rescanned(Path::new("C:\\w\\b"));
+    delta.upsert(entry("/w/a.txt"));
+    delta.rescanned(Path::new("/w/b"));
     let parts = delta.finish();
-    assert_eq!(
-        parts.path_issues.keys().collect::<Vec<_>>(),
-        ["c:/w/private"]
-    );
-    assert_eq!(parts.rescanned, ["C:\\w\\b"]);
+    assert_eq!(parts.path_issues.keys().collect::<Vec<_>>(), ["/w/private"]);
+    assert_eq!(parts.rescanned, ["/w/b"]);
 }
 
 #[test]
 fn delta_batches_match_sequential_application() {
     let mut delta = Delta::default();
-    delta.upsert(entry("C:\\w\\a.txt"));
+    delta.upsert(entry("/w/a.txt"));
     delta.issue(
-        Path::new("C:\\w\\b.txt"),
+        Path::new("/w/b.txt"),
         Condition::warning(code::SCAN_ACCESS_DENIED, "denied"),
     );
-    delta.remove(Path::new("C:\\W"));
-    delta.upsert(entry("C:\\w\\c.txt"));
-    delta.upsert(entry("C:\\w-old\\d.txt"));
+    delta.remove(Path::new("/w"));
+    delta.upsert(entry("/w/c.txt"));
+    delta.upsert(entry("/w-old/d.txt"));
     let parts = delta.finish();
     let paths: Vec<_> = parts
         .upserts
         .iter()
         .map(|entry| entry.path.as_str())
         .collect();
-    assert_eq!(paths, vec!["C:\\w-old\\d.txt", "C:\\w\\c.txt"]);
-    assert_eq!(parts.removals, vec!["C:\\W".to_string()]);
+    assert_eq!(paths, vec!["/w-old/d.txt", "/w/c.txt"]);
+    assert_eq!(parts.removals, vec!["/w".to_string()]);
     assert!(parts.path_issues.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_removal_spelled_another_way_takes_the_entries_below_it() {
+    let mut delta = Delta::default();
+    delta.upsert(entry("C:\\w\\a.txt"));
+    delta.remove(Path::new("C:\\W"));
+    let parts = delta.finish();
+    assert!(parts.upserts.is_empty());
+    assert_eq!(parts.removals, vec!["C:\\W".to_string()]);
 }

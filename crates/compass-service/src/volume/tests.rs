@@ -1,6 +1,7 @@
 use super::*;
 use crate::state::new_index_cell;
 use compass_windows::NtfsRecord;
+#[cfg(windows)]
 use std::sync::Arc;
 
 fn record(id: u64, parent: u64, name: &str, attributes: u32) -> NtfsRecord {
@@ -56,6 +57,7 @@ fn volume_tree_derives_paths_and_rejects_orphans_and_cycles() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn links_can_be_added_removed_and_promoted() {
     let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
@@ -101,7 +103,7 @@ fn linked_names_are_adopted_only_for_known_files() {
 
 #[test]
 fn names_found_on_disk_are_noted_and_second_names_reported() {
-    let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
+    let mut tree = VolumeTree::new(PathBuf::from("/mnt/c"), 5);
     tree.insert(10, 5, "one", true);
     tree.insert(11, 5, "two", true);
     tree.add_link(30, Link::new(10, "a.dll", true));
@@ -112,10 +114,14 @@ fn names_found_on_disk_are_noted_and_second_names_reported() {
     assert!(tree.has_several_names(30));
     assert_eq!(tree.links(30).len(), 2);
     assert!(!tree.note_name(31, 10, "new.txt"));
-    assert_eq!(tree.known_path(31), Some(PathBuf::from("C:\\one\\new.txt")));
+    assert_eq!(
+        tree.known_path(31),
+        Some(PathBuf::from("/mnt/c/one/new.txt"))
+    );
     assert!(tree.note_name(31, 11, "new-too.txt"));
 }
 
+#[cfg(windows)]
 #[test]
 fn walked_entries_are_indexed_and_named_in_one_step() {
     let entry = |path: &str, is_dir: bool| Entry {
@@ -156,7 +162,7 @@ fn walked_entries_are_indexed_and_named_in_one_step() {
 
 #[test]
 fn changes_are_tracked_once_asked_for_and_a_tree_restores_from_its_names() {
-    let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
+    let mut tree = VolumeTree::new(PathBuf::from("/mnt/c"), 5);
     tree.insert(10, 5, "one", true);
     tree.insert(11, 5, "two", true);
     tree.add_link(30, Link::new(10, "a.txt", true));
@@ -179,7 +185,7 @@ fn changes_are_tracked_once_asked_for_and_a_tree_restores_from_its_names() {
         names.reverse();
         VolumeTree::restore(
             new_index_cell(SearchIndex::default()),
-            PathBuf::from("C:\\"),
+            PathBuf::from("/mnt/c"),
             tree.root_id(),
             |restore| {
                 for (id, name) in names {
@@ -200,10 +206,10 @@ fn changes_are_tracked_once_asked_for_and_a_tree_restores_from_its_names() {
     both.1.sort_by(|left, right| left.name.cmp(&right.name));
     assert_eq!(both.0, both.1);
     assert_eq!(both.0.len(), 2);
-    assert_eq!(restored.known_path(11), Some(PathBuf::from("C:\\two")));
+    assert_eq!(restored.known_path(11), Some(PathBuf::from("/mnt/c/two")));
     let interrupted = VolumeTree::restore(
         new_index_cell(SearchIndex::default()),
-        PathBuf::from("C:\\"),
+        PathBuf::from("/mnt/c"),
         5,
         |_| Ok::<bool, ()>(false),
     );
@@ -234,12 +240,30 @@ fn changes_are_tracked_once_asked_for_and_a_tree_restores_from_its_names() {
     assert_eq!(changed(&mut tree), vec![(30, 1)]);
     assert_eq!(
         restore(&tree).known_path(30),
-        Some(PathBuf::from("C:\\two\\c.txt"))
+        Some(PathBuf::from("/mnt/c/two/c.txt"))
     );
-    tree.add_link(40, Link::new(11, "C.TXT", true));
+    tree.add_link(40, Link::new(11, "c.txt", true));
     assert_eq!(changed(&mut tree), vec![(30, 0), (40, 1)]);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_name_added_in_another_case_takes_the_place_of_the_one_held() {
+    let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
+    tree.insert(11, 5, "two", true);
+    tree.add_link(30, Link::new(11, "c.txt", true));
+    tree.track_changes();
+    tree.add_link(40, Link::new(11, "C.TXT", true));
+    let mut changes: Vec<(u64, usize)> = tree
+        .take_changes()
+        .into_iter()
+        .map(|(id, names)| (id, names.len()))
+        .collect();
+    changes.sort_unstable();
+    assert_eq!(changes, [(30, 0), (40, 1)]);
+}
+
+#[cfg(windows)]
 #[test]
 fn a_restored_tree_shares_the_nodes_of_the_records_already_loaded() {
     let entry = |path: &str| Entry {
@@ -288,6 +312,7 @@ fn a_restored_tree_shares_the_nodes_of_the_records_already_loaded() {
     assert!(!read_index(&index).contains_path("C:\\one\\a.txt"));
 }
 
+#[cfg(windows)]
 #[test]
 fn a_tree_copied_into_another_index_knows_the_same_and_tracks_the_same() {
     let entry = |path: &str| Entry {
@@ -343,6 +368,7 @@ fn a_tree_copied_into_another_index_knows_the_same_and_tracks_the_same() {
     assert_eq!(read_index(&index).memory_report().nodes, nodes);
 }
 
+#[cfg(windows)]
 #[test]
 fn renaming_a_node_many_times_does_not_grow_the_index_without_bound() {
     let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);

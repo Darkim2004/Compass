@@ -5,32 +5,47 @@ use crate::drives::Change;
 use compass_core::condition::code;
 use compass_core::Checkpoint;
 
-#[test]
-fn the_scope_note_tells_apart_what_is_indexed_but_not_how_it_is_spelled() {
-    let unit = |roots: &[&str]| Unit {
-        key: "c:/".into(),
-        volume: PathBuf::from("C:\\"),
+fn note_of(roots: &[&str], exclusions: &[&str], ntfs_enabled: bool) -> String {
+    let unit = Unit {
+        key: "/mnt/c".into(),
+        volume: PathBuf::from("/mnt/c"),
         roots: roots.iter().map(PathBuf::from).collect(),
     };
-    let note = |roots: &[&str], exclusions: &[&str], ntfs_enabled| {
-        let exclusions: Vec<PathBuf> = exclusions.iter().map(PathBuf::from).collect();
-        scope_note(&unit(roots), &[], &exclusions, ntfs_enabled)
-    };
-    let two = &["C:\\Users", "C:\\Data"];
-    let noted = note(two, &["C:\\Users\\Temp", "D:\\Temp"], true);
-    assert_eq!(
-        noted,
-        note(&["c:/data/", "c:\\users"], &["c:\\USERS\\temp"], true)
-    );
+    let exclusions: Vec<PathBuf> = exclusions.iter().map(PathBuf::from).collect();
+    scope_note(&unit, &[], &exclusions, ntfs_enabled)
+}
+
+#[test]
+fn the_scope_note_tells_apart_what_is_indexed() {
+    let two = &["/mnt/c/Users", "/mnt/c/Data"];
+    let noted = note_of(two, &["/mnt/c/Users/Temp", "/mnt/d/Temp"], true);
+    assert_eq!(noted, note_of(two, &["/mnt/c/Users/Temp"], true));
     for other in [
-        note(&["C:\\Users"], &["C:\\Users\\Temp"], true),
-        note(two, &[], true),
-        note(two, &["C:\\Users\\Temp"], false),
-        note(&["C:\\Users", "C:\\Data", "C:\\Users\\Temp"], &[], true),
-        note(two, &["C:\\Users\\Temp", "C:\\"], true),
+        note_of(&["/mnt/c/Users"], &["/mnt/c/Users/Temp"], true),
+        note_of(two, &[], true),
+        note_of(two, &["/mnt/c/Users/Temp"], false),
+        note_of(
+            &["/mnt/c/Users", "/mnt/c/Data", "/mnt/c/Users/Temp"],
+            &[],
+            true,
+        ),
+        note_of(two, &["/mnt/c/Users/Temp", "/mnt/c"], true),
     ] {
         assert_ne!(noted, other);
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_scope_note_ignores_how_paths_are_spelled() {
+    assert_eq!(
+        note_of(
+            &["C:\\Users", "C:\\Data"],
+            &["C:\\Users\\Temp", "D:\\Temp"],
+            true
+        ),
+        note_of(&["c:/data/", "c:\\users"], &["c:\\USERS\\temp"], true)
+    );
 }
 
 #[test]
@@ -40,8 +55,8 @@ fn a_linked_root_changes_the_scope_note_of_the_drive_that_holds_it_and_no_other(
         volume: PathBuf::from(root),
         roots: vec![PathBuf::from(root)],
     };
-    let (holding, other) = (unit("p:", "P:\\"), unit("e:", "E:\\"));
-    let link = unit("p:/mnt", "P:\\mnt");
+    let (holding, other) = (unit("/mnt/p", "/mnt/p"), unit("/mnt/e", "/mnt/e"));
+    let link = unit("/mnt/p/mnt", "/mnt/p/mnt");
     let without = [holding.clone(), other.clone()];
     let with = [holding.clone(), link.clone(), other.clone()];
     let note = |unit: &Unit, units: &[Unit]| scope_note(unit, units, &[], true);
@@ -157,9 +172,9 @@ fn scans_keep_what_the_store_holds_of_a_unit_not_told_yet() {
     let temp = TempDir::new();
     let (mut scanner, _shared, _volume) = scanned_root(&temp);
     let elsewhere = Unit {
-        key: "z:".into(),
-        volume: PathBuf::from("Z:\\"),
-        roots: vec![PathBuf::from("Z:\\")],
+        key: "/mnt/z".into(),
+        volume: PathBuf::from("/mnt/z"),
+        roots: vec![PathBuf::from("/mnt/z")],
     };
     let note = UnitNote {
         scope: "z".into(),
@@ -181,7 +196,7 @@ fn scans_keep_what_the_store_holds_of_a_unit_not_told_yet() {
         .store()
         .unwrap()
         .apply_checkpointed(
-            &[crate::test_support::entry("Z:\\kept.txt")],
+            &[crate::test_support::entry("/mnt/z/kept.txt")],
             &[],
             &[compass_core::VolumeChange {
                 checkpoint: checkpoint.clone(),
@@ -217,7 +232,11 @@ fn scans_keep_what_the_store_holds_of_a_unit_not_told_yet() {
     assert_eq!(saved.units.get(&elsewhere.key), Some(&note));
     assert!(saved.checkpoints.contains(&checkpoint));
     let paths = stored(&mut scanner);
-    assert_eq!(paths, ["Z:\\kept.txt"], "a watched unit stores no entries");
+    assert_eq!(
+        paths,
+        ["/mnt/z/kept.txt"],
+        "a watched unit stores no entries"
+    );
     assert!(scanner.persistence.is_kept(&elsewhere.key));
 
     let own = scanner.units[0].clone();

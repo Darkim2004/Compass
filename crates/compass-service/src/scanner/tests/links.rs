@@ -268,15 +268,15 @@ fn a_removed_root_has_neither_its_own_drive_nor_an_unrelated_link_scanned_again(
         roots: roots.iter().map(PathBuf::from).collect(),
     };
     linked.scanner.units = vec![
-        unit("P:\\", &["P:\\large", "P:\\scratch"]),
-        unit("P:\\large\\in\\mnt", &["P:\\large\\in\\mnt"]),
-        unit("Q:\\mnt", &["Q:\\mnt"]),
+        unit("/mnt/p", &["/mnt/p/large", "/mnt/p/scratch"]),
+        unit("/mnt/p/large/in/mnt", &["/mnt/p/large/in/mnt"]),
+        unit("/mnt/q/mnt", &["/mnt/q/mnt"]),
     ];
     let nested = linked.scanner.units[1].key.clone();
     for (removed, held) in [
-        ("P:\\scratch", BTreeSet::new()),
-        ("P:\\large\\in", BTreeSet::from([nested.clone()])),
-        ("P:\\large", BTreeSet::from([nested])),
+        ("/mnt/p/scratch", BTreeSet::new()),
+        ("/mnt/p/large/in", BTreeSet::from([nested.clone()])),
+        ("/mnt/p/large", BTreeSet::from([nested])),
     ] {
         let delta = linked.taken(Path::new(removed), false);
         linked.unsettle(&delta);
