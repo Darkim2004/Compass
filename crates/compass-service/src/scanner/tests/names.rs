@@ -72,3 +72,56 @@ fn an_excluded_folder_does_not_exclude_its_namesake() {
     scanner.apply_watched(&added);
     assert_eq!(paths_under(&shared, &root), ["case/a.txt", "case/b.txt"]);
 }
+
+fn follow_until_quiet(scanner: &mut Scanner) {
+    let mut quiet_since = Instant::now();
+    while quiet_since.elapsed() < Duration::from_millis(300) {
+        let mut scan = None;
+        let (_, paths) = scanner.take_in(None, &mut Vec::new(), &mut scan);
+        assert_eq!(scan, None, "the watch lost changes");
+        if !paths.is_empty() {
+            scanner.apply_watched(&paths);
+            quiet_since = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn what_a_watch_reports_brings_the_index_to_what_is_on_disk() {
+    use std::io::Write;
+
+    let (_temp, mut scanner, shared) = scanned_with(&["before.txt", "old/deep/in.txt"], None);
+    let root = scanner.units[0].roots[0].clone();
+    let mut growing = std::fs::File::create(root.join("growing.txt")).unwrap();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            for _ in 0..50 {
+                growing.write_all(b"ten bytes.").unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        std::fs::create_dir_all(root.join("new/deeper")).unwrap();
+        std::fs::write(root.join("new/deeper/in.txt"), "").unwrap();
+        std::fs::rename(root.join("old"), root.join("new/moved")).unwrap();
+        std::fs::remove_file(root.join("before.txt")).unwrap();
+        while !writer.is_finished() {
+            follow_until_quiet(&mut scanner);
+        }
+    });
+    follow_until_quiet(&mut scanner);
+    assert_eq!(
+        paths_under(&shared, &root),
+        ["growing.txt", "new/deeper/in.txt", "new/moved/deep/in.txt"]
+    );
+    let request = SearchRequest {
+        query: Some("growing.txt".into()),
+        ..SearchRequest::default()
+    };
+    let found = shared.read().unwrap().query(&request).unwrap().entries;
+    let metadata = std::fs::metadata(root.join("growing.txt")).unwrap();
+    let modified = metadata.modified().unwrap();
+    let modified = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!(found[0].size, Some(500));
+    assert_eq!(found[0].modified, Some(modified.as_secs() as i64));
+}

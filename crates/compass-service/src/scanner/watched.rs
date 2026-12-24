@@ -334,7 +334,11 @@ fn watched_delta(changed_paths: &[PathBuf], scope: &Scope) -> Option<Delta> {
     Some(delta)
 }
 
-fn dedupe_paths(paths: &[PathBuf], roots: &[PathBuf], exclusions: &[PathBuf]) -> Vec<PathBuf> {
+pub(super) fn dedupe_paths(
+    paths: &[PathBuf],
+    roots: &[PathBuf],
+    exclusions: &[PathBuf],
+) -> Vec<PathBuf> {
     let mut sorted: Vec<_> = paths
         .iter()
         .filter(|path| {
@@ -346,11 +350,13 @@ fn dedupe_paths(paths: &[PathBuf], roots: &[PathBuf], exclusions: &[PathBuf]) ->
         .cloned()
         .collect();
     sorted.sort_by_key(|path| path.components().count());
-    let mut result: Vec<PathBuf> = Vec::new();
-    for path in sorted {
-        if !result.iter().any(|parent| path_is_under(&path, parent)) {
-            result.push(path);
+    let mut kept = Covered::default();
+    sorted.retain(|path| {
+        let is_new = !kept.covers(path);
+        if is_new {
+            kept.add(path);
         }
-    }
-    result
+        is_new
+    });
+    sorted
 }

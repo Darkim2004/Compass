@@ -1,7 +1,6 @@
 use super::watch::{Report, Trouble, WatchSignal};
 use crate::log;
-use crate::platform::Pin;
-use notify::{RecommendedWatcher, Watcher};
+use crate::platform::{Pin, TreeWatcher};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -23,7 +22,7 @@ pub(super) enum Arm {
 
 pub(super) struct Watching {
     pin: Option<Pin>,
-    watcher: RecommendedWatcher,
+    watcher: TreeWatcher,
 }
 
 struct Current {
@@ -114,7 +113,7 @@ impl RootCell {
     pub(super) fn finish_arm(
         self: &Arc<Self>,
         generation: u64,
-        watcher: RecommendedWatcher,
+        watcher: TreeWatcher,
         pin: Option<Pin>,
         trouble: Arc<Trouble>,
     ) -> bool {
@@ -199,12 +198,10 @@ impl RootCell {
     }
 
     fn closed(&self, watching: Watching) {
-        let Watching { pin, mut watcher } = watching;
+        let Watching { pin, watcher } = watching;
         // First, so that a watcher that never finishes closing strands no second handle.
         drop(pin);
-        // An error means notify had ended the watch already: nothing is left to close.
-        let _ = watcher.unwatch(&self.root);
-        drop(watcher);
+        watcher.close(&self.root);
         self.done_closing();
     }
 

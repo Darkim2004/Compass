@@ -701,7 +701,7 @@ fn live_a_failed_journal_keeps_what_the_others_committed() {
             &[healthy.key.clone(), broken.key.clone()],
         );
     }
-    let (watches, watch_rx) = WatchSet::new(database.0.join("data"));
+    let (watches, watch_rx) = WatchSet::new(database.0.join("data"), WatchLimits::default());
     let (_scan_tx, scan_rx) = mpsc::channel();
     let mut scanner = Scanner {
         shared: Arc::clone(&shared),

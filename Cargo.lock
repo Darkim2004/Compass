@@ -682,6 +682,7 @@ dependencies = [
  "ctrlc",
  "nix",
  "notify",
+ "rustix",
  "serde",
  "serde_json",
  "ts-rs",

@@ -106,16 +106,21 @@ impl Delta {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Covered(HashSet<String>);
 
 impl Covered {
     fn by(paths: &[String]) -> Self {
-        Self(
-            paths
-                .iter()
-                .map(|path| path_identity_key(path).trim_end_matches('/').to_owned())
-                .collect(),
-        )
+        let mut covered = Self::default();
+        for path in paths {
+            covered.add(Path::new(path));
+        }
+        covered
+    }
+
+    pub(super) fn add(&mut self, path: &Path) {
+        let key = path_identity_key(&path.to_string_lossy());
+        self.0.insert(key.trim_end_matches('/').to_owned());
     }
 
     pub(super) fn covers(&self, path: &Path) -> bool {

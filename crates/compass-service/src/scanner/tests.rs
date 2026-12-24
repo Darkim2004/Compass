@@ -46,7 +46,7 @@ fn watched_scanner(
         .write()
         .unwrap()
         .set_missing(attached.missing_conditions());
-    let (mut watches, watch_rx) = WatchSet::new(data.clone());
+    let (mut watches, watch_rx) = WatchSet::new(data.clone(), WatchLimits::default());
     watches.refuse_with(refuse);
     let (_scan_tx, scan_rx) = mpsc::channel();
     let scanner = Scanner {

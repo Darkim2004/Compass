@@ -6,6 +6,7 @@ use super::scope::{identity, path_is_under, OwnedScope};
 use super::state::{SharedState, State};
 use super::units::{own_exclusions, unit_of, Unit};
 use super::watch::{WatchSet, WatchSignal};
+use crate::platform::WatchLimits;
 use anyhow::{Context, Result};
 use compass_windows::query_usn_cursor;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,15 +50,19 @@ pub(super) fn start_scanner(
     create_journals: bool,
     stop: Arc<AtomicBool>,
 ) -> Result<thread::JoinHandle<()>> {
-    let (mut watches, watch_rx) = WatchSet::new(data_directory.clone());
     let (attached, units) = Attached::start(roots, ntfs_enabled);
+    let limits = WatchLimits::new(&units, &exclusions, &stop);
+    let (mut watches, watch_rx) = WatchSet::new(data_directory.clone(), limits);
     let roots: Vec<PathBuf> = units.iter().flat_map(|unit| unit.roots.clone()).collect();
     let initial_targets: Vec<PathBuf> = units
         .iter()
         .filter(|unit| !ntfs_enabled || !unit.is_drive() || query_usn_cursor(&unit.volume).is_err())
         .flat_map(|unit| unit.roots.clone())
         .collect();
-    watches.sync(&initial_targets, &shared);
+    // Elsewhere the first scan arms them, and it takes too long to hold the listener back.
+    if cfg!(windows) {
+        watches.sync(&initial_targets, &shared);
+    }
     if let Ok(mut state) = shared.write() {
         state.set_units(units.clone());
         state.set_missing(attached.missing_conditions());

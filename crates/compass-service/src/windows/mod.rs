@@ -8,6 +8,7 @@ mod security;
 mod server;
 mod service_manager;
 pub mod startup;
+mod watcher;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -23,6 +24,7 @@ pub(crate) use removal::{open_alone, open_alone_once};
 pub(crate) use security::protect_data_directory;
 pub(crate) use server::Listener;
 pub(crate) use service_manager::run_service;
+pub(crate) use watcher::{TreeWatcher, WatchLimits};
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;

@@ -5,7 +5,6 @@ use crate::state::State;
 use crate::test_support::TempDir;
 use crate::volume::VolumeTree;
 use compass_windows::UsnCursor;
-use notify::event::{Flag, RemoveKind};
 use std::sync::RwLock;
 
 fn new_shared() -> SharedState {
@@ -40,52 +39,25 @@ fn next_paths(events: &mpsc::Receiver<WatchSignal>, name: &str) -> Tag {
 }
 
 #[test]
-fn notifications_say_what_they_mean_for_the_watch() {
-    let root = PathBuf::from("/mnt/d/watched");
-    let data = PathBuf::from("/mnt/d/watched/data");
-    let event = |kind: EventKind, path: &str| notify::Event::new(kind).add_path(path.into());
-    let report = |result| classify(result, &root, &data);
+fn changes_in_the_data_directory_are_not_reported() {
+    let temp = TempDir::new();
+    let (root, data) = (temp.0.join("root"), temp.0.join("root").join("data"));
+    std::fs::create_dir_all(&data).unwrap();
+    let (mut watches, events) = WatchSet::new(data.clone(), WatchLimits::default());
+    watches.sync(std::slice::from_ref(&root), &new_shared());
 
-    let (paths, said, _) = report(Err(notify::Error::generic("read failed")));
-    assert_eq!((paths, said), (vec![], Report::Ended));
-    let rescan = notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
-    assert_eq!(report(Ok(rescan)).1, Report::Missed);
-    let flagged = event(EventKind::Any, "/mnt/d/watched/a.txt").set_flag(Flag::Rescan);
-    assert_eq!(report(Ok(flagged)).1, Report::Missed);
-    let (paths, said, _) = report(Ok(event(
-        EventKind::Remove(RemoveKind::Folder),
-        "/mnt/d/watched",
-    )));
-    assert_eq!(
-        (paths, said),
-        (vec![PathBuf::from("/mnt/d/watched")], Report::Ended)
-    );
-    let (paths, said, _) = report(Ok(event(
-        EventKind::Remove(RemoveKind::Any),
-        "/mnt/d/watched/sub",
-    )));
-    assert_eq!(
-        (paths, said),
-        (vec![PathBuf::from("/mnt/d/watched/sub")], Report::Fine)
-    );
-    let (paths, said, _) = report(Ok(event(
-        EventKind::Create(notify::event::CreateKind::File),
-        "/mnt/d/watched/data/index.db",
-    )));
-    assert_eq!((paths, said), (vec![], Report::Fine));
-}
-
-#[cfg(windows)]
-#[test]
-fn a_watched_folder_reported_removed_in_another_spelling_ends_its_watch() {
-    let root = PathBuf::from("D:\\watched");
-    let data = PathBuf::from("D:\\watched\\data");
-    let kind = EventKind::Remove(RemoveKind::Folder);
-    let removed = notify::Event::new(kind).add_path("d:/WATCHED".into());
-    let (paths, said, _) = classify(Ok(removed), &root, &data);
-    assert_eq!(
-        (paths, said),
-        (vec![PathBuf::from("d:/WATCHED")], Report::Ended)
+    std::fs::write(data.join("index.db"), "x").unwrap();
+    std::fs::write(root.join("last.txt"), "x").unwrap();
+    let mut seen = Vec::new();
+    while !seen.contains(&root.join("last.txt")) {
+        if let WatchSignal::Paths(_, paths) = events.recv_timeout(Duration::from_secs(10)).unwrap()
+        {
+            seen.extend(paths);
+        }
+    }
+    assert!(
+        !seen.iter().any(|path| path_is_under(path, &data)),
+        "{seen:?}"
     );
 }
 
@@ -106,7 +78,7 @@ fn a_root_watched_again_keeps_its_condition_until_walked_while_watched() {
     let root = temp.0.join("root");
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     let now = watches.now();
 
     assert_eq!(watches.sync(&targets, &shared), targets);
@@ -142,7 +114,7 @@ fn signals_name_their_watch_and_a_new_watch_of_the_root_outdates_them() {
     std::fs::create_dir_all(&first).unwrap();
     std::fs::create_dir_all(&second).unwrap();
     let shared = new_shared();
-    let (mut watches, events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     let both = vec![first.clone(), second.clone()];
     assert!(watches.sync(&both, &shared).is_empty());
 
@@ -165,7 +137,7 @@ fn a_watch_replaced_by_a_sync_leaves_its_loss_with_its_root() {
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
     let shared = new_shared();
-    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     let both = vec![a.clone(), b.clone()];
     watches.sync(&both, &shared);
     let walk = walked(&mut watches, &both, &shared);
@@ -194,7 +166,7 @@ fn a_walk_settles_only_with_one_watch_untroubled_from_before_it_to_after() {
         std::fs::create_dir_all(&root).unwrap();
         let targets = vec![root.clone()];
         let shared = new_shared();
-        let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+        let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
         watches.sync(&targets, &shared);
         let armed = Arc::new(Mutex::new(false));
         let arm = Arc::clone(&armed);
@@ -222,7 +194,7 @@ fn a_root_due_when_its_new_watch_ends_stays_due() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     let mut asked = 0;
     watches.refuse_with(move |_| {
         asked += 1;
@@ -251,7 +223,7 @@ fn a_failed_recovery_waits_unless_the_root_becomes_watchable_again() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     watches.sync(&targets, &shared);
     watches.disturb(&root, false);
     watches.absorb(&shared);
@@ -297,7 +269,7 @@ fn a_watched_folder_removed_ends_its_watch_and_is_watched_once_back() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     watches.sync(&targets, &shared);
     let walk = walked(&mut watches, &targets, &shared);
     watches.sync_after(&targets, walk, &shared);
@@ -354,6 +326,15 @@ fn overflow(root: &Path) {
     }
 }
 
+struct Open(Arc<Gate>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn an_overflowing_watch_reports_lost_changes() {
     let temp = TempDir::new();
@@ -361,15 +342,8 @@ fn an_overflowing_watch_reports_lost_changes() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
-    let gate = watches.gate();
-    struct Open(Arc<Gate>);
-    impl Drop for Open {
-        fn drop(&mut self) {
-            self.0.open();
-        }
-    }
-    let open = Open(gate);
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
+    let open = Open(watches.gate());
     watches.sync(&targets, &shared);
     overflow(&root);
     drop(open);
@@ -395,6 +369,61 @@ fn an_overflowing_watch_reports_lost_changes() {
         watches.is_watched(&root),
         "an overflow does not end the watch"
     );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_root_that_cannot_be_watched_says_the_system_s_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o100)).unwrap();
+    if std::fs::read_dir(&root).is_ok() {
+        eprintln!("this account may read every folder");
+        return;
+    }
+    let shared = new_shared();
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
+    let failed = watches.sync(std::slice::from_ref(&root), &shared);
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(failed, [root]);
+    let refused = shared.read().unwrap().status().conditions.remove(0);
+    assert_eq!(refused.code, code::WATCH_UNAVAILABLE);
+    assert!(
+        refused.message.contains("Permission denied"),
+        "{}",
+        refused.message
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_watch_that_loses_changes_ends_and_the_next_one_follows_a_folder_made_meanwhile() {
+    let temp = TempDir::new();
+    let root = temp.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let targets = vec![root.clone()];
+    let shared = new_shared();
+    let (mut watches, events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
+    let open = Open(watches.gate());
+    watches.sync(&targets, &shared);
+    overflow(&root);
+    std::fs::create_dir(root.join("late")).unwrap();
+    drop(open);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while watches.trouble_word(&root) == Some(0) {
+        assert!(Instant::now() < deadline, "no lost changes were reported");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    watches.absorb(&shared);
+    assert_eq!(codes(&shared), [code::WATCH_EVENTS_LOST]);
+    assert!(!watches.is_watched(&root));
+    assert_eq!(watches.due(watches.now()), targets);
+
+    assert!(watches.sync(&targets, &shared).is_empty());
+    std::fs::write(root.join("late").join("after.txt"), "").unwrap();
+    assert!(watches.current(&next_paths(&events, "after.txt")));
 }
 
 #[test]
@@ -423,7 +452,8 @@ fn watch_churn_dropped_watches_never_get_stuck() {
             let (rounds, base) = (Arc::clone(&rounds), temp.0.clone());
             std::thread::spawn(move || {
                 let shared = new_shared();
-                let (mut watches, events) = WatchSet::new(base.join("data"));
+                let (mut watches, events) =
+                    WatchSet::new(base.join("data"), WatchLimits::default());
                 drop(events);
                 let mut round = 0;
                 while Instant::now() < until {
@@ -481,7 +511,7 @@ fn a_root_whose_drive_is_being_removed_is_released_and_left_alone() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     watches.sync(&targets, &shared);
     let walk = walked(&mut watches, &targets, &shared);
     watches.sync_after(&targets, walk, &shared);
@@ -527,7 +557,7 @@ fn a_root_watched_again_waits_for_its_last_watch_to_close() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     let gate = watches.gate();
     watches.sync(&targets, &shared);
     let walk = walked(&mut watches, &targets, &shared);
@@ -577,7 +607,7 @@ fn a_deferred_root_that_then_cannot_be_watched_is_no_longer_deferred() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     let gate = watches.gate();
     watches.sync(&targets, &shared);
     std::fs::write(root.join("held.txt"), "x").unwrap();
@@ -601,7 +631,7 @@ fn a_root_waiting_for_a_close_is_not_due_again_until_armed() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     let gate = watches.gate();
     watches.sync(&targets, &shared);
     let walk = walked(&mut watches, &targets, &shared);
@@ -635,7 +665,7 @@ fn a_slow_close_keeps_the_wait_a_failed_recovery_earned() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     let gate = watches.gate();
     watches.sync(&targets, &shared);
     watches.disturb(&root, false);
@@ -666,7 +696,7 @@ fn a_watch_opened_as_its_drive_leaves_is_closed_and_the_sync_goes_on() {
     std::fs::create_dir_all(&other).unwrap();
     let targets = vec![leaving.clone(), other.clone()];
     let shared = new_shared();
-    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     let marked = leaving.clone();
     watches.arm_hook_with(move |root, cell| {
         if path_eq(root, &marked) {
@@ -710,7 +740,6 @@ fn watch_targets_skip_the_units_a_journal_follows_and_not_the_links_on_them() {
     assert_eq!(watch_targets(&units, &[], true), roots);
 }
 
-#[cfg(windows)]
 fn watched_and_walked(watches: &mut WatchSet, targets: &[PathBuf], shared: &SharedState) -> Tag {
     watches.sync(targets, shared);
     let walk = walked(watches, targets, shared);
@@ -718,7 +747,6 @@ fn watched_and_walked(watches: &mut WatchSet, targets: &[PathBuf], shared: &Shar
     watches.roots[0].watch.as_ref().unwrap().tag.clone()
 }
 
-#[cfg(windows)] // Only Windows pins a watched root.
 #[test]
 fn a_watched_folder_renamed_away_is_watched_again_where_its_name_leads() {
     let temp = TempDir::new();
@@ -726,7 +754,7 @@ fn a_watched_folder_renamed_away_is_watched_again_where_its_name_leads() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     let old = watched_and_walked(&mut watches, &targets, &shared);
     let guard = watches.roots[0].cell.epoch();
 
@@ -767,7 +795,6 @@ fn a_watched_folder_renamed_away_is_watched_again_where_its_name_leads() {
     );
 }
 
-#[cfg(windows)] // Only Windows pins a watched root.
 #[test]
 fn a_watched_folder_renamed_away_with_nothing_in_its_place_cannot_be_watched() {
     let temp = TempDir::new();
@@ -775,7 +802,7 @@ fn a_watched_folder_renamed_away_with_nothing_in_its_place_cannot_be_watched() {
     std::fs::create_dir_all(&root).unwrap();
     let targets = vec![root.clone()];
     let shared = new_shared();
-    let (mut watches, _events) = WatchSet::new(temp.0.join("data"));
+    let (mut watches, _events) = WatchSet::new(temp.0.join("data"), WatchLimits::default());
     watched_and_walked(&mut watches, &targets, &shared);
 
     std::fs::rename(&root, temp.0.join("away")).unwrap();

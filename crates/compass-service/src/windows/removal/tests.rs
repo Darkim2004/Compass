@@ -1,19 +1,16 @@
 use super::*;
+use crate::platform::{TreeWatcher, WatchLimits};
 use crate::root_cell::{Arm, Phase};
 use crate::test_support::TempDir;
 use crate::watch::{Trouble, WatchSignal};
-use notify::{RecursiveMode, Watcher};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
 fn armed(cell: &Arc<RootCell>, generation: u64) -> Arc<Trouble> {
     assert_eq!(cell.begin_arm(generation), Arm::Ready);
-    let mut watcher =
-        notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).expect("a watcher");
-    watcher
-        .watch(cell.root(), RecursiveMode::Recursive)
-        .expect("a watch");
+    let watcher =
+        TreeWatcher::arm(cell.root(), &WatchLimits::default(), |_, _, _| {}).expect("a watch");
     let trouble = Arc::new(Trouble::default());
     assert!(cell.finish_arm(generation, watcher, None, Arc::clone(&trouble)));
     trouble
@@ -95,8 +92,7 @@ fn a_removal_during_an_open_waits_for_the_late_watch_to_close() {
     while cell.phase() == Phase::Active {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let mut watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap();
-    watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+    let watcher = TreeWatcher::arm(&root, &WatchLimits::default(), |_, _, _| {}).unwrap();
     let pin = Pin::of(&root).unwrap();
     let released = pin.released();
     assert!(!cell.finish_arm(1, watcher, Some(pin), Arc::default()));
@@ -125,12 +121,11 @@ fn a_close_that_hangs_ends_the_wait_at_the_deadline_and_fences_new_watches() {
     let (entered, inside) = mpsc::channel::<()>();
     let entered = Mutex::new(entered);
     assert_eq!(cell.begin_arm(1), Arm::Ready);
-    let mut watcher = notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
+    let watcher = TreeWatcher::arm(&root, &WatchLimits::default(), move |_, _, _| {
         let _ = entered.lock().unwrap().send(());
         let _ = held.lock().unwrap().recv();
     })
     .unwrap();
-    watcher.watch(&root, RecursiveMode::Recursive).unwrap();
     assert!(cell.finish_arm(1, watcher, None, Arc::default()));
     std::fs::write(root.join("x.txt"), "x").unwrap();
     inside.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -176,8 +171,7 @@ fn a_pin_is_let_go_with_its_watch_and_with_an_arm_that_fails() {
     let pin = Pin::of(&root).unwrap();
     let released = pin.released();
     assert_eq!(cell.begin_arm(2), Arm::Ready);
-    let mut watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap();
-    watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+    let watcher = TreeWatcher::arm(&root, &WatchLimits::default(), |_, _, _| {}).unwrap();
     assert!(cell.finish_arm(2, watcher, Some(pin), Arc::default()));
     assert!(!released.load(Ordering::SeqCst));
     guard.act(CM_NOTIFY_ACTION_DEVICEQUERYREMOVE);

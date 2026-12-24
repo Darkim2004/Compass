@@ -1,5 +1,5 @@
 use super::*;
-use crate::scanner::watched::{UNREADABLE_FIRST_RETRY, UNREADABLE_LATER_RETRIES};
+use crate::scanner::watched::{dedupe_paths, UNREADABLE_FIRST_RETRY, UNREADABLE_LATER_RETRIES};
 use compass_core::condition::code;
 use compass_core::Condition;
 
@@ -278,4 +278,47 @@ fn watched_changes_wait_while_the_drive_may_be_going_away() {
     assert_eq!(scan, Some(Plan::Units(BTreeSet::from([key]))));
     scanner.rebuild(scan.unwrap(), Vec::new(), None).unwrap();
     assert_eq!(found("here.txt"), 0);
+}
+
+#[test]
+fn many_changed_files_are_told_apart_without_comparing_each_with_all() {
+    let root = PathBuf::from("/root");
+    let folder = root.join("folder");
+    let mut told: Vec<PathBuf> = (0..20_000)
+        .map(|n| root.join(format!("file-{n}")))
+        .collect();
+    let mut expected = told.clone();
+    expected.push(folder.clone());
+    told.insert(5_000, folder.join("inside.txt"));
+    told.insert(10_000, folder.clone());
+    told.push(folder.join("below/deeper.txt"));
+    told.push(told[0].clone());
+
+    let started = Instant::now();
+    let mut kept = dedupe_paths(&told, std::slice::from_ref(&root), &[]);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    kept.sort();
+    expected.sort();
+    assert_eq!(kept, expected);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_change_told_of_a_mount_below_the_root_is_not_read() {
+    let mounted = crate::platform::mounts_below(Path::new("/dev")).unwrap();
+    let mount = mounted.first().expect("a file system mounted below /dev");
+    let temp = TempDir::new();
+    let (mut scanner, shared) =
+        watched_scanner(vec!["/dev".into()], temp.0.join("data"), |_| false);
+    scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+    scanner.apply_watched(std::slice::from_ref(mount));
+    let request = SearchRequest {
+        kind: "any".into(),
+        ..SearchRequest::default()
+    };
+    let found = shared.read().unwrap().query(&request).unwrap().entries;
+    assert!(found.iter().any(|entry| entry.path == "/dev/null"));
+    assert!(!found
+        .iter()
+        .any(|entry| Path::new(&entry.path).starts_with(mount)));
 }
