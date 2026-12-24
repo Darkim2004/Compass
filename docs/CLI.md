@@ -1,7 +1,10 @@
 # Compass CLI reference
 
-Use `compass` in PowerShell, Command Prompt or scripts. See the
-[quick start](../README.md#quick-start) to install it.
+Use `compass` in a terminal or in scripts. See the
+[quick start](../README.md#quick-start) to install it on Windows, or
+[try it on Linux](INSTALLATION.md#linux-from-source-in-the-foreground). The
+options, the output and the exit codes are the same on both; where something
+differs on Linux, it is said there.
 
 [Search syntax](#searching) · [Examples](#examples) · [Options](#option-reference)
 · [Output and exit codes](#output-and-exit-codes) · [Index status](#checking-index-status)
@@ -18,8 +21,9 @@ is only needed when the query is one of the command words (`service`,
 `status`, `index`, `search`): `compass search status` looks for files named
 like "status" instead of showing the service status.
 
-**Quote patterns and comparisons in PowerShell**, for example `'*.pdf'` and
-`'>10MiB'`; otherwise the shell may interpret `*`, `>` or `<` itself.
+**Quote patterns and comparisons**, for example `'*.pdf'` and `'>10MiB'`
+(double quotes in Command Prompt); otherwise the shell may interpret `*`, `>`,
+`<` or `!` itself.
 
 ### How the query matches a name
 
@@ -176,14 +180,17 @@ only filters, e.g. `compass --type iso --size '>1GiB'`.
 - `--under DIR` (alias `--in`) keeps only entries inside `DIR` (at any
   depth). A relative path is resolved against the current directory, so
   `compass notes --under .` searches the current folder. A leading `~` is your
-  profile folder (`--under ~\Documents`); for a folder literally named `~`,
+  home folder (`--under ~\Documents`); for a folder literally named `~`,
   write `.\~`. A dot or a space at the end of a name is part of it, as on disk:
-  `C:\Work.` is not `C:\Work`. A folder with a name Windows reserves, such as
-  `nul`, cannot be given.
+  `C:\Work.` is not `C:\Work`. On Windows, a folder with a name the system
+  reserves, such as `nul`, cannot be given. On Linux the folder's name must be
+  given in its exact case, whatever `--case-sensitive` says.
 - `--path PATTERN` matches the **full path**. Without wildcards it is a
   substring test (`--path 'Projects\2026'`); with wildcards the pattern must
   match the whole path, and `*` does not cross a `\`, so use `**` for "any
   folders" (`--path 'C:\Work\**\draft*'`). `\` and `/` are interchangeable.
+  On Linux only `/` separates folders (`--path '/home/ada/**/draft*'`); a `\`
+  is part of a name, and in a pattern it is written `\\`.
 
 **Kind** — `--kind file` (default), `--kind dir` (or `folder`), or
 `--kind any`. Folders are **not** returned unless you ask for `dir` or `any`.
@@ -260,32 +267,39 @@ January" cannot be written as two `--modified` bounds; for a single day use
 timestamps yourself.
 
 The modified date of a file that a program keeps open while writing to it
-can lag, as its size does (see **Size** above).
+can lag, as its size does (see **Size** above). On Linux some file systems keep
+no creation date; it is then unknown.
 
-**Attributes** — `--attr LIST` (alias `--attributes`), a comma-separated list of Windows attributes.
-Prefix a name with `!` (or `-`) to require that the attribute is *not* set.
+**Attributes** — `--attr LIST` (alias `--attributes`), a comma-separated list
+of Windows attributes, each with a meaning on Linux too. Prefix a name with `!` (or `-`) to require that the attribute is *not* set.
 All listed conditions must hold.
 
-| Name (aliases) | Meaning |
-| --- | --- |
-| `hidden` (`h`) | hidden attribute set, **or** the name starts with a dot |
-| `system` (`s`) | system file |
-| `readonly` (`read-only`, `ro`) | read-only |
-| `archive` (`a`) | archive bit set |
-| `reparse` (`reparse-point`, `symlink`) | symbolic link, junction or other reparse point |
-| `directory` (`dir`) | is a folder |
+| Name (aliases) | On Windows | On Linux |
+| --- | --- | --- |
+| `hidden` (`h`) | hidden attribute set, **or** the name starts with a dot | the name starts with a dot |
+| `system` (`s`) | system file | never set |
+| `readonly` (`read-only`, `ro`) | read-only | nobody has write permission |
+| `archive` (`a`) | archive bit set | everything but folders and symbolic links |
+| `reparse` (`reparse-point`, `symlink`) | symbolic link, junction or other reparse point | symbolic link |
+| `directory` (`dir`) | is a folder | is a folder |
 
-Example: `--attr '!hidden,!system'` hides hidden and system entries.
+Example: `--attr '!hidden,!system'` hides hidden and system entries. On Linux a
+symbolic link counts as a file even when it leads to a folder, and what is in
+that folder is not listed below the link.
 
 **Case** — `--case-sensitive` (alias `--case`) makes the query, `--path`, `--under` and
 `--type` comparisons case-sensitive. Windows itself treats names
-case-insensitively, so this is rarely needed.
+case-insensitively, so this is rarely needed there. Linux does not:
+`Report.pdf` and `report.pdf` can be two files, and a search without this
+option finds both.
 
 **Unknown metadata never matches.** If Compass could not read a file's size or
 dates (for example while the index is still being enriched), that file is
 excluded by any size or date filter rather than treated as zero.
 
 ### Examples
+
+Paths are those of Windows; on Linux write them with `/`.
 
 ```powershell
 compass budget                                     # names containing "budget", best first
@@ -314,7 +328,7 @@ launcher), which the CLI never sets, so `--json` never shows it.
 | --- | --- | --- | --- |
 | `QUERY...` (positional) | `query` | text, wildcard pattern, or fuzzy text; several words are joined with single spaces | none (match every name) |
 | `--path PATTERN` | `path` | full-path substring or wildcard pattern | none |
-| `--under DIR` (alias `--in`) | `under` | directory path, absolute or relative; a leading `~` is your profile folder | none (all indexed roots) |
+| `--under DIR` (alias `--in`) | `under` | directory path, absolute or relative; a leading `~` is your home folder | none (all indexed roots) |
 | `--exact` | `exact` | flag; cannot be used with `--fuzzy` | off |
 | `--case-sensitive` (alias `--case`) | `case_sensitive` | flag | off (case-insensitive) |
 | `--fuzzy`, `--no-fuzzy` | `fuzzy` | flags; tolerate typos, or not. An explicit `--fuzzy` requires a query without wildcards | on for ranked plain text; off for a wildcard, `--exact`, no query or `--no-rank` |
@@ -379,7 +393,7 @@ mix with the paths.
 | `size` | size in bytes, or `null` if unknown (always `null` for folders) |
 | `created`, `modified` | Unix timestamps in seconds (UTC), or `null` if unknown |
 | `is_dir` | `true` for folders |
-| `attributes` | Windows attribute bits: 1 read-only, 2 hidden, 4 system, 16 directory, 32 archive, 1024 reparse point |
+| `attributes` | Windows attribute bits: 1 read-only, 2 hidden, 4 system, 16 directory, 32 archive, 1024 reparse point. On Linux they are set from the meanings above |
 | `complete` | `false` if the index might be missing files (still scanning, or an error is pending) |
 | `warnings` | the messages of `conditions`, human-readable, for scripts written before conditions existed |
 | `indexing` | `true` while the index is still changing on its own (a scan, loading the cache, catching up after a restart); an incomplete reply that is not indexing has a gap that asking again will not fill |
@@ -424,7 +438,7 @@ drive it is on:
 
 | Field | Meaning |
 | --- | --- |
-| `path` | the drive (`C:\`), the share, or the folder that is a link |
+| `path` | the drive (`C:\`), the share, or the folder that is a link; on Linux, the root as configured |
 | `state` | `ready`; `indexing` while its content is being read or checked; `unreadable` when the service cannot open the drive; `unsupported` when that is the one Google Drive creates, which Compass does not index; `missing` when a drive named in `config.json` is not connected; `unknown` for a state newer than this version of the CLI |
 | `complete` | whether the index covers everything on it |
 | `files`, `folders` | how many of each the index holds, including those not searchable yet while it is `indexing` |
@@ -441,7 +455,8 @@ than the CLI adds an `info` condition with the code `update.available`, whose
 message names the version and its release page. It never changes `complete`
 or the exit code, and a check that fails or takes longer says nothing. Set
 `COMPASS_NO_UPDATE_CHECK` (to anything) to skip it. The CLI does not install
-anything; the [launcher](LAUNCHER.md#updates) does.
+anything; the [launcher](LAUNCHER.md#updates) does. On Linux, which has no
+releases yet, nothing is checked.
 
 The index updates itself as files change. The installed service scans a drive
 once, when it is first started; after that it follows the drive's change
@@ -469,6 +484,10 @@ runs as the system, cannot tell that it is Google's and has the warning. Drives 
 drive without a change journal, such as an exFAT one, or everything in
 foreground mode) are rescanned at every start and every 15 minutes. If results ever look
 wrong, an administrator can force a fresh scan with `compass index rebuild`.
+
+On Linux there is no change journal: every start reads everything again, and
+the folders are watched while the host runs. The account that started the host
+can ask for a rebuild. `compass service` works on Windows only (exit code 2).
 
 ## Changes to search options
 

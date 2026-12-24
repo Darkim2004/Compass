@@ -885,10 +885,12 @@ tests` in each module, in `<module>/tests.rs`):
 foreground host on a private pipe and data directory, then drives the real CLI
 through search, fuzzy matching and filters, file creation, a directory rename,
 deletion, and reconciliation after the host was down while files changed.
+`scripts/smoke-test.sh` does the same on Linux
+([DEVELOPMENT.md](../DEVELOPMENT.md#the-smoke-test)).
 
 CI (`.github/workflows/ci.yml`) runs formatting on Ubuntu, Clippy with
-warnings denied, the tests and the smoke test on Windows, Clippy and the tests
-of every crate but the launcher on Ubuntu, and the page's checks. A pull request runs only the jobs its changed
+warnings denied, the tests and the smoke test on Windows, the same for every
+crate but the launcher on Ubuntu, and the page's checks. A pull request runs only the jobs its changed
 paths need, for the crates they touch and their dependents
 (`.github/ci/changes.mjs`), and smoke-tests debug binaries. A push to `main`
 runs everything and builds the setup program, smoke-tests its release

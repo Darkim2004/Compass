@@ -217,3 +217,74 @@ It builds the three programs in release mode and writes
 `target\release\bundle\nsis\Compass_<version>_x64-setup.exe` (Tauri's CLI
 downloads NSIS the first time). `-TargetDir <folder>` builds elsewhere, for
 example while a launcher runs from `target\release`.
+
+## Linux: from source, in the foreground
+
+Linux has no service, package or launcher yet
+([planned](https://github.com/Darkim2004/Compass/issues/46)). What works is a
+host you start in a terminal and the `compass` command. They need Linux 5.10 or
+later and, to build, a C compiler and Rust 1.89 or later (from
+[rustup](https://rustup.rs); a distribution's own may be older):
+
+```bash
+cargo build --release -p compass-service -p compass-cli
+target/release/compass-service --foreground   # Ctrl+C stops it
+```
+
+Then, in another terminal:
+
+```bash
+target/release/compass report
+```
+
+The host follows changes while it runs. Each start reads everything again, and
+until that ends results are incomplete (exit code 3).
+
+The index and the log (`logs/service.log`) are in `~/.local/share/compass`, or
+`$XDG_DATA_HOME/compass`. The configuration is
+`~/.config/compass/config.json`, or `$XDG_CONFIG_HOME/compass/config.json`; you
+create the folder and the file if you need them. The host's first line of output
+names both places. To remove Compass, stop the host and delete the two folders.
+
+**What is indexed.** Your home folder, hidden files included, without the cache
+folder (`~/.cache`), the trash, and whatever is mounted inside it, such as
+another disk or a network share. To choose, write `config.json` and restart the
+host:
+
+```json
+{
+  "roots": ["/home/ada", "/mnt/photos"],
+  "exclusions": ["/home/ada/.cache", "/home/ada/.local/share/Trash"]
+}
+```
+
+- `roots` takes the place of the home folder and of what is left out with it:
+  to keep both and add a disk, list the home, the disk and the two exclusions,
+  as above. Without `roots`, your `exclusions` are added to those two.
+- Write full paths: `~` is not expanded here.
+
+**Who can search it.** Only your own account; run `compass` without `sudo`. The
+host and the command meet on a socket in `$XDG_RUNTIME_DIR`, which your login
+session sets. Where it does not exist, as under `su`, in a cron job or in a
+container, set `COMPASS_SOCKET` to the same full path for both, in a folder only
+you can write to. A second host needs a `COMPASS_SOCKET` of its own, and a
+`COMPASS_DATA_DIR`: a folder for its index, log and `config.json` together.
+
+**The limit on watched folders.** Linux watches one folder at a time, and limits
+how many an account may watch, editors and desktop included. Compass takes at
+most 80% of that limit. If you have more folders, none of them is watched:
+changes are found by a scan every 15 minutes, results count as incomplete, and
+`compass status` shows `watch.unavailable` with the command that raises the
+limit.
+
+**Known limits.**
+
+- A folder the host cannot read makes every search exit with 3. `compass
+  status` names it; if it is meant to be unreadable, such as the storage of
+  rootless containers, exclude it.
+- If your home folder is reached through a symbolic link, search below it with
+  `--under ~/work` rather than `--under .`: the system gives the current folder
+  its real name, and the index has the one through the link.
+- Changes another computer makes on a network share are found by the scan every
+  15 minutes.
+- Files whose names are not valid Unicode are skipped.

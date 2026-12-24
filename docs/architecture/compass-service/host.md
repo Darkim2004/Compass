@@ -50,7 +50,14 @@ process exit.
 **`config.rs`** decides where data lives and what gets indexed.
 
 - `data_dir`: `%ProgramData%\Compass` for the service; in the foreground,
-  `COMPASS_DATA_DIR` or `.\.compass-dev`.
+  `COMPASS_DATA_DIR` or `.\.compass-dev`. On Linux the foreground host is what
+  a user runs, so without the variable it is `$XDG_DATA_HOME/compass`
+  (`~/.local/share/compass`).
+- `config_dir`, where `config.json` is: the data directory, but
+  `$XDG_CONFIG_HOME/compass` (`~/.config/compass`) for a Linux foreground host
+  without `COMPASS_DATA_DIR` (user decision 2026-12-24). The variable keeps
+  everything in one folder, so that a second host shares nothing with the first.
+  The host never creates the configuration folder.
 - `configured_settings` reads `config.json` (`roots`, `exclusions`,
   `create_journals`). `create_journals` is a boolean, true when the file or
   the key is missing: whether the service creates the change journal of an

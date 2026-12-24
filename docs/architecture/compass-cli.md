@@ -6,7 +6,7 @@ Clap parsing:
 | Command | Action |
 | --- | --- |
 | `compass service install [--no-start]\|start\|stop\|uninstall [--purge]` | `parse_service_command`, then `compass_service::manage_service`, printing any messages it returns (needs an administrator terminal). |
-| `compass status` | `Request::Status`; the `Status` itself is printed as pretty JSON (not the `Reply` that carries it), with `indexing` and `conditions` ([§5.1](../ARCHITECTURE.md#51-conditions)). Meanwhile `update_check.rs` reads the update feed (`compass_service::release::feed_url`, with `ureq` and the Windows certificate store) on a thread, for at most 2 s in all; a newer, non-pre-release version adds an `update.available` info condition (user decision, 2026-11-24: the CLI tells, the launcher installs). A failed or late check adds nothing, and `COMPASS_NO_UPDATE_CHECK` skips it. |
+| `compass status` | `Request::Status`; the `Status` itself is printed as pretty JSON (not the `Reply` that carries it), with `indexing` and `conditions` ([§5.1](../ARCHITECTURE.md#51-conditions)). Meanwhile `update_check.rs` reads the update feed (`compass_service::release::feed_url`, with `ureq` and the Windows certificate store) on a thread, for at most 2 s in all; a newer, non-pre-release version adds an `update.available` info condition (user decision, 2026-11-24: the CLI tells, the launcher installs). A failed or late check adds nothing, and `COMPASS_NO_UPDATE_CHECK` skips it. Outside Windows nothing is asked (`HAS_RELEASES`): the feed and its page are those of the Windows setup program. |
 | `compass index rebuild` | `Request::Rebuild` (the service checks for administrator rights); on `Ack`, one line saying the rebuild started. |
 | `compass search <query> …` | Search for a name that collides with a reserved word, such as `status`. |
 | anything else | A search. |
@@ -53,8 +53,10 @@ status usage error, and `compass search status report` searches.
 dots and spaces names end in, which are part of the names in the index (issue
 #245), so a path with such a name is put together here: the standard library
 gives only its start (a drive, a share, the current folder), and the names are
-appended as typed. Any other path is the standard library's, a device name
-(`nul`) included. A typed value is taken as it is, with no look at the disk to
+appended as typed. So is a path with `..` in it, which the standard library
+resolves on Windows only and no indexed path holds. It is resolved in the text:
+a walk never follows a link, so the folder a link leads to may not be indexed.
+Any other path is the standard library's, a device name (`nul`) included. A typed value is taken as it is, with no look at the disk to
 guess what was meant, as the launcher's `:in` does.
 
 Back to the overview: [ARCHITECTURE.md](../ARCHITECTURE.md)

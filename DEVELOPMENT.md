@@ -68,6 +68,7 @@ ui/                     the launcher's page (Vite, React, TypeScript, Tailwind)
 scripts/
   dev-env.ps1           select the optional workspace-local toolchain
   smoke-test.ps1        end-to-end test of a foreground host through the real CLI
+  smoke-test.sh         the same on Linux
   build-installer.ps1   build the setup program (NSIS) with the three programs
   setup-test.ps1        install, check and uninstall the setup (CI runner or VM only, §6)
   upgrade-test.ps1      upgrade the latest release with the setup (CI runner or VM only, §6)
@@ -133,7 +134,7 @@ rename counting as both of its paths.
 | `changes` | Ubuntu | always | the classifier's tests, then the selection (listed in the run's summary) |
 | `rustfmt` | Ubuntu | any crate is selected | `cargo fmt --all -- --check` |
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
-| `linux` | Ubuntu | any crate but `compass-ui` is selected | Clippy and `cargo test` on the selected crates except `compass-ui` |
+| `linux` | Ubuntu | any crate but `compass-ui` is selected | Clippy and `cargo test` on the selected crates except `compass-ui`; when the CLI or the service is selected, a debug build of both and `scripts/smoke-test.sh` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-index.ts`, `check-icons`, `check-artwork` |
 | `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
@@ -212,7 +213,9 @@ $env:COMPASS_PIPE_NAME = '\\.\pipe\Compass.Development'
 ```
 
 `COMPASS_EXCLUSIONS` (also `;`-separated) adds excluded subtrees. On Linux both
-are `:`-separated, and the default is the home folder. Logs go to
+are `:`-separated, and the default is the home folder; without
+`COMPASS_DATA_DIR` the data is in `~/.local/share/compass` there, and
+`config.json` in `~/.config/compass`. Logs go to
 `<data dir>\logs\service.log` (written by `compass-log`) and are mirrored to
 the terminal. The data
 directory is always excluded from indexing.
@@ -668,6 +671,13 @@ search, fuzzy matching, filters, file creation, a directory rename, deletion,
 and reconciliation after the host was down while files changed. It cleans up
 the process and leaves its fixture and logs under `.tools\smoke-*` for
 inspection. It needs local named-pipe access, which some sandboxes block.
+
+`scripts/smoke-test.sh [folder of the binaries]` does the same on Linux, and
+adds what differs there: the default scope, `--under ..`, a rebuild, a folder
+that cannot be read, the exit code of each step, and the end on Ctrl+C. The host
+has a home folder, a data folder and a socket of its own, so your own host and
+files are not touched. The fixture is deleted; a failed step is printed with the
+host's output.
 
 ## 6. Testing the installed service
 
