@@ -1,6 +1,9 @@
 use super::security::verify_server_owner;
 use super::{pipe_name_from_env, wide, PIPE_NAME};
-use crate::protocol::{read_reply_frames, write_request, NoReply, Refused};
+use crate::exchange::{
+    converse, not_replying, timed_out, Limit, CONNECT_PATIENCE, DEFAULT_REPLY_TIMEOUT,
+};
+use crate::protocol::Refused;
 use crate::{Reply, Request};
 use anyhow::{Context, Result};
 use std::io::{self, Read, Write};
@@ -22,45 +25,6 @@ use windows_sys::Win32::System::IO::{
     CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED,
 };
 
-const CLIENT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-
-pub(crate) const DEFAULT_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
-
-#[derive(Clone, Copy, Debug)]
-enum Limit {
-    Idle(Duration),
-    Total { at: Instant, after: Duration },
-}
-
-impl Limit {
-    fn total(after: Duration) -> Self {
-        Limit::Total {
-            at: Instant::now() + after,
-            after,
-        }
-    }
-
-    fn wait_ms(self) -> u32 {
-        let wait = match self {
-            Limit::Idle(idle) => idle,
-            Limit::Total { at, .. } => at.saturating_duration_since(Instant::now()),
-        };
-        // INFINITE is u32::MAX; stay below it.
-        u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1)
-    }
-
-    fn named(self) -> Duration {
-        match self {
-            Limit::Idle(idle) => idle,
-            Limit::Total { after, .. } => after,
-        }
-    }
-
-    fn expired(self) -> bool {
-        matches!(self, Limit::Total { at, .. } if Instant::now() >= at)
-    }
-}
-
 pub(crate) fn request(request: Request) -> Result<Reply> {
     request_on(&pipe_name_from_env(), request)
 }
@@ -81,10 +45,10 @@ pub(super) fn request_on_with_timeout(
     exchange(pipe_name, request, Limit::total(timeout))
 }
 
-fn exchange(pipe_name: &str, request: Request, limit: Limit) -> Result<Reply> {
+pub(super) fn exchange(pipe_name: &str, request: Request, limit: Limit) -> Result<Reply> {
     let busy_until = match limit {
-        Limit::Idle(_) => Instant::now() + CLIENT_BUSY_TIMEOUT,
-        Limit::Total { at, .. } => at.min(Instant::now() + CLIENT_BUSY_TIMEOUT),
+        Limit::Idle(_) => Instant::now() + CONNECT_PATIENCE,
+        Limit::Total { at, .. } => at.min(Instant::now() + CONNECT_PATIENCE),
     };
     let file = match open_pipe(pipe_name, FILE_FLAG_OVERLAPPED, busy_until) {
         Err(error) if limit.expired() => return Err(not_replying(error, limit, true)),
@@ -97,38 +61,14 @@ fn exchange(pipe_name: &str, request: Request, limit: Limit) -> Result<Reply> {
     )
     .context(Refused)?;
     let mut stream = TimedPipe::new(file.into(), limit)?;
-    write_request(&mut stream, &request).map_err(|error| not_replying(error, limit, false))?;
-    let reply =
-        read_reply_frames(&mut stream).map_err(|error| not_replying(error, limit, false))?;
-    if limit.expired() {
-        return Err(not_replying(
-            anyhow::anyhow!("the reply was complete only after the deadline"),
-            limit,
-            true,
-        ));
-    }
-    Ok(reply)
-}
-
-fn not_replying(error: anyhow::Error, limit: Limit, timed_out: bool) -> anyhow::Error {
-    let timed_out = timed_out
-        || error.chain().any(|cause| {
-            cause
-                .downcast_ref::<io::Error>()
-                .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
-        });
-    if timed_out {
-        error.context(NoReply(limit.named()))
-    } else {
-        error
-    }
+    converse(&mut stream, &request, limit)
 }
 
 pub(super) fn open_pipe_client(pipe_name: &str) -> Result<std::fs::File> {
-    open_pipe(pipe_name, 0, Instant::now() + CLIENT_BUSY_TIMEOUT)
+    open_pipe(pipe_name, 0, Instant::now() + CONNECT_PATIENCE)
 }
 
-fn open_pipe(pipe_name: &str, flags: u32, deadline: Instant) -> Result<std::fs::File> {
+pub(super) fn open_pipe(pipe_name: &str, flags: u32, deadline: Instant) -> Result<std::fs::File> {
     let name = wide(pipe_name);
     loop {
         let raw = unsafe {
@@ -162,14 +102,14 @@ pub(crate) fn connect_wakeup_pipe(pipe_name: &str) -> Result<()> {
     open_pipe_client(pipe_name).map(drop)
 }
 
-struct TimedPipe {
+pub(crate) struct TimedPipe {
     pipe: OwnedHandle,
     event: OwnedHandle,
-    limit: Limit,
+    pub(super) limit: Limit,
 }
 
 impl TimedPipe {
-    fn new(pipe: OwnedHandle, limit: Limit) -> io::Result<Self> {
+    pub(super) fn new(pipe: OwnedHandle, limit: Limit) -> io::Result<Self> {
         let event = unsafe { CreateEventW(null(), 1, 0, null()) };
         if event.is_null() {
             return Err(io::Error::last_os_error());
@@ -208,7 +148,7 @@ impl TimedPipe {
         }
         let mut transferred = 0;
         let done = unsafe {
-            GetOverlappedResultEx(pipe, &overlapped, &mut transferred, self.limit.wait_ms(), 0)
+            GetOverlappedResultEx(pipe, &overlapped, &mut transferred, wait_ms(self.limit), 0)
         };
         if done != 0 {
             return Ok(transferred as usize);
@@ -230,11 +170,9 @@ impl TimedPipe {
     }
 }
 
-fn timed_out() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::TimedOut,
-        "no progress on the service pipe in time",
-    )
+fn wait_ms(limit: Limit) -> u32 {
+    // INFINITE is u32::MAX; stay below it.
+    u32::try_from(limit.remaining().as_millis()).unwrap_or(u32::MAX - 1)
 }
 
 fn finished_with(error: u32, read: bool) -> io::Result<usize> {

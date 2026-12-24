@@ -1,48 +1,82 @@
-use super::client::connect_wakeup_pipe;
-use super::server::pipe_server;
-use crate::state::State;
+use super::client::{self, connect_wakeup_pipe, open_pipe, TimedPipe};
+use super::server::Listener;
+use super::wide;
+use crate::exchange::Limit;
 use crate::test_support::{rename_with_retry, unique, TempDir};
+use crate::{Reply, Request};
 use anyhow::Result;
-use compass_core::Entry;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, RwLock};
+use std::fs::File;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
+use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_WAIT,
+};
 
-pub(super) fn test_pipe_name() -> String {
-    format!(r"\\.\pipe\{}", unique("Compass.Test"))
-}
+pub(crate) struct TestAddress(String);
 
-pub(super) fn start_test_server(
-    entries: Vec<Entry>,
-) -> (String, Arc<AtomicBool>, thread::JoinHandle<Result<()>>) {
-    let name = test_pipe_name();
-    let shared = Arc::new(RwLock::new(State::new(entries)));
-    let (scan_tx, scan_rx) = mpsc::channel();
-    let stop = Arc::new(AtomicBool::new(false));
-    let server = {
-        let (stop, name) = (Arc::clone(&stop), name.clone());
-        thread::spawn(move || {
-            let _scan_rx = scan_rx;
-            pipe_server(shared, scan_tx, stop, name)
-        })
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while connect_wakeup_pipe(&name).is_err() {
-        assert!(Instant::now() < deadline, "pipe never became available");
-        thread::sleep(Duration::from_millis(10));
+impl TestAddress {
+    pub(crate) fn new() -> Self {
+        Self(format!(r"\\.\pipe\{}", unique("Compass.Test")))
     }
-    (name, stop, server)
+
+    pub(crate) fn name(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn listener(&self) -> Listener {
+        Listener {
+            pipe_name: self.0.clone(),
+        }
+    }
+
+    pub(crate) fn touch(&self) -> Result<()> {
+        connect_wakeup_pipe(&self.0)
+    }
+
+    pub(crate) fn exchange(&self, request: Request, limit: Limit) -> Result<Reply> {
+        client::exchange(&self.0, request, limit)
+    }
+
+    pub(crate) fn connect(&self, limit: Limit) -> TimedPipe {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let pipe = open_pipe(&self.0, FILE_FLAG_OVERLAPPED, deadline).unwrap();
+        TimedPipe::new(pipe.into(), limit).unwrap()
+    }
+
+    pub(crate) fn serve_one(&self, handle: impl FnOnce(File) + Send + 'static) {
+        let name = wide(&self.0);
+        // SAFETY: `name` is null-terminated and outlives the call, and no attributes are passed.
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                65536,
+                65536,
+                0,
+                null(),
+            )
+        };
+        let error = std::io::Error::last_os_error();
+        assert_ne!(pipe, INVALID_HANDLE_VALUE, "{error}");
+        // SAFETY: `pipe` was just created and has no other owner.
+        let pipe = unsafe { File::from_raw_handle(pipe as RawHandle) };
+        thread::spawn(move || {
+            // SAFETY: `pipe` is open, and without an OVERLAPPED the call ends before it returns.
+            unsafe { ConnectNamedPipe(pipe.as_raw_handle() as HANDLE, null_mut()) };
+            handle(pipe);
+        });
+    }
 }
 
-pub(super) fn stop_test_server(
-    name: &str,
-    stop: &AtomicBool,
-    server: thread::JoinHandle<Result<()>>,
-) {
-    stop.store(true, Ordering::SeqCst);
-    let _ = connect_wakeup_pipe(name);
-    server.join().unwrap().unwrap();
+pub(crate) fn limit_to(stream: &mut TimedPipe, limit: Limit) {
+    stream.limit = limit;
 }
 
 #[test]

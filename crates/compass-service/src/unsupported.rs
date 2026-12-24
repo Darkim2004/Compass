@@ -28,20 +28,25 @@ pub(super) fn run_foreground() -> Result<()> {
 pub(super) fn run_service() -> Result<()> {
     Err(unsupported())
 }
-pub(super) fn listener_name(_foreground: bool) -> String {
-    String::new()
-}
-pub(super) fn serve(_: SharedState, _: ScanSignal, _: Arc<AtomicBool>, _: String) -> Result<()> {
-    Err(unsupported())
-}
-pub(super) fn wake_listener(_: &str) -> Result<()> {
-    Err(unsupported())
-}
 pub(super) fn protect_data_directory(_: &Path) -> Result<()> {
     Err(unsupported())
 }
 pub(super) fn final_path(_: &Path) -> Option<String> {
     None
+}
+
+pub(super) struct Listener;
+
+impl Listener {
+    pub(super) fn open(_foreground: bool) -> Result<Self> {
+        Err(unsupported())
+    }
+
+    pub(super) fn serve(&self, _: SharedState, _: ScanSignal, _: &AtomicBool) -> Result<()> {
+        Err(unsupported())
+    }
+
+    pub(super) fn wake(&self) {}
 }
 
 pub(super) struct Pin;

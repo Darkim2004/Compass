@@ -5,6 +5,8 @@ mod changes;
 mod config;
 mod delta;
 mod drives;
+#[cfg_attr(not(windows), allow(dead_code))] // Only the pipe has a client so far.
+mod exchange;
 #[cfg_attr(not(windows), allow(dead_code))] // Nothing starts the host outside Windows yet.
 mod host;
 mod journal;
@@ -22,6 +24,8 @@ mod root_cell;
 mod scanner;
 mod scope;
 mod seed;
+#[cfg_attr(not(windows), allow(dead_code))] // Only the pipe has a server so far.
+mod serving;
 mod state;
 #[cfg(test)]
 mod test_support;
