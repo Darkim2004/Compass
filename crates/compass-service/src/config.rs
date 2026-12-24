@@ -1,9 +1,23 @@
+#[cfg(not(windows))]
+use super::scope::path_is_under;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(not(windows))]
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+const PATH_LIST_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
 fn absolute(path: PathBuf) -> PathBuf {
-    std::path::absolute(&path).unwrap_or(path)
+    #[cfg(windows)]
+    {
+        std::path::absolute(&path).unwrap_or(path)
+    }
+    // It keeps `..` elsewhere, where a link may stand before it.
+    #[cfg(not(windows))]
+    {
+        compass_windows::lexical_absolute(&path)
+    }
 }
 
 pub(super) fn data_dir(foreground: bool) -> Result<PathBuf> {
@@ -95,23 +109,62 @@ fn load_config(dir: &Path, foreground: bool) -> Result<ServiceConfig> {
 
 fn split_paths(value: &str) -> Vec<PathBuf> {
     value
-        .split(';')
+        .split(PATH_LIST_SEPARATOR)
         .filter(|part| !part.trim().is_empty())
         .map(PathBuf::from)
         .collect()
 }
 
 fn resolve_scopes(config: ServiceConfig, foreground: bool) -> Result<(Roots, Vec<PathBuf>)> {
+    let mut exclusions = config.exclusions;
     let roots = if !config.roots.is_empty() {
         Roots::Listed(config.roots)
     } else if foreground {
-        Roots::Listed(vec![
-            std::env::current_dir().context("get current directory for foreground scan")?
-        ])
+        let (root, left_out) = foreground_scope()?;
+        exclusions.extend(left_out);
+        Roots::Listed(vec![root])
     } else {
         Roots::FixedDrives
     };
-    Ok((roots, config.exclusions))
+    Ok((roots, exclusions))
+}
+
+#[cfg(windows)]
+fn foreground_scope() -> Result<(PathBuf, Vec<PathBuf>)> {
+    let root = std::env::current_dir().context("get current directory for foreground scan")?;
+    Ok((root, Vec::new()))
+}
+
+#[cfg(not(windows))]
+fn foreground_scope() -> Result<(PathBuf, Vec<PathBuf>)> {
+    home_scope(std::env::home_dir(), |name| std::env::var_os(name))
+}
+
+#[cfg(not(windows))]
+fn home_scope(
+    home: Option<PathBuf>,
+    variable: impl Fn(&str) -> Option<OsString>,
+) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let home = home
+        .filter(|home| home.is_absolute())
+        .map(absolute)
+        .ok_or_else(|| {
+            anyhow!("the home folder is not known: set HOME, or list the folders to index")
+        })?;
+    let folder = |name: &str, default: &str| {
+        variable(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map_or_else(|| home.join(default), absolute)
+    };
+    let left_out = [
+        folder("XDG_CACHE_HOME", ".cache"),
+        folder("XDG_DATA_HOME", ".local/share").join("Trash"),
+    ]
+    .into_iter()
+    .filter(|path| !path_is_under(&home, path))
+    .collect();
+    Ok((home, left_out))
 }
 
 #[cfg(test)]

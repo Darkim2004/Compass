@@ -194,3 +194,32 @@ fn a_unit_sees_the_exclusions_inside_its_roots_and_those_holding_them() {
         [&exclusions[0], &exclusions[1]]
     );
 }
+
+#[cfg(not(windows))]
+#[test]
+fn what_is_mounted_below_a_root_is_left_out_unless_it_is_a_root_itself() {
+    let mounted = mounts_below(Path::new("/dev")).unwrap();
+    let mount = mounted.first().expect("a file system mounted below /dev");
+    let units = units_of(&["/dev".into(), mount.clone()]);
+    let cancel = AtomicBool::new(false);
+    let whole = Scope {
+        roots: &[],
+        exclusions: &[],
+        cancel: &cancel,
+    };
+    let inside = mount.join("x");
+    let admits = |unit: &Unit, units: &[Unit], path: &Path| {
+        let own = UnitScope::as_mounted(unit, units, &whole).unwrap();
+        own.scope().contains(path)
+    };
+
+    assert!(admits(&units[0], &units[..1], Path::new("/dev/null")));
+    assert!(!admits(&units[0], &units[..1], &inside));
+    assert!(admits(&units[1], &units, &inside), "listed on its own");
+    let own = UnitScope::as_mounted(&units[0], &units[..1], &whole).unwrap();
+    let rows = own.scope().walk(&units[0].roots).unwrap().entries;
+    assert!(rows.iter().any(|row| row.path == "/dev/null"));
+    assert!(!rows
+        .iter()
+        .any(|row| path_is_under(Path::new(&row.path), mount)));
+}

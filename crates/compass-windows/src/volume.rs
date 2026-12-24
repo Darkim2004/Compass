@@ -45,7 +45,7 @@ pub fn logical_drives() -> Result<Vec<Drive>> {
     }
     #[cfg(not(windows))]
     {
-        anyhow::bail!("drive letters are available only on Windows")
+        Ok(Vec::new())
     }
 }
 

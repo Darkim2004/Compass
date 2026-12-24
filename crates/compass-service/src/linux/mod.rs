@@ -1,5 +1,6 @@
 mod client;
 mod endpoint;
+mod mounts;
 mod server;
 mod stream;
 #[cfg(test)]
@@ -7,6 +8,7 @@ pub(crate) mod test_support;
 
 pub(crate) use crate::host::run_foreground;
 pub(crate) use client::{request, request_with_timeout};
+pub(super) use mounts::mounts_below;
 pub(crate) use server::Listener;
 
 use crate::root_cell::{RootCell, Unguarded};

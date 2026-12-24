@@ -145,7 +145,10 @@ pub(super) fn scan_units(
     } else {
         for unit in rebuild.scan {
             if (rebuild.admitted)(unit) {
-                seed_portable(&UnitScope::of(unit, &indexed, scope).scope(), &mut seed);
+                match UnitScope::as_mounted(unit, &indexed, scope) {
+                    Ok(own) => seed_portable(&own.scope(), &mut seed),
+                    Err(err) => seed_failed(&err, &mut seed),
+                }
             } else {
                 seed.skipped.insert(unit.key.clone());
             }
@@ -1165,8 +1168,11 @@ fn publish_partial_volume<T>(
 }
 
 fn seed_portable(scope: &Scope, seed: &mut Seed) {
-    let mut index = write_index(&seed.index);
-    match scope.walk_into(|entry| index.insert(entry)) {
+    let walked = {
+        let mut index = write_index(&seed.index);
+        scope.walk_into(|entry| index.insert(entry))
+    };
+    match walked {
         Ok(result) => {
             for warning in result.warnings {
                 if warning.code == code::SCAN_ACCESS_DENIED && warning.path.is_some() {
@@ -1178,14 +1184,16 @@ fn seed_portable(scope: &Scope, seed: &mut Seed) {
             }
             seed.conditions.extend(result.notices);
         }
-        Err(err) => {
-            seed.conditions.push(Condition::warning(
-                code::SCAN_FAILED,
-                format!("scan failed: {err:#}"),
-            ));
-            seed.incomplete = true;
-        }
+        Err(err) => seed_failed(&err, seed),
     }
+}
+
+fn seed_failed(err: &anyhow::Error, seed: &mut Seed) {
+    seed.conditions.push(Condition::warning(
+        code::SCAN_FAILED,
+        format!("scan failed: {err:#}"),
+    ));
+    seed.incomplete = true;
 }
 
 #[cfg(test)]

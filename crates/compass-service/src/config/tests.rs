@@ -25,3 +25,84 @@ fn relative_configured_paths_become_absolute() {
     assert!(resolved.is_absolute());
     assert_eq!(resolved, std::env::current_dir().unwrap().join("data"));
 }
+
+#[test]
+fn a_list_of_paths_is_split_at_the_systems_separator() {
+    let (list, expected) = if cfg!(windows) {
+        (r"C:\a b; ;D:\c:x", [r"C:\a b", r"D:\c:x"])
+    } else {
+        ("/a b: :/c;x", ["/a b", "/c;x"])
+    };
+    assert_eq!(split_paths(list), expected.map(PathBuf::from));
+}
+
+#[cfg(not(windows))]
+mod home {
+    use super::*;
+
+    fn scope(home: &str, variables: &[(&str, &str)]) -> (PathBuf, Vec<PathBuf>) {
+        home_scope(Some(home.into()), |name| {
+            variables
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, value)| value.into())
+        })
+        .unwrap()
+    }
+
+    fn left_out(home: &str, variables: &[(&str, &str)]) -> Vec<PathBuf> {
+        scope(home, variables).1
+    }
+
+    fn paths<const N: usize>(paths: [&str; N]) -> Vec<PathBuf> {
+        paths.map(PathBuf::from).to_vec()
+    }
+
+    #[test]
+    fn the_home_folder_is_indexed_without_its_cache_and_trash() {
+        assert_eq!(
+            scope("/home/ada/", &[]),
+            (
+                PathBuf::from("/home/ada"),
+                paths(["/home/ada/.cache", "/home/ada/.local/share/Trash"])
+            )
+        );
+        assert_eq!(
+            left_out(
+                "/home/ada",
+                &[
+                    ("XDG_CACHE_HOME", "/var/ada/cache"),
+                    ("XDG_DATA_HOME", "/home/ada/data")
+                ]
+            ),
+            paths(["/var/ada/cache", "/home/ada/data/Trash"])
+        );
+    }
+
+    #[test]
+    fn a_folder_variable_that_is_relative_or_holds_the_home_is_not_trusted() {
+        let trash = "/home/ada/.local/share/Trash";
+        assert_eq!(
+            left_out("/home/ada", &[("XDG_CACHE_HOME", "cache")]),
+            paths(["/home/ada/.cache", trash])
+        );
+        for whole in ["/home/ada", "/home", "/", "/home/ada/x/.."] {
+            assert_eq!(
+                left_out("/home/ada", &[("XDG_CACHE_HOME", whole)]),
+                paths([trash]),
+                "{whole}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_home_that_is_not_known_is_a_configuration_error() {
+        assert!(home_scope(None, |_| None).is_err());
+        assert!(home_scope(Some("ada".into()), |_| None).is_err());
+    }
+
+    #[test]
+    fn parent_folders_are_resolved_as_the_walk_resolves_them() {
+        assert_eq!(absolute("/a/b/../c/".into()), PathBuf::from("/a/c"));
+    }
+}
