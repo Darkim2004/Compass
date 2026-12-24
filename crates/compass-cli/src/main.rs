@@ -9,12 +9,18 @@ use std::path::{Component, Path, PathBuf};
 
 mod update_check;
 
+const MANAGEMENT_HELP: &str = if cfg!(windows) {
+    "Management (administrator terminal): compass service install [--no-start] | start | stop | uninstall [--purge]\n"
+} else {
+    ""
+};
+
 #[derive(Parser, Debug)]
 #[command(
     name = "compass",
     version,
-    about = "Fast indexed file search for Windows",
-    after_help = "Management (administrator terminal): compass service install [--no-start] | start | stop | uninstall [--purge]\nStatus: compass status\nRebuild: compass index rebuild\nUse compass search <query> to search for a reserved command name.\nQuote wildcard patterns and comparisons in PowerShell."
+    about = "Fast indexed file search",
+    after_help = format!("{MANAGEMENT_HELP}Status: compass status\nRebuild: compass index rebuild\nUse compass search <query> to search for a reserved command name.\nQuote wildcard patterns and comparisons in your shell.")
 )]
 struct Args {
     #[arg(
@@ -26,7 +32,7 @@ struct Args {
     #[arg(
         long,
         visible_alias = "in",
-        help = "Only entries inside this folder; `~` is your profile folder"
+        help = "Only entries inside this folder; `~` is your home folder"
     )]
     under: Option<String>,
     #[arg(long, conflicts_with = "fuzzy")]
@@ -73,7 +79,12 @@ struct Args {
         help = "file, dir (or folder), any, or a category of files: app, image, video, audio, document, archive, code"
     )]
     kind: Kind,
-    #[arg(long = "attr", visible_alias = "attributes", value_delimiter = ',')]
+    #[arg(
+        long = "attr",
+        visible_alias = "attributes",
+        value_delimiter = ',',
+        help = "hidden, system, readonly, archive, reparse, directory, comma-separated; `'!name'` for entries without it"
+    )]
     attributes: Vec<String>,
     #[arg(long)]
     limit: Option<usize>,
@@ -242,11 +253,12 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
 fn absolute_folder(typed: &str) -> io::Result<PathBuf> {
     let read = std::path::absolute(typed)?;
     let path = Path::new(typed);
-    let is_shortened = |part| match part {
+    let is_misread = |part| match part {
         Component::Normal(name) => name.to_string_lossy().ends_with(['.', ' ']),
+        Component::ParentDir => true,
         _ => false,
     };
-    if read.as_os_str() == typed || !path.components().any(is_shortened) {
+    if !path.components().any(is_misread) {
         return Ok(read);
     }
     let is_start = |part: &Component| matches!(part, Component::Prefix(_) | Component::RootDir);
