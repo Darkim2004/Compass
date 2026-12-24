@@ -79,11 +79,14 @@ pub(crate) fn entry(path: &str) -> Entry {
 }
 
 pub(crate) fn unique(prefix: &str) -> String {
+    static MADE: AtomicUsize = AtomicUsize::new(0);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("{prefix}-{}-{nonce}", std::process::id())
+    // Two tests can ask at the same instant.
+    let made = MADE.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{}-{nonce}-{made}", std::process::id())
 }
 
 pub(crate) struct TempDir(pub(crate) PathBuf);
