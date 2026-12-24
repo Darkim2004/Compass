@@ -1,0 +1,35 @@
+[Unit]
+Description=Compass file index
+Documentation=https://github.com/Darkim2004/Compass/blob/main/docs/INSTALLATION.md
+After=local-fs.target
+
+[Service]
+Type=notify
+ExecStart=compass-service
+Restart=on-failure
+# Its members may search every indexed name.
+Group=compass
+UMask=0077
+StateDirectory=compass
+StateDirectoryMode=0700
+RuntimeDirectory=compass
+ConfigurationDirectory=compass
+
+# It reads the names in every folder and writes only to its own.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+DevicePolicy=closed
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

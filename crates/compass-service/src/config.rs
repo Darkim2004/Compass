@@ -33,16 +33,26 @@ pub(super) fn data_dir(foreground: bool) -> Result<PathBuf> {
     if foreground {
         return foreground_dir(DATA_HOME);
     }
+    service_dir("/var/lib/compass")
+}
+
+#[cfg(windows)]
+fn service_dir(_: &str) -> Result<PathBuf> {
     let program_data = std::env::var_os("ProgramData")
         .ok_or_else(|| anyhow!("ProgramData environment variable is unavailable"))?;
     Ok(PathBuf::from(program_data).join("Compass"))
+}
+
+#[cfg(not(windows))]
+fn service_dir(on_linux: &str) -> Result<PathBuf> {
+    Ok(on_linux.into())
 }
 
 pub(super) fn config_dir(foreground: bool) -> Result<PathBuf> {
     if foreground {
         return foreground_dir(CONFIG_HOME);
     }
-    data_dir(false)
+    service_dir("/etc/compass")
 }
 
 #[cfg(windows)]
@@ -178,9 +188,43 @@ fn resolve_scopes(config: ServiceConfig, foreground: bool) -> Result<(Roots, Vec
         exclusions.extend(left_out);
         Roots::Listed(vec![root])
     } else {
+        exclusions.extend(left_out_of_the_disks());
         Roots::FixedDrives
     };
     Ok((roots, exclusions))
+}
+
+#[cfg(windows)]
+fn left_out_of_the_disks() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+fn left_out_of_the_disks() -> Vec<PathBuf> {
+    // As the index has them: on some systems /home is a link.
+    let real = |folder: &str| std::fs::canonicalize(folder).ok();
+    let homes = real("/home").and_then(|homes| std::fs::read_dir(homes).ok());
+    let homes = homes
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|home| home.path());
+    caches_and_snapshots(homes.chain(real("/root")))
+}
+
+#[cfg(not(windows))]
+fn caches_and_snapshots(homes: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let of_home = |home: PathBuf| {
+        [
+            home.join(CACHE_HOME.1),
+            home.join(DATA_HOME.1).join("Trash"),
+        ]
+    };
+    ["/var/cache", "/timeshift"]
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(homes.flat_map(of_home))
+        .collect()
 }
 
 #[cfg(windows)]

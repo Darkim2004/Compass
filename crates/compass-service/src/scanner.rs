@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 mod drives;
 mod journals;
+mod mounts;
 mod plan;
 mod start;
 mod watched;

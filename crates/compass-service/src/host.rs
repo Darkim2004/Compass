@@ -20,14 +20,24 @@ pub(super) enum HostProgress {
     Stopping(u32),
 }
 
+const EVERY_DISK: &str = if cfg!(windows) {
+    "every fixed drive, as drives come and go"
+} else {
+    "every disk of this computer, as disks come and go"
+};
+
 pub(crate) fn run_foreground() -> Result<()> {
+    run_until_signalled(true, &|_| {})
+}
+
+pub(crate) fn run_until_signalled(foreground: bool, report: &dyn Fn(HostProgress)) -> Result<()> {
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let tx = stop_tx.clone();
     ctrlc::set_handler(move || {
         let _ = tx.send(());
     })
-    .context("register foreground Ctrl+C handler")?;
-    run_host(stop_tx, stop_rx, true, &|_| {})
+    .context("register the stop signals' handler")?;
+    run_host(stop_tx, stop_rx, foreground, report)
 }
 
 pub(super) fn run_host(
@@ -83,16 +93,18 @@ fn host(
     }
     let listed = match &roots {
         Roots::Listed(roots) => display_paths(roots),
-        Roots::FixedDrives => "every fixed drive, as drives come and go".into(),
+        Roots::FixedDrives => EVERY_DISK.into(),
+    };
+    let ntfs_enabled = cfg!(windows) && !foreground;
+    let journals = match (ntfs_enabled, create_journals) {
+        _ if cfg!(not(windows)) => "",
+        (false, _) => "; missing change journals not created (foreground)",
+        (true, true) => "; missing change journals created",
+        (true, false) => "; missing change journals not created (create_journals is false)",
     };
     log::info(&format!(
-        "roots: {listed}; exclusions: {}; missing change journals {}",
-        display_paths(&exclusions),
-        match (foreground, create_journals) {
-            (true, _) => "not created (foreground)",
-            (false, true) => "created",
-            (false, false) => "not created (create_journals is false)",
-        }
+        "roots: {listed}; exclusions: {}{journals}",
+        display_paths(&exclusions)
     ));
     let stop = Arc::new(AtomicBool::new(false));
     let listener = Arc::new(Listener::open(foreground).context(HostFailure::Pipe)?);
@@ -103,7 +115,7 @@ fn host(
         roots,
         exclusions,
         dir.clone(),
-        !foreground,
+        ntfs_enabled,
         create_journals,
         Arc::clone(&stop),
     )?;

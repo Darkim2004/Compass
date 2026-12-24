@@ -37,6 +37,7 @@ const NAMED_ANEW: ReadFlags = ReadFlags::CREATE
 #[derive(Default)]
 pub(crate) struct WatchLimits {
     exclusions: Vec<(PathBuf, Vec<PathBuf>)>,
+    every_exclusion: Vec<PathBuf>,
     budget: Arc<Budget>,
     stop: Arc<AtomicBool>,
 }
@@ -50,6 +51,7 @@ impl WatchLimits {
         };
         Self {
             exclusions: units.iter().flat_map(of).collect(),
+            every_exclusion: exclusions.to_vec(),
             budget: Arc::default(),
             stop: Arc::clone(stop),
         }
@@ -59,8 +61,8 @@ impl WatchLimits {
         self.exclusions
             .iter()
             .find(|(path, _)| path == root)
-            .map(|(_, exclusions)| exclusions.clone())
-            .unwrap_or_default()
+            .map_or(&self.every_exclusion, |(_, exclusions)| exclusions)
+            .clone()
     }
 }
 

@@ -202,8 +202,9 @@ pub(super) fn plan_start(
         }
         let found = (probe.found)(&unit.volume);
         let resumable = match &saved {
-            _ if !ntfs_enabled => Err("the foreground host does not resume"),
-            _ if !unit.is_drive() => Err("it is not followed through a change journal"),
+            _ if !ntfs_enabled || !unit.is_drive() => {
+                Err("it is not followed through a change journal")
+            }
             None => Err("nothing was saved that a start can carry on from"),
             _ if !here.contains(&unit.key) => {
                 Err("its volume could not be told to be the one saved")

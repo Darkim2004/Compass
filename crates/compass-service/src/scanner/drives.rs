@@ -261,7 +261,12 @@ impl Scanner {
         self.watches.sync(&targets, &self.shared);
     }
 
-    fn unit_departs(&mut self, unit: &Unit, before: &[Unit], journals: &mut Vec<VolumeJournal>) {
+    pub(super) fn unit_departs(
+        &mut self,
+        unit: &Unit,
+        before: &[Unit],
+        journals: &mut Vec<VolumeJournal>,
+    ) {
         let key = unit.key.clone();
         self.units.retain(|known| known.key != key);
         self.coverage.roots.retain(|root| !unit.contains(root));

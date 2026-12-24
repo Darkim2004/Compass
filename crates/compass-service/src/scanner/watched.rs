@@ -78,48 +78,16 @@ impl Scanner {
         }
         let mut unsettled = Vec::new();
         for (unit, paths) in by_unit.into_values() {
-            let whole = self.coverage.scope();
-            let own = match UnitScope::as_mounted(&unit, &self.units, &whole) {
-                Ok(own) => own,
-                Err(error) => {
-                    warn_unmapped(&unit, &error);
-                    continue;
-                }
-            };
-            let scope = own.scope();
-            let still_readable = || self.readable(&unit);
-            if !still_readable() {
-                continue;
-            }
             log::info(&format!(
                 "reading again {} paths of {} that could not be read",
                 paths.len(),
                 unit.volume.display()
             ));
-            let mut delta = Delta::default();
-            for (_, path) in &paths {
-                if scope.cancelled() {
-                    return;
-                }
-                rescan_into(Path::new(path), &scope, &mut delta);
-            }
-            if !still_readable() {
-                log::info(&format!(
-                    "{} changed while its unreadable paths were read again; \
-                     they are read again later",
-                    unit.volume.display()
-                ));
+            let named = paths.iter().map(|(_, path)| Path::new(path));
+            let Some(more) = self.read_again(&unit, named) else {
                 continue;
-            }
-            unsettled.extend(unsettled_by(&delta, &unit, &self.units));
-            commit_delta(
-                &self.shared,
-                &mut self.persistence,
-                delta,
-                &mut [],
-                &self.units,
-                &unit.key,
-            );
+            };
+            unsettled.extend(more);
             let still: HashSet<String> = match self.shared.read() {
                 Ok(state) => state
                     .unreadable_paths()
@@ -133,6 +101,49 @@ impl Scanner {
             }
         }
         self.scan_again(unsettled);
+    }
+
+    pub(super) fn read_again<'a>(
+        &mut self,
+        unit: &Unit,
+        paths: impl Iterator<Item = &'a Path>,
+    ) -> Option<Vec<Unsettled>> {
+        let whole = self.coverage.scope();
+        let own = match UnitScope::as_mounted(unit, &self.units, &whole) {
+            Ok(own) => own,
+            Err(error) => {
+                warn_unmapped(unit, &error);
+                return None;
+            }
+        };
+        let scope = own.scope();
+        if !self.readable(unit) {
+            return None;
+        }
+        let mut delta = Delta::default();
+        for path in paths {
+            if scope.cancelled() {
+                return None;
+            }
+            rescan_into(path, &scope, &mut delta);
+        }
+        if !self.readable(unit) {
+            log::info(&format!(
+                "{} changed while paths of it were read again; they are read again later",
+                unit.volume.display()
+            ));
+            return None;
+        }
+        let unsettled = unsettled_by(&delta, unit, &self.units);
+        commit_delta(
+            &self.shared,
+            &mut self.persistence,
+            delta,
+            &mut [],
+            &self.units,
+            &unit.key,
+        );
+        Some(unsettled)
     }
 
     pub(super) fn await_probe(&mut self, key: &str) -> bool {
@@ -228,6 +239,7 @@ impl Scanner {
             if let Some(more) = self.follow_drives(changes, journals) {
                 Plan::add(scan, more);
             }
+            self.follow_mounts(journals, scan);
             self.watches.verify();
         }
         let mut paths = Vec::new();

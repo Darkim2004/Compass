@@ -96,6 +96,24 @@ mod home {
     }
 
     #[test]
+    fn the_service_leaves_out_caches_snapshots_and_the_trash_of_each_home() {
+        let homes = paths(["/home/ada", "/root"]);
+        assert_eq!(
+            caches_and_snapshots(homes.into_iter()),
+            paths([
+                "/var/cache",
+                "/timeshift",
+                "/home/ada/.cache",
+                "/home/ada/.local/share/Trash",
+                "/root/.cache",
+                "/root/.local/share/Trash",
+            ])
+        );
+        assert_eq!(data_dir(false).unwrap(), Path::new("/var/lib/compass"));
+        assert_eq!(config_dir(false).unwrap(), Path::new("/etc/compass"));
+    }
+
+    #[test]
     fn the_hosts_own_folders_are_the_users_or_one_chosen() {
         let own = |home: Option<&str>, variables: &[(&str, &str)]| {
             [DATA_HOME, CONFIG_HOME].map(|folder| {

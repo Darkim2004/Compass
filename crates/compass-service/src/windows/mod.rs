@@ -40,6 +40,21 @@ pub(crate) fn mounts_below(_: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(Vec::new())
 }
 
+#[derive(Default)]
+pub(crate) struct Mounts {}
+
+impl Mounts {
+    pub(crate) fn now() -> anyhow::Result<Self> {
+        Ok(Self {})
+    }
+    pub(crate) fn disks(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    pub(crate) fn changed_since(&self, _: &Self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+}
+
 fn pipe_name_from_env() -> String {
     std::env::var("COMPASS_PIPE_NAME").unwrap_or_else(|_| PIPE_NAME.to_string())
 }
