@@ -1,5 +1,6 @@
 use super::handles::{number, open_by_handle, path_of, taken};
 use anyhow::{Context, Result};
+use compass_windows::verbatim;
 use rustix::fs::{open, statfs, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::ioctl::{ioctl, opcode, Opcode, Updater};
@@ -49,13 +50,15 @@ pub(super) fn top_of(folder: &OwnedFd) -> io::Result<OwnedFd> {
 }
 
 pub(super) fn snapshots_below(root: &Path) -> Result<Vec<PathBuf>> {
-    let found = statfs(root).map_err(io::Error::from).and_then(|disk| {
-        if disk.f_type == BTRFS {
-            list_snapshots(root)
-        } else {
-            Ok(Vec::new())
-        }
-    });
+    let found = statfs(verbatim(root))
+        .map_err(io::Error::from)
+        .and_then(|disk| {
+            if disk.f_type == BTRFS {
+                list_snapshots(root)
+            } else {
+                Ok(Vec::new())
+            }
+        });
     match found {
         // Only root may list them, and a file has none.
         Err(error)
@@ -74,7 +77,7 @@ pub(super) fn snapshots_below(root: &Path) -> Result<Vec<PathBuf>> {
 
 fn list_snapshots(root: &Path) -> io::Result<Vec<PathBuf>> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let folder = open(root, flags, Mode::empty())?;
+    let folder = open(verbatim(root), flags, Mode::empty())?;
     let real = path_of(&folder)?;
     let mut below = Vec::new();
     for snapshot in snapshots(&folder)? {

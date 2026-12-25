@@ -366,8 +366,7 @@ fn watched_delta(changed: &Changed, scope: &Scope) -> Option<Delta> {
 }
 
 fn read_row(folder: &Path, scope: &Scope, delta: &mut Delta) {
-    let is_indexed = folder.to_str().is_some() && scope.contains(folder);
-    if !is_indexed || settle_unreached(folder, scope, delta) {
+    if !scope.contains(folder) || settle_unreached(folder, scope, delta) {
         return;
     }
     let name = folder.file_name().unwrap_or(folder.as_os_str());

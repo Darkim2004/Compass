@@ -288,15 +288,14 @@ pub(crate) fn parse_records(bytes: &[u8]) -> Result<Vec<Record>> {
                 name_offset <= len && name_len <= len - name_offset,
                 "USN filename exceeds record"
             );
-            let (name, name_is_unicode) = record_name(&record[name_offset..name_offset + name_len]);
             output.push(Record {
                 id: get_u64(record, 8)?,
                 parent: get_u64(record, 16)?,
                 usn: get_i64(record, 24)?,
                 reason: get_u32(record, 40)?,
                 attributes: get_u32(record, 52)?,
-                name,
-                name_is_unicode,
+                name: record_name(&record[name_offset..name_offset + name_len]),
+                name_is_unicode: true,
             });
         }
         offset += len;

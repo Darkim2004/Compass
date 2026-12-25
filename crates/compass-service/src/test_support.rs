@@ -5,6 +5,7 @@ use crate::{Reply, Request};
 use anyhow::Result;
 use compass_core::Entry;
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{atomic::AtomicBool, mpsc, Arc, RwLock};
@@ -50,6 +51,17 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+pub(crate) fn name_that_is_not_unicode() -> OsString {
+    #[cfg(windows)]
+    {
+        std::os::windows::ffi::OsStringExt::from_wide(&[0x61, 0xD800, 0x62])
+    }
+    #[cfg(not(windows))]
+    {
+        std::os::unix::ffi::OsStringExt::from_vec(b"a\xE9b".to_vec())
+    }
+}
 
 pub(crate) fn live_heap() -> (usize, usize) {
     (

@@ -1,5 +1,5 @@
-use crate::walk::strict_os_string;
 use anyhow::{anyhow, ensure, Context, Result};
+use compass_core::native;
 use std::ffi::{c_void, OsString};
 use std::fs;
 use std::io;
@@ -248,9 +248,7 @@ pub(crate) fn open_volume(root: &Path) -> Result<OwnedHandle> {
     .with_context(|| format!("open volume for {}", root.display()))
 }
 pub(crate) fn open_path(path: &Path) -> Result<OwnedHandle> {
-    let path_text = strict_os_string(path.as_os_str())
-        .ok_or_else(|| anyhow!("path contains non-Unicode native text"))?;
-    open_handle(&path_text, 0, FILE_FLAG_BACKUP_SEMANTICS)
+    open_handle(&path.to_string_lossy(), 0, FILE_FLAG_BACKUP_SEMANTICS)
         .with_context(|| format!("open {} to obtain its file reference", path.display()))
 }
 pub(crate) fn open_handle(path: &str, access: u32, flags: u32) -> Result<OwnedHandle> {
@@ -275,7 +273,7 @@ pub(crate) fn open_handle(path: &str, access: u32, flags: u32) -> Result<OwnedHa
 
 pub(crate) fn open_directory_below(root: &fs::File, relative: &str) -> io::Result<fs::File> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    let wide: Vec<u16> = relative.encode_utf16().collect();
+    let wide = native::units(relative);
     let length =
         u16::try_from(size_of_val(wide.as_slice())).map_err(|_| io::ErrorKind::InvalidInput)?;
     let name = UnicodeString {
@@ -356,7 +354,7 @@ pub(crate) fn final_path(handle: Handle, form: u32) -> Result<String> {
         }
         if length < buffer.len() {
             buffer.truncate(length);
-            return String::from_utf16(&buffer).context("the path is not Unicode");
+            return Ok(native::text_of_units(buffer));
         }
         // Too small: the return value is the size needed, with the NUL.
         buffer.resize(length, 0);
@@ -380,6 +378,7 @@ fn drive_letter(root: &Path) -> Result<char> {
 }
 
 pub fn verbatim(path: &Path) -> PathBuf {
+    let path = &*native::path(path);
     let mut components = path.components();
     let mut exact = match components.next() {
         Some(Component::Prefix(prefix)) if path.has_root() => match prefix.kind() {
@@ -400,7 +399,9 @@ pub fn verbatim(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn wide_null(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
+    let mut units = native::units(text);
+    units.push(0);
+    units
 }
 pub(crate) fn last_error(operation: &str) -> anyhow::Error {
     anyhow!("{operation} failed with Win32 error {}", unsafe {
@@ -430,15 +431,11 @@ pub(crate) fn get_i64(bytes: &[u8], offset: usize) -> Result<i64> {
     Ok(get_u64(bytes, offset)? as i64)
 }
 
-pub(crate) fn record_name(bytes: &[u8]) -> (String, bool) {
+pub(crate) fn record_name(bytes: &[u8]) -> String {
     let units = bytes
         .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect::<Vec<_>>();
-    match String::from_utf16(&units) {
-        Ok(name) => (name, true),
-        Err(_) => (String::from_utf16_lossy(&units), false),
-    }
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+    native::text_of_units(units)
 }
 
 #[cfg(test)]

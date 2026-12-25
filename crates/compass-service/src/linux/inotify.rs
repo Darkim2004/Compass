@@ -4,13 +4,14 @@ use super::watcher::{Ending, Source, TOO_FAST};
 use crate::units::{own_exclusions, Unit};
 use crate::watch::{Changed, Report};
 use anyhow::{bail, ensure, Context, Result};
+use compass_core::native;
 use compass_windows::{is_excluded, subfolders, HeldRoot};
 use rustix::fs::inotify::{
     add_watch, init, remove_watch, CreateFlags, ReadFlags, Reader, WatchFlags,
 };
 use rustix::io::Errno;
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::mem::MaybeUninit;
 use std::ops::Bound;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
@@ -114,7 +115,7 @@ impl Folders {
 struct Told {
     descriptor: i32,
     events: ReadFlags,
-    name: Option<OsString>,
+    name: Option<String>,
 }
 
 // Read again for each batch that adds folders: held for longer, the root could not be unmounted.
@@ -183,7 +184,7 @@ impl Tree {
 
     fn watch_tree(&mut self, ground: &Ground, start: &Path) -> Result<()> {
         let mut pending = Vec::new();
-        if start.to_str().is_some() && !is_excluded(start, &ground.exclusions) {
+        if !is_excluded(start, &ground.exclusions) {
             pending.push(start.to_path_buf());
         }
         while let Some(folder) = pending.pop() {
@@ -323,7 +324,7 @@ fn read_once(inotify: &OwnedFd, buffer: &mut [MaybeUninit<u8>]) -> Result<Vec<To
                 events: event.events(),
                 name: event
                     .file_name()
-                    .map(|name| OsStr::from_bytes(name.to_bytes()).to_os_string()),
+                    .map(|name| native::text(OsStr::from_bytes(name.to_bytes())).into_owned()),
             }),
             Err(Errno::AGAIN | Errno::INTR) => return Ok(told),
             Err(error) => return Err(error).context("read inotify"),

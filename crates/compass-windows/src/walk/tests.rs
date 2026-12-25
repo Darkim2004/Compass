@@ -1,7 +1,10 @@
-use super::scan;
+use super::{scan, scan_below_root};
+use compass_core::native;
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
@@ -507,51 +510,57 @@ fn exclusions_below_a_directory_are_matched_without_regard_to_case() {
 }
 
 #[cfg(windows)]
-#[test]
-fn scan_skips_unpaired_utf16_names_with_a_notice() {
+fn names_that_are_not_unicode() -> Vec<OsString> {
     use std::os::windows::ffi::OsStringExt;
-
-    let temp = TempTree::new();
-    let root = temp.path().join("root");
-    fs::create_dir_all(&root).unwrap();
-    let invalid_name = std::ffi::OsString::from_wide(&[0xD800]);
-    if fs::write(root.join(invalid_name), "file").is_err() {
-        eprintln!("filesystem does not permit this unpaired UTF-16 fixture");
-        return;
-    }
-
-    let result = scan(&[root], &[]).unwrap();
-    assert!(result
-        .entries
-        .iter()
-        .all(|entry| !entry.name.contains('\u{FFFD}')));
-    assert!(result
-        .notices
-        .iter()
-        .any(|notice| notice.message.contains("non-Unicode")));
-    assert!(result.warnings.is_empty());
+    [&[0x61, 0xD800], &[0xDC00, 0x61]]
+        .map(|units| OsString::from_wide(units))
+        .to_vec()
 }
 
 #[cfg(unix)]
-#[test]
-fn scan_skips_non_unicode_native_names_with_a_notice() {
+fn names_that_are_not_unicode() -> Vec<OsString> {
     use std::os::unix::ffi::OsStringExt;
+    [vec![0x61, 0xE9], vec![0xFF, 0x61]]
+        .map(OsString::from_vec)
+        .to_vec()
+}
 
+#[test]
+fn names_that_are_not_unicode_are_walked_and_lead_back_to_their_files() {
     let temp = TempTree::new();
-    let root = temp.path().join("root");
-    fs::create_dir_all(&root).unwrap();
-    fs::write(root.join(std::ffi::OsString::from_vec(vec![0xff])), "file").unwrap();
+    let mut names = names_that_are_not_unicode();
+    names.push(OsString::from("a mark \u{10F0E9}"));
+    for name in &names {
+        fs::create_dir(temp.path().join(name)).unwrap();
+        fs::write(temp.path().join(name).join(name), "inside").unwrap();
+    }
 
-    let result = scan(&[root], &[]).unwrap();
-    assert!(result
+    let result = scan(&[temp.path().to_path_buf()], &[]).unwrap();
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    let files: HashSet<PathBuf> = result
         .entries
         .iter()
-        .all(|entry| !entry.name.contains('\u{FFFD}')));
-    assert!(result
-        .notices
-        .iter()
-        .any(|notice| notice.message.contains("non-Unicode")));
-    assert!(result.warnings.is_empty());
+        .filter(|entry| !entry.is_dir)
+        .map(|entry| {
+            assert!(entry.path.ends_with(&entry.name));
+            let read = fs::read(crate::verbatim(Path::new(&entry.path))).unwrap();
+            assert_eq!(read, b"inside");
+            native::path(Path::new(&entry.path)).into_owned()
+        })
+        .collect();
+    let expected = names.iter().map(|name| temp.path().join(name).join(name));
+    assert_eq!(files, expected.collect());
+
+    for name in &names {
+        let start = native::text_path(&temp.path().join(name));
+        let (all, below) = (
+            scan(std::slice::from_ref(&start), &[]).unwrap(),
+            scan_below_root(temp.path(), &start, &[], &AtomicBool::new(false)).unwrap(),
+        );
+        assert_eq!((all.entries.len(), below.entries.len()), (2, 2));
+        let without = scan(&[temp.path().to_path_buf()], &[start]).unwrap();
+        assert_eq!(without.entries.len(), result.entries.len() - 2);
+    }
 }
 
 fn rename(from: &Path, to: &Path) {

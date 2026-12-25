@@ -119,6 +119,10 @@ pub(super) fn remove_key_subtree<V>(map: &mut BTreeMap<String, V>, key: &str) ->
 }
 
 pub(super) fn identity(path: &Path) -> String {
+    debug_assert!(
+        path.to_str().is_some(),
+        "{path:?} is not the text of a path"
+    );
     path_identity_key(&path.to_string_lossy())
 }
 

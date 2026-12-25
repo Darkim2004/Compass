@@ -1,6 +1,7 @@
 use crate::log;
 use crate::root_cell::{RootCell, Unguarded};
 use crate::scope::path_eq;
+use compass_core::native;
 use compass_windows::volume_root;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -87,7 +88,8 @@ impl Drop for Handle {
 }
 
 fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
+    let native = native::path(path);
+    native.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 fn open_root(root: &Path) -> std::io::Result<Handle> {
@@ -130,7 +132,8 @@ fn final_path_of(handle: &Handle) -> std::io::Result<String> {
             return Err(std::io::Error::last_os_error());
         }
         if length < opened.len() {
-            return Ok(String::from_utf16_lossy(&opened[..length]));
+            opened.truncate(length);
+            return Ok(native::text_of_units(opened));
         }
         opened.resize(length + 1, 0);
     }

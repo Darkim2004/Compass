@@ -13,8 +13,8 @@ fn layout(files: &[(u64, &[LayoutName])]) -> Vec<u8> {
             entry[24..28].copy_from_slice(&40u32.to_le_bytes());
         }
         for (position, (flags, parent, name)) in names.iter().enumerate() {
-            let units = name
-                .encode_utf16()
+            let units = compass_core::native::units(name)
+                .into_iter()
                 .flat_map(u16::to_le_bytes)
                 .collect::<Vec<_>>();
             let mut record = vec![0u8; (24 + units.len()).next_multiple_of(8)];
@@ -53,7 +53,7 @@ fn file_layout_names_only_files_with_several_and_never_their_dos_aliases() {
             &[
                 (PRIMARY, 1, "Linked file.txt"),
                 (DOS, 1, "LINKED~1.TXT"),
-                (0, 2, "other.txt"),
+                (0, 2, "oth\u{10F0E9}r.txt"),
             ],
         ),
         (8, &[]),
@@ -70,7 +70,10 @@ fn file_layout_names_only_files_with_several_and_never_their_dos_aliases() {
             )
         })
         .collect();
-    assert_eq!(names, vec![(7, 1, "Linked file.txt"), (7, 2, "other.txt")]);
+    assert_eq!(
+        names,
+        vec![(7, 1, "Linked file.txt"), (7, 2, "oth\u{10F0E9}r.txt")]
+    );
 }
 
 #[test]
@@ -90,20 +93,23 @@ fn resolves_a_directory_path_from_its_file_reference() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("compass-frn-{nonce}"));
-    std::fs::create_dir(&dir).unwrap();
-    let result = (|| -> anyhow::Result<std::path::PathBuf> {
-        let id = crate::ffi::file_reference(crate::ffi::open_path(&dir)?.0)?;
-        super::path_from_file_reference(&dir, id)
-    })();
-    let expected = std::fs::canonicalize(&dir).unwrap();
-    std::fs::remove_dir(&dir).unwrap();
-    let expected = expected.to_string_lossy();
-    let expected = expected.strip_prefix(r"\\?\").unwrap_or(&expected);
-    assert_eq!(
-        compass_core::path_identity_key(&result.unwrap().to_string_lossy()),
-        compass_core::path_identity_key(expected)
-    );
+    for not_unicode in ["", "\u{10F000}"] {
+        let dir = std::env::temp_dir().join(format!("compass-frn-{nonce}{not_unicode}"));
+        let native = crate::verbatim(&dir);
+        std::fs::create_dir(&native).unwrap();
+        let result = (|| -> anyhow::Result<std::path::PathBuf> {
+            let id = crate::ffi::file_reference(crate::ffi::open_path(&dir)?.0)?;
+            super::path_from_file_reference(&dir, id)
+        })();
+        let expected = std::fs::canonicalize(&native).unwrap();
+        std::fs::remove_dir(&native).unwrap();
+        let expected = compass_core::native::text(expected.as_os_str());
+        let expected = expected.strip_prefix(r"\\?\").unwrap_or(&expected);
+        assert_eq!(
+            compass_core::path_identity_key(&result.unwrap().to_string_lossy()),
+            compass_core::path_identity_key(expected)
+        );
+    }
 }
 
 #[test]

@@ -418,21 +418,17 @@ fn a_snapshot_reporting_several_names_keeps_them_all() {
 
 #[cfg(windows)]
 #[test]
-fn non_unicode_names_are_skipped_when_building_the_tree() {
-    let mut bad = record(10, 5, "\u{FFFD}dir", attribute::DIRECTORY);
-    bad.name_is_unicode = false;
+fn a_folder_whose_name_is_not_unicode_has_its_place_in_the_tree() {
     let snapshot = VolumeSnapshot {
         volume_root: PathBuf::from("C:\\"),
         root_file_reference_number: 5,
         records: vec![
-            bad,
+            record(10, 5, "odd\u{10F000}", attribute::DIRECTORY),
             record(11, 10, "inside.txt", 0),
-            record(12, 5, "fine.txt", 0),
         ],
     };
-    let (tree, entries, skipped) = from_snapshot(snapshot);
-    let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
-    assert_eq!(paths, vec!["C:\\fine.txt"]);
-    assert_eq!(skipped, 1);
-    assert!(matches!(tree.path_of(11), Err(Unresolved::NonUnicode)));
+    let (tree, _, skipped) = from_snapshot(snapshot);
+    assert_eq!(skipped, 0);
+    let inside = PathBuf::from("C:\\odd\u{10F000}\\inside.txt");
+    assert_eq!(tree.path_of(11).ok(), Some(inside));
 }

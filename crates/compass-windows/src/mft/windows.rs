@@ -6,10 +6,11 @@ use crate::ffi::{
     FSCTL_ENUM_USN_DATA, FSCTL_QUERY_FILE_LAYOUT, INVALID_HANDLE_VALUE, SHARE_ALL, VOLUME_NAME_DOS,
 };
 use crate::usn::{parse_records, Record};
-use crate::walk::{entry_from_metadata, strict_os_string};
+use crate::walk::entry_from_metadata;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use compass_core::Entry;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
@@ -190,15 +191,12 @@ fn parse_layout(bytes: &[u8], names: &mut Vec<super::NtfsRecord>) -> Result<usiz
             at = if next_name == 0 { 0 } else { at + next_name };
         }
         if own.len() > 1 {
-            names.extend(own.iter().map(|&(parent, units)| {
-                let (name, name_is_unicode) = record_name(units);
-                super::NtfsRecord {
-                    file_reference_number: id,
-                    parent_file_reference_number: parent,
-                    name,
-                    name_is_unicode,
-                    attributes,
-                }
+            names.extend(own.iter().map(|&(parent, units)| super::NtfsRecord {
+                file_reference_number: id,
+                parent_file_reference_number: parent,
+                name: record_name(units),
+                name_is_unicode: true,
+                attributes,
             }));
         }
         if next == 0 {
@@ -221,14 +219,10 @@ fn build_subtree_entries(
     let mut cache = HashMap::<u64, Option<PathBuf>>::new();
     let mut entries = Vec::new();
     if let Ok(metadata) = fs::symlink_metadata(root) {
-        let root_text = strict_os_string(root.as_os_str())
-            .ok_or_else(|| anyhow!("root contains non-Unicode native text"))?;
-        let name = root
-            .file_name()
-            .and_then(strict_os_string)
-            .unwrap_or_else(|| root_text.clone());
+        let text = |name: &OsStr| name.to_string_lossy().into_owned();
+        let name = text(root.file_name().unwrap_or(root.as_os_str()));
         entries.push(NtfsEntry {
-            entry: entry_from_metadata(root_text, name, &metadata),
+            entry: entry_from_metadata(text(root.as_os_str()), name, &metadata),
             file_reference_number: root_id,
             parent_file_reference_number: 0,
         });
@@ -241,8 +235,7 @@ fn build_subtree_entries(
             let is_dir = record.attributes & 0x10 != 0;
             entries.push(NtfsEntry {
                 entry: Entry {
-                    path: strict_os_string(path.as_os_str())
-                        .ok_or_else(|| anyhow!("NTFS path contains non-Unicode native text"))?,
+                    path: path.to_string_lossy().into_owned(),
                     name: record.name.clone(),
                     size: None,
                     created: None,

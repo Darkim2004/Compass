@@ -1,4 +1,5 @@
 use super::mounts::Mount;
+use compass_windows::verbatim;
 use rustix::fs::{major, minor, stat, FileType};
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,7 @@ pub(super) fn is_own_disk(mount: &Mount) -> bool {
     let Some(device) = block_device(mount.device, &mount.source) else {
         return false;
     };
-    !comes_and_goes(device) && mount.point.is_dir()
+    !comes_and_goes(device) && verbatim(&mount.point).is_dir()
 }
 
 fn block_device(number: (u32, u32), source: &Path) -> Option<(u32, u32)> {
@@ -21,7 +22,7 @@ fn block_device(number: (u32, u32), source: &Path) -> Option<(u32, u32)> {
         return Some(number);
     }
     // btrfs shows a number of its own in place of the disk's.
-    let found = stat(source.starts_with("/dev").then_some(source)?).ok()?;
+    let found = stat(verbatim(source.starts_with("/dev").then_some(source)?)).ok()?;
     FileType::from_raw_mode(found.st_mode)
         .is_block_device()
         .then(|| (major(found.st_rdev), minor(found.st_rdev)))

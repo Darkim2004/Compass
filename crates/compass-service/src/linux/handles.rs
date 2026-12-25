@@ -1,3 +1,4 @@
+use compass_core::native;
 use nix::errno::Errno;
 use nix::libc;
 use std::io;
@@ -29,7 +30,8 @@ pub(super) fn open_by_handle(disk: &OwnedFd, handle: &[u8]) -> Result<OwnedFd, E
 }
 
 pub(super) fn path_of(folder: &OwnedFd) -> io::Result<PathBuf> {
-    std::fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd()))
+    let path = std::fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd()))?;
+    Ok(native::text_path(&path))
 }
 
 pub(super) fn taken<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {

@@ -215,6 +215,18 @@ fn a_replaced_guard_acts_on_nothing() {
 }
 
 #[test]
+fn two_folders_whose_names_are_not_unicode_have_final_paths_of_their_own() {
+    let temp = TempDir::new();
+    let paths = ["\u{10F000}", "\u{10F001}"].map(|name| {
+        let folder = temp.0.join(name);
+        std::fs::create_dir(compass_windows::verbatim(&folder)).unwrap();
+        final_path(&folder).unwrap()
+    });
+    assert!(paths[0].ends_with("\u{10F000}"), "{paths:?}");
+    assert_ne!(paths[0], paths[1]);
+}
+
+#[test]
 fn a_folder_that_leads_to_no_volume_of_its_own_is_not_guarded() {
     let (sender, _signals) = mpsc::channel();
     let missing = RootCell::new(Path::new("C:\\no\\such\\folder\\here"), sender.clone());

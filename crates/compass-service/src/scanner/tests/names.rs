@@ -73,20 +73,6 @@ fn an_excluded_folder_does_not_exclude_its_namesake() {
     assert_eq!(paths_under(&shared, &root), ["case/a.txt", "case/b.txt"]);
 }
 
-fn follow_until_quiet(scanner: &mut Scanner) {
-    let mut quiet_since = Instant::now();
-    while quiet_since.elapsed() < Duration::from_millis(300) {
-        let mut scan = None;
-        let (_, paths) = scanner.take_in(None, &mut Vec::new(), &mut scan);
-        assert_eq!(scan, None, "the watch lost changes");
-        if !paths.is_empty() {
-            scanner.apply_watched(&paths);
-            quiet_since = Instant::now();
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 fn folders(shared: &SharedState) -> BTreeMap<PathBuf, compass_core::Entry> {
     let request = SearchRequest {
         kind: "directory".into(),
@@ -118,25 +104,8 @@ fn a_folder_shows_when_something_was_last_made_or_removed_in_it() {
     assert_eq!(folders(&shared), followed, "as a scan reads them");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn a_folder_that_a_scan_leaves_out_for_its_name_gets_no_row_when_it_changes() {
-    use std::os::unix::ffi::OsStrExt;
-
-    let (_temp, mut scanner, shared) = scanned_with(&["file.txt"], None);
-    let before = folders(&shared);
-    let nameless = std::ffi::OsStr::from_bytes(b"not \xFF Unicode");
-    let folder = scanner.units[0].roots[0].join(nameless);
-    std::fs::create_dir(&folder).unwrap();
-    scanner.apply_watched(&Changed {
-        folders: [folder].into(),
-        ..Changed::default()
-    });
-    assert_eq!(folders(&shared), before);
-}
-
-#[test]
-#[ignore = "requires root and a temporary folder on ext4 or XFS"]
+#[ignore = "requires root and a temporary folder on ext4, XFS or btrfs"]
 fn as_root_a_disk_followed_whole_is_kept_right_without_a_walk() {
     let (_temp, mut scanner, shared) = scanned_with(&["one/a.txt", "two/b.txt"], None);
     let root = scanner.units[0].roots[0].clone();

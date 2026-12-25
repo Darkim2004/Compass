@@ -39,13 +39,12 @@ fn rejects_a_filename_past_the_record() {
 }
 
 #[test]
-fn keeps_a_record_with_an_unpaired_surrogate_name() {
+fn an_unpaired_surrogate_in_a_records_name_is_kept() {
     let mut bytes = sample();
     bytes[V2_HEADER..V2_HEADER + 2].copy_from_slice(&0xD800u16.to_le_bytes());
     let records = parse_records(&bytes).unwrap();
     assert_eq!(records.len(), 1);
-    assert!(!records[0].name_is_unicode);
-    assert_eq!(records[0].name, "\u{FFFD}.txt");
+    assert_eq!(records[0].name, "\u{10F000}.txt");
     assert_eq!(records[0].id, 22);
 }
 
