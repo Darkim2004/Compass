@@ -3,7 +3,7 @@
 `crates/compass-core/src/lib.rs` only declares the modules and re-exports the
 public items. The data model (`Entry`, `SearchRequest`, `Response`, `Found`, `attribute`)
 is in `model.rs`, query validation and the path filter in `query.rs`, path
-identity and case folding in `path.rs`, the size, date and attribute filters in
+identity and case folding in `path.rs`, names that are not Unicode in `native.rs`, the size, date and attribute filters in
 `filter.rs`, and the SQLite store in `store.rs` (the types and the small
 operations) with `store/load.rs` (reading entries into the index),
 `store/save.rs` (whole and per-batch saves), `store/sync.rs` (the differential
@@ -25,7 +25,7 @@ exists.
 
 | Field | Meaning |
 | --- | --- |
-| `path`, `name` | Full path and final component, as Unicode `String`s. |
+| `path`, `name` | Full path and final component, as Unicode `String`s, which stand for any name a system allows ([names that are not Unicode](#names-that-are-not-unicode-nativers)). |
 | `size` | `Option<u64>`; `None` for directories and whenever it is unknown. |
 | `created`, `modified` | `Option<i64>` Unix seconds; `None` when unknown. |
 | `is_dir` | Directory or not. |
@@ -125,6 +125,39 @@ as a primary-key range this way; the in-memory index uses its tree instead.
 > `Folded` is not exact for a Windows folder made case-sensitive (`fsutil file
 > setCaseSensitiveInfo`): two of its names that differ only in case are one
 > record.
+
+## Names that are not Unicode (`native.rs`)
+
+Linux takes any bytes for a name, and NTFS any 16-bit units. Everything in Compass is
+`String`s, so such a name gets a text of its own (issue #223), which leads back to it.
+
+A **mark** is one of the 2,048 private-use characters U+10F000 to U+10F7FF. U+10F000 + *v*
+stands for the byte *v* on Linux (80 to FF), and for the unit D800 + *v* on Windows (*v* from 0
+to 7FF). From a name to its text:
+
+1. a character that is not a mark stays;
+2. a byte or a unit that is not valid Unicode becomes its mark;
+3. a character that is itself a mark becomes the marks of its four bytes or two units.
+
+From a text to the name, each mark becomes its byte or unit again.
+
+**Why it is exact.** The four bytes of a mark are all 80 or above, and its two units are
+surrogates, so rule 3 always has marks to use. Every piece thus leads back to what it came
+from, piece by piece, so two names never share a text. Separators are ASCII, so the text of a
+path is the texts of its components. Marks written by hand can also stand for a valid
+character: such a text is never produced, and matches nothing.
+
+**What it does to the rest.** A mark is an ordinary character: it has no case, is not
+alphanumeric (a word can start after it), fits a trigram, and counts as one character for a
+typo, so `café` finds `caf\xE9.txt`. The extension is found at its dot as always. Text without
+marks, which is nearly every name, is borrowed and not copied.
+
+| Function | |
+| --- | --- |
+| `text`, `text_path`, `text_of_units` | What the system gave, as text. |
+| `path`, `units` | Text, as the system takes it. |
+| `typed` | What a person or a script gave: valid text stays as it is, since it may have been copied from Compass's own output. |
+| `shown` | For people: each mark as U+FFFD. |
 
 ## `SearchIndex` (`index.rs`, `postings.rs`)
 

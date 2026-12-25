@@ -4,6 +4,7 @@ mod index;
 pub mod input;
 mod matcher;
 mod model;
+pub mod native;
 mod path;
 mod postings;
 mod query;
