@@ -6,7 +6,7 @@ use crate::journal::VolumeJournal;
 use crate::log;
 use crate::metadata::entry_from_path;
 use crate::persistence::commit_delta;
-use crate::scope::{path_eq, path_is_under, Scope};
+use crate::scope::{path_eq, Scope};
 use crate::units::{nested_in, unit_of, Unit, UnitScope};
 use crate::watch::{watch_targets, Changed, WatchSignal};
 use compass_windows::{unreadable, verbatim};
@@ -326,7 +326,12 @@ fn by_unit(changed: &Changed, units: &[Unit]) -> BTreeMap<String, (Unit, Changed
 
 fn watched_delta(changed: &Changed, scope: &Scope) -> Option<Delta> {
     let mut delta = Delta::default();
-    for path in dedupe_paths(&changed.paths, scope.roots, scope.exclusions) {
+    let left_out = Covered::by(scope.exclusions);
+    // It may have been read before anything said to leave it out.
+    for path in changed.paths.iter().filter(|path| left_out.names(path)) {
+        delta.remove(path);
+    }
+    for path in dedupe_paths(&changed.paths, scope.roots, &left_out) {
         if scope.cancelled() {
             return None;
         }
@@ -377,16 +382,11 @@ fn read_row(folder: &Path, scope: &Scope, delta: &mut Delta) {
 pub(super) fn dedupe_paths<'a>(
     paths: impl IntoIterator<Item = &'a PathBuf>,
     roots: &[PathBuf],
-    exclusions: &[PathBuf],
+    left_out: &Covered,
 ) -> Vec<PathBuf> {
     let mut sorted: Vec<_> = paths
         .into_iter()
-        .filter(|path| {
-            !exclusions
-                .iter()
-                .any(|excluded| path_is_under(path, excluded))
-                && !roots.iter().any(|root| path_eq(path, root))
-        })
+        .filter(|path| !left_out.covers(path) && !roots.iter().any(|root| path_eq(path, root)))
         .cloned()
         .collect();
     sorted.sort_by_key(|path| path.components().count());

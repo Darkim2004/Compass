@@ -443,7 +443,7 @@ fn a_queue_that_never_empties_delivers_its_changes_and_lets_the_watch_close() {
 #[test]
 fn what_is_mounted_below_the_root_is_not_watched() {
     let root = Path::new("/dev");
-    let mounted = mounts_below(root).unwrap();
+    let mounted = left_out_below(root).unwrap();
     assert!(!mounted.is_empty(), "nothing is mounted below /dev");
     let watched = Followed::over(root).watched();
     assert!(watched.contains(root));

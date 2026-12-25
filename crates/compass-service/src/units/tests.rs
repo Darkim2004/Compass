@@ -198,7 +198,7 @@ fn a_unit_sees_the_exclusions_inside_its_roots_and_those_holding_them() {
 #[cfg(not(windows))]
 #[test]
 fn what_is_mounted_below_a_root_is_left_out_unless_it_is_a_root_itself() {
-    let mounted = mounts_below(Path::new("/dev")).unwrap();
+    let mounted = left_out_below(Path::new("/dev")).unwrap();
     let mount = mounted.first().expect("a file system mounted below /dev");
     let units = units_of(&["/dev".into(), mount.clone()]);
     let cancel = AtomicBool::new(false);

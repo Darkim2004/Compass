@@ -36,7 +36,7 @@ pub(crate) const REBUILDER: &str = "an administrator";
 
 const PIPE_NAME: &str = r"\\.\pipe\Compass.Index.v1";
 
-pub(crate) fn mounts_below(_: &Path) -> anyhow::Result<Vec<PathBuf>> {
+pub(crate) fn left_out_below(_: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(Vec::new())
 }
 

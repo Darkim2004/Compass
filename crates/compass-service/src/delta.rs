@@ -110,25 +110,28 @@ impl Delta {
 pub(super) struct Covered(HashSet<String>);
 
 impl Covered {
-    fn by(paths: &[String]) -> Self {
+    pub(super) fn by(paths: &[impl AsRef<Path>]) -> Self {
         let mut covered = Self::default();
         for path in paths {
-            covered.add(Path::new(path));
+            covered.add(path.as_ref());
         }
         covered
     }
 
     pub(super) fn add(&mut self, path: &Path) {
-        let key = path_identity_key(&path.to_string_lossy());
-        self.0.insert(key.trim_end_matches('/').to_owned());
+        self.0.insert(covered_key(path));
+    }
+
+    pub(super) fn names(&self, path: &Path) -> bool {
+        self.0.contains(&covered_key(path))
     }
 
     pub(super) fn covers(&self, path: &Path) -> bool {
         if self.0.is_empty() {
             return false;
         }
-        let key = path_identity_key(&path.to_string_lossy());
-        let mut key = key.trim_end_matches('/');
+        let key = covered_key(path);
+        let mut key = key.as_str();
         loop {
             if self.0.contains(key) {
                 return true;
@@ -139,6 +142,11 @@ impl Covered {
             }
         }
     }
+}
+
+fn covered_key(path: &Path) -> String {
+    let key = path_identity_key(&path.to_string_lossy());
+    key.trim_end_matches('/').to_owned()
 }
 
 pub(super) fn settle_unreached(path: &Path, scope: &Scope, delta: &mut Delta) -> bool {

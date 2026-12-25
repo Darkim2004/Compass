@@ -85,18 +85,23 @@ property() {
 }
 
 # A loop device is an image, not a disk of the computer, but one mapped onto it passes for one.
-mount_disk() {
-  truncate -s 32M "$work/disk.img"
-  mkfs.ext4 -q "$work/disk.img"
+make_disk() {
+  rm -f "$work/disk.img"
+  truncate -s "$2M" "$work/disk.img"
+  "mkfs.$1" -q "$work/disk.img"
   loop=$(losetup --find --show "$work/disk.img")
-  dmsetup create "$disk" --table "0 65536 linear $loop 0"
+  dmsetup create "$disk" --table "0 $(($2 * 2048)) linear $loop 0"
   dmsetup mknodes "$disk"
+}
+
+mount_disk() {
+  make_disk ext4 32
   mount "/dev/mapper/$disk" "$1"
 }
 
 unmount_disk() {
   [ -n "$loop" ] || return 0
-  umount "/dev/mapper/$disk" 2>/dev/null || true
+  umount --all-targets "/dev/mapper/$disk" 2>/dev/null || true
   dmsetup remove "$disk" 2>/dev/null || true
   losetup --detach "$loop" 2>/dev/null || true
   loop=
@@ -178,10 +183,66 @@ if ! grep -q ' / is followed folder by folder' /var/lib/compass/logs/service.log
 fi
 /usr/local/bin/compass index rebuild >/dev/null
 
+# One btrfs volume with two subvolumes mounted, as distributions have it, and its top not.
+make_disk btrfs 256
+top="$work/top" system="$home/point" people="$home/point/people"
+mkdir "$top"
+mount "/dev/mapper/$disk" "$top"
+btrfs -q subvolume create "$top/system"
+btrfs -q subvolume create "$top/people"
+mkdir "$top/system/people" "$top/people/projects"
+touch "$top/system/compass-system.txt" "$top/people/projects/compass-project.txt"
+btrfs -q subvolume create "$top/people/nested"
+touch "$top/people/nested/compass-nested.txt"
+btrfs -q subvolume snapshot "$top/people" "$top/people/before"
+umount "$top"
+mount -o subvol=system "/dev/mapper/$disk" "$system"
+mount -o subvol=people "/dev/mapper/$disk" "$people"
+
+expect "$member" 0 "$system/compass-system.txt" compass-system.txt
+expect "$member" 0 "$people/nested/compass-nested.txt" compass-nested.txt
+expect "$member" 0 "$people/projects/compass-project.txt" compass-project.txt
+grep -q "$people is followed folder by folder" /var/lib/compass/logs/service.log && fail 'btrfs is not followed whole'
+touch "$system/compass-written.txt" "$people/nested/compass-inside.txt"
+expect "$member" 0 "$system/compass-written.txt" compass-written.txt
+expect "$member" 0 "$people/nested/compass-inside.txt" compass-inside.txt
+umount "$people" && mount -o subvol=people "/dev/mapper/$disk" "$people"
+umount "$people" && umount "$system"
+mount -o subvol=system "/dev/mapper/$disk" "$system"
+mount -o subvol=people "/dev/mapper/$disk" "$people"
+touch "$people/nested/compass-again.txt"
+expect "$member" 0 "$people/nested/compass-again.txt" compass-again.txt
+
+mv "$people/projects" "$people/old"
+btrfs -q subvolume create "$people/work"
+mv "$people/old/compass-project.txt" "$people/work"
+btrfs -q subvolume snapshot "$people/work" "$people/projects"
+touch "$people/projects/compass-in-snapshot.txt" "$people/compass-marker.txt"
+expect "$member" 0 "$people/compass-marker.txt" compass-marker.txt
+expect "$member" 0 "$people/work/compass-project.txt" compass-project.txt
+expect "$member" 1 '' compass-in-snapshot.txt
+
+mkdir "$home/restored"
+mount -o subvol=people/projects "/dev/mapper/$disk" "$home/restored"
+expect "$member" 0 "$home/restored/compass-in-snapshot.txt" compass-in-snapshot.txt
+umount "$home/restored"
+expect "$member" 1 '' compass-in-snapshot.txt
+
+# A deleted snapshot stays in the volume's list for as long as something in it is open.
+exec 9<"$people/projects/compass-in-snapshot.txt"
+btrfs -q subvolume delete "$people/projects"
+touch "$people/compass-deleted.txt"
+expect "$member" 0 "$people/compass-deleted.txt" compass-deleted.txt
+exec 9<&-
+umount "$people" && umount "$system" || fail 'the service keeps the volume busy'
+grep -q "1 btrfs snapshots below $people are left out" /var/lib/compass/logs/service.log || fail 'the log does not tell of the snapshot'
+unmount_disk
+expect "$member" 1 '' compass-system.txt
+
 began=$SECONDS
 systemctl stop compass
 [ $((SECONDS - began)) -lt 10 ] || fail "stopping took $((SECONDS - began)) s"
 [ "$(property Result)" = success ] || fail "the service ended with $(property Result)"
 grep -q 'stopped$' /var/lib/compass/logs/service.log || fail 'the service was killed, not stopped'
 
-echo 'PASS: missing group, invalid configuration, who may search and rebuild, one volume, closed folders, changes, a disk mounted, mounted again and unmounted, crash and restart, a disk unmounted that was there at the start, stop'
+echo 'PASS: missing group, invalid configuration, who may search and rebuild, one volume, closed folders, changes, a disk mounted, mounted again and unmounted, crash and restart, a disk unmounted that was there at the start, btrfs subvolumes and snapshots, stop'

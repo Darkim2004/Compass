@@ -1,3 +1,4 @@
+use super::btrfs::snapshots_below;
 use super::disks::is_own_disk;
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
@@ -25,7 +26,7 @@ pub(super) struct Mount {
 #[derive(Default)]
 pub(crate) struct Mounts(Vec<Mount>);
 
-pub(crate) fn mounts_below(root: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn left_out_below(root: &Path) -> Result<Vec<PathBuf>> {
     let real = match std::fs::canonicalize(root) {
         // The walk says what is wrong with a root that is not there.
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -37,7 +38,9 @@ pub(crate) fn mounts_below(root: &Path) -> Result<Vec<PathBuf>> {
             root.display()
         )
     })?;
-    Ok(mounts.below(&real, root))
+    let mut left_out = mounts.below(&real, root);
+    left_out.extend(snapshots_below(root)?);
+    Ok(left_out)
 }
 
 impl Mounts {
@@ -74,10 +77,17 @@ impl Mounts {
     }
 
     pub(crate) fn disks(&self) -> Vec<PathBuf> {
-        self.disks_among(is_own_disk)
+        // Where they cannot be listed, the scan of that disk says so.
+        self.disks_among(is_own_disk, |disk| {
+            snapshots_below(&disk.point).unwrap_or_default()
+        })
     }
 
-    fn disks_among(&self, is_disk: impl Fn(&Mount) -> bool) -> Vec<PathBuf> {
+    fn disks_among(
+        &self,
+        is_disk: impl Fn(&Mount) -> bool,
+        snapshots: impl Fn(&Mount) -> Vec<PathBuf>,
+    ) -> Vec<PathBuf> {
         let is_root = |mount: &Mount| mount.point == Path::new("/");
         let mut candidates: Vec<&Mount> = self
             .0
@@ -89,7 +99,9 @@ impl Mounts {
         candidates.sort_by_key(|mount| (!is_root(mount), mount.folder.components().count()));
         let mut kept: Vec<&Mount> = Vec::new();
         for mount in candidates {
-            if !kept.iter().any(|kept| kept.shares_with(mount)) {
+            let is_shown =
+                |kept: &&Mount| kept.shares_with(mount) && !kept.leaves_out(mount, &snapshots);
+            if !kept.iter().any(is_shown) {
                 kept.push(mount);
             }
         }
@@ -152,6 +164,17 @@ impl Mount {
     fn shares_with(&self, other: &Self) -> bool {
         self.device == other.device
             && (self.folder.starts_with(&other.folder) || other.folder.starts_with(&self.folder))
+    }
+
+    fn leaves_out(&self, other: &Self, snapshots: impl Fn(&Self) -> Vec<PathBuf>) -> bool {
+        let Ok(rest) = other.folder.strip_prefix(&self.folder) else {
+            return false;
+        };
+        let place = self.point.join(rest);
+        self.kind == "btrfs"
+            && snapshots(self)
+                .iter()
+                .any(|left_out| place.starts_with(left_out))
     }
 }
 
