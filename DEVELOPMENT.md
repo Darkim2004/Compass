@@ -1020,7 +1020,7 @@ service with its unit, makes two accounts and mounts a small disk, checks it all
 through the CLI and removes it. It changes the computer it runs on, so it refuses
 without `--disposable`, and where Compass is installed. CI runs it on its runner.
 Elsewhere use a container that starts systemd (`--privileged --cgroupns private`),
-with `dmsetup` and `e2fsprogs` in it. Run `mount --make-rshared /` before systemd:
+with `dmsetup`, `e2fsprogs` and `btrfs-progs` in it. Run `mount --make-rshared /` before systemd:
 in a container the service would not see disks mounted later otherwise.
 
 ## 8. Checklists for common changes

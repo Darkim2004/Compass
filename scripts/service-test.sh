@@ -194,7 +194,8 @@ mkdir "$top/system/people" "$top/people/projects"
 touch "$top/system/compass-system.txt" "$top/people/projects/compass-project.txt"
 btrfs -q subvolume create "$top/people/nested"
 touch "$top/people/nested/compass-nested.txt"
-btrfs -q subvolume snapshot "$top/people" "$top/people/before"
+# More than the kernel lists at once.
+for n in {1..30}; do btrfs -q subvolume snapshot "$top/people/nested" "$top/people/before-$n"; done
 umount "$top"
 mount -o subvol=system "/dev/mapper/$disk" "$system"
 mount -o subvol=people "/dev/mapper/$disk" "$people"
@@ -235,7 +236,7 @@ touch "$people/compass-deleted.txt"
 expect "$member" 0 "$people/compass-deleted.txt" compass-deleted.txt
 exec 9<&-
 umount "$people" && umount "$system" || fail 'the service keeps the volume busy'
-grep -q "1 btrfs snapshots below $people are left out" /var/lib/compass/logs/service.log || fail 'the log does not tell of the snapshot'
+grep -q "30 btrfs snapshots below $people are left out" /var/lib/compass/logs/service.log || fail 'the log does not tell of the snapshot'
 unmount_disk
 expect "$member" 1 '' compass-system.txt
 

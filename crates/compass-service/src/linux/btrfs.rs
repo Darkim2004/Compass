@@ -1,6 +1,7 @@
 use super::handles::{number, open_by_handle, path_of, taken};
 use anyhow::{Context, Result};
 use rustix::fs::{open, statfs, Mode, OFlags};
+use rustix::io::Errno;
 use rustix::ioctl::{ioctl, opcode, Opcode, Updater};
 use std::io::{self, ErrorKind};
 use std::ops::RangeInclusive;
@@ -15,7 +16,6 @@ const SUBVOLUMES: RangeInclusive<u64> = 256..=u64::MAX - 255;
 const OWN_FOLDER: u64 = 256;
 const INODE_ITEM: u32 = 1;
 const ROOT_ITEM: u32 = 132;
-const PARENT_UUID: usize = 263;
 const HANDLE_WITHOUT_PARENT: i32 = 0x4D;
 
 const ITEM_HEADER: usize = 32;
@@ -38,6 +38,7 @@ const TREE_SEARCH: Opcode = opcode::read_write::<Search>(0x94, 17);
 #[derive(Debug, PartialEq)]
 struct Item<'a> {
     number: u64,
+    offset: u64,
     kind: u32,
     data: &'a [u8],
 }
@@ -56,8 +57,15 @@ pub(super) fn snapshots_below(root: &Path) -> Result<Vec<PathBuf>> {
         }
     });
     match found {
-        // Only root may list them.
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(Vec::new()),
+        // Only root may list them, and a file has none.
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(Vec::new())
+        }
         found => {
             found.with_context(|| format!("cannot list the snapshots below {}", root.display()))
         }
@@ -83,12 +91,12 @@ fn list_snapshots(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(below)
 }
 
-// A deleted one is listed for as long as something in it is open.
+// A deleted one is listed for as long as something in it is open. A damaged one is left to the walk.
 fn is_out_of_reach(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         ErrorKind::NotFound | ErrorKind::StaleNetworkFileHandle | ErrorKind::InvalidFilename
-    )
+    ) || matches!(Errno::from_io_error(error), Some(Errno::IO | Errno::UCLEAN))
 }
 
 fn snapshots(volume: &OwnedFd) -> io::Result<Vec<u64>> {
@@ -161,6 +169,7 @@ fn parse(mut bytes: &[u8], count: u32) -> Option<Vec<Item<'_>>> {
         let (data, rest) = rest.split_at_checked(number(header, 28)?)?;
         items.push(Item {
             number: u64::from_ne_bytes(taken(header, 8)?),
+            offset: u64::from_ne_bytes(taken(header, 16)?),
             kind: u32::from_ne_bytes(taken(header, 24)?),
             data,
         });
@@ -170,10 +179,9 @@ fn parse(mut bytes: &[u8], count: u32) -> Option<Vec<Item<'_>>> {
 }
 
 impl Item<'_> {
-    // One written before Linux 3.6 is shorter and tells no parent.
+    // The transaction that made it. Its parent's UUID would miss those of a volume older than UUIDs.
     fn is_snapshot(&self) -> bool {
-        self.kind == ROOT_ITEM
-            && taken(self.data, PARENT_UUID).is_some_and(|parent: [u8; 16]| parent != [0; 16])
+        self.kind == ROOT_ITEM && self.offset != 0
     }
 }
 
