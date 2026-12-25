@@ -25,7 +25,8 @@ after writing, attributes changed. A folder comes as a *file handle*, which
 
 - **The path is the folder's of now, not of when it happened.** That is what the
   scanner needs, since it reads the path again: a folder renamed since has an event
-  of its own, for which both of its names are read.
+  of its own, for which both of its names are read. It becomes
+  [text](../compass-core.md#names-that-are-not-unicode-nativers) here, as the entry's name does.
 - **A handle that opens nothing** (`ESTALE`) is of a folder removed since. Its own
   parent tells that, so it is skipped. This is why only these file
   systems are taken: network ones, FUSE and overlays may call a living folder stale.

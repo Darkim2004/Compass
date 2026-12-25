@@ -77,9 +77,6 @@ them, saved together with the entries they describe; that is what a restart
 resumes from. After a full scan only the rows that changed are written. Nothing rescans a healthy drive, so the index is as right as
 following the journal made it.
 Fixed drives with drive letters are discovered automatically, also while the
-service runs. Native filenames
-that cannot be represented as Unicode are skipped with coverage warnings. These
-are v0.1 limitations to address before treating the index as a complete
-catalogue of every possible Windows filename. See
+service runs. See
 [BENCHMARKS.md](BENCHMARKS.md) for measured query latency and memory-estimate
 limits.

@@ -37,7 +37,10 @@ another system), so an ordinary path to `report.txt.` finds nothing or, worse,
 looks names up without regard to case. Whatever reads an indexed name by its
 path passes it through `verbatim`: the walker (its start and root, and the
 directories below a share) and, in the service, `entry_from_path`,
-`read_into`, `watched_delta`, `Scope::link_above` and `through_a_link`.
+`read_into`, `watched_delta`, `Scope::link_above` and `through_a_link`. On both
+systems it also turns the text of a path into the path itself, for names that are
+[not Unicode](compass-core.md#names-that-are-not-unicode-nativers); on Linux that is
+all it does.
 
 It is applied to every path, not only to names that look special: which names
 Windows rewrites depends on its version, and a second try after "not found"

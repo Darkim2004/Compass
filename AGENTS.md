@@ -104,6 +104,12 @@ replay.
 - An indexed name is read by its path only through `compass_windows::verbatim`
   (issue #212): Windows drops the dots and spaces an ordinary path's names end
   in and takes `nul` for a device, so it finds no file, or another one.
+- A name need not be Unicode (issue #223,
+  [its text](docs/architecture/compass-core.md#names-that-are-not-unicode-nativers)):
+  inside Compass every indexed path and name is *text*, exact and reversible. What the
+  system gives becomes text at that call (`compass_core::native`), what it takes is made
+  native in that call (`verbatim`, `native::path`), and the result is never kept. Compass's own
+  files stay native. People see U+FFFD (`native::shown`, `shown` in `ui/src/paths.ts`).
 - Where a moved directory came from comes from the rename's old-name record,
   never from its ID. USN timestamps are never file times, and an indexed
   entry's attributes come from the same read as its size and times, never

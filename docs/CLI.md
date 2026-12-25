@@ -361,7 +361,8 @@ By default Compass prints one absolute path per line, best match first. With
 `--no-rank` results are listed in index order, not alphabetically, and with
 `--no-rank --fuzzy` by edit distance. Control
 characters in paths are escaped (`\n`, `\r`, `\x1b`) so they cannot disturb
-the terminal; use `--print0` or `--json` when you need the raw path. Warnings
+the terminal, and what is not Unicode in a name is shown as `�`; use `--print0`
+or `--json` when you need the raw path. Warnings
 (for example while the first scan is still running) go to standard error, so they do not
 mix with the paths.
 
@@ -405,7 +406,29 @@ all). An `info` condition is shown but never makes the index incomplete, and
 neither does a problem saving the index to disk. The codes and what raises
 them are in [ARCHITECTURE.md §5.1](ARCHITECTURE.md#51-conditions).
 
-Exit codes, useful in scripts:
+### Names that are not Unicode
+
+Linux takes any bytes for a name, such as one in Latin-1 from an old archive, and Windows any
+16-bit units. Such a file is found by the rest of its name, or by the whole name, where
+the character that cannot be shown counts as a typo.
+
+| Output | Such a character |
+| --- | --- |
+| one path per line, and messages | `�`. The path copied from here is not the file's. |
+| `--print0` | the name itself. On Windows the output is UTF-8, with three bytes for an unpaired surrogate (WTF-8). On a terminal it is `�`. |
+| `--json`, `compass status` | one character from U+10F000 to U+10F7FF, which stands for a byte on Linux (U+10F000 plus the byte) and for a unit on Windows (U+10F000 plus the unit less D800, in hexadecimal). A name that really has such a character shows it as the ones of its bytes or units. |
+
+`--under` and `config.json` take a path as `--json` prints it. `--under` also takes the name
+itself, as the shell completes it. To get the name from the JSON in Python:
+
+```python
+# Linux: the path as bytes, for open() and the functions of os
+b"".join(bytes([ord(c) - 0x10F000]) if 0x10F080 <= ord(c) <= 0x10F0FF else c.encode() for c in path)
+# Windows: the path as a str
+"".join(chr(ord(c) - 0x10F000 + 0xD800) if 0x10F000 <= ord(c) <= 0x10F7FF else c for c in path)
+```
+
+### Exit codes
 
 | Code | Meaning |
 | --- | --- |
