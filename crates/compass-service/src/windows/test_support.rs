@@ -30,9 +30,7 @@ impl TestAddress {
     }
 
     pub(crate) fn listener(&self) -> Listener {
-        Listener {
-            pipe_name: self.0.clone(),
-        }
+        Listener::claim(self.0.clone()).unwrap()
     }
 
     pub(crate) fn touch(&self) -> Result<()> {
@@ -77,7 +75,7 @@ impl TestAddress {
 }
 
 pub(crate) fn limit_to(stream: &mut TimedPipe, limit: Limit) {
-    stream.limit = limit;
+    (stream.receive, stream.send) = (limit, limit);
 }
 
 #[test]

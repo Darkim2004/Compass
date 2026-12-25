@@ -105,27 +105,30 @@ pub(crate) fn connect_wakeup_pipe(pipe_name: &str) -> Result<()> {
 pub(crate) struct TimedPipe {
     pipe: OwnedHandle,
     event: OwnedHandle,
-    pub(super) limit: Limit,
+    pub(super) receive: Limit,
+    pub(super) send: Limit,
 }
 
 impl TimedPipe {
     pub(super) fn new(pipe: OwnedHandle, limit: Limit) -> io::Result<Self> {
-        let event = unsafe { CreateEventW(null(), 1, 0, null()) };
-        if event.is_null() {
-            return Err(io::Error::last_os_error());
-        }
         Ok(Self {
             pipe,
-            event: unsafe { OwnedHandle::from_raw_handle(event as RawHandle) },
-            limit,
+            event: new_event()?,
+            receive: limit,
+            send: limit,
         })
     }
 
+    pub(super) fn handle(&self) -> HANDLE {
+        self.pipe.as_raw_handle() as HANDLE
+    }
+
     fn transfer(&mut self, buffer: *mut u8, length: usize, read: bool) -> io::Result<usize> {
-        if self.limit.expired() {
+        let limit = if read { self.receive } else { self.send };
+        if limit.expired() {
             return Err(timed_out());
         }
-        let pipe = self.pipe.as_raw_handle() as HANDLE;
+        let pipe = self.handle();
         let length = u32::try_from(length).unwrap_or(u32::MAX);
         // SAFETY: an all-zero OVERLAPPED is its documented initial state.
         let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
@@ -148,7 +151,7 @@ impl TimedPipe {
         }
         let mut transferred = 0;
         let done = unsafe {
-            GetOverlappedResultEx(pipe, &overlapped, &mut transferred, wait_ms(self.limit), 0)
+            GetOverlappedResultEx(pipe, &overlapped, &mut transferred, wait_ms(limit), 0)
         };
         if done != 0 {
             return Ok(transferred as usize);
@@ -168,6 +171,15 @@ impl TimedPipe {
             error => finished_with(error, read),
         }
     }
+}
+
+pub(super) fn new_event() -> io::Result<OwnedHandle> {
+    let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `event` was just created and has no other owner.
+    Ok(unsafe { OwnedHandle::from_raw_handle(event as RawHandle) })
 }
 
 fn wait_ms(limit: Limit) -> u32 {
