@@ -1,6 +1,7 @@
 # `compass-service`: disks and mounts on Linux
 
-`linux/mounts.rs`, `linux/disks.rs` and `scanner/mounts.rs` (issue #220). Linux
+`linux/mounts.rs`, `linux/disks.rs`, `linux/btrfs.rs` and `scanner/mounts.rs` (issues #220 and
+#221). Linux
 has one tree of folders, and what is where in it is in the mount table,
 `/proc/self/mountinfo`. `Mounts` is that table: per mount its ID and its
 parent's, the device, which folder of the device it shows, the mount point (octal
@@ -31,7 +32,8 @@ is one when:
 Two mounts can show the same files: a bind mount, or btrfs subvolumes mounted
 inside each other. Of mounts of one device whose folders overlap, one is kept: `/`
 first, then the one that shows more. So openSUSE keeps `/` and not the snapshot
-folder that contains it.
+folder that contains it. A [snapshot](#btrfs-snapshots) mounted on its own is kept even when a
+kept mount contains it, since that one leaves it out.
 
 Left out besides (`left_out_of_the_disks`): `/var/cache`, `/timeshift`, and the
 caches and the trash of `/root` and of each folder of `/home`. They are listed at
@@ -42,8 +44,9 @@ or network share included.
 ## Mounts below a root
 
 Another file system mounted below a root is not entered unless it is a root
-itself. `mounts_below(root)` compares the mount points with the root as the system
-resolves it, and returns them under the root as it is spelled.
+itself. `left_out_below(root)` compares the mount points with the root as the system
+resolves it, and returns them under the root as it is spelled, with the
+[snapshots](#btrfs-snapshots) below it.
 `UnitScope::as_mounted` adds them to the unit's exclusions, so the scan, the
 changes its watch reports and the paths read again all leave them out.
 
@@ -58,6 +61,38 @@ changes its watch reports and the paths read again all leave them out.
   unit fails (`scan.failed`), and a watched change has the unit scanned again.
 - **The table is read for each scan and each batch of changes** (56 µs with 38
   mounts). Known limit: the mount point itself has no row.
+
+## btrfs snapshots
+
+A snapshot looks like an ordinary folder and holds every file again. The rule (user
+decision 2026-12-22, issue #221): what is mounted is indexed, a snapshot too, since after a
+rollback the running system is one; a snapshot found below a root and not mounted is
+left out; an ordinary subvolume is indexed; a snapshot listed in `roots` is indexed.
+
+`snapshots_below(root)` asks the volume for its list of subvolumes
+(`BTRFS_IOC_TREE_SEARCH`). A snapshot is one with a parent UUID, and its handle gives its
+path. The root itself is never below itself, so a mounted or listed one needs no
+exception.
+
+- **The list is read with the mount table**, for each scan and each batch of changes.
+  The list alone takes 8 ms with 1,000 snapshots.
+- **A path that is told and is itself left out has its rows removed** (`watched_delta`). A
+  snapshot made just after the list was read is walked with the rest; its creation is
+  told after that, and takes it out again. The same goes for a snapshot put where an indexed folder was.
+- **A deleted snapshot stays in the list** while a file in it is open, but no longer
+  opens (`ENOENT`, `ESTALE`), and is skipped. Any other failure is an error, like a mount
+  table that cannot be read.
+- **Only root may ask for the list.** A host in a terminal leaves out what is mounted and
+  walks into snapshots like any folder.
+- **The items of the list are read by hand** (`parse`), after the layout of the kernel's
+  `btrfs_tree.h`. Other items lie between those of the subvolumes, so a page that ends among
+  them is continued at the same number, not at the next.
+
+Known limits, by the same rule: a subvolume restored from a snapshot keeps its parent UUID
+and is left out unless it is mounted or listed; so are the later copies that `btrfs receive` makes.
+Docker's lowest layers on btrfs are ordinary subvolumes and are indexed, the others are
+snapshots and are not. A walk compares each name with every snapshot in turn, so a
+thousand of them slow down a scan ([BENCHMARKS.md](../../BENCHMARKS.md#btrfs-2026-12-25)).
 
 ## What is mounted and unmounted while it runs
 

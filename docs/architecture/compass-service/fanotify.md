@@ -1,7 +1,8 @@
 # `compass-service`: following a whole disk on Linux
 
-`linux/fanotify.rs` and `linux/watcher.rs` (issue #220). As root on ext2, ext3,
-ext4 or XFS, one fanotify mark follows a whole file system, whatever it holds.
+`linux/fanotify.rs`, `linux/watcher.rs` and `linux/btrfs.rs` (issues #220 and #221). As
+root on ext2, ext3, ext4, XFS or [btrfs](#btrfs), one fanotify mark follows a whole file
+system, whatever it holds.
 Everywhere else the source of the changes is
 [one inotify watch per folder](inotify.md).
 
@@ -26,7 +27,7 @@ after writing, attributes changed. A folder comes as a *file handle*, which
   scanner needs, since it reads the path again: a folder renamed since has an event
   of its own, for which both of its names are read.
 - **A handle that opens nothing** (`ESTALE`) is of a folder removed since. Its own
-  parent tells that, so it is skipped. This is why only two families of file
+  parent tells that, so it is skipped. This is why only these file
   systems are taken: network ones, FUSE and overlays may call a living folder stale.
 - **`ENOMEM` is asked again**, for up to 5 s. While the number of a removed folder is
   on its way to a new one, ext4 answers that instead of `ESTALE`: usually for less
@@ -48,8 +49,8 @@ after writing, attributes changed. A folder comes as a *file handle*, which
   silence. The kernel leaves the folder out when it cannot make a handle.
 
 `CAP_SYS_ADMIN` is what the kernel asks for a mark on a file system, and
-`open_by_handle_at` needs `CAP_DAC_READ_SEARCH`. It is called through `libc`, the one
-`unsafe` here: neither `nix` nor `rustix` has it.
+`open_by_handle_at` needs `CAP_DAC_READ_SEARCH`. It is called through `libc`
+(`linux/handles.rs`): neither `nix` nor `rustix` has it.
 
 ## Reading
 
@@ -63,6 +64,32 @@ after writing, attributes changed. A folder comes as a *file handle*, which
   unmounted. An unmount within a few milliseconds of a change can still be refused as
   busy, and works when tried again. The root is opened for each, and if another folder has taken its place
   the watch ends.
+
+## btrfs
+
+One btrfs volume holds several subvolumes, each a tree of folders with a device number
+of its own, and distributions mount one on `/` and others on `/home` or `/var`. The
+volume's top, which holds them all, is normally not mounted.
+
+- **The mark goes on the top** (`whole_disk`): the kernel refuses one on a subvolume
+  (`EXDEV`). The top is opened by its handle, which any folder of the volume can do, so
+  nothing is mounted. The unit refuses every call that mounts, and also `open_tree`: a
+  copy of `/proc` made with it lacks what systemd mounts read-only on top.
+- **The handle is made here** (`btrfs.rs`): the folder 256 of a tree, the number of the
+  tree (5 is the top) and the folder's generation, which `BTRFS_IOC_TREE_SEARCH` tells.
+  Linux 5.10 refuses a handle without the right generation, later ones take 0.
+- **Each root has a mark of its own**, and each mark tells the changes of the whole
+  volume. Folders are opened through the root's own mount, which gives those below the
+  root their path, nested subvolumes and snapshots included, and shows any other as `/`.
+  `place_below` drops them: only the root itself, known by its device and inode, may
+  have an empty rest.
+- **One mark for all the roots of a volume** would cost writers less
+  ([BENCHMARKS.md](../../BENCHMARKS.md#btrfs-2026-12-25)), but it needs a reader shared by
+  several roots, and rules for a root that goes while others stay, where a lost event
+  is worst.
+
+Which snapshots are not indexed is the business of [mounts](mounts.md#btrfs-snapshots). The
+mark tells what changes in them too, and the scanner drops it.
 
 ## A disk mounted again
 

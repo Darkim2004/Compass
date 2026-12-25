@@ -25,8 +25,8 @@ src/
 │   │   IPC ──────────── endpoint.rs  client.rs  server.rs  stream.rs
 │   │   host lifecycle ─ service.rs
 │   │   watched roots ── watcher.rs  fanotify.rs  inotify.rs  budget.rs
-│   │                    pin.rs
-│   │   disks ────────── mounts.rs  disks.rs
+│   │                    pin.rs  handles.rs
+│   │   disks ────────── mounts.rs  disks.rs  btrfs.rs
 │   └── test_support.rs  test sockets
 └── windows/          the platform module on Windows: what needs Win32
     ├── mod.rs        module list, constants, Handle, wide()
@@ -61,7 +61,7 @@ stubs, and what the service itself keeps per system through
 | `WatchLimits` | nothing to limit | the roots' exclusions, how many folders may be watched, the stop flag |
 | `Pin` | a handle on a watched root and its final path (`removal.rs`) | the root's device and inode (`pin.rs`) |
 | `final_path` | where a root really is, for journal creation | unknown |
-| `mounts_below` | none: a mounted folder below a root is walked | what is mounted below a root, or an error ([mounts](mounts.md#mounts-below-a-root)) |
+| `left_out_below` | none: a mounted folder below a root is walked | what is mounted below a root and the btrfs snapshots there, or an error ([mounts](mounts.md#mounts-below-a-root)) |
 | `Mounts` | empty: drives are followed by letter (`drives.rs`) | the mount table: the disks to index, and what changed ([mounts](mounts.md)) |
 | `google_drives` | which drives are Google Drive's own, for a client (`known_drives.rs`) | none |
 
