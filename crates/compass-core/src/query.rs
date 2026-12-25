@@ -1,12 +1,13 @@
 use anyhow::{bail, Context, Result};
-use globset::{GlobBuilder, GlobMatcher};
+use globset::GlobBuilder;
+use regex::{Regex, RegexBuilder};
 
 use crate::matcher;
 use crate::model::{Entry, SearchRequest};
 use crate::path::{fold, PathRule};
 
 pub(crate) struct Glob {
-    matcher: GlobMatcher,
+    matcher: Regex,
     folded: bool,
 }
 
@@ -49,7 +50,6 @@ pub(crate) struct PathFilter {
 }
 
 enum PathPattern {
-    AsciiCaseGlob(GlobMatcher),
     Glob(Glob),
     Substring(String),
 }
@@ -58,12 +58,7 @@ impl PathFilter {
     pub(crate) fn compile(rule: PathRule, pattern: &str, case_sensitive: bool) -> Result<Self> {
         let pattern = rule.normalized(pattern);
         let pattern = if contains_glob_meta(&pattern) {
-            match rule {
-                PathRule::Folded => {
-                    PathPattern::AsciiCaseGlob(build_glob(&pattern, case_sensitive)?)
-                }
-                PathRule::Exact => PathPattern::Glob(Glob::compile(&pattern, case_sensitive)?),
-            }
+            PathPattern::Glob(Glob::compile(&pattern, case_sensitive)?)
         } else if case_sensitive {
             PathPattern::Substring(pattern.into_owned())
         } else {
@@ -78,8 +73,7 @@ impl PathFilter {
 
     pub(crate) fn matches(&self, path: &str, scratch: &mut String) -> bool {
         match &self.pattern {
-            PathPattern::AsciiCaseGlob(matcher) => matcher.is_match(&*self.rule.normalized(path)),
-            PathPattern::Glob(glob) => glob.is_match(path, scratch),
+            PathPattern::Glob(glob) => glob.is_match(&self.rule.normalized(path), scratch),
             PathPattern::Substring(pattern) if self.case_sensitive => {
                 self.rule.normalized(path).contains(pattern.as_str())
             }
@@ -184,13 +178,41 @@ pub(crate) fn compare_names(
     }
 }
 
-pub(crate) fn build_glob(pattern: &str, case_sensitive: bool) -> Result<GlobMatcher> {
-    GlobBuilder::new(pattern)
+fn build_glob(pattern: &str, case_sensitive: bool) -> Result<Regex> {
+    let invalid = || format!("invalid glob pattern '{pattern}'");
+    let glob = GlobBuilder::new(pattern)
         .case_insensitive(!case_sensitive)
         .literal_separator(true)
         .build()
-        .with_context(|| format!("invalid glob pattern '{pattern}'"))
-        .map(|glob| glob.compile_matcher())
+        .with_context(invalid)?;
+    RegexBuilder::new(&over_characters(glob.regex())?)
+        .dot_matches_new_line(true)
+        .build()
+        .with_context(invalid)
+}
+
+fn over_characters(byte_regex: &str) -> Result<String> {
+    let byte_regex = byte_regex.strip_prefix("(?-u)").unwrap_or(byte_regex);
+    let mut characters = Vec::with_capacity(byte_regex.len());
+    let mut rest = byte_regex.as_bytes();
+    while let [first, after @ ..] = rest {
+        rest = match (first, after) {
+            (b'\\', [b'x', high, low, after @ ..]) => {
+                let digits = [*high, *low];
+                characters.push(u8::from_str_radix(std::str::from_utf8(&digits)?, 16)?);
+                after
+            }
+            (b'\\', [escaped, after @ ..]) => {
+                characters.extend([b'\\', *escaped]);
+                after
+            }
+            _ => {
+                characters.push(*first);
+                after
+            }
+        };
+    }
+    Ok(String::from_utf8(characters)?)
 }
 
 pub(crate) fn contains_glob_meta(value: &str) -> bool {

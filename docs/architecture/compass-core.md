@@ -492,8 +492,7 @@ back in the order the paths were given.
 3. **Verify** each live candidate, cheapest test first: the metadata in the
    slot (type, size, created, modified), `--under` (walking up from the
    record's node), attributes, extensions (OR), then the name against the
-   compiled query (`matcher::NameMatcher`: substring, exact, glob via
-   `globset`, or OSA edit distance, which counts insertions, deletions,
+   compiled query (`matcher::NameMatcher`: substring, exact, glob, or OSA edit distance, which counts insertions, deletions,
    substitutions and adjacent swaps), and last `--path` (glob or substring
    on the rebuilt path) and the `--under` that was not resolved to a node, the
    only ones that need the path text. All different filters are ANDed. Candidate selection
@@ -788,10 +787,18 @@ so that checking a candidate allocates nothing:
   class whose bounds fold out of order (`[Z-a]`); that pattern keeps the
   pattern compiler's own case folding and has no trigram filter (every
   record is a candidate). A pattern invalid as written is rejected either way.
-  `Glob` (`query.rs`) holds the two forms, for a name and, under the `Exact`
-  path rule, for a `--path` wildcard. Under `Folded` a `--path` wildcard still
-  has the pattern compiler's case folding, which covers ASCII letters only: a
-  known limit (issue #255).
+  `Glob` (`query.rs`) holds the two forms, for a name and for a `--path`
+  wildcard, which is matched against the path as its rule normalizes it.
+  Folding the pattern has two effects: `[A-z]` becomes `[a-z]` and loses the
+  characters between `Z` and `a`, and `İ`, the one letter that folds to two
+  characters, takes `??` in a pattern and nothing in a class.
+- *Characters, not bytes* (issue #266). `globset` reads the pattern, but the
+  regular expression it writes is over bytes: `?` would be one byte of `é`, and
+  `[é]` a class of two bytes. `build_glob` turns that expression into one over
+  characters (`over_characters`: the `(?-u)` in front goes, and each run of
+  `\xNN`, which `globset` writes only for bytes above 0x7F, becomes the character
+  it encodes) and compiles it itself. A character that stands for a byte that is
+  not Unicode counts as one.
 - *Trigrams a query requires* (`Required`). `glob_requirements` understands
   what `build_glob` accepts; a pattern with a backslash, nesting deeper than
   any real pattern, or anything it does not follow requires nothing, which is
