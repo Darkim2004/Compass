@@ -299,8 +299,8 @@ fn hard_links_found_by_the_walk_are_registered_and_read_from_the_file() {
     let file_id = file_reference_number(&a).unwrap();
     let mut seed = Seed::default();
     let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), root.clone(), root_id);
-    tree.insert(one_id, root_id, "one", true);
-    tree.insert(two_id, root_id, "two", true);
+    tree.insert(one_id, root_id, "one");
+    tree.insert(two_id, root_id, "two");
     tree.note_name(file_id, one_id, "a.txt");
 
     let shared = Arc::new(RwLock::new(State::new(Vec::new())));
@@ -368,15 +368,14 @@ fn a_file_whose_other_name_is_outside_the_roots_is_read_from_the_file() {
 
     let mut seed = Seed::default();
     let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), temp.0.clone(), volume_id);
-    tree.insert(root_id, volume_id, "root", true);
-    tree.insert(sub_id, root_id, "sub", true);
-    tree.insert(out_id, volume_id, "out", true);
+    tree.insert(root_id, volume_id, "root");
+    tree.insert(sub_id, root_id, "sub");
+    tree.insert(out_id, volume_id, "out");
     tree.note_name(file_id, sub_id, "a.txt");
     let name = |parent, name: &str| NtfsRecord {
         file_reference_number: file_id,
         parent_file_reference_number: parent,
         name: name.into(),
-        name_is_unicode: true,
         attributes: attribute::ARCHIVE,
     };
     let linked = vec![name(sub_id, "a.txt"), name(out_id, "b.txt")];
@@ -427,7 +426,6 @@ fn names_directly_in_a_root_are_not_taken_for_second_names() {
         file_reference_number: id,
         parent_file_reference_number: parent,
         name: name.into(),
-        name_is_unicode: true,
         attributes,
     };
     let snapshot = VolumeSnapshot {
@@ -448,7 +446,7 @@ fn names_directly_in_a_root_are_not_taken_for_second_names() {
         cancel: &cancel,
     };
     let mut early = SearchIndex::default();
-    let (enumerated, _) = index_snapshot(&mut early, snapshot, |path| scope.contains(path), true);
+    let enumerated = index_snapshot(&mut early, snapshot, |path| scope.contains(path), true);
 
     let seed = Seed::default();
     let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), temp.0.clone(), volume_id);
@@ -637,7 +635,7 @@ fn live_memory_breakdown() {
     step("MFT snapshot (transient)");
     let root_id = snapshot.root_file_reference_number;
     let mut early = SearchIndex::default();
-    let (enumerated, _) = index_snapshot(&mut early, snapshot, |path| scope.contains(path), true);
+    let enumerated = index_snapshot(&mut early, snapshot, |path| scope.contains(path), true);
     early.shrink_to_fit();
     let named_count = early.len();
     step("early index: names by ID + name-only records");
@@ -816,7 +814,7 @@ fn a_volume_whose_old_names_would_not_fit_twice_is_not_scanned_alone() {
     let mut live = SearchIndex::new(vec![named("D:\\a.txt")]);
     assert!(names_fit(&live, scan, 0), "a volume with no names");
     let volume = live.add_volume("D:\\", 5);
-    live.add_name(volume, 40, 5, "a.txt", true);
+    live.add_name(volume, 40, 5, "a.txt");
     let names = live.file_count(volume);
     assert!(names_fit(&live, scan, 2 * names));
     assert!(!names_fit(&live, scan, 2 * names - 1));
@@ -834,7 +832,7 @@ struct FreshCase {
 fn journal_in(cell: &IndexCell, volume: &str, names: &[(u64, u64, &str)]) -> VolumeJournal {
     let mut tree = VolumeTree::in_index(Arc::clone(cell), PathBuf::from(volume), 5);
     for &(id, parent, name) in names {
-        tree.add_link(id, crate::volume::Link::new(parent, name, true));
+        tree.add_link(id, crate::volume::Link::new(parent, name));
     }
     VolumeJournal::new(
         PathBuf::from(volume),
@@ -1076,7 +1074,7 @@ fn names_of(case: &FreshCase) -> Vec<Vec<(u64, u64, String)>> {
         .iter()
         .map(|journal| {
             let mut names = Vec::new();
-            journal.names_in(&index, &mut |id, parent, name, _| {
+            journal.names_in(&index, &mut |id, parent, name| {
                 names.push((id, parent, name.to_owned()))
             });
             names

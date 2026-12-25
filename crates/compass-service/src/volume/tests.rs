@@ -9,22 +9,21 @@ fn record(id: u64, parent: u64, name: &str, attributes: u32) -> NtfsRecord {
         file_reference_number: id,
         parent_file_reference_number: parent,
         name: name.into(),
-        name_is_unicode: true,
         attributes,
     }
 }
 
 #[cfg(windows)]
-fn from_snapshot(snapshot: VolumeSnapshot) -> (VolumeTree, Vec<Entry>, usize) {
+fn from_snapshot(snapshot: VolumeSnapshot) -> (VolumeTree, Vec<Entry>) {
     let (root, root_id) = (
         snapshot.volume_root.clone(),
         snapshot.root_file_reference_number,
     );
     let mut index = SearchIndex::default();
-    let (_, skipped) = index_snapshot(&mut index, snapshot, |_| true, true);
+    index_snapshot(&mut index, snapshot, |_| true, true);
     let entries = index.active_entries().collect();
     let tree = VolumeTree::in_index(new_index_cell(index), root, root_id);
-    (tree, entries, skipped)
+    (tree, entries)
 }
 
 #[cfg(windows)]
@@ -41,16 +40,15 @@ fn volume_tree_derives_paths_and_rejects_orphans_and_cycles() {
             record(21, 20, "loop-b", attribute::DIRECTORY),
         ],
     };
-    let (mut tree, mut entries, skipped) = from_snapshot(snapshot);
+    let (mut tree, mut entries) = from_snapshot(snapshot);
     entries.sort_by(|left, right| left.path.cmp(&right.path));
     let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
     assert_eq!(paths, vec!["C:\\docs", "C:\\docs\\a.txt"]);
-    assert_eq!(skipped, 0);
     assert!(entries[0].is_dir && !entries[1].is_dir);
     assert!(tree.known_path(20).is_none() && tree.known_path(21).is_none());
     assert!(matches!(tree.path_of(12), Err(Unresolved::Missing(99))));
 
-    tree.insert(10, 5, "papers", true);
+    tree.insert(10, 5, "papers");
     assert_eq!(
         tree.path_of(11).ok(),
         Some(PathBuf::from("C:\\papers\\a.txt"))
@@ -61,11 +59,11 @@ fn volume_tree_derives_paths_and_rejects_orphans_and_cycles() {
 #[test]
 fn links_can_be_added_removed_and_promoted() {
     let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
-    tree.insert(10, 5, "one", true);
-    tree.insert(11, 5, "two", true);
-    assert!(tree.add_link(30, Link::new(10, "a.txt", true)));
-    assert!(!tree.add_link(30, Link::new(10, "a.txt", true)));
-    assert!(tree.add_link(30, Link::new(11, "b.txt", true)));
+    tree.insert(10, 5, "one");
+    tree.insert(11, 5, "two");
+    assert!(tree.add_link(30, Link::new(10, "a.txt")));
+    assert!(!tree.add_link(30, Link::new(10, "a.txt")));
+    assert!(tree.add_link(30, Link::new(11, "b.txt")));
     assert_eq!(tree.links(30).len(), 2);
     assert!(tree.has_link(30, 11, "b.txt") && !tree.has_link(30, 11, "a.txt"));
     assert!(tree.remove_link(30, 10, "a.txt"));
@@ -73,20 +71,20 @@ fn links_can_be_added_removed_and_promoted() {
     assert!(!tree.remove_link(30, 10, "a.txt"));
     assert!(tree.remove_link(30, 11, "b.txt"));
     assert!(!tree.contains(30));
-    tree.add_link(31, Link::new(10, "x", true));
-    tree.add_link(31, Link::new(11, "y", true));
-    tree.insert(31, 10, "z", true);
-    assert_eq!(tree.links(31), vec![Link::new(10, "z", true)]);
+    tree.add_link(31, Link::new(10, "x"));
+    tree.add_link(31, Link::new(11, "y"));
+    tree.insert(31, 10, "z");
+    assert_eq!(tree.links(31), vec![Link::new(10, "z")]);
 }
 
 #[test]
 fn linked_names_are_adopted_only_for_known_files() {
     let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
-    tree.insert(10, 5, "one", true);
-    tree.insert(11, 5, "two", true);
-    tree.add_link(30, Link::new(10, "a.txt", true));
-    tree.add_link(31, Link::new(10, "c.txt", true));
-    tree.add_link(31, Link::new(11, "d.txt", true));
+    tree.insert(10, 5, "one");
+    tree.insert(11, 5, "two");
+    tree.add_link(30, Link::new(10, "a.txt"));
+    tree.add_link(31, Link::new(10, "c.txt"));
+    tree.add_link(31, Link::new(11, "d.txt"));
     let linked = [
         record(30, 10, "a.txt", attribute::ARCHIVE),
         record(30, 11, "b.txt", attribute::ARCHIVE),
@@ -104,9 +102,9 @@ fn linked_names_are_adopted_only_for_known_files() {
 #[test]
 fn names_found_on_disk_are_noted_and_second_names_reported() {
     let mut tree = VolumeTree::new(PathBuf::from("/mnt/c"), 5);
-    tree.insert(10, 5, "one", true);
-    tree.insert(11, 5, "two", true);
-    tree.add_link(30, Link::new(10, "a.dll", true));
+    tree.insert(10, 5, "one");
+    tree.insert(11, 5, "two");
+    tree.add_link(30, Link::new(10, "a.dll"));
     assert!(!tree.note_name(30, 10, "a.dll"));
     assert!(!tree.has_several_names(30));
     assert!(tree.note_name(30, 11, "a.dll"));
@@ -144,13 +142,13 @@ fn walked_entries_are_indexed_and_named_in_one_step() {
     assert!(!tree.index_walked(entry("C:\\one\\no-id.txt", false), None));
     assert_eq!(
         tree.links(30),
-        vec![Link::new(10, "a.txt", true), Link::new(10, "b.txt", true)]
+        vec![Link::new(10, "a.txt"), Link::new(10, "b.txt")]
     );
     assert_eq!(tree.known_path(10), Some(PathBuf::from("C:\\one")));
     assert_eq!(read_index(&tree.index).len(), 4);
 
-    tree.insert(11, 5, "two", true);
-    tree.insert(10, 11, "one", true);
+    tree.insert(11, 5, "two");
+    tree.insert(10, 11, "one");
     assert!(read_index(&tree.index).contains_path("C:\\two\\one\\a.txt"));
     tree.clear_records(10);
     assert_eq!(read_index(&tree.index).len(), 0);
@@ -163,22 +161,21 @@ fn walked_entries_are_indexed_and_named_in_one_step() {
 #[test]
 fn changes_are_tracked_once_asked_for_and_a_tree_restores_from_its_names() {
     let mut tree = VolumeTree::new(PathBuf::from("/mnt/c"), 5);
-    tree.insert(10, 5, "one", true);
-    tree.insert(11, 5, "two", true);
-    tree.add_link(30, Link::new(10, "a.txt", true));
-    tree.add_link(30, Link::new(11, "b.txt", true));
-    tree.add_link(31, Link::new(10, "\u{FFFD}.bin", false));
+    tree.insert(10, 5, "one");
+    tree.insert(11, 5, "two");
+    tree.add_link(30, Link::new(10, "a.txt"));
+    tree.add_link(30, Link::new(11, "b.txt"));
+    tree.add_link(31, Link::new(10, "\u{FFFD}.bin"));
     assert!(!tree.has_changes() && tree.take_changes().is_empty());
 
     let restore = |tree: &VolumeTree| {
         let mut names: Vec<(u64, FileName)> = Vec::new();
-        tree.for_each_name(&mut |id, parent, name, unicode| {
+        tree.for_each_name(&mut |id, parent, name| {
             names.push((
                 id,
                 FileName {
                     parent,
                     name: name.into(),
-                    unicode,
                 },
             ));
         });
@@ -224,25 +221,25 @@ fn changes_are_tracked_once_asked_for_and_a_tree_restores_from_its_names() {
             .map(|(id, names)| (id, names.len()))
             .collect::<Vec<_>>()
     };
-    tree.insert(10, 5, "one", true);
-    assert!(!tree.add_link(30, Link::new(10, "a.txt", true)));
+    tree.insert(10, 5, "one");
+    assert!(!tree.add_link(30, Link::new(10, "a.txt")));
     assert!(!tree.remove_link(30, 10, "missing.txt"));
     assert!(!tree.has_changes());
-    tree.insert(10, 5, "uno", true);
+    tree.insert(10, 5, "uno");
     assert!(tree.remove_link(30, 11, "b.txt"));
     assert!(!tree.note_name(32, 11, "new.txt"));
     tree.remove(31);
     assert!(tree.has_changes());
     assert_eq!(changed(&mut tree), vec![(10, 1), (30, 1), (31, 0), (32, 1)]);
     assert!(!tree.has_changes() && tree.take_changes().is_empty());
-    tree.add_link(30, Link::new(11, "c.txt", true));
+    tree.add_link(30, Link::new(11, "c.txt"));
     assert!(tree.remove_link(30, 10, "a.txt"));
     assert_eq!(changed(&mut tree), vec![(30, 1)]);
     assert_eq!(
         restore(&tree).known_path(30),
         Some(PathBuf::from("/mnt/c/two/c.txt"))
     );
-    tree.add_link(40, Link::new(11, "c.txt", true));
+    tree.add_link(40, Link::new(11, "c.txt"));
     assert_eq!(changed(&mut tree), vec![(30, 0), (40, 1)]);
 }
 
@@ -250,10 +247,10 @@ fn changes_are_tracked_once_asked_for_and_a_tree_restores_from_its_names() {
 #[test]
 fn a_name_added_in_another_case_takes_the_place_of_the_one_held() {
     let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
-    tree.insert(11, 5, "two", true);
-    tree.add_link(30, Link::new(11, "c.txt", true));
+    tree.insert(11, 5, "two");
+    tree.add_link(30, Link::new(11, "c.txt"));
     tree.track_changes();
-    tree.add_link(40, Link::new(11, "C.TXT", true));
+    tree.add_link(40, Link::new(11, "C.TXT"));
     let mut changes: Vec<(u64, usize)> = tree
         .take_changes()
         .into_iter()
@@ -294,7 +291,6 @@ fn a_restored_tree_shares_the_nodes_of_the_records_already_loaded() {
                 FileName {
                     parent,
                     name: name.into(),
-                    unicode: true,
                 },
             );
         }
@@ -307,7 +303,7 @@ fn a_restored_tree_shares_the_nodes_of_the_records_already_loaded() {
         Some(PathBuf::from("C:\\one\\deep\\b.txt"))
     );
     assert_eq!(read_index(&index).memory_report().nodes, nodes + 1);
-    tree.insert(10, 5, "uno", true);
+    tree.insert(10, 5, "uno");
     assert!(read_index(&index).contains_path("C:\\uno\\deep\\b.txt"));
     assert!(!read_index(&index).contains_path("C:\\one\\a.txt"));
 }
@@ -330,13 +326,13 @@ fn a_tree_copied_into_another_index_knows_the_same_and_tracks_the_same() {
         PathBuf::from("C:\\"),
         5,
     );
-    tree.insert(10, 5, "one", true);
-    tree.insert(11, 5, "two", true);
-    tree.add_link(30, Link::new(10, "a.txt", true));
-    tree.add_link(30, Link::new(11, "b.txt", true));
-    tree.add_link(40, Link::new(10, "\u{FFFD}.bin", false));
+    tree.insert(10, 5, "one");
+    tree.insert(11, 5, "two");
+    tree.add_link(30, Link::new(10, "a.txt"));
+    tree.add_link(30, Link::new(11, "b.txt"));
+    tree.add_link(40, Link::new(10, "\u{FFFD}.bin"));
     tree.track_changes();
-    tree.insert(12, 5, "new", true);
+    tree.insert(12, 5, "new");
 
     let index = new_index_cell(SearchIndex::new(records()));
     let nodes = read_index(&index).memory_report().nodes;
@@ -346,7 +342,7 @@ fn a_tree_copied_into_another_index_knows_the_same_and_tracks_the_same() {
     }
     assert_eq!(copy.known_path(30), Some(PathBuf::from("C:\\one\\a.txt")));
     assert_eq!(read_index(&index).memory_report().nodes, nodes + 2);
-    copy.insert(10, 5, "uno", true);
+    copy.insert(10, 5, "uno");
     let mut changes: Vec<u64> = copy.take_changes().into_iter().map(|(id, _)| id).collect();
     changes.sort_unstable();
     assert_eq!(changes, [10, 12]);
@@ -354,7 +350,7 @@ fn a_tree_copied_into_another_index_knows_the_same_and_tracks_the_same() {
     assert_eq!(tree.known_path(30), Some(PathBuf::from("C:\\one\\a.txt")));
 
     for id in 100..5_100 {
-        tree.insert(id, 5, &format!("{id}"), true);
+        tree.insert(id, 5, &format!("{id}"));
     }
     let index = new_index_cell(SearchIndex::new(records()));
     let nodes = read_index(&index).memory_report().nodes;
@@ -372,11 +368,11 @@ fn a_tree_copied_into_another_index_knows_the_same_and_tracks_the_same() {
 #[test]
 fn renaming_a_node_many_times_does_not_grow_the_index_without_bound() {
     let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
-    tree.insert(10, 5, "docs", true);
-    tree.add_link(11, Link::new(10, "kept.txt", true));
+    tree.insert(10, 5, "docs");
+    tree.add_link(11, Link::new(10, "kept.txt"));
     let long = "x".repeat(700);
     for round in 0..10_000u32 {
-        tree.insert(12, 10, &format!("{round}{long}"), true);
+        tree.insert(12, 10, &format!("{round}{long}"));
         write_index(&tree.index).apply_changes(Vec::new(), &[]);
     }
     let names = read_index(&tree.index).memory_report().names;
@@ -406,7 +402,7 @@ fn a_snapshot_reporting_several_names_keeps_them_all() {
             record(30, 11, "a.dll", 0),
         ],
     };
-    let (tree, mut entries, _) = from_snapshot(snapshot);
+    let (tree, mut entries) = from_snapshot(snapshot);
     entries.sort_by(|left, right| left.path.cmp(&right.path));
     let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
     assert_eq!(
@@ -427,8 +423,7 @@ fn a_folder_whose_name_is_not_unicode_has_its_place_in_the_tree() {
             record(11, 10, "inside.txt", 0),
         ],
     };
-    let (tree, _, skipped) = from_snapshot(snapshot);
-    assert_eq!(skipped, 0);
+    let (tree, _) = from_snapshot(snapshot);
     let inside = PathBuf::from("C:\\odd\u{10F000}\\inside.txt");
     assert_eq!(tree.path_of(11).ok(), Some(inside));
 }

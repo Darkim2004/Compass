@@ -105,7 +105,6 @@ impl Condition {
 pub mod code {
     pub const SCAN_ACCESS_DENIED: &str = "scan.access_denied";
     pub const SCAN_FAILED: &str = "scan.failed";
-    pub const SCAN_NON_UNICODE: &str = "scan.non_unicode";
     pub const SCAN_NO_ROOTS: &str = "scan.no_roots";
     pub const SCAN_JOURNAL_UNAVAILABLE: &str = "scan.journal_unavailable";
     pub const SCAN_JOURNAL_CREATED: &str = "scan.journal_created";
@@ -149,7 +148,6 @@ pub mod code {
     pub const ALL: &[&str] = &[
         SCAN_ACCESS_DENIED,
         SCAN_FAILED,
-        SCAN_NON_UNICODE,
         SCAN_NO_ROOTS,
         SCAN_JOURNAL_UNAVAILABLE,
         SCAN_JOURNAL_CREATED,

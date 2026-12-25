@@ -274,7 +274,6 @@ const WORDS: Readonly<Record<string, Words>> = {
   ],
   'scan.drive_unsupported': () => ['This drive is not indexed', 'Only the account that uses it can open it, and the Compass service runs as another.'],
   'scan.drive_missing': () => ['This drive is not connected', 'It is indexed when it is back.'],
-  'scan.non_unicode': (count) => [`${many(count, 'name')} skipped`, "They aren't valid Unicode."],
   'scan.journal_created': () => ['Change journal created', 'Compass created it to follow the changes on this drive.'],
   'watch.unavailable': () => ["Changes here can't be followed live", 'They are found by the scan every 15 minutes.'],
   'watch.events_lost': () => ['Some changes may have been missed', 'The next scan finds them.'],

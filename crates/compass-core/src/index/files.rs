@@ -1,7 +1,7 @@
 use super::{
     clip, file_hash, make_text_room, separator, trim_trailing, NoPath, SearchIndex, Volume,
-    VolumeId, BACKSLASH, DEAD, DIRECTORY, MAX_DEPTH, NONE, NON_UNICODE, NO_FILE, ODD_NAME,
-    TRAILING_BACKSLASH, TRAILING_SLASH, UNPLACED,
+    VolumeId, BACKSLASH, DEAD, DIRECTORY, MAX_DEPTH, NONE, NO_FILE, ODD_NAME, TRAILING_BACKSLASH,
+    TRAILING_SLASH, UNPLACED,
 };
 use crate::{fold_eq, Entry, FileName, NameVisitor, PathRule};
 use anyhow::Result;
@@ -70,10 +70,9 @@ impl SearchIndex {
         };
         self.ring(first)
             .filter_map(|node| self.name_at(volume, node))
-            .map(|(parent, name, unicode)| FileName {
+            .map(|(parent, name)| FileName {
                 parent,
                 name: name.to_owned(),
-                unicode,
             })
             .collect()
     }
@@ -88,14 +87,7 @@ impl SearchIndex {
                 })
     }
 
-    pub fn add_name(
-        &mut self,
-        volume: VolumeId,
-        file: u64,
-        parent: u64,
-        name: &str,
-        unicode: bool,
-    ) -> bool {
+    pub fn add_name(&mut self, volume: VolumeId, file: u64, parent: u64, name: &str) -> bool {
         if file == NO_FILE || volume.0 as usize >= self.volumes.len() {
             return false;
         }
@@ -103,15 +95,14 @@ impl SearchIndex {
         let parent_node = self.directory_node(volume, parent);
         if let Some(first) = self.primary(volume, file) {
             if self.nodes[first as usize].flags & UNPLACED != 0 {
-                self.move_node(first, parent_node, name, unicode, volume);
+                self.move_node(first, parent_node, name, volume);
                 return true;
             }
         }
         match self.find_child(parent_node, name) {
             Some(node) if self.nodes[node as usize].file == file => {
-                let respelled = self.name_of(node) != name || self.is_unicode(node) != unicode;
+                let respelled = self.name_of(node) != name;
                 self.rename(node, name);
-                self.set_unicode(node, unicode);
                 respelled
             }
             Some(node) => {
@@ -119,30 +110,21 @@ impl SearchIndex {
                     self.displace(node);
                 }
                 self.rename(node, name);
-                self.set_unicode(node, unicode);
                 self.attach(node, volume, file);
                 true
             }
             None => {
                 let backslash = self.volumes[volume.0 as usize].backslash;
                 let node = self.add_child(parent_node, backslash, name);
-                self.set_unicode(node, unicode);
                 self.attach(node, volume, file);
                 true
             }
         }
     }
 
-    pub fn set_name(
-        &mut self,
-        volume: VolumeId,
-        file: u64,
-        parent: u64,
-        name: &str,
-        unicode: bool,
-    ) -> bool {
+    pub fn set_name(&mut self, volume: VolumeId, file: u64, parent: u64, name: &str) -> bool {
         let Some(first) = self.primary(volume, file) else {
-            return self.add_name(volume, file, parent, name, unicode);
+            return self.add_name(volume, file, parent, name);
         };
         let name = clip(name);
         let parent_node = self.directory_node(volume, parent);
@@ -151,7 +133,6 @@ impl SearchIndex {
             && record.flags & UNPLACED == 0
             && record.parent == parent_node
             && self.name_of(first) == name
-            && self.is_unicode(first) == unicode
         {
             return false;
         }
@@ -160,7 +141,7 @@ impl SearchIndex {
             self.forget_file(node);
             self.prune(node);
         }
-        self.move_node(first, parent_node, name, unicode, volume);
+        self.move_node(first, parent_node, name, volume);
         true
     }
 
@@ -232,9 +213,6 @@ impl SearchIndex {
                     unknown => NoPath::Unknown(unknown),
                 });
             }
-            if record.flags & NON_UNICODE != 0 {
-                return Err(NoPath::NonUnicode);
-            }
             if chain.len() >= MAX_DEPTH {
                 return Err(NoPath::Broken);
             }
@@ -278,7 +256,7 @@ impl SearchIndex {
                 node
             }
         };
-        self.move_node(node, parent, last, true, volume);
+        self.move_node(node, parent, last, volume);
     }
 
     pub fn insert_identified(&mut self, entry: Entry, volume: VolumeId, file: u64) -> bool {
@@ -326,8 +304,8 @@ impl SearchIndex {
         files.sort_unstable_by_key(|&(file, _)| file as i64);
         for (file, first) in files {
             for node in self.ring(first) {
-                if let Some((parent, name, unicode)) = self.name_at(volume, node) {
-                    visit(file, parent, name, unicode);
+                if let Some((parent, name)) = self.name_at(volume, node) {
+                    visit(file, parent, name);
                 }
             }
         }
@@ -337,7 +315,7 @@ impl SearchIndex {
         &mut self,
         volume: VolumeId,
         count: usize,
-        row: impl Fn(usize) -> (u64, u64, &'a str, bool),
+        row: impl Fn(usize) -> (u64, u64, &'a str),
     ) {
         const NEW: u8 = 0;
         const WAITING: u8 = 1;
@@ -354,7 +332,7 @@ impl SearchIndex {
             }
             pending.push(start);
             while let Some(&index) = pending.last() {
-                let (file, parent, name, unicode) = row(index);
+                let (file, parent, name) = row(index);
                 if state[index] == NEW {
                     state[index] = WAITING;
                     if self.known_directory(volume, parent).is_none() {
@@ -366,7 +344,7 @@ impl SearchIndex {
                         }
                     }
                 }
-                self.add_name(volume, file, parent, name, unicode);
+                self.add_name(volume, file, parent, name);
                 state[index] = DONE;
                 pending.pop();
             }
@@ -404,7 +382,7 @@ impl SearchIndex {
         })
     }
 
-    fn name_at(&self, volume: VolumeId, node: u32) -> Option<(u64, &str, bool)> {
+    fn name_at(&self, volume: VolumeId, node: u32) -> Option<(u64, &str)> {
         let root = self.volumes[volume.0 as usize].root;
         let record = &self.nodes[node as usize];
         if node == root || record.flags & UNPLACED != 0 || record.parent == NONE {
@@ -414,20 +392,7 @@ impl SearchIndex {
         if parent == NO_FILE && record.parent != root {
             return None;
         }
-        Some((parent, self.name_of(node), record.flags & NON_UNICODE == 0))
-    }
-
-    fn is_unicode(&self, node: u32) -> bool {
-        self.nodes[node as usize].flags & NON_UNICODE == 0
-    }
-
-    fn set_unicode(&mut self, node: u32, unicode: bool) {
-        let flags = &mut self.nodes[node as usize].flags;
-        if unicode {
-            *flags &= !NON_UNICODE;
-        } else {
-            *flags |= NON_UNICODE;
-        }
+        Some((parent, self.name_of(node)))
     }
 
     fn known_directory(&self, volume: VolumeId, file: u64) -> Option<u32> {
@@ -509,14 +474,7 @@ impl SearchIndex {
         self.forget_file(node);
     }
 
-    fn move_node(
-        &mut self,
-        node: u32,
-        new_parent: u32,
-        name: &str,
-        unicode: bool,
-        volume: VolumeId,
-    ) {
+    fn move_node(&mut self, node: u32, new_parent: u32, name: &str, volume: VolumeId) {
         let name = clip(name);
         self.parent_cache = None;
         if new_parent == node || self.is_within(new_parent, node) {
@@ -545,12 +503,9 @@ impl SearchIndex {
         record.parent = new_parent;
         record.name_start = name_start;
         record.name_len = name.len() as u16;
-        record.flags &= !(UNPLACED | NON_UNICODE | BACKSLASH);
+        record.flags &= !(UNPLACED | BACKSLASH);
         if backslash {
             record.flags |= BACKSLASH;
-        }
-        if !unicode {
-            record.flags |= NON_UNICODE;
         }
         if new_parent != NONE {
             self.nodes[new_parent as usize].children += 1;
@@ -574,7 +529,7 @@ impl SearchIndex {
         let mut depth = 0;
         while current != NONE {
             let record = &self.nodes[current as usize];
-            if record.flags & (UNPLACED | NON_UNICODE) != 0 || depth > MAX_DEPTH {
+            if record.flags & UNPLACED != 0 || depth > MAX_DEPTH {
                 return false;
             }
             depth += 1;

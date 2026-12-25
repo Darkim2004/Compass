@@ -25,7 +25,6 @@ pub(crate) struct Record {
     pub(crate) reason: u32,
     pub(crate) attributes: u32,
     pub(crate) name: String,
-    pub(crate) name_is_unicode: bool,
 }
 
 pub(crate) fn journal_state(root: &Path) -> JournalState {
@@ -260,7 +259,6 @@ pub fn replay_usn_journal(root: &Path, cursor: &mut UsnCursor) -> Result<Vec<Usn
             reason: record.reason,
             file_attributes: record.attributes,
             name: record.name,
-            name_is_unicode: record.name_is_unicode,
         })
         .collect();
     cursor.next_usn = next;
@@ -295,7 +293,6 @@ pub(crate) fn parse_records(bytes: &[u8]) -> Result<Vec<Record>> {
                 reason: get_u32(record, 40)?,
                 attributes: get_u32(record, 52)?,
                 name: record_name(&record[name_offset..name_offset + name_len]),
-                name_is_unicode: true,
             });
         }
         offset += len;

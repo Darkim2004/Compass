@@ -33,7 +33,6 @@ pub(super) const CORRUPT_ISSUE: &str = "store-corrupt";
 pub(super) const REPLAY_ISSUE: &str = "replay";
 pub(super) const LOADING_ISSUE: &str = "cache";
 const PENDING_ISSUE: &str = "metadata-pending";
-pub(super) const NON_UNICODE_NOTICE: &str = "non-unicode:";
 const MISSING_ISSUE: &str = "missing:";
 const UNREADABLE_DRIVE_ISSUE: &str = "unreadable:";
 
@@ -122,7 +121,7 @@ fn issue_owner<'a>(units: &'a [Unit], key: &str) -> Option<&'a str> {
     if let Some(root) = key.strip_prefix(WATCH_ISSUE) {
         return unit_of_key(units, root);
     }
-    [JOURNAL_ISSUE, JOURNAL_READ_ISSUE, NON_UNICODE_NOTICE]
+    [JOURNAL_ISSUE, JOURNAL_READ_ISSUE]
         .iter()
         .find_map(|prefix| key.strip_prefix(prefix))
         .and_then(|unit| units.iter().find(|known| known.key == unit))
@@ -141,7 +140,6 @@ pub(super) struct State {
     scans: BTreeMap<String, UnitScan>,
     updates: BTreeMap<String, i64>,
     path_issues: BTreeMap<String, Condition>,
-    path_notices: BTreeMap<String, Condition>,
     issues: BTreeMap<String, Condition>,
     awaiting: BTreeSet<String>,
     fingerprints: BTreeMap<String, Fingerprint>,
@@ -192,7 +190,6 @@ impl State {
         let alone = std::slice::from_ref(unit);
         let on_it = |key: &String| unit_of_key(alone, key).is_some();
         self.path_issues.retain(|key, _| !on_it(key));
-        self.path_notices.retain(|key, _| !on_it(key));
         self.issues
             .retain(|key, _| issue_owner(alone, key).is_none());
         self.awaiting.remove(&unit.key);
@@ -478,7 +475,6 @@ impl State {
             scans: BTreeMap::new(),
             updates: BTreeMap::new(),
             path_issues: BTreeMap::new(),
-            path_notices: BTreeMap::new(),
             issues: BTreeMap::new(),
             awaiting: BTreeSet::new(),
             fingerprints: BTreeMap::new(),
@@ -549,7 +545,6 @@ impl State {
             .scan_conditions()
             .chain(issues)
             .chain(self.path_issues.values())
-            .chain(self.path_notices.values())
             .collect();
         all.sort_by_key(|condition| Reverse(condition.severity));
         bounded(aggregated(all))
@@ -735,7 +730,6 @@ impl State {
             let owner = unit_of_key(units, &key).map(str::to_owned);
             before.push(Tracked::at(key, owner, condition));
         }
-        take_where(&mut self.path_notices, settled);
         let kept = |key: &str| {
             if whole {
                 key.starts_with(WATCH_ISSUE)
@@ -769,7 +763,6 @@ impl State {
         let mut before: BTreeMap<String, Condition> = BTreeMap::new();
         for key in &removed {
             before.extend(remove_key_subtree(&mut self.path_issues, key));
-            remove_key_subtree(&mut self.path_notices, key);
         }
         for key in &rescanned {
             let owner = unit_of_key(&self.units, key);
@@ -780,14 +773,10 @@ impl State {
                 .partition(was_read);
             before.extend(gone);
             self.path_issues.extend(nested);
-            let mut nested = remove_key_subtree(&mut self.path_notices, key);
-            nested.retain(|notice| !was_read(notice));
-            self.path_notices.extend(nested);
         }
         for entry in delta.upserts.iter().filter(|entry| !entry.is_dir) {
             let key = path_identity_key(&entry.path);
             before.extend(self.path_issues.remove_entry(&key));
-            self.path_notices.remove(&key);
         }
         for key in delta.path_issues.keys() {
             if let Some(condition) = self.path_issues.get(key) {
@@ -833,7 +822,6 @@ impl State {
             cleared: settled(diff.gone, &evidence),
         };
         self.path_issues.extend(delta.path_issues);
-        self.path_notices.extend(delta.path_notices);
         self.last_update_unix = now_unix();
         changes.log();
         changes

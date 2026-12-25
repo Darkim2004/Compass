@@ -31,7 +31,6 @@ pub fn enumerate_volume(path: &Path, cancel: &AtomicBool) -> Result<super::Volum
             file_reference_number: record.id,
             parent_file_reference_number: record.parent,
             name: record.name,
-            name_is_unicode: record.name_is_unicode,
             attributes: record.attributes,
         })
         .collect();
@@ -195,7 +194,6 @@ fn parse_layout(bytes: &[u8], names: &mut Vec<super::NtfsRecord>) -> Result<usiz
                 file_reference_number: id,
                 parent_file_reference_number: parent,
                 name: record_name(units),
-                name_is_unicode: true,
                 attributes,
             }));
         }
@@ -270,10 +268,6 @@ fn record_path(
         return None;
     }
     let record = records.get(&id)?;
-    if !record.name_is_unicode {
-        cache.insert(id, None);
-        return None;
-    }
     let parent = record_path(record.parent, root_id, root, records, cache, depth + 1);
     let path = parent.map(|parent| parent.join(&record.name));
     cache.insert(id, path.clone());

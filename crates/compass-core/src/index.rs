@@ -25,8 +25,7 @@ const TRAILING_BACKSLASH: u16 = 1 << 2;
 const DIRECTORY: u16 = 1 << 3;
 const DEAD: u16 = 1 << 4;
 const ODD_NAME: u16 = 1 << 5;
-const NON_UNICODE: u16 = 1 << 6;
-const UNPLACED: u16 = 1 << 7;
+const UNPLACED: u16 = 1 << 6;
 
 const NO_FILE: u64 = 0;
 
@@ -71,7 +70,6 @@ pub struct Counts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoPath {
     Unknown(u64),
-    NonUnicode,
     Broken,
 }
 

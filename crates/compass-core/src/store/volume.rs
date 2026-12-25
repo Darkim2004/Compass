@@ -133,8 +133,7 @@ impl Store {
                         OR typeof(is_dir) != 'integer' OR typeof(attributes) != 'integer')
                  + (SELECT COUNT(*) FROM exported.names
                      WHERE typeof(id) != 'integer' OR typeof(position) != 'integer'
-                        OR typeof(parent) != 'integer' OR typeof(name) != 'text'
-                        OR typeof(is_unicode) != 'integer')
+                        OR typeof(parent) != 'integer' OR typeof(name) != 'text')
                  + (SELECT COUNT(*) FROM exported.volumes
                      WHERE typeof(root_id) != 'integer' OR typeof(journal_id) != 'integer'
                         OR typeof(next_usn) != 'integer')
@@ -143,7 +142,7 @@ impl Store {
                         OR typeof(code) != 'text' OR typeof(message) != 'text')
                  + (SELECT COUNT(*) FROM exported.renames
                      WHERE typeof(id) != 'integer' OR typeof(parent) != 'integer'
-                        OR typeof(name) != 'text' OR typeof(is_unicode) != 'integer')",
+                        OR typeof(name) != 'text')",
                 [],
                 |row| row.get(0),
             )?;
@@ -185,10 +184,10 @@ impl Store {
                      SELECT ?1 || substr(volume, 2), root_id, journal_id, next_usn
                      FROM exported.volumes",
                     "INSERT OR REPLACE INTO main.names
-                     SELECT ?1 || substr(volume, 2), id, position, parent, name, is_unicode
+                     SELECT ?1 || substr(volume, 2), id, position, parent, name
                      FROM exported.names",
                     "INSERT OR REPLACE INTO main.renames
-                     SELECT ?1 || substr(volume, 2), id, parent, name, is_unicode
+                     SELECT ?1 || substr(volume, 2), id, parent, name
                      FROM exported.renames",
                 ] {
                     transaction.execute(copy, [&lower])?;

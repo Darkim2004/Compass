@@ -786,7 +786,7 @@ fn live_a_failed_journal_keeps_what_the_others_committed() {
     let file = file_reference_number(&root.join("after.txt")).unwrap();
     let folder = file_reference_number(&root).unwrap();
     let mut named = false;
-    resumed.names_in(&read_index(&index), &mut |id, parent, name, _| {
+    resumed.names_in(&read_index(&index), &mut |id, parent, name| {
         named |= id == file && parent == folder && name == "after.txt";
     });
     assert!(named, "the new file's name was not saved");

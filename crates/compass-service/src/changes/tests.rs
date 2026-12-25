@@ -63,8 +63,6 @@ fn a_counted_message_is_alike_whatever_its_count() {
     };
     for (format, code) in [
         (&UNPLACEABLE, code::JOURNAL_UNPLACEABLE),
-        (&JOURNAL_NON_UNICODE, code::SCAN_NON_UNICODE),
-        (&SCAN_NON_UNICODE, code::SCAN_NON_UNICODE),
         (&METADATA_UNAVAILABLE, code::SCAN_FAILED),
     ] {
         let three = counted(format, code, 3);
@@ -97,7 +95,7 @@ fn a_plain_message_is_compared_as_it_is_whatever_digits_it_holds() {
 
 #[test]
 fn only_conditions_beyond_the_ones_before_appear() {
-    let same = Condition::info(code::SCAN_NON_UNICODE, "skipped a name").with_path("E:\\x");
+    let same = Condition::info(code::SCAN_JOURNAL_UNAVAILABLE, "no journal").with_path("E:\\x");
     let before = on("e:/", &[same.clone(), same.clone()]);
     let after = on("e:/", &[same.clone(), same.clone(), same.clone()]);
     let changed = diff(before.clone(), &after);

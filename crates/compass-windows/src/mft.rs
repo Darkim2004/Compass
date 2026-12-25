@@ -15,7 +15,6 @@ pub struct NtfsRecord {
     pub file_reference_number: u64,
     pub parent_file_reference_number: u64,
     pub name: String,
-    pub name_is_unicode: bool,
     pub attributes: u32,
 }
 

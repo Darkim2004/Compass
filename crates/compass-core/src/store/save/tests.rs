@@ -177,8 +177,8 @@ fn names_with_the_top_bit_set_are_ordered_as_signed_integers() {
     let index = SearchIndex::default();
     let high = 0xFFFE_0000_0000_0010u64;
     let image = |visit: &mut NameVisitor<'_>| {
-        visit(high, 5, "h", true);
-        visit(10, 5, "a", true);
+        visit(high, 5, "h");
+        visit(10, 5, "a");
     };
     let mut store = Store::in_memory().unwrap();
     for usn in [1, 2] {

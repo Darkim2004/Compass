@@ -492,8 +492,8 @@ fn a_wide_modification_time_still_earns_the_recency_bonus() {
 fn wide_values_follow_their_record_through_overwrites_renames_and_compaction() {
     let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
-    index.add_name(volume, 10, 5, "first.txt", true);
-    index.add_name(volume, 11, 5, "big.bin", true);
+    index.add_name(volume, 10, 5, "first.txt");
+    index.add_name(volume, 11, 5, "big.bin");
     index.apply_changes(
         vec![
             record("C:\\first.txt"),
@@ -510,7 +510,7 @@ fn wide_values_follow_their_record_through_overwrites_renames_and_compaction() {
         assert_wide_values_follow_cells(&index);
     }
 
-    assert!(index.set_name(volume, 11, 5, "huge.bin", true));
+    assert!(index.set_name(volume, 11, 5, "huge.bin"));
     let respelled = index.slot_of("C:\\huge.bin");
     assert_ne!(respelled, slot, "a new slot for the new name");
     assert_eq!(index.record("C:\\huge.bin").unwrap().size, Some(6 * GIB));
@@ -558,7 +558,7 @@ fn a_record_moved_under_another_name_is_keyed_by_it_before_and_after_compaction(
         (13, 5, "vol"),
         (14, 5, "spare"),
     ] {
-        index.add_name(volume, file, parent, name, true);
+        index.add_name(volume, file, parent, name);
     }
     index.apply_changes(
         vec![
@@ -575,7 +575,7 @@ fn a_record_moved_under_another_name_is_keyed_by_it_before_and_after_compaction(
         &[],
     );
 
-    index.set_name(volume, 10, 12, "zebra", true);
+    index.set_name(volume, 10, 12, "zebra");
     assert_keys_follow_names(&index);
     assert_eq!(found(&index, "zebra"), ["C:\\box\\zebra"]);
     assert!(found(&index, "alpha").is_empty());
@@ -597,7 +597,7 @@ fn a_record_moved_under_another_name_is_keyed_by_it_before_and_after_compaction(
     assert_eq!(found(&index, "zebra"), ["C:\\box\\zebra"]);
     assert_eq!(found(&index, "notes"), ["C:\\box\\zebra\\notes.txt"]);
 
-    index.set_name(volume, 12, 5, "crate", true);
+    index.set_name(volume, 12, 5, "crate");
     index.apply_changes(
         vec![Entry {
             size: Some(7),
@@ -615,9 +615,9 @@ fn a_record_moved_under_another_name_is_keyed_by_it_before_and_after_compaction(
         index.slot_of("C:\\crate\\zebra\\notes.txt"),
         index.slot_of("C:\\vol"),
     ];
-    index.set_name(volume, 12, 5, "CRATE", true);
-    index.set_name(volume, 11, 5, "notes.txt", true);
-    index.set_name(volume, 13, 5, "volume", true);
+    index.set_name(volume, 12, 5, "CRATE");
+    index.set_name(volume, 11, 5, "notes.txt");
+    index.set_name(volume, 13, 5, "volume");
     assert_eq!(
         [
             index.slot_of("C:\\CRATE"),
@@ -630,8 +630,8 @@ fn a_record_moved_under_another_name_is_keyed_by_it_before_and_after_compaction(
     assert_eq!(found(&index, "label"), ["C:\\volume"]);
     settle(&mut index);
 
-    index.set_name(volume, 12, 5, "target", true);
-    index.set_name(volume, 14, 5, "taken", true);
+    index.set_name(volume, 12, 5, "target");
+    index.set_name(volume, 14, 5, "taken");
     settle(&mut index);
     assert_eq!(found(&index, "target"), ["C:\\target"]);
     assert_eq!(found(&index, "taken"), ["C:\\taken"]);
@@ -716,7 +716,7 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
                     continue;
                 }
                 let is_dir = roll(3) == 0;
-                index.add_name(volume, next_file, parent, &name, true);
+                index.add_name(volume, next_file, parent, &name);
                 let size = if next_file.is_multiple_of(3) {
                     5 * GIB
                 } else {
@@ -755,7 +755,7 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
                     continue;
                 }
                 index.remove_name(volume, file, known.parent, &known.name);
-                index.add_name(volume, file, known.parent, &name, true);
+                index.add_name(volume, file, known.parent, &name);
                 let removed = if respelled { Vec::new() } else { vec![old] };
                 index.apply_changes(vec![record(&path)], &removed);
             }
@@ -776,7 +776,7 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
                     continue;
                 }
                 let records: Vec<Entry> = index.records_under(std::slice::from_ref(&old)).collect();
-                index.set_name(volume, moved, target, &name, true);
+                index.set_name(volume, moved, target, &name);
                 assert_keys_follow_names(&index);
                 index.clear_records_under(&[(volume, moved)]);
                 let upserts = records
@@ -858,10 +858,10 @@ fn a_backslash_belongs_to_the_name_under_the_exact_rule() {
 fn a_volume_at_the_slash_places_its_files_by_id_under_the_exact_rule() {
     let mut index = SearchIndex::with_rule(PathRule::Exact);
     let volume = index.add_volume("/", 2);
-    index.add_name(volume, 10, 2, "Case", true);
-    index.add_name(volume, 11, 2, "case", true);
-    index.add_name(volume, 12, 10, "a\\b", true);
-    index.add_name(volume, 13, 11, "a\\b", true);
+    index.add_name(volume, 10, 2, "Case");
+    index.add_name(volume, 11, 2, "case");
+    index.add_name(volume, 12, 10, "a\\b");
+    index.add_name(volume, 13, 11, "a\\b");
     let path = |file| index.file_path(volume, file).unwrap();
     assert_eq!(path(12), "/Case/a\\b");
     assert_eq!(path(13), "/case/a\\b");

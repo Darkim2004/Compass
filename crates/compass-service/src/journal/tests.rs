@@ -29,7 +29,6 @@ fn change(id: u64, parent: u64, name: &str, reason: u32, directory: bool) -> Usn
         reason,
         file_attributes: if directory { attribute::DIRECTORY } else { 0 },
         name: name.into(),
-        name_is_unicode: true,
     }
 }
 
@@ -227,7 +226,7 @@ fn records_outside_the_roots_are_ignored() {
     std::fs::write(temp.0.join("other.txt"), "x").unwrap();
     std::fs::write(scope.join("in.txt"), "x").unwrap();
     let mut journal = journal_at(&temp.0);
-    journal.tree.insert(2, ROOT_ID, "scope", true);
+    journal.tree.insert(2, ROOT_ID, "scope");
     let roots = vec![scope.clone()];
 
     let outside = change(40, ROOT_ID, "other.txt", usn_reason::DATA_EXTEND, false);
@@ -314,8 +313,8 @@ fn a_change_of_what_a_name_above_a_link_leads_to_is_noted_and_no_other() {
     let mount = root.join("box").join("mnt");
     let rebound = |known_as: &str, records: &[UsnChange]| {
         let mut journal = journal_at(&root);
-        journal.tree.insert(BOX, ROOT_ID, known_as, true);
-        journal.tree.insert(MNT, BOX, "mnt", true);
+        journal.tree.insert(BOX, ROOT_ID, known_as);
+        journal.tree.insert(MNT, BOX, "mnt");
         let exclusions = std::slice::from_ref(&mount);
         let roots = std::slice::from_ref(&root);
         replay_excluding(&mut journal, roots, exclusions, records)
@@ -345,7 +344,7 @@ fn a_change_of_what_a_name_above_a_link_leads_to_is_noted_and_no_other() {
 fn a_directory_renamed_below_a_parent_the_tree_cannot_place_is_moved() {
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
     let mut journal = journal_at(&root);
-    journal.tree.insert(moved_id, parent_id, "old", true);
+    journal.tree.insert(moved_id, parent_id, "old");
     assert_eq!(journal.tree.known_path(moved_id), None);
     let roots = vec![root.clone()];
     let parts = apply_all(
@@ -386,7 +385,7 @@ fn a_rename_under_way_goes_with_the_position() {
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
     let roots = vec![root.clone()];
     let mut journal = journal_at(&root);
-    journal.tree.insert(moved_id, parent_id, "old", true);
+    journal.tree.insert(moved_id, parent_id, "old");
     let old = directory(moved_id, parent_id, "old", usn_reason::RENAME_OLD_NAME);
     let new = directory(moved_id, parent_id, "new", usn_reason::RENAME_NEW_NAME);
     apply_all(&mut journal, &roots, &[old]);
@@ -396,8 +395,7 @@ fn a_rename_under_way_goes_with_the_position() {
             moved_id,
             FileName {
                 parent: parent_id,
-                name: "old".into(),
-                unicode: true
+                name: "old".into()
             }
         )]
     );
@@ -451,8 +449,7 @@ fn a_rename_split_by_a_restart_renames_the_name_its_old_name_record_gave() {
             FILE,
             FileName {
                 parent: TWO,
-                name: "b.txt".into(),
-                unicode: true
+                name: "b.txt".into()
             }
         )]
     );
@@ -581,12 +578,10 @@ fn files_awaiting_deletion_are_dropped_without_a_warning() {
     std::fs::create_dir_all(temp.0.join("docs")).unwrap();
     std::fs::write(holding.join("00030000000012AB"), "x").unwrap();
     let mut journal = journal_at(&temp.0);
-    journal.tree.insert(2, ROOT_ID, "docs", true);
-    journal.tree.insert(3, ROOT_ID, "$Extend", true);
-    journal.tree.insert(4, 3, "$Deleted", true);
-    journal
-        .tree
-        .add_link(FILE, Link::new(2, "report.txt", true));
+    journal.tree.insert(2, ROOT_ID, "docs");
+    journal.tree.insert(3, ROOT_ID, "$Extend");
+    journal.tree.insert(4, 3, "$Deleted");
+    journal.tree.add_link(FILE, Link::new(2, "report.txt"));
     let roots = vec![temp.0.clone()];
     let parts = apply_all(
         &mut journal,
@@ -610,9 +605,9 @@ fn ntfs_files_under_extend_are_removed_and_never_indexed() {
     std::fs::create_dir_all(&txf).unwrap();
     std::fs::write(txf.join("$TxfLog.blf"), "log").unwrap();
     let mut journal = journal_at(&temp.0);
-    journal.tree.insert(3, ROOT_ID, "$Extend", true);
-    journal.tree.insert(5, 3, "$RmMetadata", true);
-    journal.tree.insert(6, 5, "$TxfLog", true);
+    journal.tree.insert(3, ROOT_ID, "$Extend");
+    journal.tree.insert(5, 3, "$RmMetadata");
+    journal.tree.insert(6, 5, "$TxfLog");
     let roots = vec![temp.0.clone()];
     let parts = apply_all(
         &mut journal,
@@ -664,9 +659,9 @@ fn linked_fixture() -> (TempDir, VolumeJournal) {
     std::fs::create_dir_all(temp.0.join("two")).unwrap();
     std::fs::write(temp.0.join("one").join("a.txt"), "a").unwrap();
     let mut journal = journal_at(&temp.0);
-    journal.tree.insert(ONE, ROOT_ID, "one", true);
-    journal.tree.insert(TWO, ROOT_ID, "two", true);
-    journal.tree.add_link(FILE, Link::new(ONE, "a.txt", true));
+    journal.tree.insert(ONE, ROOT_ID, "one");
+    journal.tree.insert(TWO, ROOT_ID, "two");
+    journal.tree.add_link(FILE, Link::new(ONE, "a.txt"));
     (temp, journal)
 }
 
@@ -715,10 +710,8 @@ fn a_volume_is_saved_and_restored_with_its_names_and_position() {
     use compass_core::Store;
 
     let (temp, mut journal) = linked_fixture();
-    journal.tree.add_link(FILE, Link::new(TWO, "b.txt", true));
-    journal
-        .tree
-        .add_link(40, Link::new(ONE, "\u{FFFD}.bin", false));
+    journal.tree.add_link(FILE, Link::new(TWO, "b.txt"));
+    journal.tree.add_link(40, Link::new(ONE, "\u{FFFD}.bin"));
     journal.cursor = UsnCursor {
         journal_id: 9,
         next_usn: 1_234,
@@ -968,7 +961,7 @@ fn a_write_refreshes_the_metadata_of_every_name() {
     let a = temp.0.join("one").join("a.txt");
     let b = temp.0.join("two").join("b.txt");
     std::fs::hard_link(&a, &b).unwrap();
-    journal.tree.add_link(FILE, Link::new(TWO, "b.txt", true));
+    journal.tree.add_link(FILE, Link::new(TWO, "b.txt"));
     std::fs::write(&a, "now eleven!").unwrap();
     let roots = vec![temp.0.clone()];
     let record = file(FILE, ONE, "a.txt", usn_reason::DATA_EXTEND);
@@ -983,17 +976,14 @@ fn removing_a_link_is_detected_even_when_the_record_names_another() {
     let a = temp.0.join("one").join("a.txt");
     let b = temp.0.join("two").join("b.txt");
     std::fs::hard_link(&a, &b).unwrap();
-    journal.tree.add_link(FILE, Link::new(TWO, "b.txt", true));
+    journal.tree.add_link(FILE, Link::new(TWO, "b.txt"));
     std::fs::remove_file(&b).unwrap();
     let roots = vec![temp.0.clone()];
     let record = file(FILE, ONE, "a.txt", usn_reason::HARD_LINK_CHANGE);
     let parts = apply_all(&mut journal, &roots, &[record]).finish();
     assert_eq!(removed(&parts), vec![key(&b)]);
     assert_eq!(upserted(&parts), vec![key(&a)]);
-    assert_eq!(
-        journal.tree.links(FILE),
-        vec![Link::new(ONE, "a.txt", true)]
-    );
+    assert_eq!(journal.tree.links(FILE), vec![Link::new(ONE, "a.txt")]);
 }
 
 #[test]
@@ -1003,7 +993,7 @@ fn renaming_one_link_leaves_the_others() {
     let b = temp.0.join("two").join("b.txt");
     let c = temp.0.join("two").join("c.txt");
     std::fs::hard_link(&a, &b).unwrap();
-    journal.tree.add_link(FILE, Link::new(TWO, "b.txt", true));
+    journal.tree.add_link(FILE, Link::new(TWO, "b.txt"));
     std::fs::rename(&b, &c).unwrap();
     let roots = vec![temp.0.clone()];
     let parts = apply_all(
@@ -1063,7 +1053,7 @@ fn deleting_the_last_name_removes_every_name() {
     let (temp, mut journal) = linked_fixture();
     let a = temp.0.join("one").join("a.txt");
     let b = temp.0.join("two").join("b.txt");
-    journal.tree.add_link(FILE, Link::new(TWO, "b.txt", true));
+    journal.tree.add_link(FILE, Link::new(TWO, "b.txt"));
     std::fs::remove_file(&a).unwrap();
     let roots = vec![temp.0.clone()];
     let record = file(FILE, ONE, "a.txt", usn_reason::FILE_DELETE);
@@ -1278,13 +1268,11 @@ fn the_records_of_a_moved_directory_follow_it_and_are_indexed_afresh() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(inside.join("new").join("a.txt"), "a").unwrap();
     let mut journal = journal_at(&root);
-    journal.tree.insert(IN, ROOT_ID, "in", true);
-    journal.tree.insert(OUT, ROOT_ID, "out", true);
-    journal.tree.insert(DIR, IN, "old", true);
-    journal.tree.add_link(A, Link::new(DIR, "a.txt", true));
-    journal
-        .tree
-        .add_link(STALE, Link::new(DIR, "stale.txt", true));
+    journal.tree.insert(IN, ROOT_ID, "in");
+    journal.tree.insert(OUT, ROOT_ID, "out");
+    journal.tree.insert(DIR, IN, "old");
+    journal.tree.add_link(A, Link::new(DIR, "a.txt"));
+    journal.tree.add_link(STALE, Link::new(DIR, "stale.txt"));
     let index = journal.tree.index_cell();
     let old = inside.join("old");
     for path in [old.clone(), old.join("a.txt"), old.join("stale.txt")] {
@@ -1379,8 +1367,8 @@ fn a_directory_moved_where_no_path_leads_loses_its_records() {
     let (_temp, root) = real_temp();
     std::fs::create_dir_all(root.join("dir")).unwrap();
     let mut journal = journal_at(&root);
-    journal.tree.insert(DIR, ROOT_ID, "dir", true);
-    journal.tree.add_link(21, Link::new(DIR, "a.txt", true));
+    journal.tree.insert(DIR, ROOT_ID, "dir");
+    journal.tree.add_link(21, Link::new(DIR, "a.txt"));
     let index = journal.tree.index_cell();
     let dir = root.join("dir");
     write_index(&index).insert(entry(&dir.join("a.txt").to_string_lossy()));
@@ -1418,7 +1406,7 @@ fn parent_fixture() -> (TempDir, PathBuf, PathBuf, u64, VolumeJournal) {
         },
         VolumeTree::new(root.clone(), root_id),
     );
-    journal.tree.insert(dir_id, root_id, "dir", true);
+    journal.tree.insert(dir_id, root_id, "dir");
     seed_rows(&journal, &[root.clone(), dir.clone()]);
     (temp, root, dir, dir_id, journal)
 }
@@ -1494,11 +1482,9 @@ fn a_rename_reads_the_directory_left_and_the_one_entered() {
     let other_id = file_reference_number(&other).unwrap();
     journal
         .tree
-        .insert(other_id, journal.tree.root_id(), "other", true);
+        .insert(other_id, journal.tree.root_id(), "other");
     seed_rows(&journal, std::slice::from_ref(&other));
-    journal
-        .tree
-        .add_link(FILE, Link::new(dir_id, "a.txt", true));
+    journal.tree.add_link(FILE, Link::new(dir_id, "a.txt"));
     rename_with_retry(dir.join("a.txt"), other.join("a.txt")).unwrap();
     let roots = vec![root.clone()];
     let old = file(FILE, dir_id, "a.txt", usn_reason::RENAME_OLD_NAME);
@@ -1596,7 +1582,7 @@ fn a_hard_link_change_reads_every_directory_holding_a_name() {
     let roots = vec![temp.0.clone()];
     std::fs::hard_link(temp.0.join("one\\a.txt"), temp.0.join("two\\b.txt")).unwrap();
     let added = file(FILE, ONE, "a.txt", usn_reason::HARD_LINK_CHANGE);
-    journal.tree.add_link(FILE, Link::new(TWO, "b.txt", true));
+    journal.tree.add_link(FILE, Link::new(TWO, "b.txt"));
     let (parts, mut read) = replay_counting(&mut journal, &roots, &[added], directory_stat(5));
     read.sort_unstable();
     assert_eq!(read, vec![ONE, TWO]);
@@ -1700,7 +1686,7 @@ fn a_directory_below_a_removed_path_is_not_read_again() {
     let (temp, mut journal) = linked_rows();
     let roots = vec![temp.0.clone()];
     const INNER: u64 = 50;
-    journal.tree.insert(INNER, TWO, "inner", true);
+    journal.tree.insert(INNER, TWO, "inner");
     seed_rows(&journal, &[temp.0.join("two\\inner")]);
     std::fs::remove_dir_all(temp.0.join("two")).unwrap();
     let (parts, read) = replay_counting(
@@ -1769,7 +1755,7 @@ fn a_buffer_a_stop_cut_short_is_abandoned() {
     use std::sync::atomic::AtomicBool;
     let (_temp, root, parent_id, moved_id) = renamed_directory_fixture();
     let mut journal = journal_at(&root);
-    journal.tree.insert(moved_id, parent_id, "old", true);
+    journal.tree.insert(moved_id, parent_id, "old");
     let roots = vec![root.clone()];
     let stopped = AtomicBool::new(true);
     let scope = Scope {

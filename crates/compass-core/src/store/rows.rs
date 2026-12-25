@@ -9,9 +9,8 @@ use crate::path::{descendant_key_range, PathRule};
 
 use super::{Checkpoint, FileName};
 
-pub(super) const INSERT_NAME: &str =
-    "INSERT INTO names (volume, id, position, parent, name, is_unicode)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+pub(super) const INSERT_NAME: &str = "INSERT INTO names (volume, id, position, parent, name)
+     VALUES (?1, ?2, ?3, ?4, ?5)";
 pub(super) const ENTRY_COUNT: &str = "store.entries";
 pub(super) const NAME_BYTES: &str = "store.name_bytes";
 
@@ -36,16 +35,14 @@ pub(super) fn write_checkpoint(
     transaction
         .prepare_cached("DELETE FROM renames WHERE volume = ?1")?
         .execute([&checkpoint.volume])?;
-    let mut insert = transaction.prepare_cached(
-        "INSERT INTO renames (volume, id, parent, name, is_unicode) VALUES (?1, ?2, ?3, ?4, ?5)",
-    )?;
+    let mut insert = transaction
+        .prepare_cached("INSERT INTO renames (volume, id, parent, name) VALUES (?1, ?2, ?3, ?4)")?;
     for (id, from) in &checkpoint.renames {
         insert.execute(params![
             checkpoint.volume,
             *id as i64,
             from.parent as i64,
-            from.name,
-            from.unicode
+            from.name
         ])?;
     }
     Ok(())
@@ -64,8 +61,8 @@ pub(super) fn read_checkpoints(connection: &Connection) -> Result<Vec<Checkpoint
         })
     })?;
     let mut checkpoints: Vec<Checkpoint> = rows.collect::<rusqlite::Result<_>>()?;
-    let mut statement = connection
-        .prepare("SELECT volume, id, parent, name, is_unicode FROM renames ORDER BY volume, id")?;
+    let mut statement =
+        connection.prepare("SELECT volume, id, parent, name FROM renames ORDER BY volume, id")?;
     let renames = statement.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -73,7 +70,6 @@ pub(super) fn read_checkpoints(connection: &Connection) -> Result<Vec<Checkpoint
             FileName {
                 parent: row.get::<_, i64>(2)? as u64,
                 name: row.get(3)?,
-                unicode: row.get(4)?,
             },
         ))
     })?;

@@ -1,4 +1,4 @@
-use super::changes::{METADATA_UNAVAILABLE, SCAN_NON_UNICODE};
+use super::changes::METADATA_UNAVAILABLE;
 use super::drives::Fingerprint;
 use super::journal::VolumeJournal;
 use super::journal_creation::{make_journal, JournalMaker, Made};
@@ -870,7 +870,7 @@ fn seed_ntfs_unit(
         let records = snapshot.records.len();
         let root_id = snapshot.root_file_reference_number;
         let enumerated = enumeration.elapsed();
-        let (early, (enumerated_volume, skipped)) = if whole {
+        let (early, enumerated_volume) = if whole {
             let noted = publish_partial_volume(shared, scope, &unit.key, |index| {
                 index_snapshot(index, snapshot, |path| scope.contains(path), true)
             });
@@ -889,16 +889,6 @@ fn seed_ntfs_unit(
             if whole { "searchable" } else { "noted" },
             enumeration.elapsed()
         ));
-        if skipped > 0 {
-            seed.conditions.push(
-                Condition::info(
-                    code::SCAN_NON_UNICODE,
-                    SCAN_NON_UNICODE.message(skipped, volume.display()),
-                )
-                .with_path(volume.display().to_string())
-                .with_count(u32::try_from(skipped).unwrap_or(u32::MAX)),
-            );
-        }
         let mut tree = VolumeTree::in_index(Arc::clone(&seed.index), volume.clone(), root_id);
         let finished = std::thread::scope(|threads| {
             // Not during the enumeration: two passes over the MFT slow each other down.
@@ -1112,7 +1102,7 @@ fn refresh_linked_files(
             .links(id)
             .into_iter()
             .filter_map(|link| {
-                let path = tree.link_path(&link, volume).ok()?;
+                let path = tree.link_path(&link, volume)?;
                 let path = path.to_string_lossy().into_owned();
                 read_index(index)
                     .contains_path(&path)
@@ -1182,7 +1172,6 @@ fn seed_portable(scope: &Scope, seed: &mut Seed) {
                     seed.conditions.push(warning);
                 }
             }
-            seed.conditions.extend(result.notices);
         }
         Err(err) => seed_failed(&err, seed),
     }
