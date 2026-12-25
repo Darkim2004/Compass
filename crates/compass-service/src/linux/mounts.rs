@@ -1,6 +1,8 @@
 use super::btrfs::snapshots_below;
 use super::disks::is_own_disk;
 use anyhow::{Context, Result};
+use compass_core::native;
+use compass_windows::verbatim;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -27,10 +29,10 @@ pub(super) struct Mount {
 pub(crate) struct Mounts(Vec<Mount>);
 
 pub(crate) fn left_out_below(root: &Path) -> Result<Vec<PathBuf>> {
-    let real = match std::fs::canonicalize(root) {
+    let real = match std::fs::canonicalize(verbatim(root)) {
         // The walk says what is wrong with a root that is not there.
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        real => real.with_context(|| format!("resolve {}", root.display()))?,
+        real => native::text_path(&real.with_context(|| format!("resolve {}", root.display()))?),
     };
     let mounts = Mounts::now().with_context(|| {
         format!(
@@ -199,7 +201,7 @@ fn unescaped(field: &[u8]) -> PathBuf {
             }
         }
     }
-    PathBuf::from(OsString::from_vec(path))
+    PathBuf::from(native::text(&OsString::from_vec(path)).into_owned())
 }
 
 fn octal(digits: &[u8]) -> Option<u8> {

@@ -4,6 +4,7 @@ use super::inotify::WatchLimits;
 use super::watcher::{Ending, Source};
 use crate::watch::{Changed, Report};
 use anyhow::{bail, ensure, Context, Result};
+use compass_core::native;
 use compass_windows::{is_excluded, HeldRoot};
 use nix::errno::Errno;
 use nix::libc;
@@ -193,7 +194,8 @@ impl Marked {
         if told.mask.intersects(NAMED) {
             add(folder.to_path_buf(), false);
         }
-        add(folder.join(OsStr::from_bytes(told.name)), true);
+        let name = native::text(OsStr::from_bytes(told.name));
+        add(folder.join(&*name), true);
     }
 }
 

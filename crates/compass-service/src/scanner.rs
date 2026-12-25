@@ -8,6 +8,7 @@ use super::units::{own_exclusions, unit_of, Unit};
 use super::watch::{WatchSet, WatchSignal};
 use crate::platform::WatchLimits;
 use anyhow::{Context, Result};
+use compass_core::native;
 use compass_windows::query_usn_cursor;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -109,7 +110,7 @@ pub(super) fn start_scanner(
                 persistence,
                 coverage,
                 units,
-                data_directory,
+                data_directory: native::text_path(&data_directory),
                 ntfs_enabled,
                 create_journals,
                 watches,

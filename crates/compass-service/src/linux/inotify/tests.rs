@@ -455,12 +455,14 @@ fn what_is_mounted_below_the_root_is_not_watched() {
 }
 
 #[test]
-fn a_new_folder_whose_name_is_not_unicode_is_not_watched() {
+fn a_new_folder_whose_name_is_not_unicode_is_watched_by_its_text() {
     let temp = TempDir::new();
     let root = root_in(&temp);
     let mut followed = Followed::over(&root);
     let odd = root.join(OsStr::from_bytes(b"new\xff"));
     fs::create_dir_all(odd.join("below")).unwrap();
     followed.follow_until_quiet().unwrap();
-    assert_eq!(followed.watched(), BTreeSet::from([root]));
+    let odd = root.join("new\u{10F0FF}");
+    let below = odd.join("below");
+    assert_eq!(followed.watched(), BTreeSet::from([root, odd, below]));
 }

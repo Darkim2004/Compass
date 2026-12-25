@@ -1,10 +1,10 @@
 use super::{is_walked_directory, FileRef, FileStat, ScanResult, FILE_ATTRIBUTE_REPARSE_POINT};
 use crate::ffi::{
-    final_path, information, open_directory_below, open_path, verbatim, volume_guid, volume_root,
-    DeviceIoControl, FileIdDescriptor, FileInformation, FileTime, Handle, OpenFileById,
-    OwnedHandle, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_ID_TYPE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FSCTL_READ_FILE_USN_DATA,
-    INVALID_HANDLE_VALUE, SHARE_ALL, VOLUME_NAME_GUID,
+    final_path, information, open_directory_below, open_path, record_name, verbatim, volume_guid,
+    volume_root, DeviceIoControl, FileIdDescriptor, FileInformation, FileTime, Handle,
+    OpenFileById, OwnedHandle, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_TYPE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    FSCTL_READ_FILE_USN_DATA, INVALID_HANDLE_VALUE, SHARE_ALL, VOLUME_NAME_GUID,
 };
 use crate::usn::parse_records;
 use anyhow::Result;
@@ -242,17 +242,6 @@ fn list_directory(
     }
 }
 
-fn utf16_name(bytes: &[u8]) -> Option<String> {
-    let units = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
-    let mut name = String::with_capacity(bytes.len() / 2);
-    for character in char::decode_utf16(units) {
-        name.push(character.ok()?);
-    }
-    Some(name)
-}
-
 fn join(directory: &str, name: &str) -> String {
     let mut path = String::with_capacity(directory.len() + 1 + name.len());
     path.push_str(directory);
@@ -310,17 +299,9 @@ pub(super) fn walk_from(
             return true;
         }
     };
+    let start_text = start.to_string_lossy().into_owned();
     let name = start.file_name().unwrap_or(start.as_os_str());
-    let (Some(start_text), Some(name)) = (
-        super::strict_os_string(start.as_os_str()),
-        super::strict_os_string(name),
-    ) else {
-        result.notices.push(super::non_unicode_notice(
-            metadata.is_dir(),
-            start.parent().unwrap_or(start),
-        ));
-        return true;
-    };
+    let name = name.to_string_lossy().into_owned();
     let listable = metadata.is_dir()
         || (below.is_none()
             && metadata.file_type().is_symlink()
@@ -363,8 +344,7 @@ pub(super) fn walk_from(
 
     let folded: Vec<String> = exclusions
         .iter()
-        .filter_map(|excluded| super::strict_os_string(excluded.as_os_str()))
-        .map(|excluded| fold(&excluded))
+        .map(|excluded| fold(&excluded.to_string_lossy()))
         .collect();
     // Eight-byte units keep the records aligned.
     let mut buffer = vec![0u64; LISTING_BUFFER / 8];
@@ -443,13 +423,7 @@ pub(super) fn walk_from(
                     return true;
                 }
                 let is_dir = is_walked_directory(listed.attributes, listed.reparse_tag);
-                let Some(name) = utf16_name(listed.name) else {
-                    result.notices.push(super::non_unicode_notice(
-                        is_dir,
-                        Path::new(&directory.path),
-                    ));
-                    return true;
-                };
+                let name = record_name(listed.name);
                 let path = join(&directory.path, &name);
                 if directory.guarded && super::is_excluded(Path::new(&path), exclusions) {
                     return true;

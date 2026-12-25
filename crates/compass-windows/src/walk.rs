@@ -1,4 +1,3 @@
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -6,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{ensure, Result};
 use compass_core::condition::code;
-use compass_core::{path_identity_key, Condition, Entry};
+use compass_core::{native, path_identity_key, Condition, Entry};
 
 #[cfg(not(windows))]
 use linux::walk_from;
@@ -112,6 +111,10 @@ pub fn scan_below_root(
 }
 
 fn identity(path: &Path) -> String {
+    debug_assert!(
+        path.to_str().is_some(),
+        "{path:?} is not the text of a path"
+    );
     path_identity_key(&path.to_string_lossy())
 }
 
@@ -149,19 +152,6 @@ fn scan_starts(
     Ok(result)
 }
 
-fn non_unicode_notice(is_dir: bool, parent: &Path) -> Condition {
-    let message = format!(
-        "skipped {} with a non-Unicode name under {}",
-        if is_dir {
-            "a directory (and its contents)"
-        } else {
-            "an entry"
-        },
-        parent.display()
-    );
-    Condition::info(code::SCAN_NON_UNICODE, message).with_path(parent.display().to_string())
-}
-
 pub fn unreadable(
     message: String,
     path: Option<&Path>,
@@ -185,7 +175,7 @@ pub fn lexical_absolute(path: &Path) -> PathBuf {
         path.to_path_buf()
     } else {
         std::env::current_dir()
-            .map(|cwd| cwd.join(path))
+            .map(|cwd| native::text_path(&cwd).join(path))
             .unwrap_or_else(|_| path.to_path_buf())
     };
     let mut normalized = PathBuf::new();
@@ -203,18 +193,16 @@ pub fn lexical_absolute(path: &Path) -> PathBuf {
 }
 
 pub fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
+    debug_assert!(
+        path.to_str().is_some(),
+        "{path:?} is not the text of a path"
+    );
     #[cfg(windows)]
     {
-        let folded = |path: &Path| {
-            strict_os_string(path.as_os_str()).map(|value| compass_core::fold(&value))
-        };
-        let Some(path) = folded(path) else {
-            return false;
-        };
+        let folded = |path: &Path| compass_core::fold(&path.to_string_lossy());
+        let path = folded(path);
         exclusions.iter().any(|excluded| {
-            let Some(excluded) = folded(excluded) else {
-                return false;
-            };
+            let excluded = folded(excluded);
             let prefix = if excluded.ends_with('\\') {
                 excluded
             } else {
@@ -226,18 +214,6 @@ pub fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
     #[cfg(not(windows))]
     {
         exclusions.iter().any(|excluded| path.starts_with(excluded))
-    }
-}
-
-pub(crate) fn strict_os_string(value: &OsStr) -> Option<String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        String::from_utf16(&value.encode_wide().collect::<Vec<_>>()).ok()
-    }
-    #[cfg(not(windows))]
-    {
-        value.to_str().map(str::to_owned)
     }
 }
 

@@ -1,6 +1,7 @@
 use crate::scope::path_eq;
 use crate::units::Unit;
 use crate::watch::{Changed, Report};
+use compass_core::native;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -28,7 +29,7 @@ impl TreeWatcher {
             let (paths, report, reason) = classify(result, &watched);
             handler(Changed::at(paths), report, reason);
         })?;
-        watcher.watch(root, RecursiveMode::Recursive)?;
+        watcher.watch(&native::path(root), RecursiveMode::Recursive)?;
         Ok(Self(watcher))
     }
 
@@ -42,7 +43,7 @@ impl TreeWatcher {
 
     pub(crate) fn close(mut self, root: &Path) {
         // An error means notify had ended the watch already: nothing is left to close.
-        let _ = self.0.unwatch(root);
+        let _ = self.0.unwatch(&native::path(root));
     }
 }
 
@@ -57,8 +58,13 @@ fn classify(result: notify::Result<Event>, root: &Path) -> (Vec<PathBuf>, Report
         }
         Ok(event) => event,
     };
-    let removed = matches!(event.kind, EventKind::Remove(_))
-        && event.paths.iter().any(|path| path_eq(path, root));
+    let paths: Vec<PathBuf> = event
+        .paths
+        .iter()
+        .map(|path| native::text_path(path))
+        .collect();
+    let removed =
+        matches!(event.kind, EventKind::Remove(_)) && paths.iter().any(|path| path_eq(path, root));
     // Judged before any filter by kind or path: a rescan notice may have neither.
     let missed = event.need_rescan() || matches!(event.kind, EventKind::Other);
     let (report, reason) = if removed {
@@ -71,7 +77,7 @@ fn classify(result: notify::Result<Event>, root: &Path) -> (Vec<PathBuf>, Report
     } else {
         (Report::Fine, String::new())
     };
-    (event.paths, report, reason)
+    (paths, report, reason)
 }
 
 #[cfg(test)]

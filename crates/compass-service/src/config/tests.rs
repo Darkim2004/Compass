@@ -141,6 +141,29 @@ mod home {
     }
 
     #[test]
+    fn a_home_that_is_not_unicode_is_indexed_by_its_text_and_holds_its_own_files() {
+        use std::os::unix::ffi::OsStringExt;
+        let odd = |after: &str| {
+            let bytes = [b"/home/ad\xE9".as_slice(), after.as_bytes()].concat();
+            OsString::from_vec(bytes)
+        };
+        let variable = |name: &str| (name == "XDG_CACHE_HOME").then(|| odd("/cached"));
+        let (home, left_out) = home_scope(Some(odd("").into()), variable).unwrap();
+        assert_eq!(home, PathBuf::from("/home/ad\u{10F0E9}"));
+        let expected = [
+            "/home/ad\u{10F0E9}/cached",
+            "/home/ad\u{10F0E9}/.local/share/Trash",
+        ];
+        assert_eq!(left_out, paths(expected));
+
+        let own = own_dir(DATA_HOME, Some(odd("").into()), |_| None).unwrap();
+        assert_eq!(own, PathBuf::from(odd("/.local/share/compass")));
+        let chosen = |name: &str| (name == CHOSEN_DIRECTORY).then(|| odd("/chosen"));
+        let own = own_dir(DATA_HOME, None, chosen).unwrap();
+        assert_eq!(own, PathBuf::from(odd("/chosen")));
+    }
+
+    #[test]
     fn a_home_that_is_not_known_is_a_configuration_error() {
         assert!(home_scope(None, |_| None).is_err());
         assert!(home_scope(Some("ada".into()), |_| None).is_err());

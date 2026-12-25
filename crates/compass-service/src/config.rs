@@ -1,6 +1,7 @@
 #[cfg(not(windows))]
 use super::scope::path_is_under;
 use anyhow::{anyhow, Context, Result};
+use compass_core::native;
 use serde::{Deserialize, Serialize};
 #[cfg(not(windows))]
 use std::ffi::OsString;
@@ -75,7 +76,8 @@ fn own_dir(
     variable: impl Fn(&str) -> Option<OsString>,
 ) -> Result<PathBuf> {
     if let Some(chosen) = variable(CHOSEN_DIRECTORY) {
-        return Ok(absolute(chosen.into()));
+        let chosen = absolute(native::text_path(Path::new(&chosen)));
+        return Ok(native::path(&chosen).into_owned());
     }
     user_folder(folder, home.as_deref(), variable)
         .map(|folder| folder.join("compass"))
@@ -158,16 +160,18 @@ fn load_config(dir: &Path, foreground: bool) -> Result<ServiceConfig> {
     };
     if foreground {
         if let Some(roots) = std::env::var_os("COMPASS_ROOTS") {
-            config.roots = split_paths(roots.to_string_lossy().as_ref());
+            config.roots = split_paths(&native::typed(&roots));
         }
         if let Some(exclusions) = std::env::var_os("COMPASS_EXCLUSIONS") {
             config
                 .exclusions
-                .extend(split_paths(exclusions.to_string_lossy().as_ref()));
+                .extend(split_paths(&native::typed(&exclusions)));
         }
     }
-    config.roots = config.roots.into_iter().map(absolute).collect();
-    config.exclusions = config.exclusions.into_iter().map(absolute).collect();
+    // The system may have put the current folder before it, which need not be Unicode.
+    let indexed = |path| PathBuf::from(native::typed(absolute(path).as_os_str()).into_owned());
+    config.roots = config.roots.into_iter().map(indexed).collect();
+    config.exclusions = config.exclusions.into_iter().map(indexed).collect();
     Ok(config)
 }
 
@@ -208,7 +212,7 @@ fn left_out_of_the_disks() -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|home| home.path());
+        .map(|home| native::text_path(&home.path()));
     caches_and_snapshots(homes.chain(real("/root")))
 }
 
@@ -230,7 +234,7 @@ fn caches_and_snapshots(homes: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
 #[cfg(windows)]
 fn foreground_scope() -> Result<(PathBuf, Vec<PathBuf>)> {
     let root = std::env::current_dir().context("get current directory for foreground scan")?;
-    Ok((root, Vec::new()))
+    Ok((native::text_path(&root), Vec::new()))
 }
 
 #[cfg(not(windows))]
@@ -245,13 +249,14 @@ fn home_scope(
 ) -> Result<(PathBuf, Vec<PathBuf>)> {
     let home = home
         .filter(|home| home.is_absolute())
-        .map(absolute)
+        .map(|home| absolute(native::text_path(&home)))
         .ok_or_else(|| {
             anyhow!("the home folder is not known: set HOME, or list the folders to index")
         })?;
+    let variable = |name: &str| Some(native::text(&variable(name)?).into_owned().into());
     let left_out = [
-        user_folder(CACHE_HOME, Some(&home), &variable),
-        user_folder(DATA_HOME, Some(&home), &variable).map(|data| data.join("Trash")),
+        user_folder(CACHE_HOME, Some(&home), variable),
+        user_folder(DATA_HOME, Some(&home), variable).map(|data| data.join("Trash")),
     ]
     .into_iter()
     .flatten()

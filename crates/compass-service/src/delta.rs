@@ -29,7 +29,7 @@ pub(super) struct DeltaParts {
 impl Delta {
     pub(super) fn remove(&mut self, path: &Path) {
         let text = path.to_string_lossy().into_owned();
-        let key = path_identity_key(&text);
+        let key = identity(path);
         remove_key_subtree(&mut self.upserts, &key);
         remove_key_subtree(&mut self.path_issues, &key);
         remove_key_subtree(&mut self.path_notices, &key);
@@ -44,7 +44,7 @@ impl Delta {
 
     pub(super) fn rescanned(&mut self, path: &Path) {
         let text = path.to_string_lossy().into_owned();
-        let key = path_identity_key(&text);
+        let key = identity(path);
         remove_key_subtree(&mut self.path_issues, &key);
         remove_key_subtree(&mut self.path_notices, &key);
         self.rescanned.push(text);
@@ -145,8 +145,7 @@ impl Covered {
 }
 
 fn covered_key(path: &Path) -> String {
-    let key = path_identity_key(&path.to_string_lossy());
-    key.trim_end_matches('/').to_owned()
+    identity(path).trim_end_matches('/').to_owned()
 }
 
 pub(super) fn settle_unreached(path: &Path, scope: &Scope, delta: &mut Delta) -> bool {

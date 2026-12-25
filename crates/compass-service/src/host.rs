@@ -8,6 +8,7 @@ use crate::platform::{protect_data_directory, Listener, CHANNEL};
 use crate::Reported;
 use anyhow::{anyhow, Context, Result};
 use compass_core::condition::code;
+use compass_core::native;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
@@ -88,8 +89,12 @@ fn host(
         mut exclusions,
         create_journals,
     } = configured_settings(&config, foreground).context(HostFailure::Configuration)?;
-    if !exclusions.iter().any(|excluded| path_eq(excluded, &dir)) {
-        exclusions.push(dir.clone());
+    let own_data = native::text_path(&dir);
+    if !exclusions
+        .iter()
+        .any(|excluded| path_eq(excluded, &own_data))
+    {
+        exclusions.push(own_data);
     }
     let listed = match &roots {
         Roots::Listed(roots) => display_paths(roots),

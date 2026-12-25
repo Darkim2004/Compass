@@ -428,11 +428,15 @@ fn live_resume_replays_what_changed_while_nothing_was_running() {
     let root = std::fs::canonicalize(&temp.0).unwrap();
     let root = root.to_string_lossy();
     let root = PathBuf::from(root.strip_prefix(r"\\?\").unwrap_or(&root));
+    let on_disk = |relative: &str| native::path(&root.join(relative)).into_owned();
     let write = |relative: &str, text: &str| {
-        let path = root.join(relative);
+        let path = on_disk(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     };
+    let odd = |rest: &str| format!("odd\u{10f000}{rest}");
+    write(&odd("\\f.txt"), "f");
+    write(&odd("\\old\\g.txt"), "g");
     write("keep\\a.txt", "a");
     write("gone\\b.txt", "b");
     write("dir-old\\inner\\c.txt", "c");
@@ -486,6 +490,9 @@ fn live_resume_replays_what_changed_while_nothing_was_running() {
     }
 
     write("new\\d.txt", "dd");
+    write(&odd("\\added\u{10f400}.txt"), "added");
+    rename_with_retry(on_disk(&odd("\\old")), on_disk(&odd("\\new\u{10f401}"))).unwrap();
+    std::fs::remove_file(on_disk(&odd("\\f.txt"))).unwrap();
     rename_with_retry(root.join("dir-old"), root.join("dir-new")).unwrap();
     std::fs::remove_dir_all(root.join("gone")).unwrap();
     std::fs::hard_link(root.join("keep\\a.txt"), root.join("keep\\a-again.txt")).unwrap();
@@ -566,6 +573,8 @@ fn live_resume_replays_what_changed_while_nothing_was_running() {
     assert!(indexed
         .iter()
         .any(|(path, size, _)| path.ends_with("dir-new/inner/c.txt") && *size == Some(1)));
+    let moved = identity(Path::new(&odd("\\new\u{10f401}\\g.txt")));
+    assert!(indexed.iter().any(|(path, _, _)| *path == moved));
 
     drop(journals);
     drop(persistence);

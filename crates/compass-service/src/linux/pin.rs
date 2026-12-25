@@ -1,3 +1,4 @@
+use compass_windows::verbatim;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,6 @@ impl Pin {
 }
 
 fn identity(root: &Path) -> Result<(u64, u64), ErrorKind> {
-    let found = std::fs::metadata(root).map_err(|error| error.kind())?;
+    let found = std::fs::metadata(verbatim(root)).map_err(|error| error.kind())?;
     Ok((found.dev(), found.ino()))
 }

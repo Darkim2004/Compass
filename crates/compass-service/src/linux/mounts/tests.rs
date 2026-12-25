@@ -72,6 +72,13 @@ fn paths<const N: usize>(paths: [&str; N]) -> Vec<PathBuf> {
     paths.map(PathBuf::from).to_vec()
 }
 
+#[test]
+fn a_mount_point_that_is_not_unicode_is_known_by_its_text() {
+    let table = b"22 1 8:2 / / rw - ext4 /dev/sda2 rw\n30 22 8:3 / /mnt/caf\xE9\\040b rw - ext4 /dev/sda3 rw\n";
+    let below = Mounts::parse(table).below(Path::new("/mnt"), Path::new("/mnt"));
+    assert_eq!(below, paths(["/mnt/caf\u{10F0E9} b"]));
+}
+
 fn found(real: &str, root: &str) -> Vec<PathBuf> {
     mounts(TABLE).below(Path::new(real), Path::new(root))
 }

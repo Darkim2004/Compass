@@ -1,8 +1,8 @@
 use super::*;
 use crate::scope::path_eq;
 use crate::state::{read_index, write_index, State};
-use crate::test_support::{rename_with_retry, TempDir};
-use compass_core::{attribute, path_identity_key};
+use crate::test_support::{name_that_is_not_unicode, rename_with_retry, TempDir};
+use compass_core::{attribute, native, path_identity_key};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 
@@ -79,15 +79,50 @@ fn key(path: &Path) -> String {
 }
 
 #[test]
-fn non_unicode_names_are_skipped_during_replay() {
+fn a_name_that_is_not_unicode_is_replayed_like_any_other() {
     let temp = TempDir::new();
     let mut journal = journal_at(&temp.0);
-    let mut lossy = change(30, ROOT_ID, "\u{FFFD}.txt", usn_reason::FILE_CREATE, false);
-    lossy.name_is_unicode = false;
-    let delta = apply_all(&mut journal, std::slice::from_ref(&temp.0), &[lossy]);
-    assert!(delta.is_empty());
-    assert_eq!(journal.non_unicode.len(), 1);
-    assert!(journal.unresolved.is_empty());
+    let odd = name_that_is_not_unicode();
+    let text = native::text(&odd).into_owned();
+    let mut replay = |records: &[UsnChange]| {
+        let delta = apply_all(&mut journal, std::slice::from_ref(&temp.0), records);
+        assert!(journal.unresolved.is_empty());
+        let parts = delta.finish();
+        assert!(parts.path_issues.is_empty(), "{:?}", parts.path_issues);
+        let upserts: Vec<_> = parts.upserts.into_iter().map(|entry| entry.path).collect();
+        (parts.removals, upserts)
+    };
+    let path = |parts: &[&str]| {
+        let path = parts
+            .iter()
+            .fold(temp.0.clone(), |path, part| path.join(part));
+        path.to_string_lossy().into_owned()
+    };
+
+    let folder = temp.0.join(&odd);
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join(&odd), "x").unwrap();
+    let (_, made) = replay(&[
+        change(30, ROOT_ID, &text, usn_reason::FILE_CREATE, true),
+        change(31, 30, &text, usn_reason::FILE_CREATE, false),
+    ]);
+    assert_eq!(made, [path(&[&text]), path(&[&text, &text])]);
+
+    std::fs::rename(folder.join(&odd), folder.join("good.txt")).unwrap();
+    let (removed, made) = replay(&[
+        change(31, 30, &text, usn_reason::RENAME_OLD_NAME, false),
+        change(31, 30, "good.txt", usn_reason::RENAME_NEW_NAME, false),
+    ]);
+    assert_eq!(removed, [path(&[&text, &text])]);
+    assert_eq!(made, [path(&[&text, "good.txt"])]);
+
+    std::fs::rename(folder.join("good.txt"), folder.join(&odd)).unwrap();
+    let (removed, made) = replay(&[
+        change(31, 30, "good.txt", usn_reason::RENAME_OLD_NAME, false),
+        change(31, 30, &text, usn_reason::RENAME_NEW_NAME, false),
+    ]);
+    assert_eq!(removed, [path(&[&text, "good.txt"])]);
+    assert_eq!(made, [path(&[&text, &text])]);
 }
 
 #[test]

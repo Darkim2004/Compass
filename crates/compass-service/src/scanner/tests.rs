@@ -18,6 +18,7 @@ mod links;
 mod mounts;
 #[cfg(not(windows))]
 mod names;
+mod not_unicode;
 mod plan;
 #[cfg(windows)]
 mod removal;
@@ -33,6 +34,20 @@ fn fingerprint(n: u32) -> Fingerprint {
     Fingerprint {
         guid: format!("\\\\?\\volume{{{n:08x}-0000-0000-0000-000000000000}}\\"),
         serial: n,
+    }
+}
+
+fn follow_until_quiet(scanner: &mut Scanner) {
+    let mut quiet_since = Instant::now();
+    while quiet_since.elapsed() < Duration::from_millis(300) {
+        let mut scan = None;
+        let (_, paths) = scanner.take_in(None, &mut Vec::new(), &mut scan);
+        assert_eq!(scan, None, "the watch lost changes");
+        if !paths.is_empty() {
+            scanner.apply_watched(&paths);
+            quiet_since = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

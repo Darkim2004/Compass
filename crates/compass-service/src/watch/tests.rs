@@ -2,7 +2,7 @@ use super::*;
 #[cfg(windows)]
 use crate::platform::{open_alone, open_alone_once};
 use crate::state::State;
-use crate::test_support::TempDir;
+use crate::test_support::{name_that_is_not_unicode, TempDir};
 use crate::volume::VolumeTree;
 use compass_windows::UsnCursor;
 use std::sync::RwLock;
@@ -43,7 +43,8 @@ fn next_paths(events: &mpsc::Receiver<WatchSignal>, name: &str) -> Tag {
 #[test]
 fn changes_in_the_data_directory_are_not_reported() {
     let temp = TempDir::new();
-    let (root, data) = (temp.0.join("root"), temp.0.join("root").join("data"));
+    let root = temp.0.join("root");
+    let data = root.join(name_that_is_not_unicode());
     std::fs::create_dir_all(&data).unwrap();
     let (mut watches, events) = WatchSet::new(data.clone(), WatchLimits::default());
     watches.sync(std::slice::from_ref(&root), &new_shared());
@@ -59,6 +60,7 @@ fn changes_in_the_data_directory_are_not_reported() {
             seen.extend(changed.folders);
         }
     }
+    let data = native::text_path(&data);
     assert!(
         !seen.iter().any(|path| path_is_under(path, &data)),
         "{seen:?}"

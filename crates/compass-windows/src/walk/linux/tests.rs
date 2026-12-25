@@ -1,9 +1,7 @@
 use crate::walk::tests::{set_mode, TempTree};
 use crate::walk::{entry_from_metadata, scan, scan_below_root, scan_each, ScanResult};
 use compass_core::condition::code;
-use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -146,17 +144,6 @@ fn a_start_is_found_below_the_root_of_the_system() {
     paths.sort();
     assert_eq!(paths, [start, sub.clone(), sub.join("in.txt")]);
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
-}
-
-#[test]
-fn an_excluded_name_that_is_not_unicode_is_left_out_silently() {
-    let temp = TempTree::new();
-    let root = temp.path().join("root");
-    let excluded = root.join(OsString::from_vec(vec![b'a', 0xff]));
-    fs::create_dir_all(excluded.join("inside")).unwrap();
-    let result = scan(std::slice::from_ref(&root), &[excluded]).unwrap();
-    assert_eq!(names(&result), ["root"]);
-    assert!(result.notices.is_empty(), "{:?}", result.notices);
 }
 
 #[test]

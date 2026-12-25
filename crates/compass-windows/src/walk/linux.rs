@@ -1,6 +1,6 @@
-use super::{is_excluded, non_unicode_notice, split_at, strict_os_string, unreadable};
+use super::{is_excluded, split_at, unreadable};
 use super::{FileRef, ScanResult};
-use compass_core::Entry;
+use compass_core::{native, Entry};
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{
     fstat, openat, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags, Statx,
@@ -29,7 +29,7 @@ pub struct HeldRoot {
 impl HeldRoot {
     pub fn hold(path: &Path) -> io::Result<Self> {
         let root = Self {
-            handle: openat(CWD, path, HELD, Mode::empty())?,
+            handle: openat(CWD, &*native::path(path), HELD, Mode::empty())?,
             path: path.to_path_buf(),
         };
         match root.open(path, HELD) {
@@ -60,7 +60,7 @@ impl HeldRoot {
         };
         openat2(
             &self.handle,
-            below,
+            &*native::path(below),
             flags,
             Mode::empty(),
             ResolveFlags::NO_SYMLINKS,
@@ -85,7 +85,7 @@ fn stat_below(root: &HeldRoot, start: &Path) -> Result<Statx, Errno> {
     let (Some(parent), Some(name)) = (start.parent(), start.file_name()) else {
         return Err(Errno::INVAL);
     };
-    stat(root.open(parent, HELD)?, name)
+    stat(root.open(parent, HELD)?, &*native::path(Path::new(name)))
 }
 
 fn file_type(stat: &Statx) -> FileType {
@@ -162,10 +162,7 @@ pub fn subfolders(
         if !matches!(listed.file_type(), FileType::Directory | FileType::Unknown) {
             continue;
         }
-        let Ok(name) = std::str::from_utf8(bytes) else {
-            continue;
-        };
-        let path = folder.join(name);
+        let path = folder.join(&*native::text(OsStr::from_bytes(bytes)));
         if guarded && is_excluded(&path, exclusions) {
             continue;
         }
@@ -250,7 +247,7 @@ impl Walk<'_> {
         };
         let found = match &above {
             Some(root) => stat_below(root, start),
-            None => stat(CWD, start),
+            None => stat(CWD, &*native::path(start)),
         };
         let found = match found {
             Ok(found) => found,
@@ -258,17 +255,9 @@ impl Walk<'_> {
             Err(error) => return self.unopened(start, error),
         };
         let kind = file_type(&found);
+        let text = start.to_string_lossy().into_owned();
         let name = start.file_name().unwrap_or(start.as_os_str());
-        let (Some(text), Some(name)) =
-            (strict_os_string(start.as_os_str()), strict_os_string(name))
-        else {
-            let parent = start.parent().unwrap_or(start);
-            self.result
-                .notices
-                .push(non_unicode_notice(kind.is_dir(), parent));
-            return None;
-        };
-        let entry = entry_from_stat(text.clone(), name, &found);
+        let entry = entry_from_stat(text.clone(), name.to_string_lossy().into_owned(), &found);
         let followed = above.is_none() && kind.is_symlink();
         if !kind.is_dir() && !followed {
             (self.sink)(entry, None);
@@ -349,31 +338,25 @@ impl Walk<'_> {
             if bytes == b"." || bytes == b".." {
                 continue;
             }
-            let native = OsStr::from_bytes(bytes);
+            let name = native::text(OsStr::from_bytes(bytes));
+            let path = join(folder, &name);
             // Before anything touches the entry: it may be a mount that no longer answers.
-            if guarded && is_excluded(&folder_path.join(native), self.exclusions) {
+            if guarded && is_excluded(Path::new(&path), self.exclusions) {
                 continue;
             }
             let found = match stat(handle, listed.file_name()) {
                 Ok(found) => found,
                 Err(Errno::NOENT) => continue,
                 Err(error) => {
-                    self.unscanned(&folder_path.join(native), error);
+                    self.unscanned(Path::new(&path), error);
                     continue;
                 }
             };
             let is_dir = file_type(&found).is_dir();
-            let Some(name) = strict_os_string(native) else {
-                self.result
-                    .notices
-                    .push(non_unicode_notice(is_dir, folder_path));
-                continue;
-            };
-            let path = join(folder, &name);
             if is_dir {
                 pending.push(path.clone());
             }
-            (self.sink)(entry_from_stat(path, name, &found), None);
+            (self.sink)(entry_from_stat(path, name.into_owned(), &found), None);
         }
         // Popped from the end, so reversed to keep listing order.
         pending[queued..].reverse();

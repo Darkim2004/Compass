@@ -10,7 +10,7 @@ pub use ffi::verbatim;
 
 #[cfg(not(windows))]
 pub fn verbatim(path: &std::path::Path) -> std::path::PathBuf {
-    path.to_path_buf()
+    compass_core::native::path(path).into_owned()
 }
 
 pub use mft::{

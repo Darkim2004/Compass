@@ -6,7 +6,7 @@ use super::units::Unit;
 use crate::log;
 use crate::platform::{Guard, Pin, TreeWatcher, WatchLimits};
 use compass_core::condition::code;
-use compass_core::Condition;
+use compass_core::{native, Condition};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -292,7 +292,7 @@ impl WatchSet {
         let (sender, receiver) = mpsc::channel::<WatchSignal>();
         let watches = Self {
             sender,
-            data_directory,
+            data_directory: native::text_path(&data_directory),
             limits,
             roots: Vec::new(),
             retiring: Vec::new(),

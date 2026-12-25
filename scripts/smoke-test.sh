@@ -106,10 +106,37 @@ if [ "$(id -u)" -ne 0 ]; then
   expect 0 "$files/renamed/report.pdf" report
 fi
 
-kill -INT "$host"
-code=0
-wait "$host" || code=$?
-host=
-[ $code -eq 0 ] || fail "Ctrl+C ended the host with $code"
+stop_host() {
+  local code=0
+  kill -INT "$host"
+  wait "$host" || code=$?
+  host=
+  [ $code -eq 0 ] || fail "Ctrl+C ended the host with $code"
+}
 
-echo 'PASS: search, typos, filters, status, create, directory rename, delete, rebuild, restart, unreadable folder, stop'
+# Bytes that are not UTF-8: people see U+FFFD, programs get the name itself.
+odd=$files/$'latin-\xE9'
+odd_shown=$files/$'latin-\xEF\xBF\xBD'
+odd_json=$files/$'latin-\xF4\x8F\x83\xA9'
+mkdir "$odd"
+echo 'Below a name in Latin-1' >"$odd/below.txt"
+expect 0 "$odd_shown/below.txt" below
+expect 0 "$odd_shown/below.txt" below --under "$odd"
+expect 0 "$odd_shown/below.txt" below --under "$odd_json"
+"$build/compass" below --print0 >"$work/exact.txt"
+printf '%s\0' "$odd/below.txt" | cmp - "$work/exact.txt" || fail 'print0 does not give the name itself'
+[[ $("$build/compass" below --json) == *"\"path\":\"$odd_json/below.txt\""* ]] || fail 'the JSON path'
+stop_host
+
+cd "$odd"
+export COMPASS_ROOTS=$odd COMPASS_DATA_DIR=data
+start_host
+expect 0 "$odd_shown/below.txt" below
+expect 1 '' offline
+echo 'Created' >"$odd/later.txt"
+expect 0 "$odd_shown/later.txt" later
+[ -f "$odd/data/index.db" ] || fail 'a relative data folder is not below the current one'
+stop_host
+cd "$work"
+
+echo 'PASS: search, typos, filters, status, create, directory rename, delete, rebuild, restart, unreadable folder, names that are not Unicode, stop'
