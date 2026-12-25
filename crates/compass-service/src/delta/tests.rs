@@ -290,3 +290,38 @@ fn a_removal_spelled_another_way_takes_the_entries_below_it() {
     assert!(parts.upserts.is_empty());
     assert_eq!(parts.removals, vec!["C:\\W".to_string()]);
 }
+
+#[test]
+fn a_folder_found_locked_keeps_its_row_and_nothing_below_it() {
+    use std::sync::atomic::AtomicBool;
+
+    let roots = ["/disk".into()];
+    let cancel = AtomicBool::new(false);
+    let scope = Scope {
+        roots: &roots,
+        exclusions: &[],
+        cancel: &cancel,
+    };
+    let folder = |path: &str| Entry {
+        is_dir: true,
+        ..entry(path)
+    };
+    let mut delta = Delta::default();
+    delta.upsert(entry("/disk/home/letter.txt"));
+    let home = EncryptedFolder {
+        path: "/disk/home".into(),
+        key: compass_windows::FolderKey([7; 16]),
+        unlocked: false,
+    };
+    let walked = ScanResult {
+        entries: vec![folder("/disk"), folder("/disk/home")],
+        encrypted: vec![home.clone()],
+        ..ScanResult::default()
+    };
+    take_walk(Path::new("/disk"), walked, false, &scope, &mut delta);
+    assert_eq!(delta.encrypted, [home]);
+    let parts = delta.finish();
+    assert_eq!(parts.removals, ["/disk/home"]);
+    let rows: Vec<String> = parts.upserts.into_iter().map(|entry| entry.path).collect();
+    assert_eq!(rows, ["/disk", "/disk/home"]);
+}

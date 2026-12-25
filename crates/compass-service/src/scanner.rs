@@ -18,12 +18,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod drives;
+mod encrypted;
 mod journals;
 mod mounts;
 mod plan;
 mod start;
 mod watched;
 
+use encrypted::EncryptedFolders;
 use journals::Unconfirmed;
 use plan::Plan;
 use start::{plan_start, still_its_volume, StartProbe};
@@ -130,6 +132,7 @@ pub(super) fn start_scanner(
                 waiting_arrivals: Vec::new(),
                 staged: BTreeMap::new(),
                 caught_up: BTreeSet::new(),
+                encrypted: EncryptedFolders::default(),
             };
             let (journals, scan) = scanner.resume(plan);
             if scanner.stopping() {
@@ -166,6 +169,7 @@ struct Scanner {
     waiting_arrivals: Vec<PathBuf>,
     staged: BTreeMap<String, Staged>,
     caught_up: BTreeSet<String>,
+    encrypted: EncryptedFolders,
 }
 
 #[derive(Clone, Debug)]
@@ -291,8 +295,10 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
         }
         changed.retain(|path| {
             !path_is_under(path, &scanner.data_directory)
-                && unit_of(&scanner.units, path)
-                    .is_some_and(|unit| !scanner.unverified.contains_key(&unit.key))
+                && unit_of(&scanner.units, path).is_some_and(|unit| {
+                    !scanner.unverified.contains_key(&unit.key)
+                        && !scanner.encrypted.hides(&unit.key, path)
+                })
         });
         if let Some(Plan::Units(keys)) = &mut scan {
             // Only a plan whose units all left is dropped: one asking for none is a rebuild

@@ -10,7 +10,7 @@ use crate::units::{nested_in, unit_of, Unit};
 use crate::watch::watch_targets;
 use compass_windows::{create_usn_journal, mount, Mount};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -148,6 +148,7 @@ impl Scanner {
         let attached = &self.attached;
         let unconfirmed = RefCell::new(BTreeSet::new());
         let skipped = RefCell::new(BTreeSet::new());
+        let encrypted = RefCell::new(BTreeMap::new());
         let watches = &self.watches;
         let verify = || watches.verify();
         let disturbed = || walk.disturbed();
@@ -189,6 +190,9 @@ impl Scanner {
                 }
                 admitted
             },
+            encrypted: &|unit: &Unit, found| {
+                encrypted.borrow_mut().insert(unit.key.clone(), found);
+            },
             journal_maker,
             append_limit: APPEND_LIMIT,
         };
@@ -200,6 +204,7 @@ impl Scanner {
             self.ntfs_enabled,
             reason,
         )?;
+        self.encrypted.scanned(encrypted.into_inner());
         let persistence = &self.persistence;
         self.unloaded.retain(|key| persistence.is_kept(key));
         let skipped = skipped.into_inner();

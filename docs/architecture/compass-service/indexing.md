@@ -92,7 +92,8 @@ reads):
 1. stops if the stop flag is set;
 2. collects `ScanTrigger::Full` (a rebuild request: every unit);
 3. every 5 s, probes the drives (`Scanner::follow_drives`, `drives.rs`), then on
-   Linux the mount table (`follow_mounts`, [disks and mounts](mounts.md)). A
+   Linux the mount table (`follow_mounts`, [disks and mounts](mounts.md)) and the keys
+   of encrypted folders (`follow_locks`, [encrypted folders](encryption.md)). A
    departed unit leaves at once (`Scanner::depart`): its journal and watch
    are dropped, the store parks it when a start could resume it
    (`parked.rs`) and forgets it in one write either way

@@ -141,6 +141,7 @@ fn a_scan_of_one_unit_keeps_the_others_as_they_were() {
             verify: &|| {},
             disturbed: &Vec::new,
             admitted: &|_| true,
+            encrypted: &|_, _| {},
             journal_maker: None,
             append_limit: 0,
         },

@@ -14,6 +14,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod encryption;
+
+use encryption::{encryption_of, has_encrypted_bit};
+pub use encryption::{is_encrypted, is_locked, is_unlocked};
+
 const LISTING_BUFFER: usize = 64 * 1024;
 const LISTED: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -277,7 +282,8 @@ impl Walk<'_> {
         match root.open(start, LISTED) {
             Ok(handle) => {
                 (self.sink)(entry, None);
-                Some((root, text, handle))
+                let is_locked = self.found_locked(start, &handle);
+                (!is_locked).then_some((root, text, handle))
             }
             Err(error) if below.is_some() && is_no_folder(error) => self.refused(),
             Err(error) => {
@@ -290,7 +296,7 @@ impl Walk<'_> {
     fn tree(&mut self, root: &HeldRoot, start: String, handle: OwnedFd) -> bool {
         let mut buffer = vec![MaybeUninit::<u8>::uninit(); LISTING_BUFFER];
         let mut pending = Vec::new();
-        if !self.list(&start, &handle, &mut buffer, &mut pending) {
+        if !self.list(root, &start, &handle, &mut buffer, &mut pending) {
             return false;
         }
         while let Some(folder) = pending.pop() {
@@ -299,7 +305,7 @@ impl Walk<'_> {
             }
             match root.open(Path::new(&folder), LISTED) {
                 Ok(handle) => {
-                    if !self.list(&folder, &handle, &mut buffer, &mut pending) {
+                    if !self.list(root, &folder, &handle, &mut buffer, &mut pending) {
                         return false;
                     }
                 }
@@ -310,8 +316,32 @@ impl Walk<'_> {
         true
     }
 
+    fn found_locked(&mut self, folder: &Path, handle: &OwnedFd) -> bool {
+        let Some(found) = encryption_of(folder, handle) else {
+            return false;
+        };
+        let is_locked = !found.unlocked;
+        self.result.encrypted.push(found);
+        is_locked
+    }
+
+    // Everything below an encrypted folder has its policy, so the topmost one tells for all.
+    fn is_locked(&mut self, root: &HeldRoot, folder: &Path, found: &Statx) -> bool {
+        has_encrypted_bit(found)
+            && !self.is_in_an_encrypted_one(folder)
+            && root
+                .open(folder, LISTED)
+                .is_ok_and(|handle| self.found_locked(folder, &handle))
+    }
+
+    fn is_in_an_encrypted_one(&self, folder: &Path) -> bool {
+        let known = &self.result.encrypted;
+        known.iter().any(|above| folder.starts_with(&above.path))
+    }
+
     fn list(
         &mut self,
+        root: &HeldRoot,
         folder: &str,
         handle: &OwnedFd,
         buffer: &mut [MaybeUninit<u8>],
@@ -353,7 +383,7 @@ impl Walk<'_> {
                 }
             };
             let is_dir = file_type(&found).is_dir();
-            if is_dir {
+            if is_dir && !self.is_locked(root, Path::new(&path), &found) {
                 pending.push(path.clone());
             }
             (self.sink)(entry_from_stat(path, name.into_owned(), &found), None);

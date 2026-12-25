@@ -231,6 +231,9 @@ ordinary folder put at the name is listed. A mount is not a link and is walked.
   open of the root itself tells whether the call exists. Where it does not, or
   a sandbox refuses it (`ENOSYS`, `EPERM`), the root is not walked and one
   `scan.failed` says so. Docker's default profile allows it.
+- An encrypted folder that is locked keeps its row and is not listed: its names would be
+  encoded. The walk returns the topmost encrypted folders it met, locked or not
+  ([encrypted folders](compass-service/encryption.md)).
 - `created` is unknown (`None`) where the file system keeps no birth time.
   Times before 1970 are rounded toward it, as `entry_from_metadata` does.
 

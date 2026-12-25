@@ -17,7 +17,7 @@ use compass_core::condition::code;
 use compass_core::{attribute, Condition, Entry, SearchIndex, Severity, VolumeId};
 use compass_windows::{
     enumerate_linked_names, enumerate_volume, journal_not_active, query_usn_cursor, volume_root,
-    FileIdReader, NtfsRecord,
+    EncryptedFolder, FileIdReader, NtfsRecord,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -35,6 +35,7 @@ struct Seed {
     incomplete: bool,
     scanned: Vec<(String, UnitScan)>,
     skipped: BTreeSet<String>,
+    encrypted: Vec<EncryptedFolder>,
 }
 
 impl Seed {
@@ -62,6 +63,7 @@ pub(super) struct Rebuild<'a> {
     pub(super) verify: &'a dyn Fn(),
     pub(super) disturbed: &'a dyn Fn() -> Vec<(String, Condition)>,
     pub(super) admitted: &'a dyn Fn(&Unit) -> bool,
+    pub(super) encrypted: &'a dyn Fn(&Unit, Vec<EncryptedFolder>),
     pub(super) journal_maker: Option<JournalMaker<'a>>,
     pub(super) append_limit: usize,
 }
@@ -149,6 +151,7 @@ pub(super) fn scan_units(
             } else {
                 seed.skipped.insert(unit.key.clone());
             }
+            (rebuild.encrypted)(unit, std::mem::take(&mut seed.encrypted));
             seed.finish_unit(&unit.key);
         }
     }
@@ -1172,6 +1175,13 @@ fn seed_portable(scope: &Scope, seed: &mut Seed) {
                     seed.conditions.push(warning);
                 }
             }
+            let locked = result.encrypted.iter().filter(|folder| !folder.unlocked);
+            if let locked @ 1.. = locked.count() {
+                log::info(&format!(
+                    "{locked} encrypted folders are locked: what is in them is not indexed until they are unlocked"
+                ));
+            }
+            seed.encrypted.extend(result.encrypted);
         }
         Err(err) => seed_failed(&err, seed),
     }

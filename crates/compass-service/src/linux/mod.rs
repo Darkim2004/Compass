@@ -19,6 +19,7 @@ mod watcher;
 
 pub(crate) use crate::host::run_foreground;
 pub(crate) use client::{request, request_with_timeout};
+pub(super) use compass_windows::{is_encrypted, is_unlocked};
 pub(super) use inotify::WatchLimits;
 pub(super) use mounts::{left_out_below, Mounts};
 pub(super) use pin::Pin;
