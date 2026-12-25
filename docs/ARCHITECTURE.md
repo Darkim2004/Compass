@@ -474,7 +474,7 @@ index already holds, a pass over the live index outside the write lock.
 | Source | Covers | Granularity |
 | --- | --- | --- |
 | USN journal | Roots on journaled NTFS volumes (service mode), except those that are links or inside one | Exact per-record changes, every 2 s |
-| A mark on the whole disk ([fanotify](architecture/compass-service/fanotify.md)) | On Linux, as root: roots on ext4 and XFS | Changed paths, re-walked as subtrees |
+| A mark on the whole disk ([fanotify](architecture/compass-service/fanotify.md)) | On Linux, as root: roots on ext4, XFS and btrfs | Changed paths, re-walked as subtrees |
 | Watches (`notify` on Windows, [inotify](architecture/compass-service/inotify.md) on Linux) | Every other root (all roots in foreground mode) | Changed paths, re-walked as subtrees |
 | Periodic full scan | Every 15 min, **only when one is due** | Full reconciliation |
 | Retry of denied paths | Paths the service may not read, checked every 15 min when no full scan is due | Each path, an hour after it is first seen, then daily |

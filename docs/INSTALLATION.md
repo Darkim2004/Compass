@@ -323,6 +323,13 @@ shares, and images such as snaps. Left out are `/var/cache`, the copies in
 `/timeshift`, and the cache and trash of each account. The cache of an account made
 while the service runs is left out from its next start.
 
+**Snapshots on btrfs** are left out, or each file would be found once per snapshot. The log
+says how many there are below each disk. One that is mounted is indexed, and so is a
+system started from one. A subvolume that was *restored* from a snapshot still counts as
+one: if its files are missing from the results, mount it on its own or list it in
+`roots`, together with the other folders to index. A host started in a terminal cannot
+tell snapshots apart: give it their folder as an exclusion.
+
 A folder mounted in two places, as with `mount --bind`, is found in one: where
 more of its disk is shown. To choose another place, list `roots`.
 
@@ -343,7 +350,7 @@ and containers included.
 `/var/lib/compass/logs/service.log`, which only root can read. While a host you
 started in a terminal runs, `compass` asks that one, not the service.
 
-**How changes are followed.** Disks with ext4 or XFS are followed whole, with no
+**How changes are followed.** Disks with ext4, XFS or btrfs are followed whole, with no
 limit on folders and no scan every 15 minutes. Other disks are watched folder by
 folder, as [above](#linux-from-source-in-the-foreground), with the same limit, which
 counts for root here: you may have to raise it. The known limits above hold too.
