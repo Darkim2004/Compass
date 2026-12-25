@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::TempDir;
+use crate::test_support::{name_that_is_not_unicode, TempDir};
 
 const TABLE: &str = r"22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
 30 22 0:26 / /proc rw,nosuid shared:12 - proc proc rw
@@ -217,4 +217,14 @@ fn the_mounts_of_this_system_are_read() {
     let disks = Mounts::now().unwrap().disks();
     assert_eq!(disks[0], Path::new("/"));
     assert!(!disks.contains(&PathBuf::from("/proc")), "{disks:?}");
+}
+
+#[test]
+fn what_is_mounted_below_a_root_that_is_not_unicode_is_found() {
+    let temp = TempDir::new();
+    let root = temp.0.join(name_that_is_not_unicode());
+    std::os::unix::fs::symlink("/", &root).unwrap();
+    let root = native::text_path(&root);
+    let mounts = left_out_below(&root).unwrap();
+    assert!(mounts.contains(&root.join("proc")), "{mounts:?}");
 }

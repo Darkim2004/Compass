@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { FocusEvent, KeyboardEvent } from 'react'
+import { shown } from '../paths'
 
 export interface HiddenChip {
   chip: string
@@ -20,7 +21,7 @@ interface ChipPopoverProps {
 
 export function splitChip(chip: string): { name: string; value: string } {
   const space = chip.indexOf(' ')
-  return space < 0 ? { name: chip, value: '' } : { name: chip.slice(0, space), value: chip.slice(space + 1) }
+  return space < 0 ? { name: chip, value: '' } : { name: chip.slice(0, space), value: shown(chip.slice(space + 1)) }
 }
 
 export function ChipPopover({
@@ -129,7 +130,7 @@ export function ChipPopover({
               <button
                 type="button"
                 tabIndex={-1}
-                aria-label={`Remove ${chip}`}
+                aria-label={`Remove ${shown(chip)}`}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => onRemove(index)}
                 className="squircle grid size-6 shrink-0 place-items-center text-faint outline-(--selection-edge) [--r:5px] hover:bg-selection hover:text-text focus-visible:text-text focus-visible:outline-2"

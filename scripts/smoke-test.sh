@@ -129,12 +129,18 @@ printf '%s\0' "$odd/below.txt" | cmp - "$work/exact.txt" || fail 'print0 does no
 stop_host
 
 cd "$odd"
-export COMPASS_ROOTS=$odd COMPASS_DATA_DIR=data
+root=$'root-\xE9'
+mkdir -p "$root"/$'skip-\xE9'
+echo 'Below the root' >"$root/deeper.txt"
+echo 'Left out by COMPASS_EXCLUSIONS' >"$root"/$'skip-\xE9'/skipped.txt
+export COMPASS_ROOTS=$root COMPASS_EXCLUSIONS=$root/$'skip-\xE9' COMPASS_DATA_DIR=data
+root_shown=$odd_shown/$'root-\xEF\xBF\xBD'
 start_host
-expect 0 "$odd_shown/below.txt" below
-expect 1 '' offline
-echo 'Created' >"$odd/later.txt"
-expect 0 "$odd_shown/later.txt" later
+expect 0 "$root_shown/deeper.txt" deeper
+expect 1 '' skipped
+expect 1 '' below
+echo 'Created' >"$root/later.txt"
+expect 0 "$root_shown/later.txt" later
 [ -f "$odd/data/index.db" ] || fail 'a relative data folder is not below the current one'
 stop_host
 cd "$work"
