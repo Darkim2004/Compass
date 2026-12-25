@@ -1,3 +1,5 @@
+use super::btrfs::{top_of, BTRFS};
+use super::handles::{number, open_by_handle, path_of, taken, HANDLE_HEADER};
 use super::inotify::WatchLimits;
 use super::watcher::{Ending, Source};
 use crate::watch::{Changed, Report};
@@ -6,11 +8,11 @@ use compass_windows::{is_excluded, HeldRoot};
 use nix::errno::Errno;
 use nix::libc;
 use nix::sys::fanotify::{EventFFlags, Fanotify, InitFlags, MarkFlags, MaskFlags};
-use rustix::fs::{fstatfs, CWD};
+use rustix::fs::{fstat, fstatfs};
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::io::{self, ErrorKind};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,7 +36,6 @@ const NEVER_ASKED: MaskFlags = MaskFlags::FAN_OPEN;
 const BUFFER: usize = 256 * 1024;
 // Read at once, each write of a busy file would wake the reader.
 const GATHERING: Duration = Duration::from_millis(10);
-const HANDLE_HEADER: usize = 8;
 const PATIENCE: Duration = Duration::from_secs(5);
 
 pub(super) struct Mark {
@@ -47,11 +48,11 @@ impl Mark {
     pub(super) fn on_disk_of(root: &Path) -> Result<Self> {
         let held = HeldRoot::hold(root)?;
         let folder = held.open_folder(root)?;
-        let kind = fstatfs(&folder)?.f_type;
         ensure!(
-            matches!(kind, EXT | XFS),
-            "its file system is neither ext4 nor XFS"
+            matches!(fstatfs(&folder)?.f_type, EXT | XFS | BTRFS),
+            "its file system is not ext4, XFS or btrfs"
         );
+        let whole = whole_disk(folder).context("open the top of its volume")?;
         let flags = InitFlags::FAN_CLASS_NOTIF
             | InitFlags::FAN_CLOEXEC
             | InitFlags::FAN_NONBLOCK
@@ -61,7 +62,7 @@ impl Mark {
             .mark(
                 on_the_disk(MarkFlags::FAN_MARK_ADD),
                 TOLD,
-                &folder,
+                &whole,
                 Some("."),
             )
             .context("follow the whole disk with fanotify")?;
@@ -74,10 +75,22 @@ impl Mark {
 
     // Taking away what was never asked changes nothing, but fails when there is no mark.
     pub(super) fn is_gone(&self) -> bool {
-        let remove = on_the_disk(MarkFlags::FAN_MARK_REMOVE);
-        self.fanotify
-            .mark(remove, NEVER_ASKED, CWD, Some(&self.root))
-            == Err(Errno::ENOENT)
+        let root = HeldRoot::hold(&self.root).and_then(|held| held.open_folder(&self.root));
+        match root.and_then(whole_disk) {
+            Ok(whole) => {
+                let remove = on_the_disk(MarkFlags::FAN_MARK_REMOVE);
+                self.fanotify.mark(remove, NEVER_ASKED, &whole, Some(".")) == Err(Errno::ENOENT)
+            }
+            Err(error) => error.kind() == ErrorKind::NotFound,
+        }
+    }
+}
+
+// The kernel refuses a mark on a subvolume, but not on the top of the volume that holds it.
+fn whole_disk(folder: OwnedFd) -> io::Result<OwnedFd> {
+    match fstatfs(&folder)?.f_type {
+        BTRFS => top_of(&folder),
+        _ => Ok(folder),
     }
 }
 
@@ -158,14 +171,9 @@ impl Marked {
             Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => return Ok(None),
             real => real?,
         };
-        let root = &self.mark.root;
-        Ok(real.strip_prefix(&ground.real).ok().map(|below| {
-            if below.as_os_str().is_empty() {
-                root.clone()
-            } else {
-                root.join(below)
-            }
-        }))
+        let found = fstat(&folder)?;
+        let is_root = (found.st_dev, found.st_ino) == self.mark.identity;
+        Ok(place_below(&self.mark.root, &ground.real, &real, is_root))
     }
 
     fn take(&self, told: &Told<'_>, folder: &Path, changed: &mut Changed) {
@@ -226,8 +234,13 @@ impl Source for Marked {
     }
 }
 
-fn path_of(folder: &OwnedFd) -> io::Result<PathBuf> {
-    std::fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd()))
+fn place_below(root: &Path, ground: &Path, real: &Path, is_root: bool) -> Option<PathBuf> {
+    if is_root {
+        return Some(root.to_path_buf());
+    }
+    // An empty rest is another folder of the volume, one that no path from this mount leads to.
+    let below = real.strip_prefix(ground).ok()?;
+    (!below.as_os_str().is_empty()).then(|| root.join(below))
 }
 
 #[derive(Debug, PartialEq)]
@@ -280,31 +293,6 @@ fn folder_and_name(info: &[u8]) -> Option<(&[u8], &[u8])> {
     let (handle, name) = from_handle.split_at_checked(length)?;
     let end = name.iter().position(|byte| *byte == 0)?;
     Some((handle, &name[..end]))
-}
-
-fn taken<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
-    bytes.get(at..at + N)?.try_into().ok()
-}
-
-fn number(bytes: &[u8], at: usize) -> Option<usize> {
-    usize::try_from(u32::from_ne_bytes(taken(bytes, at)?)).ok()
-}
-
-#[repr(C, align(8))]
-struct Handle([u8; HANDLE_HEADER + libc::MAX_HANDLE_SZ as usize]);
-
-fn open_by_handle(disk: &OwnedFd, handle: &[u8]) -> Result<OwnedFd, Errno> {
-    let mut copy = Handle([0; _]);
-    let room = copy.0.get_mut(..handle.len()).ok_or(Errno::EINVAL)?;
-    room.copy_from_slice(handle);
-    let flags = libc::O_PATH | libc::O_CLOEXEC;
-    // SAFETY: `copy` is aligned for a file_handle, and the length in its header, which the kernel
-    // reads up to, is that of the bytes copied, as `folder_and_name` split them.
-    let opened = Errno::result(unsafe {
-        libc::open_by_handle_at(disk.as_raw_fd(), copy.0.as_mut_ptr().cast(), flags)
-    })?;
-    // SAFETY: the call has just opened it, for nobody else.
-    Ok(unsafe { OwnedFd::from_raw_fd(opened) })
 }
 
 #[cfg(test)]

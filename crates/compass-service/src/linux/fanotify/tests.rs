@@ -6,6 +6,7 @@ use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use std::collections::HashSet;
 use std::fs;
 use std::io::PipeWriter;
+use std::os::fd::AsRawFd;
 
 fn event(mask: MaskFlags, info: &[u8]) -> Vec<u8> {
     let length = u32::try_from(24 + info.len()).unwrap();
@@ -77,6 +78,23 @@ fn a_record_that_is_cut_short_or_unknown_is_an_error() {
     assert!(told(&event(MaskFlags::FAN_CREATE, &[])).is_err(), "no info");
 }
 
+#[test]
+fn a_folder_that_the_mount_does_not_lead_to_has_no_place() {
+    let place = |root: &str, ground: &str, real: &str, is_root: bool| {
+        place_below(root.as_ref(), ground.as_ref(), real.as_ref(), is_root)
+    };
+    assert_eq!(place("/", "/", "/", true), Some("/".into()));
+    assert_eq!(place("/", "/", "/", false), None, "of another subvolume");
+    assert_eq!(place("/", "/", "/etc", false), Some("/etc".into()));
+    assert_eq!(place("/link", "/data", "/data", true), Some("/link".into()));
+    assert_eq!(
+        place("/link", "/data", "/data/a", false),
+        Some("/link/a".into())
+    );
+    assert_eq!(place("/link", "/data", "/", false), None);
+    assert_eq!(place("/link", "/data", "/database", false), None);
+}
+
 struct Followed {
     marked: Marked,
     index: Index,
@@ -90,7 +108,8 @@ impl Followed {
 
     fn within(root: &Path, limits: &WatchLimits) -> Self {
         let (ending, closing) = Ending::new(limits).unwrap();
-        let mark = Mark::on_disk_of(root).expect("root, and a temporary folder on ext4 or XFS");
+        let mark =
+            Mark::on_disk_of(root).expect("root, and a temporary folder on ext4, XFS or btrfs");
         Self {
             marked: Marked::new(Arc::new(mark), limits, ending),
             index: Index::of(root),
@@ -131,7 +150,7 @@ fn set<const N: usize>(paths: [&Path; N]) -> HashSet<PathBuf> {
 }
 
 #[test]
-#[ignore = "requires root and a temporary folder on ext4 or XFS"]
+#[ignore = "requires root and a temporary folder on ext4, XFS or btrfs"]
 fn as_root_every_two_kinds_of_moves_leave_the_index_right() {
     let temp = TempDir::new();
     let moves = Moves::in_a_new_tree(&temp);
@@ -147,7 +166,7 @@ fn as_root_every_two_kinds_of_moves_leave_the_index_right() {
 }
 
 #[test]
-#[ignore = "requires root and a temporary folder on ext4 or XFS"]
+#[ignore = "requires root and a temporary folder on ext4, XFS or btrfs"]
 fn as_root_a_folder_is_read_whole_only_when_it_is_new() {
     let temp = TempDir::new();
     let root = root_in(&temp);
@@ -168,7 +187,7 @@ fn as_root_a_folder_is_read_whole_only_when_it_is_new() {
 }
 
 #[test]
-#[ignore = "requires root and a temporary folder on ext4 or XFS"]
+#[ignore = "requires root and a temporary folder on ext4, XFS or btrfs"]
 fn as_root_what_changes_elsewhere_on_the_disk_or_is_excluded_is_not_told() {
     let temp = TempDir::new();
     let root = root_in(&temp);
@@ -189,7 +208,7 @@ fn as_root_what_changes_elsewhere_on_the_disk_or_is_excluded_is_not_told() {
 }
 
 #[test]
-#[ignore = "requires root and a temporary folder on ext4 or XFS"]
+#[ignore = "requires root and a temporary folder on ext4, XFS or btrfs"]
 fn as_root_what_changes_in_a_root_nested_at_the_start_is_told() {
     let temp = TempDir::new();
     let root = root_in(&temp);
@@ -241,7 +260,7 @@ fn as_root_folders_made_and_removed_at_once_do_not_end_the_watch() {
 }
 
 #[test]
-#[ignore = "requires root and a temporary folder on ext4 or XFS"]
+#[ignore = "requires root and a temporary folder on ext4, XFS or btrfs"]
 fn as_root_a_folder_too_deep_for_a_path_does_not_end_the_watch() {
     let temp = TempDir::new();
     let root = root_in(&temp);
@@ -264,7 +283,7 @@ fn as_root_a_folder_too_deep_for_a_path_does_not_end_the_watch() {
 }
 
 #[test]
-#[ignore = "requires root and a temporary folder on ext4 or XFS"]
+#[ignore = "requires root and a temporary folder on ext4, XFS or btrfs"]
 fn as_root_an_overflow_is_told_and_the_disk_is_still_followed() {
     let temp = TempDir::new();
     let root = root_in(&temp);
@@ -280,7 +299,7 @@ fn as_root_an_overflow_is_told_and_the_disk_is_still_followed() {
 }
 
 #[test]
-#[ignore = "requires root and a temporary folder on ext4 or XFS"]
+#[ignore = "requires root and a temporary folder on ext4, XFS or btrfs"]
 fn as_root_another_folder_in_the_roots_place_ends_the_watch() {
     let temp = TempDir::new();
     let root = root_in(&temp);
@@ -294,7 +313,21 @@ fn as_root_another_folder_in_the_roots_place_ends_the_watch() {
 }
 
 #[test]
+#[ignore = "requires root and a temporary folder on ext4, XFS or btrfs"]
+fn as_root_a_mark_that_went_with_its_disk_is_noticed() {
+    let temp = TempDir::new();
+    let mark = Mark::on_disk_of(&root_in(&temp)).unwrap();
+    assert!(!mark.is_gone());
+    let every_mark = on_the_disk(MarkFlags::FAN_MARK_FLUSH);
+    let here = None::<&Path>;
+    mark.fanotify
+        .mark(every_mark, MaskFlags::empty(), std::io::stdin(), here)
+        .unwrap();
+    assert!(mark.is_gone());
+}
+
+#[test]
 fn a_disk_that_cannot_be_followed_whole_says_why() {
     let error = Mark::on_disk_of(Path::new("/proc")).err().unwrap();
-    assert!(error.to_string().contains("neither ext4 nor XFS"));
+    assert!(error.to_string().contains("not ext4, XFS or btrfs"));
 }

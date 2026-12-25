@@ -1,4 +1,5 @@
 use super::*;
+use crate::delta::Covered;
 use crate::scanner::watched::{dedupe_paths, UNREADABLE_FIRST_RETRY, UNREADABLE_LATER_RETRIES};
 use compass_core::condition::code;
 use compass_core::Condition;
@@ -295,17 +296,32 @@ fn many_changed_files_are_told_apart_without_comparing_each_with_all() {
     told.push(told[0].clone());
 
     let started = Instant::now();
-    let mut kept = dedupe_paths(&told, std::slice::from_ref(&root), &[]);
+    let mut kept = dedupe_paths(&told, std::slice::from_ref(&root), &Covered::default());
     assert!(started.elapsed() < Duration::from_secs(10));
     kept.sort();
     expected.sort();
     assert_eq!(kept, expected);
 }
 
+#[test]
+fn what_is_left_out_only_after_it_was_read_goes_once_it_is_told() {
+    let temp = TempDir::new();
+    let (mut scanner, shared, _volume) = scanned_root(&temp);
+    let copy = scanner.units[0].roots[0].join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::write(copy.join("copied.txt"), "x").unwrap();
+    scanner.apply_watched(&Changed::at([copy.clone()]));
+    assert_eq!(found_complete(&shared, &["copied.txt"]), [1]);
+
+    scanner.coverage.exclusions.push(copy.clone());
+    scanner.apply_watched(&Changed::at([copy]));
+    assert_eq!(found_complete(&shared, &["copied.txt", "here.txt"]), [0, 1]);
+}
+
 #[cfg(not(windows))]
 #[test]
 fn a_change_told_of_a_mount_below_the_root_is_not_read() {
-    let mounted = crate::platform::mounts_below(Path::new("/dev")).unwrap();
+    let mounted = crate::platform::left_out_below(Path::new("/dev")).unwrap();
     let mount = mounted.first().expect("a file system mounted below /dev");
     let temp = TempDir::new();
     let (mut scanner, shared) =

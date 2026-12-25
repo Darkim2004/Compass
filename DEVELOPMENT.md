@@ -136,7 +136,7 @@ rename counting as both of its paths.
 | `changes` | Ubuntu | always | the classifier's tests, then the selection (listed in the run's summary) |
 | `rustfmt` | Ubuntu | any crate is selected | `cargo fmt --all -- --check` |
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
-| `linux` | Ubuntu | any crate but `compass-ui` is selected | Clippy and `cargo test` on the selected crates except `compass-ui`; when the CLI or the service is selected, the service's tests that need root (`as_root_`), a debug build of both, `scripts/smoke-test.sh` and `scripts/service-test.sh` |
+| `linux` | Ubuntu | any crate but `compass-ui` is selected | Clippy and `cargo test` on the selected crates except `compass-ui`; when the CLI or the service is selected, the service's tests that need root (`as_root_`) on ext4 and on btrfs, a debug build of both, `scripts/smoke-test.sh` and `scripts/service-test.sh` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-index.ts`, `check-icons`, `check-artwork` |
 | `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
@@ -1011,8 +1011,8 @@ docker run --rm --network none -v <its folder>:/box:ro ubuntu:24.04 \
 ```
 
 The other `as_root_` tests follow a disk with fanotify, so they also need
-`--privileged` and a temporary folder on ext4 or XFS: mount an image in the container
-and set `TMPDIR` to it. Run them with `--test-threads=1`: each follows the whole disk, so
+`--privileged` and a temporary folder on ext4, XFS or btrfs: mount an image in the container
+and set `TMPDIR` to it. CI runs them on ext4 and on a mounted btrfs subvolume. Run them with `--test-threads=1`: each follows the whole disk, so
 one that writes a lot fills the queues of the others, which then report lost changes.
 
 `scripts/service-test.sh --disposable [folder of the binaries]` installs the

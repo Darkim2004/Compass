@@ -1,3 +1,4 @@
+use super::btrfs::snapshots_below;
 use super::fanotify::{Mark, Marked};
 use super::inotify::{Tree, WatchLimits};
 use crate::log;
@@ -69,6 +70,13 @@ impl TreeWatcher {
         handler: impl Fn(Changed, Report, String) + Send + 'static,
     ) -> Result<Self> {
         let (ending, closing) = Ending::new(limits)?;
+        let snapshots = snapshots_below(root)?.len();
+        if snapshots > 0 {
+            log::info(&format!(
+                "{snapshots} btrfs snapshots below {} are left out",
+                root.display()
+            ));
+        }
         let mark = match Mark::on_disk_of(root) {
             Ok(mark) => Arc::new(mark),
             Err(why) => {

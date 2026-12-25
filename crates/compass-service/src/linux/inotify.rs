@@ -1,5 +1,5 @@
 use super::budget::{Budget, Share};
-use super::mounts_below;
+use super::left_out_below;
 use super::watcher::{Ending, Source, TOO_FAST};
 use crate::units::{own_exclusions, Unit};
 use crate::watch::{Changed, Report};
@@ -177,7 +177,7 @@ impl Tree {
             "another folder has taken its place"
         );
         let mut exclusions = self.exclusions.clone();
-        exclusions.extend(mounts_below(&self.root)?);
+        exclusions.extend(left_out_below(&self.root)?);
         Ok(Ground { held, exclusions })
     }
 

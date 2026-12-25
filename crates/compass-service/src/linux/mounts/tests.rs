@@ -77,11 +77,16 @@ fn found(real: &str, root: &str) -> Vec<PathBuf> {
 }
 
 fn disks(table: &str) -> Vec<PathBuf> {
+    disks_with(table, |_| Vec::new())
+}
+
+fn disks_with(table: &str, snapshots: impl Fn(&Mount) -> Vec<PathBuf>) -> Vec<PathBuf> {
     let left_out = ["/dev/loop0", "/dev/sdb1"];
-    let mut disks = mounts(table).disks_among(|mount| {
+    let is_disk = |mount: &Mount| {
         let source = mount.source.to_str().unwrap();
         source.starts_with("/dev/") && !left_out.contains(&source)
-    });
+    };
+    let mut disks = mounts(table).disks_among(is_disk, snapshots);
     disks.sort();
     disks
 }
@@ -143,6 +148,24 @@ fn the_running_system_wins_over_what_holds_its_folder() {
 }
 
 #[test]
+fn a_mounted_snapshot_is_a_disk_of_its_own_and_an_ordinary_subvolume_is_not() {
+    let table = format!(
+        "{FEDORA}66 60 0:33 /home/ada/before /mnt/before rw - btrfs /dev/nvme0n1p3 rw
+67 60 0:33 /home/ada/nested /mnt/nested rw - btrfs /dev/nvme0n1p3 rw
+68 60 0:33 /home/ada/before/docs /mnt/docs rw - btrfs /dev/nvme0n1p3 rw
+"
+    );
+    let snapshots = |disk: &Mount| match disk.point.to_str() {
+        Some("/home") => paths(["/home/ada/before"]),
+        _ => Vec::new(),
+    };
+    assert_eq!(
+        disks_with(&table, snapshots),
+        paths(["/", "/boot", "/home", "/mnt/before", "/run/media/ada/Data"])
+    );
+}
+
+#[test]
 fn a_mount_covered_by_another_is_no_root() {
     assert_eq!(disks(COVERED), paths(["/", "/c", "/e"]));
     let table = mounts(COVERED);
@@ -179,11 +202,11 @@ fn a_backslash_that_starts_no_octal_number_is_kept() {
 
 #[test]
 fn the_mounts_of_this_system_are_read() {
-    let mounts = mounts_below(Path::new("/")).unwrap();
+    let mounts = left_out_below(Path::new("/")).unwrap();
     assert!(mounts.contains(&PathBuf::from("/proc")), "{mounts:?}");
     let temp = TempDir::new();
-    assert!(mounts_below(&temp.0).unwrap().is_empty());
-    assert!(mounts_below(&temp.0.join("missing")).unwrap().is_empty());
+    assert!(left_out_below(&temp.0).unwrap().is_empty());
+    assert!(left_out_below(&temp.0.join("missing")).unwrap().is_empty());
     let disks = Mounts::now().unwrap().disks();
     assert_eq!(disks[0], Path::new("/"));
     assert!(!disks.contains(&PathBuf::from("/proc")), "{disks:?}");
