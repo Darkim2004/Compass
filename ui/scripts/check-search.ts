@@ -1491,6 +1491,7 @@ scenario('parent paths and the middle-ellipsis split', () => {
   assert.equal(parentPath('C:\\'), '', 'a drive root has none')
   assert.equal(parentPath('C:\\Users\\'), 'C:\\')
   assert.equal(parentPath('\\\\server\\share\\a.txt'), '\\\\server\\share')
+  assert.equal(parentPath('C:\\odd\u{10F000}\\a.txt'), 'C:\\odd\uFFFD', 'what is not Unicode is shown as U+FFFD')
   assert.deepEqual(splitForEllipsis('C:\\Users\\me'), { head: 'C:\\Users', tail: '\\me' })
   assert.deepEqual(splitForEllipsis('C:\\'), { head: 'C:\\', tail: '' })
   assert.deepEqual(splitForEllipsis('C:\\Users'), { head: 'C:', tail: '\\Users' })

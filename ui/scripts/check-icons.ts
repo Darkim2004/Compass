@@ -92,6 +92,7 @@ const shown: [string, string][] = [
   ['C:\\a\\Google Chrome.lnk', 'Google Chrome'], ['C:\\Windows\\NOTEPAD.EXE', 'NOTEPAD'], ['C:\\a\\x.url', 'x'],
   ['C:\\a\\App.appref-ms', 'App'], ['C:\\a\\Notepad++.lnk', 'Notepad++'], ['C:\\a\\v1.2.exe', 'v1.2'],
   ['C:\\a\\.lnk', '.lnk'], ['C:\\a\\notes.txt', 'notes.txt'], ['C:\\a\\x.dll', 'x.dll'], ['C:\\a\\exe', 'exe'],
+  ['C:\\a\\odd\u{10F000}.txt', 'odd\uFFFD.txt'],
 ]
 for (const [path, name] of shown) assert.equal(displayName(file(path)), name, path)
 assert.equal(displayName(dir('C:\\x.exe')), 'x.exe', 'a folder keeps its whole name')

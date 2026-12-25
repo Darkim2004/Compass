@@ -3,6 +3,8 @@ use crate::actions::{is_item_list, Apartment};
 use crate::event_bell::EventBell;
 use crate::windows_settings::load::Loaded as WindowsSettingsLoader;
 use crate::windows_settings::{id_of, Destination};
+use compass_core::native;
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -81,13 +83,14 @@ impl Extractor for Shell {
         }
         Ok(Icon {
             png: shell_icon_png(path, size)?,
-            is_dir: std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()),
+            is_dir: native::path(Path::new(path)).is_dir(),
         })
     }
 }
 
 fn shell_icon_png(path: &str, size: u32) -> Result<Vec<u8>, String> {
-    let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let mut name = native::units(path);
+    name.push(0);
     // SAFETY: `name` is NUL-terminated UTF-16 and outlives the call; the
     // caller's thread is in a COM apartment.
     let factory = unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None::<&IBindCtx>) };

@@ -345,6 +345,70 @@ fn a_folder_is_sent_without_the_steps_back_up_in_it() {
     assert_eq!(under("../x"), above.join("x").to_str().unwrap());
 }
 
+#[cfg(unix)]
+const ODD: (&[u8], &str) = (b"/w/caf\xE9.txt", "/w/caf\u{10f0e9}.txt");
+// On Windows, an unpaired surrogate as Rust encodes it, in three bytes.
+#[cfg(windows)]
+const ODD: (&[u8], &str) = (b"C:\\w\\caf\xED\xA0\x80.txt", "C:\\w\\caf\u{10f000}.txt");
+
+#[test]
+fn a_path_that_is_not_unicode_is_exact_for_programs_and_readable_for_people() {
+    let (exact, text) = ODD;
+    let mut response = Response::new(vec![compass_core::Entry {
+        path: text.into(),
+        name: "x".into(),
+        size: None,
+        created: None,
+        modified: None,
+        is_dir: false,
+        attributes: 0,
+    }]);
+    response.warnings = vec![format!("cannot scan {text}")];
+    let written = |format| {
+        let mut out = Vec::new();
+        write_results(&mut out, &response, format).unwrap();
+        out
+    };
+    let readable = text.replace(|character| character >= '\u{10f000}', "\u{fffd}");
+    assert_eq!(
+        written(Format::Print0 { exact: true }),
+        [exact, b"\0"].concat()
+    );
+    assert_eq!(
+        written(Format::Print0 { exact: false }),
+        format!("{readable}\0").as_bytes()
+    );
+    assert_eq!(written(Format::Lines), format!("{readable}\n").as_bytes());
+    let value: serde_json::Value = serde_json::from_slice(&written(Format::Json)).unwrap();
+    assert_eq!(value["entries"][0]["path"], text);
+    let mut err = Vec::new();
+    write_warnings(&mut err, &response).unwrap();
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        format!("compass: cannot scan {readable}\n")
+    );
+}
+
+#[test]
+fn a_folder_that_is_not_unicode_is_sent_as_the_index_knows_it() {
+    let (_, text) = ODD;
+    let raw = native::path(Path::new(text)).into_owned();
+    let copied_from_json = native::typed(text.as_ref()).into_owned();
+    let given_by_the_shell = native::typed(raw.as_os_str()).into_owned();
+    let below = |folder: &str, rest: &str| format!("{folder}{}{rest}", std::path::MAIN_SEPARATOR);
+    for typed in [copied_from_json, given_by_the_shell] {
+        assert_eq!(sent(&["x", "--under", &typed]).under.unwrap(), text);
+        let up = below(&typed, "..");
+        let parent = Path::new(text).parent().unwrap().to_str().unwrap();
+        assert_eq!(sent(&["x", "--under", &up]).under.unwrap(), parent);
+        let dotted = below(&typed, "a.");
+        assert_eq!(
+            sent(&["x", "--under", &dotted]).under.unwrap(),
+            below(text, "a.")
+        );
+    }
+}
+
 #[test]
 fn a_category_and_the_types_intersect() {
     let search_ = search(&["x", "--kind", "image", "--type", "png,pdf"]).unwrap();
@@ -371,7 +435,7 @@ fn a_category_and_the_types_intersect() {
         "compass: The type pdf is not in the image category, so nothing can match.\n"
     );
     let mut json = Vec::new();
-    write_results(&mut json, &response, true, false).unwrap();
+    write_results(&mut json, &response, Format::Json).unwrap();
     let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(value["conditions"][0]["code"], "query.extensions_excluded");
     assert_eq!(value["entries"], serde_json::json!([]));
@@ -417,14 +481,14 @@ fn json_carries_the_conditions_and_text_and_exit_codes_are_unchanged() {
     };
 
     let mut json = Vec::new();
-    write_results(&mut json, &response, true, false).unwrap();
+    write_results(&mut json, &response, Format::Json).unwrap();
     let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(value["conditions"][0]["code"], "scan.access_denied");
     assert_eq!(value["conditions"][0]["severity"], "warning");
     assert_eq!(value["warnings"][0], response.warnings[0]);
 
     let mut text = Vec::new();
-    write_results(&mut text, &response, false, false).unwrap();
+    write_results(&mut text, &response, Format::Lines).unwrap();
     assert_eq!(String::from_utf8(text).unwrap(), "C:\\w\\a.txt\n");
     let mut err = Vec::new();
     write_warnings(&mut err, &response).unwrap();

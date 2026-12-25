@@ -1,8 +1,13 @@
+// Marks stand for what is not Unicode in a name (native.rs). Actions keep them; people get U+FFFD.
+export function shown(text: string): string {
+  return text.replace(/[\u{10F000}-\u{10F7FF}]/gu, '\uFFFD')
+}
+
 export function parentPath(path: string): string {
   const trimmed = path.replace(/\\+$/, '')
   const cut = trimmed.lastIndexOf('\\')
   if (cut < 0) return ''
-  const parent = trimmed.slice(0, cut)
+  const parent = shown(trimmed.slice(0, cut))
   // A bare `C:` means the current directory of the drive, not its root.
   return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent
 }

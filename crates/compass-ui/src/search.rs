@@ -5,7 +5,7 @@ use crate::query_syntax::{self, Context, Plan};
 use crate::windows_settings::{Kind, WindowsSetting, WindowsSettings};
 use compass_core::condition::code;
 use compass_core::{
-    fold, path_identity_key, Condition, Entry, Scorer, SearchRequest, Severity, CLASS_STEP,
+    fold, native, path_identity_key, Condition, Entry, Scorer, SearchRequest, Severity, CLASS_STEP,
     MIN_CLASS_GAP,
 };
 use compass_service::{Reply, Request, Unreachable};
@@ -507,7 +507,7 @@ impl LiveOptions {
 }
 
 pub fn home() -> Option<String> {
-    std::env::home_dir().and_then(|home| home.into_os_string().into_string().ok())
+    std::env::home_dir().map(|home| native::text(home.as_os_str()).into_owned())
 }
 
 impl Options {

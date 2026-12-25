@@ -1,3 +1,4 @@
+import { shown } from './paths.ts'
 import { serviceSentence } from './service.ts'
 import type { Condition, DriveName, IndexStatus, Severity, Volume } from './types'
 
@@ -35,7 +36,7 @@ export function isDrive(path: string): boolean {
 
 export function volumeName(path: string, names: Names): string {
   const label = names?.find((name) => name.path === path)?.label
-  return label ? `${label} (${path.slice(0, 2)})` : path
+  return label ? `${label} (${path.slice(0, 2)})` : shown(path)
 }
 
 export interface Headline {
@@ -322,7 +323,7 @@ function problem(key: string, group: readonly Condition[], volume: Volume | null
     condition.path === undefined || samePath(condition.path, volume?.path) ? [] : [{ path: condition.path, count: condition.count }],
   )
   const listed = places.reduce((sum, place) => sum + place.count, 0)
-  const [title, detail] = WORDS[code]?.(count, message) ?? [message, null]
+  const [title, detail] = WORDS[code]?.(count, shown(message)) ?? [shown(message), null]
   const more = places.length === 0 ? 0 : Math.max(0, count - listed)
   return { key, code, tone: TONES[severity], title, detail, places, more }
 }
@@ -335,16 +336,16 @@ function samePath(path: string, other: string | undefined): boolean {
 export function details(status: IndexStatus, last: Up | null, names: Names, version: string | null, now: number): string {
   const { title, detail } = headline(status, names)
   const lines = [`Compass ${version ?? ''}`.trim(), `${dayAndYear.format(new Date(now * 1000))}, ${clock.format(new Date(now * 1000))}`, '', title, detail]
-  const shown = status.state === 'failed' ? last : status
-  if (shown === null || shown.state !== 'up') return lines.join('\n')
-  lines.push(`${formatCount(shown.entries)} files and folders`)
-  for (const volume of shown.volumes) {
+  const known = status.state === 'failed' ? last : status
+  if (known === null || known.state !== 'up') return lines.join('\n')
+  lines.push(`${formatCount(known.entries)} files and folders`)
+  for (const volume of known.volumes) {
     lines.push('', `${volumeName(volume.path, names)}: ${volume.state}${volume.complete ? ', complete' : ''}`)
     lines.push(`  ${many(volume.files, 'file')}, ${many(volume.folders, 'folder')}`)
     lines.push(...facts(volume, names, now).map((fact) => `  ${fact.label}: ${fact.value}`))
     lines.push(...problemLines(volumeProblems(volume)))
   }
-  const others = problemLines(otherProblems(shown))
+  const others = problemLines(otherProblems(known))
   if (others.length > 0) lines.push('', 'Compass', ...others)
   return lines.join('\n')
 }
@@ -358,7 +359,8 @@ function problemLines(problems: readonly Problem[]): string[] {
 }
 
 export function placeLine(place: Place): string {
-  return place.count > 1 ? `${place.path} (${formatCount(place.count)})` : place.path
+  const path = shown(place.path)
+  return place.count > 1 ? `${path} (${formatCount(place.count)})` : path
 }
 
 export function moreLine(problem: Pick<Problem, 'more'>): string {

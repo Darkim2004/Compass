@@ -21,6 +21,7 @@ import {
 } from '../indexStatus.ts'
 import type { Fact, Headline, Problem, Segment } from '../indexStatus.ts'
 import { hasFailed, isLoaded, load, shellIconPixels } from '../nativeIcons'
+import { shown } from '../paths'
 import { logsFeedback } from '../settings'
 import type { Feedback, SettingsEvent, SettingsState } from '../settings'
 import type { DriveName, IndexStatus, Volume } from '../types'
@@ -150,7 +151,7 @@ function Volumes({
         className="index-panel squircle mt-2.5 border border-edge bg-chip px-3.5 [--r:9px]"
       >
         {!isDrive(chosen.path) && (
-          <p className="border-b border-edge py-1.5 text-[13px] text-text select-text [overflow-wrap:anywhere]">{chosen.path}</p>
+          <p className="border-b border-edge py-1.5 text-[13px] text-text select-text [overflow-wrap:anywhere]">{shown(chosen.path)}</p>
         )}
         <Facts facts={facts(chosen, names, now)} />
         <Problems problems={volumeProblems(chosen)} scope={chosen.path} expanded={expanded} act={act} ruled />
