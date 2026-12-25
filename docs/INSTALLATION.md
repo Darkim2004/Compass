@@ -358,7 +358,10 @@ counts for root here: you may have to raise it. The known limits above hold too.
 On a disk followed whole, these are noticed only at the next start or after
 `sudo compass index rebuild`:
 
-- files that other computers write over NFS to a disk that this one shares;
+- the size and date of a file that another computer keeps open over NFS, on a disk that
+  this one shares, and goes on writing after this one has restarted;
+- before Linux 6.5, the size and date of files written inside containers, which leaving
+  out their storage as above avoids;
 - the names in an encrypted home (fscrypt) unlocked after the service started;
 - the size and date of a file that has several hard links, under its other names.
 

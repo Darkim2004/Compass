@@ -1055,7 +1055,7 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   watched folder by folder, within a limit of the system, has the 15-minute walk to
   find them ([known limits](architecture/compass-service/inotify.md#known-limits)). A
   disk followed whole has not, until the next start
-  ([known limits](architecture/compass-service/fanotify.md#known-limits), issue #261).
+  ([known limits](architecture/compass-service/fanotify.md#known-limits)).
 - **Two watch failures are not reported by notify 9.0.0** (Windows): a read that fails
   with access denied and is silently started again, and a read cancelled by
   someone else, which leaves the watch dead until its drive goes or the
