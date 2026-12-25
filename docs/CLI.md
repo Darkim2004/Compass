@@ -486,8 +486,8 @@ foreground mode) are rescanned at every start and every 15 minutes. If results e
 wrong, an administrator can force a fresh scan with `compass index rebuild`.
 
 On Linux there is no change journal: every start reads everything again, and
-changes are followed while the host runs. The service follows disks with ext4 or
-XFS whole; other disks, and everything in a host started in a terminal, are watched
+changes are followed while the host runs. The service follows disks with ext4,
+XFS or btrfs whole; other disks, and everything in a host started in a terminal, are watched
 folder by folder and read again every 15 minutes. A rebuild is for root or, on a host
 started in a terminal, for the account that started it. `compass service` works on
 Windows only (exit code 2); on Linux systemd manages

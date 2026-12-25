@@ -70,8 +70,8 @@ impl TreeWatcher {
         handler: impl Fn(Changed, Report, String) + Send + 'static,
     ) -> Result<Self> {
         let (ending, closing) = Ending::new(limits)?;
-        let snapshots = snapshots_below(root)?.len();
-        if snapshots > 0 {
+        // The scan tells when they cannot be listed.
+        if let Some(snapshots @ 1..) = snapshots_below(root).ok().map(|found| found.len()) {
             log::info(&format!(
                 "{snapshots} btrfs snapshots below {} are left out",
                 root.display()

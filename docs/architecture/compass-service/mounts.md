@@ -70,8 +70,10 @@ rollback the running system is one; a snapshot found below a root and not mounte
 left out; an ordinary subvolume is indexed; a snapshot listed in `roots` is indexed.
 
 `snapshots_below(root)` asks the volume for its list of subvolumes
-(`BTRFS_IOC_TREE_SEARCH`). A snapshot is one with a parent UUID, and its handle gives its
-path. The root itself is never below itself, so a mounted or listed one needs no
+(`BTRFS_IOC_TREE_SEARCH`). A snapshot is one whose item tells the transaction it was made
+in (the offset of its key, 0 for any other subvolume; `btrfs subvolume list -s` asks the
+same), and its handle gives its path. Its parent UUID would not do: a volume made before
+btrfs-progs 4.16 has none for its top, so neither have the snapshots of it. The root itself is never below itself, so a mounted or listed one needs no
 exception.
 
 - **The list is read with the mount table**, for each scan and each batch of changes.
@@ -80,15 +82,16 @@ exception.
   snapshot made just after the list was read is walked with the rest; its creation is
   told after that, and takes it out again. The same goes for a snapshot put where an indexed folder was.
 - **A deleted snapshot stays in the list** while a file in it is open, but no longer
-  opens (`ENOENT`, `ESTALE`), and is skipped. Any other failure is an error, like a mount
-  table that cannot be read.
+  opens (`ENOENT`, `ESTALE`), and is skipped. So is a damaged one (`EIO`, `EUCLEAN`): the walk
+  enters it and says what it cannot read, while the rest is indexed. Any other failure is an
+  error, like a mount table that cannot be read.
 - **Only root may ask for the list.** A host in a terminal leaves out what is mounted and
   walks into snapshots like any folder.
 - **The items of the list are read by hand** (`parse`), after the layout of the kernel's
   `btrfs_tree.h`. Other items lie between those of the subvolumes, so a page that ends among
   them is continued at the same number, not at the next.
 
-Known limits, by the same rule: a subvolume restored from a snapshot keeps its parent UUID
+Known limits, by the same rule: a subvolume restored from a snapshot is itself a snapshot
 and is left out unless it is mounted or listed; so are the later copies that `btrfs receive` makes.
 Docker's lowest layers on btrfs are ordinary subvolumes and are indexed, the others are
 snapshots and are not. A walk compares each name with every snapshot in turn, so a
