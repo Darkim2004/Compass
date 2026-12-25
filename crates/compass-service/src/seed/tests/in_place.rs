@@ -407,7 +407,7 @@ fn a_link_scanned_beside_its_drive_changes_nothing_of_the_drive() {
             assert!(!persistence.dirty());
             assert_eq!(stored(&mut persistence), before);
             let mut held = Vec::new();
-            journals[0].names_in(&index, &mut |id, parent, name, _| {
+            journals[0].names_in(&index, &mut |id, parent, name| {
                 held.push((id, parent, name.to_owned()))
             });
             assert_eq!(

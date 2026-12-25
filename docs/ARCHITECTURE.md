@@ -436,7 +436,7 @@ rows that differ are written, so a scan that finds almost what was there
 writes almost nothing) and then
 the new index replaces the old one, the scan's conditions and completeness are
 recorded, and every per-path and category condition (journal ones, including
-`journal.read_failed`, and the non-Unicode ones) is cleared, since the fresh
+`journal.read_failed`) is cleared, since the fresh
 scan reconciles them. The watch conditions are re-evaluated by the following
 `WatchSet::sync_after` ([indexing](architecture/compass-service/indexing.md): only a walk made while one watch stayed whole
 and quiet clears one; a walked root whose watch reported trouble gets
@@ -634,8 +634,8 @@ sources:
   (`journal:`), a journal that could not be read (`journal-read:`).
 
 Two kinds of condition never count. **Info** (a policy, or progress that
-`indexing` already reports): names skipped for not being Unicode, a volume
-followed without its journal, the metadata still being read. **The store's**
+`indexing` already reports): a volume followed without its journal, the
+metadata still being read. **The store's**
 (`store.write_failed`, `store.corrupt`): the index in memory is right, only its
 copy on disk is not (user decision, issue #20; [§4.4](#44-persistence-failures)).
 
@@ -689,7 +689,7 @@ noticed it:
 
 | Severity | Meaning in Compass |
 | --- | --- |
-| `info` | Normal operation or a policy; nothing is lacking that the user could expect to find. A scan, the cache load or the replay running; names skipped for not being Unicode. |
+| `info` | Normal operation or a policy; nothing is lacking that the user could expect to find. A scan, the cache load or the replay running. |
 | `warning` | The component works and its results are right as far as they go, but coverage or freshness has a gap that does not close by itself soon: an unreadable folder, a root that cannot be watched, a store write that failed. |
 | `error` | One request or action failed, or a promise is broken; the component carries on and the user can act (change the input, retry, ask an administrator): an invalid query, a failed action, a journal that cannot be read, a store that keeps failing. |
 | `fatal` | The component cannot do its job at all, and nothing it can do alone changes that: the launcher cannot reach the service, or the service cannot start. |
@@ -726,7 +726,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | --- | --- | --- |
 | `scan.access_denied` | warning | A folder or file could not be read because access was denied (a full scan's walk, a rescan, journal replay, or an NTFS name whose metadata could not be read, as the folder holding it or the file itself). Makes the index incomplete, but asks for no full scan and does not stop a resume: it is saved as recovery state, restored on resume, and retried path by path, an hour after it is first seen and then daily ([§4.3](#43-live-updates)). Info when the NTFS metadata walk cannot list a folder that holds no such file: the names in it are read one by one. |
 | `scan.failed` | warning | The same for any other read failure; also a scan that failed as a whole, and a rescan that failed. Info when the NTFS metadata walk as a whole or one of its folders cannot be read. |
-| `scan.non_unicode` | info | Entries skipped because their names are not valid Unicode, from a scan or from journal replay (policy). Never makes the index incomplete. |
+| `scan.non_unicode` | info | Retired (issue #223): sent by services up to 1.3. Never reused. |
 | `scan.no_roots` | warning | No root is configured or available to scan. |
 | `scan.drive_missing` | warning | A root listed in `config.json` whose drive is not connected (at start, or since it was removed): it is not indexed until the drive is back, one condition per root, with its path. Keeps the index incomplete but asks for no scan, so a missing drive costs no periodic rescans (issue #94). A drive found automatically (no roots listed) leaves silently instead. |
 | `scan.drive_unreadable` | warning | A drive that is there but that the service cannot open (access denied, as for a volume mounted by one account's program, or locked by BitLocker), from the second poll in a row that finds it so until a poll confirms its volume or its departure is confirmed (one missed poll is not enough; issue #228), with the drive as its path. What is on it may be missing or out of date. Keeps the index incomplete but asks for no scan, and the index does not count as indexing for that drive; once the drive opens, it is scanned or resumed. Shown instead of `scan.drive_missing` for the same drive. A client that recognises a drive found automatically as Google Drive's takes this warning away (`scan.drive_unsupported`). |
@@ -1066,8 +1066,6 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
 - **On Windows path identity is case-folded** for every path, so two names
   that differ only in case, which a folder made case-sensitive can hold, are
   one record ([path identity](architecture/compass-core.md#path-identity)).
-- **Names that are not valid Unicode are skipped** rather than stored
-  losslessly.
 - **Clients collect all results in memory** before printing; framing streams
   the reply, but the CLI does not.
 - **A multi-word query with typos can walk every name.** When the names

@@ -143,21 +143,13 @@ fn reading_a_folder_again_settles_nothing_of_the_link_below_it_until_it_is_remov
         denied("/mnt/c/w/box/private"),
     );
     delta.issue(Path::new("/mnt/c/w/box/mnt/private"), below.clone());
-    let notice = Condition::info(code::SCAN_ACCESS_DENIED, "listed by name");
-    delta.notice(
-        Path::new("/mnt/c/w/box/mnt/other"),
-        notice.clone().with_path("/mnt/c/w/box/mnt/other"),
-    );
     state.apply_delta(delta.finish());
-    assert_eq!(state.conditions().len(), 3);
+    assert_eq!(state.conditions().len(), 2);
 
     let mut delta = Delta::default();
     delta.rescanned(Path::new("/mnt/c/w/box"));
     state.apply_delta(delta.finish());
-    assert_eq!(
-        state.conditions(),
-        [below, notice.with_path("/mnt/c/w/box/mnt/other"),]
-    );
+    assert_eq!(state.conditions(), [below]);
     let mut delta = Delta::default();
     delta.remove(Path::new("/mnt/c/w/box"));
     state.apply_delta(delta.finish());
@@ -231,8 +223,11 @@ fn completeness_is_derived_from_indexing_the_scan_and_the_conditions() {
     };
     let notice = |state: &mut State| {
         state.set_issue(
-            format!("{NON_UNICODE_NOTICE}c:"),
-            Some(Condition::info(code::SCAN_NON_UNICODE, "skipped 2 entries")),
+            "note",
+            Some(Condition::info(
+                code::SCAN_JOURNAL_UNAVAILABLE,
+                "no journal",
+            )),
         );
     };
     for scanning in [false, true] {
@@ -322,8 +317,11 @@ fn only_conditions_a_scan_can_settle_ask_for_reconciliation() {
     assert!(!state.complete());
     assert!(!state.needs_full_scan());
     state.set_issue(
-        "non-unicode:c:",
-        Some(Condition::info(code::SCAN_NON_UNICODE, "skipped 2 entries")),
+        "note",
+        Some(Condition::info(
+            code::SCAN_JOURNAL_UNAVAILABLE,
+            "no journal",
+        )),
     );
     assert!(!state.needs_full_scan());
 
@@ -356,7 +354,10 @@ fn denied_paths_leave_the_index_incomplete_but_resumable() {
         unreadable: vec![denied("/mnt/c/w/private"), denied("/mnt/c/w/b/locked")],
         ..finished(
             true,
-            vec![Condition::info(code::SCAN_NON_UNICODE, "skipped")],
+            vec![Condition::info(
+                code::SCAN_JOURNAL_UNAVAILABLE,
+                "no journal",
+            )],
         )
     });
     assert!(!state.complete() && !state.indexing());
@@ -482,7 +483,7 @@ fn a_departed_unit_leaves_silently_and_a_missing_root_asks_for_no_scan() {
     let volume = {
         let mut index = write_index(&state.search);
         let volume = index.add_volume("/mnt/e", 5);
-        index.add_name(volume, 10, 5, "sub", true);
+        index.add_name(volume, 10, 5, "sub");
         volume
     };
 
@@ -697,26 +698,20 @@ fn notices_are_reported_without_making_the_index_incomplete() {
     state.finish_full_scan(finished(
         true,
         vec![Condition::info(
-            code::SCAN_NON_UNICODE,
-            "skipped 1 entry with a non-Unicode name",
+            code::SCAN_JOURNAL_UNAVAILABLE,
+            "no journal",
         )],
     ));
     state.set_issue(
-        "non-unicode:c:",
+        "note",
         Some(Condition::info(
-            code::SCAN_NON_UNICODE,
-            "skipped 2 changed entries",
+            code::SCAN_JOURNAL_CREATED,
+            "journal created",
         )),
     );
-    let mut delta = Delta::default();
-    delta.notice(
-        Path::new("C:\\w"),
-        Condition::info(code::SCAN_NON_UNICODE, "skipped an entry under C:\\w"),
-    );
-    state.apply_delta(delta.finish());
     assert!(state.complete());
     let status = state.status();
-    assert_eq!(status.warnings.len(), 3);
+    assert_eq!(status.warnings.len(), 2);
     assert!(status
         .conditions
         .iter()
@@ -729,8 +724,11 @@ fn many_conditions_of_one_code_become_a_few_paths_and_a_count() {
     let mut state = State::new(Vec::new());
     state.finish_full_scan(denied_to(many));
     state.set_issue(
-        "non-unicode:c:",
-        Some(Condition::info(code::SCAN_NON_UNICODE, "skipped")),
+        "note",
+        Some(Condition::info(
+            code::SCAN_JOURNAL_UNAVAILABLE,
+            "no journal",
+        )),
     );
     let conditions = state.conditions();
     assert_eq!(conditions.len(), MAX_CONDITIONS_PER_CODE + 2);
@@ -742,7 +740,10 @@ fn many_conditions_of_one_code_become_a_few_paths_and_a_count() {
     assert_eq!(rest.severity, Severity::Warning);
     assert_eq!(rest.count as usize, 1000 - MAX_CONDITIONS_PER_CODE);
     assert_eq!(rest.path, None);
-    assert_eq!(conditions.last().unwrap().code, code::SCAN_NON_UNICODE);
+    assert_eq!(
+        conditions.last().unwrap().code,
+        code::SCAN_JOURNAL_UNAVAILABLE
+    );
     assert!(!state.complete());
 }
 

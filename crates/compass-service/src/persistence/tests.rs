@@ -192,7 +192,7 @@ fn a_parked_unit_leaves_the_store_and_comes_back_with_its_note() {
     let temp = TempDir::new();
     let mut persistence = Persistence::at(temp.0.join("index.db"));
     let index = SearchIndex::new(vec![entry("C:\\a.txt"), entry("D:\\w\\b.txt")]);
-    let names = |visit: &mut NameVisitor<'_>| visit(10, 5, "w", true);
+    let names = |visit: &mut NameVisitor<'_>| visit(10, 5, "w");
     let image = |volume: &str, journal_id| VolumeImage {
         checkpoint: Checkpoint {
             volume: volume.into(),
@@ -326,7 +326,7 @@ fn a_unit_not_indexed_any_more_is_never_published() {
         entry("/mnt/c/mnt/vol/c.txt"),
         entry("/mnt/z/w/b.txt"),
     ]);
-    let names = |visit: &mut NameVisitor<'_>| visit(10, 5, "w", true);
+    let names = |visit: &mut NameVisitor<'_>| visit(10, 5, "w");
     let image = |volume: &str| VolumeImage {
         checkpoint: Checkpoint {
             volume: volume.into(),

@@ -15,7 +15,6 @@ pub struct UsnChange {
     pub reason: u32,
     pub file_attributes: u32,
     pub name: String,
-    pub name_is_unicode: bool,
 }
 
 pub mod usn_reason {

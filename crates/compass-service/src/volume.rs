@@ -8,30 +8,20 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Names {
     text: String,
-    rows: Vec<(u64, u64, u32, u32, bool)>,
+    rows: Vec<(u64, u64, u32, u32)>,
 }
 
 impl Names {
-    fn push(&mut self, id: u64, parent: u64, name: &str, unicode: bool) {
-        self.rows.push((
-            id,
-            parent,
-            self.text.len() as u32,
-            name.len() as u32,
-            unicode,
-        ));
+    fn push(&mut self, id: u64, parent: u64, name: &str) {
+        self.rows
+            .push((id, parent, self.text.len() as u32, name.len() as u32));
         self.text.push_str(name);
     }
 
-    fn row(&self, row: usize) -> (u64, u64, &str, bool) {
-        let (id, parent, start, length, unicode) = self.rows[row];
+    fn row(&self, row: usize) -> (u64, u64, &str) {
+        let (id, parent, start, length) = self.rows[row];
         let start = start as usize;
-        (
-            id,
-            parent,
-            &self.text[start..start + length as usize],
-            unicode,
-        )
+        (id, parent, &self.text[start..start + length as usize])
     }
 
     pub(super) fn len(&self) -> usize {
@@ -43,15 +33,13 @@ impl Names {
 pub(super) struct Link {
     pub(super) parent: u64,
     pub(super) name: Box<str>,
-    pub(super) unicode: bool,
 }
 
 impl Link {
-    pub(super) fn new(parent: u64, name: &str, unicode: bool) -> Self {
+    pub(super) fn new(parent: u64, name: &str) -> Self {
         Self {
             parent,
             name: name.into(),
-            unicode,
         }
     }
 
@@ -59,25 +47,17 @@ impl Link {
         FileName {
             parent: self.parent,
             name: self.name.to_string(),
-            unicode: self.unicode,
         }
     }
 
     pub(super) fn from_saved(name: &FileName) -> Self {
-        Self::new(name.parent, &name.name, name.unicode)
+        Self::new(name.parent, &name.name)
     }
 }
 
 enum Unresolved {
     Missing(u64),
     TooDeep,
-    NonUnicode,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Unplaced {
-    NonUnicode,
-    Unknown,
 }
 
 pub(super) struct VolumeTree {
@@ -93,7 +73,7 @@ pub(super) fn index_snapshot(
     snapshot: VolumeSnapshot,
     mut in_scope: impl FnMut(&Path) -> bool,
     records: bool,
-) -> (VolumeId, usize) {
+) -> VolumeId {
     let root_id = snapshot.root_file_reference_number;
     let volume = index.add_volume(&snapshot.volume_root.to_string_lossy(), root_id);
     {
@@ -104,14 +84,12 @@ pub(super) fn index_snapshot(
                 record.file_reference_number,
                 record.parent_file_reference_number,
                 record.name.as_str(),
-                record.name_is_unicode,
             )
         });
     }
     index.take_displaced();
-    let mut skipped = 0;
     if !records {
-        return (volume, skipped);
+        return volume;
     }
     let mut directories: HashMap<u64, Option<PathBuf>> = HashMap::new();
     for record in snapshot.records {
@@ -127,10 +105,6 @@ pub(super) fn index_snapshot(
         if !in_scope(&path) {
             continue;
         }
-        if !record.name_is_unicode {
-            skipped += 1;
-            continue;
-        }
         index.insert(Entry {
             path: path.to_string_lossy().into_owned(),
             name: record.name,
@@ -141,7 +115,7 @@ pub(super) fn index_snapshot(
             attributes: record.attributes,
         });
     }
-    (volume, skipped)
+    volume
 }
 
 impl VolumeTree {
@@ -193,7 +167,7 @@ impl VolumeTree {
         load: impl FnOnce(&mut dyn FnMut(u64, FileName)) -> Result<bool, E>,
     ) -> Result<Option<Self>, E> {
         let mut names = Names::default();
-        let finished = load(&mut |id, name| names.push(id, name.parent, &name.name, name.unicode))?;
+        let finished = load(&mut |id, name| names.push(id, name.parent, &name.name))?;
         if !finished {
             return Ok(None);
         }
@@ -215,11 +189,11 @@ impl VolumeTree {
     pub(super) fn export(&self, mut keep_going: impl FnMut() -> bool) -> Option<Names> {
         let mut names = Names::default();
         let mut going = true;
-        read_index(&self.index).for_each_name(self.volume, &mut |id, parent, name, unicode| {
+        read_index(&self.index).for_each_name(self.volume, &mut |id, parent, name| {
             if !going {
                 return;
             }
-            names.push(id, parent, name, unicode);
+            names.push(id, parent, name);
             going = !names.rows.len().is_multiple_of(4096) || keep_going();
         });
         going.then_some(names)
@@ -323,34 +297,27 @@ impl VolumeTree {
         match read_index(&self.index).file_path(self.volume, id) {
             Ok(path) => Ok(PathBuf::from(path)),
             Err(NoPath::Unknown(missing)) => Err(Unresolved::Missing(missing)),
-            Err(NoPath::NonUnicode) => Err(Unresolved::NonUnicode),
             Err(NoPath::Broken) => Err(Unresolved::TooDeep),
         }
     }
 
-    pub(super) fn resolve(
-        &mut self,
-        id: u64,
-        volume: &Path,
-    ) -> std::result::Result<PathBuf, Unplaced> {
+    pub(super) fn resolve(&mut self, id: u64, volume: &Path) -> Option<PathBuf> {
         for _ in 0..8 {
             match self.path_of(id) {
-                Ok(path) => return Ok(path),
+                Ok(path) => return Some(path),
                 Err(Unresolved::Missing(missing)) => {
-                    let path =
-                        path_from_file_reference(volume, missing).map_err(|_| Unplaced::Unknown)?;
+                    let path = path_from_file_reference(volume, missing).ok()?;
                     let path = path.to_string_lossy();
                     self.change(|index, volume| index.place_file(volume, missing, &path));
                 }
-                Err(Unresolved::TooDeep) => return Err(Unplaced::Unknown),
-                Err(Unresolved::NonUnicode) => return Err(Unplaced::NonUnicode),
+                Err(Unresolved::TooDeep) => return None,
             }
         }
-        Err(Unplaced::Unknown)
+        None
     }
 
-    pub(super) fn insert(&mut self, id: u64, parent: u64, name: &str, unicode: bool) {
-        if self.change(|index, volume| index.set_name(volume, id, parent, name, unicode)) {
+    pub(super) fn insert(&mut self, id: u64, parent: u64, name: &str) {
+        if self.change(|index, volume| index.set_name(volume, id, parent, name)) {
             self.touch(id);
         }
     }
@@ -367,7 +334,6 @@ impl VolumeTree {
             .map(|name| Link {
                 parent: name.parent,
                 name: name.name.into_boxed_str(),
-                unicode: name.unicode,
             })
             .collect()
     }
@@ -378,9 +344,8 @@ impl VolumeTree {
     }
 
     pub(super) fn add_link(&mut self, id: u64, link: Link) -> bool {
-        let added = self.change(|index, volume| {
-            index.add_name(volume, id, link.parent, &link.name, link.unicode)
-        });
+        let added =
+            self.change(|index, volume| index.add_name(volume, id, link.parent, &link.name));
         if added {
             self.touch(id);
         }
@@ -391,7 +356,7 @@ impl VolumeTree {
     pub(super) fn note_name(&mut self, id: u64, parent: u64, name: &str) -> bool {
         let (added, names) = self.change(|index, volume| {
             let known = index.has_name(volume, id, parent, name);
-            let added = !known && index.add_name(volume, id, parent, name, true);
+            let added = !known && index.add_name(volume, id, parent, name);
             (added, index.name_count(volume, id))
         });
         if added {
@@ -415,12 +380,12 @@ impl VolumeTree {
     pub(super) fn adopt_names(&mut self, from: &SearchIndex, volume: VolumeId) -> Vec<u64> {
         let mut several = Vec::new();
         self.change(|index, own| {
-            from.for_each_name(volume, &mut |id, parent, name, unicode| {
+            from.for_each_name(volume, &mut |id, parent, name| {
                 if index.has_name(own, id, parent, name) {
                     return;
                 }
                 let known = index.name_count(own, id) > 0;
-                if index.add_name(own, id, parent, name, unicode) && known {
+                if index.add_name(own, id, parent, name) && known {
                     several.push(id);
                 }
             });
@@ -437,7 +402,7 @@ impl VolumeTree {
                 if index.name_count(own, id) == 0 || index.has_name(own, id, parent, &record.name) {
                     continue;
                 }
-                if index.add_name(own, id, parent, &record.name, record.name_is_unicode) {
+                if index.add_name(own, id, parent, &record.name) {
                     several.push(id);
                 }
             }
@@ -462,15 +427,8 @@ impl VolumeTree {
         removed
     }
 
-    pub(super) fn link_path(
-        &mut self,
-        link: &Link,
-        volume: &Path,
-    ) -> std::result::Result<PathBuf, Unplaced> {
-        if !link.unicode {
-            return Err(Unplaced::NonUnicode);
-        }
-        Ok(self.resolve(link.parent, volume)?.join(&*link.name))
+    pub(super) fn link_path(&mut self, link: &Link, volume: &Path) -> Option<PathBuf> {
+        Some(self.resolve(link.parent, volume)?.join(&*link.name))
     }
 }
 

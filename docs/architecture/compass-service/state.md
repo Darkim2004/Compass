@@ -33,18 +33,15 @@ None of these four call Windows APIs; they model the index and its health.
   that changed a record (`note_update`, called by `commit_delta` with the
   delta's unit). `names_only` holds the units whose names a running scan has
   published before their metadata, until that scan ends;
-- three more maps of `Condition`s, which with the scans decide completeness
-  ([§5](../../ARCHITECTURE.md#5-completeness-when-results-are-trustworthy)): `path_issues` and `path_notices` keyed by path identity (from the
-  incremental scans: a path that could not be read, a name skipped by
-  policy), and `issues` keyed by category and of any severity:
+- two more maps of `Condition`s, which with the scans decide completeness
+  ([§5](../../ARCHITECTURE.md#5-completeness-when-results-are-trustworthy)):
+  `path_issues` keyed by path identity (from the incremental scans: a path that
+  could not be read), and `issues` keyed by category and of any severity:
   `watch:<root>`, `journal:<unit>`, `journal-read:<unit>`, `persist`,
-  `store-corrupt`, `cache`, `replay`, `metadata-pending` and
-  `non-unicode:<unit>`. A condition belongs to the unit holding its path,
-  or the unit its key names (`unit_of_key`, `issue_owner`); the store's,
-  the cache's and the replay's belong to none, and so does one of a unit
-  that is not indexed any more. A path condition under one rescan can be a
-  warning and an info for the same path, which is why `path_notices` is
-  apart from `path_issues`;
+  `store-corrupt`, `cache`, `replay` and `metadata-pending`. A condition
+  belongs to the unit holding its path, or the unit its key names
+  (`unit_of_key`, `issue_owner`); the store's, the cache's and the replay's
+  belong to none, and so does one of a unit that is not indexed any more;
 - `fingerprints`, who the volume of each unit was when what the index holds
   of it was verified (`State::fingerprint`, `set_fingerprint`; issue #39): by
   a resume that found the saved identity on its letter, or by a scan whose
@@ -107,10 +104,9 @@ A change of only a condition's count is stored but not logged (user
 decision, issue #166): `changes::alike` compares severity, code, path and
 the message without its count, which `changes::reason` removes only where
 the producer put it: the ` (and N more)` of `delta::summarize`, and the
-four counted messages built by `changes::Counted` (`journal.unplaceable`,
-the journal's and the scan's `scan.non_unicode`, and the scan's
-`metadata is unavailable for N NTFS files`). Any other message is compared
-whole.
+two counted messages built by `changes::Counted` (`journal.unplaceable`
+and the scan's `metadata is unavailable for N NTFS files`). Any other message
+is compared whole.
 
 **What a scan or a delta logs** (`changes.rs`, issue #166). `finish_full_scan`
 and `apply_delta` compare the conditions they replace with the ones they put

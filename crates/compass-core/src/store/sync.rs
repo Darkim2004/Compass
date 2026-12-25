@@ -217,7 +217,7 @@ fn sync_names(transaction: &Transaction<'_>, volume: &VolumeImage<'_>) -> Result
         let mut statement = transaction.prepare_cached(INSERT_NAME)?;
         let mut failure: Option<anyhow::Error> = None;
         let (mut current, mut position) = (None::<i64>, 0i64);
-        (volume.names)(&mut |id, parent, name, unicode| {
+        (volume.names)(&mut |id, parent, name| {
             if failure.is_some() {
                 return;
             }
@@ -231,9 +231,7 @@ fn sync_names(transaction: &Transaction<'_>, volume: &VolumeImage<'_>) -> Result
                 _ => 0,
             };
             current = Some(id);
-            if let Err(error) =
-                statement.execute(params![key, id, position, parent as i64, name, unicode])
-            {
+            if let Err(error) = statement.execute(params![key, id, position, parent as i64, name]) {
                 failure = Some(error.into());
             }
         });
@@ -244,7 +242,7 @@ fn sync_names(transaction: &Transaction<'_>, volume: &VolumeImage<'_>) -> Result
     let mut remove: Vec<i64> = Vec::new();
     {
         let mut statement = transaction.prepare(
-            "SELECT id, position, parent, name, is_unicode FROM names WHERE volume = ?1
+            "SELECT id, position, parent, name FROM names WHERE volume = ?1
              ORDER BY id, position",
         )?;
         let mut merge = NameMerge {
@@ -259,9 +257,9 @@ fn sync_names(transaction: &Transaction<'_>, volume: &VolumeImage<'_>) -> Result
             remove: &mut remove,
         };
         let mut failure: Option<anyhow::Error> = None;
-        (volume.names)(&mut |id, parent, name, unicode| {
+        (volume.names)(&mut |id, parent, name| {
             if failure.is_none() {
-                if let Err(error) = merge.push(id as i64, parent, name, unicode) {
+                if let Err(error) = merge.push(id as i64, parent, name) {
                     failure = Some(error);
                 }
             }
@@ -285,8 +283,7 @@ fn sync_names(transaction: &Transaction<'_>, volume: &VolumeImage<'_>) -> Result
                 id,
                 position as i64,
                 name.parent as i64,
-                name.name,
-                name.unicode
+                name.name
             ])?;
         }
     }
@@ -307,7 +304,6 @@ impl StoredFiles<'_> {
                 FileName {
                     parent: row.get::<_, i64>(2)? as u64,
                     name: row.get(3)?,
-                    unicode: row.get(4)?,
                 },
             )),
             None => None,
@@ -345,11 +341,10 @@ struct NameMerge<'a, 'b> {
 }
 
 impl NameMerge<'_, '_> {
-    fn push(&mut self, id: i64, parent: u64, name: &str, unicode: bool) -> Result<()> {
+    fn push(&mut self, id: i64, parent: u64, name: &str) -> Result<()> {
         let file_name = FileName {
             parent,
             name: name.to_owned(),
-            unicode,
         };
         match &mut self.current {
             Some((current, names)) if *current == id => names.push(file_name),

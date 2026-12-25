@@ -33,10 +33,14 @@ fn an_unknown_severity_from_a_newer_peer_reads_as_a_warning() {
 
 #[test]
 fn path_and_count_are_optional_on_the_wire() {
-    let condition: Condition =
-        serde_json::from_str(r#"{"severity":"info","code":"scan.non_unicode","message":"m"}"#)
-            .unwrap();
-    assert_eq!(condition, Condition::info(code::SCAN_NON_UNICODE, "m"));
+    let condition: Condition = serde_json::from_str(
+        r#"{"severity":"info","code":"scan.journal_unavailable","message":"m"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        condition,
+        Condition::info(code::SCAN_JOURNAL_UNAVAILABLE, "m")
+    );
     let json = serde_json::to_string(&condition).unwrap();
     assert!(!json.contains("path"), "{json}");
 
@@ -50,7 +54,7 @@ fn text_only_warnings_become_legacy_conditions() {
     let legacy = conditions_or_legacy(&[], &["denied".to_owned()]);
     assert_eq!(legacy, vec![Condition::legacy("denied")]);
     assert_eq!(legacy[0].severity, Severity::Warning);
-    let typed = vec![Condition::info(code::SCAN_NON_UNICODE, "skipped")];
+    let typed = vec![Condition::info(code::SCAN_JOURNAL_UNAVAILABLE, "skipped")];
     assert_eq!(conditions_or_legacy(&typed, &["skipped".to_owned()]), typed);
 }
 

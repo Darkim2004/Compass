@@ -175,7 +175,7 @@ journal (see "Files known by ID" below).
 
 | Field | Purpose |
 | --- | --- |
-| `nodes: Vec<Node>` | One per path component: parent node, name (offset and length in `names`), the record slot ending there (if any), live child count, the next node of the same file (`next_name`), flags (separator before it, trailing separator, directory, pruned, non-Unicode name, unplaced) and the ID of the file the component names (0 for none). 32 bytes (a compile-time assertion pins it; it was 24 before file IDs). A parent does not always have a lower number than its children: a moved directory keeps its number. |
+| `nodes: Vec<Node>` | One per path component: parent node, name (offset and length in `names`), the record slot ending there (if any), live child count, the next node of the same file (`next_name`), flags (separator before it, trailing separator, directory, pruned, unplaced) and the ID of the file the component names (0 for none). 32 bytes (a compile-time assertion pins it; it was 24 before file IDs). A parent does not always have a lower number than its children: a moved directory keeps its number. |
 | `volumes: Vec<Volume>` | One per volume registered with `add_volume`: its root node and root text, and a table (`HashTable<u32>`) from file ID to one node of that file. Empty unless a service registers a volume. |
 | `names: String` | Every component name, end to end. |
 | `slots: Vec<Slot>` | One per record: its node and attributes, and its size, created and modified in a 32-bit `Cell` each. 20 bytes (a compile-time assertion pins it; it was 32 with 64-bit values). A cell holds a value from 0 to `u32::MAX - 2` (a size in bytes, or a time in Unix seconds from 1970 to February 2106); `u32::MAX` is unknown and `u32::MAX - 1` is "wide", read from `wide`. Readers go through `Cell::get` (`SearchIndex::decode`), never the raw number, so none mistakes a reserved value for a size or a time. A slot's position (a `u32`) is the record's ID and gives insertion order. |
@@ -364,8 +364,7 @@ The operations are methods of `SearchIndex`, all in `index/files.rs`:
   `next_name`; the volume's table holds one of them;
 - `file_path` rebuilds a file's path from its first name. When there is none
   it says why (`NoPath`): an ancestor is known only by its ID
-  (`Unknown(id)`), a component is not valid Unicode, or the chain is broken
-  or deeper than 1,024;
+  (`Unknown(id)`), or the chain is broken or deeper than 1,024;
 - a directory can be named as a parent before anything else is known about
   it. It is then a node without a name or a parent (the `UNPLACED` flag), not
   in the `children` table, under which its children are placed, until its own
@@ -380,7 +379,7 @@ The operations are methods of `SearchIndex`, all in `index/files.rs`:
   what it holds so that nothing is moved afterwards, which is how a saved
   volume is restored; a parent that is itself waiting closes a cycle the rows
   cannot resolve, and stays unknown. `for_each_name` hands every name over (the
-  file's ID, its directory's, the name, whether it is valid Unicode; the root
+  file's ID, its directory's, the name; the root
   has none) in file-ID order taken as a signed integer, a file's names one
   after another, which is the order `Store::save_index` wants;
 - `clear_records_under` removes the records at and below some files while
@@ -408,11 +407,10 @@ noted last has the name, and the other is reported by `take_displaced`, so
 that the tree saves that file's names again.
 
 **Records need a path.** When a directory is moved under a parent known only
-by ID, or gets a name that is not valid Unicode, the records below it cannot
-be reached by any path, so they are dropped at once (`move_node`,
-`has_path`). A move that would put a directory below itself is treated the
-same way: the directory becomes known only by its ID again (`unplace`), and
-where it is has to be asked of the file system.
+by ID, the records below it cannot be reached by any path, so they are dropped
+at once (`move_node`, `has_path`). A move that would put a directory below
+itself is treated the same way: the directory becomes known only by its ID
+again (`unplace`), and where it is has to be asked of the file system.
 
 ### Search
 
@@ -882,7 +880,7 @@ ROWID` tables:
 | `entries` | The indexed records, keyed by the identity key from [path identity](#path-identity). |
 | `volumes` | Per volume, a `Checkpoint`: the root directory's file ID, the change journal's ID and the first journal record not yet applied. |
 | `renames` | Per volume, the rest of its `Checkpoint`: the renames under way at that record (file ID and the `FileName` it is renamed from, keyed by volume and file ID), written with it (issue #96). Only the old-name record says which name a file is renamed from, and it is not read again after a restart, so the name is saved. |
-| `names` | Per volume, every name of every file (`FileName`: parent file ID, name, whether it is valid Unicode), keyed by volume, file ID and position. These are the names the search index knows by file ID ([the search index](#searchindex-indexrs-postingsrs)). |
+| `names` | Per volume, every name of every file (`FileName`: parent file ID and name), keyed by volume, file ID and position. These are the names the search index knows by file ID ([the search index](#searchindex-indexrs-postingsrs)). |
 | `meta` | Notes about the saved state: for each unit (each volume, [indexing](compass-service/indexing.md)) what was indexed on it and whether a later start may resume it (`units`, a JSON object), and when the last full scan finished ([§4.1](../ARCHITECTURE.md#41-startup)). |
 | `recovery` | The recovery state: the paths the saved index could not cover (a folder or file the service was denied), each as its condition (`path`, `severity`, `code`, `message`), keyed by the path's identity key. A start that resumes restores them ([§4.1](../ARCHITECTURE.md#41-startup)). |
 
@@ -893,8 +891,9 @@ the caller chooses.
 - **It is a cache, not the source of truth.** On startup the host loads it
   so searches work immediately; it then either carries on from the saved
   state or rebuilds everything with a full scan ([§4.1](../ARCHITECTURE.md#41-startup)). The schema version is
-  stored in `PRAGMA user_version` (currently 5; version 4 had no `renames`
-  table, version 3 no `recovery` table). An older version is dropped and
+  stored in `PRAGMA user_version` (currently 6; version 5 also stored whether
+  each name was valid Unicode, version 4 had no `renames` table, version 3 no
+  `recovery` table). An older version is dropped and
   recreated empty instead of migrated; a
   newer one is refused with an error that `store_fault` classifies, like
   corruption (SQLite reports the file as corrupt or not a database, or a row

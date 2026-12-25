@@ -12,7 +12,7 @@ fn named(index: &SearchIndex, volume: VolumeId, file: u64) -> Vec<(u64, String)>
 
 fn saved_names(index: &SearchIndex, volume: VolumeId) -> Vec<(u64, u64, String)> {
     let mut names = Vec::new();
-    index.for_each_name(volume, &mut |file, parent, name, _| {
+    index.for_each_name(volume, &mut |file, parent, name| {
         names.push((file, parent, name.to_owned()));
     });
     names
@@ -21,8 +21,8 @@ fn saved_names(index: &SearchIndex, volume: VolumeId) -> Vec<(u64, u64, String)>
 fn small_volume() -> (SearchIndex, VolumeId) {
     let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
-    index.add_name(volume, 10, 5, "docs", true);
-    index.add_name(volume, 11, 10, "a.txt", true);
+    index.add_name(volume, 10, 5, "docs");
+    index.add_name(volume, 11, 10, "a.txt");
     index.insert(Entry {
         is_dir: true,
         ..record("C:\\docs")
@@ -51,8 +51,8 @@ fn files_are_found_by_id_at_the_nodes_their_records_use() {
     assert_eq!(index.memory_report().nodes, 3);
     assert_eq!(index.file_count(volume), 3);
 
-    assert!(!index.add_name(volume, 11, 10, "a.txt", true));
-    assert!(index.add_name(volume, 11, 10, "A.txt", true));
+    assert!(!index.add_name(volume, 11, 10, "a.txt"));
+    assert!(index.add_name(volume, 11, 10, "A.txt"));
     assert_eq!(paths(&index), vec!["C:\\docs", "C:\\docs\\A.txt"]);
     assert_eq!(index.memory_report().nodes, 3);
 }
@@ -60,10 +60,10 @@ fn files_are_found_by_id_at_the_nodes_their_records_use() {
 #[test]
 fn a_forgotten_volume_keeps_its_records_until_they_are_removed() {
     let (mut index, volume) = small_volume();
-    index.add_name(volume, 12, 10, "unindexed.txt", true);
-    index.add_name(volume, 31, 30, "orphan.txt", true);
+    index.add_name(volume, 12, 10, "unindexed.txt");
+    index.add_name(volume, 31, 30, "orphan.txt");
     let other = index.add_volume("D:\\", 5);
-    index.add_name(other, 10, 5, "keep", true);
+    index.add_name(other, 10, 5, "keep");
     index.insert(record("D:\\keep"));
     assert_eq!(index.volume_at("c:/"), Some(volume));
     assert_eq!(index.volume_at("D:"), Some(other));
@@ -84,19 +84,16 @@ fn a_forgotten_volume_keeps_its_records_until_they_are_removed() {
     assert_eq!(index.file_path(other, 10).as_deref(), Ok("D:\\keep"));
     assert_eq!(index.file_count(other), 2);
     assert_eq!(index.add_volume("C:\\", 5), volume);
-    index.add_name(volume, 10, 5, "docs", true);
+    index.add_name(volume, 10, 5, "docs");
     assert_eq!(index.file_path(volume, 10).as_deref(), Ok("C:\\docs"));
 }
 
 #[test]
 fn a_renamed_directory_takes_its_names_and_records_along() {
     let (mut index, volume) = small_volume();
-    index.add_name(volume, 20, 5, "archive", true);
-    assert!(
-        !index.set_name(volume, 10, 5, "docs", true),
-        "nothing changed"
-    );
-    assert!(index.set_name(volume, 10, 20, "papers", true));
+    index.add_name(volume, 20, 5, "archive");
+    assert!(!index.set_name(volume, 10, 5, "docs"), "nothing changed");
+    assert!(index.set_name(volume, 10, 20, "papers"));
     assert_eq!(
         index.file_path(volume, 11).as_deref(),
         Ok("C:\\archive\\papers\\a.txt")
@@ -123,8 +120,8 @@ fn a_renamed_directory_takes_its_names_and_records_along() {
     index.insert(record("C:\\archive\\papers\\a.txt"));
     assert_eq!(index.memory_report().nodes, 4, "C:, archive, papers, a.txt");
 
-    index.add_name(volume, 30, 10, "inner", true);
-    assert!(index.set_name(volume, 10, 30, "papers", true));
+    index.add_name(volume, 30, 10, "inner");
+    assert!(index.set_name(volume, 10, 30, "papers"));
     assert_eq!(index.file_path(volume, 10), Err(NoPath::Unknown(10)));
     assert_eq!(index.file_path(volume, 11), Err(NoPath::Unknown(10)));
     assert!(index.is_empty(), "records without a path are dropped");
@@ -134,20 +131,20 @@ fn a_renamed_directory_takes_its_names_and_records_along() {
 fn a_parent_named_before_it_is_known_is_placed_later() {
     let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
-    index.add_name(volume, 11, 10, "a.txt", true);
-    index.add_name(volume, 12, 10, "b.txt", true);
+    index.add_name(volume, 11, 10, "a.txt");
+    index.add_name(volume, 12, 10, "b.txt");
     assert_eq!(index.file_path(volume, 11), Err(NoPath::Unknown(10)));
     assert!(!index.knows_file(volume, 10));
     assert_eq!(named(&index, volume, 11), vec![(10, "a.txt".to_owned())]);
 
-    index.add_name(volume, 10, 5, "docs", true);
+    index.add_name(volume, 10, 5, "docs");
     assert!(index.knows_file(volume, 10));
     assert_eq!(
         index.file_path(volume, 12).as_deref(),
         Ok("C:\\docs\\b.txt")
     );
 
-    index.add_name(volume, 21, 20, "c.txt", true);
+    index.add_name(volume, 21, 20, "c.txt");
     index.insert(record("C:\\System\\hidden\\c.txt"));
     index.insert(record("C:\\System\\hidden\\d.txt"));
     index.place_file(volume, 20, "C:\\System\\hidden");
@@ -163,7 +160,7 @@ fn a_parent_named_before_it_is_known_is_placed_later() {
         .iter()
         .all(|(file, _, _)| *file != 20));
 
-    index.add_name(volume, 41, 40, "lost.txt", true);
+    index.add_name(volume, 41, 40, "lost.txt");
     let before = index.file_count(volume);
     index.remove_file(volume, 41);
     assert_eq!(index.file_count(volume), before - 2);
@@ -172,9 +169,9 @@ fn a_parent_named_before_it_is_known_is_placed_later() {
 #[test]
 fn a_file_keeps_every_name_until_each_is_removed() {
     let (mut index, volume) = small_volume();
-    index.add_name(volume, 20, 5, "links", true);
-    assert!(index.add_name(volume, 11, 20, "b.txt", true));
-    assert!(index.add_name(volume, 11, 20, "c.txt", true));
+    index.add_name(volume, 20, 5, "links");
+    assert!(index.add_name(volume, 11, 20, "b.txt"));
+    assert!(index.add_name(volume, 11, 20, "c.txt"));
     assert_eq!(index.name_count(volume, 11), 3);
     assert_eq!(
         named(&index, volume, 11),
@@ -232,7 +229,7 @@ fn a_record_inserted_with_its_file_id_names_the_file() {
         named(&index, volume, 11),
         vec![(10, "a.txt".to_owned()), (10, "b.txt".to_owned())]
     );
-    index.add_name(volume, 31, 30, "deep.txt", true);
+    index.add_name(volume, 31, 30, "deep.txt");
     index.insert_identified(
         Entry {
             is_dir: true,
@@ -250,7 +247,7 @@ fn a_record_inserted_with_its_file_id_names_the_file() {
 #[test]
 fn names_differing_only_in_case_go_to_the_file_noted_last() {
     let (mut index, volume) = small_volume();
-    assert!(index.add_name(volume, 12, 10, "A.TXT", true));
+    assert!(index.add_name(volume, 12, 10, "A.TXT"));
     assert_eq!(index.take_displaced(), vec![(volume, 11)]);
     assert_eq!(index.name_count(volume, 11), 0);
     assert_eq!(
@@ -259,11 +256,11 @@ fn names_differing_only_in_case_go_to_the_file_noted_last() {
     );
     assert!(index.take_displaced().is_empty());
 
-    index.add_name(volume, 20, 5, "Docs2", true);
-    index.add_name(volume, 21, 20, "A.txt", true);
-    index.add_name(volume, 22, 20, "only-here.txt", true);
+    index.add_name(volume, 20, 5, "Docs2");
+    index.add_name(volume, 21, 20, "A.txt");
+    index.add_name(volume, 22, 20, "only-here.txt");
     index.insert(record("C:\\Docs2\\only-here.txt"));
-    assert!(index.set_name(volume, 10, 5, "DOCS2", true));
+    assert!(index.set_name(volume, 10, 5, "DOCS2"));
     assert_eq!(
         index.file_path(volume, 22).as_deref(),
         Ok("C:\\DOCS2\\only-here.txt")
@@ -305,15 +302,15 @@ fn removing_records_keeps_the_files_known_by_id() {
 fn compaction_keeps_files_findable_by_id() {
     let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
-    index.add_name(volume, 10, 5, "keep", true);
-    index.add_name(volume, 20, 5, "late-parent", true);
+    index.add_name(volume, 10, 5, "keep");
+    index.add_name(volume, 20, 5, "late-parent");
     for file in 0..2_000u64 {
         let path = format!("C:\\keep\\f{file}.txt");
         index.insert_identified(record(&path), volume, 1_000 + file);
     }
-    index.add_name(volume, 1_000, 20, "second-name.txt", true);
-    index.add_name(volume, 30, 5, "z-new-parent", true);
-    index.set_name(volume, 10, 30, "kept", true);
+    index.add_name(volume, 1_000, 20, "second-name.txt");
+    index.add_name(volume, 30, 5, "z-new-parent");
+    index.set_name(volume, 10, 30, "kept");
     let removed: Vec<String> = (10..2_000)
         .map(|file| format!("C:\\z-new-parent\\kept\\f{file}.txt"))
         .collect();
@@ -334,7 +331,7 @@ fn compaction_keeps_files_findable_by_id() {
         Ok("C:\\z-new-parent\\kept")
     );
     assert!(index.contains_path("C:\\z-new-parent\\kept\\f9.txt"));
-    assert!(index.add_name(volume, 5_000, 10, "after.txt", true));
+    assert!(index.add_name(volume, 5_000, 10, "after.txt"));
     assert_eq!(
         index.file_path(volume, 5_000).as_deref(),
         Ok("C:\\z-new-parent\\kept\\after.txt")
@@ -343,17 +340,15 @@ fn compaction_keeps_files_findable_by_id() {
 
 #[test]
 fn many_names_can_be_added_in_any_order() {
-    let rows: Vec<(u64, u64, &str, bool)> = vec![
-        (13, 12, "deep.txt", true),
-        (12, 11, "c", true),
-        (11, 10, "b", true),
-        (10, 5, "a", true),
-        (13, 10, "link.txt", true),
-        (40, 99, "orphan.txt", true),
-        (20, 21, "loop-a", true),
-        (21, 20, "loop-b", true),
-        (30, 5, "bad\u{FFFD}", false),
-        (31, 30, "below.txt", true),
+    let rows: Vec<(u64, u64, &str)> = vec![
+        (13, 12, "deep.txt"),
+        (12, 11, "c"),
+        (11, 10, "b"),
+        (10, 5, "a"),
+        (13, 10, "link.txt"),
+        (40, 99, "orphan.txt"),
+        (20, 21, "loop-a"),
+        (21, 20, "loop-b"),
     ];
     let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
@@ -368,13 +363,12 @@ fn many_names_can_be_added_in_any_order() {
     assert_eq!(index.file_path(volume, 40), Err(NoPath::Unknown(99)));
     assert!(index.file_path(volume, 20).is_err());
     assert!(index.file_path(volume, 21).is_err());
-    assert_eq!(index.file_path(volume, 31), Err(NoPath::NonUnicode));
-    assert_eq!(index.memory_report().nodes, nodes_before + 7);
+    assert_eq!(index.memory_report().nodes, nodes_before + 5);
     let mut saved = saved_names(&index, volume);
     saved.sort();
     let mut expected: Vec<(u64, u64, String)> = rows
         .iter()
-        .map(|&(file, parent, name, _)| (file, parent, name.to_owned()))
+        .map(|&(file, parent, name)| (file, parent, name.to_owned()))
         .collect();
     expected.sort();
     saved.retain(|(file, _, _)| *file != 20 && *file != 21);

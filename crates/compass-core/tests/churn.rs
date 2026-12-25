@@ -264,7 +264,7 @@ impl Journal {
     fn create(&mut self, parent: &Folder, name: &str, is_dir: bool) -> u64 {
         let id = self.next_file;
         self.next_file += 1;
-        self.index.add_name(self.volume, id, parent.id, name, true);
+        self.index.add_name(self.volume, id, parent.id, name);
         self.upsert(record(parent.child(name), name, is_dir, self.clock));
         self.journaled();
         id
@@ -288,7 +288,7 @@ impl Journal {
         self.journaled();
         self.remove(&parent.child(from));
         self.index.remove_name(self.volume, id, parent.id, from);
-        self.index.add_name(self.volume, id, parent.id, to, true);
+        self.index.add_name(self.volume, id, parent.id, to);
         self.upsert(record(parent.child(to), to, false, self.clock));
         self.journaled();
     }

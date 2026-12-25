@@ -46,11 +46,7 @@ impl State {
         self.issues
             .iter()
             .all(|(issue, condition)| !is_about(issue, &key) || removable(condition))
-            && !self
-                .path_issues
-                .keys()
-                .chain(self.path_notices.keys())
-                .any(|path| key_is_under(path, &key))
+            && !self.path_issues.keys().any(|path| key_is_under(path, &key))
             && self
                 .units
                 .iter()

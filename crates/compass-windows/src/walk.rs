@@ -22,7 +22,6 @@ const NAME_SURROGATE: u32 = 0x2000_0000;
 pub struct ScanResult {
     pub entries: Vec<Entry>,
     pub warnings: Vec<Condition>,
-    pub notices: Vec<Condition>,
     pub cancelled: bool,
     pub start_refused: bool,
 }

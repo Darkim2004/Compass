@@ -427,9 +427,8 @@ What a scan reports, and at which severity (the codes are in [§5.1](../../ARCHI
   `scan.access_denied` or `scan.failed`. Access denied with a path goes to
   the seed's `unreadable` (recovery state: results stay incomplete, but it is
   not a reason to scan again); any other warning makes the scan incomplete
-  and due again ([§4.3](../../ARCHITECTURE.md#43-live-updates)). Names skipped for not being Unicode are
-  `scan.non_unicode` (info); `scan.no_roots` (warning) when no root is
-  configured or available.
+  and due again ([§4.3](../../ARCHITECTURE.md#43-live-updates)).
+  `scan.no_roots` (warning) when no root is configured or available.
 - **NTFS metadata walk.** A folder it cannot list is *info*: the names the
   MFT enumeration found in it are then read one by one, so the folder is not
   a gap by itself. A name whose metadata cannot be read is the gap. A file
@@ -560,10 +559,9 @@ the lock, so searches go on during replay.
   every name an MFT snapshot reports in an index, as a file known by ID, and
   then, for the early publish, indexes a name-only record for each in-scope
   path. It memoizes directory paths (most records share theirs with many
-  others), skips records under non-Unicode names (counting them), and leaves
-  out orphans and cycles, which have no path. The records carry no metadata
-  (`None`): USN timestamps describe journal events, not file times, and the
-  metadata is read separately. Of names that differ only in case, the record
+  others), and leaves out orphans and cycles, which have no path. The records
+  carry no metadata (`None`): USN timestamps describe journal events, not file
+  times, and the metadata is read separately. Of names that differ only in case, the record
   read last keeps the name; the displaced files are not tracked, since a scan
   saves the tree whole.
 - `index_walked(entry, file)` indexes an entry the full scan's walk found,
@@ -600,10 +598,9 @@ the lock, so searches go on during replay.
   cannot be read or they lie outside what is indexed, so later records
   beneath short-lived or renamed directories still resolve.
 
-**`journal.rs`: `VolumeJournal`** is one volume's cursor, tree, the sets of
-IDs that could not be placed (`unresolved`) or were skipped for their names
-(`non_unicode`), and the name each in-progress rename started from
-(`renaming`). `replay_journal` reads one buffer of a volume, so that each
+**`journal.rs`: `VolumeJournal`** is one volume's cursor, tree, the set of
+IDs that could not be placed (`unresolved`), and the name each in-progress
+rename started from (`renaming`). `replay_journal` reads one buffer of a volume, so that each
 volume's delta is committed with its own position: a read that fails leaves
 the journal as it was, with nothing of the buffer applied and every other
 volume's progress saved, and only that volume is scanned again.
@@ -628,10 +625,9 @@ normal, and later records describe it:
   the file system, or it was created and renamed before the enumeration saw
   it) is still moved correctly:
   - *unresolved*: count it and remove its previous path if there was one.
-    When such a directory was moved under a parent that nothing can place (or
-    given a name that is not Unicode, which is noted in `non_unicode`
-    instead), the index has dropped the records below it at once, because no
-    path leads to them;
+    When such a directory was moved under a parent that nothing can place, the
+    index has dropped the records below it at once, because no path leads to
+    them;
   - *moved* (the path changed, including a case-only rename): remove the old
     path, re-walk the destination, and list the directory in the delta's
     `moved` set. By then the index has already moved the directory's node and
@@ -720,8 +716,7 @@ directory renamed from an
 origin nothing can work out is different: what the index held at the old path
 is stale wherever that was, so it is counted (`lost_origins`) until a full
 scan. `record_journal_counts` turns these into the `journal:` condition
-(`journal.unplaceable`, a warning, counting the entries) and the non-Unicode
-set into the `non-unicode:` condition (`scan.non_unicode`, info). A path that
+(`journal.unplaceable`, a warning, counting the entries). A path that
 a record names and whose metadata cannot be read is a path issue,
 `scan.access_denied` or `scan.failed`.
 

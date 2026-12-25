@@ -50,7 +50,7 @@ impl Store {
             let mut statement = transaction.prepare_cached(INSERT_NAME)?;
             let mut failure = None;
             let (mut current, mut position) = (None, 0i64);
-            (volume.names)(&mut |id, parent, name, unicode| {
+            (volume.names)(&mut |id, parent, name| {
                 if failure.is_some() {
                     return;
                 }
@@ -62,8 +62,7 @@ impl Store {
                         id as i64,
                         position,
                         parent as i64,
-                        name,
-                        unicode
+                        name
                     ])
                     .err();
             });
@@ -301,8 +300,7 @@ impl Store {
                         *id as i64,
                         position as i64,
                         name.parent as i64,
-                        name.name,
-                        name.unicode
+                        name.name
                     ])?;
                 }
             }

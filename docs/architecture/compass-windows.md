@@ -145,14 +145,13 @@ stays (issue #110).
   downloads of cloud placeholder files.
 - **Files that disappear mid-walk are silently skipped** (a normal race). A
   missing *root* is reported as a warning.
-- **Names that are not valid Unicode are skipped** (a whole directory when the
-  directory name is bad) and reported as `scan.non_unicode` conditions, which
-  are info (see [§5.1](../ARCHITECTURE.md#51-conditions)).
+- **A name that is not valid Unicode is listed like any other**, as its text
+  ([names that are not Unicode](compass-core.md#names-that-are-not-unicode-nativers)).
 - **It checks the cancel flag between entries** and returns early with
   `cancelled = true`.
 
-`ScanResult` carries `entries`, `warnings` (coverage gaps), `notices` (policy
-skips) and `cancelled`; the last two lists hold `Condition`s. A path that could
+`ScanResult` carries `entries`, `warnings` (coverage gaps, as `Condition`s) and
+`cancelled`. A path that could
 not be read is a warning made by `unreadable(message, path, io_error)`, whose
 code is `scan.access_denied` when the error is `PermissionDenied` and
 `scan.failed` otherwise: access denied lasts until someone changes the
@@ -256,14 +255,12 @@ an elevated administrator:
 again while the cursor keeps advancing. `FileIdReader::metadata` follows no
 link, asks for no access to contents, and fails for a reparse point whose tag
 cannot be read. `enumerate_ntfs_with_ids` returns each entry with its file ID
-and its parent's, so journal records resolve back to seeded paths; a record
-whose name, or a parent's, is not Unicode gets no path.
+and its parent's, so journal records resolve back to seeded paths.
 
 USN record and file layout parsing (`parse_records`, `parse_layout`)
-bounds-checks every offset, and keeps names that are not valid UTF-16 as a
-lossy string with `name_is_unicode = false`. One such name must not fail a
-whole buffer, and their IDs still help resolve paths, even
-though the names themselves are never indexed. A USN record's timestamp is
+bounds-checks every offset, and gives each name as its text
+([names that are not Unicode](compass-core.md#names-that-are-not-unicode-nativers)),
+so one that is not valid UTF-16 fails no buffer. A USN record's timestamp is
 the time of the journal event, not a file time, and is never stored as one:
 file times always come from the file's own metadata.
 

@@ -1,9 +1,9 @@
-use super::changes::{JOURNAL_NON_UNICODE, UNPLACEABLE};
+use super::changes::UNPLACEABLE;
 use super::delta::{rescan_into, Delta};
 use super::metadata::entry_from_path;
 use super::scope::{identity, path_is_under, Scope};
-use super::state::{IndexCell, SharedState, JOURNAL_ISSUE, NON_UNICODE_NOTICE};
-use super::volume::{Link, Names, Unplaced, VolumeTree};
+use super::state::{IndexCell, SharedState, JOURNAL_ISSUE};
+use super::volume::{Link, Names, VolumeTree};
 use anyhow::{Context, Result};
 use compass_core::condition::code;
 use compass_core::{
@@ -23,7 +23,6 @@ pub(super) struct VolumeJournal {
     tree: VolumeTree,
     unresolved: HashSet<u64>,
     lost_origins: usize,
-    non_unicode: HashSet<u64>,
     renaming: HashMap<u64, Link>,
     saved: Option<UsnCursor>,
 }
@@ -36,7 +35,6 @@ impl VolumeJournal {
             tree,
             unresolved: HashSet::new(),
             lost_origins: 0,
-            non_unicode: HashSet::new(),
             renaming: HashMap::new(),
             saved: None,
         }
@@ -290,11 +288,7 @@ fn apply_record(
 ) {
     let id = change.file_reference_number;
     let reason = change.reason;
-    let link = Link::new(
-        change.parent_file_reference_number,
-        &change.name,
-        change.name_is_unicode,
-    );
+    let link = Link::new(change.parent_file_reference_number, &change.name);
     if reason & usn_reason::RENAME_OLD_NAME != 0 && reason & usn_reason::RENAME_NEW_NAME == 0 {
         journal.renaming.insert(id, link);
         return;
@@ -305,7 +299,7 @@ fn apply_record(
             links.push(link);
         }
         for link in links {
-            if let Ok(path) = journal.tree.link_path(&link, &journal.volume) {
+            if let Some(path) = journal.tree.link_path(&link, &journal.volume) {
                 delta.rebinds(&path, scope);
                 if scope.contains(&path) {
                     delta.remove(&path);
@@ -315,7 +309,6 @@ fn apply_record(
         journal.tree.remove(id);
         buffer.read_files.remove(&id);
         journal.unresolved.remove(&id);
-        journal.non_unicode.remove(&id);
         journal.renaming.remove(&id);
         return;
     }
@@ -342,7 +335,7 @@ fn apply_file_change(
             (links.len() == 1).then(|| links.remove(0))
         });
         if let Some(from) = from.filter(|from| *from != link) {
-            if let Ok(old) = journal.tree.link_path(&from, &journal.volume) {
+            if let Some(old) = journal.tree.link_path(&from, &journal.volume) {
                 if scope.contains(&old) {
                     delta.remove(&old);
                 }
@@ -375,18 +368,12 @@ fn refresh_links(
     let id = change.file_reference_number;
     let mut record_placed = true;
     for link in journal.tree.links(id) {
-        let path = match journal.tree.link_path(&link, &journal.volume) {
-            Ok(path) => path,
-            Err(unplaced) => {
-                if link == *record {
-                    record_placed = false;
-                    match unplaced {
-                        Unplaced::NonUnicode => journal.non_unicode.insert(id),
-                        Unplaced::Unknown => journal.unresolved.insert(id),
-                    };
-                }
-                continue;
+        let Some(path) = journal.tree.link_path(&link, &journal.volume) else {
+            if link == *record {
+                record_placed = false;
+                journal.unresolved.insert(id);
             }
+            continue;
         };
         if !scope.contains(&path) {
             continue;
@@ -418,7 +405,6 @@ fn refresh_links(
     }
     if record_placed {
         journal.unresolved.remove(&id);
-        journal.non_unicode.remove(&id);
     }
 }
 
@@ -446,9 +432,9 @@ fn apply_directory_change(
     // Never ask the file system where `id` was: it answers with where it is now.
     let previous = match old_name {
         Some(old) => match journal.tree.link_path(&old, &journal.volume) {
-            Ok(path) => Some(path),
-            Err(unplaced) => {
-                origin_lost = unplaced == Unplaced::Unknown;
+            Some(path) => Some(path),
+            None => {
+                origin_lost = true;
                 journal.tree.known_path(id)
             }
         },
@@ -459,27 +445,17 @@ fn apply_directory_change(
         delta.rebinds(previous, scope);
     }
     let arrived = renamed && previous.is_none();
-    journal.tree.insert(
-        id,
-        change.parent_file_reference_number,
-        &change.name,
-        change.name_is_unicode,
-    );
-    let path = match journal.tree.resolve(id, &journal.volume) {
-        Ok(path) => path,
-        Err(unplaced) => {
-            match unplaced {
-                Unplaced::NonUnicode => journal.non_unicode.insert(id),
-                Unplaced::Unknown => journal.unresolved.insert(id),
-            };
-            if let Some(previous) = previous.filter(|path| scope.contains(path)) {
-                delta.remove(&previous);
-            }
-            read_files.remove(&id);
-            return;
+    journal
+        .tree
+        .insert(id, change.parent_file_reference_number, &change.name);
+    let Some(path) = journal.tree.resolve(id, &journal.volume) else {
+        journal.unresolved.insert(id);
+        if let Some(previous) = previous.filter(|path| scope.contains(path)) {
+            delta.remove(&previous);
         }
+        read_files.remove(&id);
+        return;
     };
-    journal.non_unicode.remove(&id);
     journal.unresolved.remove(&id);
     if rebinds {
         delta.rebinds(&path, scope);
@@ -561,17 +537,6 @@ pub(super) fn record_journal_counts<'a>(
                         ),
                     )
                     .with_path(journal.volume.display().to_string())
-                    .with_count(u32::try_from(count).unwrap_or(u32::MAX))
-                }),
-            );
-            state.set_issue(
-                format!("{NON_UNICODE_NOTICE}{volume}"),
-                (!journal.non_unicode.is_empty()).then(|| {
-                    let count = journal.non_unicode.len();
-                    Condition::info(
-                        code::SCAN_NON_UNICODE,
-                        JOURNAL_NON_UNICODE.message(count, journal.volume.display()),
-                    )
                     .with_count(u32::try_from(count).unwrap_or(u32::MAX))
                 }),
             );

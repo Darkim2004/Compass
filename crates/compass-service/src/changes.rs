@@ -26,30 +26,13 @@ pub(super) const UNPLACEABLE: Counted = Counted {
     after: " changed entries under ",
 };
 
-pub(super) const JOURNAL_NON_UNICODE: Counted = Counted {
-    code: code::SCAN_NON_UNICODE,
-    before: "skipped ",
-    after: " changed entries with non-Unicode names under ",
-};
-
-pub(super) const SCAN_NON_UNICODE: Counted = Counted {
-    code: code::SCAN_NON_UNICODE,
-    before: "skipped ",
-    after: " NTFS entries with non-Unicode names (and their contents) under ",
-};
-
 pub(super) const METADATA_UNAVAILABLE: Counted = Counted {
     code: code::SCAN_FAILED,
     before: "metadata is unavailable for ",
     after: " NTFS files under ",
 };
 
-const COUNTED: [&Counted; 4] = [
-    &UNPLACEABLE,
-    &JOURNAL_NON_UNICODE,
-    &SCAN_NON_UNICODE,
-    &METADATA_UNAVAILABLE,
-];
+const COUNTED: [&Counted; 2] = [&UNPLACEABLE, &METADATA_UNAVAILABLE];
 
 impl Counted {
     pub(super) fn message(&self, count: usize, rest: impl Display) -> String {

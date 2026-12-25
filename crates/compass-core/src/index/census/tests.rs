@@ -10,7 +10,7 @@ fn keys(name: &str) -> usize {
 fn sample() -> (SearchIndex, VolumeId) {
     let mut index = SearchIndex::with_rule(PathRule::Folded);
     let volume = index.add_volume("C:\\", 5);
-    index.add_name(volume, 10, 5, "cache", true);
+    index.add_name(volume, 10, 5, "cache");
     index.insert(Entry {
         name: "C:\\".into(),
         is_dir: true,
@@ -59,7 +59,7 @@ fn arena_names_and_searchable_names_are_counted_apart() {
 #[test]
 fn freed_pruned_and_renamed_storage_is_occupied_but_not_live() {
     let (mut index, volume) = sample();
-    assert!(index.set_name(volume, 10, 5, "cached-files", true));
+    assert!(index.set_name(volume, 10, 5, "cached-files"));
     index.remove_records(&["C:\\a\\x64\\setup.exe".to_owned()]);
     let census = index.census();
     assert_eq!((census.pruned_nodes, census.dead_slots), (3, 1));

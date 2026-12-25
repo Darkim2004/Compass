@@ -25,7 +25,6 @@ pub(super) fn file_name(parent: u64, name: &str) -> FileName {
     FileName {
         parent,
         name: name.into(),
-        unicode: true,
     }
 }
 
@@ -51,21 +50,14 @@ fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
         next_usn: 1_000,
         renames: vec![
             (11, file_name(10, "a-before.txt")),
-            (
-                high,
-                FileName {
-                    parent: 10,
-                    name: "\u{fffd}-before.bin".into(),
-                    unicode: false,
-                },
-            ),
+            (high, file_name(10, "\u{fffd}-before.bin")),
         ],
     };
     let image = |visit: &mut NameVisitor<'_>| {
-        visit(10, 5, "docs", true);
-        visit(11, 10, "a.txt", true);
-        visit(11, 5, "a-link.txt", true);
-        visit(high, 10, "\u{fffd}.bin", false);
+        visit(10, 5, "docs");
+        visit(11, 10, "a.txt");
+        visit(11, 5, "a-link.txt");
+        visit(high, 10, "\u{fffd}.bin");
     };
     store
         .save_snapshot(
@@ -81,14 +73,7 @@ fn volume_state_is_saved_with_the_entries_and_moves_with_each_batch() {
     assert_eq!(
         saved_names(&store, "c:"),
         vec![
-            (
-                high,
-                FileName {
-                    parent: 10,
-                    name: "\u{fffd}.bin".into(),
-                    unicode: false
-                }
-            ),
+            (high, file_name(10, "\u{fffd}.bin")),
             (10, file_name(5, "docs")),
             (11, file_name(10, "a.txt")),
             (11, file_name(5, "a-link.txt")),
@@ -601,7 +586,7 @@ pub(super) fn names_of(list: &[(u64, u64, &'static str)]) -> impl Fn(&mut NameVi
     let list = list.to_vec();
     move |visit| {
         for &(id, parent, name) in &list {
-            visit(id, parent, name, true);
+            visit(id, parent, name);
         }
     }
 }

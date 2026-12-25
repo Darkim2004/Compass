@@ -1,6 +1,6 @@
 use super::scope::{identity, path_eq, path_is_under, remove_key_subtree, Scope};
 use compass_core::condition::code;
-use compass_core::{path_identity_key, Condition, Entry, Severity, VolumeId};
+use compass_core::{path_identity_key, Condition, Entry, VolumeId};
 use compass_windows::{unreadable, verbatim, ScanResult};
 use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
@@ -14,7 +14,6 @@ pub(super) struct Delta {
     rebound: Vec<String>,
     upserts: BTreeMap<String, Entry>,
     path_issues: BTreeMap<String, Condition>,
-    path_notices: BTreeMap<String, Condition>,
 }
 
 pub(super) struct DeltaParts {
@@ -23,7 +22,6 @@ pub(super) struct DeltaParts {
     pub(super) rescanned: Vec<String>,
     pub(super) upserts: Vec<Entry>,
     pub(super) path_issues: BTreeMap<String, Condition>,
-    pub(super) path_notices: BTreeMap<String, Condition>,
 }
 
 impl Delta {
@@ -32,7 +30,6 @@ impl Delta {
         let key = identity(path);
         remove_key_subtree(&mut self.upserts, &key);
         remove_key_subtree(&mut self.path_issues, &key);
-        remove_key_subtree(&mut self.path_notices, &key);
         self.removals.push(text);
     }
 
@@ -46,7 +43,6 @@ impl Delta {
         let text = path.to_string_lossy().into_owned();
         let key = identity(path);
         remove_key_subtree(&mut self.path_issues, &key);
-        remove_key_subtree(&mut self.path_notices, &key);
         self.rescanned.push(text);
     }
 
@@ -54,17 +50,12 @@ impl Delta {
         let key = path_identity_key(&entry.path);
         if !entry.is_dir {
             self.path_issues.remove(&key);
-            self.path_notices.remove(&key);
         }
         self.upserts.insert(key, entry);
     }
 
     pub(super) fn issue(&mut self, path: &Path, condition: Condition) {
         self.path_issues.insert(identity(path), condition);
-    }
-
-    pub(super) fn notice(&mut self, path: &Path, condition: Condition) {
-        self.path_notices.insert(identity(path), condition);
     }
 
     pub(super) fn rebinds(&mut self, path: &Path, scope: &Scope) {
@@ -91,7 +82,6 @@ impl Delta {
             && self.rescanned.is_empty()
             && self.upserts.is_empty()
             && self.path_issues.is_empty()
-            && self.path_notices.is_empty()
     }
 
     pub(super) fn finish(self) -> DeltaParts {
@@ -101,7 +91,6 @@ impl Delta {
             rescanned: self.rescanned,
             upserts: self.upserts.into_values().collect(),
             path_issues: self.path_issues,
-            path_notices: self.path_notices,
         }
     }
 }
@@ -228,9 +217,6 @@ fn take_walk(path: &Path, result: ScanResult, replace: bool, scope: &Scope, delt
     if let Some(summary) = summarize(path, &result.warnings) {
         delta.issue(path, summary);
     }
-    if let Some(summary) = summarize(path, &result.notices) {
-        delta.notice(path, summary);
-    }
 }
 
 fn summarize(path: &Path, conditions: &[Condition]) -> Option<Condition> {
@@ -240,8 +226,6 @@ fn summarize(path: &Path, conditions: &[Condition]) -> Option<Condition> {
         .all(|condition| condition.code == first.code)
     {
         first.code.as_str()
-    } else if first.severity == Severity::Info {
-        code::SCAN_NON_UNICODE
     } else {
         code::SCAN_FAILED
     };

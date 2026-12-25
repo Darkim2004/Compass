@@ -16,7 +16,7 @@ mod volume;
 
 use rows::{delete_subtree_in, read_checkpoints, write_meta};
 
-pub const SCHEMA_VERSION: i32 = 5;
+pub const SCHEMA_VERSION: i32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
@@ -31,10 +31,9 @@ pub struct Checkpoint {
 pub struct FileName {
     pub parent: u64,
     pub name: String,
-    pub unicode: bool,
 }
 
-pub type NameVisitor<'a> = dyn FnMut(u64, u64, &str, bool) + 'a;
+pub type NameVisitor<'a> = dyn FnMut(u64, u64, &str) + 'a;
 
 pub struct VolumeImage<'a> {
     pub checkpoint: Checkpoint,
@@ -265,7 +264,6 @@ impl Store {
                     position INTEGER NOT NULL,
                     parent INTEGER NOT NULL,
                     name TEXT NOT NULL,
-                    is_unicode INTEGER NOT NULL,
                     PRIMARY KEY (volume, id, position)
                  ) WITHOUT ROWID;
                  CREATE TABLE meta (
@@ -284,10 +282,9 @@ impl Store {
                     id INTEGER NOT NULL,
                     parent INTEGER NOT NULL,
                     name TEXT NOT NULL,
-                    is_unicode INTEGER NOT NULL,
                     PRIMARY KEY (volume, id)
                  ) WITHOUT ROWID;
-                 PRAGMA user_version = 5;
+                 PRAGMA user_version = 6;
                  COMMIT;",
             )?;
         }
@@ -333,7 +330,7 @@ impl Store {
         mut visit: impl FnMut(u64, FileName) -> bool,
     ) -> Result<bool> {
         let mut statement = self.connection.prepare(
-            "SELECT id, parent, name, is_unicode FROM names WHERE volume = ?1
+            "SELECT id, parent, name FROM names WHERE volume = ?1
              ORDER BY id, position",
         )?;
         let mut rows = statement.query([volume])?;
@@ -341,7 +338,6 @@ impl Store {
             let name = FileName {
                 parent: row.get::<_, i64>(1)? as u64,
                 name: row.get(2)?,
-                unicode: row.get(3)?,
             };
             if !visit(row.get::<_, i64>(0)? as u64, name) {
                 return Ok(false);
