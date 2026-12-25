@@ -147,6 +147,29 @@ write costs 1.53 µs with the service stopped and 2.71 µs with it running.
 A mark costs every writer on the disk that much, watched folder or not. It is about
 1 µs for each system call that writes, whatever its size.
 
+### btrfs (2026-12-25)
+
+Issue #221: the same mark on a btrfs volume
+([how it works](architecture/compass-service/fanotify.md#btrfs)), with
+[snapshots](architecture/compass-service/mounts.md#btrfs-snapshots) of the indexed
+subvolume left out. Release build, the same computer and container, one run of each
+column. The subvolume holds 100,000 folders and 200,000 files, all in the cache.
+
+| Snapshots | 0 | 50 | 1,000 | 50 |
+| --- | ---: | ---: | ---: | ---: |
+| Subvolumes mounted and indexed | 1 | 1 | 1 | 9 |
+| Scan, the middle of three | 1.3 s | 1.5 s | 5.0 s | 1.6 s |
+| Each of a million writes to one file, for the writer (2.98 µs with no service) | 3.97 µs | 3.98 µs | 3.96 µs | 8.09 µs |
+| Processor time of the service for those writes | 0.34 s | 0.34 s | 0.35 s | 1.04 s |
+| Processor time of the service for `cp -a /usr/share` (29,000 entries), twice | 0.60, 0.56 s | 0.59, 0.63 s | 1.03, 1.04 s | 1.23, 1.29 s |
+
+- **A scan with 1,000 snapshots** takes longer because each name is compared with every
+  snapshot. Snapper keeps some tens by default.
+- **Each mounted subvolume has a mark on the whole volume**, and each mark costs every
+  write on it about 0.6 µs, whichever subvolume the file is in.
+- **What changes** was first compared with every snapshot too: the copy cost the service
+  3.5 s with 1,000 snapshots. A set of their paths made it 1.0 s.
+
 ## Long ranked walks split over threads (2026-12-23)
 
 Issue #186: a ranked search still walking after 1 ms, with at least 32,768
