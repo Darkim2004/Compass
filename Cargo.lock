@@ -656,6 +656,7 @@ dependencies = [
  "chrono",
  "globset",
  "hashbrown 0.14.5",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

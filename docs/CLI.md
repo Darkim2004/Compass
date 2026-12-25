@@ -72,6 +72,9 @@ Wildcard syntax:
 | `{a,b}` | either alternative | `'*.{jpg,png}'` |
 | `**` | any number of folders (only useful with `--path`) | `--path 'C:\Work\**\*.pdf'` |
 
+Without `--case-sensitive` a pattern is read in lower case, sets included:
+`[A-z]` is `[a-z]`, without the `_` that lies between `Z` and `a`.
+
 Fuzzy matching counts *edits*: inserting, deleting or replacing a character,
 or swapping two adjacent characters. A name matches if it is within the allowed
 number of edits:
