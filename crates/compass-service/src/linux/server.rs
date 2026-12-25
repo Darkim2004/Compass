@@ -3,7 +3,9 @@ use super::endpoint::{foreground_socket, SERVICE_SOCKET};
 use super::stream::TimedSocket;
 use crate::exchange::{Limit, CONNECT_PATIENCE};
 use crate::scanner::ScanSignal;
-use crate::serving::{io_outcome, listener_backoff, serve_client, ListenerReports, Operation};
+use crate::serving::{
+    io_outcome, listener_backoff, serve_client, ListenerReports, Operation, CLIENT_PATIENCE,
+};
 use crate::state::SharedState;
 use anyhow::{bail, Context, Result};
 use nix::sys::socket::{self, AddressFamily, Backlog, Shutdown, SockFlag, SockType, UnixAddr};
@@ -19,7 +21,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-const CLIENT_PATIENCE: Duration = Duration::from_secs(30);
 const SERVICE_GROUP: &str = "compass";
 
 #[derive(Clone, Copy)]

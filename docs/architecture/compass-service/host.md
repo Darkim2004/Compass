@@ -37,12 +37,12 @@ process start to process exit.
 - `host` performs the startup sequence in [§4.1](../../ARCHITECTURE.md#41-startup), waits for a stop, and shuts
   down cleanly ([§4.5](../../ARCHITECTURE.md#45-shutdown)). It drives the platform's `Listener`
   ([IPC](ipc.md)): `open` just before the scanner starts, `serve` on the
-  `compass-pipe` thread and `wake` once the stop flag is set. On Linux `open`
-  claims the socket, so a second host stops before it opens the first one's
-  `index.db`; on Windows it only picks the pipe's name, and a second host fails
-  as `serve` creates the first instance. The host keeps the listener until the
-  scanner has ended, since on Linux it holds the lock that keeps the next host
-  out.
+  `compass-pipe` thread and `wake` once the stop flag is set. `open` claims the
+  socket or the pipe's name, so a second host stops before it opens the first
+  one's `index.db`. The host keeps the listener until the scanner has ended, since
+  on Linux it holds the lock that keeps the next host out. On Windows the name is
+  free as soon as `serve` returns: a foreground host started while another is
+  still saving gets it, and both use the data folder until the first has ended.
 - On Linux SIGTERM and SIGHUP stop a host as Ctrl+C does, in the foreground too,
   so it ends with its terminal even under `nohup`. Any other signal ends the
   process at once. Either way its socket stays, and the next host removes it.

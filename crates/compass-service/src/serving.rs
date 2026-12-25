@@ -10,6 +10,8 @@ use std::io::{Read, Write};
 use std::thread;
 use std::time::Duration;
 
+pub(crate) const CLIENT_PATIENCE: Duration = Duration::from_secs(30);
+
 pub(crate) fn serve_client<S: Read + Write>(
     mut stream: S,
     shared: SharedState,

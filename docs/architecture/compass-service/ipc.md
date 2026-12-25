@@ -61,7 +61,7 @@ which ends a wait for a client so the loop sees the flag.
 - `exchange` opens the pipe with `FILE_FLAG_OVERLAPPED`, verifies the server's
   identity (`verify_server_owner`) before anything is sent, and converses
   through `TimedPipe`, whose every read and write is cancelled when its `Limit`
-  runs out, so a service that accepts and never replies gives an error instead
+  (one for receiving, one for sending, which the server sets apart) runs out, so a service that accepts and never replies gives an error instead
   of a hung client. A timed-out operation is cancelled (`CancelIoEx`) and its
   completion awaited before the buffer and `OVERLAPPED` are released, since it
   may have finished in the meantime. A read that fails with a broken pipe is
@@ -74,8 +74,11 @@ which ends a wait for a client so the loop sees the flag.
 
 **`windows/server.rs`**:
 
-- `Listener::open` only picks the pipe's name; the first instance is created as
-  `serve` starts.
+- `Listener::open` creates the first instance, so a host whose pipe is already
+  served stops before its scanner starts; `serve` takes that instance as the one
+  to wait on. A client can connect to it while the scanner is starting and then
+  waits for its answer. It is the only instance until `serve` runs, so a second
+  client finds the pipe busy during a start that takes long.
 - `pipe_server` loops: wait for a client on the waiting instance, create the
   next instance, then hand the connection to a new `compass-pipe-client`
   thread (or drop it, when the client left before the wait), repeat. The next
@@ -89,6 +92,12 @@ which ends a wait for a client so the loop sees the flag.
   that left before the wait started) are retried with backoff, so one bad
   connection never ends IPC for the life of the process; a failure to create a
   later instance backs off and retries.
+- The instances are opened for overlapped I/O, so that a client can be given up on.
+  `accept_client` still waits without a limit, until a client or
+  `connect_wakeup_pipe` comes. `answer` then serves it through the client's own
+  `TimedPipe`: 30 s in all to send its request and 30 s to take each frame of the
+  reply (`CLIENT_PATIENCE`, the same on Linux), so one that is suspended does not
+  hold a thread, an instance and a reply in memory for ever.
 - `create_pipe` builds the instance with an explicit ACL ([§7](../../ARCHITECTURE.md#7-security-model)), byte mode,
   64 KiB buffers and `PIPE_REJECT_REMOTE_CLIENTS`. The ACL gives SYSTEM,
   Administrators and the owner full access and Authenticated Users only read
@@ -197,7 +206,7 @@ for sending, which the server sets apart.
   client, run as root, never asks another user's host: it refuses it as untrusted.)
 - A client has 30 s in all to send its request and 30 s without progress while
   it takes the reply, so one that is suspended does not hold a thread and a
-  reply in memory for ever. (The Windows server has no such limit.)
+  reply in memory for ever.
 - `wake` shuts the listening socket down: `accept` then fails at once, also when
   it is called later. Connecting to oneself, as on Windows, fails when the
   socket's file is gone, as after a logout that removes `/run/user/<uid>`, and
