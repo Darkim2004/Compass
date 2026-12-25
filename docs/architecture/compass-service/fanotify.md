@@ -105,18 +105,27 @@ mark. The answer ends the watch, and the root is watched anew and walked.
 
 A unit whose roots are all followed by a mark is not walked by the clock
 (`Scanner::unfollowed`), unless something about it is outstanding (`State::due`). It
-is walked at each start, after lost changes and when an administrator asks. Whether
-such a disk should also be walked once a day is
-[issue #261](https://github.com/Darkim2004/Compass/issues/261).
+is walked at each start, after lost changes and when an administrator asks. It has no
+daily walk either (user decision 2026-12-25, issue #261): that is 3 to 27 s for a disk
+with a million files, for the few cases below.
 
 ## Known limits
 
 Nothing repairs these until the next change in the same place, or the next start:
 
-- Files written over NFS, on a disk that this computer exports, may give no event.
-- The names in an encrypted folder (fscrypt) that is unlocked after it was scanned.
+- A write over NFS, on a disk that this computer exports, to a file that the client has
+  kept open while the server lost its name from memory, at a restart or, with NFS 3, also
+  when memory runs short: the kernel then knows the file but not its folder, and tells
+  only marks with `FAN_REPORT_FID` (issue #227).
+  Creating, writing, truncating, renaming, deleting and setting times were all told when
+  tried otherwise (NFS 3 and 4.2, Linux 5.10 and 6.12).
+- Before Linux 6.5, what is written through overlayfs, as inside a Docker container: a new
+  file is told, but not the writes to it, so its size and time can be wrong. The kernel
+  raises no event for them at all.
+- The names in an encrypted folder (fscrypt) that is unlocked after it was scanned
+  (issue #270).
 - The size and time of a file's other hard links: only the name written through is
-  told.
+  told (issue #227).
 - A write through a memory map or `libaio` is told only when the file is closed.
 
 And two that cost time. A path that cannot be read for another reason than denied

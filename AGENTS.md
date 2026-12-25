@@ -150,7 +150,7 @@ replay.
   issues #220 and #221): as root, one mark follows an ext4, XFS or btrfs file system, no others,
   since a file handle that another one calls stale would lose a change in silence.
   Such a disk has no 15-minute walk and no daily one either (user decision
-  2026-12-24, issue #261 is open for it), so what the mark misses stays missed: an
+  2026-12-25, issue #261), so what the mark misses stays missed: an
   overflow has it walked, a mark that went with its disk ends the watch, and an
   event that cannot be read is an error. On btrfs the mark is on the top of the volume,
   opened by handle; the unit never gets a call that mounts, `open_tree` included.
