@@ -653,7 +653,8 @@ a small store runs what it asks for, and the components only draw.
   (dimmed for hidden or system files, which also say `Hidden` or `System`
   beside the type, so they are not told by colour alone; applications and shortcuts are shown without `.exe`, `.lnk`,
   `.url` and `.appref-ms`, by `displayName` and `HIDDEN_EXTENSIONS` in
-  `fileTypes.ts`, while paths, matching and actions keep the real name), the folder with a middle ellipsis (`paths.ts`) and the type
+  `fileTypes.ts`, while paths, matching and actions keep the real name; what is
+  [not Unicode](compass-core.md#names-that-are-not-unicode-nativers) in it shows as U+FFFD, by `shown`), the folder with a middle ellipsis (`paths.ts`) and the type
   label (`fileTypes.ts`, one editable table). A mouse move selects a row only
   against a known earlier position of the pointer, forgotten when the pointer
   leaves the window and when the window is shown; otherwise a window that opened

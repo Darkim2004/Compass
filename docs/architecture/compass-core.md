@@ -159,6 +159,16 @@ marks, which is nearly every name, is borrowed and not copied.
 | `typed` | What a person or a script gave: valid text stays as it is, since it may have been copied from Compass's own output. |
 | `shown` | For people: each mark as U+FFFD. |
 
+**Where it is applied.** Inside Compass every indexed path and name, `String` or `Path`, is
+text. What the system gives becomes text at the call that gives it; what the system takes is
+made native in the call that takes it, by `path`, `units` or
+[`verbatim`](compass-windows.md#paths-read-as-they-are-spelled), and the result is not kept:
+made native twice, a name that really holds a mark would become another. Compass's own files (data folder,
+logs, socket) are not index paths and stay native. The other way round, native paths with text
+only in the index, would need a conversion wherever a path meets the index, and one forgotten
+would compile and miss in silence. Here a native path that gets in fails the `debug_assert!` of
+`scope::identity`, of the walker or of `is_excluded` in any test that brings one.
+
 ## `SearchIndex` (`index.rs`, `postings.rs`)
 
 The index stores records the way a file system stores names: as a tree of

@@ -245,6 +245,9 @@ would open `report.txt`. An item whose path Windows may take for another in this
 way, or because of a reserved name such as `nul`, cannot be opened, shown in its
 folder or dragged; the error row says so, and Copy path still gives its exact path.
 
+A name with a character that is not valid Unicode shows `�` in its place. The actions use
+the exact name, but the app that opens the file may not take it.
+
 ## Dragging a result
 
 A file or folder row can be dragged out of the bar and dropped on another app

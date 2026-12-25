@@ -46,8 +46,7 @@ event.
   let it be read, or let what is below it be reached. Below it only folders that
   have no watch yet are entered.
 - **A folder that is gone, is a link by now or may not be read** is skipped; the
-  walk says what it could not read. So is one whose name is not valid Unicode,
-  which the walk leaves out too. Any other error ends the watch.
+  walk says what it could not read. Any other error ends the watch.
 - **`Folders`** maps descriptors to paths and, in order, paths to descriptors, for
   "all at or below". inotify gives a folder it already watches the same
   descriptor, so the last path it was entered by is the one kept. Events of a

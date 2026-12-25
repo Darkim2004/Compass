@@ -24,6 +24,16 @@ condition behind them. The exit code is `3` whenever the response is
 incomplete, even if there are matches, because the results may be missing
 entries; text output and exit codes did not change with conditions.
 
+**Names that are not Unicode** ([their text](compass-core.md#names-that-are-not-unicode-nativers)).
+Every argument goes through `native::typed` before clap, which would refuse one that is not
+Unicode; `absolute_folder` works on the native path and gives back text. The lines and the
+messages show U+FFFD (`native::shown`). `--print0` writes the name itself: its bytes on Linux,
+and on Windows `as_encoded_bytes`, which is UTF-8 with three bytes for an unpaired surrogate.
+The standard library does not promise that form, so a test pins it. On a terminal `--print0`
+writes the readable form, since a Windows console refuses invalid UTF-8 with an error, which
+would cut the output. `--json` keeps the text, so that a path can be copied from it into
+`--under` or `config.json`.
+
 `--type` takes extensions (`--ext` is an alias) and `--kind` takes
 `file|dir|any`, `folder` or a category. They were renamed on 2026-11-14
 (`--ext` became `--type`, `--type` became `--kind`); the wire fields

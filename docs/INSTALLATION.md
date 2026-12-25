@@ -174,9 +174,8 @@ The service logs to `%ProgramData%\Compass\logs\service.log` (readable by
 administrators; about 1 MB, with one older copy kept as `service.log.1`). A
 line is the time, a level (`INFO`, `WARN`, `ERROR` or `FATAL`), the code of the
 condition it reports when it reports one, and the message, so the log says
-what `compass status` says. Files whose names are not valid Unicode are
-skipped and mentioned in `compass status` conditions (severity `info`), but do
-not make results incomplete.
+what `compass status` says. A character of a name that is not valid Unicode is
+written as in [`--json`](CLI.md#names-that-are-not-unicode).
 
 If the service stops because it cannot start or serve, it logs a `FATAL` line
 and the Service Control Manager records a service-specific exit code, which
@@ -289,7 +288,8 @@ limit.
   its real name, and the index has the one through the link.
 - Changes another computer makes on a network share are found by the scan every
   15 minutes.
-- Files whose names are not valid Unicode are skipped.
+- A root or an exclusion whose name is not UTF-8 is written in `config.json` as
+  [`--json` prints it](CLI.md#names-that-are-not-unicode).
 
 ## Linux: as a service
 

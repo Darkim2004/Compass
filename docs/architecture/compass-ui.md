@@ -910,7 +910,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   not ours to do), and fail with a sentence for the window's error row: what
   could not be done, the path and the system's reason. `copy_path` refuses a
   path holding a NUL, and leaves what the user had on the clipboard when
-  building the text fails.
+  building the text fails. The Shell and the clipboard get the exact units of a name
+  that is not Unicode ([its text](compass-core.md#names-that-are-not-unicode-nativers)),
+  and the error row shows U+FFFD.
 - `index_status.rs` (issue #70, pure but for the request) asks the service for
   a `Status`, takes out what the client recognises (`settle_status`, as
   `compass status` does) and gives each condition to the innermost volume its
