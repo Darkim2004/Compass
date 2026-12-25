@@ -6,6 +6,7 @@ use crate::journal::VolumeJournal;
 use crate::log;
 use crate::metadata::entry_from_path;
 use crate::persistence::commit_delta;
+use crate::platform::is_encrypted;
 use crate::scope::{path_eq, Scope};
 use crate::units::{nested_in, unit_of, Unit, UnitScope};
 use crate::watch::{watch_targets, Changed, WatchSignal};
@@ -122,7 +123,7 @@ impl Scanner {
             return None;
         }
         let mut delta = Delta::default();
-        for path in paths {
+        for path in paths.filter(|path| !self.encrypted.hides(&unit.key, path)) {
             if scope.cancelled() {
                 return None;
             }
@@ -135,6 +136,7 @@ impl Scanner {
             ));
             return None;
         }
+        self.encrypted.read(unit, &mut delta);
         let unsettled = unsettled_by(&delta, unit, &self.units);
         commit_delta(
             &self.shared,
@@ -180,15 +182,26 @@ impl Scanner {
 
     pub(super) fn apply_watched(&mut self, changed: &Changed) {
         let mut unsettled = Vec::new();
-        for (unit, changed) in by_unit(changed, &self.units).into_values() {
+        for (unit, mut changed) in by_unit(changed, &self.units).into_values() {
             let delta = match self.readable(&unit) {
                 true => {
                     let whole = self.coverage.scope();
                     match UnitScope::as_mounted(&unit, &self.units, &whole) {
-                        Ok(own) => match watched_delta(&changed, &own.scope()) {
-                            Some(delta) => Some(delta),
-                            None => return,
-                        },
+                        Ok(own) => {
+                            let scope = own.scope();
+                            // Encrypting a folder is told by nothing but the first name made in it.
+                            let is_encrypted_since = |folder: &&PathBuf| {
+                                scope.contains(folder)
+                                    && !self.encrypted.knows(&unit.key, folder)
+                                    && is_encrypted(folder)
+                            };
+                            let encrypted = changed.folders.iter().filter(is_encrypted_since);
+                            changed.paths.extend(encrypted.cloned());
+                            match watched_delta(&changed, &scope) {
+                                Some(delta) => Some(delta),
+                                None => return,
+                            }
+                        }
                         Err(error) => {
                             warn_unmapped(&unit, &error);
                             None
@@ -197,7 +210,7 @@ impl Scanner {
                 }
                 false => None,
             };
-            let Some(delta) = delta.filter(|_| self.readable(&unit)) else {
+            let Some(mut delta) = delta.filter(|_| self.readable(&unit)) else {
                 if self.await_probe(&unit.key) {
                     log::info(&format!(
                         "{} changed while what its watch reported was read; \
@@ -207,6 +220,7 @@ impl Scanner {
                 }
                 continue;
             };
+            self.encrypted.read(&unit, &mut delta);
             unsettled.extend(unsettled_by(&delta, &unit, &self.units));
             commit_delta(
                 &self.shared,
@@ -231,6 +245,7 @@ impl Scanner {
                 Plan::add(scan, more);
             }
             self.follow_mounts(journals, scan);
+            self.follow_locks(scan);
             self.watches.verify();
         }
         let mut changed = Changed::default();

@@ -21,7 +21,7 @@ die() {
 [ "$(id -u)" -eq 0 ] || die 'it needs root'
 [ -d /run/systemd/system ] || die 'it needs systemd'
 build=$(realpath "${2:-$here/../target/debug}")
-for left in "$unit" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} "$home"; do
+for left in "$unit" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} "$home" /etc/fscrypt.conf /.fscrypt; do
   [ ! -e "$left" ] || die "$left is there already"
 done
 unset COMPASS_SOCKET XDG_RUNTIME_DIR
@@ -37,7 +37,7 @@ finish() {
   fi >&2
   systemctl stop compass 2>/dev/null || true
   unmount_disk
-  rm -rf "$unit" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} "$work"
+  rm -rf "$unit" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} /etc/fscrypt.conf /.fscrypt "$work"
   systemctl daemon-reload
   for account in "$member" "$stranger"; do userdel -r "$account" 2>/dev/null || true; done
   groupdel compass 2>/dev/null || true
@@ -88,7 +88,7 @@ property() {
 make_disk() {
   rm -f "$work/disk.img"
   truncate -s "$2M" "$work/disk.img"
-  "mkfs.$1" -q "$work/disk.img"
+  "mkfs.$1" -q "${@:3}" "$work/disk.img"
   loop=$(losetup --find --show "$work/disk.img")
   dmsetup create "$disk" --table "0 $(($2 * 2048)) linear $loop 0"
   dmsetup mknodes "$disk"
@@ -183,6 +183,55 @@ if ! grep -q ' / is followed folder by folder' /var/lib/compass/logs/service.log
 fi
 /usr/local/bin/compass index rebuild >/dev/null
 
+# A folder encrypted while the service runs, locked and unlocked as at a logout and a login.
+make_disk ext4 64 -O encrypt
+mount "/dev/mapper/$disk" "$home/point"
+vault="$home/point/vault" key="$work/key"
+head -c 32 /dev/urandom >"$key"
+fscrypt setup --quiet </dev/null
+[ -d "$home/point/.fscrypt" ] || fscrypt setup --quiet "$home/point" </dev/null
+unlock() { fscrypt unlock "$vault" --quiet --key="$key"; }
+only_the_vault() {
+  expect "$member" 0 "$vault" vault --kind dir --under "$home/point"
+  expect "$member" 1 '' --kind any --path "$vault/*"
+}
+mkdir "$vault"
+only_the_vault
+fscrypt encrypt "$vault" --quiet --source=raw_key --name=compass --key="$key"
+touch "$vault/compass-diary.txt"
+mkdir "$vault/papers"
+touch "$vault/papers/compass-letter.txt"
+expect "$member" 0 "$vault/compass-diary.txt" compass-diary.txt
+expect "$member" 0 "$vault/papers/compass-letter.txt" compass-letter.txt
+fscrypt lock "$vault"
+only_the_vault
+# Told under the encoded names, before the marker.
+chmod 700 "$vault"/*
+touch "$home/point/compass-marker.txt"
+expect "$member" 0 "$home/point/compass-marker.txt" compass-marker.txt
+only_the_vault
+unlock
+expect "$member" 0 "$vault/compass-diary.txt" compass-diary.txt
+expect "$member" 0 "$vault/papers/compass-letter.txt" compass-letter.txt
+touch "$vault/papers/compass-reply.txt"
+expect "$member" 0 "$vault/papers/compass-reply.txt" compass-reply.txt
+# With a file open it is locked only in part, and lists some names as they are and some encoded.
+exec 9<"$vault/papers/compass-letter.txt"
+fscrypt lock "$vault" && fail 'a folder in use was locked completely'
+only_the_vault
+exec 9<&-
+fscrypt lock "$vault" || fail 'the service keeps the folder from being locked'
+umount "$home/point" && mount "/dev/mapper/$disk" "$home/point"
+touch "$home/point/compass-remounted.txt"
+expect "$member" 0 "$home/point/compass-remounted.txt" compass-remounted.txt
+only_the_vault
+unlock
+expect "$member" 0 "$vault/papers/compass-letter.txt" compass-letter.txt
+grep -q '1 encrypted folders are locked' /var/lib/compass/logs/service.log || fail 'the log does not tell of the locked folder'
+umount "$home/point" || fail 'the service keeps the disk busy'
+unmount_disk
+expect "$member" 1 '' compass-letter.txt
+
 # One btrfs volume with two subvolumes mounted, as distributions have it, and its top not.
 make_disk btrfs 256
 top="$work/top" system="$home/point" people="$home/point/people"
@@ -246,4 +295,4 @@ systemctl stop compass
 [ "$(property Result)" = success ] || fail "the service ended with $(property Result)"
 grep -q 'stopped$' /var/lib/compass/logs/service.log || fail 'the service was killed, not stopped'
 
-echo 'PASS: missing group, invalid configuration, who may search and rebuild, one volume, closed folders, changes, a disk mounted, mounted again and unmounted, crash and restart, a disk unmounted that was there at the start, btrfs subvolumes and snapshots, stop'
+echo 'PASS: missing group, invalid configuration, who may search and rebuild, one volume, closed folders, changes, a disk mounted, mounted again and unmounted, crash and restart, a disk unmounted that was there at the start, an encrypted folder locked and unlocked, btrfs subvolumes and snapshots, stop'

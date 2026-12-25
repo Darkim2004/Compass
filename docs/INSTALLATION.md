@@ -362,8 +362,18 @@ On a disk followed whole, these are noticed only at the next start or after
   this one shares, and goes on writing after this one has restarted;
 - before Linux 6.5, the size and date of files written inside containers, which leaving
   out their storage as above avoids;
-- the names in an encrypted home (fscrypt) unlocked after the service started;
 - the size and date of a file that has several hard links, under its other names.
+
+**Encrypted folders.** The files of a home or another folder encrypted with `fscrypt`
+are found within seconds of unlocking it, as at a login, and no longer found within
+seconds of locking it. The folder itself is always found.
+
+- A host started in a terminal watches folders one by one, so `fscrypt lock` says that
+  files are still open. Compass lets go within seconds, and the lock then completes by
+  itself if no other program has a file open there.
+- A folder with an old version 1 policy (`fscrypt status FOLDER` shows
+  `policy_version:1`) is not followed like this: while it is locked, meaningless names
+  can show in the results.
 
 **To remove it**, with its index, log and configuration:
 

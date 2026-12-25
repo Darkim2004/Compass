@@ -12,6 +12,7 @@ use std::sync::{Mutex, RwLock};
 
 #[cfg(windows)]
 mod drives;
+mod encrypted;
 mod journals;
 mod links;
 #[cfg(not(windows))]
@@ -95,6 +96,7 @@ fn watched_scanner(
         waiting_arrivals: Vec::new(),
         staged: BTreeMap::new(),
         caught_up: BTreeSet::new(),
+        encrypted: EncryptedFolders::default(),
     };
     (scanner, shared)
 }

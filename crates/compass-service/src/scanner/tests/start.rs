@@ -737,6 +737,7 @@ fn live_a_failed_journal_keeps_what_the_others_committed() {
         waiting_arrivals: Vec::new(),
         staged: BTreeMap::new(),
         caught_up: BTreeSet::new(),
+        encrypted: EncryptedFolders::default(),
     };
     let mut journals = vec![lost, journal];
     let (more, mut failures) = scanner

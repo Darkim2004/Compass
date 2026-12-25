@@ -26,6 +26,7 @@ pub(crate) use server::Listener;
 pub(crate) use service_manager::run_service;
 pub(crate) use watcher::{TreeWatcher, WatchLimits};
 
+use compass_windows::FolderKey;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,12 @@ const PIPE_NAME: &str = r"\\.\pipe\Compass.Index.v1";
 
 pub(crate) fn left_out_below(_: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(Vec::new())
+}
+pub(crate) fn is_encrypted(_: &Path) -> bool {
+    false
+}
+pub(crate) fn is_unlocked(_: &Path, _: &FolderKey) -> Option<bool> {
+    None
 }
 
 #[derive(Default)]

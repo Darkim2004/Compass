@@ -122,8 +122,6 @@ Nothing repairs these until the next change in the same place, or the next start
 - Before Linux 6.5, what is written through overlayfs, as inside a Docker container: a new
   file is told, but not the writes to it, so its size and time can be wrong. The kernel
   raises no event for them at all.
-- The names in an encrypted folder (fscrypt) that is unlocked after it was scanned
-  (issue #270).
 - The size and time of a file's other hard links: only the name written through is
   told (issue #227).
 - A write through a memory map or `libaio` is told only when the file is closed.

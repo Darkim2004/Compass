@@ -154,6 +154,12 @@ replay.
   overflow has it walked, a mark that went with its disk ends the watch, and an
   event that cannot be read is an error. On btrfs the mark is on the top of the volume,
   opened by handle; the unit never gets a call that mounts, `open_tree` included.
+- Encrypted folders on Linux ([encryption](docs/architecture/compass-service/encryption.md), issue
+  #270): what is in a locked fscrypt folder is not indexed, since its names are encoded, the
+  folder itself is, and when it is locked again its files leave the index within seconds (user
+  decision 2026-12-25). No event tells of either: the 5 s round asks for the keys. "Partly removed"
+  is locked, events below a locked folder are dropped, and a locked folder gets no inotify watch,
+  which would keep the kernel from locking it.
 - btrfs snapshots ([mounts](docs/architecture/compass-service/mounts.md#btrfs-snapshots),
   user decision 2026-12-22): what is mounted or listed is indexed, a snapshot too; a
   snapshot below a root and not mounted is left out; an ordinary subvolume is indexed.

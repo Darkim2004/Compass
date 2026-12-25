@@ -5,7 +5,7 @@ use crate::units::{own_exclusions, Unit};
 use crate::watch::{Changed, Report};
 use anyhow::{bail, ensure, Context, Result};
 use compass_core::native;
-use compass_windows::{is_excluded, subfolders, HeldRoot};
+use compass_windows::{is_excluded, is_locked, subfolders, HeldRoot};
 use rustix::fs::inotify::{
     add_watch, init, remove_watch, CreateFlags, ReadFlags, Reader, WatchFlags,
 };
@@ -205,6 +205,10 @@ impl Tree {
     fn enter(&mut self, ground: &Ground, folder: &Path) -> Result<Vec<PathBuf>> {
         let unread = || format!("read {}", folder.display());
         let handle = ground.held.open_folder(folder).with_context(unread)?;
+        // A watch on it would keep it from being locked completely.
+        if is_locked(&handle) {
+            return Ok(Vec::new());
+        }
         #[cfg(test)]
         self.run_hook(Step::Opened, folder);
         // Before the listing: a folder made between the two is then an event.

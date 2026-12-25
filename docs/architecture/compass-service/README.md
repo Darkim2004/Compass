@@ -62,6 +62,7 @@ stubs, and what the service itself keeps per system through
 | `Pin` | a handle on a watched root and its final path (`removal.rs`) | the root's device and inode (`pin.rs`) |
 | `final_path` | where a root really is, for journal creation | unknown |
 | `left_out_below` | none: a mounted folder below a root is walked | what is mounted below a root and the btrfs snapshots there, or an error ([mounts](mounts.md#mounts-below-a-root)) |
+| `is_encrypted`, `is_unlocked` | no and unknown: nothing is encrypted that way | what the kernel says of a folder and of its key ([encrypted folders](encryption.md)) |
 | `Mounts` | empty: drives are followed by letter (`drives.rs`) | the mount table: the disks to index, and what changed ([mounts](mounts.md)) |
 | `google_drives` | which drives are Google Drive's own, for a client (`known_drives.rs`) | none |
 
@@ -261,6 +262,7 @@ history failures).
 - [Drives and watched roots](drives.md): `drives.rs`, `parked.rs`, `watch.rs`, `root_cell.rs`; `watcher.rs`, `removal.rs` of `windows/`.
 - [Following a whole disk on Linux](fanotify.md): `fanotify.rs`, `watcher.rs` of `linux/`.
 - [Watching a tree on Linux](inotify.md): `inotify.rs`, `budget.rs`, `pin.rs` of `linux/`.
+- [Encrypted folders on Linux](encryption.md): `scanner/encrypted.rs`.
 - [Disks and mounts on Linux](mounts.md): `mounts.rs`, `disks.rs` of `linux/`, `scanner/mounts.rs`.
 
 Back to the overview: [ARCHITECTURE.md](../../ARCHITECTURE.md)

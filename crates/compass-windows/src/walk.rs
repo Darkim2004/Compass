@@ -10,7 +10,7 @@ use compass_core::{path_identity_key, Condition, Entry};
 #[cfg(not(windows))]
 use linux::walk_from;
 #[cfg(not(windows))]
-pub use linux::{subfolders, HeldRoot};
+pub use linux::{is_encrypted, is_locked, is_unlocked, subfolders, HeldRoot};
 #[cfg(windows)]
 use windows::walk_from;
 
@@ -24,7 +24,18 @@ pub struct ScanResult {
     pub warnings: Vec<Condition>,
     pub cancelled: bool,
     pub start_refused: bool,
+    pub encrypted: Vec<EncryptedFolder>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncryptedFolder {
+    pub path: PathBuf,
+    pub key: FolderKey,
+    pub unlocked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FolderKey(pub [u8; 16]);
 
 pub fn scan(roots: &[PathBuf], exclusions: &[PathBuf]) -> Result<ScanResult> {
     scan_with_cancel(roots, exclusions, &AtomicBool::new(false))

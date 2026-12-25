@@ -118,7 +118,10 @@ The scan every 15 minutes repairs these:
 - A folder uncovered by an unmount is read at once ([mounts](mounts.md)), but
   watched only if its watch was there before.
 
-And three that it does not:
+A folder that is [encrypted and locked](encryption.md) is not watched until it is
+unlocked.
+
+And three that it does not repair:
 
 - Paths longer than 4,096 bytes cannot be opened, so what they lead to is neither
   watched nor listed.

@@ -1,7 +1,7 @@
 use super::scope::{identity, path_eq, path_is_under, remove_key_subtree, Scope};
 use compass_core::condition::code;
 use compass_core::{path_identity_key, Condition, Entry, VolumeId};
-use compass_windows::{unreadable, verbatim, ScanResult};
+use compass_windows::{unreadable, verbatim, EncryptedFolder, ScanResult};
 use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -14,6 +14,7 @@ pub(super) struct Delta {
     rebound: Vec<String>,
     upserts: BTreeMap<String, Entry>,
     path_issues: BTreeMap<String, Condition>,
+    pub(super) encrypted: Vec<EncryptedFolder>,
 }
 
 pub(super) struct DeltaParts {
@@ -70,6 +71,14 @@ impl Delta {
 
     pub(super) fn removed(&self) -> Covered {
         Covered::by(&self.removals)
+    }
+
+    pub(super) fn read_again(&self) -> Covered {
+        let mut again = self.removed();
+        for path in &self.rescanned {
+            again.add(Path::new(path));
+        }
+        again
     }
 
     pub(super) fn rebound(&self) -> Covered {
@@ -210,6 +219,11 @@ fn take_walk(path: &Path, result: ScanResult, replace: bool, scope: &Scope, delt
     if replace || (!scope.is_root(path) && result.entries.iter().any(is_leaf)) {
         delta.remove(path);
     }
+    // The index may still hold what was read of them before they were locked.
+    for folder in result.encrypted.iter().filter(|folder| !folder.unlocked) {
+        delta.remove(&folder.path);
+    }
+    delta.encrypted.extend(result.encrypted);
     delta.rescanned(path);
     for entry in result.entries {
         delta.upsert(entry);
