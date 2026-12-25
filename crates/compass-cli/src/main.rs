@@ -2,9 +2,9 @@ use anyhow::{bail, Result};
 use chrono::NaiveDate;
 use clap::Parser;
 use compass_core::input::{self, Extensions, Kind};
-use compass_core::{Condition, Response, SearchRequest};
+use compass_core::{native, Condition, Entry, Response, SearchRequest};
 use compass_service::{Reply, Request};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 
 mod update_check;
@@ -109,21 +109,19 @@ fn main() {
     match run() {
         Ok(code) => std::process::exit(code),
         Err(e) => {
-            eprintln!("compass: {e:#}");
+            eprintln!("compass: {}", native::shown(&format!("{e:#}")));
             std::process::exit(2);
         }
     }
 }
 
 fn run() -> Result<i32> {
-    let mut raw: Vec<_> = std::env::args_os().collect();
-    match raw.get(1).and_then(|s| s.to_str()) {
+    let mut raw: Vec<String> = std::env::args_os()
+        .map(|argument| native::typed(&argument).into_owned())
+        .collect();
+    match raw.get(1).map(String::as_str) {
         Some("service") => {
-            let args: Vec<String> = raw[2..]
-                .iter()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect();
-            let command = compass_service::parse_service_command(&args)?;
+            let command = compass_service::parse_service_command(&raw[2..])?;
             for message in compass_service::manage_service(command)? {
                 println!("{message}");
             }
@@ -163,13 +161,17 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let args = Args::parse_from(raw);
-    let (json, print0) = (args.json, args.print0);
+    let format = match (args.json, args.print0) {
+        (true, _) => Format::Json,
+        // A Windows console refuses what is not UTF-8.
+        (_, true) => Format::Print0 {
+            exact: !io::stdout().is_terminal(),
+        },
+        _ => Format::Lines,
+    };
     let home = std::env::home_dir();
-    let search = search_request(
-        args,
-        chrono::Local::now().date_naive(),
-        home.as_deref().and_then(|home| home.to_str()),
-    )?;
+    let home = home.as_deref().map(|home| native::text(home.as_os_str()));
+    let search = search_request(args, chrono::Local::now().date_naive(), home.as_deref())?;
     let response = match search.request {
         Some(request) => match compass_service::request(Request::Search(Box::new(request)))? {
             Reply::Search(mut response) => {
@@ -183,7 +185,7 @@ fn run() -> Result<i32> {
     };
     let response = with_note(response, search.note);
     let mut stdout = io::BufWriter::new(io::stdout().lock());
-    if let Err(e) = write_results(&mut stdout, &response, json, print0) {
+    if let Err(e) = write_results(&mut stdout, &response, format) {
         if e.kind() != io::ErrorKind::BrokenPipe {
             return Err(e.into());
         }
@@ -210,7 +212,7 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
             let path = input::expand_home(&path, home)?;
             Some(
                 absolute_folder(&path)
-                    .map(|absolute| absolute.to_string_lossy().into_owned())
+                    .map(|absolute| native::text(absolute.as_os_str()).into_owned())
                     .unwrap_or(path),
             )
         }
@@ -251,8 +253,8 @@ fn search_request(args: Args, today: NaiveDate, home: Option<&str>) -> Result<Se
 }
 
 fn absolute_folder(typed: &str) -> io::Result<PathBuf> {
-    let read = std::path::absolute(typed)?;
-    let path = Path::new(typed);
+    let path = native::path(Path::new(typed));
+    let read = std::path::absolute(&path)?;
     let is_misread = |part| match part {
         Component::Normal(name) => name.to_string_lossy().ends_with(['.', ' ']),
         Component::ParentDir => true,
@@ -323,30 +325,35 @@ fn parse_kind(value: &str) -> Result<Kind, String> {
     input::parse_kind(value).map_err(|error| error.to_string())
 }
 
-fn write_results(
-    out: &mut impl Write,
-    response: &Response,
-    json: bool,
-    print0: bool,
-) -> io::Result<()> {
-    if json {
+#[derive(Clone, Copy)]
+enum Format {
+    Lines,
+    Print0 { exact: bool },
+    Json,
+}
+
+fn write_results(out: &mut impl Write, response: &Response, format: Format) -> io::Result<()> {
+    if matches!(format, Format::Json) {
         serde_json::to_writer(&mut *out, response)?;
         writeln!(out)?;
-    } else {
-        for entry in &response.entries {
-            if print0 {
-                write!(out, "{}\0", entry.path)?;
-            } else {
-                writeln!(
-                    out,
-                    "{}",
-                    entry
-                        .path
-                        .replace('\n', "\\n")
-                        .replace('\r', "\\r")
-                        .replace('\x1b', "\\x1b")
-                )?;
+        return out.flush();
+    }
+    for Entry { path, .. } in &response.entries {
+        match format {
+            Format::Print0 { exact: true } => {
+                let native = native::path(Path::new(path));
+                out.write_all(native.as_os_str().as_encoded_bytes())?;
+                out.write_all(b"\0")?;
             }
+            Format::Print0 { exact: false } => write!(out, "{}\0", native::shown(path))?,
+            _ => writeln!(
+                out,
+                "{}",
+                native::shown(path)
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r")
+                    .replace('\x1b', "\\x1b")
+            )?,
         }
     }
     out.flush()
@@ -354,7 +361,7 @@ fn write_results(
 
 fn write_warnings(err: &mut impl Write, response: &Response) -> io::Result<()> {
     for warning in &response.warnings {
-        writeln!(err, "compass: {warning}")?;
+        writeln!(err, "compass: {}", native::shown(warning))?;
     }
     Ok(())
 }

@@ -1,5 +1,6 @@
 use crate::search::APPS_FOLDER;
 use anyhow::{anyhow, bail, Result};
+use compass_core::native;
 use std::io;
 use std::marker::PhantomData;
 use std::path::Path;
@@ -35,7 +36,7 @@ pub fn open(path: &str) -> Result<()> {
     if is_app(path) {
         return open_app(path);
     }
-    let context = format!("Cannot open {path}");
+    let context = format!("Cannot open {}", native::shown(path));
     let item = full_path(path, &context)?;
     ensure_usable(path, &context)?;
     let directory = working_directory(path).map(|folder| wide(&folder.to_string_lossy()));
@@ -136,7 +137,7 @@ pub fn open_item(name: &str, item: &[u8]) -> Result<()> {
 }
 
 pub fn reveal(path: &str) -> Result<()> {
-    let context = format!("Cannot show {path} in its folder");
+    let context = format!("Cannot show {} in its folder", native::shown(path));
     let item = full_path(path, &context)?;
     ensure_usable(path, &context)?;
     let _apartment = Apartment::enter().map_err(|error| because(&context, &error))?;
@@ -149,7 +150,7 @@ pub fn reveal(path: &str) -> Result<()> {
 }
 
 pub(crate) fn drag_item(path: &str) -> Result<ItemList> {
-    let context = format!("Cannot drag {path}");
+    let context = format!("Cannot drag {}", native::shown(path));
     let item = full_path(path, &context)?;
     ensure_usable(path, &context)?;
     let _apartment = Apartment::enter().map_err(|error| because(&context, &error))?;
@@ -157,7 +158,7 @@ pub(crate) fn drag_item(path: &str) -> Result<ItemList> {
 }
 
 pub fn copy_text(text: &str) -> Result<()> {
-    let context = format!("Cannot copy {text} to the clipboard");
+    let context = format!("Cannot copy {} to the clipboard", native::shown(text));
     let Some(wide_text) = clipboard_text(text) else {
         bail!("{context}: it contains a NUL character.");
     };
@@ -390,9 +391,10 @@ fn is_misread(path: &str) -> bool {
             let Some(name) = item.file_name().map(|name| name.to_string_lossy()) else {
                 return false;
             };
-            let twin = || item.with_file_name(name.trim_end_matches(['.', ' ']));
+            let twin = item.with_file_name(name.trim_end_matches(['.', ' ']));
             name.ends_with('.')
-                || (name.ends_with(' ') && (item == path || twin().try_exists().unwrap_or(true)))
+                || (name.ends_with(' ')
+                    && (item == path || native::path(&twin).try_exists().unwrap_or(true)))
         })
 }
 
@@ -403,7 +405,7 @@ fn ensure_usable(path: &str, context: &str) -> Result<()> {
              or a space or is reserved."
         );
     }
-    match std::fs::symlink_metadata(path) {
+    match std::fs::symlink_metadata(native::path(Path::new(path))) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             bail!("{context}: it no longer exists.")
         }
@@ -420,7 +422,9 @@ fn clipboard_text(text: &str) -> Option<Vec<u16>> {
 }
 
 fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
+    let mut units = native::units(text);
+    units.push(0);
+    units
 }
 
 fn because(context: &str, error: &Error) -> anyhow::Error {

@@ -1,6 +1,9 @@
 use super::*;
 use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
+// The text of a name with an unpaired surrogate.
+const ODD: &str = "odd\u{10f000}";
+
 fn missing() -> String {
     std::env::temp_dir()
         .join(format!(
@@ -28,9 +31,21 @@ fn a_path_windows_may_take_for_another_is_refused() {
     let folder = std::env::temp_dir().join(format!("compass-twins-test-{}", std::process::id()));
     let folder = folder.to_str().unwrap();
     let exact = format!("\\\\?\\{folder}");
-    for name in ["dotted.", "dotted", "spaced ", "spaced", "alone "] {
-        std::fs::create_dir_all(format!("{exact}\\{name}")).unwrap();
-        std::fs::write(format!("{exact}\\{name}\\a.txt"), "x").unwrap();
+    let (odd_spaced, odd_alone) = (format!("{ODD}spaced "), format!("{ODD}alone "));
+    let odd_twin = odd_spaced.trim_end();
+    for name in [
+        "dotted.",
+        "dotted",
+        "spaced ",
+        "spaced",
+        "alone ",
+        &odd_spaced,
+        odd_twin,
+        &odd_alone,
+    ] {
+        let made = native::path(Path::new(&format!("{exact}\\{name}"))).into_owned();
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join("a.txt"), "x").unwrap();
     }
     for name in ["twin.txt.", "twin.txt", "nul"] {
         std::fs::write(format!("{exact}\\{name}"), "x").unwrap();
@@ -47,11 +62,13 @@ fn a_path_windows_may_take_for_another_is_refused() {
         format!("{folder}\\alone "),
         format!("{exact}\\alone "),
         format!("{folder}\\spaced \\a.txt"),
+        format!("{folder}\\{odd_spaced}\\a.txt"),
         format!("{folder}\\nul"),
     ]
     .map(drag);
     let accepted = [
         format!("{folder}\\twin.txt"),
+        format!("{folder}\\{odd_alone}\\a.txt"),
         format!("{folder}\\dotted\\a.txt"),
         format!("{folder}\\alone \\a.txt"),
     ]
@@ -59,8 +76,9 @@ fn a_path_windows_may_take_for_another_is_refused() {
     std::fs::remove_dir_all(&exact).unwrap();
     for (path, error) in refused {
         let expected = format!(
-            "Cannot drag {path}: Windows may take this path for another, as a name in it \
-             ends in a dot or a space or is reserved."
+            "Cannot drag {}: Windows may take this path for another, as a name in it \
+             ends in a dot or a space or is reserved.",
+            native::shown(&path)
         );
         assert_eq!(error, Some(expected));
     }
@@ -138,6 +156,28 @@ fn clipboard_text_is_the_plain_path_with_a_terminator() {
         "C:\\caf\u{e9} \"x\"\\a.txt"
     );
     assert_eq!(clipboard_text("a\0b"), None);
+}
+
+#[test]
+fn the_shell_finds_a_name_that_is_not_unicode_and_errors_show_it_readable() {
+    let folder = std::env::temp_dir().join(format!("compass-odd-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = format!("{}\\{ODD}.txt", folder.to_str().unwrap());
+    let refused = drag_item(&path).err().map(|error| error.to_string());
+    std::fs::write(native::path(Path::new(&path)), "x").unwrap();
+    let found = drag_item(&path)
+        .map(drop)
+        .map_err(|error| error.to_string());
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(found, Ok(()));
+    assert_eq!(
+        refused,
+        Some(format!(
+            "Cannot drag {}: it no longer exists.",
+            path.replace(ODD, "odd\u{fffd}")
+        ))
+    );
+    assert_eq!(wide(ODD), [111, 100, 100, 0xD800, 0]);
 }
 
 #[test]

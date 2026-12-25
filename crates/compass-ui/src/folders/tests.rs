@@ -44,6 +44,20 @@ fn only_folders_are_listed_sorted_without_regard_to_case() {
     assert_eq!(folders.subfolders(&with_separator, LONG).unwrap(), expected);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_folder_that_is_not_unicode_is_listed_and_completed() {
+    let temp = Temp::new();
+    let odd = format!("{}\\odd\u{10f000}", temp.path());
+    std::fs::create_dir_all(native::path(Path::new(&odd)).join("inside")).unwrap();
+    let folders = Folders::start().unwrap();
+    assert_eq!(
+        folders.subfolders(temp.path(), LONG).unwrap(),
+        ["odd\u{10f000}"]
+    );
+    assert_eq!(folders.subfolders(&odd, LONG).unwrap(), ["inside"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_to_a_folder_is_a_folder_and_a_link_to_a_file_is_not() {

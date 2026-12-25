@@ -1,4 +1,6 @@
+use compass_core::native;
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -138,7 +140,7 @@ fn folder_path(parent: &str) -> String {
 }
 
 fn list_subfolders(parent: &str) -> Listing {
-    let mut names: Vec<String> = std::fs::read_dir(parent)
+    let mut names: Vec<String> = std::fs::read_dir(native::path(Path::new(parent)))
         .ok()?
         .filter_map(Result::ok)
         .filter(|entry| match entry.file_type() {
@@ -148,7 +150,7 @@ fn list_subfolders(parent: &str) -> Listing {
             }
             _ => false,
         })
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .map(|entry| native::text(&entry.file_name()).into_owned())
         .collect();
     names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
     names.truncate(MAX_NAMES);

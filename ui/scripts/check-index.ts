@@ -317,6 +317,7 @@ check('amber marks only what cannot be read', () => {
 check('names, notes and numbers', () => {
   assert.equal(volumeName('C:\\', NAMES), 'Windows (C:)')
   assert.equal(volumeName('D:\\', NAMES), 'D:\\')
+  assert.equal(volumeName('D:\\odd\u{10F000}', NAMES), 'D:\\odd\uFFFD')
   assert.equal(volumeName('\\\\server\\share', NAMES), '\\\\server\\share')
   assert.equal(formatCount(1835055), '1,835,055')
   assert.equal(volumeNote(volume('C:\\')), '1,000')

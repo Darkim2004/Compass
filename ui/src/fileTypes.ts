@@ -1,3 +1,4 @@
+import { shown } from './paths.ts'
 import type { Entry } from './types'
 
 export const CATEGORY_EXTENSIONS: Record<string, readonly string[]> = {
@@ -55,9 +56,10 @@ export function typeLabel(entry: Named & { path: string }): string {
 }
 
 export function displayName(entry: Named): string {
-  if (entry.is_dir || entry.app === true || entry.setting !== undefined) return entry.name
-  const dot = entry.name.lastIndexOf('.')
+  const name = shown(entry.name)
+  if (entry.is_dir || entry.app === true || entry.setting !== undefined) return name
+  const dot = name.lastIndexOf('.')
   // A leading dot starts the name, not an extension (`.lnk` stays).
-  if (dot <= 0) return entry.name
-  return HIDDEN_EXTENSIONS.includes(entry.name.slice(dot + 1).toLowerCase()) ? entry.name.slice(0, dot) : entry.name
+  if (dot <= 0) return name
+  return HIDDEN_EXTENSIONS.includes(name.slice(dot + 1).toLowerCase()) ? name.slice(0, dot) : name
 }
