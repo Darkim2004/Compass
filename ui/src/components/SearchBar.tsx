@@ -4,6 +4,7 @@ import { ChipPopover, splitChip } from './ChipPopover'
 import type { HiddenChip } from './ChipPopover'
 import { LogoPlace } from './Logo'
 import { keyPress, modified } from '../keyPress'
+import { shown } from '../paths'
 import { matchKey } from '../settings'
 import type { WindowKeys } from '../types'
 
@@ -86,7 +87,7 @@ function inputHint(
   answer: string | null,
 ): string {
   const parts: string[] = []
-  if (chips.length > 0) parts.push(`Filters: ${chips.join(', ')}.`)
+  if (chips.length > 0) parts.push(`Filters: ${chips.map(shown).join(', ')}.`)
   if (hidden > 0) parts.push(`${hidden} more are listed under +${hidden}.`)
   if (chips.length > 0) parts.push('Left arrow at the start moves to the filters.')
   if (answer !== null) parts.push(`Tab puts ${answer} in the box.`)
@@ -106,7 +107,7 @@ function Chip({ chip, index, onRemove }: { chip: string; index: number; onRemove
         type="button"
         tabIndex={-1}
         data-chip={index}
-        aria-label={`Remove ${chip}`}
+        aria-label={`Remove ${shown(chip)}`}
         onMouseDown={(event) => event.preventDefault()}
         onClick={onRemove}
         className="squircle grid size-5 place-items-center text-faint [--r:5px] hover:bg-selection hover:text-text focus-visible:text-text focus-visible:outline-none"

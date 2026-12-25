@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{ensure, Result};
 use compass_core::condition::code;
-use compass_core::{native, path_identity_key, Condition, Entry};
+use compass_core::{path_identity_key, Condition, Entry};
 
 #[cfg(not(windows))]
 use linux::walk_from;
@@ -174,7 +174,7 @@ pub fn lexical_absolute(path: &Path) -> PathBuf {
         path.to_path_buf()
     } else {
         std::env::current_dir()
-            .map(|cwd| native::text_path(&cwd).join(path))
+            .map(|cwd| cwd.join(path))
             .unwrap_or_else(|_| path.to_path_buf())
     };
     let mut normalized = PathBuf::new();

@@ -409,8 +409,9 @@ them are in [ARCHITECTURE.md §5.1](ARCHITECTURE.md#51-conditions).
 ### Names that are not Unicode
 
 Linux takes any bytes for a name, such as one in Latin-1 from an old archive, and Windows any
-16-bit units. Such a file is found by the rest of its name, or by the whole name, where
-the character that cannot be shown counts as a typo.
+16-bit units. Each character that cannot be shown counts as a typo: `café` finds a `café.txt` in
+Latin-1. A name with several of them is found by a part without any, or with `*`:
+`'r*f*r*'` for `référé.txt`.
 
 | Output | Such a character |
 | --- | --- |

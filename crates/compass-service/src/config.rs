@@ -76,8 +76,7 @@ fn own_dir(
     variable: impl Fn(&str) -> Option<OsString>,
 ) -> Result<PathBuf> {
     if let Some(chosen) = variable(CHOSEN_DIRECTORY) {
-        let chosen = absolute(native::text_path(Path::new(&chosen)));
-        return Ok(native::path(&chosen).into_owned());
+        return Ok(absolute(chosen.into()));
     }
     user_folder(folder, home.as_deref(), variable)
         .map(|folder| folder.join("compass"))
@@ -168,8 +167,8 @@ fn load_config(dir: &Path, foreground: bool) -> Result<ServiceConfig> {
                 .extend(split_paths(&native::typed(&exclusions)));
         }
     }
-    // The system may have put the current folder before it, which need not be Unicode.
-    let indexed = |path| PathBuf::from(native::typed(absolute(path).as_os_str()).into_owned());
+    // Native in between: the system may put the current folder before it.
+    let indexed = |path: PathBuf| native::text_path(&absolute(native::path(&path).into_owned()));
     config.roots = config.roots.into_iter().map(indexed).collect();
     config.exclusions = config.exclusions.into_iter().map(indexed).collect();
     Ok(config)

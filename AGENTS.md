@@ -109,7 +109,8 @@ replay.
   inside Compass every indexed path and name is *text*, exact and reversible. What the
   system gives becomes text at that call (`compass_core::native`), what it takes is made
   native in that call (`verbatim`, `native::path`), and the result is never kept. Compass's own
-  files stay native. People see U+FFFD (`native::shown`, `shown` in `ui/src/paths.ts`).
+  files stay native. People see U+FFFD (`native::shown`, `shown` in `ui/src/paths.ts`), in
+  the CLI's plain output too; `--json` keeps the text (user decisions 2026-12-25).
 - Where a moved directory came from comes from the rename's old-name record,
   never from its ID. USN timestamps are never file times, and an indexed
   entry's attributes come from the same read as its size and times, never
