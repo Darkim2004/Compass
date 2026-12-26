@@ -95,7 +95,7 @@ test('packaging builds the setup', () => {
 })
 
 test('what goes into the Linux packages builds and installs them', () => {
-  for (const path of ['packaging/linux/nfpm.yaml', 'packaging/linux/postinstall.sh', 'scripts/build-packages.sh', 'scripts/package-test.sh']) {
+  for (const path of ['packaging/linux/nfpm.yaml', 'packaging/linux/postinstall.sh', 'scripts/build-packages.sh', 'scripts/package-test.sh', 'scripts/package-launcher-test.sh']) {
     assert.deepEqual(select(path), expect({ packages: true }), path)
   }
   for (const path of ['packaging/linux/compass.service', 'packaging/linux/compass.sysusers']) {

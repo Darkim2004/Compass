@@ -146,7 +146,8 @@ version=$(compass --version)
 
 output=$(run "${remove[@]}" compass) || fail "the last removal: $output"
 output=$(delete_all 2>&1) || fail "deleting what is left: $output"
-for left in /etc/compass /var/lib/compass /run/compass /usr/bin/compass /usr/bin/compass-service /usr/share/doc/compass \
+for left in /etc/compass /var/lib/compass /run/compass /usr/bin/compass /usr/bin/compass-service /usr/bin/compass-ui /usr/share/doc/compass \
+  /usr/share/applications/dev.compass.launcher.desktop /usr/share/dbus-1/services/dev.compass.launcher.service \
   /usr/lib/systemd/system/compass.service /usr/lib/sysusers.d/compass.conf "$link"; do
   [ ! -e "$left" ] && [ ! -L "$left" ] || fail "$left is left"
 done

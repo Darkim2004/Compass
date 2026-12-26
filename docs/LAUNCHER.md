@@ -1,6 +1,8 @@
 # Compass launcher
 
-`compass-ui` is a graphical launcher (Windows only, built with Tauri). It is a
+`compass-ui` is a graphical launcher, built with Tauri. This guide describes it on
+Windows; [on Linux](#on-linux), from version 1.4.0, it works the same way but for what
+is said there. It is a
 resident, hidden search bar that a global hotkey shows centred on the monitor
 under the cursor, about a fifth down from the top. It searches through the
 Compass service, so the service must be running (installed, or a foreground
@@ -641,3 +643,49 @@ Nothing is installed without you choosing it.
 The launcher's log records each check and its result. For testing an upgrade
 against a feed of test builds, `COMPASS_UPDATE_FEED` names another feed; the
 update it offers must still be signed with the key built into the launcher.
+
+## On Linux
+
+The launcher is in [the package](INSTALLATION.md#linux-packages), and is written for GNOME
+on Wayland and tested there and on KDE Plasma. Start it once from the applications menu,
+**Compass**; from then on it starts when you sign in. The search, the filters, the answers
+and the settings are those of this guide. These are the differences.
+
+**The hotkey** is **Super+Alt+Space** (Super is the Windows key), and who keeps it depends
+on the desktop:
+
+- **GNOME:** Compass adds it to GNOME's own keyboard shortcuts at its first start and says
+  so. Change it in Compass's Settings, where Delete removes it, or in GNOME's.
+- **KDE Plasma 6** asks you at the first start whether Compass may have it. Change it, or
+  give Compass one after refusing, in System Settings, on the page Shortcuts.
+- **Other Wayland desktops, and Plasma 5 on Wayland:** where the desktop gives Compass none, Settings
+  say so. Add a shortcut of your own, in the desktop's settings, that runs
+  `compass-ui --toggle`.
+- **Other desktops on X11:** as on Windows, Compass takes it itself and you change it in
+  Settings.
+
+**There is no tray icon.** To quit, right-click Compass in the applications menu and choose
+**Quit Compass**, or run `compass-ui --quit`. GNOME's shortcut, or one of yours that runs
+`compass-ui --toggle`, starts it again. A hotkey that KDE keeps for Compass, or that Compass
+takes itself on X11, does not: start it from the applications menu.
+
+**Opening.** Enter opens a file with the application your desktop has for its type. Compass
+never runs a program found as a file, only the applications in your menu. Ctrl+Enter shows
+the item in the file manager. In place of Windows settings, the results have the pages of
+GNOME's or KDE's settings.
+
+**Updates.** Compass says that there is a new version, and the button opens its page:
+[install the package](INSTALLATION.md#linux-packages) from there. The launcher that is
+running stays the old one until you quit it or sign in again.
+
+**Files.** The settings are in `~/.config/compass/ui-settings.json`, the log and the history
+in `~/.local/share/compass`.
+
+**Known limits:**
+
+- On Wayland with several monitors the bar opens on the primary one.
+- On GNOME with Wayland, Escape does not cancel a drag: let go over the bar or the top
+  panel instead. A drag there always copies, also with Shift.
+- Quit Compass before you remove the package, or it stays until you sign out. On GNOME its
+  shortcut stays in the settings and then does nothing: delete it in Settings > Keyboard >
+  View and Customize Shortcuts > Custom Shortcuts.

@@ -5,12 +5,12 @@
 <h1 align="center">Compass</h1>
 
 <p align="center">
-  <strong>Fast, open-source file search and app launcher for Windows 11</strong>, from a hotkey or the terminal.
+  <strong>Fast, open-source file search and app launcher for Windows 11 and Linux</strong>, from a hotkey or the terminal.
 </p>
 
 <p align="center">
   <a href="https://github.com/Darkim2004/Compass/actions/workflows/ci.yml"><img src="https://github.com/Darkim2004/Compass/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2011-0078D4" alt="Platform: Windows 11">
+  <img src="https://img.shields.io/badge/platform-Windows%2011%20%7C%20Linux-0078D4" alt="Platform: Windows 11 and Linux">
   <img src="https://img.shields.io/badge/built%20with-Rust-B7410E" alt="Built with Rust">
   <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
 </p>
@@ -26,8 +26,8 @@
 
 [![Compass demo showing launcher search, filters, and PowerShell](docs/assets/compass-demo.webp)](docs/assets/compass-demo.mp4)
 
-Press **Alt+Space**, type a few letters and open the file, folder or app you
-were looking for. Compass keeps its own index of file and folder names and
+Press **Alt+Space** (on Linux **Super+Alt+Space**), type a few letters and open
+the file, folder or app you were looking for. Compass keeps its own index of file and folder names and
 updates it as files change, so it needs neither Windows Search nor another
 search tool.
 
@@ -43,7 +43,7 @@ search tool.
 
 ## Quick start
 
-Compass runs on **Windows 11 x64**.
+On **Windows 11** (x64):
 
 1. Download `Compass_<version>_x64-setup.exe` from the
    [latest release](https://github.com/Darkim2004/Compass/releases/latest)
@@ -56,9 +56,9 @@ Compass starts indexing your fixed drives during setup, and you can search
 during the first scan. To remove it, use Settings > Apps > Installed apps.
 You can also [build the installer from source](docs/INSTALLATION.md#building-from-source).
 
-On **Linux** (x86-64), the index and the `compass` command come as
-[a `.deb` or an `.rpm`](docs/INSTALLATION.md#linux-packages) from version 1.4.0. There
-is no launcher there yet.
+On **Linux** (x86-64), Compass comes as
+[a `.deb` or an `.rpm`](docs/INSTALLATION.md#linux-packages) from version 1.4.0. Its
+shortcut there is **Super+Alt+Space** ([what else differs](docs/LAUNCHER.md#on-linux)).
 
 ## Launcher
 
@@ -93,9 +93,10 @@ Run `compass status` to check the index, and see the
 - **What is indexed?** Names, sizes, dates and attributes, never file
   contents. [You choose](docs/INSTALLATION.md#configuration-and-management)
   which drives and folders.
-- **Who can search?** Any local user can search all indexed names and
-  metadata, including for files they cannot open. Windows still controls who
-  can open each file.
+- **Who can search?** On Windows, any local user can search all indexed names
+  and metadata, including for files they cannot open. On Linux, root and the
+  members of the group `compass` can. The system still controls who can open
+  each file.
 - **What goes online?** The service never uses the network. The launcher
   checks GitHub for updates and downloads the exchange rates; both can be
   turned off in Settings. `compass status` also checks for a new version.
@@ -105,8 +106,9 @@ Run `compass status` to check the index, and see the
 
 ## Current limits
 
-- The launcher runs on Windows 11 x64 only. On Linux there are the service and the
-  command line; [the rest](https://github.com/Darkim2004/Compass/issues/46) is under way.
+- It runs on Windows 11 (x64) and Linux, where the packages and the launcher are for x86-64
+  only. The launcher is made for GNOME on Wayland there; other desktops have
+  [some limits](docs/LAUNCHER.md#on-linux).
 - It searches names, not the text inside files, and has no plugins.
 - Only fixed drives are indexed by default, not network shares or removable
   drives ([details](docs/INSTALLATION.md#configuration-and-management)).

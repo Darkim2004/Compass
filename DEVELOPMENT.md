@@ -75,6 +75,7 @@ scripts/
   service-test.sh       install, check and remove the Linux service (CI runner or container only, §7)
   build-packages.sh     build the .deb and the .rpm (Docker, §7)
   package-test.sh       install, upgrade and remove a package (CI runner or container only, §7)
+  package-launcher-test.sh  run launcher-test.sh on the launcher of a package (container only, §7)
   build-installer.ps1   build the setup program (NSIS) with the three programs
   setup-test.ps1        install, check and uninstall the setup (CI runner or VM only, §6)
   upgrade-test.ps1      upgrade the latest release with the setup (CI runner or VM only, §6)
@@ -145,7 +146,7 @@ rename counting as both of its paths.
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-index.ts`, `check-icons`, `check-artwork` |
 | `launcher-linux` | Ubuntu, Node 24 | `compass-ui` is selected, or the page or `scripts/launcher-test.sh` or its portal changed | with WebKitGTK installed: the page, Clippy and `cargo test` on `compass-ui` with the feature `launcher`, then a debug build and `scripts/launcher-test.sh` |
 | `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
-| `packages` | Ubuntu | the Linux packages changed (`packaging/linux/`, `build-packages.sh`, `package-test.sh`, `packages.yml`, `release.yml`, the root `Cargo.toml` or `Cargo.lock`) | [`packages.yml`](.github/workflows/packages.yml): `scripts/build-packages.sh`, `scripts/package-test.sh` for the `.deb` on the runner and for the `.rpm` in a Fedora container, and the `.rpm` installed in an image |
+| `packages` | Ubuntu | the Linux packages changed (`packaging/linux/`, `build-packages.sh`, `package-test.sh`, `package-launcher-test.sh`, `packages.yml`, `release.yml`, the root `Cargo.toml` or `Cargo.lock`) | [`packages.yml`](.github/workflows/packages.yml): `scripts/build-packages.sh`, `scripts/package-test.sh` for the `.deb` on the runner and for the `.rpm` in a Fedora container, the `.rpm` installed in an image, `scripts/package-launcher-test.sh` in containers of Ubuntu, Debian and Fedora, and the `.rpm` on AlmaLinux 9, where the launcher cannot run |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
 | `ci-gate` | Ubuntu | always | fails when `changes` failed or a selected job failed or was cancelled |
 
@@ -1053,12 +1054,14 @@ with `dmsetup`, `e2fsprogs`, `xfsprogs`, `btrfs-progs` and `fscrypt` in it, on a
 in a container the service would not see disks mounted later otherwise.
 
 `scripts/build-packages.sh` builds the `.deb` and the `.rpm` in `target/packages`, with
-Docker: in an image of Debian 11, whose glibc is the oldest supported, and with a pinned nfpm.
+Docker: in an image of Debian 11, whose glibc is the oldest supported, the launcher in one of
+Ubuntu 22.04, the oldest with WebKitGTK 4.1, and with a pinned nfpm.
 `scripts/package-test.sh --disposable` then installs the one for the system it runs on as an
 account with `sudo`, removes it, installs it again, upgrades it and purges it. The older version it
 upgrades from, `0.0.1`, holds the same programs: it tries the order of the scripts, not an
 older Compass. Like `service-test.sh` it changes the computer, so use a container that starts
-systemd, with `sudo` in it. A container of Debian forbids services to start: delete its
+systemd, with `sudo` in it. `scripts/package-launcher-test.sh`, in a container without systemd,
+installs the package with what it recommends and runs `launcher-test.sh` on its launcher. A container of Debian forbids services to start: delete its
 `/usr/sbin/policy-rc.d` first. No container shows SELinux: after a change to the unit or to
 where files go, try the `.rpm` on a machine with Fedora too.
 

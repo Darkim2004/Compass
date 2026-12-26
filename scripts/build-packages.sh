@@ -17,6 +17,29 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e CARGO_TARGE
   cargo +stable build --release --locked -p compass-cli -p compass-service
 '
 
+# The page, away from the node_modules of whoever works here, which may be those of another system.
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -e HOME=/tmp node:24 bash -ec '
+  mkdir /tmp/ui
+  tar -C /src/ui --exclude=./node_modules --exclude=./dist -c . | tar -C /tmp/ui -x
+  cd /tmp/ui
+  npm ci --no-audit --no-fund
+  npm run build
+  rm -rf /src/ui/dist
+  cp -r dist /src/ui/dist
+'
+
+# Ubuntu 22.04 is the oldest supported system that has WebKitGTK 4.1.
+docker build -q -t compass-launcher-build - <<'END'
+FROM rust:slim AS rust
+FROM ubuntu:22.04
+RUN apt-get update -q && apt-get install -yq --no-install-recommends build-essential ca-certificates libwebkit2gtk-4.1-dev && rm -rf /var/lib/apt/lists/*
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/tmp/cargo PATH=/usr/local/cargo/bin:/usr/bin:/bin
+END
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e CARGO_TARGET_DIR="$build/launcher" compass-launcher-build \
+  cargo build --release --locked -p compass-ui --features launcher,custom-protocol
+
 archive=$build/nfpm-$nfpm.tar.gz
 [ -f "$archive" ] || curl -fsSLo "$archive" "https://github.com/goreleaser/nfpm/releases/download/v$nfpm/nfpm_${nfpm}_Linux_x86_64.tar.gz"
 echo "$nfpm_sha256  $archive" | sha256sum -c --quiet -
