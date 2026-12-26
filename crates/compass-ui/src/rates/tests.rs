@@ -20,11 +20,11 @@ impl Temp {
     }
 
     fn file(&self) -> PathBuf {
-        self.0.join("Compass").join(FILE)
+        self.0.join(FILE)
     }
 
     fn write(&self, text: &str) {
-        std::fs::create_dir_all(self.0.join("Compass")).unwrap();
+        std::fs::create_dir_all(&self.0).unwrap();
         std::fs::write(self.file(), text).unwrap();
     }
 }

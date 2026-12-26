@@ -19,13 +19,24 @@ TypeScript and Tailwind v4, in the system's WebView2.
 ## Rust modules
 
 - `main.rs` chooses `shell::run` on Windows. In release builds it uses the
-  Windows GUI subsystem (no console). `layout`, `search`, `settings`,
-  `season`, `appearance` and the catalog's pure parts have no Tauri or
-  Windows types and compile everywhere,
-  so their tests also run on Linux; `actions`, `shell`, `shell_icon`, `update` and
-  `catalog::discover` are `cfg(windows)`, and `bindings` (the page's payload
-  types, [between page and Rust](#between-page-and-rust)) is a Windows test
-  module.
+  Windows GUI subsystem (no console).
+- **The platform's code is in one folder** (issue #225): whatever calls Windows
+  is in `windows/`, which `main.rs` also names `crate::platform`, and the
+  other modules reach it only by that name, as in
+  [the service](compass-service/README.md#crate-root-and-portable-modules).
+  Below, a file named without its folder is one of these or of `src/`.
+  Outside `windows/` there are two kinds of module. `layout`, `search`,
+  `settings`, `season`, `appearance`, `catalog.rs` and the other pure ones
+  have no Tauri type and compile everywhere, so their tests also run on Linux.
+  `shell`, `shell_icon`, `rates`, `catalog/handle.rs` and `bindings` (the
+  page's payload types, [between page and Rust](#between-page-and-rust), a test
+  module) need Tauri or the platform, and are `cfg(windows)` for now.
+  What they ask of the platform: `folders` (settings and data), `with_plugins`,
+  `window` (creation, what is set up once, showing, hiding, the height),
+  `tray`, `hotkeys` (the comparison and the probe of two shortcuts),
+  `autostart`, `apps` (building the catalog and following its changes),
+  `settings_pages`, `icons`, `actions`, `drag`, `drive_names`, `update` and
+  `watch`. A payload type that the page reads is declared outside `windows/`.
 - `settings.rs` reads `%APPDATA%\Compass\ui-settings.json` (`hotkey`, `theme`,
   `seasonal`, `limit`, `autostart`, `fuzzy`, `history`, `updates`, `open_key`,
   `open_folder_key`, `copy_path_key`), creates it with defaults when missing, takes
@@ -358,7 +369,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     (`VK_RETURN`), E and NumpadEqual (`VK_E`), Pause and MediaPause
     (`VK_PAUSE`)): with Ctrl+Alt+J
     active, Alt released before J would otherwise read as Ctrl+J. Otherwise
-    `Host::probe` (`shell/probe.rs`) calls `RegisterHotKey(NULL, 0xB155,
+    `Host::probe` (`windows/hotkeys.rs`) calls `RegisterHotKey(NULL, 0xB155,
     modifiers | MOD_NOREPEAT, virtual_key)`, a thread hotkey with no window
     and so nothing to pump, on the settings thread, and unregisters it at
     once. Only `ERROR_HOTKEY_ALREADY_REGISTERED` reports: `refused`
@@ -398,7 +409,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   overflows the bottom: showing fewer rows is `fitted_rows`' job, not the
   placement's. An unknown (NaN) work area keeps the full alert. It is pure
   arithmetic, tested without a window.
-- `resize.rs` changes the window's height (issue #69). A shown window grows
+- `windows/resize.rs` changes the window's height (issue #69). A shown window grows
   or shrinks in 150 ms (`cubic-bezier(0.2, 0, 0, 1)`), with its top fixed and
   its bottom edge moving over a page laid out once, at the taller of the two
   heights; a size set while hidden (`place`) is taken at once. Wry fits
@@ -406,7 +417,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   window resized step by step would re-lay out the page at each step, and
   the page lagged the window: measured, most frames of every expansion showed
   window with no page in it (docs/BENCHMARKS.md). So, while the window
-  changes height, `shell/window.rs`'s subclass, installed after wry's and so called
+  changes height, `windows/window.rs`'s subclass, installed after wry's and so called
   first, swallows `WM_SIZE` (`holds_size`). Growing, WebView2's controller
   and wry's container window are first given the final height
   (`size_webview`, the controller kept at setup), and the window waits one
@@ -432,7 +443,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   after a Tauri or wry upgrade. The page sees its new height (`innerHeight`)
   only at the end of a shrink, so the window scripts read heights through
   `settled` (`lib.mjs`).
-- `fade.rs` fades the whole window in on each show (issue #145, user
+- `windows/fade.rs` fades the whole window in on each show (issue #145, user
   decisions 2026-12-09): backdrop, shadow and page go from transparent to
   opaque in 150 ms, ease-out (`cubic-bezier(0, 0, 0.58, 1)`), and nothing
   moves. The page cannot do it: the Acrylic backdrop, the shadow and the
@@ -791,7 +802,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     words such as `setup`, `change` and `of`, each kept for dozens of tasks.
   - **Icons** are the Shell's ([shell icons](#shell-icons)), so `symbol` is
     `None`.
-- `windows_settings/load.rs` reads it once per process, on a thread of the
+- `windows/settings_pages.rs` reads it once per process, on a thread of the
   lowest priority, and publishes an `Arc`: about 0.8 s for the 3,148 names
   to resolve (`SHLoadIndirectString`), 3.5 s the first time after a start
   of Windows. Nothing waits for it and nothing is searched again when it
@@ -829,7 +840,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     the name shown counts: a page that matches by a hidden word, by typo or
     with the words apart leaves the tool alone. It runs before the lifts, so
     a pick still wins.
-- `drag.rs` drags a file or folder row out of the window (issue #192, user
+- `windows/drag.rs` drags a file or folder row out of the window (issue #192, user
   decisions 2026-12-23): a native OLE drag with the Shell's data object
   (`SHCreateItemFromIDList`, `BHID_DataObject`) and `SHDoDragDrop` with no
   window and no drop source, so that the Shell provides the drag image and
@@ -877,10 +888,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
     false`) and WebView2's (`SetAllowExternalDrop(false)`, or a dropped file
     would be opened in the page) are all off.
 
-- `event_bell.rs` is an auto-reset event whose wait dispatches the thread's
+- `windows/event_bell.rs` is an auto-reset event whose wait dispatches the thread's
   window messages meanwhile, as a single-threaded apartment needs: the
   doorbell of the icon workers and of the drag thread.
-- `actions.rs` is what a result can be asked to do: `open` (`ShellExecuteExW`
+- `windows/actions.rs` is what a result can be asked to do: `open` (`ShellExecuteExW`
   with the default verb and the item's folder as working directory; "Open
   with" when nothing is associated; a cancelled prompt is not an error),
   `reveal` (`SHOpenFolderAndSelectItems`; files, folders and drive roots) and
@@ -919,7 +930,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   path is in, by path identity; the rest belong to no volume. It uses the
   existing request, so nothing was added to the pipe. An older service sends
   no volumes, and its warnings come as conditions of no volume.
-- `drive_names.rs` reads a drive's label and file system for that page from
+- `windows/drive_names.rs` reads a drive's label and file system for that page from
   the launcher, as the signed-in user: the service does not send them. Only
   the root of a removable, fixed or RAM drive is asked, never a share, so no
   network name is resolved. A fixed drive with no label is "Local Disk", as
@@ -930,10 +941,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
   asynchronous `icon://` URI scheme ([shell icons](#shell-icons)). It holds
   the request (`parse`, `Key`, `Icons::handle`, the response) and the LRU
   caches; `shell_icon/workers.rs` the queue, the supervisor and the abandoned
-  workers (generic over `Extractor` and `Doorbell`); `shell_icon/extract.rs`
+  workers (generic over `Extractor` and `Doorbell`); `windows/icons.rs`
   the Win32 side (`Shell`, `shell_icon_png`, `Bitmap`, `straighten`,
   `encode_png`).
-- `catalog/` is the per-user application catalog (issue #16), merged into
+- `catalog.rs` and `windows/apps/` are the per-user application catalog (issue #16), merged into
   the results by `search.rs` ([the search flow](ui.md#the-search-flow)). The index, the service and the CLI do
   not know about it. It lists the Start menu's "All apps"
   (`shell:AppsFolder`) as one `App` per logical application, never grouped by
@@ -989,9 +1000,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
 
   `manifest.rs`, `alias::parse`, `shortcut::expand_variables`,
   `shortcut::as_apps` and `build` are pure and tested against a fake
-  `Source`. `discover.rs` is the Shell side, and `CatalogHandle` runs it on
-  its own thread. For the window scripts, `COMPASS_UI_CATALOG_FOLDER`
-  (`discover::FIXTURE_VARIABLE`) names a folder that replaces the
+  `Source`. `apps/shell.rs` is the Shell side, and `CatalogHandle`
+  (`catalog/handle.rs`) runs it on its own thread. For the window scripts, `COMPASS_UI_CATALOG_FOLDER`
+  (`apps::shell::FIXTURE_VARIABLE`) names a folder that replaces the
   machine's Start menu: the app list is that folder's shortcuts, one
   desktop app each (`shortcut::as_apps`, as the Shell lists a Start Menu
   shortcut, launched by the program's path), with no packages or aliases,
@@ -1017,7 +1028,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   apartment, a panic) sets `Catalog::failed`, is logged once while it
   lasts, and leaves what the log remembers of the items as it was.
 
-  `watch.rs` waits on change notifications for the Start Menus, Quick
+  `windows/watch.rs` waits on change notifications for the Start Menus, Quick
   Launch, the desktops, the execution aliases, and `%LOCALAPPDATA%\Packages`,
   which gets a folder for each package registered for the user. Files and
   folders created, deleted or renamed count everywhere; a file written
@@ -1079,14 +1090,14 @@ TypeScript and Tailwind v4, in the system's WebView2.
 - `shell.rs` builds the application and owns its behaviour. `shell.rs` itself
   holds the start (`run`, `setup`, the log, `notify`, the startup `Look`,
   behind a `Mutex` since the theme and the season can change while it
-  runs, and `change_look`, below); `shell/window.rs` the window (creation,
-  placement, the
-  Win32 subclass, show, hide, `set_view`); `shell/tray.rs` the hotkey's first
-  registration, the tray, autostart and the settings file's opening;
-  `shell/preferences.rs` the settings thread, the hotkey gate and the
-  commands of the settings view; `shell/probe.rs` the `RegisterHotKey` probe
+  runs, and `change_look`, below); `shell/window.rs` the window (placement, show, hide, `set_view`), with
+  its creation, the Win32 subclass, the Acrylic and WebView2's memory target in
+  `windows/window.rs`; `shell/hotkey.rs` the hotkey's first registration, its
+  handler and the hotkey gate; `windows/hotkeys.rs` the `RegisterHotKey` probe
   for a combination another program holds and the comparison of two
-  shortcuts' keys; `shell/commands.rs` the page's other commands and `Bar`:
+  shortcuts' keys; `windows/tray.rs` and `windows/autostart.rs` what their names
+  say; `shell/preferences.rs` the settings thread, the commands of the settings
+  view and the settings file's opening; `shell/commands.rs` the page's other commands and `Bar`:
   - the launcher's log (issue #20), started first: `compass-log` writing
     `%LOCALAPPDATA%\Compass\logs\compass-ui.log` (1 MiB, one rotated copy;
     local, not roaming, because it describes one machine), mirrored to stderr
@@ -1157,7 +1168,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     process. If the environment variable `COMPASS_UI_STAY_OPEN` is set (to
     anything), losing focus does not hide the window: the window scripts use it
     to drive the page from outside (DEVELOPMENT.md); they also set
-    `COMPASS_UI_CATALOG_FOLDER` (the fixture catalog, `catalog/` above) and
+    `COMPASS_UI_CATALOG_FOLDER` (the fixture catalog, above) and
     `COMPASS_UI_HISTORY_FILE` (a history of their own, `history.rs` above).
     `COMPASS_UI_TODAY` (`YYYY-MM-DD`, `season::TODAY_VARIABLE`) replaces
     today's date for the season, so `festive.mjs` can show the Christmas look
@@ -1273,7 +1284,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     refused;
   - `shell/preferences.rs` is how the settings view reaches the running
     launcher:
-    - `HotkeyGate` is the state the shortcut handler (`on_hotkey`) reads: the
+    - `HotkeyGate` (`shell/hotkey.rs`) is the state the shortcut handler (`on_hotkey`) reads: the
       `accepted` shortcut (its id and text, behind a small mutex that is only
       copied), `hide_epoch` (bumped synchronously by every native hide,
       starting at 1) and the recording, one `Recording { epoch, session,
@@ -1307,9 +1318,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
       warning, then `refresh_searches`, and the tray's Clear history item is
       enabled or not); `updates`
       (`Updates::set_automatic`). `notify` is `shell::notify` (each line
-      logged, then shown); `warn` only logs. `Host::probe` is `shell/probe.rs`'s
+      logged, then shown); `warn` only logs. `Host::probe` is `windows/hotkeys.rs`'s
       `RegisterHotKey` probe; `same_key` compares the keys of two parsed
-      shortcuts and `same_chord` their modifiers too (`probe::same_chord`);
+      shortcuts and `same_chord` their modifiers too (`hotkeys::same_chord`);
       `register` turns the plugin's error into a `Refusal`
       (`probe::refusal`). The three key fields apply nothing: `Host::keys`
       replaces the snapshot held in `KeySnapshot` (a `Mutex<WindowKeys>`
@@ -1339,7 +1350,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
       started last at setup (it uses the tray and `Updates`); if it cannot
       start, a notification says the settings cannot be changed.
     - `SettingsWorker::start` also watches the settings file's folder with
-      `catalog/watch.rs`'s watcher (`watch_file`, thread
+      `windows/watch.rs`'s watcher (`watch_file`, thread
       `compass-settings-watch`; names and writes of the folder, not a
       subtree; `RELOAD_TIMING`: a change settles for 300 ms, a second pass
       comes 10 s later, the folder's name is checked every 60 s). Its
@@ -1375,7 +1386,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   - on Windows 11 (build 22000 or later, `WINDOWS_11_BUILD`; DWM Acrylic lags
     while resizing before it) the window gets an Acrylic effect,
     and its theme is set when the settings force light or dark.
-- `update.rs` updates the launcher (issue #88) through `tauri-plugin-updater`,
+- `windows/update.rs` updates the launcher (issue #88) through `tauri-plugin-updater`,
   from Rust, on its own threads; the page shows its state and asks it to
   check and install, through commands ([between page and
   Rust](#between-page-and-rust)). User decisions (2026-11-24): automatic
@@ -1578,7 +1589,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
 ## Between page and Rust
 
 The payload types are declared once, in Rust (`search.rs`, `query_syntax.rs`,
-`settings.rs`, `settings/editor.rs`, `shell.rs`, `shell/window.rs`,
+`settings.rs`, `settings/editor.rs`, `index_status.rs`, `layout.rs`,
 `update.rs`, and `Condition` and `Severity`
 in `compass-core`), and generated into `ui/src/bindings.ts`, which the page
 reads through `types.ts`. The generation is a test: the types derive
@@ -1647,9 +1658,9 @@ and `capabilities/default.json` still grants `core:default` only.
 ## Shell icons
 
 Icons must never delay results and one bad file must not break the others, so
-`shell_icon.rs` and its `workers.rs` and `extract.rs` are built around
+`shell_icon.rs`, its `workers.rs` and `windows/icons.rs` are built around
 isolation (the policy, in `workers.rs`, is generic over the extraction, in
-`extract.rs`, and its tests drive it with a fake one, without the Shell):
+`icons.rs`, and its tests drive it with a fake one, without the Shell):
 
 - The handler is the *asynchronous* URI-scheme handler. A synchronous one runs
   on the UI thread on Windows, where a slow shell extension would freeze

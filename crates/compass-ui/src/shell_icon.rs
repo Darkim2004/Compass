@@ -1,5 +1,7 @@
+use crate::catalog;
+use crate::platform::icons::Shell;
+use crate::platform::settings_pages::{symbols_file, Loaded as WindowsSettingsLoader};
 use crate::windows_settings::id_of;
-use crate::windows_settings::load::{symbols_file, Loaded as WindowsSettingsLoader};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 use std::ops::RangeInclusive;
@@ -9,10 +11,8 @@ use std::time::Duration;
 use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::UriSchemeResponder;
 
-mod extract;
-mod workers;
+pub mod workers;
 
-use extract::Shell;
 use workers::Service;
 
 const LIMITS: Limits = Limits {
@@ -187,7 +187,7 @@ impl Key {
 }
 
 fn is_shell_item(path: &str) -> bool {
-    crate::actions::is_app(path) || id_of(path).is_some()
+    catalog::is_app(path) || id_of(path).is_some()
 }
 
 fn is_drive_root(path: &str) -> bool {

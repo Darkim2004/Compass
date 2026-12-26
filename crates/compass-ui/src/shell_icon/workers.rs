@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use tauri::http::StatusCode;
 
-pub(super) trait Extractor: Send + Sync + 'static {
+pub trait Extractor: Send + Sync + 'static {
     type Bell: Doorbell;
     type Thread;
 
@@ -15,14 +15,14 @@ pub(super) trait Extractor: Send + Sync + 'static {
     fn extract(&self, path: &str, size: u32) -> Result<Icon, String>;
 }
 
-pub(super) trait Doorbell: Send + Sync + 'static {
+pub trait Doorbell: Send + Sync + 'static {
     fn ring(&self);
     fn wait(&self);
 }
 
-pub(super) struct Icon {
-    pub(super) png: Vec<u8>,
-    pub(super) is_dir: bool,
+pub struct Icon {
+    pub png: Vec<u8>,
+    pub is_dir: bool,
 }
 
 struct Task {

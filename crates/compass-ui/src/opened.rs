@@ -130,20 +130,16 @@ pub struct Opened {
     items: Vec<Used>,
 }
 
-pub fn default_path() -> Option<PathBuf> {
-    path_from(
-        std::env::var_os(history::FIXTURE_VARIABLE),
-        std::env::var_os("LOCALAPPDATA"),
-    )
+pub fn path_in(data: Option<&Path>) -> Option<PathBuf> {
+    path_from(std::env::var_os(history::FIXTURE_VARIABLE), data)
 }
 
-fn path_from(fixture: Option<OsString>, local: Option<OsString>) -> Option<PathBuf> {
+fn path_from(fixture: Option<OsString>, data: Option<&Path>) -> Option<PathBuf> {
     if let Some(mut file) = fixture.filter(|file| !file.is_empty()) {
         file.push(".opened.json");
         return Some(PathBuf::from(file));
     }
-    let base = local.filter(|base| !base.is_empty())?;
-    Some(PathBuf::from(base).join("Compass").join("ui-opened.json"))
+    Some(data?.join("ui-opened.json"))
 }
 
 pub fn clear(live: Option<&mut Opened>, file: Option<&Path>) -> std::io::Result<()> {

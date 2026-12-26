@@ -268,22 +268,22 @@ fn a_failed_save_is_returned_and_memory_is_still_updated() {
     assert_eq!(history.ranked("type", NOW), ["pdf"]);
 }
 
-const LOCAL: &str = r"C:\Users\someone\AppData\Local";
+const DATA: &str = r"C:\Users\someone\AppData\Local\Compass";
 
-fn under_local() -> PathBuf {
-    PathBuf::from(LOCAL).join("Compass").join("ui-history.json")
+fn in_data() -> Option<PathBuf> {
+    Some(Path::new(DATA).join("ui-history.json"))
 }
 
 #[test]
-fn the_default_path_is_under_the_local_app_data_folder() {
-    assert_eq!(path_from(None, Some(LOCAL.into())), Some(under_local()));
+fn the_file_is_in_the_data_folder() {
+    assert_eq!(path_from(None, Some(Path::new(DATA))), in_data());
 }
 
 #[test]
 fn the_fixture_variable_names_the_file_instead() {
     let fixture = r"D:\repo\.tools\ui-test\ui-history.json";
     assert_eq!(
-        path_from(Some(fixture.into()), Some(LOCAL.into())),
+        path_from(Some(fixture.into()), Some(Path::new(DATA))),
         Some(PathBuf::from(fixture))
     );
 }
@@ -291,16 +291,13 @@ fn the_fixture_variable_names_the_file_instead() {
 #[test]
 fn an_empty_fixture_variable_is_unset() {
     assert_eq!(
-        path_from(Some(OsString::new()), Some(LOCAL.into())),
-        Some(under_local())
+        path_from(Some(OsString::new()), Some(Path::new(DATA))),
+        in_data()
     );
 }
 
 #[test]
 fn without_either_folder_there_is_no_file() {
     assert_eq!(path_from(None, None), None);
-    assert_eq!(
-        path_from(Some(OsString::new()), Some(OsString::new())),
-        None
-    );
+    assert_eq!(path_from(Some(OsString::new()), None), None);
 }

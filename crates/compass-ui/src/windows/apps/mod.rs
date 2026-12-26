@@ -1,16 +1,15 @@
 pub mod alias;
-#[cfg(windows)]
-pub mod discover;
 pub mod manifest;
+pub mod shell;
 pub mod shortcut;
-#[cfg(windows)]
-pub mod watch;
 
+use crate::catalog::{App, Catalog};
 use compass_core::path_identity_key;
 use std::collections::HashMap;
 
 pub use alias::Alias;
 pub use manifest::PackageApplication;
+pub use shell::{build_now, follow_changes};
 pub use shortcut::Shortcut;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -30,65 +29,6 @@ pub trait Source {
     fn shortcuts(&mut self, problems: &mut Vec<String>) -> Vec<Shortcut>;
     fn squirrel_versions(&mut self, folder: &str) -> Vec<String>;
     fn exists(&mut self, path: &str) -> Option<bool>;
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct App {
-    pub id: String,
-    pub name: String,
-    pub launch_name: String,
-    pub aumid: Option<String>,
-    pub packaged: bool,
-    pub target: Option<String>,
-    pub arguments: String,
-    pub keys: Vec<String>,
-    pub duplicates: Vec<String>,
-}
-
-impl App {
-    pub fn program(&self) -> Option<&str> {
-        self.target.as_deref().filter(|_| !self.packaged)
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct Catalog {
-    pub apps: Vec<App>,
-    by_duplicate: HashMap<String, usize>,
-    pub problems: Vec<String>,
-    pub failed: Option<String>,
-}
-
-impl Catalog {
-    pub fn new(apps: Vec<App>, problems: Vec<String>) -> Self {
-        let mut by_duplicate = HashMap::new();
-        for (index, app) in apps.iter().enumerate() {
-            for duplicate in &app.duplicates {
-                by_duplicate.entry(duplicate.clone()).or_insert(index);
-            }
-        }
-        Self {
-            apps,
-            by_duplicate,
-            problems,
-            failed: None,
-        }
-    }
-
-    pub fn by_launch_name(&self, launch_name: &str) -> Option<&App> {
-        self.apps
-            .iter()
-            .find(|app| app.launch_name.eq_ignore_ascii_case(launch_name))
-    }
-
-    #[cfg(test)]
-    pub fn app_of(&self, path: &str) -> Option<&App> {
-        self.index_of(path).map(|index| &self.apps[index])
-    }
-
-    pub fn index_of(&self, path: &str) -> Option<usize> {
-        self.by_duplicate.get(&path_identity_key(path)).copied()
-    }
 }
 
 pub fn build(source: &mut impl Source) -> Catalog {

@@ -66,7 +66,7 @@ fn the_tray_item_says_what_choosing_it_does() {
 
 fn updater_config() -> serde_json::Value {
     let config: serde_json::Value =
-        serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        serde_json::from_str(include_str!("../../../tauri.conf.json")).unwrap();
     config["plugins"]["updater"].clone()
 }
 
@@ -585,4 +585,50 @@ fn a_setup_that_cannot_be_written_is_a_failure_not_a_declined_prompt() {
     assert_eq!(std::fs::read(&written).unwrap(), b"setup");
     assert!(written.ends_with("Compass_1.2.3_x64-setup.exe"));
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+const PATIENCE: Option<Duration> = Some(Duration::from_millis(50));
+
+#[test]
+fn a_hide_that_failed_is_not_taken_for_one_that_happened() {
+    let claim = HideClaim::default();
+    let (done, hidden) = mpsc::sync_channel(1);
+    assert!(claim.claim());
+    done.send(Err("the window is gone".into())).unwrap();
+    assert_eq!(
+        await_hide(&claim, &hidden, PATIENCE),
+        Err("the window is gone".into())
+    );
+    let (done, hidden) = mpsc::sync_channel(1);
+    done.send(Ok(())).unwrap();
+    assert_eq!(await_hide(&HideClaim::default(), &hidden, PATIENCE), Ok(()));
+}
+
+#[test]
+fn a_hide_that_never_ran_is_cancelled_so_it_cannot_run_later() {
+    let claim = HideClaim::default();
+    let (_done, hidden) = mpsc::sync_channel::<Result<(), String>>(1);
+    assert_eq!(
+        await_hide(&claim, &hidden, PATIENCE),
+        Err("the window did not respond".into())
+    );
+    assert!(!claim.claim(), "a late callback finds it cancelled");
+    let (_done, hidden) = mpsc::sync_channel::<Result<(), String>>(1);
+    assert_eq!(
+        await_hide(&HideClaim::default(), &hidden, None),
+        Err("the window did not respond".into()),
+        "a callback that could not be posted"
+    );
+}
+
+#[test]
+fn a_claimed_hide_whose_answer_is_lost_does_not_count_as_hidden() {
+    let claim = HideClaim::default();
+    let (done, hidden) = mpsc::sync_channel::<Result<(), String>>(1);
+    assert!(claim.claim());
+    drop(done);
+    assert_eq!(
+        await_hide(&claim, &hidden, PATIENCE),
+        Err("the window did not confirm the hide".into())
+    );
 }

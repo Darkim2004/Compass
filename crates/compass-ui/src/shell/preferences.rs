@@ -1,101 +1,26 @@
 use super::commands::{self, refresh_searches, Bar};
-use super::tray::{autostart, open_settings, open_settings_path};
-use super::window::toggle;
-use super::{change_look, notify, probe, SettingsFile};
-use crate::actions;
-use crate::catalog::watch::{self, Timing, Watched};
+use super::hotkey::{on_hotkey, parse_shortcut, HotkeyGate, Recording};
+use super::window::hide_window;
+use super::{change_look, notify, SettingsFile};
+use crate::platform::settings_pages::Loaded as WindowsSettingsLoader;
+use crate::platform::update::Updates;
+use crate::platform::watch::{self, Timing, Watched};
+use crate::platform::{actions, autostart, folders, hotkeys, tray};
 use crate::rates::CurrencyRates;
 use crate::search::LiveOptions;
 use crate::settings::editor::{
-    Editor, Host, Probe, RecordAnswer, RecordedHotkey, Refusal, Start, View, WindowKeys,
+    Editor, Host, Probe, RecordAnswer, Refusal, Start, View, WindowKeys,
 };
 use crate::settings::{self, Edit, Field, Settings, Theme};
-use crate::update::{CheckOutcome, UpdateSnapshot, Updates};
-use crate::windows_settings::load::Loaded as WindowsSettingsLoader;
+use crate::update::{CheckOutcome, UpdateSnapshot};
 use compass_core::condition::code;
 use compass_core::Severity;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
-use tauri::menu::MenuItem;
-use tauri::{AppHandle, Emitter, Manager, State, Wry};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
-
-pub(super) struct HotkeyGate {
-    accepted: Mutex<Option<(u32, String)>>,
-    hide_epoch: AtomicU64,
-    recording: Mutex<Option<Recording>>,
-}
-
-struct Recording {
-    epoch: u64,
-    session: u64,
-    attempt: u64,
-    captured: Vec<(u32, String)>,
-}
-
-impl Default for HotkeyGate {
-    fn default() -> Self {
-        Self {
-            accepted: Mutex::new(None),
-            hide_epoch: AtomicU64::new(1),
-            recording: Mutex::new(None),
-        }
-    }
-}
-
-impl HotkeyGate {
-    pub(super) fn accept(&self, id: u32, hotkey: &str) {
-        *self
-            .accepted
-            .lock()
-            .unwrap_or_else(|lock| lock.into_inner()) = Some((id, hotkey.to_owned()));
-    }
-
-    fn accepted(&self) -> Option<(u32, String)> {
-        self.accepted
-            .lock()
-            .unwrap_or_else(|lock| lock.into_inner())
-            .clone()
-    }
-
-    pub(super) fn hidden(&self) {
-        self.hide_epoch.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn epoch(&self) -> u64 {
-        self.hide_epoch.load(Ordering::SeqCst)
-    }
-
-    fn record(&self, recording: Option<Recording>) {
-        *self
-            .recording
-            .lock()
-            .unwrap_or_else(|lock| lock.into_inner()) = recording;
-    }
-
-    fn recorded(&self, id: u32) -> Option<RecordedHotkey> {
-        let accepted = self.accepted();
-        let recording = self
-            .recording
-            .lock()
-            .unwrap_or_else(|lock| lock.into_inner());
-        let recording = recording
-            .as_ref()
-            .filter(|recording| recording.epoch == self.epoch())?;
-        let hotkey = accepted
-            .into_iter()
-            .chain(recording.captured.iter().cloned())
-            .find(|(held, _)| *held == id)?
-            .1;
-        Some(RecordedHotkey {
-            session: recording.session,
-            attempt: recording.attempt,
-            hotkey,
-        })
-    }
-}
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use tauri_plugin_opener::OpenerExt;
 
 pub(super) struct KeySnapshot(Mutex<WindowKeys>);
 
@@ -113,34 +38,6 @@ impl KeySnapshot {
             .lock()
             .unwrap_or_else(|lock| lock.into_inner())
             .clone()
-    }
-}
-
-pub(super) struct TrayItems {
-    pub(super) show: MenuItem<Wry>,
-    pub(super) clear_history: MenuItem<Wry>,
-}
-
-pub(super) fn parse_shortcut(hotkey: &str) -> Result<Shortcut, String> {
-    settings::hotkey_for_parser(hotkey)
-        .parse::<Shortcut>()
-        .map_err(|error| error.to_string())
-}
-
-pub(super) fn on_hotkey(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
-    if event.state != ShortcutState::Pressed {
-        return;
-    }
-    let gate = app.state::<HotkeyGate>();
-    let visible = app
-        .get_webview_window("main")
-        .is_some_and(|window| window.is_visible().unwrap_or(false));
-    if let Some(recorded) = gate.recorded(shortcut.id()).filter(|_| visible) {
-        let _ = app.emit("compass://hotkey-recorded", recorded);
-        return;
-    }
-    if gate.accepted().is_some_and(|(id, _)| id == shortcut.id()) {
-        toggle(app);
     }
 }
 
@@ -203,7 +100,7 @@ impl Host for ShellHost {
                 }
                 self.update_options(|options| options.windows_settings = settings.windows_settings);
             }
-            Field::Autostart => autostart(settings.autostart)?,
+            Field::Autostart => autostart::set(settings.autostart)?,
             Field::Currency => {
                 if self
                     .app
@@ -216,11 +113,7 @@ impl Host for ShellHost {
             Field::History => {
                 warning = self.app.state::<Bar>().set_history(settings.history);
                 refresh_searches(&self.app);
-                let _ = self
-                    .app
-                    .state::<TrayItems>()
-                    .clear_history
-                    .set_enabled(settings.history);
+                tray::history_switched(&self.app, settings.history);
             }
             Field::Updates => self.app.state::<Updates>().set_automatic(settings.updates),
             Field::OpenKey | Field::OpenFolderKey | Field::CopyPathKey => {}
@@ -239,21 +132,21 @@ impl Host for ShellHost {
 
     fn same_key(&self, hotkey: &str, other: &str) -> bool {
         match (parse_shortcut(hotkey), parse_shortcut(other)) {
-            (Ok(hotkey), Ok(other)) => probe::same_key(hotkey.key, other.key),
+            (Ok(hotkey), Ok(other)) => hotkeys::same_key(hotkey.key, other.key),
             _ => false,
         }
     }
 
     fn same_chord(&self, hotkey: &str, other: &str) -> bool {
         match (parse_shortcut(hotkey), parse_shortcut(other)) {
-            (Ok(hotkey), Ok(other)) => probe::same_chord(&hotkey, &other),
+            (Ok(hotkey), Ok(other)) => hotkeys::same_chord(&hotkey, &other),
             _ => false,
         }
     }
 
     fn probe(&mut self, hotkey: &str, virtual_key: u32) -> Probe {
         match parse_shortcut(hotkey) {
-            Ok(shortcut) => probe::probe(&shortcut, virtual_key),
+            Ok(shortcut) => hotkeys::probe(&shortcut, virtual_key),
             Err(error) => Probe::Failed(error),
         }
     }
@@ -263,7 +156,7 @@ impl Host for ShellHost {
         self.app
             .global_shortcut()
             .on_shortcut(shortcut, on_hotkey)
-            .map_err(|error| probe::refusal(&error))
+            .map_err(|error| hotkeys::refusal(&error))
     }
 
     fn unregister(&mut self, hotkey: &str) -> Result<(), String> {
@@ -279,14 +172,7 @@ impl Host for ShellHost {
             self.app.state::<HotkeyGate>().accept(shortcut.id(), hotkey);
         }
         compass_log::info(&format!("hotkey {hotkey} registered"));
-        let _ = self
-            .app
-            .state::<TrayItems>()
-            .show
-            .set_accelerator(Some(hotkey));
-        if let Some(tray) = self.app.tray_by_id("compass") {
-            let _ = tray.set_tooltip(Some(format!("Compass ({hotkey})")));
-        }
+        tray::hotkey_changed(&self.app, hotkey);
     }
 
     fn keys(&mut self, keys: &WindowKeys) {
@@ -659,17 +545,45 @@ pub(super) fn open_settings_file(app: AppHandle) {
 
 #[tauri::command]
 pub(super) async fn open_log_folder() -> Result<(), String> {
-    let log = std::env::var_os("LOCALAPPDATA")
-        .map(|local| {
-            PathBuf::from(local)
-                .join("Compass")
-                .join("logs")
-                .join("compass-ui.log")
-        })
-        .ok_or("LOCALAPPDATA is not set")?;
+    let log = folders::data()
+        .map(|folder| folder.join("logs").join("compass-ui.log"))
+        .ok_or(folders::NO_DATA)?;
     let path = log.to_string_lossy().into_owned();
     tauri::async_runtime::spawn_blocking(move || actions::reveal(&path))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("{error:#}"))
+}
+
+pub(crate) fn open_settings(app: &AppHandle) {
+    hide_window(app);
+    if let Some(worker) = app.try_state::<SettingsWorker>() {
+        worker.open_file();
+        return;
+    }
+    let file = app.state::<SettingsFile>();
+    if !file.path.exists() {
+        let saved = file.saved();
+        if let Err(error) = settings::write(&file.path, &saved) {
+            notify(
+                app,
+                Severity::Error,
+                Some(code::ACTION_FAILED),
+                &format!("Cannot recreate {}: {error:#}", file.path.display()),
+            );
+            return;
+        }
+    }
+    open_settings_path(app, &file.path);
+}
+
+fn open_settings_path(app: &AppHandle, path: &std::path::Path) {
+    if let Err(error) = app.opener().open_path(path.to_string_lossy(), None::<&str>) {
+        notify(
+            app,
+            Severity::Error,
+            Some(code::ACTION_FAILED),
+            &format!("Cannot open {}: {error}", path.display()),
+        );
+    }
 }

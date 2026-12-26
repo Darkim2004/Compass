@@ -1,5 +1,5 @@
 use super::*;
-use crate::windows_settings::load::control_panel;
+use crate::windows::settings_pages::control_panel;
 use crate::windows_settings::WindowsSettings;
 use std::path::Path;
 

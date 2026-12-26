@@ -1,6 +1,4 @@
 pub mod control_panel;
-#[cfg(windows)]
-pub mod load;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;

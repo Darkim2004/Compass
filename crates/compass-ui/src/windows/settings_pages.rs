@@ -1,7 +1,7 @@
-use super::control_panel::{self, Listed};
-use super::{build, WindowsSetting, WindowsSettings};
-use crate::actions::{Apartment, ItemList};
-use crate::catalog::discover::{fixture_folder, for_each_item, property_key, take};
+use super::actions::{Apartment, ItemList};
+use super::apps::shell::{fixture_folder, for_each_item, property_key, take};
+use crate::windows_settings::control_panel::{self, Listed};
+use crate::windows_settings::{build, WindowsSetting, WindowsSettings};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};

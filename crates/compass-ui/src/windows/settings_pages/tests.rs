@@ -1,6 +1,6 @@
-use super::super::{Destination, Kind};
 use super::*;
-use crate::actions::is_item_list;
+use crate::windows::actions::is_item_list;
+use crate::windows_settings::{Destination, Kind};
 use std::time::{Duration, Instant};
 
 const DEVICE_MANAGER: &str = "::{74246BFC-4C96-11D0-ABEF-0020AF6B0B7A}";

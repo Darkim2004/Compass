@@ -1,4 +1,4 @@
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, APPS_FOLDER};
 use crate::frecency;
 use crate::opened::{self, Item, Snapshot, Weight};
 use crate::query_syntax::{self, Context, Plan};
@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
 const START_MENU: &str = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs";
 
 pub const REPLY_DEADLINE: Duration = Duration::from_secs(2);

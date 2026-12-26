@@ -38,7 +38,6 @@ pub fn parse(buffer: &[u8]) -> Option<(String, String, String)> {
     Some((package_family, aumid, target))
 }
 
-#[cfg(windows)]
 pub fn read_all(folder: &std::path::Path, problems: &mut Vec<String>) -> Vec<Alias> {
     let mut found = Vec::new();
     let mut folders = vec![folder.to_path_buf()];
@@ -77,7 +76,6 @@ pub fn read_all(folder: &std::path::Path, problems: &mut Vec<String>) -> Vec<Ali
     found
 }
 
-#[cfg(windows)]
 fn read(path: &std::path::Path) -> Result<Option<(String, String, String)>, String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;

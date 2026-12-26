@@ -1,5 +1,5 @@
 use super::*;
-use crate::shell::preferences::parse_shortcut;
+use crate::shell::parse_shortcut;
 
 #[test]
 fn the_modifiers_are_those_global_hotkey_registers() {

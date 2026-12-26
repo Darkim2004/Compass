@@ -1,4 +1,3 @@
-#[cfg(windows)]
 const MAX_SHORTCUTS: usize = 5000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -9,7 +8,6 @@ pub struct Shortcut {
     pub aumid: Option<String>,
 }
 
-#[cfg(windows)]
 pub struct Root {
     pub folder: std::path::PathBuf,
     pub depth: usize,
@@ -71,7 +69,6 @@ pub fn as_apps(shortcuts: &[Shortcut]) -> Vec<super::ShellApp> {
         .collect()
 }
 
-#[cfg(windows)]
 pub fn read_all(roots: &[Root], problems: &mut Vec<String>) -> Vec<Shortcut> {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
@@ -102,7 +99,6 @@ pub fn read_all(roots: &[Root], problems: &mut Vec<String>) -> Vec<Shortcut> {
     found
 }
 
-#[cfg(windows)]
 fn collect(folder: &std::path::Path, levels: usize, paths: &mut Vec<std::path::PathBuf>) {
     if paths.len() >= MAX_SHORTCUTS {
         return;
@@ -130,7 +126,6 @@ fn collect(folder: &std::path::Path, levels: usize, paths: &mut Vec<std::path::P
     }
 }
 
-#[cfg(windows)]
 fn read(
     link: &windows::Win32::UI::Shell::IShellLinkW,
     path: &std::path::Path,
@@ -164,7 +159,6 @@ fn read(
     }))
 }
 
-#[cfg(windows)]
 fn aumid(link: &windows::Win32::UI::Shell::IShellLinkW) -> Option<String> {
     use windows::core::Interface;
     use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
@@ -184,7 +178,6 @@ fn aumid(link: &windows::Win32::UI::Shell::IShellLinkW) -> Option<String> {
     }
 }
 
-#[cfg(windows)]
 fn from_wide(units: &[u16]) -> String {
     let end = units
         .iter()

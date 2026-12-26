@@ -1,5 +1,5 @@
 use super::*;
-use crate::actions::Apartment;
+use crate::windows::actions::{drag_item, Apartment};
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
 #[test]
@@ -91,7 +91,7 @@ fn the_data_object_offers_the_path_without_reading_the_file_again() {
     std::fs::write(&file, b"x").unwrap();
     let path = file.to_str().unwrap();
     let _apartment = Apartment::enter().unwrap();
-    let item = actions::drag_item(path).unwrap();
+    let item = drag_item(path).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
 
     let data = data_object(&item).unwrap();
@@ -127,6 +127,6 @@ fn the_data_object_offers_the_path_without_reading_the_file_again() {
 fn a_missing_item_is_not_dragged() {
     let path = std::env::temp_dir().join("compass-drag-test-missing\\a.txt");
     let path = path.to_str().unwrap();
-    let error = actions::drag_item(path).err().unwrap().to_string();
+    let error = drag_item(path).err().unwrap().to_string();
     assert_eq!(error, format!("Cannot drag {path}: it no longer exists."));
 }
