@@ -43,8 +43,8 @@ under `docs/architecture/`; read it before changing the area. Where a rule links
 
 **Crate boundaries.** `compass-core` has no Windows API. Every crate but the
 launcher builds and tests on Linux. Windows code is `cfg(windows)` with
-non-Windows stubs; in the service it stays in `windows/`, and Linux's own code
-in `linux/`, which the portable modules reach through `crate::platform`. Tauri
+non-Windows stubs; in the service and the launcher it stays in `windows/`, and
+Linux's own code in `linux/`, which the portable modules reach through `crate::platform`. Tauri
 dependencies are Windows-only, so the workspace builds on Linux without
 WebKitGTK. The launcher's application catalog is unknown to the index, the
 service and the CLI.

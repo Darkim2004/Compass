@@ -1,4 +1,5 @@
-use crate::search::APPS_FOLDER;
+use crate::catalog;
+use crate::windows_settings::{Destination, WindowsSetting};
 use anyhow::{anyhow, bail, Result};
 use compass_core::native;
 use std::io;
@@ -33,8 +34,8 @@ const CLIPBOARD_ATTEMPTS: u32 = 10;
 const CLIPBOARD_RETRY: Duration = Duration::from_millis(10);
 
 pub fn open(path: &str) -> Result<()> {
-    if is_app(path) {
-        return open_app(path);
+    if let Some(launch_name) = catalog::launch_name(path) {
+        return open_app(path, launch_name);
     }
     let context = format!("Cannot open {}", native::shown(path));
     let item = full_path(path, &context)?;
@@ -69,13 +70,8 @@ pub fn open(path: &str) -> Result<()> {
     }
 }
 
-pub fn is_app(path: &str) -> bool {
-    path.get(..APPS_FOLDER.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(APPS_FOLDER))
-}
-
-fn open_app(path: &str) -> Result<()> {
-    let context = format!("Cannot start {}", &path[APPS_FOLDER.len()..]);
+fn open_app(path: &str, launch_name: &str) -> Result<()> {
+    let context = format!("Cannot start {launch_name}");
     if path.contains('\0') {
         bail!("{context}: the name contains a NUL character.");
     }
@@ -93,7 +89,14 @@ fn open_app(path: &str) -> Result<()> {
     }
 }
 
-pub fn open_setting(requests: &[String]) -> Result<()> {
+pub fn open_setting(setting: &WindowsSetting) -> Result<()> {
+    match &setting.destination {
+        Destination::Settings(_) => open_page(&setting.requests()),
+        Destination::ControlPanel { item, .. } => open_item(&setting.names[0], item),
+    }
+}
+
+fn open_page(requests: &[String]) -> Result<()> {
     static OPENING: Mutex<()> = Mutex::new(());
     let context = "Cannot open Windows Settings";
     let _one_at_a_time = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -112,7 +115,7 @@ pub fn open_setting(requests: &[String]) -> Result<()> {
     Ok(())
 }
 
-pub fn open_item(name: &str, item: &[u8]) -> Result<()> {
+fn open_item(name: &str, item: &[u8]) -> Result<()> {
     let context = format!("Cannot open {name}");
     if !is_item_list(item) {
         bail!("{context}: Windows gave no valid location for it.");
@@ -178,7 +181,7 @@ pub fn copy_text(text: &str) -> Result<()> {
         .map_err(|error| because(&context, &error))
 }
 
-pub(crate) struct Apartment {
+pub struct Apartment {
     initialised: bool,
     _thread_bound: PhantomData<*const ()>,
 }

@@ -1,7 +1,7 @@
-use super::workers::{Doorbell, Extractor, Icon};
-use crate::actions::{is_item_list, Apartment};
-use crate::event_bell::EventBell;
-use crate::windows_settings::load::Loaded as WindowsSettingsLoader;
+use super::actions::{is_item_list, Apartment};
+use super::event_bell::EventBell;
+use super::settings_pages::Loaded as WindowsSettingsLoader;
+use crate::shell_icon::workers::{Doorbell, Extractor, Icon};
 use crate::windows_settings::{id_of, Destination};
 use compass_core::native;
 use std::path::Path;
@@ -52,8 +52,8 @@ fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-pub(super) struct Shell {
-    pub(super) windows_settings: Arc<WindowsSettingsLoader>,
+pub struct Shell {
+    pub windows_settings: Arc<WindowsSettingsLoader>,
 }
 
 impl Extractor for Shell {

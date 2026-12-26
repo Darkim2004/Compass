@@ -1,3 +1,5 @@
+use serde::Deserialize;
+
 pub const WIDTH: f64 = 680.0;
 pub const BAR_HEIGHT: f64 = 56.0;
 pub const ROW_HEIGHT: f64 = 40.0;
@@ -8,6 +10,16 @@ pub const ALERT_HEIGHT: f64 = BAR_HEIGHT + ALERT_BODY_HEIGHT;
 pub const MAX_ROWS: u32 = 8;
 const TOP: f64 = 0.22;
 pub const MARGIN: f64 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WindowView {
+    Bar,
+    Results,
+    Settings,
+    Alert,
+}
 
 pub fn expanded_height(rows: u32) -> f64 {
     BAR_HEIGHT + 2.0 * LIST_PADDING + f64::from(rows) * ROW_HEIGHT + FOOTER_HEIGHT

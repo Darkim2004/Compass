@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 const PROBE_ID: i32 = 0xB155;
 const ALREADY_REGISTERED: &str = "HotKey already registered: ";
 
-pub(super) fn refusal(error: &ShortcutError) -> Refusal {
+pub fn refusal(error: &ShortcutError) -> Refusal {
     let detail = error.to_string();
     match error {
         // The plugin passes global-hotkey's AlreadyRegistered on as its text only.
@@ -20,11 +20,11 @@ pub(super) fn refusal(error: &ShortcutError) -> Refusal {
     }
 }
 
-pub(super) fn same_chord(left: &Shortcut, right: &Shortcut) -> bool {
+pub fn same_chord(left: &Shortcut, right: &Shortcut) -> bool {
     modifier_flags(left.mods) == modifier_flags(right.mods) && same_key(left.key, right.key)
 }
 
-pub(super) fn probe(shortcut: &Shortcut, virtual_key: u32) -> Probe {
+pub fn probe(shortcut: &Shortcut, virtual_key: u32) -> Probe {
     let modifiers = modifier_flags(shortcut.mods) | MOD_NOREPEAT;
     // SAFETY: a hotkey of this thread, with no window; released below before anything else runs here.
     if unsafe { RegisterHotKey(std::ptr::null_mut(), PROBE_ID, modifiers, virtual_key) } != 0 {
@@ -41,7 +41,7 @@ pub(super) fn probe(shortcut: &Shortcut, virtual_key: u32) -> Probe {
     }
 }
 
-pub(super) fn modifier_flags(modifiers: Modifiers) -> HOT_KEY_MODIFIERS {
+fn modifier_flags(modifiers: Modifiers) -> HOT_KEY_MODIFIERS {
     [
         (Modifiers::SHIFT, MOD_SHIFT),
         (Modifiers::SUPER | Modifiers::META, MOD_WIN),
@@ -53,7 +53,7 @@ pub(super) fn modifier_flags(modifiers: Modifiers) -> HOT_KEY_MODIFIERS {
     .fold(0, |flags, (_, flag)| flags | flag)
 }
 
-pub(super) fn same_key(left: Code, right: Code) -> bool {
+pub fn same_key(left: Code, right: Code) -> bool {
     one_virtual_key(left) == one_virtual_key(right)
 }
 

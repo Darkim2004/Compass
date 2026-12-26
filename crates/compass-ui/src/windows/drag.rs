@@ -1,6 +1,6 @@
-use crate::actions::{self, ItemList};
-use crate::event_bell::EventBell;
-use crate::windows_settings;
+use super::actions::ItemList;
+use super::event_bell::EventBell;
+use crate::{catalog, windows_settings};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use tauri::async_runtime::{channel, Receiver, Sender};
@@ -46,12 +46,10 @@ impl Ticket {
     }
 }
 
-type Answer = windows::core::Result<Outcome>;
-
 struct Pending {
     ticket: Ticket,
     item: ItemList,
-    answer: Sender<Answer>,
+    answer: Sender<Outcome>,
 }
 
 #[derive(Default)]
@@ -141,7 +139,7 @@ fn serve(
 }
 
 pub fn draggable(path: &str) -> bool {
-    !actions::is_app(path) && windows_settings::id_of(path).is_none()
+    !catalog::is_app(path) && windows_settings::id_of(path).is_none()
 }
 
 pub fn admit(press: u64) -> Result<Option<Ticket>, String> {
@@ -170,7 +168,7 @@ pub fn carrying() -> bool {
     drags().running && held(VK_LBUTTON)
 }
 
-pub fn start(ticket: Ticket, item: ItemList) -> Result<Option<Receiver<Answer>>, String> {
+pub fn start(ticket: Ticket, item: ItemList) -> Result<Option<Receiver<Outcome>>, String> {
     let (answer, outcome) = channel(1);
     let mut drags = drags();
     let Some(bell) = drags.bell.clone() else {
@@ -206,7 +204,10 @@ fn run(window: HWND, window_thread: u32) {
         }
         drags.running = true;
     }
-    let answer = prepared.and_then(|(data, _input)| perform(&data));
+    let answer = match prepared {
+        Ok((data, _input)) => perform(&data),
+        Err(error) => Outcome::Failed(error.code().0),
+    };
     drags().running = false;
     let _ = pending.answer.try_send(answer);
 }
@@ -283,7 +284,7 @@ fn held(key: u16) -> bool {
     }
 }
 
-fn perform(data: &IDataObject) -> Answer {
+fn perform(data: &IDataObject) -> Outcome {
     let mut effect = 0;
     // SAFETY: a live data object; with no window and no drop source the Shell
     // provides the drag image and the source.
@@ -296,7 +297,7 @@ fn perform(data: &IDataObject) -> Answer {
             &mut effect,
         )
     };
-    Ok(outcome(result, effect, logical_effect(data)))
+    outcome(result, effect, logical_effect(data))
 }
 
 // A target that moves the file itself answers no effect and records the move here.

@@ -62,8 +62,9 @@ jobs:
         run: |
           $env:COMPASS_RELEASE_FEED = (Get-Item target/release/bundle/nsis/latest.json).FullName
           $env:COMPASS_RELEASE_SETUP = (Get-Item target/release/bundle/nsis/*-setup.exe).FullName
-          cargo test -p compass-ui -- --ignored --exact update::tests::the_release_feed_verifies_against_the_built_in_key
+          cargo test -p compass-ui -- --ignored --exact windows::update::tests::the_release_feed_verifies_against_the_built_in_key | Tee-Object -Variable ran
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not ($ran -match '^test result: ok\. 1 passed')) { throw 'the check of the feed did not run' }
       - uses: actions/download-artifact@v4
         with:
           name: packages

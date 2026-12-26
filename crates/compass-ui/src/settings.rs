@@ -277,8 +277,8 @@ impl std::fmt::Display for FileProblem {
     }
 }
 
-pub fn path(app_data: &Path) -> PathBuf {
-    app_data.join("Compass").join("ui-settings.json")
+pub fn path(folder: &Path) -> PathBuf {
+    folder.join("ui-settings.json")
 }
 
 pub fn load(path: &Path) -> (Settings, Option<FileProblem>) {

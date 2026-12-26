@@ -1,23 +1,24 @@
 use super::window::{hide_after_drag, hide_window};
-use crate::actions;
 use crate::answer;
 use crate::appearance::{Appearance, Look};
-use crate::catalog::discover::CatalogHandle;
+use crate::catalog::{self, CatalogHandle};
 use crate::completion::{self, Sources};
-use crate::drag::{self, Outcome};
-use crate::drive_names::{self, DriveName};
 use crate::folders::Folders;
 use crate::frecency::unix_now;
 use crate::history::{self, History};
-use crate::index_status::{self, IndexStatus};
+use crate::index_status::{self, DriveName, IndexStatus};
 use crate::opened::{self, Item, Opened, Snapshot};
+use crate::platform::drag::{self, Outcome};
+use crate::platform::settings_pages::Loaded as WindowsSettingsLoader;
+use crate::platform::{actions, drive_names, folders};
 use crate::query_syntax::{self, Plan, View};
 use crate::rates::CurrencyRates;
 use crate::search::{self, LiveOptions, Searcher};
-use crate::windows_settings::{self, load::Loaded as WindowsSettingsLoader, Destination};
+use crate::windows_settings;
 use compass_core::condition::code;
 use compass_core::Severity;
 use compass_log::Recurring;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, TryLockError};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
@@ -41,6 +42,7 @@ const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 pub(super) struct Bar {
     options: Arc<LiveOptions>,
     home: Option<String>,
+    data: Option<PathBuf>,
     histories: Mutex<Histories>,
     opened: Arc<opened::Shared>,
     save: Mutex<Recurring>,
@@ -71,19 +73,22 @@ impl Histories {
     }
 }
 
-fn load_histories(histories: &mut Histories) -> Option<String> {
+fn load_histories(histories: &mut Histories, data: Option<&Path>) -> Option<String> {
     let now = unix_now();
-    let (values, values_problem) = match history::default_path() {
+    let (values, values_problem) = match history::path_in(data) {
         Some(path) => {
             compass_log::info(&format!("history read from {}", path.display()));
             History::load(path)
         }
         None => {
-            compass_log::warn("LOCALAPPDATA is not set: the history is kept in memory only");
+            compass_log::warn(&format!(
+                "{}: the history is kept in memory only",
+                folders::NO_DATA
+            ));
             (History::empty(), None)
         }
     };
-    let (opened, opened_problem) = match opened::default_path() {
+    let (opened, opened_problem) = match opened::path_in(data) {
         Some(path) => Opened::load(path, now),
         None => (Opened::empty(), None),
     };
@@ -106,10 +111,13 @@ impl Bar {
     pub(super) fn start(
         options: Arc<LiveOptions>,
         opened: Arc<opened::Shared>,
+        data: Option<PathBuf>,
         history_on: bool,
     ) -> (Self, Option<String>) {
         let mut histories = Histories::default();
-        let problem = history_on.then(|| load_histories(&mut histories)).flatten();
+        let problem = history_on
+            .then(|| load_histories(&mut histories, data.as_deref()))
+            .flatten();
         histories.publish(&opened);
         let folders = Folders::start()
             .inspect_err(|error| {
@@ -119,6 +127,7 @@ impl Bar {
         let bar = Self {
             options,
             home: search::home(),
+            data,
             histories: Mutex::new(histories),
             opened,
             save: Mutex::new(Recurring::new()),
@@ -140,7 +149,7 @@ impl Bar {
         }
         histories.revision += 1;
         let problem = if on {
-            load_histories(&mut histories)
+            load_histories(&mut histories, self.data.as_deref())
         } else {
             histories.values = None;
             histories.opened = None;
@@ -209,11 +218,9 @@ impl Bar {
     pub(super) fn clear_history(&self) -> Result<(), String> {
         let mut histories = self.histories();
         histories.revision += 1;
-        let values = history::clear(
-            histories.values.as_mut(),
-            history::default_path().as_deref(),
-        );
-        let opened = opened::clear(histories.opened.as_mut(), opened::default_path().as_deref());
+        let data = self.data.as_deref();
+        let values = history::clear(histories.values.as_mut(), history::path_in(data).as_deref());
+        let opened = opened::clear(histories.opened.as_mut(), opened::path_in(data).as_deref());
         histories.publish(&self.opened);
         let mut problems = Vec::new();
         if let Err(error) = values {
@@ -242,7 +249,7 @@ pub(super) fn refresh_searches(app: &AppHandle) {
     let _ = app.emit("compass://options", generation);
 }
 
-pub(super) fn clear_history(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn clear_history(app: &AppHandle) -> Result<(), String> {
     let cleared = app.state::<Bar>().clear_history();
     refresh_searches(app);
     cleared
@@ -375,13 +382,12 @@ pub(super) async fn drag(
     let Some(answer) = answer.recv().await else {
         return Ok(());
     };
-    let dropped = matches!(answer, Ok(Outcome::Dropped));
+    let dropped = matches!(answer, Outcome::Dropped);
     // Before any error: a target that failed may still have taken the foreground.
     hide_after_drag(&app, ticket.epoch(), dropped);
     match answer {
-        Ok(Outcome::Failed(result)) => Err(failed(drag_failure(&path, result))),
-        Err(error) => Err(failed(drag_failure(&path, error.code().0))),
-        Ok(_) => {
+        Outcome::Failed(result) => Err(failed(drag_failure(&path, result))),
+        Outcome::Dropped | Outcome::Kept => {
             if dropped {
                 remember(app, Some(Item::Path(path)), query, token);
             }
@@ -398,11 +404,11 @@ fn chosen_item(window: &WebviewWindow, row: &str) -> Option<Item> {
     if let Some(id) = windows_settings::id_of(row) {
         return Some(Item::Setting(id.to_owned()));
     }
-    if !actions::is_app(row) {
+    let Some(launch_name) = catalog::launch_name(row) else {
         return Some(Item::Path(row.to_owned()));
-    }
+    };
     let catalog = window.try_state::<CatalogHandle>()?.current();
-    let app = catalog.by_launch_name(&row[crate::search::APPS_FOLDER.len()..])?;
+    let app = catalog.by_launch_name(launch_name)?;
     Some(Item::App(app.id.clone()))
 }
 
@@ -418,17 +424,9 @@ pub(super) async fn open(
             let settings = window.state::<Arc<WindowsSettingsLoader>>().current();
             let setting = settings
                 .get(id)
-                .ok_or("Windows no longer has this setting.")?;
-            match &setting.destination {
-                Destination::Settings(_) => {
-                    let requests = setting.requests();
-                    Box::new(move || actions::open_setting(&requests))
-                }
-                Destination::ControlPanel { item, .. } => {
-                    let (name, item) = (setting.names[0].clone(), item.clone());
-                    Box::new(move || actions::open_item(&name, &item))
-                }
-            }
+                .ok_or("Windows no longer has this setting.")?
+                .clone();
+            Box::new(move || actions::open_setting(&setting))
         }
         None => Box::new(move || actions::open(&path)),
     };
@@ -496,14 +494,13 @@ enum AppProgram {
 }
 
 fn app_program(window: &WebviewWindow, path: &str) -> AppProgram {
-    if !actions::is_app(path) {
+    let Some(launch_name) = catalog::launch_name(path) else {
         return AppProgram::NotAnApp;
-    }
+    };
     let Some(catalog) = window.try_state::<CatalogHandle>() else {
         return AppProgram::Unknown;
     };
     let catalog = catalog.current();
-    let launch_name = &path[crate::search::APPS_FOLDER.len()..];
     match catalog.by_launch_name(launch_name) {
         Some(app) => match app.program() {
             Some(program) => AppProgram::Program(program.to_owned()),

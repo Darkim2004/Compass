@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const CAP: usize = 200;
 
@@ -33,22 +33,18 @@ pub struct History {
     values: BTreeMap<String, Vec<Used>>,
 }
 
-pub fn default_path() -> Option<PathBuf> {
-    path_from(
-        std::env::var_os(FIXTURE_VARIABLE),
-        std::env::var_os("LOCALAPPDATA"),
-    )
+pub fn path_in(data: Option<&Path>) -> Option<PathBuf> {
+    path_from(std::env::var_os(FIXTURE_VARIABLE), data)
 }
 
-fn path_from(fixture: Option<OsString>, local: Option<OsString>) -> Option<PathBuf> {
+fn path_from(fixture: Option<OsString>, data: Option<&Path>) -> Option<PathBuf> {
     if let Some(file) = fixture.filter(|file| !file.is_empty()) {
         return Some(PathBuf::from(file));
     }
-    let base = local.filter(|base| !base.is_empty())?;
-    Some(PathBuf::from(base).join("Compass").join("ui-history.json"))
+    Some(data?.join("ui-history.json"))
 }
 
-pub fn clear(live: Option<&mut History>, file: Option<&std::path::Path>) -> std::io::Result<()> {
+pub fn clear(live: Option<&mut History>, file: Option<&Path>) -> std::io::Result<()> {
     match (live, file) {
         (Some(history), _) => history.clear(),
         (None, Some(file)) => json_file::delete(file),

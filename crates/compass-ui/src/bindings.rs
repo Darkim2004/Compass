@@ -1,7 +1,7 @@
 use crate::answer::Answer;
 use crate::appearance::Appearance;
-use crate::drive_names::DriveName;
-use crate::index_status::{IndexStatus, Volume};
+use crate::index_status::{DriveName, IndexStatus, Volume};
+use crate::layout::WindowView;
 use crate::query_syntax::{FlagView, View};
 use crate::search::{Row, SearchReply, ServiceReply, SettingRow};
 use crate::season::Season;
@@ -9,6 +9,7 @@ use crate::settings::editor::{
     FieldNote, RecordAnswer, RecordedHotkey, View as SettingsView, WindowKey, WindowKeys,
 };
 use crate::settings::{Edit, Field, ForcedTheme, Settings, Theme};
+use crate::update::{CheckOutcome, UpdateSnapshot, UpdateStatus};
 use compass_core::{Condition, Severity};
 use compass_service::{Followed, VolumeState};
 use ts_rs::{Config, TS};
@@ -23,8 +24,6 @@ const HEADER: &str = "\
 
 pub fn render() -> String {
     let config = Config::new().with_large_int("number");
-    let [window_view, update_status, update_snapshot, check_outcome] =
-        crate::shell::payload_declarations(&config);
     let declarations = [
         Severity::decl(&config),
         Condition::decl(&config),
@@ -38,7 +37,7 @@ pub fn render() -> String {
         ForcedTheme::decl(&config),
         Season::decl(&config),
         Appearance::decl(&config),
-        window_view,
+        WindowView::decl(&config),
         Theme::decl(&config),
         Settings::decl(&config),
         Field::decl(&config),
@@ -54,9 +53,9 @@ pub fn render() -> String {
         Volume::decl(&config),
         IndexStatus::decl(&config),
         DriveName::decl(&config),
-        update_status,
-        update_snapshot,
-        check_outcome,
+        UpdateStatus::decl(&config),
+        UpdateSnapshot::decl(&config),
+        CheckOutcome::decl(&config),
     ];
     let mut text = HEADER.to_owned();
     for declaration in declarations {

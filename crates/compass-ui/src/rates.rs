@@ -1,5 +1,6 @@
 use crate::currency::{self, Rates};
 use crate::json_file;
+use crate::platform::folders;
 use chrono::NaiveDate;
 use compass_core::condition::code;
 use compass_core::Severity;
@@ -109,14 +110,14 @@ fn read_cache(path: &Path) -> Result<Option<(Rates, SystemTime)>, String> {
 }
 
 impl CurrencyRates {
-    pub fn new(on: bool, local_app_data: Option<&Path>) -> CurrencyRates {
+    pub fn new(on: bool, data: Option<&Path>) -> CurrencyRates {
         CurrencyRates {
             held: Mutex::new(Held {
                 on,
                 ..Held::default()
             }),
             wake: Condvar::new(),
-            file: local_app_data.map(|local| local.join("Compass").join(FILE)),
+            file: data.map(|folder| folder.join(FILE)),
         }
     }
 
@@ -154,9 +155,10 @@ impl CurrencyRates {
 
     fn restore(&self) {
         let Some(path) = &self.file else {
-            compass_log::warn(
-                "exchange rates: LOCALAPPDATA is not set, they are kept in memory only",
-            );
+            compass_log::warn(&format!(
+                "exchange rates: {}, they are kept in memory only",
+                folders::NO_DATA
+            ));
             return;
         };
         match read_cache(path) {

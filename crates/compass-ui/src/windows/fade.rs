@@ -1,3 +1,4 @@
+use super::resize;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -166,7 +167,7 @@ fn set_alpha(hwnd: HWND, alpha: u8) -> bool {
 
 fn windows_animates_windows() -> bool {
     // Either may be what stops the fade-out on hide; a wrong guess here only skips a fade-in.
-    animates_minimizing() || crate::resize::animations_enabled()
+    animates_minimizing() || resize::animations_enabled()
 }
 
 fn animates_minimizing() -> bool {
@@ -191,7 +192,7 @@ fn animates_minimizing() -> bool {
 }
 
 fn alpha(progress: f64) -> u8 {
-    let eased = crate::resize::cubic_bezier((0.0, 0.0), (0.58, 1.0), progress.clamp(0.0, 1.0));
+    let eased = resize::cubic_bezier((0.0, 0.0), (0.58, 1.0), progress.clamp(0.0, 1.0));
     (eased * f64::from(u8::MAX))
         .round()
         .clamp(0.0, f64::from(u8::MAX)) as u8

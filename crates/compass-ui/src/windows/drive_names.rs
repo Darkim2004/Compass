@@ -1,6 +1,6 @@
-use crate::catalog::discover::drive_root;
+use super::apps::shell::drive_root;
+use crate::index_status::DriveName;
 use compass_service::Bounded;
-use serde::Serialize;
 use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
@@ -11,14 +11,6 @@ const DRIVE_RAMDISK: u32 = 6;
 const MAX_NAME: usize = 261;
 
 static LOOK: Bounded = Bounded::new("compass-drive-names", Duration::from_secs(1));
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct DriveName {
-    pub path: String,
-    pub label: Option<String>,
-    pub file_system: Option<String>,
-}
 
 pub fn ask(paths: Vec<String>) -> Vec<DriveName> {
     LOOK.ask(move || paths.into_iter().filter_map(drive_name).collect())

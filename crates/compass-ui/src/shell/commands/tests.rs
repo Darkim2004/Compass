@@ -19,6 +19,7 @@ fn bar() -> Bar {
             windows_settings: true,
         })),
         home: None,
+        data: None,
         histories: Mutex::new(histories),
         opened,
         save: Mutex::new(Recurring::new()),

@@ -338,22 +338,22 @@ fn a_failed_save_is_returned_and_memory_is_still_updated() {
     assert!(!opened.snapshot().is_empty());
 }
 
-const LOCAL: &str = r"C:\Users\someone\AppData\Local";
+const DATA: &str = r"C:\Users\someone\AppData\Local\Compass";
 
 #[test]
 fn the_file_sits_beside_the_flag_history_or_its_fixture() {
     assert_eq!(
-        path_from(None, Some(LOCAL.into())),
-        Some(PathBuf::from(LOCAL).join("Compass").join("ui-opened.json"))
+        path_from(None, Some(Path::new(DATA))),
+        Some(Path::new(DATA).join("ui-opened.json"))
     );
     let fixture = r"D:\repo\.tools\ui-test\ui-history.json";
     assert_eq!(
-        path_from(Some(fixture.into()), Some(LOCAL.into())),
+        path_from(Some(fixture.into()), Some(Path::new(DATA))),
         Some(PathBuf::from(format!("{fixture}.opened.json")))
     );
     assert_eq!(
-        path_from(Some(OsString::new()), Some(LOCAL.into())),
-        path_from(None, Some(LOCAL.into()))
+        path_from(Some(OsString::new()), Some(Path::new(DATA))),
+        path_from(None, Some(Path::new(DATA)))
     );
     assert_eq!(path_from(None, None), None);
 }

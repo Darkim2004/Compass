@@ -1,7 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(windows)]
-mod actions;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod answer;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -16,14 +14,6 @@ mod catalog;
 mod completion;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod currency;
-#[cfg(windows)]
-mod drag;
-#[cfg(windows)]
-mod drive_names;
-#[cfg(windows)]
-mod event_bell;
-#[cfg(windows)]
-mod fade;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod folders;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -42,8 +32,6 @@ mod opened;
 mod query_syntax;
 #[cfg(windows)]
 mod rates;
-#[cfg(windows)]
-mod resize;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod search;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -56,10 +44,15 @@ mod shell;
 mod shell_icon;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod units;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod update;
+#[cfg(windows)]
+mod windows;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod windows_settings;
+
+#[cfg(windows)]
+use self::windows as platform;
 
 #[cfg(windows)]
 fn main() {
