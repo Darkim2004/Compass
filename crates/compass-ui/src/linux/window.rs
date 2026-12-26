@@ -130,17 +130,23 @@ fn x11_window(bar: &ApplicationWindow) -> Option<X11Window> {
 // For a worker thread. The page is not told that the bar is closed until what was started has
 // started: when it did not, the bar is back as it was and says why.
 pub fn aside<T>(start: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-    ui_thread::ask(|| {
+    let place = ui_thread::ask(|| {
         FOCUSED.store(false, Ordering::SeqCst);
-        if let Some(bar) = bar() {
-            bar.hide();
-        }
+        let bar = bar()?;
+        let place = bar.position();
+        bar.hide();
+        Some(place)
     })
     .map_err(anyhow::Error::msg)?;
     std::thread::sleep(CLOSING);
     let started = start();
     if started.is_err() {
-        let _ = ui_thread::ask(bring_up);
+        let _ = ui_thread::ask(move || {
+            if let (Some(bar), Some((left, top))) = (bar(), place) {
+                bar.move_(left, top);
+            }
+            bring_up();
+        });
     }
     started
 }
