@@ -1,9 +1,9 @@
-use super::{scope, ui_thread};
+use super::{drag, focus, scope, ui_thread};
 use crate::shell::{self, Showing};
 use gdkx11::X11Window;
 use gtk::gdk::keys::Key;
 use gtk::gdk::{EventKey, Keymap, ModifierType};
-use gtk::glib::Propagation;
+use gtk::glib::{self, ControlFlow, Propagation};
 use gtk::prelude::*;
 use gtk::ApplicationWindow;
 use std::cell::{Cell, RefCell};
@@ -18,6 +18,8 @@ const NOW_UNKNOWN: u32 = 0;
 // GNOME leaves behind a program whose start is older than the closing of the bar, which
 // it takes for something newer that the user did.
 const CLOSING: Duration = Duration::from_millis(50);
+
+const FOCUS_CHECK: Duration = Duration::from_millis(100);
 
 thread_local! {
     static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
@@ -55,6 +57,7 @@ pub fn install(window: &WebviewWindow) -> tauri::Result<bool> {
     let bar = window.gtk_window()?;
     let is_x11 = bar.display().is::<gdkx11::X11Display>();
     tell_super(window, &bar);
+    drag::install(&bar);
     let app = window.app_handle().clone();
     BAR.with(|slot| *slot.borrow_mut() = Some(Bar { app, window: bar }));
     if !is_x11 {
@@ -120,22 +123,51 @@ pub fn monitor(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<Option<
     }
 }
 
-fn is_wayland_session() -> bool {
+pub fn is_wayland_session() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
 }
 
 pub fn left_behind(focused: bool) -> bool {
     if focused {
         FOCUSED.store(true, Ordering::SeqCst);
-        false
-    } else {
-        FOCUSED.swap(false, Ordering::SeqCst)
+        return false;
     }
+    if !is_wayland_session() && bar().is_some_and(|bar| focus::is_on(&bar.window)) {
+        watch_the_focus();
+        return false;
+    }
+    FOCUSED.swap(false, Ordering::SeqCst)
+}
+
+// Once GTK has reported a loss that was none, it does not report the real one that may follow.
+fn watch_the_focus() {
+    glib::timeout_add_local(FOCUS_CHECK, || {
+        let Some(Bar { app, window }) = bar() else {
+            return ControlFlow::Break;
+        };
+        if window.is_active() || !FOCUSED.load(Ordering::SeqCst) {
+            return ControlFlow::Break;
+        }
+        if focus::is_on(&window) {
+            return ControlFlow::Continue;
+        }
+        FOCUSED.store(false, Ordering::SeqCst);
+        shell::close_when_left(&app);
+        ControlFlow::Break
+    });
+}
+
+pub fn has_focus(_window: &WebviewWindow) -> bool {
+    FOCUSED.load(Ordering::SeqCst)
 }
 
 pub fn present(_app: &AppHandle, window: &WebviewWindow) {
     FOCUSED.store(window.is_focused().unwrap_or(false), Ordering::SeqCst);
     bring_up();
+}
+
+pub fn shown_bar() -> Option<ApplicationWindow> {
+    bar().map(|bar| bar.window).filter(|bar| bar.is_visible())
 }
 
 fn bar() -> Option<Bar> {
@@ -161,7 +193,7 @@ fn bring_up() {
     bar.present_with_time(now);
 }
 
-fn x11_window(bar: &ApplicationWindow) -> Option<X11Window> {
+pub fn x11_window(bar: &ApplicationWindow) -> Option<X11Window> {
     bar.window()?.downcast().ok()
 }
 
@@ -248,7 +280,10 @@ pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
 }
 
 pub fn left_foreground(window: &WebviewWindow) -> bool {
-    !window.is_focused().unwrap_or(true)
+    if is_wayland_session() {
+        return !window.is_focused().unwrap_or(true);
+    }
+    !bar().is_some_and(|bar| focus::is_on(&bar.window))
 }
 
 pub fn set_height(

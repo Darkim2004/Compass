@@ -1,20 +1,126 @@
-use crate::windows_settings::WindowsSettings;
-use std::path::PathBuf;
-use std::sync::Arc;
+use super::ui_thread;
+use crate::windows_settings::{Destination, WindowsSetting, WindowsSettings};
+use gtk::gio::{prelude::*, AppInfo, AppInfoMonitor, DesktopAppInfo};
+use gtk::glib;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver};
+use std::sync::{Arc, Mutex, PoisonError};
+
+// The desktop's settings, which open one page when they are given its name.
+const OF_GNOME: &[&str] = &["gnome-control-center"];
+const OF_KDE: &[&str] = &[
+    "systemsettings",
+    "systemsettings5",
+    "kcmshell5",
+    "kcmshell6",
+];
+// Plasma 5 has the words there, Plasma 6 where every desktop entry has them.
+const KDE_WORDS: &str = "X-KDE-Keywords";
 
 #[derive(Default)]
 pub struct Loaded {
-    settings: Arc<WindowsSettings>,
+    started: AtomicBool,
+    settings: Mutex<Arc<WindowsSettings>>,
 }
 
 impl Loaded {
-    pub fn start(self: &Arc<Self>) {}
+    pub fn start(self: &Arc<Self>) {
+        if self.started.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        // One place: a change that comes while another waits is read with it.
+        let (changed, changes) = sync_channel(1);
+        let _ = changed.try_send(());
+        let loaded = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("compass-settings-pages".into())
+            .spawn(move || loaded.follow(&changes));
+        if let Err(error) = spawned {
+            compass_log::warn(&format!(
+                "the desktop's settings pages cannot be listed: {error}"
+            ));
+            return;
+        }
+        ui_thread::later(move || {
+            let monitor = AppInfoMonitor::get();
+            monitor.connect_changed(move |_| {
+                let _ = changed.try_send(());
+            });
+            // It speaks for as long as it lives, and the launcher needs it until it ends.
+            std::mem::forget(monitor);
+        });
+    }
+
+    fn follow(&self, changes: &Receiver<()>) {
+        while changes.recv().is_ok() {
+            let settings = WindowsSettings { all: list() };
+            compass_log::info(&format!(
+                "{} pages of the desktop's settings listed",
+                settings.all.len()
+            ));
+            *self.settings.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(settings);
+        }
+    }
 
     pub fn current(&self) -> Arc<WindowsSettings> {
-        Arc::clone(&self.settings)
+        Arc::clone(&self.settings.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
 pub fn symbols_file() -> Option<PathBuf> {
     None
 }
+
+// What the desktop shows in its menu is an application already.
+fn list() -> Vec<WindowsSetting> {
+    let programs = programs_of(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
+    AppInfo::all()
+        .into_iter()
+        .filter_map(|app| app.downcast::<DesktopAppInfo>().ok())
+        .filter(|entry| !entry.should_show() && entry.shows_in(None))
+        .filter_map(|entry| page(&entry, programs))
+        .collect()
+}
+
+// KDE's entries do not say that they are KDE's, and show in every desktop where it is installed.
+fn programs_of(desktop: &str) -> &'static [&'static str] {
+    if desktop.split(':').any(|name| name == "KDE") {
+        OF_KDE
+    } else {
+        OF_GNOME
+    }
+}
+
+fn page(entry: &DesktopAppInfo, programs: &[&str]) -> Option<WindowsSetting> {
+    if !opens_a_page(&entry.commandline()?, programs) {
+        return None;
+    }
+    let mut words: Vec<String> = entry.keywords().into_iter().map(Into::into).collect();
+    if let Some(more) = entry.locale_string(KDE_WORDS) {
+        words.extend(more.split(',').map(|word| word.trim().to_owned()));
+    }
+    words.retain(|word| !word.is_empty());
+    Some(WindowsSetting {
+        id: entry.id()?.into(),
+        destination: Destination::DesktopEntry,
+        names: vec![entry.name().into()],
+        words,
+        symbol: None,
+        page_name: None,
+    })
+}
+
+fn opens_a_page(command: &Path, programs: &[&str]) -> bool {
+    let Ok(words) = glib::shell_parse_argv(command) else {
+        return false;
+    };
+    let mut words = words.iter().map(PathBuf::from);
+    let program = words.next();
+    let program = program.as_deref().and_then(Path::file_name);
+    let is_known = programs.iter().any(|known| program == Some(known.as_ref()));
+    is_known && words.any(|word| !word.to_string_lossy().starts_with(['-', '%']))
+}
+
+#[cfg(test)]
+mod tests;

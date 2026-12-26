@@ -5,6 +5,7 @@ mod bell;
 mod desktop_files;
 pub mod drag;
 pub mod drive_names;
+mod focus;
 pub mod folders;
 mod gnome;
 pub mod hotkeys;

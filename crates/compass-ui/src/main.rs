@@ -14,6 +14,8 @@ mod catalog;
 mod completion;
 #[cfg_attr(not(window), allow(dead_code))]
 mod currency;
+#[cfg(window)]
+mod drag;
 #[cfg_attr(not(window), allow(dead_code))]
 mod folders;
 #[cfg_attr(not(window), allow(dead_code))]

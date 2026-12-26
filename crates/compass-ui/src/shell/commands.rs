@@ -3,12 +3,13 @@ use crate::answer;
 use crate::appearance::{Appearance, Look};
 use crate::catalog::{self, CatalogHandle};
 use crate::completion::{self, Sources};
+use crate::drag::{draggable, Outcome};
 use crate::folders::Folders;
 use crate::frecency::unix_now;
 use crate::history::{self, History};
 use crate::index_status::{self, DriveName, IndexStatus};
 use crate::opened::{self, Item, Opened, Snapshot};
-use crate::platform::drag::{self, Outcome};
+use crate::platform::drag;
 use crate::platform::settings_pages::Loaded as WindowsSettingsLoader;
 use crate::platform::{self, actions, drive_names, folders, region};
 use crate::query_syntax::{self, Plan, View};
@@ -363,7 +364,7 @@ pub(super) async fn drag(
     path: String,
     query: Option<String>,
 ) -> Result<(), String> {
-    if !drag::draggable(&path) {
+    if !draggable(&path) {
         return Err("Only files and folders can be dragged.".into());
     }
     let Some(ticket) = drag::admit(press).map_err(failed)? else {
@@ -387,7 +388,10 @@ pub(super) async fn drag(
     // Before any error: a target that failed may still have taken the foreground.
     hide_after_drag(&app, ticket.epoch(), dropped);
     match answer {
-        Outcome::Failed(result) => Err(failed(drag_failure(&path, result))),
+        Outcome::Failed(reason) => Err(failed(format!(
+            "Cannot drag {}: {reason}.",
+            compass_core::native::shown(&path)
+        ))),
         Outcome::Dropped | Outcome::Kept => {
             if dropped {
                 remember(app, Some(Item::Path(path)), query, token);
@@ -395,10 +399,6 @@ pub(super) async fn drag(
             Ok(())
         }
     }
-}
-
-fn drag_failure(path: &str, result: i32) -> String {
-    format!("Cannot drag {path}: error 0x{result:08X}.")
 }
 
 fn chosen_item(window: &WebviewWindow, row: &str) -> Option<Item> {

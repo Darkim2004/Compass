@@ -727,6 +727,7 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "windows-version",
+ "x11rb",
  "zbus 5.19.0",
 ]
 

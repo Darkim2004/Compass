@@ -10,6 +10,10 @@ pub fn ask<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Resu
     ask_within(PATIENCE, work)
 }
 
+pub fn later(work: impl FnOnce() + Send + 'static) {
+    glib::idle_add_once(work);
+}
+
 // Work that did not begin in time never runs: its caller was told that it failed. Work that did
 // is waited for.
 fn ask_within<T, W>(patience: Duration, work: W) -> Result<T, String>

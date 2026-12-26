@@ -96,13 +96,17 @@ pub(crate) fn parse_shortcut(hotkey: &str) -> Result<Shortcut, String> {
         .map_err(|error| error.to_string())
 }
 
+// Windows calls it on the UI thread, where this runs at once; X11 on a thread of the plugin.
 pub(super) fn on_hotkey(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
-    if event.state != ShortcutState::Pressed || recorded(app, shortcut.id()) {
+    if event.state != ShortcutState::Pressed {
         return;
     }
-    if app.state::<HotkeyGate>().accepted_id() == Some(shortcut.id()) {
-        toggle(app);
-    }
+    let (handle, id) = (app.clone(), shortcut.id());
+    let _ = app.run_on_main_thread(move || {
+        if !recorded(&handle, id) && handle.state::<HotkeyGate>().accepted_id() == Some(id) {
+            toggle(&handle);
+        }
+    });
 }
 
 // The desktop runs the hotkey itself and says only that it was pressed.
@@ -163,7 +167,14 @@ fn refusal(error: &ShortcutError) -> Refusal {
     }
 }
 
-pub(super) fn register(app: &AppHandle, hotkey: &str) -> Result<Shortcut, Refusal> {
+pub(crate) fn unregister(app: &AppHandle, hotkey: &str) -> Result<(), String> {
+    let shortcut = parse_shortcut(hotkey)?;
+    app.global_shortcut()
+        .unregister(shortcut)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn register(app: &AppHandle, hotkey: &str) -> Result<Shortcut, Refusal> {
     let shortcut = parse_shortcut(hotkey).map_err(Refusal::Failed)?;
     hotkeys::usable().map_err(Refusal::Failed)?;
     app.global_shortcut()

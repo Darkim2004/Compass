@@ -185,8 +185,11 @@ fn shows_text(program: &AppInfo) -> bool {
         .any(|kind| kind == TEXT_TYPE)
 }
 
-pub fn open_setting(setting: &WindowsSetting, _showing: Showing) -> Result<()> {
-    bail!("Cannot open {}.", setting.names[0])
+pub fn open_setting(setting: &WindowsSetting, showing: Showing) -> Result<()> {
+    let context = format!("Cannot open {}", setting.names[0]);
+    let entry = DesktopAppInfo::new(&setting.id)
+        .with_context(|| format!("{context}: it is no longer installed."))?;
+    launch(&entry, None, showing).context(context)
 }
 
 pub fn reveal(path: &str, showing: Showing) -> Result<()> {
@@ -231,8 +234,19 @@ fn show_in_file_manager(file: &Path) -> Result<()> {
     Ok(answered.recv_timeout(FILE_MANAGER_PATIENCE)??)
 }
 
-pub fn drag_item(_path: &str) -> Result<DragItem> {
-    bail!("Dragging isn't available yet.")
+pub fn drag_item(path: &str) -> Result<DragItem> {
+    const ICON: &str = "standard::icon";
+    let file = existing(path, &format!("Cannot drag {}", native::shown(path)))?;
+    let about =
+        gio::File::for_path(&file).query_info(ICON, FileQueryInfoFlags::NONE, Cancellable::NONE);
+    let icon = about.ok().and_then(|about| about.icon());
+    Ok(DragItem {
+        uri: uri_of(&file),
+        is_text: file.to_str().is_some(),
+        icon: icon
+            .and_then(|icon| IconExt::to_string(&icon))
+            .map(Into::into),
+    })
 }
 
 pub fn copy_text(text: &str) -> Result<()> {

@@ -7,7 +7,8 @@ What the user decided is in
 [decisions.md](decisions.md#the-launcher-on-linux).
 
 GNOME is the desktop this is written for and tested on (Ubuntu 24.04, GNOME 46,
-Wayland). On others the launcher runs, but has no hotkey of its own yet:
+Wayland). In an X11 session the launcher takes its hotkey itself. On the other
+Wayland desktops it runs, but has no hotkey of its own yet:
 `compass-ui --toggle` can be given to a shortcut made by hand.
 
 ## Building
@@ -83,7 +84,15 @@ holds the hotkey, which the user may also change there.
 - An empty hotkey is none: in Settings, Delete removes it and Backspace
   restores the default.
 
-Before it takes a combination, the launcher looks for it among GNOME's own
+An X11 session of another desktop is a slot too (`hotkeys.rs`, `Grabbed`): the
+plugin used on Windows takes the keys from the X server. They are only lent
+(`outlives_the_launcher` is false), so the file is what lasts: each start takes
+what the file says, and when another program has that, the next candidate for
+this session, with the file left as it is. The plugin asks the server for events
+every 50 ms, which is the most the bar can be late there. It calls back on a
+thread of its own, so `on_hotkey` goes to the UI thread first.
+
+Before it takes a combination on GNOME, the launcher looks for it among GNOME's own
 shortcuts: the custom ones, `media-keys`, the window manager's and the shell's
 key bindings, and those of the shell's extensions. A combination in use is
 refused with the name of the shortcut that has it. What GNOME takes for itself
@@ -120,6 +129,12 @@ Where there is no X11 at all the log says that the desktop decides both.
 - **Losing it.** The bar closes when it loses the focus, but only a focus that
   this showing has had (`left_behind`): a window that is being shown may first
   hear that it has none.
+- **Borrowed keys** (`focus.rs`). In an X11 session a key that some program has
+  taken, the hotkey included, goes to that program while it is held, and GTK
+  reports it to the bar as a loss of the focus. The X server knows whether the
+  focus has moved, so it is asked before the bar closes. GTK then says nothing of
+  a real loss that follows, and the server is asked again every 100 ms until the
+  bar has the focus back or has lost it. On Wayland a held key takes nothing away.
 - **The monitor** is the one under the pointer. On Wayland an X11 program knows
   where the pointer is only while it is over an X11 window, so with several
   monitors the primary one is used there.
@@ -190,6 +205,39 @@ session bus starts is in such a unit. A program without a process ID was
 started by the bus, and has a unit already. Without systemd the log says that
 the scope could not be made, and the program is left where it is.
 
+## Dragging a result out
+
+`drag.rs`. The page's gesture, the numbers of its presses and what they admit
+are those of Windows (`crate::drag`). The drag itself is GTK's, begun and
+answered on GTK's thread: only one at a time, and only if the button is still
+down. Copy, move and link are offered. When a target asks for the file to be
+deleted, nothing is.
+
+- The bar stays open while the button is down, whatever takes the focus. After
+  that it closes as usual, and always once a target has taken the file.
+- GTK offers a file in two ways: as an address, and through the desktop's service
+  that gives sandboxed programs access to it. That service carries only names
+  that are text. With another name the target waits for it and never ends the
+  drop, so such a file is offered as an address alone (`DragItem::is_text`).
+- A target that never answers keeps the next drag waiting until GTK gives up on
+  it, after 5 minutes. The page says so, and everything else works.
+
+On Wayland GNOME keeps the keyboard for itself during a drag. So Escape does not
+end it there, as with any program that runs through XWayland, and Shift does not
+make it a move: the target copies. Letting go over the bar or the top panel, or
+pressing the hotkey, ends it. In an X11 session Escape works.
+
+## Pages of the desktop's settings
+
+`settings_pages.rs` lists the desktop entries that open one page of GNOME's or
+KDE's settings: hidden from the desktop's menu, meant for this desktop, and
+starting its settings program with a page's name. KDE's entries do not say
+that they are KDE's, so the program looked for depends on `XDG_CURRENT_DESKTOP`.
+They are found by their name and, as on Windows, by their hidden words (`Keywords`,
+and `X-KDE-Keywords` on Plasma 5), rank as pages of Windows' settings do, and are
+opened by the entry's ID, which must be in the list. The list is read on a thread
+of its own, and again when GLib says that the entries changed.
+
 ## Applications and icons
 
 `apps.rs` lists the desktop entries that the desktop would show
@@ -201,8 +249,9 @@ results, as a shortcut of the Start menu is on Windows. GLib leaves out an
 entry whose program does not exist. The catalog is built again when GLib says
 that the entries changed.
 
-`icons.rs` finds an application's icon in GTK's icon theme and draws it at the
-size asked for. Files and folders have the page's own icons: for the few types
+`icons.rs` finds the icon of an application or a settings page in GTK's icon theme
+and draws it at the size asked for. An icon of one colour (GNOME's settings have
+them) is drawn in a grey that reads on both themes. Files and folders have the page's own icons: for the few types
 whose icon Windows is asked for, the request is refused here, and the page keeps
 its own.
 
@@ -219,9 +268,6 @@ its own.
   release's page. The package manager installs.
 - `watch.rs` follows the settings file, and acts when an editor is done writing.
 - `region.rs` reads the decimal separator from the process's locale.
-- `drag.rs` and `settings_pages.rs` are empty for now: a result cannot be
-  dragged out, and the desktop's settings pages are not listed, so Settings has
-  no switch for them.
 
 ## Known limits
 

@@ -1,6 +1,6 @@
 use super::actions::ItemList;
 use super::event_bell::EventBell;
-use crate::{catalog, windows_settings};
+use crate::drag::{Outcome, Presses, Ticket};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use tauri::async_runtime::{channel, Receiver, Sender};
@@ -25,26 +25,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const ALLOWED: u32 = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
 const UNAVAILABLE: &str = "Dragging isn't available in this window.";
-const BUSY: &str = "Wait for the current drop to finish.";
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Dropped,
-    Kept,
-    Failed(i32),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Ticket {
-    press: u64,
-    epoch: u64,
-}
-
-impl Ticket {
-    pub fn epoch(self) -> u64 {
-        self.epoch
-    }
-}
 
 struct Pending {
     ticket: Ticket,
@@ -55,42 +35,8 @@ struct Pending {
 #[derive(Default)]
 struct Drags {
     bell: Option<Arc<EventBell>>,
-    running: bool,
-    latest: u64,
-    cancelled: u64,
-    epoch: u64,
     pending: Option<Pending>,
-}
-
-impl Drags {
-    // None for a press that was superseded or cancelled: nothing to say.
-    fn admit(&mut self, press: u64) -> Result<Option<Ticket>, &'static str> {
-        if press <= self.latest || press <= self.cancelled {
-            return Ok(None);
-        }
-        // Seen even when refused, so that it cannot start once the drop ends.
-        self.latest = press;
-        if self.running {
-            return Err(BUSY);
-        }
-        self.pending = None;
-        Ok(Some(Ticket {
-            press,
-            epoch: self.epoch,
-        }))
-    }
-
-    // A cancellation can arrive before the drag it is for.
-    fn cancel(&mut self, press: u64) {
-        self.cancelled = self.cancelled.max(press);
-    }
-
-    fn is_current(&self, ticket: Ticket) -> bool {
-        !self.running
-            && ticket.press == self.latest
-            && ticket.press > self.cancelled
-            && ticket.epoch == self.epoch
-    }
+    presses: Presses,
 }
 
 static DRAGS: LazyLock<Mutex<Drags>> = LazyLock::new(Mutex::default);
@@ -138,34 +84,34 @@ fn serve(
     drags.pending = None;
 }
 
-pub fn draggable(path: &str) -> bool {
-    !catalog::is_app(path) && windows_settings::id_of(path).is_none()
-}
-
 pub fn admit(press: u64) -> Result<Option<Ticket>, String> {
     let mut drags = drags();
     if drags.bell.is_none() {
         return Err(UNAVAILABLE.into());
     }
-    drags.admit(press).map_err(String::from)
+    let ticket = drags.presses.admit(press)?;
+    if ticket.is_some() {
+        drags.pending = None;
+    }
+    Ok(ticket)
 }
 
 pub fn cancel(press: u64) {
-    drags().cancel(press);
+    drags().presses.cancel(press);
 }
 
 pub fn invalidate() {
-    drags().epoch += 1;
+    drags().presses.invalidate();
 }
 
 pub fn epoch() -> u64 {
-    drags().epoch
+    drags().presses.epoch()
 }
 
 // Once the button is up the target has the drop, and a target that takes the
 // foreground hides the window as usual.
 pub fn carrying() -> bool {
-    drags().running && held(VK_LBUTTON)
+    drags().presses.running && held(VK_LBUTTON)
 }
 
 pub fn start(ticket: Ticket, item: ItemList) -> Result<Option<Receiver<Outcome>>, String> {
@@ -174,7 +120,7 @@ pub fn start(ticket: Ticket, item: ItemList) -> Result<Option<Receiver<Outcome>>
     let Some(bell) = drags.bell.clone() else {
         return Err(UNAVAILABLE.into());
     };
-    if !drags.is_current(ticket) {
+    if !drags.presses.is_current(ticket) {
         return Ok(None);
     }
     drags.pending = Some(Pending {
@@ -199,16 +145,17 @@ fn run(window: HWND, window_thread: u32) {
     {
         let mut drags = drags();
         // Dropping `pending` answers its command that nothing was dragged.
-        if !drags.is_current(pending.ticket) || !held(VK_LBUTTON) || !in_foreground(window) {
+        if !drags.presses.is_current(pending.ticket) || !held(VK_LBUTTON) || !in_foreground(window)
+        {
             return;
         }
-        drags.running = true;
+        drags.presses.running = true;
     }
     let answer = match prepared {
         Ok((data, _input)) => perform(&data),
-        Err(error) => Outcome::Failed(error.code().0),
+        Err(error) => failed(error.code().0),
     };
-    drags().running = false;
+    drags().presses.running = false;
     let _ = pending.answer.try_send(answer);
 }
 
@@ -303,12 +250,16 @@ fn perform(data: &IDataObject) -> Outcome {
 // A target that moves the file itself answers no effect and records the move here.
 fn outcome(result: i32, effect: u32, logical: u32) -> Outcome {
     if result < 0 {
-        Outcome::Failed(result)
+        failed(result)
     } else if result != DRAGDROP_S_CANCEL && (effect | logical) & ALLOWED != 0 {
         Outcome::Dropped
     } else {
         Outcome::Kept
     }
+}
+
+fn failed(result: i32) -> Outcome {
+    Outcome::Failed(format!("error 0x{result:08X}"))
 }
 
 fn data_object(item: &ItemList) -> windows::core::Result<IDataObject> {
