@@ -11,6 +11,7 @@ import {
   updateControl,
 } from '../settings'
 import { LINUX } from '../platform'
+import { pointerMoved } from '../pointer'
 import type { KeyField, Page, SettingsEvent, SettingsState, SubPage } from '../settings'
 import type { Theme } from '../types'
 import { HotkeyField, LinkButton, Segmented, SettingRow, Stepper, Switch, TextButton } from './controls'
@@ -24,7 +25,7 @@ type Send = (event: SettingsEvent) => void
 
 const CATEGORY: Readonly<Record<SubPage, { icon: IconName; summary: string }>> = {
   general: { icon: 'sliders', summary: 'Hotkey, shortcuts, theme, decorations, start at login' },
-  search: { icon: 'search', summary: `Results, typo tolerance, ${LINUX ? 'system' : 'Windows'} settings, history` },
+  search: { icon: 'search', summary: `Results, typo tolerance, ${LINUX ? '' : 'Windows settings, '}history` },
   index: { icon: 'hardDrive', summary: 'Files and folders by drive, problems, service' },
   updates: { icon: 'refresh', summary: 'Automatic checks, version' },
 }
@@ -77,7 +78,9 @@ function MainPage({ state, send }: { state: SettingsState; send: Send }) {
             id={CATEGORY_ID(page)}
             type="button"
             onClick={() => send({ type: 'navigate', page })}
-            onMouseMove={() => send({ type: 'hover', index })}
+            onMouseMove={(event) => {
+              if (pointerMoved(event)) send({ type: 'hover', index })
+            }}
             onFocus={() => send({ type: 'hover', index })}
             className={`squircle mx-2 flex h-12 items-center gap-2 pr-3 pl-2 text-left outline-none [--r:8px] ${index === state.selected ? 'bg-selection' : ''}`}
           >
@@ -255,23 +258,21 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
           describedBy="currency-description"
         />
       </SettingRow>
-      <SettingRow
-        id="windows_settings"
-        label={LINUX ? 'System settings' : 'Windows settings'}
-        description={
-          LINUX
-            ? "Finds the pages of your system's settings."
-            : "Finds the pages of Windows Settings, the settings on them and the Control Panel's tools."
-        }
-        feedback={rowFeedback(state, 'windows_settings')}
-      >
-        <Switch
-          checked={settings.windows_settings}
-          onChange={(on) => send({ type: 'edit', edit: { field: 'windows_settings', value: on } })}
-          labelledBy="windows_settings-label"
-          describedBy="windows_settings-description"
-        />
-      </SettingRow>
+      {!LINUX && (
+        <SettingRow
+          id="windows_settings"
+          label="Windows settings"
+          description="Finds the pages of Windows Settings, the settings on them and the Control Panel's tools."
+          feedback={rowFeedback(state, 'windows_settings')}
+        >
+          <Switch
+            checked={settings.windows_settings}
+            onChange={(on) => send({ type: 'edit', edit: { field: 'windows_settings', value: on } })}
+            labelledBy="windows_settings-label"
+            describedBy="windows_settings-description"
+          />
+        </SettingRow>
+      )}
       <SettingRow
         id="history"
         label="Remember what you open"

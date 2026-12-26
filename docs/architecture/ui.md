@@ -661,8 +661,11 @@ a small store runs what it asks for, and the components only draw.
   [not Unicode](compass-core.md#names-that-are-not-unicode-nativers) in it shows as U+FFFD, by `shown`), the folder with a middle ellipsis (`paths.ts`) and the type
   label (`fileTypes.ts`, one editable table). A mouse move selects a row only
   against a known earlier position of the pointer, forgotten when the pointer
-  leaves the window and when the window is shown; otherwise a window that opened
-  or grew under a still pointer selected the row beneath it. `Footer` has the
+  leaves the window and when the window is shown (`pointer.ts`, for the
+  categories of Settings too); otherwise a window that opened
+  or grew under a still pointer selected the row beneath it. XWayland makes that
+  certain: until the pointer first passes over an X11 window it reports one in the
+  middle of the screen. `Footer` has the
   gear and the three actions (Open, Open folder, Copy path, each with the keys
   in effect in `Keycap`s, from `keycaps` of the snapshot, none before the
   first snapshot reaches the page; when the keys are too long for the
