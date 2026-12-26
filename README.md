@@ -56,6 +56,10 @@ Compass starts indexing your fixed drives during setup, and you can search
 during the first scan. To remove it, use Settings > Apps > Installed apps.
 You can also [build the installer from source](docs/INSTALLATION.md#building-from-source).
 
+On **Linux** (x86-64), the index and the `compass` command come as
+[a `.deb` or an `.rpm`](docs/INSTALLATION.md#linux-packages) from version 1.4.0. There
+is no launcher there yet.
+
 ## Launcher
 
 Press **Enter** to open the selected result, **Ctrl+Enter** to show it in
@@ -101,9 +105,8 @@ Run `compass status` to check the index, and see the
 
 ## Current limits
 
-- Windows 11 x64 only. [Linux support](https://github.com/Darkim2004/Compass/issues/46)
-  is under way: the service and the command line can already be
-  [tried from source](docs/INSTALLATION.md#linux-from-source-in-the-foreground).
+- The launcher runs on Windows 11 x64 only. On Linux there are the service and the
+  command line; [the rest](https://github.com/Darkim2004/Compass/issues/46) is under way.
 - It searches names, not the text inside files, and has no plugins.
 - Only fixed drives are indexed by default, not network shares or removable
   drives ([details](docs/INSTALLATION.md#configuration-and-management)).
@@ -115,7 +118,7 @@ Run `compass status` to check the index, and see the
 
 - [Installation and service management](docs/INSTALLATION.md) covers
   building from source, choosing what gets indexed, upgrades, uninstalling and
-  trying Compass on Linux.
+  Linux.
 - [CLI reference](docs/CLI.md) covers search syntax, ranking, options, output
   and exit codes.
 - [Launcher guide](docs/LAUNCHER.md) covers filters, keyboard shortcuts,

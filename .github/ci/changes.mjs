@@ -5,14 +5,17 @@ import { fileURLToPath } from 'node:url'
 
 export const RULES = [
   { match: /^\.github\/(ci\/|workflows\/ci\.yml$)/, full: true },
-  { match: /^\.github\/workflows\/release\.yml$/, installer: true, workflows: true },
+  { match: /^\.github\/workflows\/release\.yml$/, installer: true, packages: true, workflows: true },
+  { match: /^\.github\/workflows\/packages\.yml$/, packages: true, workflows: true },
   { match: /^\.github\/workflows\//, workflows: true },
   { match: /^\.github\/(ISSUE_TEMPLATE\/|PULL_REQUEST_TEMPLATE\.md$)/ },
   { match: /^docs\/ARCHITECTURE\.md$/, crates: ['compass-core'] },
   { match: /^(docs\/.*|[^/]+\.md)$/ },
   { match: /^(\.gitignore|scripts\/dev-env\.ps1|scripts\/vm\/.*|ui\/scripts\/window\/.*)$/ },
-  { match: /^Cargo\.(toml|lock)$/, crates: 'all', installer: true },
-  { match: /^(scripts\/(smoke-test\.(ps1|sh)|service-test\.sh)|packaging\/linux\/.*)$/, crates: ['compass-cli'] },
+  { match: /^Cargo\.(toml|lock)$/, crates: 'all', installer: true, packages: true },
+  { match: /^scripts\/(smoke-test\.(ps1|sh)|service-test\.sh)$/, crates: ['compass-cli'] },
+  { match: /^packaging\/linux\/compass\.(service|sysusers)$/, crates: ['compass-cli'], packages: true },
+  { match: /^(packaging\/linux\/.*|scripts\/(build-packages|package-test)\.sh)$/, packages: true },
   { match: /^scripts\/(build-installer|previous-release|release-tag|release-tag-test|setup-common|setup-test|update-feed|upgrade-test)\.ps1$/, installer: true },
   {
     match: /^crates\/compass-service\/src\/(launch\.rs|main\.rs|windows\/(install|path_env|running|startup)\.rs)$/,
@@ -58,7 +61,7 @@ function withDependents(names, workspace) {
 
 export function classify(paths, workspace, { full = false, reason = '' } = {}) {
   const crates = new Set()
-  const want = { page: false, installer: false, workflows: false }
+  const want = { page: false, installer: false, packages: false, workflows: false }
   for (const path of full ? [] : paths) {
     const rule = RULES.find((r) => r.match.test(path))
     const own = ownCrate(path, workspace)
@@ -109,7 +112,7 @@ function main() {
   console.log(outputs.join('\n'))
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${outputs.join('\n')}\n`)
   if (process.env.GITHUB_STEP_SUMMARY) {
-    const jobs = { rustfmt: result.rust, windows: result.rust, linux: result.linux, 'launcher-page': result.page, installer: result.installer, actionlint: result.workflows }
+    const jobs = { rustfmt: result.rust, windows: result.rust, linux: result.linux, 'launcher-page': result.page, installer: result.installer, packages: result.packages, actionlint: result.workflows }
     const lines = [
       '### Selected jobs',
       result.full ? `Everything: ${result.reason}.` : 'Selected from the changed paths.',

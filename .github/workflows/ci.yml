@@ -23,6 +23,7 @@ jobs:
       smoke: ${{ steps.select.outputs.smoke }}
       page: ${{ steps.select.outputs.page }}
       installer: ${{ steps.select.outputs.installer }}
+      packages: ${{ steps.select.outputs.packages }}
       workflows: ${{ steps.select.outputs.workflows }}
     steps:
       - uses: actions/checkout@v4
@@ -173,6 +174,10 @@ jobs:
           # The runner's disk has more folders than the default lets one account watch.
           sudo sysctl -q fs.inotify.max_user_watches=4000000
           sudo bash scripts/service-test.sh --disposable target/debug
+  packages:
+    needs: changes
+    if: needs.changes.outputs.packages == 'true'
+    uses: ./.github/workflows/packages.yml
   actionlint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
@@ -193,7 +198,7 @@ jobs:
   # A job skipped by its `if:` counts as passed for GitHub even when `changes` failed; this one does not.
   ci-gate:
     if: always()
-    needs: [changes, rustfmt, windows, installer, launcher-page, linux, actionlint]
+    needs: [changes, rustfmt, windows, installer, launcher-page, linux, packages, actionlint]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

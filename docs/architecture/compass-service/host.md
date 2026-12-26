@@ -66,7 +66,7 @@ the same host under an account of its own, `_compass`, with `foreground` false.
   another one, as after a version that ran as root, and `/run/compass`.
 - **It does not start as root, nor without systemd**: files of root's in
   `/var/lib/compass` could not be written by the service afterwards.
-- **`/etc/compass` is root's**, and the guide has it made by hand:
+- **`/etc/compass` is root's**, made by the package or by hand:
   `ConfigurationDirectory` gives the folder that it creates to the account.
 - **Two capabilities**: `CAP_DAC_READ_SEARCH`, to list every folder, and
   `CAP_SYS_ADMIN`, to [follow a whole disk](fanotify.md), given by
@@ -94,8 +94,40 @@ the same host under an account of its own, `_compass`, with `foreground` false.
   too).
 - Starting, stopping and removing it is `systemctl`'s, so `manage_service` refuses.
   `ExecStart` has no path: systemd finds the program in `/usr/local/bin`, where the
-  guide puts it, or `/usr/bin`, where a package would.
+  guide puts it, or `/usr/bin`, where the packages do.
 - Every start reads everything again: there is no journal to resume from.
+
+### The Linux packages
+
+`packaging/linux/nfpm.yaml` describes the `.deb` and the `.rpm` (issue #224), which
+`scripts/build-packages.sh` makes with [nfpm](https://nfpm.goreleaser.com). The unit and the
+`sysusers` file are those of an installation by hand. The programs are linked with
+Debian 11's glibc, the oldest supported. Both formats share four scripts, which tell what
+happens from their arguments: `dpkg` gives a word and the version there was, `rpm` how many
+versions there will be. A first installation is `configure` without a version, or `1`. For a
+`.deb` installed again after a removal without purge `postinst` gets its version, as in an
+upgrade; only `preinst` can tell the two apart (`install`, `upgrade`).
+
+- **`preinstall.sh`** refuses, unless it is an upgrade, a group `compass` or an account
+  `_compass` of another program, whose members would see every indexed name. The account's
+  description, "Compass file index", tells ours, which a removed package leaves behind.
+  The group cannot be replaced meanwhile: `groupdel` refuses an account's primary group.
+  So what a purge deletes is always Compass's. It also refuses a unit in
+  `/etc/systemd/system`, which would be used in place of the package's.
+- **`postinstall.sh`** enables the service on a first installation only, by `systemctl enable`:
+  the presets of Fedora and openSUSE would leave it off. For a `.deb`, `deb-systemd-invoke`
+  starts or restarts it, unless it is disabled and does not run, or `policy-rc.d` forbids it.
+  Without systemd running, as in an image being built, it is only enabled. A
+  service that does not start does not fail the installation, or a wrong `config.json` would
+  leave the package half configured.
+- **The group:** `sudo` leaves `SUDO_USER` to the scripts through `apt`, `dnf` and `zypper`.
+  `gpasswd -a` takes an account of a domain too, which `usermod` does not find. An upgrade adds
+  nobody, so whoever was taken out stays out.
+- **`preremove.sh` and `postremove.sh`**: the service is stopped with `systemctl`, since a
+  `policy-rc.d` could have `deb-systemd-invoke` leave it running without its files. A
+  removed `.deb` keeps the link that enables the service, as Debian's own packages do, and
+  purge deletes it with the data, the account and the group.
+- `dnf` cuts what a script prints at 76 characters, so the lines are shorter.
 
 **`config.rs`** decides where data lives and what gets indexed.
 

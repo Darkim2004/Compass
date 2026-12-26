@@ -251,6 +251,18 @@ User decisions (2026-11-22):
 - Unsigned for now; one workspace version; a `v<version>` tag publishes the
   setup (attestations once the repository is public). MSVC builds only.
 
+### Linux packages
+
+User decisions (2026-12-26, issue #224;
+[how they work](compass-service/host.md#the-linux-packages)):
+- A `.deb` and an `.rpm` first, for x86-64; Arch later.
+- They are attached to each GitHub release, and a newer one is installed over the older. No
+  repository of our own for now, so no signing key to keep.
+- The account that installs with `sudo` is added to the group `compass`, and the installation
+  says so. Where it cannot tell who that is, it prints the command.
+- Removing keeps the index, the log and the configuration, and `apt purge` deletes them. An
+  `.rpm` has no purge: the guide has the commands.
+
 ## Updates
 
 User decisions (2026-11-24):

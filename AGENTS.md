@@ -257,6 +257,9 @@ one, and the results stay exact.
   entries starting the removed executable.
 - Upgrades and uninstall keep the data; purge also deletes `%ProgramData%\Compass` and
   the current account's launcher files, never other users'.
+- [Linux packages](docs/architecture/decisions.md#linux-packages): a `.deb` and an `.rpm` with
+  the same scripts. Only a first installation enables the service and adds the account behind
+  `sudo` to `compass`, and it refuses names that another program has. Only a purge deletes data.
 
 **Updates** ([the launcher's Rust modules](docs/architecture/compass-ui.md#rust-modules), `update.rs`; read
 [their decisions](docs/architecture/decisions.md#updates) before changing them).

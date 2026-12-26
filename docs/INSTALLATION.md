@@ -217,12 +217,62 @@ It builds the three programs in release mode and writes
 downloads NSIS the first time). `-TargetDir <folder>` builds elsewhere, for
 example while a launcher runs from `target\release`.
 
+## Linux: packages
+
+From version 1.4.0, each [release](https://github.com/Darkim2004/Compass/releases/latest)
+has a package with the `compass` command and [the service](#linux-as-a-service) that it
+searches. The launcher does not run on Linux yet
+([planned](https://github.com/Darkim2004/Compass/issues/46)). Download the package for
+your system and install it from that folder:
+
+```bash
+sudo apt install ./compass_*_amd64.deb                          # Debian, Ubuntu, Mint
+sudo dnf install ./compass-*.x86_64.rpm                         # Fedora, RHEL
+sudo zypper install --allow-unsigned-rpm ./compass-*.x86_64.rpm # openSUSE
+```
+
+They are for x86-64 and need Linux 5.10, systemd 247 and glibc 2.30 or later, which
+Debian 11, Ubuntu 22.04, Fedora, openSUSE Leap 15.6 and RHEL 9 have. They are not signed.
+
+The service starts at once and with the computer. The account that ran `sudo` is added to
+the group `compass`, [whose members may search](#linux-as-a-service): sign out and back in,
+then run `compass report`. Where the installation cannot tell who that is, as from a
+software centre, run `sudo usermod -aG compass "$USER"` first.
+
+**To update**, install the newer package in the same way; `compass status` says when there
+is one. The index, the configuration and the group stay, and a service that you disabled
+stays disabled.
+
+**To remove it:** `sudo apt remove compass`, or the same with `dnf` or `zypper`, keeps the
+index, the log and the configuration for another installation. `sudo apt purge compass`
+deletes them too, with the group and the service's account. After `dnf` or `zypper`, that is:
+
+```bash
+sudo rm -rf /var/lib/compass /etc/compass
+sudo userdel _compass
+sudo groupdel compass
+```
+
+**If it says that Compass is installed by hand**, change over like this. The index and the
+configuration are kept:
+
+```bash
+sudo systemctl disable --now compass
+sudo rm /etc/systemd/system/compass.service /etc/sysusers.d/compass.conf
+sudo rm /usr/local/bin/compass /usr/local/bin/compass-service
+```
+
+**If one of the scripts of an `.rpm` fails**, solve what it reports, then remove the package
+and install it again: an upgrade does not repeat all that a first installation does.
+
+**If it says that the account or the group belongs to another program**, look at them with
+`getent passwd _compass` and `getent group compass`. Compass can be installed once they
+have another name or are gone.
+
 ## Linux: from source, in the foreground
 
-Linux has no package or launcher yet
-([planned](https://github.com/Darkim2004/Compass/issues/46)). What works is the
-`compass` command and what it searches: a host you start in a terminal, for your
-own files, or [a service](#linux-as-a-service) for the whole computer. They need
+Without installing anything, a host that you start in a terminal lets `compass` search
+your own files. [The service](#linux-as-a-service) is for the whole computer. Both need
 Linux 5.10 or later and, to build, a C compiler and Rust 1.89 or later (from
 [rustup](https://rustup.rs); a distribution's own may be older):
 
@@ -294,36 +344,8 @@ limit.
 ## Linux: as a service
 
 The service starts with the computer, indexes all its disks, and answers the
-accounts you allow. It needs a distribution with systemd.
-
-If `getent group compass` or `getent passwd _compass` prints a line before the first
-installation, another program uses that name: do not go on, or the members of that group
-will see every indexed name.
-
-In the folder where you built Compass:
-
-```bash
-sudo install -m 755 target/release/compass target/release/compass-service /usr/local/bin/
-sudo install -m 644 packaging/linux/compass.service /etc/systemd/system/
-sudo install -D -m 644 packaging/linux/compass.sysusers /etc/sysusers.d/compass.conf
-sudo systemd-sysusers compass.conf
-sudo usermod -aG compass "$USER"
-sudo systemctl daemon-reload
-sudo systemctl enable --now compass
-```
-
-`systemd-sysusers` makes the group `compass`, whose members may search, and `_compass`,
-the account under which the service runs. Sign out and back in, so that your session is in
-the new group, then run `compass report`.
-
-To update Compass, build it and repeat the first four commands, then:
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl restart compass
-```
-
-This is also how to pass from a version that ran as root: its folder is taken over.
+accounts you allow. [A package](#linux-packages) installs it; on other distributions
+with systemd, install it [by hand](#installing-the-service-by-hand).
 
 **Who can search it.** root and the members of the `compass` group. A member finds
 the name, size and dates of every file indexed, also in folders they cannot open,
@@ -353,8 +375,7 @@ tell snapshots apart: give it their folder as an exclusion.
 A folder mounted in two places, as with `mount --bind`, is found in one: where
 more of its disk is shown. To choose another place, list `roots`.
 
-To choose, make the folder with `sudo install -d /etc/compass`, write
-`/etc/compass/config.json` in it and run `sudo systemctl restart compass`. It has the same form as above: `exclusions` are
+To choose, write `/etc/compass/config.json` and run `sudo systemctl restart compass`. It has the same form as above: `exclusions` are
 added to what is left out, and `roots` takes the place of the disks and of
 everything left out with them.
 
@@ -397,6 +418,40 @@ seconds of locking it. The folder itself is always found.
 - A folder with an old version 1 policy (`fscrypt status FOLDER` shows
   `policy_version:1`) is not followed like this: while it is locked, meaningless names
   can show in the results.
+
+### Installing the service by hand
+
+Not together with a package.
+
+If `getent group compass` or `getent passwd _compass` prints a line before the first
+installation, another program uses that name: do not go on, or the members of that group
+will see every indexed name.
+
+In the folder where you [built](#linux-from-source-in-the-foreground) Compass:
+
+```bash
+sudo install -m 755 target/release/compass target/release/compass-service /usr/local/bin/
+sudo install -m 644 packaging/linux/compass.service /etc/systemd/system/
+sudo install -D -m 644 packaging/linux/compass.sysusers /etc/sysusers.d/compass.conf
+sudo systemd-sysusers compass.conf
+sudo install -d /etc/compass
+sudo usermod -aG compass "$USER"
+sudo systemctl daemon-reload
+sudo systemctl enable --now compass
+```
+
+`systemd-sysusers` makes the group `compass`, whose members may search, and `_compass`,
+the account under which the service runs. Sign out and back in, so that your session is in
+the new group, then run `compass report`.
+
+To update Compass, build it and repeat the first four commands, then:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart compass
+```
+
+This is also how to pass from a version that ran as root: its folder is taken over.
 
 **To remove it**, with its index, log and configuration:
 

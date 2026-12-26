@@ -2,7 +2,7 @@
 
 Use `compass` in a terminal or in scripts. See the
 [quick start](../README.md#quick-start) to install it on Windows, or
-[try it on Linux](INSTALLATION.md#linux-from-source-in-the-foreground). The
+[the Linux packages](INSTALLATION.md#linux-packages). The
 options, the output and the exit codes are the same on both; where something
 differs on Linux, it is said there.
 
@@ -482,8 +482,8 @@ than the CLI adds an `info` condition with the code `update.available`, whose
 message names the version and its release page. It never changes `complete`
 or the exit code, and a check that fails or takes longer says nothing. Set
 `COMPASS_NO_UPDATE_CHECK` (to anything) to skip it. The CLI does not install
-anything; the [launcher](LAUNCHER.md#updates) does. On Linux, which has no
-releases yet, nothing is checked.
+anything: on Windows the [launcher](LAUNCHER.md#updates) does, on Linux you install
+[the newer package](INSTALLATION.md#linux-packages).
 
 The index updates itself as files change. The installed service scans a drive
 once, when it is first started; after that it follows the drive's change
