@@ -9,20 +9,24 @@ existing `Search` and `Status` requests and nothing is added to the pipe protoco
 (`:type pdf`) are read by the launcher itself and become fields of that
 request (#22).
 
-The Rust side is `crates/compass-ui`, built on Tauri 2. The Tauri dependencies
-are `cfg(windows)` and `build.rs` runs `tauri_build` only for a Windows target,
-so the workspace still builds on Linux without WebKitGTK; there `main.rs` only
-prints that the launcher runs on Windows. `build.rs` also watches `icons/`,
+This document is about the launcher on Windows, and about what both systems
+share; what is different on Linux is in [its own](compass-ui-linux.md).
+
+The Rust side is `crates/compass-ui`, built on Tauri 2. On Linux the Tauri
+dependencies need the feature `launcher`, so the workspace still builds there
+without WebKitGTK; `build.rs` sets `cfg(window)` where the window is built, and
+runs `tauri_build` only then. `build.rs` also watches `icons/`,
 which `tauri_build` does not, so a changed icon triggers a rebuild. The page is `ui/`: Vite, React 19,
 TypeScript and Tailwind v4, in the system's WebView2.
 
 ## Rust modules
 
-- `main.rs` chooses `shell::run` on Windows. In release builds it uses the
-  Windows GUI subsystem (no console).
+- `main.rs` chooses `shell::run` where the window is built (`cfg(window)`). In
+  release builds it uses the Windows GUI subsystem (no console).
 - **The platform's code is in one folder** (issue #225): whatever calls Windows
-  is in `windows/`, which `main.rs` also names `crate::platform`, and the
-  other modules reach it only by that name, as in
+  is in `windows/`, and whatever calls GTK or the desktop in
+  [`linux/`](compass-ui-linux.md). `main.rs` names the one being built
+  `crate::platform`, and the other modules reach it only by that name, as in
   [the service](compass-service/README.md#crate-root-and-portable-modules).
   Below, a file named without its folder is one of these or of `src/`.
   Outside `windows/` there are two kinds of module. `layout`, `search`,
@@ -30,7 +34,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
   have no Tauri type and compile everywhere, so their tests also run on Linux.
   `shell`, `shell_icon`, `rates`, `catalog/handle.rs` and `bindings` (the
   page's payload types, [between page and Rust](#between-page-and-rust), a test
-  module) need Tauri or the platform, and are `cfg(windows)` for now.
+  module) need Tauri or the platform, and are `cfg(window)`.
   What they ask of the platform: `folders` (settings and data), `with_plugins`,
   `window` (creation, what is set up once, showing, hiding, the height),
   `tray`, `hotkeys` (the comparison and the probe of two shortcuts),

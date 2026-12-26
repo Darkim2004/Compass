@@ -1,0 +1,192 @@
+# `compass-ui` on Linux
+
+What differs from [the launcher on Windows](compass-ui.md) (issue #225). The
+page, the search, the ranking, the settings and their editor are the same code;
+what they ask of the desktop is behind `crate::platform`, here `src/linux/`.
+What the user decided is in
+[decisions.md](decisions.md#the-launcher-on-linux).
+
+GNOME is the desktop this is written for and tested on (Ubuntu 24.04, GNOME 46,
+Wayland). On others the launcher runs, but has no hotkey of its own yet:
+`compass-ui --toggle` can be given to a shortcut made by hand.
+
+## Building
+
+The window needs GTK 3 and WebKitGTK 4.1, so on Linux it is behind the cargo
+feature `launcher`, off by default: the workspace builds and tests without
+them, and `main.rs` then says how to build it and exits with 1. `build.rs` sets
+`cfg(window)` on Windows, and on Linux with the feature; whatever needs Tauri
+is `cfg(window)`, and only what needs one system names it.
+
+A program with the page inside also needs `custom-protocol`, as `tauri build`
+adds it: without it, a build loads the page from Vite.
+
+## One launcher per session
+
+`instance.rs`. The launcher owns the name `dev.compass.launcher` on the session
+bus and answers `org.freedesktop.Application` at `/dev/compass/launcher`, which
+is what a desktop entry with `DBusActivatable` and `gapplication` speak:
+`Activate` shows the bar, the actions `toggle` and `quit` do what they say. The
+object is served before the name is asked for, so no call finds the name
+without it.
+
+A second copy finds the name taken, passes its command on (`--toggle`,
+`--quit`, or to show the bar) and exits; `--hidden` alone passes nothing on.
+Exit code 1 says that the running copy did not answer in 5 s, or that there is
+no session bus.
+
+A command that comes before the page can draw waits in the inbox. The page says
+it is ready (`page_ready`), which also writes "window: the page is ready" to
+the log. Of two commands that wait, leaving wins, and anything else shows the
+bar.
+
+`quit.rs`: quitting saves the settings first, for at most 5 s. When they cannot
+be saved a notification says so and the launcher keeps running; a second quit
+leaves, unless a save succeeded in between.
+
+There is no tray icon (user decision): GNOME has none without an extension.
+What the tray offers on Windows is in Settings, and Quit in the command and in
+the desktop entry's menu.
+
+## The hotkey
+
+On Wayland no program can register a global hotkey by itself. On GNOME the
+launcher keeps an entry of its own in the custom shortcuts of GNOME's settings
+(`gnome.rs`): the path ends in `custom-keybindings/compass/`, and its command
+is `gapplication action dev.compass.launcher toggle` when the session bus can
+start this very program, else the program with `--toggle`. An entry whose
+program is gone is given the current one at the next start.
+
+This is a *slot* (`settings/editor.rs`): one place outside the launcher that
+holds the hotkey, which the user may also change there.
+
+- **What the slot holds is in force**, whatever `ui-settings.json` says. The
+  file follows it, at a start and whenever Settings open.
+- The first start fills the slot, with the default or, when that is taken, the
+  next candidate, and a notification says so. "First" is a file without the
+  field `hotkey`; the field stays out of the file until the slot was filled, so
+  that a start that could not fill it is tried again.
+- An entry the user removed in GNOME's settings stays removed: the file gets an
+  empty hotkey, and a notification says once that it no longer opens Compass.
+- A change in Settings, or in the file by hand, goes to the slot first. When
+  the file cannot then be saved, the change stays in force and Settings say so;
+  the editor remembers the hotkey the file still has (`stale_hotkey`), so that
+  reading it again is not taken for a change made by hand, and saves at the
+  next occasion.
+- An empty hotkey is none: in Settings, Delete removes it and Backspace
+  restores the default.
+
+Before it takes a combination, the launcher looks for it among GNOME's own
+shortcuts: the custom ones, `media-keys`, the window manager's and the shell's
+key bindings, and those of the shell's extensions. A combination in use is
+refused with the name of the shortcut that has it. What GNOME takes for itself
+while a hotkey is being recorded never reaches the launcher, so the field just
+keeps waiting.
+
+`accelerator.rs` translates between the way a hotkey is written in the settings
+(`Super+Alt+Space`) and GTK's (`<Super><Alt>space`).
+
+WebKitGTK does not tell the page that Super is held: neither `metaKey` nor
+`getModifierState` says it. The window listens to GTK's key events, which come
+before the page's, and sends `compass://super` when it changes;
+`ui/src/platform.ts` keeps it and `keyPress.ts` adds it to every key.
+
+## The window
+
+`window.rs`. The launcher asks GTK for X11, which on Wayland is XWayland: a
+native Wayland window can neither choose its place nor stay above the others.
+Where there is no X11 at all the log says that the desktop decides both.
+
+- **Focus.** The window is presented with the X server's current time, also set
+  as the window's user time: without it GNOME may treat the bar as something
+  that opened by itself, and keep the keyboard from it. It is created able to
+  take the focus, since GTK never gives it to a window that was not.
+- **Losing it.** The bar closes when it loses the focus, but only a focus that
+  this showing has had (`left_behind`): a window that is being shown may first
+  hear that it has none.
+- **The monitor** is the one under the pointer. On Wayland an X11 program knows
+  where the pointer is only while it is over an X11 window, so with several
+  monitors the primary one is used there.
+- **Corners and edge** are drawn by the page (the class `own-corners` on the
+  root), and the window is transparent.
+- The launcher takes no drops. WebKit would open a file dropped on the page, so
+  the webview is not a destination at all.
+
+`ui_thread.rs` runs a closure on GTK's thread and waits for its answer, 5 s at
+most. It attaches a source instead of using `MainContext::invoke`, which runs
+the closure on the calling thread when no other holds the context.
+
+## Opening
+
+`actions.rs`. Files are handed to the application set for their type, never
+run: a program or a script opens in what edits it, or not at all. The settings
+file goes to the application for plain text, because the one for JSON may be a
+browser, and Ubuntu's cannot read a hidden folder. "Open folder" asks the file
+manager to select the file (`org.freedesktop.FileManager1`) and, where none
+answers in 2 s, opens the folder.
+
+**The bar closes before the program starts** (`window::aside`), unlike on
+Windows. GNOME brings a program to the front only if its start is not older
+than the last thing the user did, and it counts the closing of the bar as such;
+with the bar closed after the start, a program that was already running stayed
+behind the others, with a notification that it "is ready". The start is 50 ms
+after the closing (30 ms was enough on the test machine). The page hears of the
+closing only when the program was started; when it was not, the bar is back
+where it was, with the text and the reason.
+
+A program is started from its desktop entry with GTK's launch context, which
+carries the time. GLib reports what it can tell itself (no such entry, no such
+folder, no terminal for a program that wants one). A program that fails after
+that fails in silence, as it does from GNOME's own menu.
+
+**Each program gets a systemd scope of its own** (`scope.rs`), as GNOME Shell
+does. It would otherwise be in the launcher's unit, and end with the launcher
+where systemd ends a unit as a whole: with `dbus-broker`, a program that the
+session bus starts is in such a unit. A program without a process ID was
+started by the bus, and has a unit already. Without systemd the log says that
+the scope could not be made, and the program is left where it is.
+
+## Applications and icons
+
+`apps.rs` lists the desktop entries that the desktop would show
+(`GAppInfo.should_show`), each known by the ID of its entry. The page's path
+for one is `app:` and that ID. Its names are the entry's name, its generic name
+and the name of its program, unless the program only runs another one (`sh`,
+`flatpak`, `python3` and so on). The entry's file is dropped from the file
+results, as a shortcut of the Start menu is on Windows. GLib leaves out an
+entry whose program does not exist. The catalog is built again when GLib says
+that the entries changed.
+
+`icons.rs` finds an application's icon in GTK's icon theme and draws it at the
+size asked for. Files and folders have the page's own icons: for the few types
+whose icon Windows is asked for, the request is refused here, and the page keeps
+its own.
+
+## The other modules
+
+- `autostart.rs` keeps `~/.config/autostart/dev.compass.launcher.desktop`, for
+  a copy in `/usr/bin` or `/usr/local/bin` only. An entry that the desktop's
+  own tool switched off stays off.
+- `folders.rs`: the settings are in `~/.config/compass`, the data and the log in
+  `~/.local/share/compass`, or below `XDG_CONFIG_HOME` and `XDG_DATA_HOME` when
+  those are absolute paths.
+- `update.rs` reads the same feed as on Windows, once a day for an installed
+  copy, and only says that there is a new version: the button opens the
+  release's page. The package manager installs.
+- `watch.rs` follows the settings file, and acts when an editor is done writing.
+- `region.rs` reads the decimal separator from the process's locale.
+- `drag.rs` and `settings_pages.rs` are empty for now: a result cannot be
+  dragged out, and the desktop's settings pages are not listed.
+
+## Known limits
+
+- A native Wayland desktop without XWayland decides where the bar opens and
+  whether it gets the keyboard.
+- With several monitors on Wayland the bar opens on the primary one.
+- At a fractional scale GNOME may draw an XWayland window slightly blurred.
+- The shortcut stays in GNOME's settings when Compass is removed, since a
+  package does not reach the users' settings; it then does nothing.
+- The time from the hotkey to the painted bar was 39 ms (median of 15, 42 at
+  worst) with a release build on the test machine, seen from the X server,
+  before GNOME draws its own frame. No key typed right after the hotkey was lost
+  in 8 tries.

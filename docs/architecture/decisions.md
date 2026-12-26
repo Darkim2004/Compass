@@ -492,6 +492,18 @@ modifiers (`matchKey`). User decisions 2026-12-13 (issue #133): their rows
 are on General, under Hotkey, and any combination is allowed except those
 that break the search box or that Windows or the window takes first.
 
+### The launcher on Linux
+
+User decisions (2026-12-26, issue #225;
+[how it works](compass-ui-linux.md)):
+- The launcher adds its hotkey, Super+Alt+Space, to GNOME's own shortcuts at its
+  first start, without asking, and says so. Settings change it or remove it.
+  (On Windows the default is Alt+Space, which GNOME uses for the window's menu.)
+- The service, the command and the launcher are in one package, `compass`.
+- The first version has dragging a result out, the desktop's settings pages and
+  the notice of a new version, which it never installs itself.
+- It has no tray icon.
+
 ### The window's size and motion
 
 The window grows and shrinks in 150 ms over a page laid out once, at the

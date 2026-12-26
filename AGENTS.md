@@ -41,13 +41,12 @@ Each has a fuller explanation in ARCHITECTURE.md or the crate's document
 under `docs/architecture/`; read it before changing the area. Where a rule links to
 [decisions.md](docs/architecture/decisions.md), the whole decision is there, exceptions included.
 
-**Crate boundaries.** `compass-core` has no Windows API. Every crate but the
-launcher builds and tests on Linux. Windows code is `cfg(windows)` with
+**Crate boundaries.** `compass-core` has no Windows API. Every crate
+builds and tests on Linux without WebKitGTK; the launcher's window needs the feature
+`launcher` there (`cfg(window)`). Windows code is `cfg(windows)` with
 non-Windows stubs; in the service and the launcher it stays in `windows/`, and
-Linux's own code in `linux/`, which the portable modules reach through `crate::platform`. Tauri
-dependencies are Windows-only, so the workspace builds on Linux without
-WebKitGTK. The launcher's application catalog is unknown to the index, the
-service and the CLI.
+Linux's own code in `linux/`, which the portable modules reach through `crate::platform`.
+The launcher's application catalog is unknown to the index, the service and the CLI.
 
 **Search matching and path identity**
 ([path identity](docs/architecture/compass-core.md#path-identity),
@@ -286,6 +285,10 @@ one, and the results stay exact.
   destroyed. Sizes are shared by `layout.rs`, `theme.css` and `App.tsx`.
 - Catalog identity is an AUMID or a target plus arguments, never a name; a
   file row is dropped only when it verifiably is an app shown.
+- [On Linux](docs/architecture/compass-ui-linux.md) ([decisions](docs/architecture/decisions.md#the-launcher-on-linux)):
+  the hotkey is an entry in GNOME's own shortcuts, and what is there wins over the settings
+  file. The bar closes before a program is started, and each gets a systemd scope of its own.
+  Files go to applications, never run. No tray, and it never installs an update.
 - What only the launcher knows: [initials](docs/architecture/decisions.md#initials), [opened items](docs/architecture/decisions.md#opened-items)
   and [Windows settings](docs/architecture/decisions.md#windows-settings). Their weights and lifts live in its
   merge, never in the service's score, and the service, the index and the CLI do not know
