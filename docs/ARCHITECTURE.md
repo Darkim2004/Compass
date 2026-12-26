@@ -625,8 +625,10 @@ Where "outstanding" covers the last scan's conditions, the category
 conditions (`issues`) and the per-path ones (`path_issues`). In terms of the
 sources:
 
-- a full scan is not running, the cached index is not loading (`cache`) and a
-  resumed index is not catching up with the journal (`replay`): that is
+- a full scan is not running, no unit is still to be scanned for the first time (one whose
+  drive is reported as `scan.drive_unreadable` does not count,
+  [the state](architecture/compass-service/state.md)), the cached index is not loading
+  (`cache`) and a resumed index is not catching up with the journal (`replay`): that is
   *indexing*;
 - the last scan of each unit was complete (`State::scans`; a resumed unit
   counts as scanned);
@@ -669,8 +671,9 @@ How conditions clear:
   denied paths become the path conditions afresh.
 
 Replies also say whether the index is **indexing** (`State::indexing`): a
-full scan is running, a unit whose drive changed while it was read waits
-for a drive probe ([§4.3](#43-live-updates)), or the `cache` or `replay` condition is present. That is
+full scan is running, a unit was never scanned or waits for a drive probe because its drive
+changed while it was read ([§4.3](#43-live-updates)), unless that drive is reported as
+`scan.drive_unreadable`, or the `cache` or `replay` condition is present. That is
 the part of incompleteness that settles on its own; what remains incomplete
 once nothing is indexing is a lasting gap, which a client need not keep
 asking about (the launcher backs off, [the search flow](architecture/ui.md#the-search-flow)).

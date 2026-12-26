@@ -675,6 +675,32 @@ fn a_resumed_unit_is_complete_and_one_not_yet_scanned_is_not() {
 }
 
 #[test]
+fn a_start_is_indexing_until_every_unit_is_resumed_or_scanned() {
+    let mut state = State::loading();
+    state.set_units(two_mounts());
+    assert!(state.indexing());
+    state.publish_cached(SearchIndex::new(Vec::new()));
+    assert!(state.indexing(), "no scan has begun");
+    state.resume(None, Vec::new(), &["/mnt/c".into()]);
+    state.set_issue(REPLAY_ISSUE, None);
+    assert!(state.indexing(), "one unit was never scanned");
+    state.finish_full_scan(scan_of(&["/mnt/e"], Vec::new()));
+    assert!(state.complete() && !state.indexing());
+}
+
+#[cfg(windows)] // Only drives are probed.
+#[test]
+fn a_unit_never_scanned_is_not_indexing_on_a_drive_that_cannot_be_read() {
+    let mut state = State::new(Vec::new());
+    state.set_units(two_units());
+    state.finish_full_scan(scan_of(&["c:/"], Vec::new()));
+    assert!(state.indexing());
+    let unreadable = Condition::warning(code::SCAN_DRIVE_UNREADABLE, "cannot be read");
+    state.set_unreadable_drives(vec![unreadable.with_path("E:\\")]);
+    assert!(!state.indexing() && !state.complete());
+}
+
+#[test]
 fn deltas_update_the_index_time_but_not_the_full_scan_time() {
     let mut state = State::new(Vec::new());
     assert_eq!(state.status().last_full_scan_unix, None);

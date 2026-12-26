@@ -152,8 +152,11 @@ What the state derives from the conditions (the rules are in [§5](../../ARCHITE
   that cannot be written leaves the index right, only unsaved (user
   decision, issue #20).
 - `indexing` is a scan running, a unit waiting for a drive probe
-  (`awaiting`), or the `cache` or `replay` condition present: whether the
-  index is still changing on its own. A unit waiting on an unreadable drive
+  (`awaiting`) or never scanned, or the `cache` or `replay` condition present:
+  whether the index is still changing on its own. A unit that was never scanned
+  has a scan or a resume coming, or is held until a probe finds its volume; if it did
+  not count, a start would be neither complete nor indexing between the cache and the first
+  scan (issue #278). A unit waiting on an unreadable drive
   does not count (issue #228): nothing changes there until someone unlocks
   the drive or its program ends, however long that takes. What stays
   incomplete once none of these runs is a lasting gap, which clients need
