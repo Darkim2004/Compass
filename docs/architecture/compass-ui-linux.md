@@ -67,7 +67,8 @@ holds the hotkey, which the user may also change there.
   file follows it, at a start (`settle_start`, on the settings thread and before
   anything else reads the file) and whenever Settings open. A file with a
   problem is left for the user to correct, and gets the hotkey with the next
-  save after that.
+  save after that; so does one that could not be read at the start, whatever
+  hotkey it turns out to have.
 - The first start fills the slot, with the default or, when that is taken, the
   next candidate, and a notification says so. "First" is a file without the
   field `hotkey`; the field stays out of the file until the slot was filled, so
@@ -148,7 +149,9 @@ type is looked at first, that of the target for a link (`handling`):
   also declares plain text, as an editor does, else to the one for plain text;
 - anything else goes to the application for its type. One that runs files of
   a type not listed here is a limit; so is one that declares plain text and runs
-  it.
+  it, and a file or a link's target replaced between the look and the moment the
+  application reads it. The application gets the link's own path, not the
+  target's, as on Windows.
 
 The settings file goes to the application for plain text, because the one for JSON may be a
 browser, and Ubuntu's cannot read a hidden folder. "Open folder" asks the file

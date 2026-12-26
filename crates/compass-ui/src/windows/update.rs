@@ -1,4 +1,5 @@
 use super::{autostart, folders};
+use crate::shell::Showing;
 use crate::update::{due, next_step, Automatic, CheckOutcome, UpdateSnapshot, UpdateStatus};
 use compass_core::condition::code;
 use compass_core::Severity;
@@ -401,7 +402,11 @@ impl Updates {
         app.state::<Updates>().check(app, Trigger::Page)
     }
 
-    pub fn install_from_page(app: &AppHandle, version: &str) -> Result<(), String> {
+    pub fn install_from_page(
+        app: &AppHandle,
+        version: &str,
+        _showing: Showing,
+    ) -> Result<(), String> {
         let updates = app.state::<Updates>();
         let phase = updates.published().phase.clone();
         if phase == Phase::Available(version.to_owned()) {

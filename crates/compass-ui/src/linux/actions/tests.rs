@@ -33,6 +33,7 @@ fn a_program_is_refused_and_a_script_is_text() {
         "application/x-ms-shortcut",
         "application/java-archive",
         "application/x-java-archive",
+        "application/x-appimage",
         "application/vnd.appimage",
         "application/x-iso9660-appimage",
     ] {

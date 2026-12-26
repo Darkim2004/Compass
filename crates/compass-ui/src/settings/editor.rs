@@ -44,6 +44,13 @@ pub struct SlotStart {
     pub notice: Option<String>,
 }
 
+impl SlotStart {
+    // A file that could not be read may say anything of the hotkey.
+    pub fn leaves_file_behind(&self, field: HotkeyField) -> bool {
+        self.save.is_some() || (field == HotkeyField::Unknown && self.refusal.is_none())
+    }
+}
+
 pub fn start_in_slot(slot: &mut dyn Slot, field: HotkeyField, configured: &str) -> SlotStart {
     let configured = configured.trim();
     match slot.read() {
@@ -356,8 +363,11 @@ impl Editor {
 
     // Before anything else reads the file: what it says of the hotkey is not what is in force.
     pub fn settle_start(&mut self, host: &mut impl Host) {
-        if std::mem::take(&mut self.hotkey_not_in_file) {
-            self.follow_desktop(host, self.active.clone());
+        if self.hotkey_not_in_file {
+            let in_force = self.active.clone().unwrap_or_default();
+            host.publish(&in_force);
+            self.configured.hotkey = in_force;
+            self.sync(host);
         }
     }
 
@@ -629,9 +639,14 @@ impl Editor {
 
     // A hotkey the slot has and the file could not be given is not one the user wrote there.
     fn over_stale(&mut self, mut settings: Settings) -> Base {
-        let stale = self.stale_hotkey.as_deref() == Some(settings.hotkey.trim());
+        let in_file = settings.hotkey.trim().to_owned();
+        let in_force = self.active.clone().unwrap_or_default();
+        if std::mem::take(&mut self.hotkey_not_in_file) {
+            self.stale_hotkey = Some(in_file.clone());
+        }
+        let stale = in_file != in_force && self.stale_hotkey.as_ref() == Some(&in_file);
         if stale {
-            settings.hotkey = self.active.clone().unwrap_or_default();
+            settings.hotkey = in_force;
         } else {
             self.stale_hotkey = None;
         }
@@ -685,6 +700,7 @@ impl Editor {
                 return Err(self.keep_unsaved(host, failure));
             }
             self.stale_hotkey = None;
+            self.hotkey_not_in_file = false;
         }
         self.failure_told = None;
         self.configured = target;
@@ -925,6 +941,7 @@ impl Editor {
             );
         } else {
             self.failure_told = None;
+            self.hotkey_not_in_file = false;
         }
         self.configured = base;
         self.apply_and_log(host);
