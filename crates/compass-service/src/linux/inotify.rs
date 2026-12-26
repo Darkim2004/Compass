@@ -1,6 +1,7 @@
 use super::budget::{Budget, Share};
 use super::left_out_below;
 use super::watcher::{Ending, Source, TOO_FAST};
+use crate::log;
 use crate::units::{own_exclusions, Unit};
 use crate::watch::{Changed, Report};
 use anyhow::{bail, ensure, Context, Result};
@@ -192,7 +193,10 @@ impl Tree {
             match self.enter(ground, &folder) {
                 Ok(found) => pending.extend(found.into_iter().filter(|path| !self.watches(path))),
                 Err(error) if folder != self.root && is_left_to_the_walk(&error) => {}
-                Err(error) => return Err(error),
+                Err(error) => {
+                    log::warn(&format!("cannot watch {}: {error:#}", folder.display()));
+                    return Err(error);
+                }
             }
         }
         Ok(())

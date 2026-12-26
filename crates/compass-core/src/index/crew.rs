@@ -6,6 +6,9 @@ const MOST_THREADS: usize = 4;
 
 const PATIENCE: Duration = Duration::from_millis(1);
 
+// Whoever asks holds the index meanwhile, and the scanner waits.
+const GIVE_UP: Duration = Duration::from_secs(10);
+
 const BLOCK: usize = 4096;
 
 const LEAST_LEFT: usize = 8 * BLOCK;
@@ -16,6 +19,7 @@ pub(super) struct Crew<'b> {
     busy: &'b AtomicUsize,
     helpers: usize,
     pub(super) patience: Duration,
+    pub(super) give_up: Duration,
     pub(super) block: usize,
     pub(super) least_left: usize,
 }
@@ -29,6 +33,7 @@ impl Crew<'static> {
                 busy: &BUSY,
                 helpers: helpers_on(processors),
                 patience: PATIENCE,
+                give_up: GIVE_UP,
                 block: BLOCK,
                 least_left: LEAST_LEFT,
             }
@@ -43,6 +48,7 @@ impl<'b> Crew<'b> {
             busy,
             helpers,
             patience: Duration::ZERO,
+            give_up: GIVE_UP,
             block: 7,
             least_left: 1,
         }

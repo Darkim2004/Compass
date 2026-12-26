@@ -871,8 +871,8 @@ On Linux ([IPC](architecture/compass-service/ipc.md),
   its metadata, as every local user can on Windows, and so can any program running as a member,
   without a password. Any other account sees the names in the folders it could list itself,
   and is told and counted nothing of the rest ([how](architecture/compass-core.md#what-an-account-may-see)).
-  Such accounts share 256 connections at a time, so that they cannot take the descriptors
-  the scanner needs. The time a search takes is not evened out: it may hint at how much is hidden.
+  Such accounts share 32 connections at a time, so that they cannot take the descriptors
+  and the memory the scanner needs. The time a search takes is not evened out: it may hint at how much is hidden.
   Accounts are added to the group one by one: `sudo` and `wheel` are not admitted as such (user decision 2026-12-24).
 - **Rebuild** requires root or, on a foreground host, the account it runs as
   (`SO_PEERCRED`).
@@ -1062,7 +1062,9 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   is learnt that way (user decision 2026-12-21).
 - **On Linux who sees what is decided by mode and ACL alone** (issue #226): SELinux, AppArmor,
   the ACLs of NFSv4 and capabilities other than root's are not asked. Where no watch follows a root, a change of
-  a folder's permissions counts from the next walk.
+  a folder's permissions counts from the next walk, and elsewhere once a scan that is running has ended.
+- **One account can slow the others down** (Linux and Windows): it can keep asking for searches that take as long as
+  [a search may](architecture/compass-core.md#how-long-a-search-may-take), 10 to 15 s, while the scanner and the others wait.
 - **On Linux some changes give no event**: those made by another machine on a
   network file system or, until the file is closed, through a memory map. A tree
   watched folder by folder, within a limit of the system, has the 15-minute walk to

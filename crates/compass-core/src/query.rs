@@ -89,9 +89,14 @@ const MAX_WORDS: usize = 256;
 
 pub(crate) const MAX_ALSO: usize = 1000;
 
+pub(crate) const MAX_TEXT: usize = 8 * 1024;
+
 pub(crate) fn validate_query(request: &SearchRequest) -> Result<()> {
     if request.also.len() > MAX_ALSO {
         bail!("a search can name at most {MAX_ALSO} paths to report too");
+    }
+    if text_of(request) > MAX_TEXT {
+        bail!("the query and its filters are too long: at most {MAX_TEXT} bytes together");
     }
     let query = request.query.as_deref();
     let has_glob = query.is_some_and(contains_glob_meta);
@@ -119,6 +124,15 @@ pub(crate) fn validate_query(request: &SearchRequest) -> Result<()> {
         bail!("a query of several words can have at most {MAX_WORDS} words");
     }
     Ok(())
+}
+
+fn text_of(request: &SearchRequest) -> usize {
+    let texts = [&request.query, &request.path, &request.under];
+    let lists = [&request.extensions, &request.attributes];
+    let of_texts: usize = texts.into_iter().flatten().map(String::len).sum();
+    // An empty one costs a comparison with every name too.
+    let of_lists: usize = lists.into_iter().flatten().map(|text| text.len() + 1).sum();
+    of_texts + of_lists
 }
 
 const ANCHOR: u64 = 1 << 63;

@@ -10,7 +10,7 @@ use crate::{
     parse_attribute_filter, parse_date_filter, parse_kind, parse_size_filter, trigram_keys,
     validate_query, Entry, EntryKind, Found, PathFilter, PathRule, SearchRequest,
 };
-use anyhow::Result;
+use anyhow::{bail, Result};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,6 +20,8 @@ use std::time::Instant;
 const ENOUGH_CANDIDATES: usize = 32;
 
 const MAX_TIER_SHARE: usize = 4;
+
+const VISITS_PER_LOOK_AT_THE_CLOCK: u8 = 64;
 
 struct Filters<'r> {
     case_sensitive: bool,
@@ -84,6 +86,12 @@ impl<'c> Ids<'c> {
     }
 }
 
+struct Terms<'c> {
+    crew: &'c Crew<'c>,
+    now: i64,
+    ends: Instant,
+}
+
 struct Rest<'c> {
     first: &'c [u32],
     settled: &'c Settled,
@@ -105,6 +113,9 @@ struct Pass<'i, 'q> {
     scratch: Scratch,
     crew: &'q Crew<'q>,
     started: Instant,
+    ends: Instant,
+    visits: u8,
+    is_late: bool,
 }
 
 impl Pass<'_, '_> {
@@ -169,16 +180,17 @@ impl Pass<'_, '_> {
                         .name("compass-search".into())
                         .spawn_scoped(scope, move || {
                             work(&mut helper);
-                            helper.ranking
+                            (helper.ranking, helper.is_late)
                         })
                         .ok()
                 })
                 .collect();
             work(self);
             for helper in helpers {
-                let helped = helper
+                let (helped, is_late) = helper
                     .join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                self.is_late |= is_late;
                 if let (Some(ranking), Some(helped)) = (&mut self.ranking, helped) {
                     ranking.absorb(helped);
                 }
@@ -237,6 +249,14 @@ impl Pass<'_, '_> {
 
     #[inline(always)]
     fn visit(&mut self, id: u32) {
+        if self.visits == 0 {
+            self.visits = VISITS_PER_LOOK_AT_THE_CLOCK;
+            self.is_late |= Instant::now() >= self.ends;
+        }
+        self.visits -= 1;
+        if self.is_late {
+            return;
+        }
         let index = self.index;
         let typos = self.ranking.as_ref().is_none_or(Ranking::typos_can_enter);
         let Some((found, node)) =
@@ -278,6 +298,11 @@ impl SearchIndex {
         crew: &Crew<'_>,
     ) -> Result<Found> {
         validate_query(request)?;
+        let terms = Terms {
+            crew,
+            now,
+            ends: Instant::now() + crew.give_up,
+        };
         let mut filters = self.filters(request, sight)?;
         let (matcher, required) = NameMatcher::compile(request)?;
         if let (Some(root), None) = (request.under.as_deref(), filters.under_text) {
@@ -287,16 +312,29 @@ impl SearchIndex {
             filters.under_node = Some(node);
         }
         filters.stems = matcher.as_fuzzy().and_then(|fuzzy| fuzzy.stem_filter());
-        let also = self.admit(&request.also, &filters, &matcher);
-        let entries = self.ranked_or_matched(request, &filters, &matcher, &required, now, crew);
+        let also = self.admit(&request.also, &filters, &matcher, &terms);
+        let entries = self.ranked_or_matched(request, &filters, &matcher, &required, &terms);
+        let (Some(also), Some(entries)) = (also, entries) else {
+            let seconds = crew.give_up.as_secs();
+            bail!("the search took longer than {seconds} seconds and was stopped");
+        };
         Ok(Found { entries, also })
     }
 
-    fn admit(&self, paths: &[String], filters: &Filters<'_>, matcher: &NameMatcher) -> Vec<Entry> {
+    fn admit(
+        &self,
+        paths: &[String],
+        filters: &Filters<'_>,
+        matcher: &NameMatcher,
+        terms: &Terms<'_>,
+    ) -> Option<Vec<Entry>> {
         let mut scratch = Scratch::default();
         let mut seen = HashSet::new();
         let mut admitted = Vec::new();
         for id in paths.iter().filter_map(|path| self.slot_of(path)) {
+            if Instant::now() >= terms.ends {
+                return None;
+            }
             if seen.insert(id)
                 && self
                     .verify(id, filters, matcher, true, &mut scratch)
@@ -305,7 +343,7 @@ impl SearchIndex {
                 admitted.push(self.entry(id, &mut scratch.chain));
             }
         }
-        admitted
+        Some(admitted)
     }
 
     fn ranked_or_matched(
@@ -314,9 +352,8 @@ impl SearchIndex {
         filters: &Filters<'_>,
         matcher: &NameMatcher,
         required: &Required,
-        now: i64,
-        crew: &Crew<'_>,
-    ) -> Vec<Entry> {
+        terms: &Terms<'_>,
+    ) -> Option<Vec<Entry>> {
         let near = matcher
             .as_fuzzy()
             .or_else(|| matcher.tolerance())
@@ -351,7 +388,7 @@ impl SearchIndex {
             matcher,
             ranking: request
                 .rank
-                .then(|| Ranking::new(matcher, request.limit, now)),
+                .then(|| Ranking::new(matcher, request.limit, terms.now)),
             matched: Vec::new(),
             stop_at: if request.fuzzy || request.rank {
                 None
@@ -359,8 +396,11 @@ impl SearchIndex {
                 request.limit
             },
             scratch: Scratch::default(),
-            crew,
+            crew: terms.crew,
             started: Instant::now(),
+            ends: terms.ends,
+            visits: 0,
+            is_late: false,
         };
         let tiers = if request.rank {
             self.tiers(
@@ -385,11 +425,15 @@ impl SearchIndex {
             ranking,
             matched,
             mut scratch,
+            is_late,
             ..
         } = pass;
+        if is_late {
+            return None;
+        }
         let chain = &mut scratch.chain;
         if let Some(ranking) = ranking {
-            return ranking.finish(|id| self.entry(id, chain));
+            return Some(ranking.finish(|id| self.entry(id, chain)));
         }
         let mut results: Vec<Entry> = if request.fuzzy {
             let mut ranked: Vec<_> = matched
@@ -415,7 +459,7 @@ impl SearchIndex {
         if let Some(limit) = request.limit {
             results.truncate(limit);
         }
-        results
+        Some(results)
     }
 
     fn filters<'r>(

@@ -360,8 +360,9 @@ with systemd, install it [by hand](#installing-the-service-by-hand).
 size and dates of what is in the folders that it can open. A folder that it can
 pass through but not list, such as `/home` with the mode 0711, hides the names directly in it, but not
 what is in an open folder further down. What counts is the owner, the group, the mode and
-the ACL of each folder; a change of these counts at once on a followed disk, and from
-the next scan elsewhere. SELinux, AppArmor and the ACLs of NFSv4 are not asked.
+the ACL of each folder; a change of these counts within a second or so on a followed disk,
+or once a scan that is running has ended, and from the next scan elsewhere. SELinux, AppArmor and the ACLs
+of NFSv4 are not asked. If you list `roots`, give the real path of a folder: below a listed link only root and the group find anything.
 
 root and the members of the group `compass` find every name, also in folders that they cannot
 open, and so does every program that they run. Add an account with
