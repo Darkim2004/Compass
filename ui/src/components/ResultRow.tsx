@@ -5,6 +5,7 @@ import { displayName, typeLabel } from '../fileTypes'
 import { shellIconUrl, themeIcon, wantsShellIcon } from '../icons'
 import { hasFailed, isLoaded, load, shellIconPixels } from '../nativeIcons'
 import { parentPath, splitForEllipsis } from '../paths'
+import { pointerMoved } from '../pointer'
 import { VisibilityContext } from '../visibility'
 
 const HIDDEN = 0x2
@@ -27,18 +28,6 @@ interface ResultRowProps {
   onHover: (index: number) => void
   onPress: (index: number, event: MouseEvent) => void
   onOpen: (index: number) => void
-}
-
-let lastPointer: { x: number; y: number } | null = null
-
-export function forgetPointer(): void {
-  lastPointer = null
-}
-
-function pointerMoved(event: MouseEvent): boolean {
-  const before = lastPointer
-  lastPointer = { x: event.screenX, y: event.screenY }
-  return before !== null && (before.x !== lastPointer.x || before.y !== lastPointer.y)
 }
 
 function RowIcon({ entry, faded }: { entry: Entry; faded: boolean }) {
