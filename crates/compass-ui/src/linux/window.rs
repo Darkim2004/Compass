@@ -166,8 +166,8 @@ fn is_on_the_bar() -> Option<bool> {
 }
 
 // During a drag the desktop may have given the keys to what is under the pointer.
-pub fn is_in_use(_window: &WebviewWindow) -> bool {
-    drag::carrying() || is_on_the_bar().unwrap_or_else(|| FOCUSED.load(Ordering::SeqCst))
+pub fn is_in_use(window: &WebviewWindow) -> bool {
+    drag::carrying() || is_on_the_bar().unwrap_or_else(|| window.is_focused().unwrap_or(false))
 }
 
 pub fn present(_app: &AppHandle, window: &WebviewWindow) {
@@ -235,6 +235,8 @@ fn put_aside(showing: Showing) -> Option<(i32, i32)> {
     let place = window.position();
     FOCUSED.store(false, Ordering::SeqCst);
     ASIDE.set(true);
+    drag::invalidate();
+    drag::abandon();
     window.hide();
     Some(place)
 }

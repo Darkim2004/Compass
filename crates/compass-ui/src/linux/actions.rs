@@ -204,10 +204,8 @@ fn shows_text(program: &AppInfo) -> bool {
 
 pub fn open_setting(setting: &WindowsSetting, showing: Showing) -> Result<()> {
     let context = format!("Cannot open {}", setting.names[0]);
-    let entry = DesktopAppInfo::new(&setting.id)
-        .filter(is_page)
-        .with_context(|| format!("{context}: it is no longer installed."))?;
-    launch(&entry, None, is_page, showing).context(context)
+    let id = setting.id.clone();
+    window::aside(showing, || start(id, None, is_page)).context(context)
 }
 
 pub fn reveal(path: &str, showing: Showing) -> Result<()> {

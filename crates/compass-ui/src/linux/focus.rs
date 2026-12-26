@@ -21,8 +21,8 @@ pub fn is_on(bar: &ApplicationWindow) -> Option<bool> {
 // GTK gives the focus to a window of its own inside the one that is seen.
 fn holds_the_focus(server: &RustConnection, own: u32) -> Option<bool> {
     let focus = server.get_input_focus().ok()?.reply().ok()?.focus;
-    if focus == own {
-        return Some(true);
+    if focus == own || focus == x11rb::NONE {
+        return Some(focus == own);
     }
     let parent = server.query_tree(focus).ok()?.reply().ok()?.parent;
     Some(parent == own)
