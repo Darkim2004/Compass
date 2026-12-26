@@ -509,3 +509,34 @@ fn json_carries_the_conditions_and_text_and_exit_codes_are_unchanged() {
     };
     assert_eq!(exit_code(&empty), 1);
 }
+
+#[test]
+fn an_index_that_is_still_changing_is_told_once_on_standard_error() {
+    use compass_core::condition::code;
+    use compass_core::Condition;
+
+    let told = |complete: bool, indexing: bool, conditions: Vec<Condition>| {
+        let response = Response {
+            complete,
+            indexing,
+            warnings: conditions.iter().map(|one| one.message.clone()).collect(),
+            conditions,
+            ..Response::new(Vec::new())
+        };
+        let mut err = Vec::new();
+        write_warnings(&mut err, &response).unwrap();
+        String::from_utf8(err).unwrap()
+    };
+    let changing =
+        "compass: the index is still being built or updated; some files may be missing\n";
+    let denied = || Condition::warning(code::SCAN_ACCESS_DENIED, "denied");
+    let loading = Condition::info(code::INDEX_LOADING, "loading");
+    assert_eq!(told(true, false, Vec::new()), "");
+    assert_eq!(told(false, true, Vec::new()), changing);
+    assert_eq!(told(false, true, vec![loading]), "compass: loading\n");
+    assert_eq!(told(false, false, vec![denied()]), "compass: denied\n");
+    assert_eq!(
+        told(false, true, vec![denied()]),
+        format!("compass: denied\n{changing}")
+    );
+}

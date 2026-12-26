@@ -20,7 +20,10 @@ a script reads them without parsing a message. A closed stdout (for example
 through `settle_search` or `settle_status`, which take out a drive recognised
 as Google's ([drives](compass-service/drives.md)). Warning messages go to stderr as
 `compass: <message>`, one per entry of `warnings`, whatever the severity of the
-condition behind them. The exit code is `3` whenever the response is
+condition behind them. A scan that is running is no condition, so for a reply that is
+`indexing` without one that says so (`index.loading`, `index.replaying`,
+`index.metadata_pending`) `write_warnings` adds a line of its own (issue #277), with
+`--json` too, like every warning. The exit code is `3` whenever the response is
 incomplete, even if there are matches, because the results may be missing
 entries; text output and exit codes did not change with conditions.
 
