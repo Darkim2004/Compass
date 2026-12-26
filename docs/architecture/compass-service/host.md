@@ -72,17 +72,38 @@ the same host under an account of its own, `_compass`, with `foreground` false.
   `CAP_SYS_ADMIN`, to [follow a whole disk](fanotify.md), given by
   `AmbientCapabilities`, since the account has none. The second could mount a
   disk again to write to it, but `@system-service` has no system call that mounts;
-  the three that fanotify needs are added to it.
+  the three that fanotify needs are added to it, and `seccomp`, for the service's own filter.
 - **What the unit protects from is a mistake, not a break-in.** The disks mounted at
   its start are read-only to it but for its own folders, and the unit gives it no
   network sockets. As root it could still have systemd start a program with every right,
   and open root's files for writing by their handles, through the writable folder it has
   on the same disk. The account is refused both (tried on Ubuntu 24.04 inside the unit's
-  confinement). But `CAP_SYS_ADMIN` still leads to root's files for someone who runs code
-  of their own inside it: fanotify can hand out writable descriptors of the files that
-  others open, text can be typed into another's terminal, and XFS and btrfs have calls of
-  their own that ask for nothing else (issue #284). And it reads every file, whatever it
-  holds.
+  confinement). The ways to root's files that were found for `CAP_SYS_ADMIN` are closed by
+  the service itself, next. What stays is that it reads every file, whatever it holds.
+- **The service refuses itself what it does not use** (`narrow.rs`, issue #284): a seccomp
+  filter, set before the first thread, whose refusals are `EPERM` and which nothing can take
+  away again. `CAP_SYS_ADMIN` lets a program do much that has nothing to do with Compass, and
+  `SystemCallFilter=` cannot look at the arguments of a call:
+  - `fanotify_init` is let through only in the form that `fanotify.rs` uses, whose events
+    carry handles. Other forms hand out descriptors of the files that others open, writable ones too.
+  - `ioctl` is let through for three requests: btrfs's tree search and the two of
+    [encrypted folders](encryption.md). Others type into someone's terminal, open any file of an
+    XFS disk for writing, or freeze a disk. Rust, SQLite and glibc make none that the service needs.
+  - Refused altogether, since Compass never calls them: setting and removing extended
+    attributes (the kernel asks for the capability alone for `trusted.*` and `security.*`,
+    which overlayfs and so Docker obey), `shmctl`, `semctl` and `msgctl` (they take over what is
+    root's), `sendmsg` and `sendmmsg` (they can name another process as the sender), and
+    `io_uring_setup` (a ring does much of this without the calls that a filter sees).
+
+  Each was tried inside the unit's confinement, before and after. It is a list of what was
+  found, not a proof that the capability serves nothing else: `madvise` can put pages of memory
+  out of use and `ioprio_set` can put the service's own reads first, a program may trust a peer
+  for its capabilities alone, and a later kernel may ask for the capability elsewhere.
+
+  **For a new `ioctl` or privileged call, check that the unit and `narrow.rs` both let it
+  through**, and change the one that does not: it would fail with `EPERM` in the service and
+  nowhere else. A kernel without seccomp, or an older unit, stops the service at its start. A
+  foreground host has no filter, only the rights of who starts it.
 - **Beyond the disks:** `ProtectSystem=strict` leaves out `/dev`, `/proc` and `/sys`,
   a raw disk and the program that the kernel starts at a crash (`core_pattern`) included.
   The account may write little there, and `DevicePolicy=closed`,

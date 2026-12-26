@@ -226,7 +226,8 @@ a mount that is not on a block device is never touched for it. User decisions 20
 and SD cards are not indexed unless listed; Linux 5.10 is the oldest kernel.
 A folder mounted on itself is part of the disk around it, since systemd does that
 to the service. The unit grants only what the code uses, and nothing that hides or
-replaces a folder. The service runs as `_compass`, never as root (issue #269,
+replaces a folder. What the unit cannot tell apart, the service refuses itself (issue #284).
+The service runs as `_compass`, never as root (issue #269,
 [what that closes](compass-service/host.md#the-service-on-linux)).
 
 ## Installation

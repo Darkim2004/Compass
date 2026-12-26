@@ -1007,7 +1007,7 @@ own ([IPC](docs/architecture/compass-service/ipc.md#linux-the-unix-socket)).
 The `as_root_` tests follow a disk with fanotify. Run them in a throwaway container
 rather than with `sudo`, from a target folder the container can read. It needs
 `--privileged` and a temporary folder on ext4, XFS or btrfs: mount an image in the container
-and set `TMPDIR` to it.
+and set `TMPDIR` to it. The one in `narrow` needs the rights, but no disk.
 
 ```bash
 cargo test -p compass-service --lib --no-run      # prints the binary's path
@@ -1252,7 +1252,7 @@ and, if a rule for agents changes, [AGENTS.md](AGENTS.md) in the same pull reque
 | Win32 error **1** from an `FSCTL_*` call | NTFS did not recognize the control code; check it against the SDK (§8). |
 | `64-bit mode not compiled in` / `Invalid bfd target` | A 32-bit MinGW is first on `PATH`; put `.tools\mingw64\bin` first. |
 | CLI exit code **3** | Not an error: the index is incomplete (scan in progress, or an unresolved warning), so results may be missing entries. `compass status` lists why, each condition with a severity and a code ([ARCHITECTURE.md §5.1](docs/ARCHITECTURE.md#51-conditions)). |
-| The service stops with a service-specific exit code **1** to **4** | Its last `FATAL` line in `service.log` has the cause: 1 `host.failed` (any other), 2 `host.data_directory` (the data directory cannot be created or protected), 3 `host.configuration` (`config.json` unreadable or invalid), 4 `host.pipe` (the pipe, or the socket on Linux, cannot be served, for example another process owns the name). |
+| The service stops with a service-specific exit code **1** to **4** | Its last `FATAL` line in `service.log` has the cause (on Linux look at `systemctl status compass` first: a start can fail before the log is open): 1 `host.failed` (any other), 2 `host.data_directory` (the data directory cannot be created or protected), 3 `host.configuration` (`config.json` unreadable or invalid), 4 `host.pipe` (the pipe, or the socket on Linux, cannot be served, for example another process owns the name). |
 | `compass status` warns about the cached index, or searches return nothing right after a start | The pipe answers before the cache is loaded; results are flagged incomplete (exit code 3) until the load finishes and, after a restart, the journal replay catches up. |
 | CLI cannot connect to a foreground host | The CLI and the host must use the same `COMPASS_PIPE_NAME` (on Linux the same `COMPASS_SOCKET`, or the same `XDG_RUNTIME_DIR`). |
 | "cannot find the path specified" for a pipe name set in Git Bash | Git Bash rewrote the `\\.\pipe\...` value; set `COMPASS_PIPE_NAME` from PowerShell. |

@@ -421,7 +421,7 @@ seconds of locking it. The folder itself is always found.
 
 ### Installing the service by hand
 
-Not together with a package.
+Not together with a package. It needs x86-64, arm64 or RISC-V (64 bits), and systemd 247 or later.
 
 If `getent group compass` or `getent passwd _compass` prints a line before the first
 installation, another program uses that name: do not go on, or the members of that group

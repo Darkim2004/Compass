@@ -35,6 +35,7 @@ struct KeyStatus {
 // Its number counts the size and the version only, not all that is passed.
 const GET_POLICY: Opcode = opcode::read_write::<[u8; 9]>(b'f', 22);
 const GET_KEY_STATUS: Opcode = opcode::read_write::<KeyStatus>(b'f', 26);
+pub const ENCRYPTION_REQUESTS: [Opcode; 2] = [GET_POLICY, GET_KEY_STATUS];
 
 // None too for a version 1 policy: its key can be where nobody but its account can ask for it.
 fn key_of(folder: &OwnedFd) -> Option<FolderKey> {

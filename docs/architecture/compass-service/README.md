@@ -23,7 +23,7 @@ src/
 ├── linux/            the platform module outside Windows
 │   ├── mod.rs        module list, what is still refused or empty there
 │   │   IPC ──────────── endpoint.rs  client.rs  server.rs  stream.rs
-│   │   host lifecycle ─ service.rs
+│   │   host lifecycle ─ service.rs  narrow.rs
 │   │   watched roots ── watcher.rs  fanotify.rs  inotify.rs  budget.rs
 │   │                    pin.rs  handles.rs
 │   │   disks ────────── mounts.rs  disks.rs  btrfs.rs
@@ -255,7 +255,7 @@ history failures).
 
 ## Subsystems
 
-- [Host lifecycle](host.md): `host.rs`, `config.rs`, `service_manager.rs`, `install.rs`, `path_env.rs`, `startup.rs`, `running.rs`, the setup program; `service.rs` of `linux/`.
+- [Host lifecycle](host.md): `host.rs`, `config.rs`, `service_manager.rs`, `install.rs`, `path_env.rs`, `startup.rs`, `running.rs`, the setup program; `service.rs`, `narrow.rs` of `linux/`.
 - [IPC](ipc.md): `exchange.rs`, `serving.rs`; `client.rs`, `server.rs`, `security.rs` of `windows/`; `endpoint.rs`, `client.rs`, `server.rs`, `stream.rs` of `linux/`.
 - [Index state](state.md): `state.rs`, `changes.rs`, `delta.rs`, `scope.rs`, `persistence.rs`.
 - [Indexing](indexing.md): `units.rs`, `scanner.rs`, `seed.rs`, `journal_creation.rs`, `volume.rs`, `journal.rs`, `metadata.rs`.

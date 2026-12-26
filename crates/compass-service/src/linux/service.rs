@@ -1,7 +1,9 @@
+use super::narrow::narrow;
 use crate::host::{run_until_signalled, HostProgress};
 use crate::log;
 use crate::ServiceCommand;
 use anyhow::{bail, ensure, Context, Result};
+use compass_core::condition::code;
 use nix::unistd::geteuid;
 use std::ffi::OsStr;
 use std::fs::{set_permissions, Permissions};
@@ -19,6 +21,10 @@ pub(crate) fn run_service() -> Result<()> {
          not as root: `sudo systemctl start compass`. To index your own files instead: \
          `compass-service --foreground`"
     );
+    if let Err(error) = narrow() {
+        log::fatal(code::HOST_FAILED, &format!("{error:#}"));
+        return Err(error);
+    }
     run_until_signalled(false, &|progress| {
         if matches!(progress, HostProgress::Running) {
             tell_systemd();

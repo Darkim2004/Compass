@@ -51,7 +51,8 @@ after writing, attributes changed. A folder comes as a *file handle*, which
   silence. The kernel leaves the folder out when it cannot make a handle.
 
 `CAP_SYS_ADMIN` is what the kernel asks for a mark on a file system, and
-`open_by_handle_at` needs `CAP_DAC_READ_SEARCH`. It is called through `libc`
+`open_by_handle_at` needs `CAP_DAC_READ_SEARCH`. The service lets itself start fanotify in
+this form only ([its filter](host.md#the-service-on-linux)). It is called through `libc`
 (`linux/handles.rs`): neither `nix` nor `rustix` has it.
 
 ## Reading
