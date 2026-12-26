@@ -193,7 +193,7 @@ fscrypt setup --quiet </dev/null
 unlock() { fscrypt unlock "$vault" --quiet --key="$key"; }
 only_the_vault() {
   expect "$member" 0 "$vault" vault --kind dir --under "$home/point"
-  expect "$member" 1 '' --kind any --path "$vault/*"
+  expect "$member" 1 '' --kind any --path "$vault/**"
 }
 mkdir "$vault"
 only_the_vault
@@ -215,6 +215,14 @@ expect "$member" 0 "$vault/compass-diary.txt" compass-diary.txt
 expect "$member" 0 "$vault/papers/compass-letter.txt" compass-letter.txt
 touch "$vault/papers/compass-reply.txt"
 expect "$member" 0 "$vault/papers/compass-reply.txt" compass-reply.txt
+# Unlocked again before the round that asks for the key, while the last change is still being read.
+for n in 1 2 3; do
+  touch "$vault/papers/compass-quick-$n.txt"
+  fscrypt lock "$vault"
+  sleep 1
+  unlock
+  expect "$member" 0 "$vault/papers/compass-quick-$n.txt" "compass-quick-$n.txt"
+done
 # With a file open it is locked only in part, and lists some names as they are and some encoded.
 exec 9<"$vault/papers/compass-letter.txt"
 fscrypt lock "$vault" && fail 'a folder in use was locked completely'

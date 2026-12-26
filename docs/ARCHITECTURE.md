@@ -480,7 +480,7 @@ index already holds, a pass over the live index outside the write lock.
 | Periodic full scan | Every 15 min, **only when one is due** | Full reconciliation |
 | Retry of denied paths | Paths the service may not read, checked every 15 min when no full scan is due | Each path, an hour after it is first seen, then daily |
 | Drive probes | The eligible drive letters, every 5 s ([indexing](architecture/compass-service/indexing.md)) | A drive that leaves is dropped, one that arrives is scanned |
-| Encryption keys | On Linux, the encrypted folders known, every 5 s ([encrypted folders](architecture/compass-service/encryption.md)) | A folder unlocked is read, one locked loses its rows |
+| Encryption keys | On Linux, the encrypted folders known, every 5 s and after each batch of changes ([encrypted folders](architecture/compass-service/encryption.md)) | A folder unlocked is read, one locked loses its rows |
 | Removal guards | Watched roots on a volume of their own letter ([indexing](architecture/compass-service/indexing.md), issue #104) | A volume about to be removed has its watches released and is not read; a probe follows at once |
 
 The periodic scan is the only thing that notices a change on a root that is only
