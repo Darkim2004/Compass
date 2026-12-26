@@ -26,7 +26,7 @@ export const TITLES: Readonly<Record<Page, string>> = {
   updates: 'Updates & about',
 }
 
-export const DEFAULT_HOTKEY = 'Alt+Space'
+export const DEFAULT_HOTKEY = LINUX ? 'Super+Alt+Space' : 'Alt+Space'
 export const CONFIRM_MS = 3000
 
 export type KeyField = 'open_key' | 'open_folder_key' | 'copy_path_key'
@@ -775,7 +775,7 @@ export interface Chord {
   readonly altGraph?: boolean
 }
 
-export type ChordResult = { kind: 'ignore' } | { kind: 'cancel' } | { kind: 'reset' } | { kind: 'hotkey'; hotkey: string }
+export type ChordResult = { kind: 'ignore' } | { kind: 'cancel' } | { kind: 'reset' } | { kind: 'remove' } | { kind: 'hotkey'; hotkey: string }
 
 export function readChord(chord: Chord, bare = false, linux = LINUX): ChordResult {
   if (MODIFIERS.includes(chord.key)) return { kind: 'ignore' }
@@ -788,6 +788,7 @@ export function readChord(chord: Chord, bare = false, linux = LINUX): ChordResul
   ].filter((name): name is string => name !== false)
   if (modifiers.length === 0) {
     if (chord.code === 'Escape') return { kind: 'cancel' }
+    if (chord.code === 'Delete' && linux && !bare) return { kind: 'remove' }
     if (chord.code === 'Backspace' || chord.code === 'Delete') return { kind: 'reset' }
     if (!bare) return { kind: 'ignore' }
   }
