@@ -1,8 +1,22 @@
+use super::ui_thread;
 use gdkx11::X11Window;
 use gtk::prelude::*;
+use gtk::ApplicationWindow;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tauri::utils::config::WindowConfig;
 use tauri::{AppHandle, Monitor, WebviewWindow};
+
+const NOW_UNKNOWN: u32 = 0;
+
+// GNOME leaves behind a program whose start is older than the closing of the bar, which
+// it takes for something newer that the user did.
+const CLOSING: Duration = Duration::from_millis(50);
+
+thread_local! {
+    static BAR: RefCell<Option<ApplicationWindow>> = const { RefCell::new(None) };
+}
 
 type SetFixedSize = fn(&WebviewWindow, f64) -> tauri::Result<()>;
 
@@ -21,7 +35,10 @@ pub fn create(app: &AppHandle, mut config: WindowConfig) -> tauri::Result<Webvie
 }
 
 pub fn install(window: &WebviewWindow) -> tauri::Result<bool> {
-    if !window.gtk_window()?.display().is::<gdkx11::X11Display>() {
+    let bar = window.gtk_window()?;
+    let is_x11 = bar.display().is::<gdkx11::X11Display>();
+    BAR.with(|slot| *slot.borrow_mut() = Some(bar));
+    if !is_x11 {
         compass_log::warn(
             "window: this is no X11 display, so the desktop decides where the bar opens and whether it gets the keyboard",
         );
@@ -58,22 +75,63 @@ pub fn left_behind(focused: bool) -> bool {
 
 pub fn present(_app: &AppHandle, window: &WebviewWindow) {
     FOCUSED.store(window.is_focused().unwrap_or(false), Ordering::SeqCst);
-    let Ok(gtk_window) = window.gtk_window() else {
+    bring_up();
+}
+
+fn bar() -> Option<ApplicationWindow> {
+    BAR.with(|slot| slot.borrow().clone())
+}
+
+fn bring_up() {
+    let Some(bar) = bar() else {
         return;
     };
-    gtk_window.set_focus_on_map(true);
-    gtk_window.realize();
-    // Without the time of a user's action the window manager may keep the focus from it.
-    let now = gtk_window
-        .window()
-        .and_then(|window| window.downcast::<X11Window>().ok())
-        .map_or(gtk::gdk::ffi::GDK_CURRENT_TIME as u32, |window| {
-            let now = gdkx11::functions::x11_get_server_time(&window);
-            window.set_user_time(now);
+    bar.set_focus_on_map(true);
+    bar.realize();
+    let now = match x11_window(&bar) {
+        Some(own) => {
+            let now = gdkx11::functions::x11_get_server_time(&own);
+            // Without the time of a user's action the window manager may keep the focus from it.
+            own.set_user_time(now);
             now
-        });
-    gtk_window.show_all();
-    gtk_window.present_with_time(now);
+        }
+        None => NOW_UNKNOWN,
+    };
+    bar.show_all();
+    bar.present_with_time(now);
+}
+
+fn x11_window(bar: &ApplicationWindow) -> Option<X11Window> {
+    bar.window()?.downcast().ok()
+}
+
+// For a worker thread. The page is not told that the bar is closed until what was started has
+// started: when it did not, the bar is back as it was and says why.
+pub fn aside<T>(start: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    ui_thread::ask(|| {
+        FOCUSED.store(false, Ordering::SeqCst);
+        if let Some(bar) = bar() {
+            bar.hide();
+        }
+    })
+    .map_err(anyhow::Error::msg)?;
+    std::thread::sleep(CLOSING);
+    let started = start();
+    if started.is_err() {
+        let _ = ui_thread::ask(bring_up);
+    }
+    started
+}
+
+// What a program started now needs to come to the front. On the UI thread only.
+pub fn launch_context() -> Option<gtk::gdk::AppLaunchContext> {
+    let bar = bar()?;
+    let context = bar.display().app_launch_context()?;
+    let now = x11_window(&bar).map_or(NOW_UNKNOWN, |own| {
+        gdkx11::functions::x11_get_server_time(&own)
+    });
+    context.set_timestamp(now);
+    Some(context)
 }
 
 pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
