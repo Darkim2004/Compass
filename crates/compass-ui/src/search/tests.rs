@@ -105,8 +105,18 @@ fn failures_are_told_apart_by_type_whatever_their_text() {
         (code::QUERY_INVALID, Severity::Error)
     );
     assert_eq!(
-        kind(&Outcome::refused("owned by someone else".into())),
+        kind(&Outcome::unreachable(
+            Unreachable::Refused,
+            "owned by someone else".into()
+        )),
         (code::SERVICE_REFUSED, Severity::Fatal)
+    );
+    assert_eq!(
+        kind(&Outcome::unreachable(
+            Unreachable::NotAdmitted,
+            "not in the group".into()
+        )),
+        (code::SERVICE_NOT_ADMITTED, Severity::Fatal)
     );
 }
 
@@ -153,7 +163,7 @@ fn a_reply_is_one_flat_object_tagged_with_its_status() {
     let reply = SearchReply {
         seq: 8,
         generation: 0,
-        outcome: Outcome::not_running("no pipe".into()),
+        outcome: Outcome::unreachable(Unreachable::NotRunning, "no pipe".into()),
     };
     assert_eq!(
         serde_json::to_value(&reply).unwrap(),
@@ -509,7 +519,11 @@ fn a_remembered_file_outside_the_rows_comes_back_only_through_also() {
         shown(Vec::new()),
         ["C:\\report.txt", "C:\\a\\report-2025.txt"]
     );
-    let reported = "c:/deep/er/annual report.docx".replace('/', "\\");
+    let reported = if cfg!(windows) {
+        "c:\\deep\\er\\annual report.docx".to_owned()
+    } else {
+        far.to_owned()
+    };
     assert_eq!(
         shown(vec![file(&reported), file("C:\\report.txt")]),
         ["C:\\report.txt", reported.as_str()]

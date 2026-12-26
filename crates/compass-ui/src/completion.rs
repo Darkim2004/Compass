@@ -1,5 +1,6 @@
 use crate::query_syntax::{completing, starts_with_ignore_case, Completing, Field, FLAGS};
 use compass_core::input::{self, Category};
+use compass_core::PathRule;
 
 pub trait Sources {
     fn recent(&self, key: &str) -> Vec<String>;
@@ -53,6 +54,18 @@ fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> 
     Some(&text[at..])
 }
 
+// Where case tells folders apart, what was typed must already be how the name begins:
+// the suggestion is only the text after it.
+fn folder_after(typed: &str, candidates: impl IntoIterator<Item = String>) -> Option<String> {
+    match PathRule::NATIVE {
+        PathRule::Folded => first_after(typed, candidates),
+        PathRule::Exact => candidates
+            .into_iter()
+            .find_map(|candidate| candidate.strip_prefix(typed).map(str::to_owned))
+            .filter(|suffix| !suffix.is_empty()),
+    }
+}
+
 fn extension(typed: &str, sources: &impl Sources) -> Option<String> {
     let (before, last) = typed.rsplit_once(',').unwrap_or(("", typed));
     let given: Vec<String> = before
@@ -91,13 +104,13 @@ fn folder(typed: &str, quoted: bool, home: Option<&str>, sources: &impl Sources)
     }
     let expanded = input::expand_home(typed, home).ok()?;
     let used = sources.recent("in").into_iter().filter(fits);
-    if let Some(suffix) = first_after(&expanded, used) {
+    if let Some(suffix) = folder_after(&expanded, used) {
         return Some(suffix);
     }
-    let split = expanded.rfind(['\\', '/'])?;
+    let split = expanded.rfind(PathRule::NATIVE.separators())?;
     let (parent, partial) = (&expanded[..=split], &expanded[split + 1..]);
     let names = sources.subfolders(parent)?;
-    first_after(partial, names.into_iter().filter(fits))
+    folder_after(partial, names.into_iter().filter(fits))
 }
 
 #[cfg(test)]

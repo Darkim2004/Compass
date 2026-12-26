@@ -22,7 +22,7 @@ impl PathRule {
         }
     }
 
-    pub(crate) fn separators(self) -> &'static [char] {
+    pub fn separators(self) -> &'static [char] {
         match self {
             Self::Folded => &['/', '\\'],
             Self::Exact => &['/'],

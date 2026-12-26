@@ -149,24 +149,43 @@ fn every_resolved_date_passes_the_core_validation() {
 }
 
 #[test]
-fn a_leading_tilde_is_the_profile_folder() {
-    let home = Some("C:\\Users\\A");
-    let expand = |path| expand_home(path, home).unwrap();
-    assert_eq!(expand("~"), "C:\\Users\\A");
-    assert_eq!(expand("~\\Documents"), "C:\\Users\\A\\Documents");
-    assert_eq!(expand("~/Documents"), "C:\\Users\\A/Documents");
-    assert_eq!(
-        expand_home("~\\x", Some("C:\\Users\\A\\")).unwrap(),
-        "C:\\Users\\A\\x"
-    );
+fn a_leading_tilde_is_the_home_folder() {
     assert_eq!(expand_home("~", Some("/")).unwrap(), "/");
+    assert_eq!(expand_home("~", Some("/home/a")).unwrap(), "/home/a");
     assert_eq!(expand_home("~/x", Some("/home/a")).unwrap(), "/home/a/x");
-    for path in ["~x", "C:\\a\\~", ".\\~", "", "D:\\Work"] {
-        assert_eq!(expand(path), path, "{path:?}");
+    assert_eq!(expand_home("~/x", Some("/home/a/")).unwrap(), "/home/a/x");
+    for path in ["~x", "C:\\a\\~", ".\\~", "/a/~", "", "D:\\Work"] {
+        assert_eq!(expand_home(path, Some("/home/a")).unwrap(), path);
+        assert_eq!(expand_home(path, None).unwrap(), path);
     }
-    assert!(expand_home("~\\x", None).is_err());
+    assert!(expand_home("~/x", None).is_err());
     assert!(expand_home("~", Some("")).is_err());
-    assert_eq!(expand_home("C:\\x", None).unwrap(), "C:\\x");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_backslash_ends_the_tilde_and_the_profile_folder() {
+    let expand = |path, home| expand_home(path, Some(home)).unwrap();
+    assert_eq!(
+        expand("~\\Documents", "C:\\Users\\A"),
+        "C:\\Users\\A\\Documents"
+    );
+    assert_eq!(
+        expand("~/Documents", "C:\\Users\\A"),
+        "C:\\Users\\A/Documents"
+    );
+    assert_eq!(expand("~\\x", "C:\\Users\\A\\"), "C:\\Users\\A\\x");
+    assert!(expand_home("~\\x", None).is_err());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_backslash_is_part_of_a_name() {
+    assert_eq!(expand_home("~\\x", Some("/home/a")).unwrap(), "~\\x");
+    assert_eq!(
+        expand_home("~/x", Some("/home/a\\")).unwrap(),
+        "/home/a\\/x"
+    );
 }
 
 #[test]

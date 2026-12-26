@@ -30,6 +30,7 @@ import {
 import { createNeedle, HOMING_MS } from '../src/needle.ts'
 import { initialSettings, stepSettings, type SettingsEvent, type SettingsState } from '../src/settings.ts'
 import type { Condition, DriveName, IndexStatus, Severity, Volume } from '../src/types.ts'
+import { serviceSentence } from '../src/service.ts'
 
 const NOW = Math.floor(new Date(2026, 11, 22, 15, 30).getTime() / 1000)
 const NAMES: DriveName[] = [
@@ -250,6 +251,9 @@ check('the page is entered and left through the settings, from wherever they go'
 check('the headline says the worst first', () => {
   assert.equal(headline(DOWN, NAMES).title, 'Search unavailable')
   assert.match(headline(DOWN, NAMES).detail, /isn't running/)
+  assert.match(serviceSentence('service.not_running', false), /compass service start as administrator/)
+  assert.match(serviceSentence('service.not_running', true), /sudo systemctl start compass/)
+  assert.match(serviceSentence('service.not_admitted'), /usermod -aG compass/)
   assert.deepEqual(headline({ state: 'failed', message: 'busy' }, NAMES), {
     error: true,
     title: "The index status couldn't be read",

@@ -308,7 +308,7 @@ fn check(field: Field, value: &str, context: &Context) -> Result<String, String>
             let path = input::expand_home(value, context.home)
                 .map_err(|error| format!("{flag} {value}: {error:#}"))?;
             absolute_folder(&path).ok_or_else(|| {
-                format!("{flag} takes a full folder path, such as C:\\Work or ~\\Work")
+                format!("{flag} takes a full folder path, such as {FOLDER_EXAMPLES}")
             })
         }
         Field::Path => alone(SearchRequest {
@@ -341,6 +341,18 @@ fn check(field: Field, value: &str, context: &Context) -> Result<String, String>
     }
 }
 
+const FOLDER_EXAMPLES: &str = if cfg!(windows) {
+    "C:\\Work or ~\\Work"
+} else {
+    "/srv/work or ~/work"
+};
+
+#[cfg(not(windows))]
+fn absolute_folder(path: &str) -> Option<String> {
+    path.starts_with('/').then(|| path.to_owned())
+}
+
+#[cfg(windows)]
 fn absolute_folder(path: &str) -> Option<String> {
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
@@ -349,8 +361,7 @@ fn absolute_folder(path: &str) -> Option<String> {
     }
     let rooted_drive = drive && matches!(bytes[2], b'\\' | b'/');
     let share = path.starts_with("\\\\") || path.starts_with("//");
-    let unix = cfg!(not(windows)) && path.starts_with('/');
-    (rooted_drive || share || unix).then(|| path.to_owned())
+    (rooted_drive || share).then(|| path.to_owned())
 }
 
 pub fn parse(text: &str, context: &Context, settled: bool) -> Parsed {

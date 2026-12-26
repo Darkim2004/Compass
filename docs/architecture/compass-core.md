@@ -884,7 +884,7 @@ protocol never see them (issue #34):
   plain query text, and steps aside for a wildcard, an exact name or no
   query, where an explicit fuzzy request is refused.
 
-"Today" and the profile folder are arguments, so nothing in the module reads
+"Today" and the home folder are arguments, so nothing in the module reads
 the clock or the environment.
 
 ## `Store`: the SQLite cache

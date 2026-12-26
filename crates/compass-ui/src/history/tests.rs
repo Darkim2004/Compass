@@ -80,14 +80,16 @@ fn type_and_kind_values_merge_whatever_their_case() {
 
 #[test]
 fn folders_merge_by_path_identity_and_keep_the_latest_spelling() {
+    let (first, again, other) = if cfg!(windows) {
+        (r"C:\Users\A\Docs", "c:/users/a/docs/", r"D:\Work")
+    } else {
+        ("/home/a/docs", "/home/a/docs/", "/home/a/Docs")
+    };
     let mut history = History::empty();
-    record(&mut history, "in", r"C:\Users\A\Docs", NOW);
-    record(&mut history, "in", "c:/users/a/docs/", NOW + 1);
-    record(&mut history, "in", r"D:\Work", NOW + 1);
-    assert_eq!(
-        history.ranked("in", NOW + 1),
-        ["c:/users/a/docs/".to_owned(), r"D:\Work".to_owned()]
-    );
+    record(&mut history, "in", first, NOW);
+    record(&mut history, "in", again, NOW + 1);
+    record(&mut history, "in", other, NOW + 1);
+    assert_eq!(history.ranked("in", NOW + 1), [again, other]);
     assert_eq!(history.values["in"][0].count, 2);
 }
 

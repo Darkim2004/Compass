@@ -1,4 +1,4 @@
-use compass_core::native;
+use compass_core::{native, PathRule};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -131,7 +131,7 @@ impl Folders {
 }
 
 fn folder_path(parent: &str) -> String {
-    let trimmed = parent.trim_end_matches(['/', '\\']);
+    let trimmed = parent.trim_end_matches(PathRule::NATIVE.separators());
     if trimmed.is_empty() || trimmed.ends_with(':') {
         parent.to_owned()
     } else {

@@ -109,7 +109,8 @@ fn up(status: Status) -> IndexStatus {
 fn owner(volumes: &[String], path: Option<&str>) -> Option<usize> {
     let path = path_identity_key(path?);
     let holds = |volume: &String| {
-        path.strip_prefix(volume.as_str())
+        // The root folder of Linux is the one key that ends in a slash.
+        path.strip_prefix(volume.trim_end_matches('/'))
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
     (0..volumes.len())

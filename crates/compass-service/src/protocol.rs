@@ -87,6 +87,7 @@ pub enum Unreachable {
     NotRunning,
     NotResponding,
     Refused,
+    NotAdmitted,
 }
 
 pub fn unreachable(error: &anyhow::Error) -> Option<Unreachable> {
@@ -101,6 +102,8 @@ pub fn unreachable(error: &anyhow::Error) -> Option<Unreachable> {
         Some(Unreachable::NotResponding)
     } else if error.downcast_ref::<Refused>().is_some() {
         Some(Unreachable::Refused)
+    } else if error.downcast_ref::<NotAdmitted>().is_some() {
+        Some(Unreachable::NotAdmitted)
     } else if io_kind(ErrorKind::NotFound) || io_kind(ErrorKind::ConnectionRefused) {
         Some(Unreachable::NotRunning)
     } else {
@@ -127,6 +130,19 @@ pub(crate) struct Refused;
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("the connection does not belong to the Compass service")
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+#[derive(Debug)]
+pub(crate) struct NotAdmitted;
+
+impl std::fmt::Display for NotAdmitted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "only root and members of the `compass` group may search; an administrator can add \
+             an account with `usermod -aG compass NAME`, which takes effect at the next sign-in",
+        )
     }
 }
 
