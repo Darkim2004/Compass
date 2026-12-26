@@ -225,6 +225,8 @@ ordinary folder put at the name is listed. A folder that is gone has no row. A m
   a link or a file by then, and says nothing of who may open it.
 - A root that is a link keeps the link's own row, which is no folder: what leads to its target
   is not read, so nobody is told what is below it but who sees everything.
+- A file's row has its inode, and `linked` if `statx` counts more than one name
+  ([what for](compass-core.md#the-other-names-of-a-file-on-linux)). A folder has neither: its count is 2 or more.
 - `entry_from_metadata`, for a name read on its own, reads the ACL by path (`access_of`).
 - An excluded entry is left out before anything asks about it: it may be a
   mount that no longer answers, and even `statx` would wait for it.

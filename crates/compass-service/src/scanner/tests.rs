@@ -14,6 +14,8 @@ use std::sync::{Mutex, RwLock};
 mod drives;
 mod encrypted;
 mod journals;
+#[cfg(not(windows))]
+mod linked;
 mod links;
 #[cfg(not(windows))]
 mod mounts;

@@ -38,6 +38,8 @@ fn main() -> Result<()> {
             is_dir: true,
             attributes: compass_core::attribute::DIRECTORY,
             access: Default::default(),
+            inode: 0,
+            linked: false,
         });
     }
     while let Some(directory) = stack.pop() {
@@ -71,6 +73,8 @@ fn main() -> Result<()> {
                 is_dir,
                 attributes,
                 access: Default::default(),
+                inode: 0,
+                linked: false,
             });
         }
     }

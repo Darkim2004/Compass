@@ -9,6 +9,7 @@ use std::hash::{BuildHasher, Hasher};
 mod census;
 mod crew;
 mod files;
+mod linked;
 mod lists;
 mod search;
 mod sight;
@@ -311,6 +312,7 @@ impl SearchIndex {
         self.rename(node, last);
         let (slot, wide) = Slot::of(node, &entry);
         let limits = self.limits_of(entry.is_dir, entry.access);
+        let inode = entry.inode;
         let odd = (entry.name != last).then(|| entry.name.into_boxed_str());
         let flags = &mut self.nodes[node as usize].flags;
         *flags &= !(TRAILING_SLASH | TRAILING_BACKSLASH | DIRECTORY | ODD_NAME);
@@ -349,12 +351,25 @@ impl SearchIndex {
                     }
                     None => {}
                 }
+                self.keep_inode(node, inode);
                 return node;
             }
             self.free_slot(existing);
         }
         self.append_slot(slot, odd, wide, limits);
+        self.keep_inode(node, inode);
         node
+    }
+
+    // A volume keeps the IDs of its files there, and its tables find them again.
+    fn keeps_inodes(&self) -> bool {
+        self.rule == PathRule::Exact && self.volumes.is_empty()
+    }
+
+    fn keep_inode(&mut self, node: u32, inode: u64) {
+        if self.keeps_inodes() {
+            self.nodes[node as usize].file = inode;
+        }
     }
 
     // Without what the system says of them, the paths of Windows have nobody to be hidden from.
@@ -539,6 +554,11 @@ impl SearchIndex {
             is_dir: self.nodes[record.node as usize].flags & DIRECTORY != 0,
             attributes: record.attributes,
             access: self.access_of(slot, record.node),
+            inode: match self.keeps_inodes() {
+                true => self.nodes[record.node as usize].file,
+                false => 0,
+            },
+            linked: false,
         }
     }
 
@@ -746,6 +766,7 @@ impl SearchIndex {
         let node = std::mem::replace(&mut self.slots[slot as usize].node, NONE);
         if node != NONE && self.nodes[node as usize].slot == slot {
             self.nodes[node as usize].slot = NONE;
+            self.keep_inode(node, NO_FILE);
         }
         if self.slots[slot as usize].is_wide() {
             self.wide.remove(&slot);

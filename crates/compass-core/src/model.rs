@@ -24,6 +24,10 @@ pub struct Entry {
     pub attributes: u32,
     #[serde(skip)]
     pub access: Access,
+    #[serde(skip)]
+    pub inode: u64,
+    #[serde(skip)]
+    pub linked: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]

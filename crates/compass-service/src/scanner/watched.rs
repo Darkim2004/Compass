@@ -8,6 +8,7 @@ use crate::metadata::entry_from_path;
 use crate::persistence::commit_delta;
 use crate::platform::is_encrypted;
 use crate::scope::{path_eq, Scope};
+use crate::state::read_index;
 use crate::units::{nested_in, unit_of, Unit, UnitScope};
 use crate::watch::{watch_targets, Changed, WatchSignal};
 use compass_windows::{unreadable, verbatim};
@@ -197,10 +198,12 @@ impl Scanner {
                             };
                             let encrypted = changed.folders.iter().filter(is_encrypted_since);
                             changed.paths.extend(encrypted.cloned());
-                            match watched_delta(&changed, &scope) {
-                                Some(delta) => Some(delta),
-                                None => return,
+                            let delta = watched_delta(&changed, &scope)
+                                .and_then(|delta| self.with_other_names(delta, &scope));
+                            if delta.is_none() {
+                                return;
                             }
+                            delta
                         }
                         Err(error) => {
                             warn_unmapped(&unit, &error);
@@ -232,6 +235,22 @@ impl Scanner {
             );
         }
         self.scan_again(unsettled);
+    }
+
+    // A change made through one name of a file is told for that name alone.
+    fn with_other_names(&self, mut delta: Delta, scope: &Scope) -> Option<Delta> {
+        if !delta.read().any(|entry| entry.linked) {
+            return Some(delta);
+        }
+        let index = self.shared.read().ok()?.index_cell();
+        let outdated = read_index(&index).outdated_names(delta.read());
+        for path in outdated {
+            if scope.cancelled() {
+                return None;
+            }
+            read_row(Path::new(&path), false, scope, &mut delta);
+        }
+        Some(delta)
     }
 
     pub(super) fn take_in(
@@ -375,19 +394,19 @@ fn watched_delta(changed: &Changed, scope: &Scope) -> Option<Delta> {
         replace_into(&path, scope, &mut delta);
     }
     for folder in &changed.folders {
-        read_row(folder, scope, &mut delta);
+        read_row(folder, true, scope, &mut delta);
     }
     Some(delta)
 }
 
-fn read_row(folder: &Path, scope: &Scope, delta: &mut Delta) {
-    if !scope.contains(folder) || settle_unreached(folder, scope, delta) {
+fn read_row(path: &Path, is_dir: bool, scope: &Scope, delta: &mut Delta) {
+    if !scope.contains(path) || settle_unreached(path, scope, delta) {
         return;
     }
-    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    let name = path.file_name().unwrap_or(path.as_os_str());
     // What took its place, or took it away, is a change of its own.
-    if let Ok(entry) = entry_from_path(folder, &name.to_string_lossy()) {
-        if entry.is_dir {
+    if let Ok(entry) = entry_from_path(path, &name.to_string_lossy()) {
+        if entry.is_dir == is_dir {
             delta.upsert(entry);
         }
     }

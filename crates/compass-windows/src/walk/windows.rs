@@ -122,6 +122,8 @@ impl ListedDirectory {
             is_dir: true,
             attributes,
             access: compass_core::Access::Unknown,
+            inode: 0,
+            linked: false,
         };
         let file = id
             .zip(self.parent)
@@ -455,6 +457,8 @@ pub(super) fn walk_from(
                         is_dir: false,
                         attributes: listed.attributes,
                         access: compass_core::Access::Unknown,
+                        inode: 0,
+                        linked: false,
                     },
                     listed
                         .id

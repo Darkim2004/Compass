@@ -5,7 +5,7 @@ use compass_core::{Access, Account, Reach};
 use rustix::fs::{setxattr, XattrFlags};
 use rustix::io::Errno;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
@@ -35,13 +35,14 @@ fn each_row_holds_what_the_standard_library_reads_of_its_path() {
     set_mode(&root.join("read-only"), 0o444);
     symlink("folder", root.join("link")).unwrap();
     let _socket = std::os::unix::net::UnixListener::bind(root.join("socket")).unwrap();
+    fs::hard_link(root.join("file"), root.join("folder/other")).unwrap();
     let old = fs::File::create(root.join("old")).unwrap();
     old.set_modified(UNIX_EPOCH - Duration::from_millis(1_500))
         .unwrap();
 
     let result = scan(std::slice::from_ref(&root), &[]).unwrap();
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
-    assert_eq!(result.entries.len(), 8);
+    assert_eq!(result.entries.len(), 9);
     for entry in &result.entries {
         let metadata = fs::symlink_metadata(&entry.path).unwrap();
         let expected = entry_from_metadata(entry.path.clone(), entry.name.clone(), &metadata);
@@ -49,6 +50,13 @@ fn each_row_holds_what_the_standard_library_reads_of_its_path() {
     }
     let old = result.entries.iter().find(|e| e.name == "old").unwrap();
     assert_eq!(old.modified, Some(-1));
+    for (name, linked) in [("file", true), ("other", true), ("old", false)] {
+        let row = result.entries.iter().find(|e| e.name == name).unwrap();
+        let inode = fs::metadata(&row.path).unwrap().ino();
+        assert_eq!((row.inode, row.linked), (inode, linked), "{name}");
+    }
+    let mut folders = result.entries.iter().filter(|entry| entry.is_dir);
+    assert!(folders.all(|folder| (folder.inode, folder.linked) == (0, false)));
 }
 
 fn access_in(result: &ScanResult, path: &Path) -> Access {

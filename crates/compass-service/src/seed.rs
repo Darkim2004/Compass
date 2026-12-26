@@ -1133,6 +1133,8 @@ fn refresh_linked_files(
                 is_dir: false,
                 attributes: stat.attributes,
                 access: compass_core::Access::Unknown,
+                inode: 0,
+                linked: false,
             });
         }
     }

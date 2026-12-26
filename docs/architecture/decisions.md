@@ -217,6 +217,15 @@ On Linux a foreground host keeps `config.json` in `~/.config/compass` and the
 index and the log in `~/.local/share/compass` (user decision 2026-12-24);
 `COMPASS_DATA_DIR` puts them all in one folder.
 
+### Hard links and renamed folders on Linux
+
+User decision 2026-12-26 (issue #227): do the hard-link fix, and measure what it does to ordinary files to see whether it is worth it.
+The names of a hard-linked file change together ([how](compass-core.md#the-other-names-of-a-file-on-linux)). Ordinary files
+[gain nothing and pay nothing](../BENCHMARKS.md#hard-links-on-linux-2026-12-26).
+
+Renamed folders are not followed by ID: they are walked again. One of 100,000 entries is found under its new path in less
+than half a second, or in 0.6 to 1.6 s when nothing of it is in the disk's cache.
+
 ### Who sees what on Linux
 
 User decisions 2026-12-26 (issue #226, [how it works](compass-core.md#what-an-account-may-see),

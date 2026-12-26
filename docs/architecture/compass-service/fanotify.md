@@ -118,14 +118,15 @@ Nothing repairs these until the next change in the same place, or the next start
 - A write over NFS, on a disk that this computer exports, to a file that the client has
   kept open while the server lost its name from memory, at a restart or, with NFS 3, also
   when memory runs short: the kernel then knows the file but not its folder, and tells
-  only marks with `FAN_REPORT_FID` (issue #227).
+  only marks with `FAN_REPORT_FID`, by a number for which the index would need a table of every file.
   Creating, writing, truncating, renaming, deleting and setting times were all told when
   tried otherwise (NFS 3 and 4.2, Linux 5.10 and 6.12).
 - Before Linux 6.5, what is written through overlayfs, as inside a Docker container: a new
   file is told, but not the writes to it, so its size and time can be wrong. The kernel
   raises no event for them at all.
-- The size and time of a file's other hard links: only the name written through is
-  told (issue #227).
+- A write through a hard link that no unit's watch tells of: one that is excluded or outside the roots, or that is gone before
+  it was read. The file's other names stay as they were. So do its names in another unit, as with two listed roots on one disk. Otherwise
+  the other names are [read again](indexing.md) with the one that is told.
 - A write through a memory map or `libaio` is told only when the file is closed.
 
 And two that cost time. A path that cannot be read for another reason than denied

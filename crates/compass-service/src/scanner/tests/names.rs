@@ -1,6 +1,6 @@
 use super::*;
 
-fn paths_under(shared: &SharedState, root: &Path) -> Vec<String> {
+pub(super) fn paths_under(shared: &SharedState, root: &Path) -> Vec<String> {
     let request = SearchRequest {
         under: Some(root.display().to_string()),
         kind: "file".into(),
@@ -19,7 +19,10 @@ fn paths_under(shared: &SharedState, root: &Path) -> Vec<String> {
     paths
 }
 
-fn scanned_with(files: &[&str], excluded: Option<&str>) -> (TempDir, Scanner, SharedState) {
+pub(super) fn scanned_with(
+    files: &[&str],
+    excluded: Option<&str>,
+) -> (TempDir, Scanner, SharedState) {
     let temp = TempDir::new();
     let root = temp.0.join("root");
     for file in files {

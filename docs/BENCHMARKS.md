@@ -2728,3 +2728,36 @@ to 2.23 s (new), so about 1.5 µs per folder for its second `statx` and its ACL.
 
 **The scan on Windows**, where an entry only carries one more field: 852,904 entries, a foreground host without administrator rights,
 6 scans each, alternated: 12.9 to 13.1 s and at most 166 MiB with both builds.
+
+## Hard links on Linux (2026-12-26)
+
+Issue #227. The installed service on the Ubuntu 24.04 VM (ext4, the whole disk followed, about 648,000 entries): the build before
+the change ("old") and with it ("new"), five rounds each, alternated. CPU is the service's own time, up to 3 s after the last write.
+
+| What | Old | New |
+| --- | --- | --- |
+| The whole scan | 2.4 s, peak 84 MiB | 2.4 s, peak 84 MiB |
+| 60,000 ordinary files created in 1.7 s: the last one found after | 1.76 to 1.85 s | 1.81 to 1.86 s |
+| the same, CPU | 350 to 410 ms | 380 to 410 ms |
+| the same, memory after it | 92 MiB | 93 MiB |
+| The same files written again: the last one right after | 2.01 to 2.15 s | 2.00 to 2.05 s |
+| the same, CPU | 1.70 to 1.85 s | 1.68 to 1.73 s |
+| An ordinary file written for 15 s, CPU | 90 to 110 ms | 90 to 110 ms |
+| A file with two names written through one: the other name right after | not within 10 s | 206 to 215 ms |
+| One with 1,000 names: the last name right after | not within 10 s | 200 to 216 ms |
+| A file with two names written for 15 s, CPU | 100 to 110 ms | 220 to 230 ms |
+| One with 1,000 names written for 15 s, CPU | 90 to 110 ms | 670 to 680 ms |
+| `cp -al` of 60,000 files (0.9 s): the last name found after | 1.10 to 1.17 s | 0.98 to 1.03 s |
+
+So an ordinary file gains nothing from it and pays nothing for it. A file with several names costs one pass over the index for each batch of changes,
+about five a second, and a read of each outdated name, which is most of it for 1,000 names.
+
+A renamed folder is walked again. Until a file in it was found under the new path, with the 1.3.0 package on the same VM (512,126 entries):
+
+| Entries in the folder | Found after | CPU |
+| --- | --- | --- |
+| 1,000 | 184 to 206 ms | 10 ms |
+| 10,000 | 99 to 230 ms | 40 ms |
+| 100,000 | 335 to 451 ms | 260 to 280 ms |
+| 100,000, nothing of it in the disk's cache | 582 to 1,626 ms | 570 to 970 ms |
+| 400,000 | 1,258 to 1,356 ms | 1,090 to 1,220 ms |

@@ -36,6 +36,8 @@ pub(crate) fn entry(
         is_dir,
         attributes,
         access: Default::default(),
+        inode: 0,
+        linked: false,
     }
 }
 

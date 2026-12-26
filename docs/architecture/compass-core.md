@@ -31,6 +31,7 @@ exists.
 | `is_dir` | Directory or not. |
 | `attributes` | Windows attribute bits (`attribute::HIDDEN`, `READONLY`, `SYSTEM`, `DIRECTORY`, `ARCHIVE`, `REPARSE_POINT`). |
 | `access` | Who may open the folder ([below](#what-an-account-may-see)); `Unknown` for a file, on Windows and when it was not read. Never sent nor stored. |
+| `inode`, `linked` | On Linux a file's inode, 0 when unknown, and whether it had more names than this one as it was read ([below](#the-other-names-of-a-file-on-linux)). Never sent nor stored, and an entry given back by the index is never `linked`. |
 
 *Unknown is not zero.* A filter such as `--size '>0'` never matches an entry
 whose size is `None`. This matters during an NTFS scan, where names are known
@@ -423,6 +424,18 @@ by ID, the records below it cannot be reached by any path, so they are dropped
 at once (`move_node`, `has_path`). A move that would put a directory below
 itself is treated the same way: the directory becomes known only by its ID
 again (`unplace`), and where it is has to be asked of the file system.
+
+### The other names of a file on Linux
+
+The system tells of a change to a file under the name it was made through. Its other hard links are outdated then, and
+only Linux needs help with that (issue #227, [the decision](decisions.md#hard-links-and-renamed-folders-on-linux)): there no volume knows its files by ID. `Node.file`, which holds
+that ID where one does, holds the inode instead, at no cost in memory. `keeps_inodes` is the condition for all of it, setting, clearing and giving back:
+the rule `Exact` and no volume. So no ID of an NTFS file gets into a copy of an index, where it would pass for one that the volume's table knows.
+
+**`outdated_names(read)`** takes what was just read and gives the paths of the other names whose size, time or write protection differs from it. The inodes
+of the entries that are `linked` are looked for in one pass over the nodes, some milliseconds for a million. Without such an entry there is no pass, so an ordinary file costs nothing.
+Two things follow from the inode being only a hint. One that was given to another file since, or that is in another file system, costs a needless read, and
+[whoever asks](compass-service/indexing.md) reads each path again and never copies a value. And there is no table of files with several names: a file scanned under its only name can get a second one later.
 
 ### What an account may see
 
