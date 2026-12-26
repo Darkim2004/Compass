@@ -757,7 +757,6 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `service.not_running` | fatal | Raised by the launcher: there is no pipe, so the service is not running. |
 | `service.not_responding` | fatal | Raised by the launcher: the service did not answer within the deadline. |
 | `service.refused` | fatal | Raised by the launcher: the connection was refused, for example the pipe is not owned by SYSTEM or Administrators. |
-| `service.not_admitted` | fatal | Raised by the launcher, on Linux: this account may not use the service's socket, because it is not in the group `compass`. The CLI says the same in words, and keeps its exit code. |
 | `service.error` | error | Raised by the launcher: a request to the service failed for another reason, for example the service replied with an error. |
 | `query.invalid` | error | Raised by the launcher: the query or a filter is invalid. |
 | `query.extensions_excluded` | info | Raised by the CLI (and the launcher, #60) before sending: extensions given with `--type` that are not in the category `--kind` names are left out (`compass_core::input`). When none is left, no request is sent and nothing matches. The result is exactly what was asked for, so it never makes a reply incomplete. |
@@ -864,15 +863,17 @@ On Linux ([IPC](architecture/compass-service/ipc.md),
   ([which](architecture/compass-service/host.md#the-service-on-linux)). Code that someone else
   runs inside it could still read every file. The index
   and the log (`/var/lib/compass`) are open to that account and root alone.
-- **Who may connect** is decided by the kernel, from the socket's owner and
-  mode: only the user who started it for a foreground host (0600), root and the
-  members of the `compass` group for the service (`_compass:compass`, 0660). The
-  mode is set before the socket listens, so there is no moment at which
-  others can connect. Accounts are added to the group one by one: `sudo` and
-  `wheel` are not admitted as such (user decision 2026-12-24).
-- **Visibility.** A member can search every indexed name and its metadata, as
-  every local user can on Windows, and so can any program running as a member,
-  without a password.
+- **Who may connect** is decided by the kernel, from the socket's mode: only the user who
+  started it for a foreground host (0600), every account for the service (0666). The
+  mode is set before the socket listens.
+- **Visibility** ([who sees what](architecture/decisions.md#who-sees-what-on-linux),
+  issue #226). root and the members of the `compass` group can search every indexed name and
+  its metadata, as every local user can on Windows, and so can any program running as a member,
+  without a password. Any other account sees the names in the folders it could list itself,
+  and is told and counted nothing of the rest ([how](architecture/compass-core.md#what-an-account-may-see)).
+  Such accounts share 256 connections at a time, so that they cannot take the descriptors
+  the scanner needs. The time a search takes is not evened out: it may hint at how much is hidden.
+  Accounts are added to the group one by one: `sudo` and `wheel` are not admitted as such (user decision 2026-12-24).
 - **Rebuild** requires root or, on a foreground host, the account it runs as
   (`SO_PEERCRED`).
 - **Anti-impersonation.** The client reads which account the listening process
@@ -1059,6 +1060,9 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   is read by path, so a parent replaced by a
   link at that moment can give it the size and times of another file; no name
   is learnt that way (user decision 2026-12-21).
+- **On Linux who sees what is decided by mode and ACL alone** (issue #226): SELinux, AppArmor,
+  the ACLs of NFSv4 and capabilities other than root's are not asked. Where no watch follows a root, a change of
+  a folder's permissions counts from the next walk.
 - **On Linux some changes give no event**: those made by another machine on a
   network file system or, until the file is closed, through a memory map. A tree
   watched folder by folder, within a limit of the system, has the 15-minute walk to

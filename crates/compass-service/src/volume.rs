@@ -113,6 +113,7 @@ pub(super) fn index_snapshot(
             modified: None,
             is_dir: record.attributes & attribute::DIRECTORY != 0,
             attributes: record.attributes,
+            access: compass_core::Access::Unknown,
         });
     }
     volume

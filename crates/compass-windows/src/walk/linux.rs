@@ -1,16 +1,18 @@
 use super::{is_excluded, split_at, unreadable};
 use super::{FileRef, ScanResult};
-use compass_core::{native, Entry};
+use compass_core::{native, Access, Entry};
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{
-    fstat, openat, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir, ResolveFlags, Statx,
-    StatxFlags, StatxTimestamp, CWD,
+    fgetxattr, fstat, lgetxattr, openat, openat2, statx, AtFlags, FileType, Mode, OFlags, RawDir,
+    ResolveFlags, Statx, StatxFlags, StatxTimestamp, CWD,
 };
 use rustix::io::Errno;
 use std::ffi::OsStr;
+use std::fs;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,6 +22,9 @@ use encryption::{encryption_of, has_encrypted_bit};
 pub use encryption::{is_encrypted, is_locked, is_unlocked, ENCRYPTION_REQUESTS};
 
 const LISTING_BUFFER: usize = 64 * 1024;
+const ACL: &str = "system.posix_acl_access";
+// More than an ACL that Compass reads can take.
+const ACL_BUFFER: usize = 1024;
 const LISTED: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
@@ -133,6 +138,40 @@ fn entry_from_stat(path: String, name: String, stat: &Statx) -> Entry {
         created: has_created.then(|| seconds(&stat.stx_btime)),
         modified: Some(seconds(&stat.stx_mtime)),
         is_dir,
+        access: Access::Unknown,
+    }
+}
+
+// What is read of the folder that was opened goes together with its names, whatever was listed before.
+fn as_opened(listed: Entry, handle: &OwnedFd) -> Entry {
+    let flags = StatxFlags::BASIC_STATS | StatxFlags::BTIME;
+    let Ok(found) = statx(handle, "", AtFlags::EMPTY_PATH, flags) else {
+        return listed;
+    };
+    let mut buffer = [0; ACL_BUFFER];
+    let read = fgetxattr(handle, ACL, &mut buffer[..]).map(|length| &buffer[..length]);
+    let owner = (found.stx_uid, found.stx_gid);
+    Entry {
+        access: access_from(owner, found.stx_mode.into(), read),
+        ..entry_from_stat(listed.path, listed.name, &found)
+    }
+}
+
+pub fn access_of(path: &Path, metadata: &fs::Metadata) -> Access {
+    if !metadata.is_dir() {
+        return Access::Unknown;
+    }
+    let mut buffer = [0; ACL_BUFFER];
+    let read = lgetxattr(&*native::path(path), ACL, &mut buffer[..]);
+    let read = read.map(|length| &buffer[..length]);
+    access_from((metadata.uid(), metadata.gid()), metadata.mode(), read)
+}
+
+fn access_from((user, group): (u32, u32), mode: u32, acl: Result<&[u8], Errno>) -> Access {
+    match acl {
+        Ok(acl) => Access::of_folder(user, group, mode, Some(acl)),
+        Err(Errno::NODATA | Errno::OPNOTSUPP) => Access::of_folder(user, group, mode, None),
+        Err(_) => Access::Unknown,
     }
 }
 
@@ -281,6 +320,11 @@ impl Walk<'_> {
         };
         match root.open(start, LISTED) {
             Ok(handle) => {
+                // Nobody is told what is below a link: the folders that lead to its target are not read.
+                let entry = match followed {
+                    true => entry,
+                    false => as_opened(entry, &handle),
+                };
                 (self.sink)(entry, None);
                 let is_locked = self.found_locked(start, &handle);
                 (!is_locked).then_some((root, text, handle))
@@ -303,14 +347,22 @@ impl Walk<'_> {
             if self.cancelled() {
                 return false;
             }
-            match root.open(Path::new(&folder), LISTED) {
+            match root.open(Path::new(&folder.path), LISTED) {
                 Ok(handle) => {
-                    if !self.list(root, &folder, &handle, &mut buffer, &mut pending) {
+                    let folder = as_opened(folder, &handle);
+                    let path = folder.path.clone();
+                    (self.sink)(folder, None);
+                    if !self.list(root, &path, &handle, &mut buffer, &mut pending) {
                         return false;
                     }
                 }
-                Err(error) if error == Errno::NOENT || is_no_folder(error) => {}
-                Err(error) => self.unscanned(Path::new(&folder), error),
+                Err(Errno::NOENT) => {}
+                Err(error) => {
+                    if !is_no_folder(error) {
+                        self.unscanned(Path::new(&folder.path), error);
+                    }
+                    (self.sink)(folder, None);
+                }
             }
         }
         true
@@ -345,7 +397,7 @@ impl Walk<'_> {
         folder: &str,
         handle: &OwnedFd,
         buffer: &mut [MaybeUninit<u8>],
-        pending: &mut Vec<String>,
+        pending: &mut Vec<Entry>,
     ) -> bool {
         let folder_path = Path::new(folder);
         let guarded = leads_to_one(folder_path, self.exclusions);
@@ -383,10 +435,13 @@ impl Walk<'_> {
                 }
             };
             let is_dir = file_type(&found).is_dir();
-            if is_dir && !self.is_locked(root, Path::new(&path), &found) {
-                pending.push(path.clone());
+            let is_entered = is_dir && !self.is_locked(root, Path::new(&path), &found);
+            let entry = entry_from_stat(path, name.into_owned(), &found);
+            if is_entered {
+                pending.push(entry);
+            } else {
+                (self.sink)(entry, None);
             }
-            (self.sink)(entry_from_stat(path, name.into_owned(), &found), None);
         }
         // Popped from the end, so reversed to keep listing order.
         pending[queued..].reverse();

@@ -240,6 +240,7 @@ fn build_subtree_entries(
                     modified: None,
                     is_dir,
                     attributes: record.attributes,
+                    access: compass_core::Access::Unknown,
                 },
                 file_reference_number: record.id,
                 parent_file_reference_number: record.parent,

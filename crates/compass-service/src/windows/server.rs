@@ -198,7 +198,7 @@ fn answer(
 ) -> Result<()> {
     let mut stream = TimedPipe::new(owned(pipe), Limit::total(patience))?;
     stream.send = Limit::Idle(patience);
-    serve_client(stream, shared, scan_tx, |stream| {
+    serve_client(stream, shared, scan_tx, None, |stream| {
         client_is_administrator(stream.handle())
     })
 }

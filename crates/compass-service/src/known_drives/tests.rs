@@ -48,6 +48,7 @@ fn status(conditions: Vec<Condition>, unopened: Option<Unopened>) -> Status {
                 ..VolumeStatus::default()
             })
             .into(),
+        limited: false,
     }
 }
 

@@ -113,6 +113,7 @@ fn visit_entries(mut rows: Rows<'_>, visit: &mut impl FnMut(Entry) -> bool) -> R
             modified: row.get(4)?,
             is_dir: row.get::<_, i64>(5)? != 0,
             attributes: row.get::<_, i64>(6)? as u32,
+            access: crate::Access::Unknown,
         });
         if !wanted {
             return Ok(false);

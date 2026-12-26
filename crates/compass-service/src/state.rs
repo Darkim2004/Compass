@@ -12,14 +12,18 @@ use compass_core::{
     VolumeId,
 };
 use compass_windows::volume_root;
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod unopened;
+mod viewer;
 mod volumes;
+pub(crate) use viewer::Viewer;
+use viewer::{told, Eyes};
 use volumes::Held;
 
 const MAX_REPLY_CONDITIONS: usize = 32;
@@ -491,13 +495,30 @@ impl State {
         Arc::clone(&self.search)
     }
 
+    pub(super) fn roots(&self) -> Vec<PathBuf> {
+        let roots = self.units.iter().flat_map(|unit| &unit.roots);
+        roots.cloned().collect()
+    }
+
+    #[cfg(test)]
     pub(super) fn query(&self, request: &SearchRequest) -> Result<Response> {
-        let conditions = self.conditions();
-        let unopened = self.unopened(&conditions);
-        let found = self.index().find(request)?;
+        self.query_for(request, None)
+    }
+
+    pub(super) fn query_for(
+        &self,
+        request: &SearchRequest,
+        viewer: Option<&Viewer>,
+    ) -> Result<Response> {
+        let index = self.index();
+        let eyes = viewer.map(|viewer| viewer.eyes(&index));
+        let eyes = eyes.as_ref();
+        let conditions = self.conditions_for(eyes);
+        let unopened = self.unopened(&conditions, eyes);
+        let found = index.find_for(request, eyes.map(Eyes::sight))?;
         Ok(Response {
             entries: found.entries,
-            complete: self.complete(),
+            complete: self.complete_without(&[], eyes),
             warnings: messages(&conditions),
             indexing: self.indexing(),
             conditions,
@@ -524,15 +545,21 @@ impl State {
             .any(|unit| unit.key == key && self.on_unreadable_drive(&unit.volume))
     }
 
+    #[cfg(test)]
     fn complete(&self) -> bool {
-        self.complete_without(&[])
+        self.complete_without(&[], None)
     }
 
     fn scan_conditions(&self) -> impl Iterator<Item = &Condition> {
         self.scans.values().flat_map(|scan| &scan.conditions)
     }
 
+    #[cfg(test)]
     fn conditions(&self) -> Vec<Condition> {
+        self.conditions_for(None)
+    }
+
+    fn conditions_for(&self, eyes: Option<&Eyes>) -> Vec<Condition> {
         let missing_but_there = |key: &str, condition: &Condition| {
             key.starts_with(MISSING_ISSUE)
                 && condition
@@ -545,30 +572,42 @@ impl State {
             .iter()
             .filter(|(key, condition)| !missing_but_there(key, condition))
             .map(|(_, condition)| condition);
-        let mut all: Vec<&Condition> = self
+        let mut all: Vec<Cow<Condition>> = self
             .scan_conditions()
             .chain(issues)
             .chain(self.path_issues.values())
+            .filter_map(|condition| told(condition, eyes))
             .collect();
         all.sort_by_key(|condition| Reverse(condition.severity));
-        bounded(aggregated(all))
+        bounded(aggregated(all.iter().map(Cow::as_ref).collect()))
     }
 
+    #[cfg(test)]
     pub(super) fn status(&self) -> Status {
-        let conditions = self.conditions();
-        let held = Held::of(&self.units, &self.index());
+        self.status_for(None)
+    }
+
+    pub(super) fn status_for(&self, viewer: Option<&Viewer>) -> Status {
+        let index = self.index();
+        let eyes = viewer.map(|viewer| viewer.eyes(&index));
+        let eyes = eyes.as_ref();
+        let conditions = self.conditions_for(eyes);
+        let held = Held::of(&self.units, &index, eyes);
+        // It may name a path.
+        let last_rescan_reason = self.last_rescan_reason.clone().filter(|_| eyes.is_none());
         Status {
             indexed_entries: held.entries,
-            complete: self.complete(),
+            complete: self.complete_without(&[], eyes),
             last_full_scan_unix: self.last_full_scan_unix,
             last_update_unix: self.last_update_unix,
             scan_in_progress: self.scan_in_progress,
             warnings: messages(&conditions),
-            last_rescan_reason: self.last_rescan_reason.clone(),
+            last_rescan_reason,
             indexing: self.indexing(),
-            unopened: self.unopened(&conditions),
+            unopened: self.unopened(&conditions, eyes),
             conditions,
-            volumes: self.volumes(&held),
+            volumes: self.volumes(&held, eyes),
+            limited: eyes.is_some(),
         }
     }
 

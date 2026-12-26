@@ -253,7 +253,6 @@ check('the headline says the worst first', () => {
   assert.match(headline(DOWN, NAMES).detail, /isn't running/)
   assert.match(serviceSentence('service.not_running', false), /compass service start as administrator/)
   assert.match(serviceSentence('service.not_running', true), /sudo systemctl start compass/)
-  assert.match(serviceSentence('service.not_admitted'), /usermod -aG compass/)
   assert.deepEqual(headline({ state: 'failed', message: 'busy' }, NAMES), {
     error: true,
     title: "The index status couldn't be read",

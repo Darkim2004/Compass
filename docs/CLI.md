@@ -457,6 +457,7 @@ fields, so a script can read `(compass status | ConvertFrom-Json).complete`:
 | `warnings` | the messages of `conditions` |
 | `conditions` | open problems and notes, e.g. inaccessible folders or skipped names, each with a `severity`, a `code`, a `message`, and sometimes a `path` and a `count` (as in search results, see [ARCHITECTURE.md §5.1](ARCHITECTURE.md#51-conditions)) |
 | `last_rescan_reason` | why the most recent recovery rescan happened, if any (informational) |
+| `limited` | on Linux, `true` when only what your account can open is counted and told: you are neither root nor in [the group `compass`](INSTALLATION.md#linux-as-a-service) |
 | `volumes` | the same, drive by drive: one object for each drive or share Compass indexes, or should but cannot read or find (below) |
 
 Each object in `volumes` has these fields. A root that is a link (a

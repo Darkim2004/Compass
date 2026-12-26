@@ -23,6 +23,7 @@ fn status(volumes: &[&str], conditions: Vec<Condition>) -> Status {
         conditions,
         unopened: None,
         volumes: volumes.iter().map(|path| volume(path)).collect(),
+        limited: false,
     }
 }
 

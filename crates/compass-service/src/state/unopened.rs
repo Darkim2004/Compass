@@ -1,4 +1,4 @@
-use super::{is_gap, State};
+use super::{is_gap, told, Eyes, State};
 use crate::scope::key_is_under;
 use crate::units::Unit;
 use compass_core::condition::code;
@@ -10,15 +10,16 @@ impl State {
         self.unopened = drives;
     }
 
-    pub(super) fn unopened(&self, told: &[Condition]) -> Option<Unopened> {
+    pub(super) fn unopened(&self, told: &[Condition], eyes: Option<&Eyes>) -> Option<Unopened> {
         let drives: Vec<UnopenedDrive> = self
             .unopened
             .iter()
+            .filter(|drive| eyes.is_none_or(|eyes| eyes.sees(&drive.path)))
             .filter(|drive| self.never_served(drive) && self.only_unopened(drive, told))
             .cloned()
             .collect();
         (!drives.is_empty()).then(|| Unopened {
-            complete_without: self.complete_without(&drives),
+            complete_without: self.complete_without(&drives, eyes),
             drives,
         })
     }
@@ -54,7 +55,8 @@ impl State {
                 .all(|unit| scanned(&unit.key).is_empty())
     }
 
-    pub(super) fn complete_without(&self, left_out: &[UnopenedDrive]) -> bool {
+    // An account that does not see everything is told of no gap that it cannot be told more about.
+    pub(super) fn complete_without(&self, left_out: &[UnopenedDrive], eyes: Option<&Eyes>) -> bool {
         let keys: Vec<String> = left_out
             .iter()
             .map(|drive| path_identity_key(&drive.path))
@@ -83,7 +85,7 @@ impl State {
             .map(|(_, condition)| condition);
         !self.indexing()
             && scans().next().is_some()
-            && scans().all(|scan| scan.complete)
+            && (eyes.is_some() || scans().all(|scan| scan.complete))
             && self
                 .units
                 .iter()
@@ -92,7 +94,7 @@ impl State {
                 .flat_map(|scan| &scan.conditions)
                 .chain(issues)
                 .chain(self.path_issues.values())
-                .any(is_gap)
+                .any(|condition| is_gap(condition) && told(condition, eyes).is_some())
     }
 }
 

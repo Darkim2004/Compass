@@ -37,6 +37,7 @@ fn main() -> Result<()> {
             modified: None,
             is_dir: true,
             attributes: compass_core::attribute::DIRECTORY,
+            access: Default::default(),
         });
     }
     while let Some(directory) = stack.pop() {
@@ -69,6 +70,7 @@ fn main() -> Result<()> {
                 modified: seconds(metadata.modified()),
                 is_dir,
                 attributes,
+                access: Default::default(),
             });
         }
     }

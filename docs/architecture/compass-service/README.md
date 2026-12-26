@@ -14,7 +14,7 @@ src/
 ├── known_drives.rs   what a client takes out of a reply
 ├── bounded.rs        a look that may hang, for a client
 │   host lifecycle ─── host.rs  config.rs
-│   index state ────── state.rs  changes.rs  delta.rs  scope.rs
+│   index state ────── state.rs  state/  changes.rs  delta.rs  scope.rs
 │                      persistence.rs
 │   indexing ───────── units.rs  scanner.rs  scanner/  seed.rs  journal.rs
 │                      volume.rs  journal_creation.rs  metadata.rs
@@ -23,6 +23,7 @@ src/
 ├── linux/            the platform module outside Windows
 │   ├── mod.rs        module list, what is still refused or empty there
 │   │   IPC ──────────── endpoint.rs  client.rs  server.rs  stream.rs
+│   │                    reach.rs
 │   │   host lifecycle ─ service.rs  narrow.rs
 │   │   watched roots ── watcher.rs  fanotify.rs  inotify.rs  budget.rs
 │   │                    pin.rs  handles.rs

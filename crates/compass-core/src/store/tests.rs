@@ -401,6 +401,7 @@ fn benchmark_one_million_entries() {
                 modified: None,
                 is_dir: false,
                 attributes: 0,
+                access: Default::default(),
             }
         })
         .collect();

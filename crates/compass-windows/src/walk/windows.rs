@@ -121,6 +121,7 @@ impl ListedDirectory {
             modified: Some(modified),
             is_dir: true,
             attributes,
+            access: compass_core::Access::Unknown,
         };
         let file = id
             .zip(self.parent)
@@ -453,6 +454,7 @@ pub(super) fn walk_from(
                         modified: Some(unix_seconds(listed.modified)),
                         is_dir: false,
                         attributes: listed.attributes,
+                        access: compass_core::Access::Unknown,
                     },
                     listed
                         .id

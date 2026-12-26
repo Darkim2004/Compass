@@ -23,19 +23,10 @@ if [ -d /run/systemd/system ]; then
 fi
 
 if [ "$is_first" ]; then
-  if [ "${SUDO_USER:-root}" != root ] && gpasswd -a "$SUDO_USER" compass >/dev/null; then
-    cat <<END
-$SUDO_USER is now in the group \`compass\`.
-Sign out and in again to search with the command \`compass\`,
-or with the launcher: start Compass from the applications menu.
-Members see the name, size and date of every indexed file, whoever owns it.
-To leave the group: sudo gpasswd -d $SUDO_USER compass
-END
-  else
-    cat <<'END'
-Only root can search yet. To let an account search, add it to the group:
+  cat <<'END'
+Every account can search for what is in the folders that it can open:
+start Compass from the applications menu, or run `compass report`.
+To let an account find every indexed name, size and date, whoever owns it:
   sudo usermod -aG compass NAME
-Members see the name, size and date of every indexed file, whoever owns it.
 END
-  fi
 fi

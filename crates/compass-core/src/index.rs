@@ -1,9 +1,9 @@
 use crate::matcher::stem_signature;
 use crate::query::name_keys;
-use crate::{fold, fold_chars, fold_eq, Entry, PathRule};
+use crate::{fold, fold_chars, fold_eq, Access, Entry, PathRule};
 use hashbrown::hash_map::DefaultHashBuilder;
 use hashbrown::HashTable;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, Hasher};
 
 mod census;
@@ -11,9 +11,11 @@ mod crew;
 mod files;
 mod lists;
 mod search;
+mod sight;
 
 pub use census::Census;
 use lists::PostingLists;
+pub use sight::{Sight, Way};
 
 const NONE: u32 = u32::MAX;
 const UNKNOWN_CELL: u32 = u32::MAX;
@@ -174,6 +176,8 @@ pub struct SearchIndex {
     signatures: Vec<u32>,
     names: String,
     odd_names: HashMap<u32, Box<str>>,
+    // In the order of the slots, which is nearly that of the nodes: a view visits them all.
+    limited: BTreeMap<u32, Access>,
     children: HashTable<u32>,
     hasher: DefaultHashBuilder,
     trigrams: PostingLists,
@@ -268,7 +272,7 @@ impl SearchIndex {
             .map(move |slot| self.entry(slot, &mut chain))
     }
 
-    pub fn count_under(&self, roots: &[String]) -> Vec<Counts> {
+    pub fn count_under(&self, roots: &[String], sight: Option<&Sight>) -> Vec<Counts> {
         const UNKNOWN: u32 = u32::MAX;
         const OUTSIDE: u32 = u32::MAX - 1;
         let marks = roots
@@ -278,8 +282,9 @@ impl SearchIndex {
             .filter(|&(node, _)| node != NONE);
         let owners = self.inherited(marks, UNKNOWN, OUTSIDE);
         let mut counts = vec![Counts::default(); roots.len()];
-        for (node, owner) in self.nodes.iter().zip(owners) {
-            if node.slot == NONE || owner == OUTSIDE {
+        for (id, (node, owner)) in self.nodes.iter().zip(owners).enumerate() {
+            let is_shown = || sight.is_none_or(|sight| self.shows(id as u32, sight));
+            if node.slot == NONE || owner == OUTSIDE || !is_shown() {
                 continue;
             }
             let counted = &mut counts[owner as usize];
@@ -305,6 +310,7 @@ impl SearchIndex {
         let (node, trailing, last) = self.place(&entry.path);
         self.rename(node, last);
         let (slot, wide) = Slot::of(node, &entry);
+        let limits = self.limits_of(entry.is_dir, entry.access);
         let odd = (entry.name != last).then(|| entry.name.into_boxed_str());
         let flags = &mut self.nodes[node as usize].flags;
         *flags &= !(TRAILING_SLASH | TRAILING_BACKSLASH | DIRECTORY | ODD_NAME);
@@ -334,15 +340,36 @@ impl SearchIndex {
                 if let Some(odd) = odd {
                     self.odd_names.insert(existing, odd);
                 }
+                match limits {
+                    Some(limits) => {
+                        self.limited.insert(existing, limits);
+                    }
+                    None if !self.limited.is_empty() => {
+                        self.limited.remove(&existing);
+                    }
+                    None => {}
+                }
                 return node;
             }
             self.free_slot(existing);
         }
-        self.append_slot(slot, odd, wide);
+        self.append_slot(slot, odd, wide, limits);
         node
     }
 
-    fn append_slot(&mut self, slot: Slot, odd: Option<Box<str>>, wide: Option<Wide>) {
+    // Without what the system says of them, the paths of Windows have nobody to be hidden from.
+    fn limits_of(&self, is_dir: bool, access: Access) -> Option<Access> {
+        let is_kept = is_dir && self.rule == PathRule::Exact && access != Access::Everyone;
+        is_kept.then_some(access)
+    }
+
+    fn append_slot(
+        &mut self,
+        slot: Slot,
+        odd: Option<Box<str>>,
+        wide: Option<Wide>,
+        limits: Option<Access>,
+    ) {
         let id = u32::try_from(self.slots.len())
             .ok()
             .filter(|&id| id != NONE)
@@ -358,6 +385,9 @@ impl SearchIndex {
         if let Some(wide) = wide {
             self.wide.insert(id, wide);
         }
+        if let Some(limits) = limits {
+            self.limited.insert(id, limits);
+        }
         let folded = fold(self.entry_name(id));
         self.signatures.push(stem_signature(&folded));
         for gram in name_keys(&folded) {
@@ -371,8 +401,9 @@ impl SearchIndex {
             return;
         }
         let wide = self.wide.get(&slot).copied();
+        let limits = self.limited.remove(&slot);
         self.free_slot(slot);
-        self.append_slot(record, None, wide);
+        self.append_slot(record, None, wide, limits);
     }
 
     pub fn apply_changes(&mut self, upserts: Vec<Entry>, removed_paths: &[String]) {
@@ -433,6 +464,8 @@ impl SearchIndex {
             node_structs: self.nodes.capacity() * size_of::<Node>(),
             slot_structs: self.slots.capacity() * size_of::<Slot>()
                 + table_bytes(self.wide.capacity(), size_of::<(u32, Wide)>())
+                + self.limited.len() * size_of::<(u32, Access)>()
+                + self.limited.values().map(Access::heap_bytes).sum::<usize>()
                 + self.signatures.capacity() * size_of::<u32>(),
             names: self.names.capacity()
                 + table_bytes(self.odd_names.capacity(), size_of::<(u32, Box<str>)>())
@@ -505,7 +538,15 @@ impl SearchIndex {
             modified: self.decode(slot, record.modified, |wide| wide.modified),
             is_dir: self.nodes[record.node as usize].flags & DIRECTORY != 0,
             attributes: record.attributes,
+            access: self.access_of(slot, record.node),
         }
+    }
+
+    fn access_of(&self, slot: u32, node: u32) -> Access {
+        if self.rule != PathRule::Exact || self.nodes[node as usize].flags & DIRECTORY == 0 {
+            return Access::Unknown;
+        }
+        self.limited.get(&slot).cloned().unwrap_or(Access::Everyone)
     }
 
     fn decode<T: From<u32>>(&self, slot: u32, cell: Cell, field: fn(&Wide) -> T) -> Option<T> {
@@ -710,6 +751,9 @@ impl SearchIndex {
             self.wide.remove(&slot);
         }
         self.odd_names.remove(&slot);
+        if !self.limited.is_empty() {
+            self.limited.remove(&slot);
+        }
         self.live -= 1;
         self.garbage += 1;
     }
@@ -877,6 +921,7 @@ impl SearchIndex {
         let mut signatures = Vec::with_capacity(self.live);
         let mut odd_names = HashMap::new();
         let mut wide = HashMap::with_capacity(self.wide.len());
+        let mut limited = BTreeMap::new();
         for (old, slot) in self.slots.iter().enumerate() {
             if slot.node == NONE {
                 continue;
@@ -888,6 +933,9 @@ impl SearchIndex {
             signatures.push(self.signatures[old]);
             if let Some(name) = self.odd_names.remove(&(old as u32)) {
                 odd_names.insert(id, name);
+            }
+            if let Some(limits) = self.limited.remove(&(old as u32)) {
+                limited.insert(id, limits);
             }
             if slot.is_wide() {
                 if let Some(values) = self.wide.remove(&(old as u32)) {
@@ -908,6 +956,7 @@ impl SearchIndex {
         self.signatures = signatures;
         self.names = names;
         self.odd_names = odd_names;
+        self.limited = limited;
         self.garbage = 0;
         self.name_garbage = 0;
         self.parent_cache = None;

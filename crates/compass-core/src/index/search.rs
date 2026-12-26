@@ -1,5 +1,5 @@
 use super::crew::Crew;
-use super::{Cell, SearchIndex, Wide, DIRECTORY, NONE};
+use super::{Cell, SearchIndex, Sight, Wide, DIRECTORY, NONE};
 use crate::filter::{AttributeFilter, DateFilter, NumericFilter};
 use crate::matcher::{extension_of, NameMatcher, Required, StemFilter, Words};
 use crate::postings::Postings;
@@ -33,6 +33,7 @@ struct Filters<'r> {
     under_node: Option<u32>,
     under_text: Option<&'r str>,
     hidden: Vec<u32>,
+    sight: Option<&'r Sight>,
     stems: Option<StemFilter>,
 }
 
@@ -256,16 +257,28 @@ impl SearchIndex {
     }
 
     pub fn find(&self, request: &SearchRequest) -> Result<Found> {
-        self.find_at(request, unix_now(), Crew::of_machine())
+        self.find_for(request, None)
+    }
+
+    pub fn find_for(&self, request: &SearchRequest, sight: Option<&Sight>) -> Result<Found> {
+        self.find_at(request, sight, unix_now(), Crew::of_machine())
     }
 
     pub(crate) fn search_at(&self, request: &SearchRequest, now: i64) -> Result<Vec<Entry>> {
-        Ok(self.find_at(request, now, Crew::of_machine())?.entries)
+        Ok(self
+            .find_at(request, None, now, Crew::of_machine())?
+            .entries)
     }
 
-    fn find_at(&self, request: &SearchRequest, now: i64, crew: &Crew<'_>) -> Result<Found> {
+    fn find_at(
+        &self,
+        request: &SearchRequest,
+        sight: Option<&Sight>,
+        now: i64,
+        crew: &Crew<'_>,
+    ) -> Result<Found> {
         validate_query(request)?;
-        let mut filters = self.filters(request)?;
+        let mut filters = self.filters(request, sight)?;
         let (matcher, required) = NameMatcher::compile(request)?;
         if let (Some(root), None) = (request.under.as_deref(), filters.under_text) {
             let Some(node) = self.find_node(root) else {
@@ -405,7 +418,11 @@ impl SearchIndex {
         results
     }
 
-    fn filters<'r>(&self, request: &'r SearchRequest) -> Result<Filters<'r>> {
+    fn filters<'r>(
+        &self,
+        request: &'r SearchRequest,
+        sight: Option<&'r Sight>,
+    ) -> Result<Filters<'r>> {
         let date = |value: &Option<String>| value.as_deref().map(parse_date_filter).transpose();
         let path = request
             .path
@@ -434,6 +451,7 @@ impl SearchIndex {
                 .iter()
                 .filter_map(|path| self.find_node(path))
                 .collect(),
+            sight,
             stems: None,
         })
     }
@@ -531,6 +549,12 @@ impl SearchIndex {
                     return None;
                 }
             }
+        }
+        if filters
+            .sight
+            .is_some_and(|sight| !self.shows(slot.node, sight))
+        {
+            return None;
         }
         let found = Match {
             slot: id,

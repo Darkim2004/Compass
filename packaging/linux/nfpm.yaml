@@ -66,5 +66,5 @@ overrides:
     recommends: [libwebkit2gtk-4.1-0, libgtk-3-0, libglib2.0-bin]
   rpm:
     # What Fedora, openSUSE and RHEL call by the same name.
-    depends: [systemd >= 247, 'libc.so.6(GLIBC_2.30)(64bit)', 'libgcc_s.so.1()(64bit)', /usr/bin/gpasswd]
+    depends: [systemd >= 247, 'libc.so.6(GLIBC_2.30)(64bit)', 'libgcc_s.so.1()(64bit)']
     recommends: ['libwebkit2gtk-4.1.so.0()(64bit)', 'libgtk-3.so.0()(64bit)', /usr/bin/gapplication]

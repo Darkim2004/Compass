@@ -62,6 +62,7 @@ pub(super) fn sync_entries(
                 modified: row.get(5)?,
                 is_dir: row.get::<_, i64>(6)? != 0,
                 attributes: row.get::<_, i64>(7)? as u32,
+                access: crate::Access::Unknown,
             };
             let key_differs = key != index.rule().key(&current.path);
             if key_differs || stored != current {

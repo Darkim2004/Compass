@@ -12,6 +12,7 @@ pub(super) fn record(path: &str) -> Entry {
         modified: None,
         is_dir: false,
         attributes: 0,
+        access: Default::default(),
     }
 }
 
@@ -258,11 +259,11 @@ fn each_entry_counts_for_the_innermost_root_that_holds_it() {
         record(r"E:\e.txt"),
     ]);
     let roots = [r"c:\", r"C:\W\link\", r"D:\", r"F:\"].map(str::to_owned);
-    let counts = index.count_under(&roots);
+    let counts = index.count_under(&roots, None);
     let of = |files, folders| Counts { files, folders };
     assert_eq!(counts, [of(1, 1), of(2, 1), of(1, 0), of(0, 0)]);
     assert_eq!(counts, counted_one_by_one(&index, &roots));
-    assert!(index.count_under(&[]).is_empty());
+    assert!(index.count_under(&[], None).is_empty());
 }
 
 fn found(index: &SearchIndex, query: &str) -> Vec<String> {
@@ -806,7 +807,7 @@ fn compaction_keeps_every_record_keyed_by_its_name_through_mixed_changes() {
         let roots = ["C:\\".to_owned(), nested];
         if PathRule::Folded.key(&roots[0]) != PathRule::Folded.key(&roots[1]) {
             assert_eq!(
-                index.count_under(&roots),
+                index.count_under(&roots, None),
                 counted_one_by_one(&index, &roots)
             );
         }

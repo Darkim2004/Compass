@@ -29,7 +29,9 @@ in.
 **`serving.rs`**:
 
 - `serve_client` reads one request and answers it:
-  - `Search` and `Status` take the state read lock;
+  - `Search` and `Status` take the state read lock; for an account that may not see everything (`Limited`, on Linux) the way to
+    each root is read first, with the state unlocked, since a file system above a root may not answer, and the reply is made for that
+    `Viewer` ([state](state.md));
   - `Rebuild` first asks `may_rebuild`, a closure of the platform's, then sends
     `ScanTrigger::Full` to the scanner and replies `Ack`. It is a closure and
     not an answer known beforehand because Windows can tell who the client is
@@ -155,8 +157,7 @@ which ends a wait for a client so the loop sees the flag.
   listener's queue is full.
 - A missing socket (`ENOENT`) and one nobody listens on (`ECONNREFUSED`, a file
   left by a host that was killed) both mean "the Compass service is not
-  running". `EACCES` on the service's socket is explained: only root and the
-  members of the `compass` group may search, and how to add an account.
+  running".
 - `verify_server` reads the account of the process that listens (`SO_PEERCRED`)
   before the request is sent, and accepts root, or the one account that a host there
   should have (`host_of`): on the service's socket the owner of its folder, elsewhere the
@@ -169,7 +170,8 @@ which ends a wait for a client so the loop sees the flag.
 read and write and sets that as the socket's timeout, so many small reads
 cannot stretch a total budget. It passes at most 32 KiB to the kernel at a
 time: the timeout of a write applies to each buffer the kernel fills, not to
-the call. A buffer took about 36 KiB when measured, and a write of 64 KiB with
+the call. `account_of` reads who connected: the user and the group (`SO_PEERCRED`) and the other
+groups (`SO_PEERGROUPS`, by hand, since neither `nix` nor `rustix` has it), as they were at `connect`. A buffer took about 36 KiB when measured, and a write of 64 KiB with
 a timeout of 0.5 s returned after 1.03 s. It has a limit for receiving and one
 for sending, which the server sets apart.
 
@@ -202,10 +204,16 @@ for sending, which the server sets apart.
 - The lock lives as long as the `Listener`, which the host drops after the
   scanner has ended, so it covers the store during a slow stop as well.
 - `Access` is who may connect, which the kernel decides by the socket's mode:
-  0600 for a foreground host, 0660 for the service. The socket belongs to the account
-  and the group of the process, `_compass` and `compass`, which the unit sets, so the
-  server looks up neither. It does not check the caller again: a
-  second rule would have to be kept equal to the first.
+  0600 for a foreground host, 0666 for the service.
+- **Who sees everything**: root, and whoever has the group of the process among its groups. That is
+  `compass`, which the unit sets, so the server looks up no name. Any other client is a `Guest`, and gets what it could see
+  itself ([what an account may see](../compass-core.md#what-an-account-may-see)). A client whose account cannot be read is
+  turned away. A foreground host's clients are its own user and root, and see everything.
+- **At most 256 guests at a time** (`MOST_GUESTS`): each holds a descriptor and a thread, and whoever may connect could
+  otherwise take every descriptor of the service (1,024), which the scanner needs too. One more is closed at once.
+  root and the group are not counted. Guests can still keep each other out for the 30 s below: a known limit.
+- **`linux/reach.rs`** reads what leads to each root, for each request of a guest, and keeps nothing: these folders may be in no
+  index (`/run/media/USER` is on a tmpfs), so nothing would tell of a change. A link among them leads nowhere.
 - `may_rebuild` admits root, and in the foreground also the user who started the host.
   The service's own account may not. (Compass's own
   client, run as root, never asks another user's host: it refuses it as untrusted.)

@@ -434,7 +434,7 @@ impl Outcome {
                 severity,
                 code,
             },
-            Unreachable::Refused | Unreachable::NotAdmitted => Outcome::Failed {
+            Unreachable::Refused => Outcome::Failed {
                 message,
                 severity,
                 code,
@@ -456,7 +456,6 @@ fn code_of(why: Unreachable) -> &'static str {
         Unreachable::NotRunning => code::SERVICE_NOT_RUNNING,
         Unreachable::NotResponding => code::SERVICE_NOT_RESPONDING,
         Unreachable::Refused => code::SERVICE_REFUSED,
-        Unreachable::NotAdmitted => code::SERVICE_NOT_ADMITTED,
     }
 }
 

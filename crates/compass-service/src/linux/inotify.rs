@@ -203,8 +203,9 @@ impl Tree {
     }
 
     fn enter(&mut self, ground: &Ground, folder: &Path) -> Result<Vec<PathBuf>> {
-        let unread = || format!("read {}", folder.display());
-        let handle = ground.held.open_folder(folder).with_context(unread)?;
+        // Everybody who may see the root is told: the folder may be one that they may not.
+        let unread = "read one of its folders";
+        let handle = ground.held.open_folder(folder).context(unread)?;
         // A watch on it would keep it from being locked completely.
         if is_locked(&handle) {
             return Ok(Vec::new());
@@ -215,7 +216,7 @@ impl Tree {
         self.watch(folder, &handle)?;
         #[cfg(test)]
         self.run_hook(Step::Watched, folder);
-        subfolders(folder, &handle, &ground.exclusions, &mut self.listing).with_context(unread)
+        subfolders(folder, &handle, &ground.exclusions, &mut self.listing).context(unread)
     }
 
     #[cfg(test)]
@@ -231,8 +232,7 @@ impl Tree {
             Ok(descriptor) => descriptor,
             Err(Errno::NOSPC) => bail!(self.share.refused()),
             Err(error) => {
-                return Err(std::io::Error::from(error))
-                    .with_context(|| format!("watch {}", folder.display()))
+                return Err(std::io::Error::from(error)).context("watch one of its folders")
             }
         };
         if !self.folders.by_descriptor.contains_key(&descriptor) && !self.share.take() {
@@ -271,10 +271,14 @@ impl Tree {
             }
             return Ok(());
         }
-        let (Some(folder), Some(name)) = (
-            self.folders.by_descriptor.get(&told.descriptor),
-            told.name.as_ref(),
-        ) else {
+        let Some(folder) = self.folders.by_descriptor.get(&told.descriptor) else {
+            return Ok(());
+        };
+        let Some(name) = told.name.as_ref() else {
+            // Only of the root: any other folder is named by the watch of its parent.
+            if told.events.contains(ReadFlags::ATTRIB) && **folder == *self.root {
+                changed.folders.insert(self.root.clone());
+            }
             return Ok(());
         };
         if told.events.intersects(NAMED_ANEW | ReadFlags::DELETE) {

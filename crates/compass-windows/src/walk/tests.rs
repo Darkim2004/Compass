@@ -575,37 +575,42 @@ fn rename(from: &Path, to: &Path) {
 
 #[test]
 fn a_directory_replaced_between_its_listing_and_its_open_never_leads_through_a_link() {
-    type Replace = fn(&Path, &Path);
-    // Reported between the listing of the queued folder's name and its open.
-    let last = |windows, linux| if cfg!(windows) { windows } else { linux };
-    let cases: [(&str, &str, Replace, &[&str]); 5] = [
+    type Case = (
+        &'static str,
+        (&'static str, usize),
+        fn(&Path, &Path),
+        &'static [&'static str],
+    );
+    // Linux reports a folder as it is opened: the last of many files comes after its listing, unless it is listed last.
+    const FILES: usize = 40;
+    let cases: [Case; 5] = [
         (
             "a link to a directory outside",
-            last("a.txt", "P"),
+            ("a.txt", FILES),
             |queued, outside| directory_link(queued, &outside.join("other")),
             &["P", "a.txt", "root"],
         ),
         (
             "a link to the directory itself, moved outside",
-            last("a.txt", "P"),
+            ("a.txt", FILES),
             |queued, outside| directory_link(queued, &outside.join("moved")),
             &["P", "a.txt", "root"],
         ),
         (
             "a link above the queued directory",
-            last("b.txt", "Q"),
+            ("b.txt", 2 * FILES),
             |queued, outside| directory_link(queued, &outside.join("other")),
             &["P", "Q", "a.txt", "b.txt", "root"],
         ),
         (
             "a file",
-            last("a.txt", "P"),
+            ("a.txt", FILES),
             |queued, _| fs::write(queued, "").unwrap(),
             &["P", "a.txt", "root"],
         ),
         (
             "another ordinary directory, which is listed",
-            last("a.txt", "P"),
+            ("a.txt", FILES),
             |queued, _| {
                 fs::create_dir(queued).unwrap();
                 fs::write(queued.join("new.txt"), "").unwrap();
@@ -614,7 +619,7 @@ fn a_directory_replaced_between_its_listing_and_its_open_never_leads_through_a_l
         ),
     ];
     let mut wrong = Vec::new();
-    for (what, trigger, replace, expected) in cases {
+    for (what, (last, files), replace, expected) in cases {
         let temp = TempTree::new();
         let root = temp.path().join("root");
         let outside = temp.path().join("outside");
@@ -627,17 +632,30 @@ fn a_directory_replaced_between_its_listing_and_its_open_never_leads_through_a_l
         fs::write(outside.join("other").join("secret.txt"), "").unwrap();
         fs::write(outside.join("other").join("Q").join("deep.txt"), "").unwrap();
 
-        let mut names = Vec::new();
+        for file in 0..FILES {
+            fs::write(root.join(format!("{file}.tmp")), "").unwrap();
+            fs::write(queued.join(format!("{file}.tmp")), "").unwrap();
+        }
+
+        let (mut names, mut seen) = (Vec::new(), 0);
         let result = super::scan_each(
             std::slice::from_ref(&root),
             &[],
             &std::sync::atomic::AtomicBool::new(false),
             |entry| {
-                if entry.name == trigger {
+                let is_filler = entry.name.ends_with(".tmp");
+                seen += usize::from(is_filler);
+                let is_due = match cfg!(windows) {
+                    true => entry.name == last,
+                    false => is_filler && seen == files,
+                };
+                if is_due {
                     rename(&queued, &outside.join("moved"));
                     replace(&queued, &outside);
                 }
-                names.push(entry.name);
+                if !is_filler {
+                    names.push(entry.name);
+                }
             },
         )
         .unwrap();

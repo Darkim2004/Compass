@@ -616,7 +616,9 @@ fn admitted(
         also: probe.also.clone(),
         ..request
     };
-    let found = index.find_at(&request, NOW, Crew::of_machine()).unwrap();
+    let found = index
+        .find_at(&request, None, NOW, Crew::of_machine())
+        .unwrap();
     assert!(found.entries.len() <= 1);
     let scorer = crate::Scorer::new(&request).unwrap();
     found
@@ -994,7 +996,7 @@ fn random_index(seed: u64) -> SearchIndex {
 }
 
 fn searched_by(index: &SearchIndex, request: &SearchRequest, crew: &Crew<'_>) -> Vec<String> {
-    let found = index.find_at(request, NOW, crew).unwrap();
+    let found = index.find_at(request, None, NOW, crew).unwrap();
     found.entries.into_iter().map(|entry| entry.path).collect()
 }
 

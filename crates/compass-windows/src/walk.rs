@@ -10,7 +10,9 @@ use compass_core::{path_identity_key, Condition, Entry};
 #[cfg(not(windows))]
 use linux::walk_from;
 #[cfg(not(windows))]
-pub use linux::{is_encrypted, is_locked, is_unlocked, subfolders, HeldRoot, ENCRYPTION_REQUESTS};
+pub use linux::{
+    access_of, is_encrypted, is_locked, is_unlocked, subfolders, HeldRoot, ENCRYPTION_REQUESTS,
+};
 #[cfg(windows)]
 use windows::walk_from;
 
@@ -230,14 +232,15 @@ pub fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
 pub fn entry_from_metadata(path: String, name: String, metadata: &fs::Metadata) -> Entry {
     let is_dir = metadata.is_dir();
     #[cfg(windows)]
-    let attributes = {
+    let (attributes, access) = {
         use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes()
+        (metadata.file_attributes(), compass_core::Access::Unknown)
     };
     #[cfg(not(windows))]
-    let attributes = {
+    let (attributes, access) = {
         use std::os::unix::fs::MetadataExt;
-        linux::attributes(metadata.mode(), &name)
+        let attributes = linux::attributes(metadata.mode(), &name);
+        (attributes, linux::access_of(Path::new(&path), metadata))
     };
     Entry {
         path,
@@ -247,6 +250,7 @@ pub fn entry_from_metadata(path: String, name: String, metadata: &fs::Metadata) 
         modified: metadata.modified().ok().and_then(system_time_seconds),
         is_dir,
         attributes,
+        access,
     }
 }
 

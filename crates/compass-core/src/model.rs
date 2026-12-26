@@ -2,6 +2,7 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::condition::{conditions_or_legacy, Condition};
+use crate::Access;
 
 pub mod attribute {
     pub const READONLY: u32 = 0x0000_0001;
@@ -21,6 +22,8 @@ pub struct Entry {
     pub modified: Option<i64>,
     pub is_dir: bool,
     pub attributes: u32,
+    #[serde(skip)]
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]

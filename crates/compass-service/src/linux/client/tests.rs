@@ -135,23 +135,6 @@ fn a_path_too_long_for_a_socket_is_named_in_the_error() {
 }
 
 #[test]
-fn an_account_outside_the_group_is_told_how_to_get_in() {
-    let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
-    let limit = Limit::total(Duration::from_secs(2));
-    let endpoint = |is_service| Endpoint {
-        path: "/run/compass/compass.sock".into(),
-        is_service,
-    };
-    let service = explained(&endpoint(true), denied(), limit);
-    assert_eq!(unreachable(&service), Some(Unreachable::NotAdmitted));
-    let told = format!("{service:#}");
-    assert!(told.contains("usermod -aG compass NAME"), "{told}");
-    let other = explained(&endpoint(false), denied(), limit);
-    assert_eq!(unreachable(&other), None);
-    assert!(!format!("{other:#}").contains("usermod"), "{other:#}");
-}
-
-#[test]
 fn only_root_and_the_host_expected_there_are_trusted() {
     const HOST: u32 = 1000;
     assert!(is_trusted(0, HOST));

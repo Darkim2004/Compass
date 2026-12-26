@@ -111,13 +111,6 @@ fn failures_are_told_apart_by_type_whatever_their_text() {
         )),
         (code::SERVICE_REFUSED, Severity::Fatal)
     );
-    assert_eq!(
-        kind(&Outcome::unreachable(
-            Unreachable::NotAdmitted,
-            "not in the group".into()
-        )),
-        (code::SERVICE_NOT_ADMITTED, Severity::Fatal)
-    );
 }
 
 #[test]

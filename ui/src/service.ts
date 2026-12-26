@@ -10,8 +10,6 @@ export function serviceSentence(code: string | null, linux = LINUX): string {
       return "The Compass service isn't responding. Retry in a moment."
     case 'service.refused':
       return "Compass doesn't trust the connection to its service."
-    case 'service.not_admitted':
-      return "Your account can't search yet. Run sudo usermod -aG compass $USER, then sign out and in again."
     default:
       return "Compass couldn't connect to its service. Retry in a moment."
   }

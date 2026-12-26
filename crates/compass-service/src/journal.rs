@@ -238,6 +238,7 @@ fn refresh_parents(
             modified: Some(stat.modified),
             is_dir: true,
             attributes: stat.attributes,
+            access: compass_core::Access::Unknown,
         });
     }
 }

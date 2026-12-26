@@ -110,7 +110,7 @@ the same host under an account of its own, `_compass`, with `foreground` false.
   `ProtectKernelTunables` and `ProtectControlGroups` close it. `PrivateDevices`,
   `PrivateTmp` and `ProtectKernelModules` are left out on purpose, since
   they replace folders, which would then be missing from the index.
-- **`Group=compass`** is who may connect ([IPC](ipc.md)); the files it writes stay
+- **`Group=compass`** is who sees every name ([IPC](ipc.md)); the files it writes stay
   its own alone (`UMask=0077`, and 0700 on `/var/lib/compass`, which the host sets
   too).
 - Starting, stopping and removing it is `systemctl`'s, so `manage_service` refuses.
@@ -145,9 +145,8 @@ upgrade; only `preinst` can tell the two apart (`install`, `upgrade`).
   Without systemd running, as in an image being built, it is only enabled. A
   service that does not start does not fail the installation, or a wrong `config.json` would
   leave the package half configured.
-- **The group:** `sudo` leaves `SUDO_USER` to the scripts through `apt`, `dnf` and `zypper`.
-  `gpasswd -a` takes an account of a domain too, which `usermod` does not find. An upgrade adds
-  nobody, so whoever was taken out stays out.
+- **The group** gets no member: every account can search, for what it could open itself
+  ([who sees what](../decisions.md#who-sees-what-on-linux)).
 - **`preremove.sh` and `postremove.sh`**: the service is stopped with `systemctl`, since a
   `policy-rc.d` could have `deb-systemd-invoke` leave it running without its files. A
   removed `.deb` keeps the link that enables the service, as Debian's own packages do, and

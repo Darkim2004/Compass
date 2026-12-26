@@ -165,7 +165,13 @@ systemctl start compass
 expect "$member" 0 "$home/closed/compass-report.pdf" compass-report.pdf --under "$home/closed"
 expect "$member" 0 "$home/docs/compass-report.pdf" compass-report.pdf --under "$home/docs"
 expect "$member" 1 '' compass-report.pdf --under "$home/.cache"
-refused 'only root and members of the `compass` group may search' as "$stranger" compass-report.pdf
+expect "$stranger" 1 '' compass-report.pdf
+found=$(as "$stranger" status)
+[[ $found == *'"limited": true'* && $found != *"$home"* ]] || fail "an account outside the group is told too much: $found"
+setfacl -m "u:$stranger:rx" "$home" "$home/docs"
+expect "$stranger" 0 "$home/docs/compass-report.pdf" compass-report.pdf
+setfacl -x "u:$stranger" "$home"
+expect "$stranger" 1 '' compass-report.pdf
 refused 'administrator privileges are required' as "$member" index rebuild
 status=$(as "$member" status)
 [[ $status == *'"path": "/"'* && $status != *'"path": "/home'* ]] || fail "the disk is not one volume: $status"
@@ -173,7 +179,7 @@ status=$(as "$member" status)
 [ -z "$(find /var/lib/compass ! -user "$account")" ] || fail 'the service does not own its files'
 grep -q 'from before' /var/lib/compass/logs/service.log || fail 'the log of before is gone'
 refused 'administrator privileges are required' as "$account" index rebuild
-[ "$(stat -c '%U:%G %a' /run/compass/compass.sock)" = "$account:compass 660" ] || fail 'the socket is not for the group'
+[ "$(stat -c '%U:%G %a' /run/compass/compass.sock)" = "$account:compass 666" ] || fail 'the socket is not for every account'
 process=/proc/$(property MainPID)/status
 uid=$(id -u "$account")
 grep -qx "Uid:.$uid.$uid.$uid.$uid" "$process" || fail 'the service has another account'

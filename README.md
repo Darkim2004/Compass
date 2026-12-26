@@ -94,9 +94,9 @@ Run `compass status` to check the index, and see the
   contents. [You choose](docs/INSTALLATION.md#configuration-and-management)
   which drives and folders.
 - **Who can search?** On Windows, any local user can search all indexed names
-  and metadata, including for files they cannot open. On Linux, root and the
-  members of the group `compass` can. The system still controls who can open
-  each file.
+  and metadata, including for files they cannot open. On Linux any account can
+  search, and finds only what is in folders it can open; root and the members of the
+  group `compass` find every name. The system still controls who can open each file.
 - **What goes online?** The service never uses the network. The launcher
   checks GitHub for updates and downloads the exchange rates; both can be
   turned off in Settings. `compass status` also checks for a new version.

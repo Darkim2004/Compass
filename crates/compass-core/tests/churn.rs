@@ -107,6 +107,7 @@ fn record(path: String, name: &str, is_dir: bool, time: i64) -> Entry {
         } else {
             attribute::ARCHIVE
         },
+        access: Default::default(),
     }
 }
 

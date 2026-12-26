@@ -210,16 +210,22 @@ root's handle, with `RESOLVE_NO_SYMLINKS`, by which the kernel refuses a
 symbolic link in any component. `O_NOFOLLOW` would check the last one only. As
 on Windows a refusal, a folder that is gone and one that has become a file
 leave the row the listing gave and nothing below it, with no condition, and an
-ordinary folder put at the name is listed. A mount is not a link and is walked.
+ordinary folder put at the name is listed. A folder that is gone has no row. A mount is not a link and is walked.
 
 - A folder is listed with `getdents64` into one 64 KiB buffer, and each entry
   is read with `statx` by its name on the handle being listed. So its
   metadata is that of the folder listed, even if another one, or a link, has
   taken the folder's path since: this is the read by path that Windows avoids
   by taking the metadata from the listing.
-- The rows of a folder, subfolders included, come before those of anything
-  below it, and the subfolders are then listed in turn. A subfolder's row is
-  read once, before it is listed, so there is no second read as on Windows.
+- A folder's row is given as the folder is opened, before those of anything below it. It is read
+  from that handle: who may open the folder ([`Access`](compass-core.md#what-an-account-may-see)) is so what held just
+  before its names were read. The ACL is the extended attribute `system.posix_acl_access`,
+  1.3 µs per folder; `ENODATA` and `EOPNOTSUPP` mean that there is none, any other error that nobody
+  knows. The row that the parent's listing gave serves only for a folder that cannot be opened, or is
+  a link or a file by then, and says nothing of who may open it.
+- A root that is a link keeps the link's own row, which is no folder: what leads to its target
+  is not read, so nobody is told what is below it but who sees everything.
+- `entry_from_metadata`, for a name read on its own, reads the ACL by path (`access_of`).
 - An excluded entry is left out before anything asks about it: it may be a
   mount that no longer answers, and even `statx` would wait for it.
 - The root is held with `O_PATH`, which needs no permission to list it, and a

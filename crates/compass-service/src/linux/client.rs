@@ -1,7 +1,7 @@
 use super::endpoint::{client_endpoints, Endpoint};
 use super::stream::{left_of, peer, stalled, TimedSocket};
 use crate::exchange::{converse, not_replying, Limit, CONNECT_PATIENCE, DEFAULT_REPLY_TIMEOUT};
-use crate::protocol::{NotAdmitted, Refused};
+use crate::protocol::Refused;
 use crate::{Reply, Request};
 use anyhow::{anyhow, bail, Context, Result};
 use nix::sys::socket::{self, AddressFamily, SockFlag, SockType, UnixAddr};
@@ -67,12 +67,9 @@ fn is_not_running(error: &io::Error) -> bool {
 
 fn explained(endpoint: &Endpoint, error: io::Error, limit: Limit) -> anyhow::Error {
     let not_running = is_not_running(&error);
-    let not_admitted = endpoint.is_service && error.kind() == io::ErrorKind::PermissionDenied;
     let error = anyhow!(error).context(format!("connect to {}", endpoint.path.display()));
     if not_running {
         error.context("the Compass service is not running")
-    } else if not_admitted {
-        error.context(NotAdmitted)
     } else if limit.expired() {
         not_replying(error, limit, true)
     } else {
