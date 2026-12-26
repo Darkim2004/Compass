@@ -262,7 +262,7 @@ replay.
 - Everything the service, CLI or launcher reports as wrong or worth knowing
   is a `Condition`: a severity and a stable code from the table in §5.1. No
   client parses message text; it branches on severity, code, `complete` and
-  `indexing`. The service never sends `fatal`.
+  `indexing`, which alone tells of a running scan. The service never sends `fatal`.
 - A new code is an addition, with its row in that table; a code is never
   reused for another meaning.
 - `complete` is derived from the conditions: not indexing, the last scan

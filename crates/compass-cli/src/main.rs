@@ -1,6 +1,7 @@
 use anyhow::{bail, Result};
 use chrono::NaiveDate;
 use clap::Parser;
+use compass_core::condition::code;
 use compass_core::input::{self, Extensions, Kind};
 use compass_core::{native, Condition, Entry, Response, SearchRequest};
 use compass_service::{Reply, Request};
@@ -362,6 +363,20 @@ fn write_results(out: &mut impl Write, response: &Response, format: Format) -> i
 fn write_warnings(err: &mut impl Write, response: &Response) -> io::Result<()> {
     for warning in &response.warnings {
         writeln!(err, "compass: {}", native::shown(warning))?;
+    }
+    let says_so = |condition: &Condition| {
+        [
+            code::INDEX_LOADING,
+            code::INDEX_REPLAYING,
+            code::INDEX_METADATA_PENDING,
+        ]
+        .contains(&condition.code.as_str())
+    };
+    if response.indexing && !response.conditions.iter().any(says_so) {
+        writeln!(
+            err,
+            "compass: the index is still being built or updated; some files may be missing"
+        )?;
     }
     Ok(())
 }
