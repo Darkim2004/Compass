@@ -183,8 +183,8 @@ only filters, e.g. `compass --type iso --size '>1GiB'`.
 - `--under DIR` (alias `--in`) keeps only entries inside `DIR` (at any
   depth). A relative path is resolved against the current directory, so
   `compass notes --under .` searches the current folder. A leading `~` is your
-  home folder (`--under ~\Documents`); for a folder literally named `~`,
-  write `.\~`. A dot or a space at the end of a name is part of it, as on disk:
+  home folder (`--under ~\Documents`, on Linux `~/Documents`); for a folder literally
+  named `~`, write `.\~` (on Linux `./~`). A dot or a space at the end of a name is part of it, as on disk:
   `C:\Work.` is not `C:\Work`. On Windows, a folder with a name the system
   reserves, such as `nul`, cannot be given. On Linux the folder's name must be
   given in its exact case, whatever `--case-sensitive` says.
