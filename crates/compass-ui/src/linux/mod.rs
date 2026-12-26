@@ -11,6 +11,7 @@ mod gnome;
 pub mod hotkeys;
 pub mod icons;
 mod instance;
+mod portal;
 mod quit;
 pub mod region;
 mod scope;

@@ -8,6 +8,7 @@ import {
   createSerial,
   DEFAULT_HOTKEY,
   DEFAULT_KEYS,
+  desktopHotkeyRow,
   hotkeyParts,
   initialSettings,
   isOpen,
@@ -58,6 +59,7 @@ function view(session: number, revision: number, change: Partial<Settings> = {})
     revision,
     settings: { ...SETTINGS, ...change },
     active_hotkey: 'Alt+Space',
+    desktop_hotkey: null,
     hotkey_error: null,
     refused: null,
     unsaved: [],
@@ -996,6 +998,14 @@ await scenario('the footer shows a key the way the bar shows it and names it for
   assert.equal(ariaShortcut('Ctrl+Shift+C'), 'Control+Shift+C')
   assert.equal(ariaShortcut('Alt+Up'), 'Alt+ArrowUp')
   assert.equal(ariaShortcut('Ctrl+Period'), 'Control+.')
+})
+
+await scenario('a hotkey that the desktop assigns is shown as the desktop writes it', () => {
+  assert.equal(desktopHotkeyRow({ kind: 'keys', keys: 'Meta+Alt+Spazio' }).keys, 'Meta+Alt+Spazio')
+  assert.equal(desktopHotkeyRow({ kind: 'no_keys' }).keys, 'None')
+  const unsupported = desktopHotkeyRow({ kind: 'unsupported' })
+  assert.equal(unsupported.keys, 'None')
+  assert.match(unsupported.description, /compass-ui --toggle/)
 })
 
 console.log('all settings checks passed')

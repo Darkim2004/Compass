@@ -6,7 +6,8 @@ use crate::query_syntax::{FlagView, View};
 use crate::search::{Row, SearchReply, ServiceReply, SettingRow};
 use crate::season::Season;
 use crate::settings::editor::{
-    FieldNote, RecordAnswer, RecordedHotkey, View as SettingsView, WindowKey, WindowKeys,
+    DesktopHotkey, FieldNote, RecordAnswer, RecordedHotkey, View as SettingsView, WindowKey,
+    WindowKeys,
 };
 use crate::settings::{Edit, Field, ForcedTheme, Settings, Theme};
 use crate::update::{CheckOutcome, UpdateSnapshot, UpdateStatus};
@@ -43,6 +44,7 @@ pub fn render() -> String {
         Field::decl(&config),
         Edit::decl(&config),
         FieldNote::decl(&config),
+        DesktopHotkey::decl(&config),
         SettingsView::decl(&config),
         RecordedHotkey::decl(&config),
         RecordAnswer::decl(&config),

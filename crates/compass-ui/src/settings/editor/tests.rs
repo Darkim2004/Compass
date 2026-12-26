@@ -6,6 +6,7 @@ use crate::settings::Settings;
 #[derive(Default)]
 struct Fake {
     slot: Option<slot::FakeSlot>,
+    desktop: Option<DesktopHotkey>,
     file: Option<String>,
     unreadable: bool,
     write_fails: bool,
@@ -82,6 +83,10 @@ impl Host for Fake {
     fn slot(&mut self) -> Option<&mut dyn Slot> {
         let slot = self.slot.as_mut()?;
         Some(slot)
+    }
+
+    fn desktop_hotkey(&self) -> Option<DesktopHotkey> {
+        self.desktop.clone()
     }
 
     fn read(&mut self) -> Result<Option<String>, String> {
@@ -265,6 +270,47 @@ fn an_edit_is_written_and_applied_only_when_the_page_is_left() {
     assert_eq!(host.writes, 1);
     assert!(!stored(&host).fuzzy && !stored(&host).multi_word);
     assert_eq!(host.applied, [Field::Fuzzy, Field::MultiWord]);
+}
+
+#[test]
+fn a_hotkey_that_the_desktop_assigns_is_only_shown() {
+    let settings = defaults();
+    let keys = DesktopHotkey::Keys("Meta+Alt+Space".into());
+    let mut host = Fake {
+        file: Some(serde_json::to_string(&settings).unwrap()),
+        desktop: Some(DesktopHotkey::NoKeys),
+        ..Fake::default()
+    };
+    let mut editor = Editor::new(settings.clone(), None, true, Start::default());
+    editor.settle_start(&mut host);
+    let view = editor.open(&mut host);
+    assert_eq!(view.desktop_hotkey, Some(DesktopHotkey::NoKeys));
+    editor
+        .edit(&mut host, view.session, Edit::Limit(25))
+        .unwrap();
+    editor.hide(&mut host);
+    assert_eq!(
+        stored(&host),
+        Settings {
+            limit: 25,
+            ..settings
+        }
+    );
+
+    let by_hand = Settings {
+        hotkey: "Ctrl+K".into(),
+        ..stored(&host)
+    };
+    host.file = Some(serde_json::to_string(&by_hand).unwrap());
+    editor.reload(&mut host);
+    host.desktop = Some(keys.clone());
+    let view = editor.open(&mut host);
+    assert_eq!(view.desktop_hotkey, Some(keys));
+    assert_eq!((view.hotkey_error, view.active_hotkey), (None, None));
+    assert_eq!(editor.flush(&mut host, 1), Ok(()));
+    assert_eq!(stored(&host), by_hand);
+    assert!(host.registered.is_empty() && host.published.is_empty());
+    assert!(host.notes.is_empty() && host.logged.is_empty());
 }
 
 #[test]

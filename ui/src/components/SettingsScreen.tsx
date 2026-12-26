@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import {
   CATEGORIES,
   DEFAULT_HOTKEY,
+  desktopHotkeyRow,
   DEFAULT_KEYS,
   KEY_FIELDS,
   TITLES,
@@ -113,30 +114,37 @@ function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
   const view = state.view
   if (view === null) return null
   const settings = view.settings
+  const desktop = view.desktop_hotkey && desktopHotkeyRow(view.desktop_hotkey)
   return (
     <>
-      <SettingRow
-        id="hotkey"
-        label="Hotkey"
-        description={
-          LINUX
-            ? `Shows and hides Compass. Backspace restores ${DEFAULT_HOTKEY}, Delete removes it.`
-            : `Shows and hides Compass from anywhere. Backspace restores ${DEFAULT_HOTKEY}.`
-        }
-        feedback={rowFeedback(state, 'hotkey')}
-      >
-        <HotkeyField
-          hotkey={settings.hotkey}
-          recording={state.recording}
-          onRecord={(on) => send({ type: 'record', on })}
-          onHotkey={(hotkey) => send({ type: 'chord', hotkey })}
-          onReset={() => send({ type: 'chord', hotkey: DEFAULT_HOTKEY })}
-          onRemove={() => send({ type: 'chord', hotkey: '' })}
-          onOrphan={(hotkey, virtualKey) => send({ type: 'orphan', hotkey, virtualKey })}
-          labelledBy="hotkey-label"
-          describedBy="hotkey-description"
-        />
-      </SettingRow>
+      {desktop ? (
+        <SettingRow id="hotkey" label="Hotkey" description={desktop.description}>
+          <span className="text-[13px] text-muted">{desktop.keys}</span>
+        </SettingRow>
+      ) : (
+        <SettingRow
+          id="hotkey"
+          label="Hotkey"
+          description={
+            LINUX
+              ? `Shows and hides Compass. Backspace restores ${DEFAULT_HOTKEY}, Delete removes it.`
+              : `Shows and hides Compass from anywhere. Backspace restores ${DEFAULT_HOTKEY}.`
+          }
+          feedback={rowFeedback(state, 'hotkey')}
+        >
+          <HotkeyField
+            hotkey={settings.hotkey}
+            recording={state.recording}
+            onRecord={(on) => send({ type: 'record', on })}
+            onHotkey={(hotkey) => send({ type: 'chord', hotkey })}
+            onReset={() => send({ type: 'chord', hotkey: DEFAULT_HOTKEY })}
+            onRemove={() => send({ type: 'chord', hotkey: '' })}
+            onOrphan={(hotkey, virtualKey) => send({ type: 'orphan', hotkey, virtualKey })}
+            labelledBy="hotkey-label"
+            describedBy="hotkey-description"
+          />
+        </SettingRow>
+      )}
       {KEY_FIELDS.map((field) => (
         <SettingRow
           key={field}

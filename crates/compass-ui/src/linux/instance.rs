@@ -1,4 +1,4 @@
-use super::{quit, window};
+use super::quit;
 use crate::shell;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -56,13 +56,10 @@ impl Command {
 
     fn carry_out(self, app: &AppHandle) {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            window::close_aside(&handle);
-            match self {
-                Self::Show => shell::show(&handle),
-                Self::Toggle => shell::on_desktop_hotkey(&handle),
-                Self::Quit => quit::ask(&handle),
-            }
+        let _ = app.run_on_main_thread(move || match self {
+            Self::Show => shell::show(&handle),
+            Self::Toggle => shell::on_desktop_hotkey(&handle),
+            Self::Quit => quit::ask(&handle),
         });
     }
 }
@@ -80,6 +77,10 @@ impl Inbox {
 
 fn inbox() -> MutexGuard<'static, Inbox> {
     INBOX.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn toggle() {
+    put(Command::Toggle);
 }
 
 fn put(command: Command) {

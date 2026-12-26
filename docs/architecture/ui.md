@@ -844,7 +844,8 @@ a small store runs what it asks for, and the components only draw.
     confirmed, so two quick clicks count twice; while a value it sent is
     unanswered, the views that confirm earlier ones do not reset the number
     shown; the buttons are not focus
-    stops); `HotkeyField` (a
+    stops); `HotkeyField` (absent on a Linux desktop that assigns the hotkey, whose
+    keys are plain text there, `desktopHotkeyRow`; a
     32 px button, at least 168 px wide, the same box, the hotkey as `Keycap`s;
     clicking it starts recording, when its border takes the text colour and
     its content is "Press a shortcut"; it ends on blur; the keys are

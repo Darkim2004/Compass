@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: scripts/launcher-test.sh [folder with compass-service and compass-ui], target/debug by default.
 # compass-ui is built with the features launcher and custom-protocol, after the page. It runs in an
-# X server and on a session bus of its own: needs xvfb, openbox, xdotool, xclip and dbus.
+# X server and on a session bus of its own: needs xvfb, openbox, xdotool, xclip, dbus and python3-gi.
 set -euo pipefail
 
 if [ -z "${LAUNCHER_TEST_INSIDE:-}" ]; then
@@ -9,13 +9,14 @@ if [ -z "${LAUNCHER_TEST_INSIDE:-}" ]; then
   exec xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" dbus-run-session -- bash "$0" "$@"
 fi
 
-build=$(realpath "${1:-$(dirname "$0")/../target/debug}")
+here=$(realpath "$(dirname "$0")")
+build=$(realpath "${1:-$here/../target/debug}")
 work=$(mktemp -d)
 started=()
 
 export HOME=$work/home COMPASS_SOCKET=$work/compass.sock XDG_RUNTIME_DIR=$work/run
 unset COMPASS_DATA_DIR COMPASS_ROOTS COMPASS_EXCLUSIONS XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
-unset WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
+unset WAYLAND_DISPLAY XDG_CURRENT_DESKTOP KDE_SESSION_VERSION
 plan="$HOME/files/holiday plan.txt"
 log=$HOME/.local/share/compass/logs/compass-ui.log
 
@@ -143,6 +144,10 @@ echo '{"currency": false, "updates": false}' >"$settings"
 
 openbox >"$work/openbox.txt" 2>&1 &
 started+=($!)
+python3 "$here/launcher-test-portal.py" >"$work/portal.txt" 2>&1 &
+portal=$!
+started+=("$portal")
+eventually "the test's portal does not start" grep -qs ready "$work/portal.txt"
 "$build/compass-service" --foreground >"$work/service.txt" 2>&1 &
 started+=($!)
 "$build/compass-ui" --hidden >"$work/launcher.txt" 2>&1 &
@@ -189,6 +194,25 @@ sleep 0.5
 is_hidden || fail "the hotkey shows the bar again after closing it"
 
 echo "Quit"
+"$build/compass-ui" --quit
+eventually "the launcher still runs" has_ended
+wait "$launcher" || fail "the launcher ended with exit code $?"
+
+echo "Ask the desktop for the hotkey, as in a Wayland session that is not GNOME's"
+! grep -q Shortcuts "$work/portal.txt" || fail "an X11 session asked the desktop for the hotkey"
+cp "$settings" "$work/settings.json"
+WAYLAND_DISPLAY=none "$build/compass-ui" --hidden >"$work/launcher-wayland.txt" 2>&1 &
+launcher=$!
+started+=("$launcher")
+eventually "the desktop gives no hotkey" grep -qs "hotkey Meta+Alt+Space, given by the desktop" "$log"
+grep -q "BindShortcuts.*LOGO+ALT+space" "$work/portal.txt" || fail "no keys are proposed to the desktop"
+! grep -q "cannot be registered" "$log" || fail "the launcher tries to take a hotkey itself"
+kill -USR1 "$portal"
+eventually "the desktop's hotkey does not show the bar" is_shown
+sleep 0.5
+kill -USR1 "$portal"
+eventually "the desktop's hotkey does not close the bar" is_hidden
+cmp "$settings" "$work/settings.json" || fail "the settings file is changed by a hotkey that is the desktop's"
 "$build/compass-ui" --quit
 eventually "the launcher still runs" has_ended
 wait "$launcher" || fail "the launcher ended with exit code $?"

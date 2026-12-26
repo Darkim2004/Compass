@@ -1,4 +1,4 @@
-use crate::settings::editor::{Probe, Slot};
+use crate::settings::editor::{DesktopHotkey, Probe, Slot};
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_HOTKEY_ALREADY_REGISTERED};
@@ -10,6 +10,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 const PROBE_ID: i32 = 0xB155;
 
 pub fn slot(_app: &AppHandle) -> Option<Box<dyn Slot + Send>> {
+    None
+}
+
+pub fn of_desktop() -> Option<DesktopHotkey> {
     None
 }
 

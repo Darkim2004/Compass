@@ -151,7 +151,7 @@ jobs:
       - name: Install WebKitGTK and what the test uses
         run: |
           sudo apt-get update -q >/dev/null
-          sudo apt-get install -yq --no-install-recommends libwebkit2gtk-4.1-dev libglib2.0-bin openbox xclip xdotool xvfb >/dev/null
+          sudo apt-get install -yq --no-install-recommends libwebkit2gtk-4.1-dev libglib2.0-bin openbox python3-gi xclip xdotool xvfb >/dev/null
       - name: Build the page
         working-directory: ui
         run: |

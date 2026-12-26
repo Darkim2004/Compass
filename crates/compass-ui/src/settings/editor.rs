@@ -147,8 +147,24 @@ fn first_accepted(slot: &mut dyn Slot, configured: &str) -> (Option<String>, Opt
     (None, first_refusal)
 }
 
+// The hotkey of a desktop that assigns it itself and does not let programs change it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", content = "keys", rename_all = "snake_case")]
+// Only Linux has such desktops.
+#[cfg_attr(windows, allow(dead_code))]
+pub enum DesktopHotkey {
+    // As the desktop writes them, in the user's language.
+    Keys(String),
+    NoKeys,
+    Unsupported,
+}
+
 pub trait Host {
     fn slot(&mut self) -> Option<&mut dyn Slot> {
+        None
+    }
+    fn desktop_hotkey(&self) -> Option<DesktopHotkey> {
         None
     }
     fn read(&mut self) -> Result<Option<String>, String>;
@@ -245,6 +261,7 @@ pub struct View {
     pub revision: u64,
     pub settings: Settings,
     pub active_hotkey: Option<String>,
+    pub desktop_hotkey: Option<DesktopHotkey>,
     pub hotkey_error: Option<String>,
     pub refused: Option<FieldNote>,
     pub unsaved: Vec<Field>,
@@ -332,6 +349,7 @@ pub struct Editor {
     stale_hotkey: Option<String>,
     applied: Settings,
     active: Option<String>,
+    desktop_hotkey: Option<DesktopHotkey>,
     pending: Patch,
     unsaved: bool,
     latest: u64,
@@ -374,6 +392,7 @@ impl Editor {
             hotkey_to_save: start.hotkey_to_save,
             stale_hotkey: None,
             active,
+            desktop_hotkey: None,
             pending: Patch::default(),
             unsaved: false,
             latest: 0,
@@ -410,6 +429,7 @@ impl Editor {
     pub fn open(&mut self, host: &mut impl Host) -> View {
         self.latest += 1;
         self.open = true;
+        self.desktop_hotkey = host.desktop_hotkey();
         self.follow_slot(host);
         self.sync(host);
         self.view()
@@ -626,6 +646,7 @@ impl Editor {
             revision: self.revision,
             settings,
             active_hotkey: self.active.clone(),
+            desktop_hotkey: self.desktop_hotkey.clone(),
             hotkey_error: self.hotkey_error.clone(),
             refused: self.refused.clone(),
             unsaved: if self.unsaved {
@@ -859,6 +880,9 @@ impl Editor {
     }
 
     fn adopt_configured_hotkey(&mut self, host: &mut impl Host) {
+        if host.desktop_hotkey().is_some() {
+            return;
+        }
         let configured = self.configured.hotkey.trim().to_owned();
         if host.slot().is_some() {
             self.adopt_in_slot(host, &configured);
