@@ -224,8 +224,8 @@ deleted, nothing is.
 
 - The bar stays open while the button is down, whatever takes the focus. After
   that it closes as usual, and always once a target has taken the file.
-- Closing it while the button is down, with the hotkey, cancels the drag
-  (`abandon`): GTK would go on without the bar and still deliver. So does a
+- Closing it while the button is down, with the hotkey or because a program is
+  being started, cancels the drag (`abandon`): GTK would go on without the bar and still deliver. So does a
   button that came up before GTK was listening for it.
 - A target may take the file and then fail to store it. GTK ends that drop like
   any other, and only `drag_drop_succeeded` tells it: the bar stays, and the item
@@ -302,7 +302,8 @@ its own.
 - A shortcut removed in GNOME's settings comes back at the next start if the
   settings file could never be written, not even by the first start.
 - A shortcut removed in GNOME's settings stays removed there, also when the
-  settings file got another hotkey since, in an X11 session of another desktop.
+  settings file got another hotkey since, in an X11 session of another desktop;
+  the file then loses that one too.
 - A file opened in a sandboxed application goes through the document portal, which
   GLib asks on GTK's thread: a portal that hangs holds the window.
 - A scope is best effort: a program that ends or a launcher that quits in the
