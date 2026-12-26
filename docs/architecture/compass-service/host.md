@@ -122,8 +122,12 @@ the same host under an account of its own, `_compass`, with `foreground` false.
 
 `packaging/linux/nfpm.yaml` describes the `.deb` and the `.rpm` (issue #224), which
 `scripts/build-packages.sh` makes with [nfpm](https://nfpm.goreleaser.com). The unit and the
-`sysusers` file are those of an installation by hand. The programs are linked with
-Debian 11's glibc, the oldest supported. Both formats share four scripts, which tell what
+`sysusers` file are those of an installation by hand. The service and the command are
+linked with Debian 11's glibc, the oldest supported; the launcher with Ubuntu 22.04's, the
+oldest system with WebKitGTK 4.1. What only the launcher needs is recommended, not
+required, so that a server and Debian 11 can have the rest. Its desktop entry and the file
+for the session bus are described with [the launcher](../compass-ui-linux.md#one-launcher-per-session).
+Both formats share four scripts, which tell what
 happens from their arguments: `dpkg` gives a word and the version there was, `rpm` how many
 versions there will be. A first installation is `configure` without a version, or `1`. For a
 `.deb` installed again after a removal without purge `postinst` gets its version, as in an

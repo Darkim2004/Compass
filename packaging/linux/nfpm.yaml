@@ -9,7 +9,8 @@ license: MIT
 description: |
   Find files by name, at once and despite typos
   Compass keeps an index of the names, sizes and dates of the files on this
-  computer's disks and updates it as they change. The command compass searches it.
+  computer's disks and updates it as they change. The command compass searches it,
+  and so does the launcher, a search bar that a keyboard shortcut opens.
 contents:
   - src: target/packages/build/release/compass
     dst: /usr/bin/compass
@@ -17,6 +18,27 @@ contents:
   - src: target/packages/build/release/compass-service
     dst: /usr/bin/compass-service
     file_info: { mode: 0755 }
+  - src: target/packages/build/launcher/release/compass-ui
+    dst: /usr/bin/compass-ui
+    file_info: { mode: 0755 }
+  - src: packaging/linux/dev.compass.launcher.desktop
+    dst: /usr/share/applications/dev.compass.launcher.desktop
+    file_info: { mode: 0644 }
+  - src: packaging/linux/dev.compass.launcher.service
+    dst: /usr/share/dbus-1/services/dev.compass.launcher.service
+    file_info: { mode: 0644 }
+  - src: crates/compass-ui/icons/32x32.png
+    dst: /usr/share/icons/hicolor/32x32/apps/dev.compass.launcher.png
+    file_info: { mode: 0644 }
+  - src: crates/compass-ui/icons/64x64.png
+    dst: /usr/share/icons/hicolor/64x64/apps/dev.compass.launcher.png
+    file_info: { mode: 0644 }
+  - src: crates/compass-ui/icons/128x128.png
+    dst: /usr/share/icons/hicolor/128x128/apps/dev.compass.launcher.png
+    file_info: { mode: 0644 }
+  - src: crates/compass-ui/icons/128x128@2x.png
+    dst: /usr/share/icons/hicolor/256x256/apps/dev.compass.launcher.png
+    file_info: { mode: 0644 }
   - src: packaging/linux/compass.service
     dst: /usr/lib/systemd/system/compass.service
     file_info: { mode: 0644 }
@@ -37,9 +59,12 @@ scripts:
   postinstall: packaging/linux/postinstall.sh
   preremove: packaging/linux/preremove.sh
   postremove: packaging/linux/postremove.sh
+# What only the launcher needs is recommended: servers, and Debian 11 and RHEL 9, which have no WebKitGTK 4.1, do without it.
 overrides:
   deb:
     depends: [systemd (>= 247), libc6 (>= 2.30), libgcc-s1, passwd]
+    recommends: [libwebkit2gtk-4.1-0, libgtk-3-0, libglib2.0-bin]
   rpm:
     # What Fedora, openSUSE and RHEL call by the same name.
     depends: [systemd >= 247, 'libc.so.6(GLIBC_2.30)(64bit)', 'libgcc_s.so.1()(64bit)', /usr/bin/gpasswd]
+    recommends: ['libwebkit2gtk-4.1.so.0()(64bit)', 'libgtk-3.so.0()(64bit)', /usr/bin/gapplication]

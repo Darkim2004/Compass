@@ -26,7 +26,8 @@ if [ "$is_first" ]; then
   if [ "${SUDO_USER:-root}" != root ] && gpasswd -a "$SUDO_USER" compass >/dev/null; then
     cat <<END
 $SUDO_USER is now in the group \`compass\`.
-Sign out and in again to search with the command \`compass\`.
+Sign out and in again to search with the command \`compass\`,
+or with the launcher: start Compass from the applications menu.
 Members see the name, size and date of every indexed file, whoever owns it.
 To leave the group: sudo gpasswd -d $SUDO_USER compass
 END

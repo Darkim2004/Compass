@@ -53,6 +53,13 @@ There is no tray icon (user decision): GNOME has none without an extension.
 What the tray offers on Windows is in Settings, and Quit in the command and in
 the desktop entry's menu.
 
+The package brings the desktop entry and a file that tells the session bus how to start
+the launcher (`dev.compass.launcher.desktop` and `.service` in `packaging/linux`). The
+menu, the hotkey of GNOME and `gapplication` therefore work also when it is not running:
+the bus starts it with `--hidden`, and the call that follows shows the bar. The launcher's
+libraries are only recommended by the package. Without them the entry is still in the menu,
+and starting it does nothing.
+
 ## The hotkey
 
 On Wayland no program can register a global hotkey by itself. On GNOME the
