@@ -225,7 +225,7 @@ has a package with the `compass` command, [the launcher](LAUNCHER.md#on-linux) a
 and install it from that folder:
 
 ```bash
-sudo apt install ./compass_*_amd64.deb                          # Debian, Ubuntu, Mint
+sudo apt update && sudo apt install ./compass_*_amd64.deb       # Debian, Ubuntu, Mint
 sudo dnf install ./compass-*.x86_64.rpm                         # Fedora, RHEL
 sudo zypper install --allow-unsigned-rpm ./compass-*.x86_64.rpm # openSUSE
 ```
