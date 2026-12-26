@@ -57,6 +57,9 @@ impl Mounts {
     pub(crate) fn disks(&self) -> Vec<PathBuf> {
         Vec::new()
     }
+    pub(crate) fn still_there(&self, _: &[PathBuf]) -> Vec<PathBuf> {
+        Vec::new()
+    }
     pub(crate) fn changed_since(&self, _: &Self) -> Vec<PathBuf> {
         Vec::new()
     }

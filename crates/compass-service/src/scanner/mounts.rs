@@ -4,6 +4,7 @@ use crate::log;
 use crate::scope::{path_eq, path_is_under};
 use crate::units::{unit_of, Unit};
 use crate::watch::watch_targets;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -14,11 +15,12 @@ impl Scanner {
         scan: &mut Option<Plan>,
     ) {
         let changed = self.attached.poll_mounts();
-        if changed.is_empty() {
-            return;
-        }
+        // Asked in every round, since a disk pulled out stays in the mount table.
         if let Some(disks) = self.attached.default_disks() {
             self.follow_disks(&disks, journals, scan);
+        }
+        if changed.is_empty() {
+            return;
         }
         let mounted_anew: BTreeSet<String> = self
             .units
@@ -43,7 +45,13 @@ impl Scanner {
     ) {
         let before = self.units.clone();
         let is_there = |unit: &Unit| disks.iter().any(|disk| path_eq(disk, &unit.volume));
-        let gone: Vec<&Unit> = before.iter().filter(|unit| !is_there(unit)).collect();
+        // A disk inside one that is gone loses its rows with it, and arrives again.
+        let is_gone = |unit: &&Unit| {
+            let mut around = before.iter().filter(|around| around.contains(&unit.volume));
+            around.any(|around| !is_there(around))
+        };
+        let mut gone: Vec<&Unit> = before.iter().filter(is_gone).collect();
+        gone.sort_by_key(|unit| Reverse(unit.volume.components().count()));
         for unit in &gone {
             self.unit_departs(unit, &before, journals);
         }
@@ -52,7 +60,7 @@ impl Scanner {
             self.watches.sync(&targets, &self.shared);
         }
         for disk in disks {
-            if before.iter().any(|unit| path_eq(disk, &unit.volume)) {
+            if self.units.iter().any(|unit| path_eq(disk, &unit.volume)) {
                 continue;
             }
             if let Some(more) = self.arrive(disk, journals) {

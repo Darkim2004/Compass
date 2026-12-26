@@ -1,5 +1,5 @@
 use super::btrfs::snapshots_below;
-use super::disks::is_own_disk;
+use super::disks::{has_own_disk, is_own_disk};
 use anyhow::{Context, Result};
 use compass_core::native;
 use compass_windows::verbatim;
@@ -83,6 +83,23 @@ impl Mounts {
         self.disks_among(is_own_disk, |disk| {
             snapshots_below(&disk.point).unwrap_or_default()
         })
+    }
+
+    pub(crate) fn still_there(&self, disks: &[PathBuf]) -> Vec<PathBuf> {
+        self.still_there_among(disks, has_own_disk)
+    }
+
+    fn still_there_among(
+        &self,
+        disks: &[PathBuf],
+        is_there: impl Fn(&Mount) -> bool,
+    ) -> Vec<PathBuf> {
+        let holds = |disk: &&PathBuf| {
+            self.at(disk).is_some_and(|mount| {
+                mount.point == **disk && (mount.point == Path::new("/") || is_there(mount))
+            })
+        };
+        disks.iter().filter(holds).cloned().collect()
     }
 
     fn disks_among(

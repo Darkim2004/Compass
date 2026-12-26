@@ -60,6 +60,36 @@ fn an_encrypted_or_logical_disk_is_as_removable_as_what_is_below_it() {
 }
 
 #[test]
+fn a_mirror_leaves_with_the_last_of_its_disks_and_not_with_the_first() {
+    let temp = TempDir::new();
+    let on = |name: &str, below: &[&Path]| {
+        let mapped = temp.0.join(name);
+        create_dir_all(mapped.join("slaves")).unwrap();
+        for (n, below) in below.iter().enumerate() {
+            symlink(below, mapped.join(format!("slaves/{n}"))).unwrap();
+        }
+        mapped
+    };
+    let inside = disk(&temp.0, "pci0/nvme0n1", &[("removable", "0")]);
+    let outside = disk(&temp.0, "pci0/usb1/sdb", &[("removable", "0")]);
+    let pulled = temp.0.join("pulled out");
+    assert!(!is_removable(&on("md0", &[&inside, &pulled])));
+    assert!(is_removable(&on("md1", &[&pulled, &pulled])));
+    assert!(is_removable(&on("md2", &[&outside, &pulled])));
+    for (array, is_gone) in [("md0", false), ("md1", true)] {
+        let partition = temp.0.join(array).join("p1");
+        create_dir_all(&partition).unwrap();
+        write(partition.join("partition"), "1\n").unwrap();
+        assert_eq!(is_removable(&partition), is_gone, "a partition of {array}");
+    }
+
+    // LVM has a device of its own between a mirror and each of its disks.
+    let (left, lost) = (on("dm-0", &[&inside]), on("dm-1", &[&pulled]));
+    assert!(!is_removable(&on("dm-2", &[&left, &lost])));
+    assert!(is_removable(&on("dm-3", &[&lost])));
+}
+
+#[test]
 fn a_file_system_without_a_block_device_is_no_disk() {
     let device = |number, source: &str| block_device(number, Path::new(source));
     assert_eq!(device((8, 1), "/dev/sda1"), Some((8, 1)));

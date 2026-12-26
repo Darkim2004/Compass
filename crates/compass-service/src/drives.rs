@@ -383,6 +383,7 @@ pub(super) struct Attached {
     with_journal: bool,
     drives: DriveMonitor,
     mounts: Mounts,
+    disks: Vec<PathBuf>,
     pub(super) missing: Vec<Unit>,
     listed_at_start: bool,
 }
@@ -431,6 +432,10 @@ impl Attached {
             log::warn(&format!("cannot tell what is mounted: {error:#}"));
             Mounts::default()
         });
+        let disks = match &listed {
+            Some(_) => Vec::new(),
+            None => mounts.disks(),
+        };
         let (units, missing) = match &listed {
             Some(roots) => units_of(roots).into_iter().partition(|unit| {
                 volume_root(&unit.volume).is_err() || drives.mounted(&unit.volume)
@@ -438,7 +443,7 @@ impl Attached {
             None => {
                 let mut roots: Vec<PathBuf> =
                     drives.seen.values().map(|seen| seen.root.clone()).collect();
-                roots.extend(mounts.disks());
+                roots.extend(disks.iter().cloned());
                 (units_of(&roots), Vec::new())
             }
         };
@@ -448,6 +453,7 @@ impl Attached {
             with_journal,
             drives,
             mounts,
+            disks,
             missing,
             listed_at_start,
         };
@@ -484,11 +490,16 @@ impl Attached {
         };
         let changed = now.changed_since(&self.mounts);
         self.mounts = now;
+        if self.listed.is_none() && !changed.is_empty() {
+            self.disks = self.mounts.disks();
+        }
         changed
     }
 
     pub(super) fn default_disks(&self) -> Option<Vec<PathBuf>> {
-        self.listed.is_none().then(|| self.mounts.disks())
+        // None on Windows, whose drives are told by their letters.
+        let are_followed = self.listed.is_none() && !self.disks.is_empty();
+        are_followed.then(|| self.mounts.still_there(&self.disks))
     }
 
     #[cfg(test)]
@@ -555,6 +566,11 @@ impl Attached {
     #[cfg(test)]
     pub(super) fn found_automatically(&mut self) {
         self.listed = None;
+    }
+
+    #[cfg(all(test, not(windows)))]
+    pub(super) fn last_disks(&mut self, disks: Vec<PathBuf>) {
+        self.disks = disks;
     }
 
     #[cfg(all(test, not(windows)))]
