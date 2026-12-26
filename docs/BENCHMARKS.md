@@ -2689,3 +2689,36 @@ shown. Two runs on, two off (one for the results view), back to back.
 The cost is paid only while the window is open, a few seconds at a time, in
 the last week of December and with the switch on. Not measured: the desktop
 compositor's share, memory, and a machine without a graphics processor.
+
+## What an account may see on Linux (2026-12-26)
+
+Issue #226. The core alone, release builds of `main` (5ba04c3, "old") and of the change ("new"), on the development
+machine (Ryzen 5 7600X): a tree of 1,000,001 generated entries, up to 9 levels deep, 100,000 of them folders. Each
+number is the median of 15 searches, and each cell the range over the runs, which were alternated.
+
+| Search | Old (5 runs) | New, sees everything (5 runs) |
+| --- | --- | --- |
+| `e`, ranked, 50 results | 18.2 to 19.0 ms | 18.5 to 18.8 ms |
+| `re`, the same | 15.6 to 16.3 ms | 15.5 to 16.2 ms |
+| `report`, the same | 12.4 to 12.9 ms | 12.4 to 13.1 ms |
+| `reprot da`, the same (no result) | 1.35 to 1.36 ms | 1.33 to 1.36 ms |
+| `*7*.rs`, 86,604 results | 51.5 to 53.6 ms | 52.2 to 53.1 ms |
+| everything | 368 to 378 ms | 371 to 383 ms |
+
+The same build under Linux's path rule, for an account that sees a part (one run; the sight, made once per search, included):
+
+| Search | Sees everything | Limited, 100,000 folders not open to all, but to it | Limited, one folder in 7 closed |
+| --- | --- | --- | --- |
+| `e` | 19.3 ms | 24.5 ms | 16.0 ms |
+| `re` | 15.8 ms | 19.7 ms | 12.0 ms |
+| `report` | 13.7 ms | 17.2 ms | 9.1 ms |
+| `reprot da` | 1.4 ms | 2.4 ms | 1.5 ms |
+| `*7*.rs` | 53.0 ms | 56.1 ms | 35.4 ms (41,457 results) |
+| making the sight | | 1.7 to 2.3 ms | 0.2 to 0.5 ms |
+
+The 100,000 permissions took 1.8 MiB. In a hash map the sight took 2.3 to 3.0 ms, also with equal permissions
+stored once, so the cost was the random order.
+
+**The scan**, on the Ubuntu 24.04 VM (ext4, 627,858 entries, 75,519 folders, 824 of them not open to
+all, warm cache), a foreground host run as root, 8 scans each, alternated: 2.07 to 2.10 s (old), 2.17
+to 2.23 s (new), so about 1.5 µs per folder for its second `statx` and its ACL. The peak memory went from 82.3 to 82.6 MiB.

@@ -130,6 +130,7 @@ fn walked_entries_are_indexed_and_named_in_one_step() {
         modified: None,
         is_dir,
         attributes: 0,
+        access: Default::default(),
     };
     let file = |id, parent| Some(FileRef { id, parent });
     let mut tree = VolumeTree::new(PathBuf::from("C:\\"), 5);
@@ -271,6 +272,7 @@ fn a_restored_tree_shares_the_nodes_of_the_records_already_loaded() {
         modified: None,
         is_dir: false,
         attributes: 0,
+        access: Default::default(),
     };
     let index = new_index_cell(SearchIndex::new(vec![
         entry("C:\\one\\a.txt"),
@@ -319,6 +321,7 @@ fn a_tree_copied_into_another_index_knows_the_same_and_tracks_the_same() {
         modified: None,
         is_dir: false,
         attributes: 0,
+        access: Default::default(),
     };
     let records = || vec![entry("C:\\one\\a.txt"), entry("C:\\two\\b.txt")];
     let mut tree = VolumeTree::in_index(

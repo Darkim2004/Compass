@@ -194,7 +194,7 @@ jobs:
           sudo mount -o loop,subvol=home "$RUNNER_TEMP/btrfs.img" /btrfs
           for disk in /tmp /btrfs; do
             CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo TMPDIR=$disk" \
-              cargo test -p compass-service --lib -- --ignored as_root --test-threads=1
+              cargo test -p compass-service -p compass-windows --lib -- --ignored as_root --test-threads=1
           done
           sudo umount /btrfs
       - name: Build debug binaries

@@ -1,6 +1,9 @@
 use crate::walk::tests::{set_mode, TempTree};
 use crate::walk::{entry_from_metadata, scan, scan_below_root, scan_each, ScanResult};
 use compass_core::condition::code;
+use compass_core::{Access, Account, Reach};
+use rustix::fs::{setxattr, XattrFlags};
+use rustix::io::Errno;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -48,6 +51,171 @@ fn each_row_holds_what_the_standard_library_reads_of_its_path() {
     assert_eq!(old.modified, Some(-1));
 }
 
+fn access_in(result: &ScanResult, path: &Path) -> Access {
+    let path = path.to_string_lossy();
+    let entry = result.entries.iter().find(|entry| entry.path == path);
+    entry.unwrap().access.clone()
+}
+
+fn stranger(user: u32) -> Account {
+    Account {
+        user,
+        groups: vec![user],
+    }
+}
+
+#[test]
+fn each_folder_is_read_with_who_may_open_it() {
+    let temp = TempTree::new();
+    let root = temp.path().join("root");
+    for (name, mode) in [("open", 0o755), ("passed", 0o711), ("closed", 0o700)] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        set_mode(&root.join(name), mode);
+    }
+    fs::write(root.join("file"), "").unwrap();
+    let result = scan(std::slice::from_ref(&root), &[]).unwrap();
+    let reach = |name: &str| access_in(&result, &root.join(name)).reach(&stranger(54_321));
+    assert_eq!(access_in(&result, &root.join("open")), Access::Everyone);
+    assert_eq!(reach("closed"), Reach::default());
+    let passed = Reach {
+        pass: true,
+        list: false,
+    };
+    assert_eq!(reach("passed"), passed);
+    assert_eq!(access_in(&result, &root.join("file")), Access::Unknown);
+}
+
+#[test]
+fn an_acl_is_read_by_the_walk_and_on_its_own() {
+    let temp = TempTree::new();
+    let root = temp.path().join("root");
+    let folder = root.join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    set_mode(&folder, 0o700);
+    let mut acl = 2u32.to_le_bytes().to_vec();
+    for (tag, rights, id) in [
+        (0x01u16, 7u16, u32::MAX),
+        (0x02, 5, 54_321),
+        (0x04, 0, u32::MAX),
+        (0x10, 5, u32::MAX),
+        (0x20, 0, u32::MAX),
+    ] {
+        acl.extend(tag.to_le_bytes());
+        acl.extend(rights.to_le_bytes());
+        acl.extend(id.to_le_bytes());
+    }
+    match setxattr(&folder, super::ACL, &acl, XattrFlags::empty()) {
+        Err(Errno::OPNOTSUPP) => return eprintln!("this file system has no ACLs"),
+        set => set.unwrap(),
+    }
+    let result = scan(std::slice::from_ref(&root), &[]).unwrap();
+    let access = access_in(&result, &folder);
+    assert_eq!(access.reach(&stranger(54_321)), Reach::FULL);
+    assert_eq!(access.reach(&stranger(54_322)), Reach::default());
+    let metadata = fs::symlink_metadata(&folder).unwrap();
+    assert_eq!(super::access_of(&folder, &metadata), access);
+}
+
+struct Dice(u32);
+
+impl Dice {
+    fn roll(&mut self, sides: u32) -> u32 {
+        self.0 = self.0.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (self.0 >> 16) % sides
+    }
+}
+
+// The kernel takes the entries only in this order.
+fn random_acl(dice: &mut Dice) -> Vec<u8> {
+    let mut grants = vec![(0x01u16, u32::MAX)];
+    grants.extend(
+        (1001..=1002)
+            .filter(|_| dice.roll(2) == 0)
+            .map(|user| (0x02, user)),
+    );
+    grants.push((0x04, u32::MAX));
+    grants.extend(
+        [50, 60]
+            .into_iter()
+            .filter(|_| dice.roll(2) == 0)
+            .map(|group| (0x08, group)),
+    );
+    grants.extend([(0x10, u32::MAX), (0x20, u32::MAX)]);
+    let mut acl = 2u32.to_le_bytes().to_vec();
+    for (tag, id) in grants {
+        acl.extend(tag.to_le_bytes());
+        acl.extend((dice.roll(8) as u16).to_le_bytes());
+        acl.extend(id.to_le_bytes());
+    }
+    acl
+}
+
+#[test]
+#[ignore = "requires root, setpriv and a temporary folder with ACLs"]
+fn as_root_reach_is_what_the_kernel_answers() {
+    const FOLDERS: u32 = 600;
+    let temp = TempTree::new();
+    let root = temp.path().join("root");
+    fs::create_dir(&root).unwrap();
+    set_mode(temp.path(), 0o755);
+    let mut dice = Dice(7);
+    for n in 0..FOLDERS {
+        let folder = root.join(n.to_string());
+        fs::create_dir(&folder).unwrap();
+        set_mode(&folder, dice.roll(0o1000));
+        let owner = [0, 1001, 1002][dice.roll(3) as usize];
+        let group = [0, 50, 60, 1001][dice.roll(4) as usize];
+        std::os::unix::fs::chown(&folder, Some(owner), Some(group)).unwrap();
+        if n % 3 != 0 {
+            let acl = random_acl(&mut dice);
+            setxattr(&folder, super::ACL, &acl, XattrFlags::empty()).unwrap();
+        }
+    }
+    let result = scan(std::slice::from_ref(&root), &[]).unwrap();
+    for (user, groups) in [
+        (1001, vec![1001]),
+        (1001, vec![1001, 50]),
+        (1002, vec![1002, 50, 60]),
+        (1003, vec![1003, 60]),
+        (1003, vec![1003]),
+    ] {
+        let list: Vec<String> = groups.iter().map(u32::to_string).collect();
+        let asked = std::process::Command::new("setpriv")
+            .arg(format!("--reuid={user}"))
+            .arg(format!("--regid={}", groups[0]))
+            .arg(format!("--groups={}", list.join(",")))
+            .args(["sh", "-c"])
+            .arg("for f in \"$0\"/*; do r=; x=; test -r \"$f\" && r=r; test -x \"$f\" && x=x; echo \"$f $r$x\"; done")
+            .arg(&root)
+            .output()
+            .unwrap();
+        let answers = String::from_utf8(asked.stdout).unwrap();
+        assert_eq!(answers.lines().count(), FOLDERS as usize);
+        let account = Account { user, groups };
+        for line in answers.lines() {
+            let (folder, rights) = line.split_once(' ').unwrap();
+            let expected = Reach {
+                pass: rights.contains('x'),
+                list: rights == "rx",
+            };
+            let access = access_in(&result, Path::new(folder));
+            assert_eq!(access.reach(&account), expected, "{account:?}, {access:?}");
+        }
+    }
+}
+
+#[test]
+fn a_root_that_is_a_link_does_not_tell_who_may_open_its_target() {
+    let temp = TempTree::new();
+    let (target, link) = (temp.path().join("target"), temp.path().join("link"));
+    fs::create_dir_all(target.join("inside")).unwrap();
+    symlink(&target, &link).unwrap();
+    let result = scan(std::slice::from_ref(&link), &[]).unwrap();
+    assert_eq!(names(&result), ["inside", "link"]);
+    assert_eq!(access_in(&result, &link), Access::Unknown);
+    assert!(result.entries.iter().all(|e| e.name != "link" || !e.is_dir));
+}
+
 #[test]
 fn a_folder_that_cannot_be_read_keeps_its_row_and_its_siblings() {
     let temp = TempTree::new();
@@ -65,6 +233,7 @@ fn a_folder_that_cannot_be_read_keeps_its_row_and_its_siblings() {
         return;
     }
     assert_eq!(names(&result), ["closed", "in.txt", "open", "root"]);
+    assert_eq!(access_in(&result, &closed), Access::Unknown);
     assert_eq!(codes(&result), [code::SCAN_ACCESS_DENIED]);
     assert_eq!(
         result.warnings[0].path.as_deref(),

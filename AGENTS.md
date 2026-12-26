@@ -235,11 +235,11 @@ one, and the results stay exact.
   budget, and nothing is read or accepted past it. What the pipe and the socket
   share is written once (`exchange.rs`, `serving.rs`).
 - On Linux ([the Unix socket](docs/architecture/compass-service/ipc.md#linux-the-unix-socket))
-  the kernel decides who connects, by the socket's mode: 0600 for a foreground
-  host, `_compass:compass` 0660 for the service, set before it listens. A member of
-  `compass`, and every program that runs as one, sees every indexed name
-  without a password; `sudo` and `wheel` are not admitted as such (user
-  decision 2026-12-24). Rebuild is for root, or a foreground host's own account.
+  the socket is 0600 for a foreground host and 0666 for the service, set before it listens.
+  root and the members of `compass` see every indexed name; any other account only the names in folders it
+  could list itself ([who sees what](docs/architecture/decisions.md#who-sees-what-on-linux)), and no reply may tell
+  or count more: a new field or condition goes through `state/viewer.rs`, and what is not known of a
+  folder hides it. Rebuild is for root, or a foreground host's own account.
   The client checks the account that listens before it sends anything.
   The service runs as `_compass`, never as root ([what that closes](docs/architecture/compass-service/host.md#the-service-on-linux)).
 - One Linux host per socket: a lock on `<socket>.lock`, taken before the socket
@@ -258,8 +258,8 @@ one, and the results stay exact.
 - Upgrades and uninstall keep the data; purge also deletes `%ProgramData%\Compass` and
   the current account's launcher files, never other users'.
 - [Linux packages](docs/architecture/decisions.md#linux-packages): a `.deb` and an `.rpm` with
-  the same scripts. Only a first installation enables the service and adds the account behind
-  `sudo` to `compass`, and it refuses names that another program has. Only a purge deletes data.
+  the same scripts. Only a first installation enables the service; nobody is added to `compass`,
+  and it refuses names that another program has. Only a purge deletes data.
 
 **Updates** ([the launcher's Rust modules](docs/architecture/compass-ui.md#rust-modules), `update.rs`; read
 [their decisions](docs/architecture/decisions.md#updates) before changing them).

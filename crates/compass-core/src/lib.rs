@@ -1,3 +1,4 @@
+mod access;
 pub mod condition;
 mod filter;
 mod index;
@@ -14,8 +15,9 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub use access::{Access, Account, Reach};
 pub use condition::{conditions_or_legacy, Condition, Severity};
-pub use index::{Census, Counts, MemoryReport, NoPath, SearchIndex, VolumeId};
+pub use index::{Census, Counts, MemoryReport, NoPath, SearchIndex, Sight, VolumeId, Way};
 pub use model::{attribute, Entry, Found, Response, SearchRequest, Unopened, UnopenedDrive};
 pub use path::{descendant_key_range, fold, path_identity_key, PathRule};
 pub use rank::{Scorer, CLASS_STEP, MIN_CLASS_GAP};

@@ -1,22 +1,25 @@
 use super::client::connect;
 use super::endpoint::{foreground_socket, SERVICE_SOCKET};
-use super::stream::TimedSocket;
+use super::reach::ways_to;
+use super::stream::{account_of, TimedSocket};
 use crate::exchange::{Limit, CONNECT_PATIENCE};
 use crate::scanner::ScanSignal;
 use crate::serving::{
-    io_outcome, listener_backoff, serve_client, ListenerReports, Operation, CLIENT_PATIENCE,
+    io_outcome, listener_backoff, serve_client, Limited, ListenerReports, Operation,
+    CLIENT_PATIENCE,
 };
 use crate::state::SharedState;
 use anyhow::{bail, Context, Result};
+use compass_core::Account;
 use nix::sys::socket::{self, AddressFamily, Backlog, Shutdown, SockFlag, SockType, UnixAddr};
-use nix::unistd::geteuid;
+use nix::unistd::{getegid, geteuid};
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -24,12 +27,41 @@ use std::time::Duration;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
     Owner,
-    Group,
+    Everyone,
+}
+
+// Whoever may connect could otherwise take every descriptor of the service, which the scanner needs too.
+const MOST_GUESTS: usize = 256;
+
+#[derive(Clone, Default)]
+struct Room(Arc<AtomicUsize>);
+
+struct Place(Room);
+
+impl Room {
+    fn place(&self) -> Option<Place> {
+        let taken = self.0.fetch_add(1, Ordering::SeqCst);
+        // Given back at once when there was none left.
+        let place = Place(self.clone());
+        (taken < MOST_GUESTS).then_some(place)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0 .0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct Guest {
+    account: Account,
+    _place: Place,
 }
 
 pub(crate) struct Listener {
     socket: UnixListener,
     access: Access,
+    room: Room,
     _lock: File,
 }
 
@@ -38,7 +70,7 @@ impl Listener {
         if foreground {
             Self::claim(&foreground_socket()?, Access::Owner)
         } else {
-            Self::claim(Path::new(SERVICE_SOCKET), Access::Group)
+            Self::claim(Path::new(SERVICE_SOCKET), Access::Everyone)
         }
     }
 
@@ -52,6 +84,7 @@ impl Listener {
         Ok(Self {
             socket,
             access,
+            room: Room::default(),
             _lock: lock,
         })
     }
@@ -77,11 +110,14 @@ impl Listener {
                 listener_backoff(&mut failures);
                 continue;
             };
+            let Ok(guest) = self.guest(&client) else {
+                continue;
+            };
             let (state, scan, access) = (Arc::clone(&shared), scan_tx.clone(), self.access);
             let spawned = thread::Builder::new()
                 .name("compass-client".into())
                 .spawn(move || {
-                    let _ = answer(client, state, scan, access, CLIENT_PATIENCE);
+                    let _ = answer(client, guest, state, scan, access, CLIENT_PATIENCE);
                 });
             reports.report(
                 Operation::StartHandler,
@@ -93,6 +129,21 @@ impl Listener {
             }
         }
         Ok(())
+    }
+
+    fn guest(&self, client: &UnixStream) -> Result<Option<Guest>> {
+        if self.access == Access::Owner {
+            return Ok(None);
+        }
+        let account = account_of(client).context("read the account of a client")?;
+        if sees_all(&account, getegid().as_raw()) {
+            return Ok(None);
+        }
+        let place = self.room.place().context("too many clients")?;
+        Ok(Some(Guest {
+            account,
+            _place: place,
+        }))
     }
 
     pub(crate) fn wake(&self) {
@@ -151,7 +202,7 @@ fn listen_at(path: &Path, address: &UnixAddr, access: Access) -> io::Result<Unix
     socket::bind(socket.as_raw_fd(), address)?;
     let mode = match access {
         Access::Owner => 0o600,
-        Access::Group => 0o660,
+        Access::Everyone => 0o666,
     };
     fs::set_permissions(path, Permissions::from_mode(mode))?;
     // Last: until then every connection is refused, whatever mode the umask gave the file.
@@ -159,8 +210,13 @@ fn listen_at(path: &Path, address: &UnixAddr, access: Access) -> io::Result<Unix
     Ok(UnixListener::from(socket))
 }
 
+fn sees_all(account: &Account, group: u32) -> bool {
+    account.user == 0 || account.groups.contains(&group)
+}
+
 fn answer(
     client: UnixStream,
+    guest: Option<Guest>,
     shared: SharedState,
     scan_tx: ScanSignal,
     access: Access,
@@ -168,7 +224,11 @@ fn answer(
 ) -> Result<()> {
     let mut stream = TimedSocket::new(client, Limit::total(patience));
     stream.send = Limit::Idle(patience);
-    serve_client(stream, shared, scan_tx, |stream| {
+    let limited = guest.as_ref().map(|guest| Limited {
+        account: guest.account.clone(),
+        ways_to,
+    });
+    serve_client(stream, shared, scan_tx, limited, |stream| {
         Ok(may_rebuild(stream.peer()?, access, geteuid().as_raw()))
     })
 }

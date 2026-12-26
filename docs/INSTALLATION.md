@@ -240,11 +240,9 @@ package unless your system does not install what a package recommends. Then add
 WebKitGTK 4.1: the service and the command work there, the launcher does not. A computer without a desktop needs none of this:
 `sudo apt install --no-install-recommends ./compass_*_amd64.deb`.
 
-The service starts at once and with the computer. The account that ran `sudo` is added to
-the group `compass`, [whose members may search](#linux-as-a-service): sign out and back in,
-then start **Compass** from the applications menu, or run `compass report`. Where the
-installation cannot tell who that is, as from a software centre, run
-`sudo usermod -aG compass "$USER"` first.
+The service starts at once and with the computer. Start **Compass** from the applications
+menu, or run `compass report`. Every account finds what is in the folders it can open;
+[the group `compass`](#linux-as-a-service) is for those that are to find everything.
 
 **To update**, install the newer package in the same way; `compass status` says when there
 is one. The index, the configuration and the group stay, and a service that you disabled
@@ -354,14 +352,20 @@ limit.
 
 ## Linux: as a service
 
-The service starts with the computer, indexes all its disks, and answers the
-accounts you allow. [A package](#linux-packages) installs it; on other distributions
+The service starts with the computer, indexes all its disks, and answers
+every account with what that account can open. [A package](#linux-packages) installs it; on other distributions
 with systemd, install it [by hand](#installing-the-service-by-hand).
 
-**Who can search it.** root and the members of the `compass` group. A member finds
-the name, size and dates of every file indexed, also in folders they cannot open,
-and so does every program they run. Add an account with
-`sudo usermod -aG compass NAME`. Only root can ask for a rebuild
+**Who can search it.** Every account, and it finds only what it could see by itself: the name,
+size and dates of what is in the folders that it can open. A folder that it can
+pass through but not list, such as `/home` with the mode 0711, hides the names directly in it, but not
+what is in an open folder further down. What counts is the owner, the group, the mode and
+the ACL of each folder; a change of these counts at once on a followed disk, and from
+the next scan elsewhere. SELinux, AppArmor and the ACLs of NFSv4 are not asked.
+
+root and the members of the group `compass` find every name, also in folders that they cannot
+open, and so does every program that they run. Add an account with
+`sudo usermod -aG compass NAME`; it counts from its next sign-in. Only root can ask for a rebuild
 (`sudo compass index rebuild`).
 
 **What is indexed.** Every disk inside the computer, wherever it is mounted, hidden
@@ -446,14 +450,12 @@ sudo install -m 644 packaging/linux/compass.service /etc/systemd/system/
 sudo install -D -m 644 packaging/linux/compass.sysusers /etc/sysusers.d/compass.conf
 sudo systemd-sysusers compass.conf
 sudo install -d /etc/compass
-sudo usermod -aG compass "$USER"
 sudo systemctl daemon-reload
 sudo systemctl enable --now compass
 ```
 
-`systemd-sysusers` makes the group `compass`, whose members may search, and `_compass`,
-the account under which the service runs. Sign out and back in, so that your session is in
-the new group, then run `compass report`.
+`systemd-sysusers` makes the group `compass`, whose members [find every name](#linux-as-a-service),
+and `_compass`, the account under which the service runs. Then run `compass report`.
 
 To update Compass, build it and repeat the first four commands, then:
 

@@ -337,6 +337,22 @@ fn a_disk_that_arrives_later_keeps_the_exclusions() {
 }
 
 #[test]
+fn a_change_of_the_roots_own_mode_is_told() {
+    let temp = TempDir::new();
+    let root = root_in(&temp);
+    fs::create_dir(root.join("below")).unwrap();
+    let mut followed = Followed::over(&root);
+    set_mode(&root, 0o700);
+    let changed = followed.take_batch(Duration::ZERO).unwrap().unwrap();
+    assert_eq!(changed.folders, HashSet::from([root.clone()]));
+    assert!(changed.paths.is_empty());
+    set_mode(&root.join("below"), 0o700);
+    let changed = followed.take_batch(Duration::ZERO).unwrap().unwrap();
+    assert!(changed.folders.is_empty());
+    assert_eq!(changed.paths, HashSet::from([root.join("below")]));
+}
+
+#[test]
 fn a_root_removed_or_replaced_ends_the_watch() {
     let temp = TempDir::new();
     let root = root_in(&temp);

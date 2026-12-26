@@ -30,3 +30,18 @@ fn a_reader_that_is_slow_to_take_a_large_write_still_ends_at_the_deadline() {
     assert!(elapsed < limit * 8 / 5, "took {elapsed:?}");
     assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
+
+#[test]
+fn the_account_that_connected_is_read_with_all_its_groups() {
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let account = account_of(&ours).unwrap();
+    assert_eq!(account.user, nix::unistd::geteuid().as_raw());
+    let mut groups: Vec<u32> = nix::unistd::getgroups()
+        .unwrap()
+        .into_iter()
+        .map(|group| group.as_raw())
+        .collect();
+    assert_eq!(peer_groups(&ours, 0).unwrap(), groups);
+    groups.push(nix::unistd::getegid().as_raw());
+    assert_eq!(account.groups, groups);
+}

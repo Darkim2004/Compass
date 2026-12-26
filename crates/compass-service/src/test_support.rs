@@ -87,6 +87,7 @@ pub(crate) fn entry(path: &str) -> Entry {
         modified: None,
         is_dir: false,
         attributes: 0,
+        access: Default::default(),
     }
 }
 

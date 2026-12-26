@@ -217,6 +217,20 @@ On Linux a foreground host keeps `config.json` in `~/.config/compass` and the
 index and the log in `~/.local/share/compass` (user decision 2026-12-24);
 `COMPASS_DATA_DIR` puts them all in one folder.
 
+### Who sees what on Linux
+
+User decisions 2026-12-26 (issue #226, [how it works](compass-core.md#what-an-account-may-see),
+[who asks](compass-service/ipc.md#linux-the-unix-socket)), which replace "only root and the
+members of `compass` may search" of 2026-12-24:
+
+- root and the members of the group `compass` see every indexed name.
+- Every other account can search too, and sees only the names in folders that it could open itself.
+- What is in an open folder below one that can be passed but not listed (0711) is shown, although the
+  path then tells the names of the folders above.
+- The packages add nobody to the group.
+
+Windows stays as it is: every local account sees every name.
+
 ### The Linux service
 
 The Linux service ([host](compass-service/host.md#the-service-on-linux),
@@ -259,8 +273,9 @@ User decisions (2026-12-26, issue #224;
 - A `.deb` and an `.rpm` first, for x86-64; Arch later.
 - They are attached to each GitHub release, and a newer one is installed over the older. No
   repository of our own for now, so no signing key to keep.
-- The account that installs with `sudo` is added to the group `compass`, and the installation
-  says so. Where it cannot tell who that is, it prints the command.
+- Nobody is added to the group `compass`: every account can search
+  ([who sees what](#who-sees-what-on-linux)), and the installation says how to add one. At first
+  the account behind `sudo` was added; that was never released.
 - Removing keeps the index, the log and the configuration, and `apt purge` deletes them. An
   `.rpm` has no purge: the guide has the commands.
 

@@ -80,7 +80,7 @@ running() {
   [ "$(systemctl is-active compass)" = active ] || fail "the service does not run $1"
 }
 
-is_member() { id -nG "$admin" | tr ' ' '\n' | grep -qx compass; }
+counted() { as "$1" compass status | sed -n 's/^  "indexed_entries": \([0-9]*\),$/\1/p'; }
 
 trap finish EXIT
 useradd --create-home "$admin"
@@ -88,6 +88,7 @@ useradd --create-home "$stranger"
 echo "$admin ALL=(ALL) NOPASSWD: ALL" >/etc/sudoers.d/compass-package-test
 chmod 440 /etc/sudoers.d/compass-package-test
 as "$admin" touch "$file"
+chmod 700 "$home"
 
 groupadd compass
 refused "another program's group is there" 'every indexed name'
@@ -106,11 +107,11 @@ refused 'a unit was put there by hand' 'keep the index'
 rm /etc/systemd/system/compass.service
 
 output=$(run "${install[@]}" "$older") || fail "the installation: $output"
-[[ $output == *"$admin is now in the group"* ]] || fail "nothing is said about the group: $output"
+[[ $output == *'usermod -aG compass NAME'* ]] || fail "nothing is said about the group: $output"
 [ "$(installed_version)" = 0.0.1 ] || fail "the older package is not what is installed: $(installed_version)"
 running 'once installed'
 [ "$(systemctl is-enabled compass)" = enabled ] || fail 'it would not start with the computer'
-is_member || fail 'who installed it is not in the group'
+[ -z "$(getent group compass | cut -d: -f4)" ] || fail "somebody was added to the group: $(getent group compass)"
 echo '{"roots": ["/home"]}' >/etc/compass/config.json
 systemctl restart compass
 for _ in $(seq 120); do
@@ -118,8 +119,12 @@ for _ in $(seq 120); do
   sleep 0.5
 done
 [ "$found" = "$file" ] || fail "who installed it does not find a file: $found"
-found=$(as "$stranger" compass compass-package.txt 2>&1) && fail "an account outside the group can search: $found"
-[[ $found == *'usermod -aG compass'* ]] || fail "an account outside the group is not told why: $found"
+found=$(as "$stranger" compass compass-package.txt 2>&1) && fail "an account finds a file in a folder it cannot open: $found"
+[ -z "$found" ] || fail "an account is not simply told that there is nothing: $found"
+[ "$(counted "$stranger")" -lt "$(counted "$admin")" ] || fail 'what an account cannot open is counted for it'
+usermod -aG compass "$stranger"
+found=$(as "$stranger" compass compass-package.txt 2>&1) || fail "a member of the group does not find every name: $found"
+[ "$found" = "$file" ] || fail "a member of the group finds something else: $found"
 
 output=$(run "${remove[@]}" compass) || fail "the removal: $output"
 ! systemctl cat compass >/dev/null 2>&1 || fail 'the unit is still there'
@@ -130,7 +135,6 @@ output=$(run "${install[@]}" "$older") || fail "the installation after a removal
 running 'when installed again'
 [ "$(systemctl is-enabled compass)" = enabled ] || fail 'installed again, it would not start with the computer'
 
-gpasswd -d "$admin" compass >/dev/null
 systemctl -q disable compass
 echo '{"roots": 1}' >/etc/compass/config.json
 output=$(run "${install[@]}" "$newer") || fail "the upgrade of a service that cannot start: $output"
@@ -142,7 +146,6 @@ running 'after the upgrade'
 version=$(compass --version)
 [ "compass $(installed_version | tr '~' -)" = "$version" ] || fail "the package is $(installed_version) and the program $version"
 [ "$(systemctl is-enabled compass || true)" = disabled ] || fail 'the upgrade enabled a service that was disabled'
-! is_member || fail 'the upgrade added an account that was taken out of the group'
 
 output=$(run "${remove[@]}" compass) || fail "the last removal: $output"
 output=$(delete_all 2>&1) || fail "deleting what is left: $output"

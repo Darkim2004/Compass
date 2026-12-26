@@ -195,6 +195,20 @@ conditions it replaces, and whose message reads "N additional warnings
 omitted". Within a severity the order of the sources is kept. `warnings`
 holds the messages of the same list, for clients that predate conditions.
 
+**`state/viewer.rs`** answers an account that may not see everything ([who](ipc.md#linux-the-unix-socket)). A
+`Viewer` is the account with the way to each root, and its `Eyes` the same for one state of the index.
+`query_for` and `status_for` take it; without one they answer in full. For such an account:
+
+- A condition with a path is told only if the account could see the path, or could list it if it is a
+  folder. `scan.failed` and `scan.access_denied` may name and count what is below their path,
+  so their text is replaced and they count one. This is done before they are aggregated, or "N more of
+  this kind" would count what is hidden. A condition without a path is told as it is, so **no such text may name one**.
+- `complete`, of the whole and of a volume, comes from the conditions that are told, from `indexing` and from whether each
+  unit was scanned, not from the scans' own flag: never incomplete for a reason that is not said.
+- A volume is listed if the account could see or list one of its roots. Files and folders are counted through the
+  sight, `last_rescan_reason`, which may name a path, is left out, and `limited` is true.
+- What the inotify watch says when it ends names the root alone, not the folder below it.
+
 **`state/volumes.rs`: `State::volumes`** makes the `volumes` of a status
 (issue #41), read from the maps above and not from the reply's conditions,
 which are capped:

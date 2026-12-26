@@ -145,8 +145,8 @@ pub(super) fn scan_units(
         for unit in rebuild.scan {
             if (rebuild.admitted)(unit) {
                 match UnitScope::as_mounted(unit, &indexed, scope) {
-                    Ok(own) => seed_portable(&own.scope(), &mut seed),
-                    Err(err) => seed_failed(&err, &mut seed),
+                    Ok(own) => seed_portable(&unit.volume, &own.scope(), &mut seed),
+                    Err(err) => seed_failed(&unit.volume, &err, &mut seed),
                 }
             } else {
                 seed.skipped.insert(unit.key.clone());
@@ -818,7 +818,7 @@ fn seed_ntfs_unit(
                 ),
             ));
         }
-        seed_portable(scope, seed);
+        seed_portable(&volume, scope, seed);
         return true;
     }
     {
@@ -850,7 +850,7 @@ fn seed_ntfs_unit(
                         volume.display()
                     ),
                 ));
-                seed_portable(scope, seed);
+                seed_portable(&volume, scope, seed);
                 return true;
             }
         };
@@ -866,7 +866,7 @@ fn seed_ntfs_unit(
                         volume.display()
                     ),
                 ));
-                seed_portable(scope, seed);
+                seed_portable(&volume, scope, seed);
                 return true;
             }
         };
@@ -1132,6 +1132,7 @@ fn refresh_linked_files(
                 modified: Some(stat.modified),
                 is_dir: false,
                 attributes: stat.attributes,
+                access: compass_core::Access::Unknown,
             });
         }
     }
@@ -1160,7 +1161,7 @@ fn publish_partial_volume<T>(
     result
 }
 
-fn seed_portable(scope: &Scope, seed: &mut Seed) {
+fn seed_portable(volume: &Path, scope: &Scope, seed: &mut Seed) {
     let walked = {
         let mut index = write_index(&seed.index);
         scope.walk_into(|entry| index.insert(entry))
@@ -1183,15 +1184,15 @@ fn seed_portable(scope: &Scope, seed: &mut Seed) {
             }
             seed.encrypted.extend(result.encrypted);
         }
-        Err(err) => seed_failed(&err, seed),
+        Err(err) => seed_failed(volume, &err, seed),
     }
 }
 
-fn seed_failed(err: &anyhow::Error, seed: &mut Seed) {
-    seed.conditions.push(Condition::warning(
-        code::SCAN_FAILED,
-        format!("scan failed: {err:#}"),
-    ));
+fn seed_failed(volume: &Path, err: &anyhow::Error, seed: &mut Seed) {
+    let message = format!("scan failed: {err:#}");
+    seed.conditions.push(
+        Condition::warning(code::SCAN_FAILED, message).with_path(volume.display().to_string()),
+    );
     seed.incomplete = true;
 }
 

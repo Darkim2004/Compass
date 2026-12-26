@@ -1,11 +1,11 @@
 use super::{
-    identity, is_gap, is_unreadable, issue_owner, unit_of_key, State, LOADING_ISSUE, MISSING_ISSUE,
-    UNREADABLE_DRIVE_ISSUE,
+    identity, is_gap, is_unreadable, issue_owner, told, unit_of_key, Eyes, State, LOADING_ISSUE,
+    MISSING_ISSUE, UNREADABLE_DRIVE_ISSUE,
 };
 use crate::scope::path_eq;
 use crate::units::Unit;
 use crate::{VolumeState, VolumeStatus};
-use compass_core::{Counts, SearchIndex};
+use compass_core::{Condition, Counts, SearchIndex};
 use compass_windows::volume_root;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ mod tests;
 struct Gaps<'a> {
     denied: BTreeMap<&'a str, usize>,
     units: BTreeSet<&'a str>,
+    of_what_is_told: bool,
 }
 
 pub(super) struct Held {
@@ -26,37 +27,39 @@ pub(super) struct Held {
 }
 
 impl Held {
-    pub(super) fn of(units: &[Unit], index: &SearchIndex) -> Self {
+    pub(super) fn of(units: &[Unit], index: &SearchIndex, eyes: Option<&Eyes>) -> Self {
         let roots: Vec<String> = units
             .iter()
             .flat_map(|unit| &unit.roots)
             .map(|root| root.to_string_lossy().into_owned())
             .collect();
+        let counts = index.count_under(&roots, eyes.map(Eyes::sight));
+        let shown = || counts.iter().map(|of| of.files + of.folders).sum();
         Self {
-            entries: index.len(),
-            counts: index.count_under(&roots),
+            entries: eyes.map_or_else(|| index.len(), |_| shown()),
+            counts,
             hidden: index.hidden().iter().cloned().collect(),
         }
     }
 }
 
 impl State {
-    pub(super) fn volumes(&self, held: &Held) -> Vec<VolumeStatus> {
-        let gaps = self.gaps();
+    pub(super) fn volumes(&self, held: &Held, eyes: Option<&Eyes>) -> Vec<VolumeStatus> {
+        let gaps = self.gaps(eyes);
+        let is_seen = |root: &PathBuf| eyes.is_none_or(|eyes| eyes.sees(&root.to_string_lossy()));
         let mut counts = held.counts.iter();
         let mut volumes: Vec<VolumeStatus> = self
             .units
             .iter()
-            .map(|unit| {
-                let counted = counts.by_ref().take(unit.roots.len());
-                self.volume_of_unit(unit, counted, &gaps, &held.hidden)
-            })
+            .map(|unit| (unit, counts.by_ref().take(unit.roots.len()).collect()))
+            .filter(|(unit, _): &(_, Vec<_>)| unit.roots.iter().any(is_seen))
+            .map(|(unit, counted)| self.volume_of_unit(unit, &counted, &gaps, &held.hidden))
             .collect();
         for (prefix, state) in [
             (UNREADABLE_DRIVE_ISSUE, VolumeState::Unreadable),
             (MISSING_ISSUE, VolumeState::Missing),
         ] {
-            for drive in self.drives_reported(prefix) {
+            for drive in self.drives_reported(prefix, eyes) {
                 if !volumes
                     .iter()
                     .any(|known| path_eq(Path::new(&known.path), &drive))
@@ -72,18 +75,24 @@ impl State {
         volumes
     }
 
-    fn drives_reported<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+    fn drives_reported<'a>(
+        &'a self,
+        prefix: &'a str,
+        eyes: Option<&'a Eyes>,
+    ) -> impl Iterator<Item = PathBuf> + 'a {
         self.issues
             .iter()
-            .filter(move |(key, _)| key.starts_with(prefix))
+            .filter(move |(key, condition)| {
+                key.starts_with(prefix) && told(condition, eyes).is_some()
+            })
             .filter_map(|(_, condition)| condition.path.as_deref())
             .map(|path| volume_root(Path::new(path)).unwrap_or_else(|_| PathBuf::from(path)))
     }
 
-    fn volume_of_unit<'a>(
+    fn volume_of_unit(
         &self,
         unit: &Unit,
-        counts: impl Iterator<Item = &'a Counts>,
+        counts: &[&Counts],
         gaps: &Gaps,
         hidden: &BTreeSet<String>,
     ) -> VolumeStatus {
@@ -98,8 +107,9 @@ impl State {
             ..VolumeStatus::default()
         };
         if let Some(scan) = self.scans.get(key) {
-            volume.complete =
-                state == VolumeState::Ready && scan.complete && !gaps.units.contains(key);
+            volume.complete = state == VolumeState::Ready
+                && (scan.complete || gaps.of_what_is_told)
+                && !gaps.units.contains(key);
             volume.followed = scan.followed;
             volume.last_caught_up_unix = scan.caught_up_unix;
             volume.last_scan_unix = scan.scanned_unix;
@@ -130,16 +140,23 @@ impl State {
         }
     }
 
-    fn gaps(&self) -> Gaps<'_> {
-        let mut gaps = Gaps::default();
+    fn gaps(&self, eyes: Option<&Eyes>) -> Gaps<'_> {
+        let mut gaps = Gaps {
+            of_what_is_told: eyes.is_some(),
+            ..Gaps::default()
+        };
+        let is_gap = |condition: &Condition| is_gap(condition) && told(condition, eyes).is_some();
         for (key, condition) in &self.path_issues {
             let Some(unit) = unit_of_key(&self.units, key) else {
                 continue;
             };
-            if is_unreadable(condition) {
+            let Some(condition) = told(condition, eyes) else {
+                continue;
+            };
+            if is_unreadable(&condition) {
                 *gaps.denied.entry(unit).or_default() += condition.count as usize;
             }
-            if is_gap(condition) {
+            if is_gap(&condition) {
                 gaps.units.insert(unit);
             }
         }

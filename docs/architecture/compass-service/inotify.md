@@ -44,7 +44,8 @@ event.
   halves of a rename need not be matched, since the scanner reads both paths.
 - **A folder whose attributes change** is entered again: a change of its mode may
   let it be read, or let what is below it be reached. Below it only folders that
-  have no watch yet are entered.
+  have no watch yet are entered. The root's own change has no name, since nothing watches
+  its parent; only its row is read again (`Changed::folders`).
 - **A folder that is gone, is a link by now or may not be read** is skipped; the
   walk says what it could not read. Any other error ends the watch.
 - **`Folders`** maps descriptors to paths and, in order, paths to descriptors, for

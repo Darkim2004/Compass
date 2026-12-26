@@ -35,6 +35,7 @@ pub(crate) fn entry(
         modified: Some(1_735_689_600),
         is_dir,
         attributes,
+        access: Default::default(),
     }
 }
 

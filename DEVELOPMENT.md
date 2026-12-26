@@ -142,7 +142,7 @@ rename counting as both of its paths.
 | `changes` | Ubuntu | always | the classifier's tests, then the selection (listed in the run's summary) |
 | `rustfmt` | Ubuntu | any crate is selected | `cargo fmt --all -- --check` |
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
-| `linux` | Ubuntu | any crate is selected | Clippy and `cargo test` on the selected crates, the launcher without its window; when the CLI or the service is selected, the service's tests that need root (`as_root_`) on ext4 and on btrfs, a debug build of both, `scripts/smoke-test.sh` and `scripts/service-test.sh` |
+| `linux` | Ubuntu | any crate is selected | Clippy and `cargo test` on the selected crates, the launcher without its window; when the CLI or the service is selected, the tests that need root (`as_root_`) on ext4 and on btrfs, a debug build of both, `scripts/smoke-test.sh` and `scripts/service-test.sh` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-index.ts`, `check-icons`, `check-artwork` |
 | `launcher-linux` | Ubuntu, Node 24 | `compass-ui` is selected, or the page or `scripts/launcher-test.sh` or its portal changed | with WebKitGTK installed: the page, Clippy and `cargo test` on `compass-ui` with the feature `launcher`, then a debug build and `scripts/launcher-test.sh` |
 | `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
@@ -1085,7 +1085,8 @@ where files go, try the `.rpm` on a machine with Fedora too.
    handle them in `serve_client` (`serving.rs`), and add a test in
    `serving/tests.rs`, which runs over the pipe and over the socket.
 2. Decide who may call it. Searches and status are open to whoever may connect
-   (every local user on Windows, the `compass` group on Linux); anything that
+   (every local user; on Linux an account outside the group `compass` gets what it could see
+   itself, so filter the answer by `Eyes`, `state/viewer.rs`); anything that
    changes state asks the platform first, as a rebuild does with `may_rebuild`
    (`client_is_administrator` on Windows, `SO_PEERCRED` on Linux). Never add
    file-content reads or command execution to this privileged surface.

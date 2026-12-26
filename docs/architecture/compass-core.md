@@ -2,7 +2,7 @@
 
 `crates/compass-core/src/lib.rs` only declares the modules and re-exports the
 public items. The data model (`Entry`, `SearchRequest`, `Response`, `Found`, `attribute`)
-is in `model.rs`, query validation and the path filter in `query.rs`, path
+is in `model.rs`, who may open a folder on Linux in `access.rs`, query validation and the path filter in `query.rs`, path
 identity and case folding in `path.rs`, names that are not Unicode in `native.rs`, the size, date and attribute filters in
 `filter.rs`, and the SQLite store in `store.rs` (the types and the small
 operations) with `store/load.rs` (reading entries into the index),
@@ -10,7 +10,7 @@ operations) with `store/load.rs` (reading entries into the index),
 save: entries, names, volumes and notes), `store/volume.rs` (export and import
 of a volume) and `store/rows.rs` (the statements the others share). The
 index is in `index.rs` (the tree, its maintenance and compaction),
-`index/search.rs` (the search and its candidate selection),
+`index/search.rs` (the search and its candidate selection), `index/sight.rs` (what one account may see),
 `index/crew.rs` (the helper threads a long search may take),
 `index/lists.rs` (the posting list of each key) and `index/files.rs` (the files
 known by ID), the compiled query in `matcher.rs`, the posting lists'
@@ -30,6 +30,7 @@ exists.
 | `created`, `modified` | `Option<i64>` Unix seconds; `None` when unknown. |
 | `is_dir` | Directory or not. |
 | `attributes` | Windows attribute bits (`attribute::HIDDEN`, `READONLY`, `SYSTEM`, `DIRECTORY`, `ARCHIVE`, `REPARSE_POINT`). |
+| `access` | Who may open the folder ([below](#what-an-account-may-see)); `Unknown` for a file, on Windows and when it was not read. Never sent nor stored. |
 
 *Unknown is not zero.* A filter such as `--size '>0'` never matches an entry
 whose size is `None`. This matters during an NTFS scan, where names are known
@@ -192,6 +193,7 @@ journal (see "Files known by ID" below).
 | `wide` | The few records with a value that does not fit a cell (a size of `u32::MAX - 1` bytes or more, that is from 2 bytes below 4 GiB; a time before 1970 or past the last inline second of 2106), keyed by slot: the record's three values in full (24 bytes), of which only the wide cells' are read. On a 1.35-million-record development machine, 14 entries, all for sizes. An entry exists exactly for a live slot with a wide cell, so a record without one is read with no lookup. Two reserved values rather than a node flag (as `odd_names` uses) keep the decoding within the slot. A cell that says wide with no entry reads as unknown; a debug assertion catches it in debug builds. |
 | `signatures: Vec<u32>` | One per slot: the length of the name's folded stem (6 bits) and which of 26 character classes occur in it. A fuzzy search rejects most records on these four bytes without reading their names (see Search below). |
 | `odd_names` | The few record names that differ from their last path component, such as a scan root `C:\` (named `C:\` by the walker). A node flag marks those records, so every other name is read without a map lookup. |
+| `limited` | The folders that not everybody may open, or of which that is not known, by slot, with their `Access`. Only under the rule `Exact`. An ordered map: a view visits them all, and in the order of the slots that took 1.7 ms for 100,000 of them, against 2.4 ms in a hash map's. |
 | `children: HashTable<u32>` | Finds a node from its parent and folded name, so a path resolves with one hash lookup per component (hashbrown's `HashTable`, a 4-byte bucket per node). |
 | `trigrams: PostingLists` | The posting list of each key (below). The keys: every distinct 3-character window of each folded name, packed into a `u64` (21 bits per character), mapped to the slots containing it; and, under keys with bit 63 set (`query::name_keys`), the first and the last character of each folded name and whether its extension is an application's (`.exe`, `.lnk`, `.appref-ms`, the name alone, directories included). |
 | `parent_cache` | The parent text and node of the last insertion. Scans insert directory by directory, so most insertions resolve only their last component. |
@@ -421,6 +423,36 @@ by ID, the records below it cannot be reached by any path, so they are dropped
 at once (`move_node`, `has_path`). A move that would put a directory below
 itself is treated the same way: the directory becomes known only by its ID
 again (`unplace`), and where it is has to be asked of the file system.
+
+### What an account may see
+
+On Linux an account that is neither root nor in the group `compass` is shown a name only if it
+could list the folder the name is in (issue #226,
+[the decision](decisions.md#who-sees-what-on-linux)). That needs read and search permission on that
+folder, and search permission on each one above it.
+
+- **`Access`** (`access.rs`) is what the kernel asks of a folder: owner, group, mode and
+  the POSIX ACL, whose bytes it parses. `Everyone` stands for a folder open to all three classes with no ACL,
+  which is nearly every folder. `Access::reach(account)` follows the kernel's order:
+  the owner, a named user, the groups, the others. The first class that matches decides, so 0705
+  shuts out the group. The mask limits named users and groups, and when the mode's group bits, which
+  are the mask, are all zero, the kernel does not look at the ACL at all. A test compares it with what the kernel answers
+  (`as_root_reach_is_what_the_kernel_answers`).
+- **What is not known is hidden**: a folder that was not read (`Unknown`), one with an ACL that
+  cannot be parsed or has more than 64 entries, and a path component without a record.
+- **`SearchIndex::sight(account, ways)`** makes a view of the index for one request: a byte per node, filled
+  in one pass over `limited`. A `Way` tells of each root whether every folder above it can be passed, and the last one listed; the caller
+  reads that, since those folders may be in no index.
+- **`find_for(request, sight)`** is `find` for that account. `verify` asks `shows` last, once the name
+  matched, so limits, ranking, `also` and the early stops only ever count what may be shown. `shows` climbs from the
+  entry's folder to the innermost root and stops there: what an outer unit read of the folders above can be older than the way.
+  A root's own row is decided by its way alone. A record that is no folder is not passed: below a root that is
+  a link nothing is shown, since what leads to its target was not asked.
+- **`count_under`** takes a sight too, and **`shows_path`** answers for a path that a condition names, also when it is in no
+  index any more (its folder then decides).
+
+A search without a sight costs what it did, and one with it up to a third more, less when much is
+hidden ([measured](../BENCHMARKS.md#what-an-account-may-see-on-linux-2026-12-26)).
 
 ### Search
 

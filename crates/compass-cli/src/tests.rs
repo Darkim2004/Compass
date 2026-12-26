@@ -50,6 +50,7 @@ fn status_prints_the_documented_fields_at_the_top_level() {
             state: compass_service::VolumeState::Ready,
             ..Default::default()
         }],
+        limited: true,
     };
     let printed: serde_json::Value =
         serde_json::from_str(&status_output(Reply::Status(status), None).unwrap()).unwrap();
@@ -70,6 +71,7 @@ fn status_prints_the_documented_fields_at_the_top_level() {
         "conditions",
         "last_rescan_reason",
         "volumes",
+        "limited",
     ] {
         assert!(fields.contains(&field), "{field} in {fields:?}");
     }
@@ -105,6 +107,7 @@ fn a_newer_version_is_an_info_condition_that_keeps_the_status_complete() {
         conditions: Vec::new(),
         unopened: None,
         volumes: Vec::new(),
+        limited: false,
     };
     let note = || {
         Some(Condition::info(
@@ -363,6 +366,7 @@ fn a_path_that_is_not_unicode_is_exact_for_programs_and_readable_for_people() {
         modified: None,
         is_dir: false,
         attributes: 0,
+        access: Default::default(),
     }]);
     response.warnings = vec![format!("cannot scan {text}")];
     let written = |format| {
@@ -467,6 +471,7 @@ fn json_carries_the_conditions_and_text_and_exit_codes_are_unchanged() {
         modified: None,
         is_dir: false,
         attributes: 0,
+        access: Default::default(),
     };
     let response = Response {
         entries: vec![entry("C:\\w\\a.txt")],

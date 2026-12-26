@@ -1,8 +1,11 @@
 use super::*;
+use crate::linux::stream::TimedSocket;
 use crate::linux::test_support::TestAddress;
 use crate::state::State;
 use crate::test_support::{entry, TestServer};
+use crate::units::Unit;
 use crate::{Reply, Request};
+use compass_core::{Entry, SearchRequest};
 use std::io::Read;
 use std::sync::{mpsc, Barrier, RwLock};
 use std::time::Instant;
@@ -138,7 +141,7 @@ fn answer_within(client: UnixStream, patience: Duration) -> Result<()> {
         .collect();
     let (scan_tx, _scan_rx) = mpsc::channel();
     let shared = Arc::new(RwLock::new(State::new(entries)));
-    answer(client, shared, scan_tx, Access::Owner, patience)
+    answer(client, None, shared, scan_tx, Access::Owner, patience)
 }
 
 fn assert_dropped_in_time(outcome: Result<()>, started: Instant) {
@@ -173,7 +176,97 @@ fn root_may_rebuild_and_the_hosts_own_account_only_in_the_foreground() {
     assert!(may_rebuild(0, Access::Owner, HOST));
     assert!(may_rebuild(HOST, Access::Owner, HOST));
     assert!(!may_rebuild(1001, Access::Owner, HOST));
-    assert!(may_rebuild(0, Access::Group, HOST));
-    assert!(!may_rebuild(HOST, Access::Group, HOST));
-    assert!(!may_rebuild(1001, Access::Group, HOST));
+    assert!(may_rebuild(0, Access::Everyone, HOST));
+    assert!(!may_rebuild(HOST, Access::Everyone, HOST));
+    assert!(!may_rebuild(1001, Access::Everyone, HOST));
+}
+
+#[test]
+fn every_account_may_open_the_services_socket() {
+    let address = TestAddress::new();
+    let _listener = Listener::claim(&address.path(), Access::Everyone).unwrap();
+    assert_eq!(mode(&address.path()), 0o666);
+}
+
+#[test]
+fn root_and_the_group_of_the_service_see_every_name() {
+    const GROUP: u32 = 990;
+    let account = |user, groups: &[u32]| Account {
+        user,
+        groups: groups.to_vec(),
+    };
+    assert!(sees_all(&account(0, &[0]), GROUP));
+    assert!(sees_all(&account(1000, &[1000, GROUP]), GROUP));
+    assert!(!sees_all(&account(1000, &[1000, 27]), GROUP));
+}
+
+#[test]
+fn a_full_room_turns_guests_away_until_one_leaves() {
+    let room = Room::default();
+    let mut places: Vec<Place> = (0..MOST_GUESTS).map(|_| room.place().unwrap()).collect();
+    assert!(room.place().is_none() && room.place().is_none());
+    places.pop();
+    let place = room.place();
+    assert!(place.is_some() && room.place().is_none());
+    drop((place, places));
+    assert_eq!(room.0.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_guest_is_answered_with_what_it_could_open_and_leaves_its_place() {
+    let folder = |path: &str, mode| Entry {
+        is_dir: true,
+        name: path.rsplit('/').next().unwrap().into(),
+        access: compass_core::Access::of_folder(1002, 1002, mode, None),
+        ..entry(path)
+    };
+    let entries = vec![
+        folder("/", 0o755),
+        folder("/closed", 0o700),
+        entry("/closed/report.txt"),
+        folder("/open", 0o755),
+        entry("/open/report.txt"),
+    ];
+    let mut state = State::new(entries);
+    state.set_units(vec![Unit {
+        key: "/".into(),
+        volume: "/".into(),
+        roots: vec!["/".into()],
+    }]);
+    let shared = Arc::new(RwLock::new(state));
+    let room = Room::default();
+    let guest = Guest {
+        account: Account {
+            user: 54_321,
+            groups: vec![54_321],
+        },
+        _place: room.place().unwrap(),
+    };
+    let (host, client) = UnixStream::pair().unwrap();
+    let (scan_tx, _scan_rx) = mpsc::channel();
+    let patience = Duration::from_secs(5);
+    let served = thread::spawn(move || {
+        answer(
+            host,
+            Some(guest),
+            shared,
+            scan_tx,
+            Access::Everyone,
+            patience,
+        )
+    });
+    let request = Request::Search(Box::new(SearchRequest {
+        query: Some("report".into()),
+        ..SearchRequest::default()
+    }));
+    let limit = Limit::total(patience);
+    let mut client = TimedSocket::new(client, limit);
+    let Reply::Search(found) = crate::exchange::converse(&mut client, &request, limit).unwrap()
+    else {
+        panic!("expected results");
+    };
+    let paths: Vec<&str> = found.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["/open/report.txt"]);
+    served.join().unwrap().unwrap();
+    assert_eq!(room.0.load(Ordering::SeqCst), 0);
 }
