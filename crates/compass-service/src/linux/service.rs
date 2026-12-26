@@ -14,9 +14,10 @@ const READINESS_SOCKET: &str = "NOTIFY_SOCKET";
 
 pub(crate) fn run_service() -> Result<()> {
     ensure!(
-        geteuid().is_root(),
-        "the Compass service runs as root and is started by systemd: `sudo systemctl start \
-         compass`. To index your own files instead: `compass-service --foreground`"
+        !geteuid().is_root() && std::env::var_os(READINESS_SOCKET).is_some(),
+        "the Compass service is started by systemd, with the unit that comes with this version and \
+         not as root: `sudo systemctl start compass`. To index your own files instead: \
+         `compass-service --foreground`"
     );
     run_until_signalled(false, &|progress| {
         if matches!(progress, HostProgress::Running) {
@@ -45,7 +46,7 @@ pub(crate) fn manage_service(_: ServiceCommand) -> Result<Vec<String>> {
 
 pub(crate) fn protect_data_directory(path: &Path) -> Result<()> {
     set_permissions(path, Permissions::from_mode(0o700))
-        .with_context(|| format!("let only root read {}", path.display()))
+        .with_context(|| format!("let only its owner read {}", path.display()))
 }
 
 #[cfg(test)]

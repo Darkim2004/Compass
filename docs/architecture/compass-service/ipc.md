@@ -128,8 +128,8 @@ which ends a wait for a client so the loop sees the flag.
 
 **`linux/endpoint.rs`** decides where the socket is.
 
-- The service's is `/run/compass/compass.sock`. Its folder is root's and open
-  to everyone (0755): in a folder an outsider cannot enter, a service that is
+- The service's is `/run/compass/compass.sock`. Its folder, which systemd makes and
+  gives to the service's account, is open to everyone (0755): in a folder an outsider cannot enter, a service that is
   not running would look like one that refuses.
 - A foreground host's is `$XDG_RUNTIME_DIR/compass.sock`, only if that folder
   belongs to the effective user. `su` keeps the caller's variable: without the
@@ -137,7 +137,9 @@ which ends a wait for a client so the loop sees the flag.
   never reach the service, and a host started as root would leave a lock file
   of root's there, which stops the user's own host.
 - `COMPASS_SOCKET`, an absolute path, replaces both for a foreground host and
-  for clients. The service ignores it.
+  for clients. The service ignores it. A client that means the service has to name it
+  by exactly the path above: by another, such as `/var/run/compass/compass.sock`, it
+  takes it for a foreground host's, and refuses it.
 - With no usable folder and no override the host stops and says to set
   `COMPASS_SOCKET`. There is no fallback in `/tmp`, where another account could
   take the name first.
@@ -156,9 +158,12 @@ which ends a wait for a client so the loop sees the flag.
   running". `EACCES` on the service's socket is explained: only root and the
   members of the `compass` group may search, and how to add an account.
 - `verify_server` reads the account of the process that listens (`SO_PEERCRED`)
-  before the request is sent, and accepts root, or the user's own account
-  anywhere but on the service's socket. The file's owner is not asked: it says
-  who made the file, not who listens.
+  before the request is sent, and accepts root, or the one account that a host there
+  should have (`host_of`): on the service's socket the owner of its folder, elsewhere the
+  user's own. `/run` is root's, so only root can have given `/run/compass` to an account;
+  asking for `_compass` by name would put a name service in the way of every search, and
+  fail with a unit that was given another `User=`. The socket file's owner is not asked: it
+  says who made the file, not who listens.
 
 **`linux/stream.rs`**: `TimedSocket` asks its `Limit` what is left before each
 read and write and sets that as the socket's timeout, so many small reads
@@ -179,7 +184,7 @@ for sending, which the server sets apart.
      refused, which means nobody listens. Anything else is refused and left
      alone, so a mistyped `COMPASS_SOCKET` deletes neither a file nor the live
      socket of another program.
-  3. It binds, sets the owner and the mode, and only then listens. Until it
+  3. It binds, sets the mode, and only then listens. Until it
      listens every connection is refused, so there is no moment at which the
      mode the umask gave the file matters (`UnixListener::bind` listens at
      once).
@@ -197,12 +202,12 @@ for sending, which the server sets apart.
 - The lock lives as long as the `Listener`, which the host drops after the
   scanner has ended, so it covers the store during a slow stop as well.
 - `Access` is who may connect, which the kernel decides by the socket's mode:
-  0600 for a foreground host, 0660 with owner root and group `compass` for the
-  service. `open` fails when the group does not exist, rather than serving
-  nobody but root in silence. The server does not check the caller again: a
+  0600 for a foreground host, 0660 for the service. The socket belongs to the account
+  and the group of the process, `_compass` and `compass`, which the unit sets, so the
+  server looks up neither. It does not check the caller again: a
   second rule would have to be kept equal to the first.
-- `may_rebuild` admits root and the host's own account: on the service that is
-  root alone, in the foreground also the user who started it. (Compass's own
+- `may_rebuild` admits root, and in the foreground also the user who started the host.
+  The service's own account may not. (Compass's own
   client, run as root, never asks another user's host: it refuses it as untrusted.)
 - A client has 30 s in all to send its request and 30 s without progress while
   it takes the reply, so one that is suspended does not hold a thread and a

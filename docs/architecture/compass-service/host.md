@@ -49,32 +49,48 @@ process start to process exit.
 
 ### The service on Linux
 
-`linux/service.rs` and `packaging/linux/compass.service` (issue #220). The unit
-starts `compass-service` without arguments, which runs the same host as root, with
-`foreground` false.
+`linux/service.rs`, and `compass.service` and `compass.sysusers` in `packaging/linux`
+(issues #220 and #269). The unit starts `compass-service` without arguments, which runs
+the same host under an account of its own, `_compass`, with `foreground` false.
 
 - **`Type=notify`**: `HostProgress::Running` sends `READY=1` to `NOTIFY_SOCKET`,
   one datagram, so `systemctl start` fails when the configuration is wrong or the
   socket is taken. The error is also printed, for the journal; the exit code is 1.
-  A missing `compass` group fails sooner, in systemd itself (`216/GROUP`).
+  A missing account or group fails sooner, in systemd itself (`217/USER`,
+  `216/GROUP`), so Compass never looks either of them up (issue #275).
+- **The account** is made by the `sysusers` file, with the group. Its name has the
+  underscore that marks a system's account, so that it is never a person's, whose groups
+  the service would then have. Not `DynamicUser`: it brings `PrivateTmp`, which replaces
+  `/tmp` and `/var/tmp`, and their files would be missing from the index. systemd gives
+  the account `/var/lib/compass`, with all that is in it when the folder belongs to
+  another one, as after a version that ran as root, and `/run/compass`.
+- **It does not start as root, nor without systemd**: files of root's in
+  `/var/lib/compass` could not be written by the service afterwards.
+- **`/etc/compass` is root's**, and the guide has it made by hand:
+  `ConfigurationDirectory` gives the folder that it creates to the account.
 - **Two capabilities**: `CAP_DAC_READ_SEARCH`, to list every folder, and
-  `CAP_SYS_ADMIN`, to [follow a whole disk](fanotify.md). The second could mount a
+  `CAP_SYS_ADMIN`, to [follow a whole disk](fanotify.md), given by
+  `AmbientCapabilities`, since the account has none. The second could mount a
   disk again to write to it, but `@system-service` has no system call that mounts;
   the three that fanotify needs are added to it.
 - **What the unit protects from is a mistake, not a break-in.** The disks mounted at
-  its start are read-only to it but for its own folders, and it has no network. But
-  it is root, and someone who ran code of their own inside it could still ask systemd,
-  over its socket, to start a program with every right, or open files that root may
-  write by their handles, through the writable folder it has on the same disk.
-  Closing both would take an account of its own.
+  its start are read-only to it but for its own folders, and the unit gives it no
+  network sockets. As root it could still have systemd start a program with every right,
+  and open root's files for writing by their handles, through the writable folder it has
+  on the same disk. The account is refused both (tried on Ubuntu 24.04 inside the unit's
+  confinement). But `CAP_SYS_ADMIN` still leads to root's files for someone who runs code
+  of their own inside it: fanotify can hand out writable descriptors of the files that
+  others open, text can be typed into another's terminal, and XFS and btrfs have calls of
+  their own that ask for nothing else (issue #284). And it reads every file, whatever it
+  holds.
 - **Beyond the disks:** `ProtectSystem=strict` leaves out `/dev`, `/proc` and `/sys`,
-  which root may write without any capability, a raw disk or the program that the
-  kernel starts at a crash (`core_pattern`) included: `DevicePolicy=closed`,
-  `ProtectKernelTunables` and `ProtectControlGroups` close them. `PrivateDevices`,
+  a raw disk and the program that the kernel starts at a crash (`core_pattern`) included.
+  The account may write little there, and `DevicePolicy=closed`,
+  `ProtectKernelTunables` and `ProtectControlGroups` close it. `PrivateDevices`,
   `PrivateTmp` and `ProtectKernelModules` are left out on purpose, since
   they replace folders, which would then be missing from the index.
 - **`Group=compass`** is who may connect ([IPC](ipc.md)); the files it writes stay
-  root's alone (`UMask=0077`, and 0700 on `/var/lib/compass`, which the host sets
+  its own alone (`UMask=0077`, and 0700 on `/var/lib/compass`, which the host sets
   too).
 - Starting, stopping and removing it is `systemctl`'s, so `manage_service` refuses.
   `ExecStart` has no path: systemd finds the program in `/usr/local/bin`, where the

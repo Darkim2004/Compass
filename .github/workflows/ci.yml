@@ -146,7 +146,7 @@ jobs:
       - name: Tests that need root
         if: needs.changes.outputs.smoke == 'true'
         run: |
-          sudo apt-get install -yq --no-install-recommends btrfs-progs fscrypt >/dev/null
+          sudo apt-get install -yq --no-install-recommends btrfs-progs fscrypt xfsprogs >/dev/null
           truncate -s 1G "$RUNNER_TEMP/btrfs.img"
           mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
           sudo mkdir /btrfs

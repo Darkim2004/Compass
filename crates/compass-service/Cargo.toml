@@ -44,17 +44,13 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 # What std lacks for the Unix socket (a mode set before listening, the peer's
-# account, a group by its name), without unsafe code; ctrlc already builds it.
+# account), without unsafe code; ctrlc already builds it.
 [target.'cfg(target_os = "linux")'.dependencies]
 # systemd stops a service with SIGTERM.
 ctrlc = { version = "3", features = ["termination"] }
 nix = { version = "0.31", features = ["fanotify", "socket", "user"] }
 # Its safe inotify and `poll`; notify's own inotify source loses changes in new folders.
-rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event"] }
-
-# setfsuid, to try the socket's permissions as another account.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-nix = { version = "0.31", features = ["fs"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event", "thread"] }
 
 [features]
 ts = ["dep:ts-rs"]

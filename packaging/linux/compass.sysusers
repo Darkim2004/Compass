@@ -1,0 +1,3 @@
+# The members of the group may search; the service runs as the account.
+g compass -
+u _compass -:compass "Compass file index"

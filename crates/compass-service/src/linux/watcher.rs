@@ -4,9 +4,9 @@ use super::inotify::{Tree, WatchLimits};
 use crate::log;
 use crate::watch::{Changed, Report};
 use anyhow::Result;
-use nix::unistd::geteuid;
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
+use rustix::thread::{capabilities, CapabilitySet};
 use std::io::{PipeReader, PipeWriter};
 use std::os::fd::BorrowedFd;
 use std::path::Path;
@@ -80,8 +80,8 @@ impl TreeWatcher {
         let mark = match Mark::on_disk_of(root) {
             Ok(mark) => Arc::new(mark),
             Err(why) => {
-                // Without root it is refused to everyone, and nothing is wrong.
-                if geteuid().is_root() {
+                // Without it the mark is refused to everyone, and nothing is wrong.
+                if may_ask_for_marks() {
                     log::info(&format!(
                         "{} is followed folder by folder: {why:#}",
                         root.display()
@@ -118,6 +118,10 @@ impl TreeWatcher {
         // A reader that panicked has closed its watches too.
         let _ = self.reader.join();
     }
+}
+
+fn may_ask_for_marks() -> bool {
+    capabilities(None).is_ok_and(|held| held.effective.contains(CapabilitySet::SYS_ADMIN))
 }
 
 fn follow(

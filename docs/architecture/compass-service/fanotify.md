@@ -1,13 +1,14 @@
 # `compass-service`: following a whole disk on Linux
 
-`linux/fanotify.rs`, `linux/watcher.rs` and `linux/btrfs.rs` (issues #220 and #221). As
-root on ext2, ext3, ext4, XFS or [btrfs](#btrfs), one fanotify mark follows a whole file
+`linux/fanotify.rs`, `linux/watcher.rs` and `linux/btrfs.rs` (issues #220 and #221). In the
+service, or a host started as root, on ext2, ext3, ext4, XFS or [btrfs](#btrfs), one fanotify mark follows a whole file
 system, whatever it holds.
 Everywhere else the source of the changes is
 [one inotify watch per folder](inotify.md).
 
 `TreeWatcher::arm` tries the mark first and falls back to inotify, with a line in
-the log that says why (only as root: to anyone else the kernel always refuses it).
+the log that says why (only with `CAP_SYS_ADMIN`: to anyone else the kernel always
+refuses it).
 Both are a `Source`: something to wait on, and `take_batch`, which reads once and
 tells what changed. `watcher.rs` has the rest: a thread per root, `compass-watch`,
 that waits for events or for the end of the watch.
@@ -127,7 +128,7 @@ Nothing repairs these until the next change in the same place, or the next start
 - A write through a memory map or `libaio` is told only when the file is closed.
 
 And two that cost time. A path that cannot be read for another reason than denied
-access keeps the 15-minute walk of its unit, as everywhere. Root with
+access keeps the 15-minute walk of its unit, as everywhere. A host with
 `CAP_SYS_ADMIN` but without `CAP_DAC_READ_SEARCH`, which a container can have and the
 unit has not, may mark a disk but open no handle: each change then ends the watch and
 has the disk walked.

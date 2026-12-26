@@ -294,21 +294,36 @@ limit.
 ## Linux: as a service
 
 The service starts with the computer, indexes all its disks, and answers the
-accounts you allow. It needs a distribution with systemd. In the folder where you
-built Compass:
+accounts you allow. It needs a distribution with systemd.
+
+If `getent group compass` or `getent passwd _compass` prints a line before the first
+installation, another program uses that name: do not go on, or the members of that group
+will see every indexed name.
+
+In the folder where you built Compass:
 
 ```bash
 sudo install -m 755 target/release/compass target/release/compass-service /usr/local/bin/
 sudo install -m 644 packaging/linux/compass.service /etc/systemd/system/
-sudo groupadd --system compass
+sudo install -D -m 644 packaging/linux/compass.sysusers /etc/sysusers.d/compass.conf
+sudo systemd-sysusers compass.conf
 sudo usermod -aG compass "$USER"
 sudo systemctl daemon-reload
 sudo systemctl enable --now compass
 ```
 
-Sign out and back in, so that your session is in the new group, then run
-`compass report`. To update Compass, build it, repeat the first two commands and
-`daemon-reload`, then `sudo systemctl restart compass`.
+`systemd-sysusers` makes the group `compass`, whose members may search, and `_compass`,
+the account under which the service runs. Sign out and back in, so that your session is in
+the new group, then run `compass report`.
+
+To update Compass, build it and repeat the first four commands, then:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart compass
+```
+
+This is also how to pass from a version that ran as root: its folder is taken over.
 
 **Who can search it.** root and the members of the `compass` group. A member finds
 the name, size and dates of every file indexed, also in folders they cannot open,
@@ -322,7 +337,9 @@ seconds. A disk pulled out without being unmounted leaves the results too, once 
 that its device is gone
 ([limits](architecture/compass-service/mounts.md#what-is-mounted-and-unmounted-while-it-runs)).
 Not indexed unless you list them: USB disks and sticks, SD cards, network
-shares, and images such as snaps. Left out are `/var/cache`, the copies in
+shares, and images such as snaps. A share, or a folder that a user
+mounted through FUSE, is read with the rights that it gives to `_compass`, which can be
+fewer than root's. Left out are `/var/cache`, the copies in
 `/timeshift`, and the cache and trash of each account. The cache of an account made
 while the service runs is left out from its next start.
 
@@ -336,8 +353,8 @@ tell snapshots apart: give it their folder as an exclusion.
 A folder mounted in two places, as with `mount --bind`, is found in one: where
 more of its disk is shown. To choose another place, list `roots`.
 
-To choose, write `/etc/compass/config.json` and run
-`sudo systemctl restart compass`. It has the same form as above: `exclusions` are
+To choose, make the folder with `sudo install -d /etc/compass`, write
+`/etc/compass/config.json` in it and run `sudo systemctl restart compass`. It has the same form as above: `exclusions` are
 added to what is left out, and `roots` takes the place of the disks and of
 everything left out with them.
 
@@ -351,14 +368,15 @@ writable layers of containers in `/var/lib/containerd`, and the rest, such as vo
 `/var/lib/docker`, where an older one keeps everything by default.
 
 **If it does not work.** `systemctl status compass` says why it did not start;
-`status=216/GROUP` means that the `compass` group does not exist. The log is
-`/var/lib/compass/logs/service.log`, which only root can read. While a host you
+`status=217/USER` or `216/GROUP` means that the account `_compass` or the group
+`compass` does not exist: `sudo systemd-sysusers compass.conf` makes them. The log is
+`/var/lib/compass/logs/service.log`: read it with `sudo`. While a host you
 started in a terminal runs, `compass` asks that one, not the service.
 
 **How changes are followed.** Disks with ext4, XFS or btrfs are followed whole, with no
 limit on folders and no scan every 15 minutes. Other disks are watched folder by
 folder, as [above](#linux-from-source-in-the-foreground), with the same limit, which
-counts for root here: you may have to raise it. The known limits above hold too.
+counts for `_compass` here, apart from yours: you may have to raise it. The known limits above hold too.
 
 On a disk followed whole, these are noticed only at the next start or after
 `sudo compass index rebuild`:
@@ -384,8 +402,10 @@ seconds of locking it. The folder itself is always found.
 
 ```bash
 sudo systemctl disable --now compass
-sudo rm -r /etc/systemd/system/compass.service /usr/local/bin/compass /usr/local/bin/compass-service
-sudo rm -r /var/lib/compass /etc/compass
+sudo rm /etc/systemd/system/compass.service /etc/sysusers.d/compass.conf
+sudo rm /usr/local/bin/compass /usr/local/bin/compass-service
+sudo rm -rf /var/lib/compass /etc/compass
 sudo systemctl daemon-reload
+sudo userdel _compass
 sudo groupdel compass
 ```

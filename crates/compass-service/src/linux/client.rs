@@ -8,6 +8,7 @@ use nix::sys::socket::{self, AddressFamily, SockFlag, SockType, UnixAddr};
 use nix::unistd::geteuid;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -85,23 +86,33 @@ fn explained(endpoint: &Endpoint, error: io::Error, limit: Limit) -> anyhow::Err
 
 fn verify_server(endpoint: &Endpoint, socket: &UnixStream) -> Result<()> {
     let server = peer(socket).context("read the account of the Compass service's socket")?;
-    if !is_trusted(endpoint.is_service, server, geteuid().as_raw()) {
+    if !is_trusted(server, host_of(endpoint)?) {
         bail!(
-            "refusing to use {}: it is served by the account with uid {server}, not by root{}, so \
-             it may not be the Compass service",
+            "refusing to use {}: it is served by the account with uid {server}, not by root or {}, \
+             so it may not be the Compass service",
             endpoint.path.display(),
             if endpoint.is_service {
-                ""
+                "the account that owns its folder"
             } else {
-                " or this account"
+                "this account"
             }
         );
     }
     Ok(())
 }
 
-fn is_trusted(is_service: bool, server: u32, user: u32) -> bool {
-    server == 0 || (!is_service && server == user)
+// Only root can have given the service's folder to an account.
+fn host_of(endpoint: &Endpoint) -> Result<u32> {
+    match endpoint.path.parent().filter(|_| endpoint.is_service) {
+        None => Ok(geteuid().as_raw()),
+        Some(folder) => Ok(std::fs::metadata(folder)
+            .with_context(|| format!("read who owns {}", folder.display()))?
+            .uid()),
+    }
+}
+
+fn is_trusted(server: u32, host: u32) -> bool {
+    server == 0 || server == host
 }
 
 #[cfg(test)]

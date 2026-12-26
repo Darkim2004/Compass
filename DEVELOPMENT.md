@@ -66,7 +66,7 @@ crates/
 ui/                     the launcher's page (Vite, React, TypeScript, Tailwind)
   scripts/              page checks (check-search.ts, check-settings.ts, check-index.ts, check-icons.ts, check-artwork.ts), the icon
                         generators, and window/ (start, check and measure scripts for the real window, §4)
-packaging/linux/        the systemd unit of the Linux service
+packaging/linux/        the systemd unit of the Linux service, and its account and group
 scripts/
   dev-env.ps1           select the optional workspace-local toolchain
   smoke-test.ps1        end-to-end test of a foreground host through the real CLI
@@ -657,7 +657,6 @@ of hard-coding UTC values.
 | `cargo test -p compass-service live_resume -- --ignored --nocapture` | An **elevated** terminal; enumerates the whole volume of `%TEMP%` (NTFS) | The restart path against the real journal (`live_resume_replays_what_changed_while_nothing_was_running`): a scan is saved, files change while nothing runs, and a second run resumes from the store and replays the journal. The index must then equal the disk, and a third run must start from the end of the replay. |
 | `cargo test -p compass-service live_a_failed_journal -- --ignored --nocapture` | An **elevated** terminal; enumerates the whole volume of `%TEMP%` (NTFS); a free drive letter | One poll reads the `%TEMP%` volume's journal and then fails on a volume that does not exist (`live_a_failed_journal_keeps_what_the_others_committed`): the store, reopened, must hold the first volume's new file, names and position, and only the missing volume must be due. |
 | `cargo test -p compass-service watch_churn -- --ignored --nocapture` | Nothing special; runs `COMPASS_WATCH_CHURN_SECS` (default 20) | Twelve threads arm a watch, write in its folder, drop the watch and remove the folder, over and over, and fail if one makes no progress for `COMPASS_WATCH_CHURN_STUCK_SECS` (default 30). notify before 8.2.2 could deadlock there (issue #108). |
-| `cargo test -p compass-service --lib as_root_only_the_group_is_admitted -- --ignored` | Linux, root: a throwaway container (§7) | The service's socket refuses an account outside its group, with the message that says how to join, and admits one with the group. It creates no account. |
 | `cargo test -p compass-service --release live_memory_breakdown -- --ignored --nocapture --test-threads=1` | An **elevated** terminal; reads a whole volume (`COMPASS_MEASURE_VOLUME`, default `C:\`) | Exact live heap after each step of the NTFS full-scan pipeline (the early index of enumerated names, the index the metadata walk builds, the names adopted from the early one, the open store), and where the index memory goes, file-ID tables included, then the index's census. |
 | `cargo test -p compass-service --release scan_pipeline_memory_peak -- --ignored --nocapture --test-threads=1` | No elevation; walks a tree twice (`COMPASS_MEASURE_ROOT`, default `C:\Windows`) | Peak heap of a full scan after enumeration, and the final index breakdown, on real paths. |
 | `cargo test -p compass-ui -- --ignored --exact update::tests::the_release_feed_verifies_against_the_built_in_key` | A setup built with `-UpdaterArtifacts` and its feed: `COMPASS_RELEASE_SETUP` and `COMPASS_RELEASE_FEED` | The feed's signature verifies the setup against the public key in `tauri.conf.json`, is bound to the workspace's version, and the feed names the release's download URL. The `Release` workflow runs it before publishing. |
@@ -1000,28 +999,25 @@ a second host beside the first, set `COMPASS_SOCKET` to the same absolute path
 for the host and the CLI; a second host also needs a `COMPASS_DATA_DIR` of its
 own ([IPC](docs/architecture/compass-service/ipc.md#linux-the-unix-socket)).
 
-Who the service's socket admits can only be tested as root
-(`as_root_only_the_group_is_admitted`, [ignored tests](#ignored-manual-tests)).
-Run it in a throwaway container rather than with `sudo`, from a target folder
-the container can read:
+The `as_root_` tests follow a disk with fanotify. Run them in a throwaway container
+rather than with `sudo`, from a target folder the container can read. It needs
+`--privileged` and a temporary folder on ext4, XFS or btrfs: mount an image in the container
+and set `TMPDIR` to it.
 
 ```bash
 cargo test -p compass-service --lib --no-run      # prints the binary's path
-docker run --rm --network none -v <its folder>:/box:ro ubuntu:24.04 \
-  /box/<binary> --ignored as_root_only_the_group_is_admitted
+/box/<binary> --ignored as_root --test-threads=1  # in the container
 ```
 
-The other `as_root_` tests follow a disk with fanotify, so they also need
-`--privileged` and a temporary folder on ext4, XFS or btrfs: mount an image in the container
-and set `TMPDIR` to it. CI runs them on ext4 and on a mounted btrfs subvolume. Run them with `--test-threads=1`: each follows the whole disk, so
+CI runs them on ext4 and on a mounted btrfs subvolume. Run them with `--test-threads=1`: each follows the whole disk, so
 one that writes a lot fills the queues of the others, which then report lost changes.
 
 `scripts/service-test.sh --disposable [folder of the binaries]` installs the
-service with its unit, makes two accounts and mounts a small disk, checks it all
-through the CLI and removes it. It changes the computer it runs on, so it refuses
+service with its unit and its account, makes two more accounts and mounts small disks,
+checks it all through the CLI and removes it. It changes the computer it runs on, so it refuses
 without `--disposable`, and where Compass is installed. CI runs it on its runner.
 Elsewhere use a container that starts systemd (`--privileged --cgroupns private`),
-with `dmsetup`, `e2fsprogs`, `btrfs-progs` and `fscrypt` in it, on a kernel with fscrypt (WSL's has none). Run `mount --make-rshared /` before systemd:
+with `dmsetup`, `e2fsprogs`, `xfsprogs`, `btrfs-progs` and `fscrypt` in it, on a kernel with fscrypt (WSL's has none). Run `mount --make-rshared /` before systemd:
 in a container the service would not see disks mounted later otherwise.
 
 ## 8. Checklists for common changes

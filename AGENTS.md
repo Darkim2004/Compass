@@ -130,7 +130,7 @@ what a save keeps, read the decisions on [volumes and drives](docs/architecture/
 - [Watched roots](docs/architecture/decisions.md#watched-roots): what a watch lost, or its end, stays in the root's
   record in `WatchSet`, which outlives the watch. Only a walk made while one watch
   stayed whole and quiet, from before the walk until the scan is published, settles it.
-- [Whole disks on Linux](docs/architecture/decisions.md#whole-disks-on-linux): as root, one fanotify mark follows an
+- [Whole disks on Linux](docs/architecture/decisions.md#whole-disks-on-linux): in the service, one fanotify mark follows an
   ext4, XFS or btrfs file system, no others, since a file handle that another one calls
   stale would lose a change in silence. Such a disk has no periodic walk to repair it: an
   overflow has it walked, a mark that went with its disk ends the watch, and an event that
@@ -236,11 +236,12 @@ one, and the results stay exact.
   share is written once (`exchange.rs`, `serving.rs`).
 - On Linux ([the Unix socket](docs/architecture/compass-service/ipc.md#linux-the-unix-socket))
   the kernel decides who connects, by the socket's mode: 0600 for a foreground
-  host, `root:compass` 0660 for the service, set before it listens. A member of
+  host, `_compass:compass` 0660 for the service, set before it listens. A member of
   `compass`, and every program that runs as one, sees every indexed name
   without a password; `sudo` and `wheel` are not admitted as such (user
   decision 2026-12-24). Rebuild is for root, or a foreground host's own account.
   The client checks the account that listens before it sends anything.
+  The service runs as `_compass`, never as root ([what that closes](docs/architecture/compass-service/host.md#the-service-on-linux)).
 - One Linux host per socket: a lock on `<socket>.lock`, taken before the socket
   is touched and never deleted; only a socket nobody listens on is removed, and
   a host that stops leaves its own in place. Never fall back to `/tmp`.

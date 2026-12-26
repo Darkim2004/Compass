@@ -181,7 +181,7 @@ limit).
 ### Whole disks on Linux
 
 Whole disks on Linux ([fanotify](compass-service/fanotify.md),
-issues #220 and #221): as root, one mark follows an ext4, XFS or btrfs file system, no others,
+issues #220 and #221): in the service, one mark follows an ext4, XFS or btrfs file system, no others,
 since a file handle that another one calls stale would lose a change in silence.
 Such a disk has no 15-minute walk and no daily one either (user decision
 2026-12-25, issue #261), so what the mark misses stays missed: an
@@ -226,7 +226,8 @@ a mount that is not on a block device is never touched for it. User decisions 20
 and SD cards are not indexed unless listed; Linux 5.10 is the oldest kernel.
 A folder mounted on itself is part of the disk around it, since systemd does that
 to the service. The unit grants only what the code uses, and nothing that hides or
-replaces a folder.
+replaces a folder. The service runs as `_compass`, never as root (issue #269,
+[what that closes](compass-service/host.md#the-service-on-linux)).
 
 ## Installation
 

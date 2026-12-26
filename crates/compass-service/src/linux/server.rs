@@ -9,11 +9,11 @@ use crate::serving::{
 use crate::state::SharedState;
 use anyhow::{bail, Context, Result};
 use nix::sys::socket::{self, AddressFamily, Backlog, Shutdown, SockFlag, SockType, UnixAddr};
-use nix::unistd::{geteuid, Group};
+use nix::unistd::geteuid;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{chown, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,16 +21,15 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-const SERVICE_GROUP: &str = "compass";
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
     Owner,
-    Group(u32),
+    Group,
 }
 
 pub(crate) struct Listener {
     socket: UnixListener,
+    access: Access,
     _lock: File,
 }
 
@@ -39,8 +38,7 @@ impl Listener {
         if foreground {
             Self::claim(&foreground_socket()?, Access::Owner)
         } else {
-            let group = group_named(SERVICE_GROUP)?;
-            Self::claim(Path::new(SERVICE_SOCKET), Access::Group(group))
+            Self::claim(Path::new(SERVICE_SOCKET), Access::Group)
         }
     }
 
@@ -53,6 +51,7 @@ impl Listener {
             .with_context(|| format!("listen on {}", path.display()))?;
         Ok(Self {
             socket,
+            access,
             _lock: lock,
         })
     }
@@ -78,11 +77,11 @@ impl Listener {
                 listener_backoff(&mut failures);
                 continue;
             };
-            let (state, scan) = (Arc::clone(&shared), scan_tx.clone());
+            let (state, scan, access) = (Arc::clone(&shared), scan_tx.clone(), self.access);
             let spawned = thread::Builder::new()
                 .name("compass-client".into())
                 .spawn(move || {
-                    let _ = answer(client, state, scan, CLIENT_PATIENCE);
+                    let _ = answer(client, state, scan, access, CLIENT_PATIENCE);
                 });
             reports.report(
                 Operation::StartHandler,
@@ -98,17 +97,6 @@ impl Listener {
 
     pub(crate) fn wake(&self) {
         let _ = socket::shutdown(self.socket.as_raw_fd(), Shutdown::Both);
-    }
-}
-
-fn group_named(name: &str) -> Result<u32> {
-    let found = Group::from_name(name).with_context(|| format!("look up the group `{name}`"))?;
-    match found {
-        Some(group) => Ok(group.gid.as_raw()),
-        None => bail!(
-            "there is no group `{name}`, whose members may search; create it with \
-             `groupadd --system {name}`"
-        ),
     }
 }
 
@@ -163,10 +151,7 @@ fn listen_at(path: &Path, address: &UnixAddr, access: Access) -> io::Result<Unix
     socket::bind(socket.as_raw_fd(), address)?;
     let mode = match access {
         Access::Owner => 0o600,
-        Access::Group(group) => {
-            chown(path, Some(0), Some(group))?;
-            0o660
-        }
+        Access::Group => 0o660,
     };
     fs::set_permissions(path, Permissions::from_mode(mode))?;
     // Last: until then every connection is refused, whatever mode the umask gave the file.
@@ -178,17 +163,18 @@ fn answer(
     client: UnixStream,
     shared: SharedState,
     scan_tx: ScanSignal,
+    access: Access,
     patience: Duration,
 ) -> Result<()> {
     let mut stream = TimedSocket::new(client, Limit::total(patience));
     stream.send = Limit::Idle(patience);
     serve_client(stream, shared, scan_tx, |stream| {
-        Ok(may_rebuild(stream.peer()?, geteuid().as_raw()))
+        Ok(may_rebuild(stream.peer()?, access, geteuid().as_raw()))
     })
 }
 
-fn may_rebuild(client: u32, host: u32) -> bool {
-    client == 0 || client == host
+fn may_rebuild(client: u32, access: Access, host: u32) -> bool {
+    client == 0 || (access == Access::Owner && client == host)
 }
 
 #[cfg(test)]

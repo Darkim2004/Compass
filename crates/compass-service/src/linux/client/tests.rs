@@ -4,7 +4,9 @@ use crate::test_support::TestServer;
 use crate::{unreachable, Unreachable};
 use nix::sys::socket::{bind, listen, Backlog};
 use std::io::Read;
+use std::os::unix::net::UnixListener;
 use std::sync::mpsc;
+use std::thread;
 use std::time::Instant;
 
 const SHORT: Duration = Duration::from_millis(300);
@@ -66,25 +68,27 @@ fn a_client_does_not_go_on_from_a_host_that_runs_without_replying() {
 }
 
 #[test]
-fn a_service_run_by_another_account_than_root_is_sent_nothing() {
-    if geteuid().is_root() {
-        eprintln!("root may be the service");
+fn a_service_run_by_an_account_that_does_not_own_its_folder_is_sent_nothing() {
+    let folder = std::env::temp_dir();
+    if std::fs::metadata(&folder).unwrap().uid() == geteuid().as_raw() {
+        eprintln!("this account may be the service there");
         return;
     }
-    let address = TestAddress::new();
-    let (sender, received) = mpsc::channel();
-    address.serve_one(move |mut stream| {
+    let path = folder.join(format!("compass-refused-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&path).unwrap();
+    let request = thread::spawn(move || {
         let mut request = Vec::new();
-        let _ = stream.read_to_end(&mut request);
-        let _ = sender.send(request);
+        let _ = listener.accept().unwrap().0.read_to_end(&mut request);
+        request
     });
     let service = Endpoint {
-        path: address.path(),
+        path: path.clone(),
         is_service: true,
     };
     let error = ask(&[service], Limit::total(Duration::from_secs(2))).unwrap_err();
+    std::fs::remove_file(&path).unwrap();
     assert_eq!(unreachable(&error), Some(Unreachable::Refused));
-    assert!(received.recv().unwrap().is_empty());
+    assert!(request.join().unwrap().is_empty());
 }
 
 #[test]
@@ -145,12 +149,19 @@ fn an_account_outside_the_group_is_told_how_to_get_in() {
 }
 
 #[test]
-fn only_root_may_be_the_service_and_the_account_itself_a_host_of_its_own() {
-    const ME: u32 = 1000;
-    assert!(is_trusted(true, 0, ME));
-    assert!(!is_trusted(true, ME, ME));
-    assert!(!is_trusted(true, 1001, ME));
-    assert!(is_trusted(false, 0, ME));
-    assert!(is_trusted(false, ME, ME));
-    assert!(!is_trusted(false, 1001, ME));
+fn only_root_and_the_host_expected_there_are_trusted() {
+    const HOST: u32 = 1000;
+    assert!(is_trusted(0, HOST));
+    assert!(is_trusted(HOST, HOST));
+    assert!(!is_trusted(1001, HOST));
+}
+
+#[test]
+fn who_owns_the_folder_counts_only_for_the_services_socket() {
+    let host = |is_service| {
+        let path = "/compass.sock".into();
+        host_of(&Endpoint { path, is_service }).unwrap()
+    };
+    assert_eq!(host(true), std::fs::metadata("/").unwrap().uid());
+    assert_eq!(host(false), geteuid().as_raw());
 }
