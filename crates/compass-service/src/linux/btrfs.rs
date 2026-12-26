@@ -60,7 +60,7 @@ pub(super) fn snapshots_below(root: &Path) -> Result<Vec<PathBuf>> {
             }
         });
     match found {
-        // Only root may list them, and a file has none.
+        // It takes CAP_SYS_ADMIN to list them, and a file has none.
         Err(error)
             if matches!(
                 error.kind(),

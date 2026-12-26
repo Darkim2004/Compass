@@ -1,11 +1,8 @@
 use super::*;
-use crate::linux::client::exchange;
-use crate::linux::endpoint::Endpoint;
 use crate::linux::test_support::TestAddress;
 use crate::state::State;
 use crate::test_support::{entry, TestServer};
 use crate::{Reply, Request};
-use nix::unistd::{setfsgid, setfsuid, Gid, Uid};
 use std::io::Read;
 use std::sync::{mpsc, Barrier, RwLock};
 use std::time::Instant;
@@ -141,7 +138,7 @@ fn answer_within(client: UnixStream, patience: Duration) -> Result<()> {
         .collect();
     let (scan_tx, _scan_rx) = mpsc::channel();
     let shared = Arc::new(RwLock::new(State::new(entries)));
-    answer(client, shared, scan_tx, patience)
+    answer(client, shared, scan_tx, Access::Owner, patience)
 }
 
 fn assert_dropped_in_time(outcome: Result<()>, started: Instant) {
@@ -171,54 +168,12 @@ fn a_client_that_does_not_read_its_reply_is_dropped() {
 }
 
 #[test]
-fn root_and_the_hosts_own_account_may_rebuild() {
-    assert!(may_rebuild(0, 0));
-    assert!(may_rebuild(0, 1000));
-    assert!(may_rebuild(1000, 1000));
-    assert!(!may_rebuild(1000, 0));
-    assert!(!may_rebuild(1001, 1000));
-}
-
-#[test]
-fn a_missing_group_is_named_with_the_way_to_create_it() {
-    let error = group_named("compass-no-such-group").unwrap_err();
-    let text = error.to_string();
-    assert!(
-        text.contains("groupadd --system compass-no-such-group"),
-        "{text}"
-    );
-}
-
-#[test]
-#[ignore = "requires root; run it in a throwaway container"]
-fn as_root_only_the_group_is_admitted() {
-    const MEMBERS: u32 = 45678;
-    const OUTSIDER: u32 = 65534;
-    assert!(geteuid().is_root(), "run this test as root");
-
-    let address = TestAddress::new();
-    let path = address.path();
-    fs::set_permissions(path.parent().unwrap(), Permissions::from_mode(0o755)).unwrap();
-    let listener = Listener::claim(&path, Access::Group(MEMBERS)).unwrap();
-    assert_eq!(mode(&path), 0o660);
-    let server = TestServer::serving(address, listener, Vec::new());
-
-    let ask_with_group = |group: u32| {
-        let endpoint = Endpoint {
-            path: path.clone(),
-            is_service: true,
-        };
-        let client = thread::spawn(move || {
-            setfsgid(Gid::from_raw(group));
-            setfsuid(Uid::from_raw(OUTSIDER));
-            let limit = Limit::total(Duration::from_secs(5));
-            exchange(&[endpoint], &Request::Status, limit)
-        });
-        client.join().unwrap()
-    };
-    let refused = format!("{:#}", ask_with_group(OUTSIDER).unwrap_err());
-    assert!(refused.contains("usermod -aG compass"), "{refused}");
-    assert!(matches!(ask_with_group(MEMBERS), Ok(Reply::Status(_))));
-    assert_answers(&server);
-    server.stop();
+fn root_may_rebuild_and_the_hosts_own_account_only_in_the_foreground() {
+    const HOST: u32 = 1000;
+    assert!(may_rebuild(0, Access::Owner, HOST));
+    assert!(may_rebuild(HOST, Access::Owner, HOST));
+    assert!(!may_rebuild(1001, Access::Owner, HOST));
+    assert!(may_rebuild(0, Access::Group, HOST));
+    assert!(!may_rebuild(HOST, Access::Group, HOST));
+    assert!(!may_rebuild(1001, Access::Group, HOST));
 }

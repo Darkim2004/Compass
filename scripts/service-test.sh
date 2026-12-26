@@ -5,6 +5,7 @@ set -euo pipefail
 
 here=$(realpath "$(dirname "$0")")
 unit=/etc/systemd/system/compass.service
+account=_compass accounts=$(realpath "$here/../packaging/linux/compass.sysusers")
 member=compass-member stranger=compass-stranger
 home=/home/$member
 disk=compass-test-disk
@@ -24,6 +25,8 @@ build=$(realpath "${2:-$here/../target/debug}")
 for left in "$unit" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} "$home" /etc/fscrypt.conf /.fscrypt; do
   [ ! -e "$left" ] || die "$left is there already"
 done
+! getent passwd "$account" >/dev/null || die "the account $account is there already"
+! getent group compass >/dev/null || die 'the group compass is there already'
 unset COMPASS_SOCKET XDG_RUNTIME_DIR
 export COMPASS_NO_UPDATE_CHECK=1
 cd /
@@ -39,7 +42,8 @@ finish() {
   unmount_disk
   rm -rf "$unit" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} /etc/fscrypt.conf /.fscrypt "$work"
   systemctl daemon-reload
-  for account in "$member" "$stranger"; do userdel -r "$account" 2>/dev/null || true; done
+  for person in "$member" "$stranger"; do userdel -r "$person" 2>/dev/null || true; done
+  userdel "$account" 2>/dev/null || true
   groupdel compass 2>/dev/null || true
 }
 trap finish EXIT
@@ -80,8 +84,21 @@ start_over() {
   systemctl reset-failed compass 2>/dev/null || true
 }
 
+not_started() {
+  refused . systemctl start compass
+  [ "$(property ExecMainStatus)" = "$1" ] || fail "the service ended with $(property ExecMainStatus) instead of $1"
+  start_over
+}
+
 property() {
   systemctl show compass --property "$1" --value
+}
+
+# The mark names the disk by the number that the kernel gives it.
+followed_whole() {
+  local number
+  number=$(mountpoint -d "$1")
+  grep -qs "^fanotify sdev:$(printf %x $((${number%:*} << 20 | ${number#*:}))) " "/proc/$(property MainPID)"/fdinfo/* || fail "$1 is not followed whole"
 }
 
 # A loop device is an image, not a disk of the computer, but one mapped onto it passes for one.
@@ -94,8 +111,9 @@ make_disk() {
   dmsetup mknodes "$disk"
 }
 
+# mount_disk FOLDER KIND MEGABYTES
 mount_disk() {
-  make_disk ext4 32
+  make_disk "$2" "$3"
   mount "/dev/mapper/$disk" "$1"
 }
 
@@ -111,11 +129,13 @@ install -m 755 "$build/compass" "$build/compass-service" /usr/local/bin/
 install -m 644 "$here/../packaging/linux/compass.service" "$unit"
 systemd-analyze verify "$unit"
 systemctl daemon-reload
-refused . systemctl start compass
-[ "$(property ExecMainStatus)" = 216 ] || fail 'a missing group is not what stopped the service'
-start_over
-
-groupadd --system compass
+refused 'started by systemd' timeout 10 env NOTIFY_SOCKET=/nowhere /usr/local/bin/compass-service
+useradd --system --no-user-group "$account"
+not_started 216
+systemd-sysusers "$accounts"
+userdel "$account"
+not_started 217
+systemd-sysusers "$accounts"
 useradd --create-home --groups compass "$member"
 useradd --create-home "$stranger"
 mkdir -p "$home"/{docs,point,closed,.cache} /etc/compass
@@ -123,6 +143,9 @@ touch "$home"/{docs,closed,.cache}/compass-report.pdf "$home/point/compass-cover
 chown -R "$member:$member" "$home"
 chown root:root "$home/closed"
 chmod 700 "$home" "$home/closed"
+# As a service that ran as root left it.
+mkdir -p /var/lib/compass/logs
+echo 'from before' >/var/lib/compass/logs/service.log
 
 echo '{"roots": 1}' >/etc/compass/config.json
 refused . systemctl start compass
@@ -138,7 +161,16 @@ refused 'only root and members of the `compass` group may search' as "$stranger"
 refused 'administrator privileges are required' as "$member" index rebuild
 status=$(as "$member" status)
 [[ $status == *'"path": "/"'* && $status != *'"path": "/home'* ]] || fail "the disk is not one volume: $status"
-[ "$(stat -c %a /var/lib/compass)" = 700 ] || fail 'others can read the index'
+[ "$(stat -c '%U %a' /var/lib/compass)" = "$account 700" ] || fail 'others can read the index'
+[ -z "$(find /var/lib/compass ! -user "$account")" ] || fail 'the service does not own its files'
+grep -q 'from before' /var/lib/compass/logs/service.log || fail 'the log of before is gone'
+refused 'administrator privileges are required' as "$account" index rebuild
+[ "$(stat -c '%U:%G %a' /run/compass/compass.sock)" = "$account:compass 660" ] || fail 'the socket is not for the group'
+process=/proc/$(property MainPID)/status
+uid=$(id -u "$account")
+grep -qx "Uid:.$uid.$uid.$uid.$uid" "$process" || fail 'the service has another account'
+# CAP_SYS_ADMIN and CAP_DAC_READ_SEARCH.
+[ "$(awk '/^Cap(Prm|Eff|Bnd|Amb):/ { print $2 }' "$process" | sort -u)" = 0000000000200004 ] || fail "the service has other rights: $(grep ^Cap "$process")"
 
 touch "$home/closed/compass-created.txt"
 expect "$member" 0 "$home/closed/compass-created.txt" compass-created.txt
@@ -148,11 +180,11 @@ rm "$home/closed/compass-created.txt"
 expect "$member" 1 '' compass-created.txt
 
 expect "$member" 0 "$home/point/compass-covered.txt" compass-covered.txt
-mount_disk "$home/point"
+mount_disk "$home/point" ext4 32
 touch "$home/point/compass-on-disk.txt"
 expect "$member" 0 "$home/point/compass-on-disk.txt" compass-on-disk.txt
 expect "$member" 1 '' compass-covered.txt
-grep -q "$home/point is followed folder by folder" /var/lib/compass/logs/service.log && fail 'the disk is not followed whole'
+followed_whole "$home/point"
 # Between two looks at the mounts nothing seems to have changed, but the disk is followed no more.
 umount "$home/point" && mount "/dev/mapper/$disk" "$home/point"
 touch "$home/point/compass-remounted.txt"
@@ -162,7 +194,7 @@ unmount_disk
 expect "$member" 0 "$home/point/compass-covered.txt" compass-covered.txt
 expect "$member" 1 '' compass-on-disk.txt
 
-mount_disk "$home/point"
+mount_disk "$home/point" xfs 512
 touch "$home/point/compass-second-disk.txt"
 before=$(property MainPID)
 kill -9 "$before"
@@ -173,6 +205,14 @@ done
 [ "$(property MainPID)" != "$before" ] || fail 'systemd did not start it again'
 expect "$member" 0 "$home/compass-renamed/compass-report.pdf" compass-report.pdf --under "$home/compass-renamed"
 expect "$member" 0 "$home/point/compass-second-disk.txt" compass-second-disk.txt
+followed_whole "$home/point"
+touch "$home/point/compass-on-xfs.txt"
+expect "$member" 0 "$home/point/compass-on-xfs.txt" compass-on-xfs.txt
+mv "$home/point/compass-on-xfs.txt" "$home/point/compass-moved.txt"
+expect "$member" 0 "$home/point/compass-moved.txt" compass-moved.txt
+expect "$member" 1 '' compass-on-xfs.txt
+rm "$home/point/compass-moved.txt"
+expect "$member" 1 '' compass-moved.txt
 umount "$home/point" || fail 'the service keeps the disk busy'
 unmount_disk
 expect "$member" 0 "$home/point/compass-covered.txt" compass-covered.txt
@@ -297,10 +337,12 @@ grep -q "30 btrfs snapshots below $people are left out" /var/lib/compass/logs/se
 unmount_disk
 expect "$member" 1 '' compass-system.txt
 
+status=$(as "$member" status)
+[[ $status != *store.write_failed* && -s /var/lib/compass/index.db ]] || fail 'the index is not saved'
 began=$SECONDS
 systemctl stop compass
 [ $((SECONDS - began)) -lt 10 ] || fail "stopping took $((SECONDS - began)) s"
 [ "$(property Result)" = success ] || fail "the service ended with $(property Result)"
 grep -q 'stopped$' /var/lib/compass/logs/service.log || fail 'the service was killed, not stopped'
 
-echo 'PASS: missing group, invalid configuration, who may search and rebuild, one volume, closed folders, changes, a disk mounted, mounted again and unmounted, crash and restart, a disk unmounted that was there at the start, an encrypted folder locked and unlocked, btrfs subvolumes and snapshots, stop'
+echo 'PASS: missing group, missing account, invalid configuration, the account and its rights, who may search and rebuild, one volume, closed folders, changes, a disk mounted, mounted again and unmounted, crash and restart, a disk unmounted that was there at the start, an encrypted folder locked and unlocked, btrfs subvolumes and snapshots, stop'

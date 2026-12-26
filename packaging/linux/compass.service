@@ -7,15 +7,16 @@ After=local-fs.target
 Type=notify
 ExecStart=compass-service
 Restart=on-failure
+User=_compass
 # Its members may search every indexed name.
 Group=compass
 UMask=0077
 StateDirectory=compass
 StateDirectoryMode=0700
 RuntimeDirectory=compass
-ConfigurationDirectory=compass
 
 # It reads the names in every folder, follows whole disks and writes only to its own folders.
+AmbientCapabilities=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 ProtectSystem=strict

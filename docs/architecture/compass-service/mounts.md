@@ -88,7 +88,7 @@ exception.
   opens (`ENOENT`, `ESTALE`), and is skipped. So is a damaged one (`EIO`, `EUCLEAN`): the walk
   enters it and says what it cannot read, while the rest is indexed. Any other failure is an
   error, like a mount table that cannot be read.
-- **Only root may ask for the list.** A host in a terminal leaves out what is mounted and
+- **Asking for the list takes `CAP_SYS_ADMIN`**, which the service has. A host in a terminal leaves out what is mounted and
   walks into snapshots like any folder.
 - **The items of the list are read by hand** (`parse`), after the layout of the kernel's
   `btrfs_tree.h`. Other items lie between those of the subvolumes, so a page that ends among

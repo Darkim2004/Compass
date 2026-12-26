@@ -2,8 +2,8 @@
 
 `linux/inotify.rs`, `linux/budget.rs` and `linux/pin.rs` (issue #217) are what
 stands behind `platform::TreeWatcher`, `WatchLimits` and `Pin` on Linux, unless
-one mark can [follow the whole disk](fanotify.md): in a host that does not run as
-root, and as root on file systems other than ext4, XFS and btrfs. The
+one mark can [follow the whole disk](fanotify.md): in a host that a user starts, and
+in the service on file systems other than ext4, XFS and btrfs. The
 records of the watched roots, their recovery and their conditions are the same
 on both systems ([drives and watched roots](drives.md)); this is only the source
 of the changes.
