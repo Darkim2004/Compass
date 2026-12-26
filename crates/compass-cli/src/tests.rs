@@ -367,6 +367,8 @@ fn a_path_that_is_not_unicode_is_exact_for_programs_and_readable_for_people() {
         is_dir: false,
         attributes: 0,
         access: Default::default(),
+        inode: 0,
+        linked: false,
     }]);
     response.warnings = vec![format!("cannot scan {text}")];
     let written = |format| {
@@ -472,6 +474,8 @@ fn json_carries_the_conditions_and_text_and_exit_codes_are_unchanged() {
         is_dir: false,
         attributes: 0,
         access: Default::default(),
+        inode: 0,
+        linked: false,
     };
     let response = Response {
         entries: vec![entry("C:\\w\\a.txt")],

@@ -422,7 +422,8 @@ On a disk followed whole, these are noticed only at the next start or after
   this one shares, and goes on writing after this one has restarted;
 - before Linux 6.5, the size and date of files written inside containers, which leaving
   out their storage as above avoids;
-- the size and date of a file that has several hard links, under its other names.
+- the size and date of a file that has several hard links, when it is written through one that is
+  not indexed, is removed right after, or is in another of the listed folders.
 
 **Encrypted folders.** The files of a home or another folder encrypted with `fscrypt`
 are found within seconds of unlocking it, as at a login, and no longer found within

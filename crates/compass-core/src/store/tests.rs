@@ -402,6 +402,8 @@ fn benchmark_one_million_entries() {
                 is_dir: false,
                 attributes: 0,
                 access: Default::default(),
+                inode: 0,
+                linked: false,
             }
         })
         .collect();

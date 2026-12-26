@@ -85,6 +85,10 @@ impl Delta {
         Covered::by(&self.rebound)
     }
 
+    pub(super) fn read(&self) -> impl Iterator<Item = &Entry> {
+        self.upserts.values()
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.removals.is_empty()
             && self.moved.is_empty()

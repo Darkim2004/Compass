@@ -139,6 +139,8 @@ fn entry_from_stat(path: String, name: String, stat: &Statx) -> Entry {
         modified: Some(seconds(&stat.stx_mtime)),
         is_dir,
         access: Access::Unknown,
+        inode: if is_dir { 0 } else { stat.stx_ino },
+        linked: !is_dir && stat.stx_nlink > 1,
     }
 }
 

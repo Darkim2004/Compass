@@ -242,6 +242,8 @@ fn a_volume_is_indexed_from_its_walk_and_drops_names_that_vanished() {
         is_dir: false,
         attributes: 0,
         access: Default::default(),
+        inode: 0,
+        linked: false,
     };
     let named = vec![named_only("a.txt"), named_only("gone.txt")];
     let shared = Arc::new(RwLock::new(State::new(vec![entry("D:\\other.txt")])));
@@ -739,6 +741,8 @@ fn named(path: &str) -> Entry {
         is_dir: false,
         attributes: 0,
         access: Default::default(),
+        inode: 0,
+        linked: false,
     }
 }
 

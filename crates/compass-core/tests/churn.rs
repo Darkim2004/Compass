@@ -108,6 +108,8 @@ fn record(path: String, name: &str, is_dir: bool, time: i64) -> Entry {
             attribute::ARCHIVE
         },
         access: Default::default(),
+        inode: 0,
+        linked: false,
     }
 }
 

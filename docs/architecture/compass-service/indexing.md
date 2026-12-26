@@ -220,7 +220,10 @@ reads):
    and it waits in `held`, being indexed meanwhile (`State::await_probe`),
    to be scanned once a probe finds it. A watched
    drive going away would have its paths read as removed, and one holding
-   another volume now would have that volume's read in;
+   another volume now would have that volume's read in. On Linux the other
+   names of a file with hard links are read again with the one that changed,
+   if their rows differ from it (`with_other_names`,
+   [how they are found](../compass-core.md#the-other-names-of-a-file-on-linux));
 8. retries a dirty store.
 
 **What `Scanner` keeps between iterations.** Sets are of unit keys (the

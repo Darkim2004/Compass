@@ -232,15 +232,18 @@ pub fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
 pub fn entry_from_metadata(path: String, name: String, metadata: &fs::Metadata) -> Entry {
     let is_dir = metadata.is_dir();
     #[cfg(windows)]
-    let (attributes, access) = {
+    let (attributes, access, inode, linked) = {
         use std::os::windows::fs::MetadataExt;
-        (metadata.file_attributes(), compass_core::Access::Unknown)
+        let access = compass_core::Access::Unknown;
+        (metadata.file_attributes(), access, 0, false)
     };
     #[cfg(not(windows))]
-    let (attributes, access) = {
+    let (attributes, access, inode, linked) = {
         use std::os::unix::fs::MetadataExt;
         let attributes = linux::attributes(metadata.mode(), &name);
-        (attributes, linux::access_of(Path::new(&path), metadata))
+        let access = linux::access_of(Path::new(&path), metadata);
+        let inode = if is_dir { 0 } else { metadata.ino() };
+        (attributes, access, inode, !is_dir && metadata.nlink() > 1)
     };
     Entry {
         path,
@@ -251,6 +254,8 @@ pub fn entry_from_metadata(path: String, name: String, metadata: &fs::Metadata) 
         is_dir,
         attributes,
         access,
+        inode,
+        linked,
     }
 }
 
