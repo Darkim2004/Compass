@@ -1,6 +1,6 @@
 use super::commands::{self, refresh_searches, Bar};
 use super::hotkey::{self, parse_shortcut, HotkeyGate, Recording};
-use super::window::hide_window;
+use super::window::{hide_window, Showing};
 use super::{change_look, notify, SettingsFile};
 use crate::platform::settings_pages::Loaded as WindowsSettingsLoader;
 use crate::platform::update::Updates;
@@ -255,6 +255,7 @@ impl SettingsWorker {
             .name("compass-settings".into())
             .spawn(move || {
                 let mut session_epoch = 0;
+                editor.settle_start(&mut host);
                 editor.refresh_keys(&mut host);
                 for message in messages {
                     handle(&mut editor, &mut host, &mut session_epoch, message);
@@ -535,11 +536,12 @@ pub(super) fn open_settings_file(app: AppHandle) {
 
 #[tauri::command]
 pub(super) async fn open_log_folder() -> Result<(), String> {
+    let showing = Showing::current();
     let log = folders::data()
         .map(|folder| folder.join("logs").join("compass-ui.log"))
         .ok_or(folders::NO_DATA)?;
     let path = log.to_string_lossy().into_owned();
-    tauri::async_runtime::spawn_blocking(move || actions::reveal(&path))
+    tauri::async_runtime::spawn_blocking(move || actions::reveal(&path, showing))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("{error:#}"))

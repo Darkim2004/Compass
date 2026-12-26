@@ -410,6 +410,14 @@ check('problems are grouped by kind, the worst first, with what is not listed', 
   assert.equal(denied.more, 39)
 })
 
+check('a Linux path is the drive only when it is written the same', () => {
+  const denied = (path: string) => condition('scan.access_denied', { path })
+  const places = (drive: string, path: string) => volumeProblems(volume(drive, { conditions: [denied(path)] }))[0].places
+  assert.deepEqual(places('/', '/'), [])
+  assert.deepEqual(places('/', '/\\'), [{ path: '/\\', count: 1 }])
+  assert.deepEqual(places('/srv/Data', '/srv/data'), [{ path: '/srv/data', count: 1 }])
+})
+
 check('a code this window does not know keeps its message, each on its own', () => {
   const unknown = (message: string) => condition('new.code', { message })
   const found = volumeProblems(volume('C:\\', { conditions: [unknown('one'), unknown('two'), unknown('two')] }))

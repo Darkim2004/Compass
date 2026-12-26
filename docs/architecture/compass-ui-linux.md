@@ -35,14 +35,16 @@ A second copy finds the name taken, passes its command on (`--toggle`,
 Exit code 1 says that the running copy did not answer in 5 s, or that there is
 no session bus.
 
-A command that comes before the page can draw waits in the inbox. The page says
+A command that comes before the page can draw waits in the inbox, also one that
+comes before the launcher has read its own arguments. The page says
 it is ready (`page_ready`), which also writes "window: the page is ready" to
 the log. Of two commands that wait, leaving wins, and anything else shows the
 bar.
 
 `quit.rs`: quitting saves the settings first, for at most 5 s. When they cannot
 be saved a notification says so and the launcher keeps running; a second quit
-leaves, unless a save succeeded in between.
+leaves, unless a save succeeded in between. The hotkey's copy in the file does
+not keep it from quitting: the next start takes it from GNOME.
 
 There is no tray icon (user decision): GNOME has none without an extension.
 What the tray offers on Windows is in Settings, and Quit in the command and in
@@ -55,13 +57,17 @@ launcher keeps an entry of its own in the custom shortcuts of GNOME's settings
 (`gnome.rs`): the path ends in `custom-keybindings/compass/`, and its command
 is `gapplication action dev.compass.launcher toggle` when the session bus can
 start this very program, else the program with `--toggle`. An entry whose
-program is gone is given the current one at the next start.
+program is gone, or that goes through a session bus which can no longer start
+Compass, is given the current one at the next start.
 
 This is a *slot* (`settings/editor.rs`): one place outside the launcher that
 holds the hotkey, which the user may also change there.
 
 - **What the slot holds is in force**, whatever `ui-settings.json` says. The
-  file follows it, at a start and whenever Settings open.
+  file follows it, at a start (`settle_start`, on the settings thread and before
+  anything else reads the file) and whenever Settings open. A file with a
+  problem is left for the user to correct, and gets the hotkey with the next
+  save after that.
 - The first start fills the slot, with the default or, when that is taken, the
   next candidate, and a notification says so. "First" is a file without the
   field `hotkey`; the field stays out of the file until the slot was filled, so
@@ -72,7 +78,7 @@ holds the hotkey, which the user may also change there.
   the file cannot then be saved, the change stays in force and Settings say so;
   the editor remembers the hotkey the file still has (`stale_hotkey`), so that
   reading it again is not taken for a change made by hand, and saves at the
-  next occasion.
+  next occasion. The same holds for a start that cannot save.
 - An empty hotkey is none: in Settings, Delete removes it and Backspace
   restores the default.
 
@@ -90,6 +96,15 @@ WebKitGTK does not tell the page that Super is held: neither `metaKey` nor
 `getModifierState` says it. The window listens to GTK's key events, which come
 before the page's, and sends `compass://super` when it changes;
 `ui/src/platform.ts` keeps it and `keyPress.ts` adds it to every key.
+
+GNOME gives a shortcut to the key that types its character by itself on the
+keyboard in use, while the names of the browser's keys are those of a US
+keyboard. So the window also sends what the pressed key types (`compass://types`,
+for keys pressed with Ctrl, Alt or Super), and the page names digits and
+punctuation by it (`hotkeyName`): on an Italian keyboard the key beside 0 is
+`Quote`. A key whose character has no name here (`ò`, or `&` where digits need
+Shift) is refused, and the row sends to the system's keyboard settings, which
+can set it.
 
 ## The window
 
@@ -112,15 +127,30 @@ Where there is no X11 at all the log says that the desktop decides both.
 - The launcher takes no drops. WebKit would open a file dropped on the page, so
   the webview is not a destination at all.
 
-`ui_thread.rs` runs a closure on GTK's thread and waits for its answer, 5 s at
-most. It attaches a source instead of using `MainContext::invoke`, which runs
+`ui_thread.rs` runs a closure on GTK's thread and waits for its answer. It has
+5 s to begin: after that it is taken back and never runs, since its caller was
+told that it failed. Once begun it is waited for. It attaches a source instead of using `MainContext::invoke`, which runs
 the closure on the calling thread when no other holds the context.
 
 ## Opening
 
 `actions.rs`. Files are handed to the application set for their type, never
-run: a program or a script opens in what edits it, or not at all. The settings
-file goes to the application for plain text, because the one for JSON may be a
+run. That application may be one that runs them, as Wine and Java are, so the
+type is looked at first, that of the target for a link (`handling`):
+
+- a *program* is refused: executables and libraries, Windows programs,
+  installers and shortcuts, Java archives, AppImages (`PROGRAM_TYPES`, and what
+  the desktop's list of types derives from `application/x-executable` without
+  being text);
+- a *script* is opened as text: whatever is both executable and text in that
+  list, which has shell, Python, JavaScript and others, and
+  `RUNNABLE_TEXT_TYPES`. It goes to the application set for its type if that one
+  also declares plain text, as an editor does, else to the one for plain text;
+- anything else goes to the application for its type. One that runs files of
+  a type not listed here is a limit; so is one that declares plain text and runs
+  it.
+
+The settings file goes to the application for plain text, because the one for JSON may be a
 browser, and Ubuntu's cannot read a hidden folder. "Open folder" asks the file
 manager to select the file (`org.freedesktop.FileManager1`) and, where none
 answers in 2 s, opens the folder.
@@ -136,8 +166,19 @@ where it was, with the text and the reason.
 
 A program is started from its desktop entry with GTK's launch context, which
 carries the time. GLib reports what it can tell itself (no such entry, no such
-folder, no terminal for a program that wants one). A program that fails after
-that fails in silence, as it does from GNOME's own menu.
+folder, no terminal for a program that wants one), and what the session bus
+answers for an application that it activates. That answer is waited for 5 s:
+after that the application counts as started, since it may only be slow, and a
+refusal that comes later goes to the log. A program that fails after its start
+fails in silence, as it does from GNOME's own menu.
+
+**An action ends only the showing it began in** (`Showing` in
+`shell/window.rs`, a number that every show and hide changes, taken before
+anything that may wait). The bar is closed or put back for an action, on GTK's thread, only
+while that number is the same: the hotkey pressed while a slow file manager
+answers opens a new bar, which the late answer leaves alone. The bar is
+hidden directly, not through Tauri, whose own hide waits in a queue and took
+away a bar shown right after it.
 
 **Each program gets a systemd scope of its own** (`scope.rs`), as GNOME Shell
 does. It would otherwise be in the launcher's unit, and end with the launcher
@@ -176,13 +217,22 @@ its own.
 - `watch.rs` follows the settings file, and acts when an editor is done writing.
 - `region.rs` reads the decimal separator from the process's locale.
 - `drag.rs` and `settings_pages.rs` are empty for now: a result cannot be
-  dragged out, and the desktop's settings pages are not listed.
+  dragged out, and the desktop's settings pages are not listed, so Settings has
+  no switch for them.
 
 ## Known limits
 
 - A native Wayland desktop without XWayland decides where the bar opens and
   whether it gets the keyboard.
 - With several monitors on Wayland the bar opens on the primary one.
+- A custom shortcut added in GNOME's settings in the very moment Compass adds or
+  removes its own can be lost: GNOME keeps them in one list, with no lock.
+- A shortcut removed in GNOME's settings comes back at the next start if the
+  settings file could never be written, not even by the first start.
+- A file opened in a sandboxed application goes through the document portal, which
+  GLib asks on GTK's thread: a portal that hangs holds the window.
+- A scope is best effort: a program that ends or a launcher that quits in the
+  same moment may miss it.
 - At a fractional scale GNOME may draw an XWayland window slightly blurred.
 - The shortcut stays in GNOME's settings when Compass is removed, since a
   package does not reach the users' settings; it then does nothing.

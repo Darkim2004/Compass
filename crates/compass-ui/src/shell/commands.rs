@@ -1,4 +1,4 @@
-use super::window::{hide_after_drag, hide_window};
+use super::window::{hide_after_drag, hide_showing, hide_window, Showing};
 use crate::answer;
 use crate::appearance::{Appearance, Look};
 use crate::catalog::{self, CatalogHandle};
@@ -321,7 +321,7 @@ pub(super) async fn drive_names(paths: Vec<String>) -> Result<Vec<DriveName>, St
         .map_err(|error| error.to_string())
 }
 
-type Action = Box<dyn FnOnce() -> anyhow::Result<()> + Send>;
+type Action = Box<dyn FnOnce(Showing) -> anyhow::Result<()> + Send>;
 
 struct Act {
     action: Action,
@@ -330,14 +330,15 @@ struct Act {
 }
 
 async fn act(window: WebviewWindow, act: Act) -> Result<(), String> {
+    let showing = Showing::current();
     let app = window.app_handle().clone();
     let item = chosen_item(&window, &act.row);
     let token = app.state::<Bar>().token();
-    tauri::async_runtime::spawn_blocking(act.action)
+    tauri::async_runtime::spawn_blocking(move || (act.action)(showing))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| failed(format!("{error:#}")))?;
-    hide_window(&app);
+    hide_showing(&app, showing);
     remember(app, item, act.query, token);
     Ok(())
 }
@@ -423,9 +424,9 @@ pub(super) async fn open(
         Some(id) => {
             let settings = window.state::<Arc<WindowsSettingsLoader>>().current();
             let setting = settings.get(id).ok_or(SETTING_GONE)?.clone();
-            Box::new(move || actions::open_setting(&setting))
+            Box::new(move |showing| actions::open_setting(&setting, showing))
         }
-        None => Box::new(move || actions::open(&path)),
+        None => Box::new(move |showing| actions::open(&path, showing)),
     };
     let act_on = Act { action, row, query };
     act(window, act_on).await
@@ -458,7 +459,7 @@ pub(super) async fn reveal(
         }
     };
     let act_on = Act {
-        action: Box::new(move || actions::reveal(&path)),
+        action: Box::new(move |showing| actions::reveal(&path, showing)),
         row,
         query,
     };
@@ -482,7 +483,7 @@ pub(super) async fn copy_path(
         _ => path,
     };
     let act_on = Act {
-        action: Box::new(move || actions::copy_text(&path)),
+        action: Box::new(move |_| actions::copy_text(&path)),
         row,
         query,
     };

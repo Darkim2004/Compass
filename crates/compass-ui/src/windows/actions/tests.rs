@@ -17,9 +17,9 @@ fn missing() -> String {
 #[test]
 fn a_missing_item_is_reported_without_asking_the_shell() {
     let path = missing();
-    let opened = open(&path).unwrap_err().to_string();
+    let opened = open(&path, Showing::current()).unwrap_err().to_string();
     assert_eq!(opened, format!("Cannot open {path}: it no longer exists."));
-    let revealed = reveal(&path).unwrap_err().to_string();
+    let revealed = reveal(&path, Showing::current()).unwrap_err().to_string();
     assert_eq!(
         revealed,
         format!("Cannot show {path} in its folder: it no longer exists.")
@@ -91,18 +91,20 @@ fn a_path_windows_may_take_for_another_is_refused() {
 #[test]
 fn only_full_paths_are_acted_on() {
     for path in ["notes.txt", "C:notes.txt", "", "\\notes.txt"] {
-        let error = open(path).unwrap_err().to_string();
+        let error = open(path, Showing::current()).unwrap_err().to_string();
         assert!(
             error.ends_with("it is not a full path."),
             "{path:?}: {error}"
         );
-        let error = reveal(path).unwrap_err().to_string();
+        let error = reveal(path, Showing::current()).unwrap_err().to_string();
         assert!(
             error.ends_with("it is not a full path."),
             "{path:?}: {error}"
         );
     }
-    let error = open("C:\\a\0b").unwrap_err().to_string();
+    let error = open("C:\\a\0b", Showing::current())
+        .unwrap_err()
+        .to_string();
     assert!(error.ends_with("contains a NUL character."), "{error}");
     let error = copy_text("C:\\a\0b").unwrap_err().to_string();
     assert!(error.ends_with("contains a NUL character."), "{error}");

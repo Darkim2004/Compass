@@ -29,6 +29,7 @@ tauri = { version = "2.12.5", features = ["image-png"], optional = true }
 tauri-plugin-global-shortcut = { version = "2.4.1", optional = true }
 # The versions Tauri builds: the window, the desktop's entries, icons and settings.
 gtk = { version = "0.18", features = ["v3_24"], optional = true }
+gio = { version = "0.18", features = ["v2_60"], optional = true }
 gdkx11 = { version = "0.18", optional = true }
 # One launcher per session, its commands, notifications and the file manager.
 zbus = { version = "5", optional = true }
@@ -78,6 +79,7 @@ launcher = [
     "dep:tauri",
     "dep:tauri-plugin-global-shortcut",
     "dep:gtk",
+    "dep:gio",
     "dep:gdkx11",
     "dep:zbus",
     "dep:libc",

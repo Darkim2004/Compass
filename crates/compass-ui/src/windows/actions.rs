@@ -1,4 +1,5 @@
 use crate::catalog;
+use crate::shell::Showing;
 use crate::windows_settings::{Destination, WindowsSetting};
 use anyhow::{anyhow, bail, Result};
 use compass_core::native;
@@ -35,7 +36,7 @@ const SETTINGS_APP: &str = "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n
 const CLIPBOARD_ATTEMPTS: u32 = 10;
 const CLIPBOARD_RETRY: Duration = Duration::from_millis(10);
 
-pub fn open(path: &str) -> Result<()> {
+pub fn open(path: &str, _showing: Showing) -> Result<()> {
     if let Some(launch_name) = catalog::launch_name(path) {
         return open_app(path, launch_name);
     }
@@ -97,7 +98,7 @@ pub fn open_file(app: &AppHandle, file: &Path) -> Result<()> {
         .open_path(file.to_string_lossy(), None::<&str>)?)
 }
 
-pub fn open_setting(setting: &WindowsSetting) -> Result<()> {
+pub fn open_setting(setting: &WindowsSetting, _showing: Showing) -> Result<()> {
     match &setting.destination {
         Destination::Settings(_) => open_page(&setting.requests()),
         Destination::ControlPanel { item, .. } => open_item(&setting.names[0], item),
@@ -147,7 +148,7 @@ fn open_item(name: &str, item: &[u8]) -> Result<()> {
     }
 }
 
-pub fn reveal(path: &str) -> Result<()> {
+pub fn reveal(path: &str, _showing: Showing) -> Result<()> {
     let context = format!("Cannot show {} in its folder", native::shown(path));
     let item = full_path(path, &context)?;
     ensure_usable(path, &context)?;

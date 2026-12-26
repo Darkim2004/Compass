@@ -191,6 +191,7 @@ export interface Handlers {
   hotkeyRecorded: (recorded: RecordedHotkey) => void
   keys: (snapshot: WindowKeys) => void
   superKey: (held: boolean) => void
+  typed: (character: string | null) => void
 }
 
 interface Listening {
@@ -242,6 +243,7 @@ export function subscribe(handlers: Handlers): Subscription {
     on<RecordedHotkey>('compass://hotkey-recorded', handlers.hotkeyRecorded),
     on<WindowKeys>('compass://keys', handlers.keys),
     on<boolean>('compass://super', handlers.superKey),
+    on<string | null>('compass://types', handlers.typed),
   ]
   return {
     detach: () => listening.forEach(({ off }) => off()),

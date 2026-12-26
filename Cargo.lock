@@ -703,6 +703,7 @@ dependencies = [
  "compass-log",
  "compass-service",
  "gdkx11",
+ "gio",
  "global-hotkey",
  "gtk",
  "libc",

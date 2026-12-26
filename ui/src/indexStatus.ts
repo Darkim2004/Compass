@@ -329,6 +329,8 @@ function problem(key: string, group: readonly Condition[], volume: Volume | null
 }
 
 function samePath(path: string, other: string | undefined): boolean {
+  // A Linux path: a backslash is part of a name there, and so is the case.
+  if (path.startsWith('/')) return path === other
   const plain = (text: string) => text.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase()
   return other !== undefined && plain(path) === plain(other)
 }

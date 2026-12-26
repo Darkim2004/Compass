@@ -1,6 +1,6 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { Chord, KeyPress } from './settings'
-import { isSuperHeld } from './platform'
+import { isSuperHeld, lastTyped } from './platform'
 
 type AnyKeyboardEvent = KeyboardEvent | ReactKeyboardEvent
 
@@ -23,7 +23,7 @@ export function keyPress(event: AnyKeyboardEvent): KeyPress {
 
 export function chordOf(event: AnyKeyboardEvent): Chord {
   const native = nativeOf(event)
-  return { ...keyPress(event), code: native.code, key: native.key }
+  return { ...keyPress(event), code: native.code, key: native.key, types: lastTyped() }
 }
 
 export function modified(event: AnyKeyboardEvent): boolean {

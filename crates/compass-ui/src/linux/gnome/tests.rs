@@ -27,9 +27,11 @@ fn shortcuts_are_looked_for_where_gnome_keeps_them() {
 
 #[test]
 fn a_command_runs_while_its_program_is_there() {
-    assert!(can_run("sh --toggle"));
-    assert!(can_run("'/bin/sh' --toggle"));
-    assert!(!can_run("'/opt/no such/compass-ui' --toggle"));
-    assert!(!can_run(""));
-    assert!(!can_run("'unfinished"));
+    assert!(can_run("sh --toggle", false));
+    assert!(can_run("'/bin/sh' --toggle", false));
+    assert!(!can_run("'/opt/no such/compass-ui' --toggle", true));
+    assert!(!can_run("", true));
+    assert!(!can_run("'unfinished", true));
+    let through_the_bus = "gapplication action dev.compass.launcher toggle";
+    assert!(!can_run(through_the_bus, false));
 }

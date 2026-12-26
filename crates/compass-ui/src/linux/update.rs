@@ -1,5 +1,6 @@
 use super::{actions, autostart};
 use crate::http;
+use crate::shell::Showing;
 use crate::update::{due, next_step, Automatic, CheckOutcome, UpdateSnapshot, UpdateStatus};
 use compass_core::condition::code;
 use compass_core::Severity;
@@ -98,7 +99,9 @@ impl Updates {
     }
 
     pub fn install_from_page(_app: &AppHandle, version: &str) -> Result<(), String> {
-        actions::open_link(&release::release_page(version)).map_err(|error| format!("{error:#}"))
+        let showing = Showing::current();
+        actions::open_link(&release::release_page(version), showing)
+            .map_err(|error| format!("{error:#}"))
     }
 
     fn check(&self) -> CheckOutcome {

@@ -8,7 +8,7 @@ use crate::rates::CurrencyRates;
 use crate::search::{Answer, LiveOptions, Options, Searcher};
 use crate::season;
 use crate::settings::editor::{start_notice, Start, WindowKeys};
-use crate::settings::{self, Field, HotkeyField, Settings};
+use crate::settings::{self, Field, Settings};
 use crate::shell_icon::Icons;
 use chrono::NaiveDate;
 use compass_core::Severity;
@@ -35,9 +35,10 @@ pub(crate) use hotkey::on_desktop_hotkey;
 pub(crate) use hotkey::parse_shortcut;
 #[cfg(windows)]
 pub(crate) use preferences::open_settings;
-pub(crate) use window::show;
 #[cfg(windows)]
-pub(crate) use window::{hide_now, log_once};
+pub(crate) use window::log_once;
+pub(crate) use window::show;
+pub(crate) use window::{hide_now, Showing};
 
 fn change_look(app: &AppHandle, change: impl FnOnce(&mut Look, NaiveDate) -> Option<Appearance>) {
     let Some(look) = app.try_state::<Mutex<Look>>() else {
@@ -206,7 +207,7 @@ fn setup(
     windows_settings: Arc<WindowsSettingsLoader>,
 ) -> tauri::Result<()> {
     let file = settings::path(&folders::settings(app)?);
-    let (mut settings, file_problem, mut hotkey_field) = settings::load(&file);
+    let (settings, file_problem, hotkey_field) = settings::load(&file);
     compass_log::info(&format!("settings read from {}", file.display()));
     let mut notices: Vec<String> = file_problem
         .iter()
@@ -324,14 +325,7 @@ fn setup(
         ));
     }
     start.hotkey = started.refusal;
-    if let Some(hotkey) = started.save {
-        settings.hotkey = hotkey;
-        hotkey_field = HotkeyField::Set;
-        match settings::write(&file, &settings, hotkey_field) {
-            Ok(()) => app.state::<SettingsFile>().remember(&settings),
-            Err(error) => compass_log::warn(&format!("the hotkey cannot be saved: {error:#}")),
-        }
-    }
+    start.hotkey_not_in_file = started.save.is_some();
     if let Some(notice) = started.notice {
         notify(app, Severity::Info, None, &notice);
     }
