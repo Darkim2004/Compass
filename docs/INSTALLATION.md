@@ -339,11 +339,13 @@ added to what is left out, and `roots` takes the place of the disks and of
 everything left out with them.
 
 ```json
-{ "exclusions": ["/var/lib/docker"] }
+{ "exclusions": ["/var/lib/docker", "/var/lib/containerd"] }
 ```
 
 This example leaves out Docker's storage, which is indexed otherwise, images
-and containers included.
+and containers included. A new installation of Docker 29 or later keeps images and the
+writable layers of containers in `/var/lib/containerd`, and the rest, such as volumes, in
+`/var/lib/docker`, where an older one keeps everything by default.
 
 **If it does not work.** `systemctl status compass` says why it did not start;
 `status=216/GROUP` means that the `compass` group does not exist. The log is
