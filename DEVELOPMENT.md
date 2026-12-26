@@ -66,19 +66,23 @@ crates/
 ui/                     the launcher's page (Vite, React, TypeScript, Tailwind)
   scripts/              page checks (check-search.ts, check-settings.ts, check-index.ts, check-icons.ts, check-artwork.ts), the icon
                         generators, and window/ (start, check and measure scripts for the real window, §4)
-packaging/linux/        the systemd unit of the Linux service, and its account and group
+packaging/linux/        the systemd unit of the Linux service, its account and group, and the packages (nfpm.yaml and
+                        their scripts)
 scripts/
   dev-env.ps1           select the optional workspace-local toolchain
   smoke-test.ps1        end-to-end test of a foreground host through the real CLI
   smoke-test.sh         the same on Linux
   service-test.sh       install, check and remove the Linux service (CI runner or container only, §7)
+  build-packages.sh     build the .deb and the .rpm (Docker, §7)
+  package-test.sh       install, upgrade and remove a package (CI runner or container only, §7)
   build-installer.ps1   build the setup program (NSIS) with the three programs
   setup-test.ps1        install, check and uninstall the setup (CI runner or VM only, §6)
   upgrade-test.ps1      upgrade the latest release with the setup (CI runner or VM only, §6)
   previous-release.ps1  download the latest release's setup and fetch its tag, for upgrade-test.ps1
   setup-common.ps1      what both setup tests share
   vm/                   vm.sh and remote.ps1: scripts and jobs on the test VM over SSH (§6)
-.github/workflows/      ci.yml (checks), release.yml (the setup, on a version tag)
+.github/workflows/      ci.yml (checks), packages.yml (the Linux packages, for both), release.yml (setup and packages, on a
+                        version tag)
 .github/ci/             changes.mjs: which CI jobs a change needs, with its tests
 ```
 
@@ -140,6 +144,7 @@ rename counting as both of its paths.
 | `linux` | Ubuntu | any crate but `compass-ui` is selected | Clippy and `cargo test` on the selected crates except `compass-ui`; when the CLI or the service is selected, the service's tests that need root (`as_root_`) on ext4 and on btrfs, a debug build of both, `scripts/smoke-test.sh` and `scripts/service-test.sh` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-index.ts`, `check-icons`, `check-artwork` |
 | `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
+| `packages` | Ubuntu | the Linux packages changed (`packaging/linux/`, `build-packages.sh`, `package-test.sh`, `packages.yml`, `release.yml`, the root `Cargo.toml` or `Cargo.lock`) | [`packages.yml`](.github/workflows/packages.yml): `scripts/build-packages.sh`, `scripts/package-test.sh` for the `.deb` on the runner and for the `.rpm` in a Fedora container, and the `.rpm` installed in an image |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
 | `ci-gate` | Ubuntu | always | fails when `changes` failed or a selected job failed or was cancelled |
 
@@ -1020,6 +1025,16 @@ Elsewhere use a container that starts systemd (`--privileged --cgroupns private`
 with `dmsetup`, `e2fsprogs`, `xfsprogs`, `btrfs-progs` and `fscrypt` in it, on a kernel with fscrypt (WSL's has none). Run `mount --make-rshared /` before systemd:
 in a container the service would not see disks mounted later otherwise.
 
+`scripts/build-packages.sh` builds the `.deb` and the `.rpm` in `target/packages`, with
+Docker: in an image of Debian 11, whose glibc is the oldest supported, and with a pinned nfpm.
+`scripts/package-test.sh --disposable` then installs the one for the system it runs on as an
+account with `sudo`, removes it, installs it again, upgrades it and purges it. The older version it
+upgrades from, `0.0.1`, holds the same programs: it tries the order of the scripts, not an
+older Compass. Like `service-test.sh` it changes the computer, so use a container that starts
+systemd, with `sudo` in it. A container of Debian forbids services to start: delete its
+`/usr/sbin/policy-rc.d` first. No container shows SELinux: after a change to the unit or to
+where files go, try the `.rpm` on a machine with Fedora too.
+
 ## 8. Checklists for common changes
 
 **A new search option or filter**
@@ -1089,7 +1104,8 @@ in a container the service would not see disks mounted later otherwise.
    would be offered nothing), and `setup-test.ps1` on the new setup. It writes
    `latest.json`, checks it against the public key built into the launcher,
    checks that the release it upgraded is still the latest, and publishes the
-   setup, signature and feed as a GitHub Release. Release runs are serialized:
+   setup, signature, feed and the Linux packages, which a job before it built and
+   tested, as a GitHub Release. Release runs are serialized:
    a tag pushed during another release's run waits for it, and a third one
    pushed meanwhile cancels the waiting one. Run a cancelled one again only if
    its version is still higher than the latest release; otherwise release a

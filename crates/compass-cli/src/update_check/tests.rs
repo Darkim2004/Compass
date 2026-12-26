@@ -24,14 +24,6 @@ fn the_version_is_read_from_the_feed() {
     assert_eq!(version_in("<html>"), None);
 }
 
-#[cfg(not(windows))]
-#[test]
-fn nothing_is_asked_where_there_are_no_releases() {
-    let pending = start();
-    assert!(pending.latest.is_none());
-    assert!(pending.finish().is_none());
-}
-
 #[test]
 fn the_check_can_be_turned_off() {
     std::env::set_var(DISABLE_VARIABLE, "1");

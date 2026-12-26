@@ -1,0 +1,36 @@
+name: Packages
+# The Linux packages, built and tested the same way for a pull request and for a release.
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the packages
+        run: bash scripts/build-packages.sh
+      - name: Install, upgrade and remove the .deb
+        timeout-minutes: 5
+        run: sudo bash scripts/package-test.sh --disposable
+      - name: Install, upgrade and remove the .rpm
+        timeout-minutes: 5
+        run: |
+          docker run -d --name fedora --privileged --cgroupns private -v "$PWD:/src:ro" fedora:latest \
+            bash -c 'dnf install -yq systemd sudo util-linux procps-ng && exec /sbin/init'
+          until docker exec fedora systemctl is-system-running 2>/dev/null | grep -Eq 'running|degraded'; do sleep 1; done
+          docker exec fedora bash /src/scripts/package-test.sh --disposable
+      - name: Install the .rpm in an image, where systemd does not run
+        timeout-minutes: 5
+        run: |
+          docker run --rm -v "$PWD/target/packages:/packages:ro" fedora:latest \
+            bash -ec 'dnf install -yq /packages/*.rpm; systemctl is-enabled compass'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            target/packages/*.deb
+            target/packages/*.rpm
+          if-no-files-found: error
