@@ -10,16 +10,11 @@ thread_local! {
 
 // What the X server says, whoever has the keys for a moment. A key that any program has taken for
 // itself goes to that program while it is held, and GTK reports it as a loss of the focus.
-pub fn is_on(bar: &ApplicationWindow) -> bool {
-    let Some(own) = x11_window(bar) else {
-        return false;
-    };
+pub fn is_on(bar: &ApplicationWindow) -> Option<bool> {
+    let own = x11_window(bar)?.xid() as u32;
     SERVER.with(|server| {
         let server = server.get_or_init(|| x11rb::connect(None).ok().map(|(server, _)| server));
-        server
-            .as_ref()
-            .and_then(|server| holds_the_focus(server, own.xid() as u32))
-            .unwrap_or(false)
+        holds_the_focus(server.as_ref()?, own)
     })
 }
 

@@ -67,7 +67,7 @@ pub(super) fn toggle(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    let shown = window.is_visible().unwrap_or(false) && platform::window::has_focus(&window);
+    let shown = window.is_visible().unwrap_or(false) && platform::window::is_in_use(&window);
     if shown {
         hide_window(app);
     } else {

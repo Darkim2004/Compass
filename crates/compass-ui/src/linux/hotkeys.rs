@@ -42,20 +42,35 @@ impl Slot for Grabbed {
     }
 
     fn replace(&mut self, hotkey: &str) -> Result<String, Refusal> {
-        hotkey::register(&self.app, hotkey)?;
-        if let Err(error) = self.remove() {
-            compass_log::warn(&format!("the hotkey before this one stays taken: {error}"));
+        let is_held = self
+            .held
+            .as_deref()
+            .is_some_and(|held| is_same(held, hotkey));
+        if !is_held {
+            hotkey::register(&self.app, hotkey)?;
+            if let Err(error) = self.remove() {
+                if let Err(left) = hotkey::unregister(&self.app, hotkey) {
+                    compass_log::warn(&format!("hotkey {hotkey} stays taken: {left}"));
+                }
+                return Err(Refusal::Failed(error));
+            }
         }
         self.held = Some(hotkey.to_owned());
         Ok(hotkey.to_owned())
     }
 
     fn remove(&mut self) -> Result<(), String> {
-        match self.held.take() {
-            Some(held) => hotkey::unregister(&self.app, &held),
-            None => Ok(()),
+        if let Some(held) = &self.held {
+            hotkey::unregister(&self.app, held)?;
         }
+        self.held = None;
+        Ok(())
     }
+}
+
+fn is_same(left: &str, right: &str) -> bool {
+    let id = |text| hotkey::parse_shortcut(text).map(|shortcut| shortcut.id());
+    id(left).is_ok_and(|left| id(right) == Ok(left))
 }
 
 pub fn same_chord(left: &Shortcut, right: &Shortcut) -> bool {

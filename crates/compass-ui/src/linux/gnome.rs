@@ -10,6 +10,10 @@ const MEDIA_KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const CUSTOM: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
 const LIST: &str = "custom-keybindings";
 const ENTRY: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/compass/";
+// Never listed, so GNOME's settings neither show nor reset it: it tells an entry that was removed
+// there from one that was never added.
+const MARK: &str =
+    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/compass-added/";
 const NAME: &str = "Compass";
 const GAPPLICATION: &str = "gapplication";
 
@@ -31,6 +35,7 @@ impl Shortcut {
         if !listed().iter().any(|path| path == ENTRY) {
             return;
         }
+        mark_added();
         let entry = custom(ENTRY);
         let held = entry.string("command");
         if held != self.command && !can_run(&held, desktop_files::bus_file().is_some()) {
@@ -89,6 +94,10 @@ impl Shortcut {
 }
 
 impl Slot for Shortcut {
+    fn was_added(&self) -> bool {
+        custom(MARK).string("name") == NAME
+    }
+
     fn read(&mut self) -> Result<Option<String>, String> {
         if !listed().iter().any(|path| path == ENTRY) {
             return Ok(None);
@@ -105,7 +114,10 @@ impl Slot for Shortcut {
         self.write(&accelerator)
             .map_err(|error| Refusal::Failed(error.to_string()))?;
         match self.read().map_err(Refusal::Failed)? {
-            Some(held) if held == accelerator.hotkey() => Ok(held),
+            Some(held) if held == accelerator.hotkey() => {
+                mark_added();
+                Ok(held)
+            }
             held => Err(Refusal::Failed(format!(
                 "GNOME's settings hold {held:?} after the change"
             ))),
@@ -140,6 +152,19 @@ fn holds_shortcuts(schema: &str) -> bool {
     schema == MEDIA_KEYS
         || (schema.starts_with("org.gnome.") && schema.ends_with("keybindings"))
         || schema.starts_with("org.gnome.shell.extensions.")
+}
+
+fn mark_added() {
+    let mark = custom(MARK);
+    if mark.string("name") == NAME {
+        return;
+    }
+    if let Err(error) = mark.set_string("name", NAME) {
+        compass_log::warn(&format!(
+            "hotkey: that it was added cannot be noted: {error}"
+        ));
+    }
+    gio::Settings::sync();
 }
 
 fn custom(path: &str) -> gio::Settings {

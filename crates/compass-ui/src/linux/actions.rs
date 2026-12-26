@@ -1,4 +1,5 @@
 use super::drag::DragItem;
+use super::settings_pages::is_page;
 use super::{instance, ui_thread, window};
 use crate::catalog;
 use crate::shell::Showing;
@@ -71,26 +72,39 @@ pub fn open_file(_app: &AppHandle, file: &Path) -> Result<()> {
         None => program_for(file)?,
     };
     window::wait_for_closing();
-    start(id_of(&editor)?, Some(uri_of(file)))
+    start(id_of(&editor)?, Some(uri_of(file)), any)
 }
 
 pub fn open_link(link: &str, showing: Showing) -> Result<()> {
     let context = format!("Cannot open {link}");
     let browser = AppInfo::default_for_uri_scheme("https")
         .with_context(|| format!("{context}: no browser is set."))?;
-    launch(&browser, Some(link.to_owned()), showing).context(context)
+    launch(&browser, Some(link.to_owned()), any, showing).context(context)
 }
 
 fn open_app(id: &str, showing: Showing) -> Result<()> {
     let entry = DesktopAppInfo::new(id)
-        .filter(|entry| entry.should_show())
+        .filter(is_app)
         .ok_or_else(|| anyhow!("Cannot start {id}: it is no longer installed."))?;
-    launch(&entry, None, showing).with_context(|| format!("Cannot start {}", entry.name()))
+    launch(&entry, None, is_app, showing).with_context(|| format!("Cannot start {}", entry.name()))
 }
 
-fn launch(entry: &impl IsA<AppInfo>, uri: Option<String>, showing: Showing) -> Result<()> {
+fn is_app(entry: &DesktopAppInfo) -> bool {
+    entry.should_show()
+}
+
+fn any(_entry: &DesktopAppInfo) -> bool {
+    true
+}
+
+fn launch(
+    entry: &impl IsA<AppInfo>,
+    uri: Option<String>,
+    is_wanted: fn(&DesktopAppInfo) -> bool,
+    showing: Showing,
+) -> Result<()> {
     let id = id_of(entry)?;
-    window::aside(showing, || start(id, uri))
+    window::aside(showing, || start(id, uri, is_wanted))
 }
 
 fn id_of(entry: &impl IsA<AppInfo>) -> Result<String> {
@@ -101,11 +115,14 @@ fn uri_of(file: &Path) -> String {
     gio::File::for_path(file).uri().into()
 }
 
-// On the UI thread, where the desktop is told of it, and so by its ID.
-fn start(id: String, uri: Option<String>) -> Result<()> {
+// On the UI thread, where the desktop is told of it, and so by its ID, which may be another
+// program's by now.
+fn start(id: String, uri: Option<String>, is_wanted: fn(&DesktopAppInfo) -> bool) -> Result<()> {
     let (told, answer) = mpsc::sync_channel(1);
     let asked = ui_thread::ask(move || {
-        let entry = DesktopAppInfo::new(&id).ok_or("it is no longer installed")?;
+        let entry = DesktopAppInfo::new(&id)
+            .filter(is_wanted)
+            .ok_or("it is no longer installed")?;
         let uris: Vec<&str> = uri.as_deref().into_iter().collect();
         let context = window::launch_context();
         let told = move |started: Result<(), glib::Error>| {
@@ -129,7 +146,7 @@ fn start(id: String, uri: Option<String>) -> Result<()> {
 
 fn hand_over(file: &Path, showing: Showing) -> Result<()> {
     let program = program_for(file)?;
-    launch(&program, Some(uri_of(file)), showing)
+    launch(&program, Some(uri_of(file)), any, showing)
         .with_context(|| format!("{} did not start", program.name()))
 }
 
@@ -188,8 +205,9 @@ fn shows_text(program: &AppInfo) -> bool {
 pub fn open_setting(setting: &WindowsSetting, showing: Showing) -> Result<()> {
     let context = format!("Cannot open {}", setting.names[0]);
     let entry = DesktopAppInfo::new(&setting.id)
+        .filter(is_page)
         .with_context(|| format!("{context}: it is no longer installed."))?;
-    launch(&entry, None, showing).context(context)
+    launch(&entry, None, is_page, showing).context(context)
 }
 
 pub fn reveal(path: &str, showing: Showing) -> Result<()> {
@@ -201,7 +219,7 @@ pub fn reveal(path: &str, showing: Showing) -> Result<()> {
                 "the file manager cannot select a file, its folder is opened: {error:#}"
             ));
             let folder = file.parent().unwrap_or(&file);
-            start(id_of(&program_for(folder)?)?, Some(uri_of(folder)))
+            start(id_of(&program_for(folder)?)?, Some(uri_of(folder)), any)
         })
     })
     .context(context)

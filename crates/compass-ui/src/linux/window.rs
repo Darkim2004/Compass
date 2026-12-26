@@ -132,7 +132,7 @@ pub fn left_behind(focused: bool) -> bool {
         FOCUSED.store(true, Ordering::SeqCst);
         return false;
     }
-    if !is_wayland_session() && bar().is_some_and(|bar| focus::is_on(&bar.window)) {
+    if is_on_the_bar() == Some(true) {
         watch_the_focus();
         return false;
     }
@@ -148,7 +148,7 @@ fn watch_the_focus() {
         if window.is_active() || !FOCUSED.load(Ordering::SeqCst) {
             return ControlFlow::Break;
         }
-        if focus::is_on(&window) {
+        if is_on_the_bar() == Some(true) {
             return ControlFlow::Continue;
         }
         FOCUSED.store(false, Ordering::SeqCst);
@@ -157,8 +157,17 @@ fn watch_the_focus() {
     });
 }
 
-pub fn has_focus(_window: &WebviewWindow) -> bool {
-    FOCUSED.load(Ordering::SeqCst)
+// None on Wayland, where a held key takes the focus from nobody and GTK is right.
+fn is_on_the_bar() -> Option<bool> {
+    if is_wayland_session() {
+        return None;
+    }
+    focus::is_on(&bar()?.window)
+}
+
+// During a drag the desktop may have given the keys to what is under the pointer.
+pub fn is_in_use(_window: &WebviewWindow) -> bool {
+    drag::carrying() || is_on_the_bar().unwrap_or_else(|| FOCUSED.load(Ordering::SeqCst))
 }
 
 pub fn present(_app: &AppHandle, window: &WebviewWindow) {
@@ -272,6 +281,7 @@ pub fn launch_context() -> Option<gtk::gdk::AppLaunchContext> {
 pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
     FOCUSED.store(false, Ordering::SeqCst);
     ASIDE.set(false);
+    drag::abandon();
     match bar() {
         Some(bar) => bar.window.hide(),
         None => window.hide()?,
@@ -280,10 +290,7 @@ pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
 }
 
 pub fn left_foreground(window: &WebviewWindow) -> bool {
-    if is_wayland_session() {
-        return !window.is_focused().unwrap_or(true);
-    }
-    !bar().is_some_and(|bar| focus::is_on(&bar.window))
+    !is_on_the_bar().unwrap_or_else(|| window.is_focused().unwrap_or(true))
 }
 
 pub fn set_height(

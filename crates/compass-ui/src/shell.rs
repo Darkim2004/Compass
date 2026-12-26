@@ -312,9 +312,9 @@ fn setup(
 
     let mut slot = hotkeys::slot(app);
     let started = hotkey::start(app, &mut slot, hotkey_field, &settings.hotkey);
-    start.hotkey_not_in_file = slot
+    start.hotkey_to_save = slot
         .as_deref()
-        .is_some_and(|slot| started.leaves_file_behind(slot, hotkey_field));
+        .and_then(|slot| started.to_save(slot, hotkey_field));
     let active = started.active;
     if let Some(active) = &active {
         compass_log::info(&format!("hotkey {active} registered"));

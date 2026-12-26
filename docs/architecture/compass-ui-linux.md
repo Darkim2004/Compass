@@ -9,7 +9,9 @@ What the user decided is in
 GNOME is the desktop this is written for and tested on (Ubuntu 24.04, GNOME 46,
 Wayland). In an X11 session the launcher takes its hotkey itself. On the other
 Wayland desktops it runs, but has no hotkey of its own yet:
-`compass-ui --toggle` can be given to a shortcut made by hand.
+`compass-ui --toggle` can be given to a shortcut made by hand. The rest was
+also tried in GNOME's X11 session and on KDE Plasma 5.27 (Wayland), not on
+Plasma 6.
 
 ## Building
 
@@ -76,6 +78,11 @@ holds the hotkey, which the user may also change there.
   that a start that could not fill it is tried again.
 - An entry the user removed in GNOME's settings stays removed: the file gets an
   empty hotkey, and a notification says once that it no longer opens Compass.
+  A settings file that came from another computer or desktop has a hotkey and
+  no entry too, and that one is added. A mark tells the two apart (`was_added`):
+  the name `Compass` at a second path among GNOME's custom shortcuts, one that is
+  not in their list. It is in the same database as the entry, so the two are lost
+  or copied together.
 - A change in Settings, or in the file by hand, goes to the slot first. When
   the file cannot then be saved, the change stays in force and Settings say so;
   the editor remembers the hotkey the file still has (`stale_hotkey`), so that
@@ -88,7 +95,8 @@ An X11 session of another desktop is a slot too (`hotkeys.rs`, `Grabbed`): the
 plugin used on Windows takes the keys from the X server. They are only lent
 (`outlives_the_launcher` is false), so the file is what lasts: each start takes
 what the file says, and when another program has that, the next candidate for
-this session, with the file left as it is. The plugin asks the server for events
+this session, with the file left as it is. A first start writes the hotkey that
+was wanted, not the one that had to do (`Start::hotkey_to_save`). The plugin asks the server for events
 every 50 ms, which is the most the bar can be late there. It calls back on a
 thread of its own, so `on_hotkey` goes to the UI thread first.
 
@@ -134,7 +142,8 @@ Where there is no X11 at all the log says that the desktop decides both.
   reports it to the bar as a loss of the focus. The X server knows whether the
   focus has moved, so it is asked before the bar closes. GTK then says nothing of
   a real loss that follows, and the server is asked again every 100 ms until the
-  bar has the focus back or has lost it. On Wayland a held key takes nothing away.
+  bar has the focus back or has lost it. The hotkey, which closes the bar only
+  while it is in use, asks the server too. On Wayland a held key takes nothing away.
 - **The monitor** is the one under the pointer. On Wayland an X11 program knows
   where the pointer is only while it is over an X11 window, so with several
   monitors the primary one is used there.
@@ -215,6 +224,12 @@ deleted, nothing is.
 
 - The bar stays open while the button is down, whatever takes the focus. After
   that it closes as usual, and always once a target has taken the file.
+- Closing it while the button is down, with the hotkey, cancels the drag
+  (`abandon`): GTK would go on without the bar and still deliver. So does a
+  button that came up before GTK was listening for it.
+- A target may take the file and then fail to store it. GTK ends that drop like
+  any other, and only `drag_drop_succeeded` tells it: the bar stays, and the item
+  is not recorded as opened.
 - GTK offers a file in two ways: as an address, and through the desktop's service
   that gives sandboxed programs access to it. That service carries only names
   that are text. With another name the target waits for it and never ends the
@@ -227,15 +242,23 @@ end it there, as with any program that runs through XWayland, and Shift does not
 make it a move: the target copies. Letting go over the bar or the top panel, or
 pressing the hotkey, ends it. In an X11 session Escape works.
 
+KDE Plasma 5.27 on Wayland delivers the file, but tells a GTK program that runs
+through XWayland neither that the button came up nor that the drop is done, until
+the pointer is over one of its windows again. Until then the bar and the picture
+of the file stay; the hotkey or `--toggle` closes both.
+
 ## Pages of the desktop's settings
 
 `settings_pages.rs` lists the desktop entries that open one page of GNOME's or
 KDE's settings: hidden from the desktop's menu, meant for this desktop, and
-starting its settings program with a page's name. KDE's entries do not say
+starting its settings program with a page's name. One that is started through
+D-Bus is left out: it would not be told the page. KDE's entries do not say
 that they are KDE's, so the program looked for depends on `XDG_CURRENT_DESKTOP`.
 They are found by their name and, as on Windows, by their hidden words (`Keywords`,
 and `X-KDE-Keywords` on Plasma 5), rank as pages of Windows' settings do, and are
-opened by the entry's ID, which must be in the list. The list is read on a thread
+opened by the entry's ID, which must be in the list. What that ID stands for when
+the program is started must still be such a page (`is_page`), as an application
+must still be one that the desktop shows. The list is read on a thread
 of its own, and again when GLib says that the entries changed.
 
 ## Applications and icons
@@ -251,7 +274,7 @@ that the entries changed.
 
 `icons.rs` finds the icon of an application or a settings page in GTK's icon theme
 and draws it at the size asked for. An icon of one colour (GNOME's settings have
-them) is drawn in a grey that reads on both themes. Files and folders have the page's own icons: for the few types
+them) is drawn by GTK, on a thread of its own, in a grey that reads on both themes. Files and folders have the page's own icons: for the few types
 whose icon Windows is asked for, the request is refused here, and the page keeps
 its own.
 

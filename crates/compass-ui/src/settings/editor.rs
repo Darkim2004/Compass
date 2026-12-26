@@ -37,6 +37,10 @@ pub trait Slot {
     fn outlives_the_launcher(&self) -> bool {
         true
     }
+    // An entry that is gone was removed there, unless the launcher never added one.
+    fn was_added(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -49,16 +53,18 @@ pub struct SlotStart {
 
 impl SlotStart {
     // A file that could not be read may say anything of the hotkey.
-    pub fn leaves_file_behind(&self, slot: &dyn Slot, field: HotkeyField) -> bool {
+    pub fn to_save(&self, slot: &dyn Slot, field: HotkeyField) -> Option<String> {
         let was_read = field != HotkeyField::Unknown;
-        self.save.is_some() || (!was_read && self.refusal.is_none() && slot.outlives_the_launcher())
+        let is_behind = !was_read && self.refusal.is_none() && slot.outlives_the_launcher();
+        let in_force = || self.active.clone().unwrap_or_default();
+        self.save.clone().or_else(|| is_behind.then(in_force))
     }
 }
 
 pub fn start_in_slot(slot: &mut dyn Slot, field: HotkeyField, configured: &str) -> SlotStart {
     let configured = configured.trim();
-    if !slot.outlives_the_launcher() && field != HotkeyField::Unset {
-        return take_configured(slot, configured);
+    if !slot.outlives_the_launcher() {
+        return take_configured(slot, field, configured);
     }
     match slot.read() {
         Err(error) => SlotStart {
@@ -76,28 +82,33 @@ pub fn start_in_slot(slot: &mut dyn Slot, field: HotkeyField, configured: &str) 
         },
         Ok(None) => match field {
             HotkeyField::Unset => fill_slot(slot, configured),
-            HotkeyField::Set if !configured.is_empty() => SlotStart {
+            HotkeyField::Set if configured.is_empty() => SlotStart::default(),
+            HotkeyField::Set if !slot.was_added() => fill_slot(slot, configured),
+            HotkeyField::Set => SlotStart {
                 save: Some(String::new()),
                 notice: Some(format!(
                     "{configured} no longer opens Compass: the shortcut was removed from the system's settings. Choose another in Compass's Settings."
                 )),
                 ..SlotStart::default()
             },
-            HotkeyField::Set | HotkeyField::Unknown => SlotStart::default(),
+            HotkeyField::Unknown => SlotStart::default(),
         },
     }
 }
 
 // The file alone knows it, and keeps it when another one has to do until the next start.
-fn take_configured(slot: &mut dyn Slot, configured: &str) -> SlotStart {
+fn take_configured(slot: &mut dyn Slot, field: HotkeyField, configured: &str) -> SlotStart {
     if configured.is_empty() {
         return SlotStart::default();
     }
     let (active, refusal) = first_accepted(slot, configured);
+    let is_first = field == HotkeyField::Unset;
     SlotStart {
+        save: is_first.then(|| configured.to_owned()),
+        notice: (is_first && refusal.is_none())
+            .then(|| format!("{configured} opens Compass. Change it in Compass's Settings.")),
         active,
         refusal,
-        ..SlotStart::default()
     }
 }
 
@@ -109,14 +120,9 @@ fn fill_slot(slot: &mut dyn Slot, configured: &str) -> SlotStart {
             ..SlotStart::default()
         };
     };
-    let place = if slot.outlives_the_launcher() {
-        "It is now among the system's shortcuts; change it"
-    } else {
-        "Change it"
-    };
     SlotStart {
         notice: Some(format!(
-            "{active} opens Compass. {place} in Compass's Settings."
+            "{active} opens Compass. It is now among the system's shortcuts; change it in Compass's Settings."
         )),
         save: Some(active.clone()),
         active: Some(active),
@@ -222,7 +228,7 @@ pub struct Start {
     pub errors: BTreeMap<Field, String>,
     pub warnings: BTreeMap<Field, String>,
     pub hotkey: Option<Refusal>,
-    pub hotkey_not_in_file: bool,
+    pub hotkey_to_save: Option<String>,
 }
 
 impl Start {
@@ -322,7 +328,7 @@ pub struct RecordedHotkey {
 
 pub struct Editor {
     configured: Settings,
-    hotkey_not_in_file: bool,
+    hotkey_to_save: Option<String>,
     stale_hotkey: Option<String>,
     applied: Settings,
     active: Option<String>,
@@ -365,7 +371,7 @@ impl Editor {
         let mut editor = Self {
             applied: settings.clone(),
             configured: settings,
-            hotkey_not_in_file: start.hotkey_not_in_file,
+            hotkey_to_save: start.hotkey_to_save,
             stale_hotkey: None,
             active,
             pending: Patch::default(),
@@ -394,10 +400,9 @@ impl Editor {
 
     // Before anything else reads the file: what it says of the hotkey is not what is in force.
     pub fn settle_start(&mut self, host: &mut impl Host) {
-        if self.hotkey_not_in_file {
-            let in_force = self.active.clone().unwrap_or_default();
-            host.publish(&in_force);
-            self.configured.hotkey = in_force;
+        if let Some(hotkey) = self.hotkey_to_save.clone() {
+            host.publish(self.active.as_deref().unwrap_or_default());
+            self.configured.hotkey = hotkey;
             self.sync(host);
         }
     }
@@ -671,12 +676,12 @@ impl Editor {
     // A hotkey the slot has and the file could not be given is not one the user wrote there.
     fn over_stale(&mut self, mut settings: Settings) -> Base {
         let in_file = settings.hotkey.trim().to_owned();
-        if std::mem::take(&mut self.hotkey_not_in_file) {
+        if self.hotkey_to_save.take().is_some() {
             self.stale_hotkey = Some(in_file.clone());
         }
         let stale = self.stale_hotkey.as_ref() == Some(&in_file);
         if stale {
-            settings.hotkey = self.active.clone().unwrap_or_default();
+            settings.hotkey = self.configured.hotkey.clone();
         } else {
             self.stale_hotkey = None;
         }
@@ -730,7 +735,7 @@ impl Editor {
                 return Err(self.keep_unsaved(host, failure));
             }
             self.stale_hotkey = None;
-            self.hotkey_not_in_file = false;
+            self.hotkey_to_save = None;
         }
         self.failure_told = None;
         self.configured = target;
@@ -981,7 +986,7 @@ impl Editor {
             );
         } else {
             self.failure_told = None;
-            self.hotkey_not_in_file = false;
+            self.hotkey_to_save = None;
         }
         self.configured = base;
         self.apply_and_log(host);
