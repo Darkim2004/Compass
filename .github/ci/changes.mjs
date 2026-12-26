@@ -15,6 +15,7 @@ export const RULES = [
   { match: /^Cargo\.(toml|lock)$/, crates: 'all', installer: true, packages: true },
   { match: /^scripts\/(smoke-test\.(ps1|sh)|service-test\.sh)$/, crates: ['compass-cli'] },
   { match: /^packaging\/linux\/compass\.(service|sysusers)$/, crates: ['compass-cli'], packages: true },
+  { match: /^scripts\/launcher-test\.sh$/, launcher: true },
   { match: /^(packaging\/linux\/.*|scripts\/(build-packages|package-test)\.sh)$/, packages: true },
   { match: /^scripts\/(build-installer|previous-release|release-tag|release-tag-test|setup-common|setup-test|update-feed|upgrade-test)\.ps1$/, installer: true },
   {
@@ -61,7 +62,7 @@ function withDependents(names, workspace) {
 
 export function classify(paths, workspace, { full = false, reason = '' } = {}) {
   const crates = new Set()
-  const want = { page: false, installer: false, packages: false, workflows: false }
+  const want = { page: false, launcher: false, installer: false, packages: false, workflows: false }
   for (const path of full ? [] : paths) {
     const rule = RULES.find((r) => r.match.test(path))
     const own = ownCrate(path, workspace)
@@ -87,9 +88,10 @@ export function classify(paths, workspace, { full = false, reason = '' } = {}) {
     crates: selected,
     cargo: selected.length === workspace.length ? '--workspace' : packages(selected),
     rust: selected.length > 0,
-    linux: packages(selected.filter((name) => name !== 'compass-ui')),
+    linux: packages(selected),
     smoke: selected.includes('compass-cli') || selected.includes('compass-service'),
     ...want,
+    launcher: want.launcher || want.page || selected.includes('compass-ui'),
   }
 }
 
@@ -112,7 +114,7 @@ function main() {
   console.log(outputs.join('\n'))
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${outputs.join('\n')}\n`)
   if (process.env.GITHUB_STEP_SUMMARY) {
-    const jobs = { rustfmt: result.rust, windows: result.rust, linux: result.linux, 'launcher-page': result.page, installer: result.installer, packages: result.packages, actionlint: result.workflows }
+    const jobs = { rustfmt: result.rust, windows: result.rust, linux: result.linux, 'launcher-page': result.page, 'launcher-linux': result.launcher, installer: result.installer, packages: result.packages, actionlint: result.workflows }
     const lines = [
       '### Selected jobs',
       result.full ? `Everything: ${result.reason}.` : 'Selected from the changed paths.',
