@@ -44,8 +44,8 @@ known no longer. They belong to a unit because another disk can be mounted insid
 encrypted home, and stay readable when the home is locked.
 
 `Scanner::follow_locks` asks for each key in the 5 s round, after the
-[mount table](mounts.md) and before the changes of the watches are taken. Where the
-answer is another one now:
+[mount table](mounts.md) and before the changes of the watches are taken, and again after
+each batch of changes was read (issue #276). Where the answer is another one now:
 
 - **On a disk followed whole** that folder alone is read again. One found locked loses
   every row below it (`take_walk`).
@@ -53,6 +53,13 @@ answer is another one now:
   on what was locked, or holds folders that are being locked: the kernel does not finish
   locking what is watched. A locked folder gets no watch (`Tree::enter`), or one
   that is partly locked could never be locked completely.
+
+**After a batch and not before it.** A change told just before a lock is read after it, when
+the folder lists encoded names: the path is not found and loses its rows. A folder unlocked
+again before the next round would give the answer known already, and nothing would bring the
+rows back on a disk followed whole. Asked after the batch, the folder is found locked and
+known as such, so the next round reads all of it. Asked before, a lock that comes while the
+batch is read would be missed. It costs about 5 µs for each encrypted folder known.
 
 And between the rounds:
 
@@ -67,8 +74,10 @@ And between the rounds:
 
 - A folder with a version 1 policy shows encoded names when it is read while locked,
   and is not read again when it is unlocked.
-- A folder locked and unlocked between two rounds, or during one scan, looks as if
-  nothing had happened. What was read of it meanwhile stays until it is read again.
+- The key is asked for when a whole batch of changes was read. A folder locked and unlocked
+  again before that can look as if nothing had happened, and what was not found meanwhile
+  is missing until it is read again. That is a fraction of a second, or longer when a large
+  folder is walked in the same batch or a scan is running.
 - The rounds wait for a scan that is running.
 - With inotify, `fscrypt lock` says that files are still in use, because Compass
   watches the folder. Within seconds Compass lets go, and the lock completes by itself

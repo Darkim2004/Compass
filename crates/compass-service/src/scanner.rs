@@ -390,6 +390,8 @@ fn scanner_loop(mut scanner: Scanner, resumed: Vec<VolumeJournal>, scan: Option<
         }
         if !changed.is_empty() {
             scanner.apply_watched(&changed);
+            // A folder locked while they were read may be unlocked again by the next round.
+            scanner.follow_locks(&mut scan);
         }
         let (units, exclusions, ntfs_enabled) = (
             &scanner.units,
