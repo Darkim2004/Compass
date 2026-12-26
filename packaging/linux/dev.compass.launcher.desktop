@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Compass
+GenericName=File Finder
+Comment=Find files, folders and applications by name
+Keywords=search;find;files;launcher;
+Categories=Utility;FileTools;
+Icon=dev.compass.launcher
+Exec=/usr/bin/compass-ui
+TryExec=/usr/bin/compass-ui
+DBusActivatable=true
+Actions=quit;
+
+[Desktop Action quit]
+Name=Quit Compass
+Exec=/usr/bin/compass-ui --quit

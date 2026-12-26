@@ -220,13 +220,12 @@ example while a launcher runs from `target\release`.
 ## Linux: packages
 
 From version 1.4.0, each [release](https://github.com/Darkim2004/Compass/releases/latest)
-has a package with the `compass` command and [the service](#linux-as-a-service) that it
-searches. The launcher does not run on Linux yet
-([planned](https://github.com/Darkim2004/Compass/issues/46)). Download the package for
-your system and install it from that folder:
+has a package with the `compass` command, [the launcher](LAUNCHER.md#on-linux) and
+[the service](#linux-as-a-service) that both search. Download the package for your system
+and install it from that folder:
 
 ```bash
-sudo apt install ./compass_*_amd64.deb                          # Debian, Ubuntu, Mint
+sudo apt update && sudo apt install ./compass_*_amd64.deb       # Debian, Ubuntu, Mint
 sudo dnf install ./compass-*.x86_64.rpm                         # Fedora, RHEL
 sudo zypper install --allow-unsigned-rpm ./compass-*.x86_64.rpm # openSUSE
 ```
@@ -234,10 +233,18 @@ sudo zypper install --allow-unsigned-rpm ./compass-*.x86_64.rpm # openSUSE
 They are for x86-64 and need Linux 5.10, systemd 247 and glibc 2.30 or later, which
 Debian 11, Ubuntu 22.04, Fedora, openSUSE Leap 15.6 and RHEL 9 have. They are not signed.
 
+**The launcher** also needs glibc 2.34, GTK 3 and WebKitGTK 4.1. The libraries come with the
+package unless your system does not install what a package recommends. Then add
+`libwebkit2gtk-4.1-0` and `libglib2.0-bin` with `apt`, `webkit2gtk4.1` with `dnf` or
+`libwebkit2gtk-4_1-0` with `zypper`. The repositories of Debian 11 and RHEL 9 have no
+WebKitGTK 4.1: the service and the command work there, the launcher does not. A computer without a desktop needs none of this:
+`sudo apt install --no-install-recommends ./compass_*_amd64.deb`.
+
 The service starts at once and with the computer. The account that ran `sudo` is added to
 the group `compass`, [whose members may search](#linux-as-a-service): sign out and back in,
-then run `compass report`. Where the installation cannot tell who that is, as from a
-software centre, run `sudo usermod -aG compass "$USER"` first.
+then start **Compass** from the applications menu, or run `compass report`. Where the
+installation cannot tell who that is, as from a software centre, run
+`sudo usermod -aG compass "$USER"` first.
 
 **To update**, install the newer package in the same way; `compass status` says when there
 is one. The index, the configuration and the group stay, and a service that you disabled
@@ -252,6 +259,10 @@ sudo rm -rf /var/lib/compass /etc/compass
 sudo userdel _compass
 sudo groupdel compass
 ```
+
+Each account keeps its launcher's settings, log and history, in `~/.config/compass`,
+`~/.local/share/compass` and `~/.config/autostart/dev.compass.launcher.desktop`. Delete them
+by hand if you want them gone.
 
 **If it says that Compass is installed by hand**, change over like this. The index and the
 configuration are kept:

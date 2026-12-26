@@ -7,14 +7,16 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Build the packages
         run: bash scripts/build-packages.sh
       - name: Install, upgrade and remove the .deb
         timeout-minutes: 5
-        run: sudo bash scripts/package-test.sh --disposable
+        run: |
+          sudo apt-get update -q >/dev/null
+          sudo bash scripts/package-test.sh --disposable
       - name: Install, upgrade and remove the .rpm
         timeout-minutes: 5
         run: |
@@ -27,6 +29,18 @@ jobs:
         run: |
           docker run --rm -v "$PWD/target/packages:/packages:ro" fedora:latest \
             bash -ec 'dnf install -yq /packages/*.rpm; systemctl is-enabled compass'
+      - name: Run the launcher of the packages
+        timeout-minutes: 10
+        run: |
+          for image in ubuntu:22.04 debian:12 fedora:latest; do
+            echo "== $image"
+            docker run --rm -v "$PWD:/src:ro" "$image" bash /src/scripts/package-launcher-test.sh
+          done
+      - name: Install the .rpm where the launcher cannot run
+        timeout-minutes: 5
+        run: |
+          docker run --rm -v "$PWD/target/packages:/packages:ro" almalinux:9 \
+            bash -ec 'dnf install -yq /packages/*.rpm; compass --version; ! ldd /usr/bin/compass-service | grep "not found"'
       - uses: actions/upload-artifact@v4
         with:
           name: packages
