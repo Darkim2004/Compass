@@ -208,6 +208,34 @@ fn a_backslash_that_starts_no_octal_number_is_kept() {
 }
 
 #[test]
+fn of_the_disks_chosen_only_those_that_are_there_are_kept() {
+    let table = r"22 1 8:2 / / rw - ext4 /dev/sda2 rw
+41 22 0:33 /home /home rw - btrfs /dev/sda3 rw
+42 22 0:33 /home/.snapshots/3 /mnt/snapshot rw - btrfs /dev/sda3 rw
+43 22 8:17 / /mnt/pulled rw - ext4 /dev/sdb1 rw
+44 22 8:4 / /covered/inner rw - ext4 /dev/sda4 rw
+45 22 8:5 / /covered rw - ext4 /dev/sda5 rw
+";
+    let chosen = paths([
+        "/",
+        "/home",
+        "/mnt/snapshot",
+        "/mnt/pulled",
+        "/covered/inner",
+        "/mnt/unmounted",
+    ]);
+    let is_there = |mount: &Mount| mount.source != Path::new("/dev/sdb1");
+    assert_eq!(
+        mounts(table).still_there_among(&chosen, is_there),
+        paths(["/", "/home", "/mnt/snapshot"])
+    );
+    assert_eq!(
+        mounts(table).still_there_among(&chosen, |_| false),
+        paths(["/"])
+    );
+}
+
+#[test]
 fn the_mounts_of_this_system_are_read() {
     let mounts = left_out_below(Path::new("/")).unwrap();
     assert!(mounts.contains(&PathBuf::from("/proc")), "{mounts:?}");

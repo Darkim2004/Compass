@@ -318,7 +318,10 @@ and so does every program they run. Add an account with
 
 **What is indexed.** Every disk inside the computer, wherever it is mounted, hidden
 files included; one that is mounted or unmounted later is added or left out within
-seconds. Not indexed unless you list them: USB disks and sticks, SD cards, network
+seconds. A disk pulled out without being unmounted leaves the results too, once Linux says
+that its device is gone
+([limits](architecture/compass-service/mounts.md#what-is-mounted-and-unmounted-while-it-runs)).
+Not indexed unless you list them: USB disks and sticks, SD cards, network
 shares, and images such as snaps. Left out are `/var/cache`, the copies in
 `/timeshift`, and the cache and trash of each account. The cache of an account made
 while the service runs is left out from its next start.

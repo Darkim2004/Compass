@@ -85,6 +85,52 @@ fn a_default_disk_arrives_and_leaves_in_silence() {
     assert!(!scanner.watches.is_watched(&first));
 }
 
+#[test]
+fn a_disk_pulled_out_leaves_though_the_mount_table_is_the_same() {
+    let temp = TempDir::new();
+    // No block device is mounted on it, which is all that is left of a disk pulled out.
+    let pulled = temp.0.join("pulled");
+    std::fs::create_dir_all(&pulled).unwrap();
+    std::fs::write(pulled.join("pulled.txt"), "x").unwrap();
+    let (mut scanner, shared) =
+        watched_scanner(vec![pulled.clone()], temp.0.join("data"), |_| false);
+    scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+    scanner.attached.last_disks(vec![pulled.clone()]);
+    let is_a_unit = |scanner: &Scanner| scanner.units.iter().any(|unit| unit.volume == pulled);
+
+    scanner.follow_mounts(&mut Vec::new(), &mut None);
+    assert!(is_a_unit(&scanner), "a listed root stays");
+    assert_eq!(count(&shared, "pulled.txt"), 1);
+
+    scanner.attached.found_automatically();
+    scanner.follow_mounts(&mut Vec::new(), &mut None);
+    assert!(!is_a_unit(&scanner));
+    assert_eq!(count(&shared, "pulled.txt"), 0);
+}
+
+#[test]
+fn a_disk_mounted_inside_one_that_is_gone_is_scanned_again() {
+    let temp = TempDir::new();
+    let outer = temp.0.join("outer");
+    let inner = outer.join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(outer.join("outer.txt"), "x").unwrap();
+    std::fs::write(inner.join("inner.txt"), "x").unwrap();
+    let roots = vec![outer, inner.clone()];
+    let (mut scanner, shared) = watched_scanner(roots, temp.0.join("data"), |_| false);
+    scanner.attached.found_automatically();
+    scanner.rebuild(Plan::All, Vec::new(), None).unwrap();
+    assert_eq!(found_complete(&shared, &["outer.txt", "inner.txt"]), [1, 1]);
+
+    let mut scan = None;
+    scanner.follow_disks(std::slice::from_ref(&inner), &mut Vec::new(), &mut scan);
+    let again = Plan::Units(BTreeSet::from([identity(&inner)]));
+    assert_eq!(scan, Some(again.clone()));
+    scanner.rebuild(again, Vec::new(), None).unwrap();
+    assert_eq!(found_complete(&shared, &["outer.txt", "inner.txt"]), [0, 1]);
+    assert!(scanner.watches.is_watched(&inner));
+}
+
 fn count(shared: &SharedState, name: &str) -> usize {
     let request = SearchRequest {
         query: Some(name.into()),
