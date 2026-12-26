@@ -3,7 +3,7 @@ use crate::catalog::CatalogHandle;
 use crate::layout::{self, WindowView};
 use crate::platform::settings_pages::Loaded as WindowsSettingsLoader;
 use crate::platform::update::Updates;
-use crate::platform::{self, autostart, drag, folders, hotkeys};
+use crate::platform::{self, autostart, folders, hotkeys};
 use crate::rates::CurrencyRates;
 use crate::search::{Answer, LiveOptions, Options, Searcher};
 use crate::season;
@@ -18,14 +18,15 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
 mod commands;
-mod hotkey;
+pub(crate) mod hotkey;
 mod preferences;
 mod window;
 
 use commands::Bar;
 use hotkey::HotkeyGate;
 use preferences::{Hotkeys, KeySnapshot, SettingsWorker};
-use window::{create_window, hide_window, stay_open, Geometry};
+pub(crate) use window::close_when_left;
+use window::{create_window, hide_window, Geometry};
 
 #[cfg(windows)]
 pub(crate) use commands::clear_history;
@@ -133,7 +134,6 @@ pub fn run() {
         return;
     };
     start_log();
-    let stay_open = stay_open();
     let windows_settings = Arc::new(WindowsSettingsLoader::default());
     let icons = Arc::new(Icons::new(Arc::clone(&windows_settings)));
     let app = platform::with_plugins(tauri::Builder::default(), show)
@@ -173,11 +173,10 @@ pub fn run() {
             preferences::update_status,
             preferences::open_log_folder
         ])
-        .on_window_event(move |window, event| match event {
+        .on_window_event(|window, event| match event {
             WindowEvent::Focused(focused) => {
-                let left = platform::window::left_behind(*focused);
-                if left && !stay_open && !drag::carrying() {
-                    hide_window(window.app_handle());
+                if platform::window::left_behind(*focused) {
+                    close_when_left(window.app_handle());
                 }
             }
             WindowEvent::CloseRequested { api, .. } => {
@@ -311,9 +310,11 @@ fn setup(
     let _ = window.emit("compass://appearance", look.current());
     app.manage(Mutex::new(look));
 
-    let mut slot = hotkeys::slot();
+    let mut slot = hotkeys::slot(app);
     let started = hotkey::start(app, &mut slot, hotkey_field, &settings.hotkey);
-    start.hotkey_not_in_file = slot.is_some() && started.leaves_file_behind(hotkey_field);
+    start.hotkey_not_in_file = slot
+        .as_deref()
+        .is_some_and(|slot| started.leaves_file_behind(slot, hotkey_field));
     let active = started.active;
     if let Some(active) = &active {
         compass_log::info(&format!("hotkey {active} registered"));

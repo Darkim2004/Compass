@@ -67,7 +67,7 @@ pub(super) fn toggle(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    let shown = window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false);
+    let shown = window.is_visible().unwrap_or(false) && platform::window::has_focus(&window);
     if shown {
         hide_window(app);
     } else {
@@ -90,6 +90,12 @@ pub(crate) fn show(app: &AppHandle) {
     let _ = window.emit("compass://shown", ());
     if let Some(worker) = app.try_state::<SettingsWorker>() {
         worker.shown();
+    }
+}
+
+pub(crate) fn close_when_left(app: &AppHandle) {
+    if !stay_open() && !drag::carrying() {
+        hide_window(app);
     }
 }
 

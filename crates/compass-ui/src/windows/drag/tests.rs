@@ -3,62 +3,6 @@ use crate::windows::actions::{drag_item, Apartment};
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
 #[test]
-fn a_press_is_admitted_once_and_only_after_older_ones() {
-    let mut drags = Drags::default();
-    let first = drags.admit(5).unwrap().unwrap();
-    assert!(drags.is_current(first));
-    assert!(drags.admit(5).unwrap().is_none());
-    assert!(drags.admit(4).unwrap().is_none());
-    let second = drags.admit(6).unwrap().unwrap();
-    assert!(!drags.is_current(first));
-    assert!(drags.is_current(second));
-}
-
-#[test]
-fn a_cancellation_that_arrives_first_stops_the_drag() {
-    let mut drags = Drags::default();
-    drags.cancel(5);
-    assert!(drags.admit(5).unwrap().is_none());
-    assert!(drags.admit(6).unwrap().is_some());
-}
-
-#[test]
-fn a_late_cancellation_of_an_older_press_leaves_the_newer_drag() {
-    let mut drags = Drags::default();
-    drags.admit(5).unwrap();
-    let newer = drags.admit(6).unwrap().unwrap();
-    drags.cancel(5);
-    assert!(drags.is_current(newer));
-    drags.cancel(6);
-    assert!(!drags.is_current(newer));
-}
-
-#[test]
-fn a_hide_or_show_and_a_running_drag_stop_others() {
-    let mut drags = Drags::default();
-    let ticket = drags.admit(1).unwrap().unwrap();
-    drags.epoch += 1;
-    assert!(!drags.is_current(ticket));
-    let ticket = drags.admit(2).unwrap().unwrap();
-    drags.running = true;
-    assert!(!drags.is_current(ticket));
-}
-
-#[test]
-fn a_new_press_during_a_drop_is_refused_for_good_and_a_stale_one_is_quiet() {
-    let mut drags = Drags::default();
-    drags.admit(2).unwrap();
-    drags.running = true;
-    drags.cancel(3);
-    assert!(drags.admit(2).unwrap().is_none());
-    assert!(drags.admit(3).unwrap().is_none());
-    assert_eq!(drags.admit(4).unwrap_err(), BUSY);
-    drags.running = false;
-    assert!(drags.admit(4).unwrap().is_none());
-    assert!(drags.admit(5).unwrap().is_some());
-}
-
-#[test]
 fn a_drop_is_told_by_its_effect_or_by_the_move_the_target_recorded() {
     let dropped = 0x0004_0100;
     assert_eq!(outcome(dropped, DROPEFFECT_COPY, 0), Outcome::Dropped);
@@ -71,16 +15,10 @@ fn a_drop_is_told_by_its_effect_or_by_the_move_the_target_recorded() {
         Outcome::Kept
     );
     let error = 0x8000_4005_u32 as i32;
-    assert_eq!(outcome(error, DROPEFFECT_COPY, 0), Outcome::Failed(error));
-}
-
-#[test]
-fn apps_and_windows_settings_are_not_dragged() {
-    assert!(draggable("C:\\Users\\me\\notes.txt"));
-    assert!(draggable("\\\\server\\share\\folder"));
-    assert!(!draggable("shell:AppsFolder\\Some.App!App"));
-    let setting = format!("{}SystemSettings_Display", windows_settings::PATH_PREFIX);
-    assert!(!draggable(&setting));
+    assert_eq!(
+        outcome(error, DROPEFFECT_COPY, 0),
+        Outcome::Failed("error 0x80004005".into())
+    );
 }
 
 #[test]

@@ -97,6 +97,10 @@ pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+pub fn has_focus(window: &WebviewWindow) -> bool {
+    window.is_focused().unwrap_or(false)
+}
+
 pub fn left_foreground(window: &WebviewWindow) -> bool {
     window.hwnd().is_ok_and(|hwnd| !drag::in_foreground(hwnd.0))
 }

@@ -34,6 +34,9 @@ pub trait Slot {
     fn read(&mut self) -> Result<Option<String>, String>;
     fn replace(&mut self, hotkey: &str) -> Result<String, Refusal>;
     fn remove(&mut self) -> Result<(), String>;
+    fn outlives_the_launcher(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,13 +49,17 @@ pub struct SlotStart {
 
 impl SlotStart {
     // A file that could not be read may say anything of the hotkey.
-    pub fn leaves_file_behind(&self, field: HotkeyField) -> bool {
-        self.save.is_some() || (field == HotkeyField::Unknown && self.refusal.is_none())
+    pub fn leaves_file_behind(&self, slot: &dyn Slot, field: HotkeyField) -> bool {
+        let was_read = field != HotkeyField::Unknown;
+        self.save.is_some() || (!was_read && self.refusal.is_none() && slot.outlives_the_launcher())
     }
 }
 
 pub fn start_in_slot(slot: &mut dyn Slot, field: HotkeyField, configured: &str) -> SlotStart {
     let configured = configured.trim();
+    if !slot.outlives_the_launcher() && field != HotkeyField::Unset {
+        return take_configured(slot, configured);
+    }
     match slot.read() {
         Err(error) => SlotStart {
             refusal: Some(Refusal::Failed(error)),
@@ -81,20 +88,47 @@ pub fn start_in_slot(slot: &mut dyn Slot, field: HotkeyField, configured: &str) 
     }
 }
 
+// The file alone knows it, and keeps it when another one has to do until the next start.
+fn take_configured(slot: &mut dyn Slot, configured: &str) -> SlotStart {
+    if configured.is_empty() {
+        return SlotStart::default();
+    }
+    let (active, refusal) = first_accepted(slot, configured);
+    SlotStart {
+        active,
+        refusal,
+        ..SlotStart::default()
+    }
+}
+
 fn fill_slot(slot: &mut dyn Slot, configured: &str) -> SlotStart {
+    let (active, refusal) = first_accepted(slot, configured);
+    let Some(active) = active else {
+        return SlotStart {
+            refusal,
+            ..SlotStart::default()
+        };
+    };
+    let place = if slot.outlives_the_launcher() {
+        "It is now among the system's shortcuts; change it"
+    } else {
+        "Change it"
+    };
+    SlotStart {
+        notice: Some(format!(
+            "{active} opens Compass. {place} in Compass's Settings."
+        )),
+        save: Some(active.clone()),
+        active: Some(active),
+        refusal: None,
+    }
+}
+
+fn first_accepted(slot: &mut dyn Slot, configured: &str) -> (Option<String>, Option<Refusal>) {
     let mut first_refusal = None;
     for candidate in hotkey_candidates(configured) {
         match slot.replace(&candidate) {
-            Ok(active) => {
-                return SlotStart {
-                    notice: Some(format!(
-                        "{active} opens Compass. It is now among the system's shortcuts; change it in Compass's Settings."
-                    )),
-                    save: Some(active.clone()),
-                    active: Some(active),
-                    refusal: None,
-                }
-            }
+            Ok(active) => return (Some(active), first_refusal),
             Err(refusal) => {
                 compass_log::warn(&format!(
                     "hotkey {candidate} cannot be added: {}",
@@ -104,10 +138,7 @@ fn fill_slot(slot: &mut dyn Slot, configured: &str) -> SlotStart {
             }
         }
     }
-    SlotStart {
-        refusal: first_refusal,
-        ..SlotStart::default()
-    }
+    (None, first_refusal)
 }
 
 pub trait Host {
@@ -640,13 +671,12 @@ impl Editor {
     // A hotkey the slot has and the file could not be given is not one the user wrote there.
     fn over_stale(&mut self, mut settings: Settings) -> Base {
         let in_file = settings.hotkey.trim().to_owned();
-        let in_force = self.active.clone().unwrap_or_default();
         if std::mem::take(&mut self.hotkey_not_in_file) {
             self.stale_hotkey = Some(in_file.clone());
         }
-        let stale = in_file != in_force && self.stale_hotkey.as_ref() == Some(&in_file);
+        let stale = self.stale_hotkey.as_ref() == Some(&in_file);
         if stale {
-            settings.hotkey = in_force;
+            settings.hotkey = self.active.clone().unwrap_or_default();
         } else {
             self.stale_hotkey = None;
         }
@@ -869,8 +899,13 @@ impl Editor {
     // The slot first: what it holds is in force whether or not the file can say so, and
     // a file that says otherwise is corrected at the next start.
     fn change_slot(&mut self, host: &mut impl Host, hotkey: &str) {
+        let is_listed = host.slot().is_some_and(|slot| slot.outlives_the_launcher());
         if !hotkey.is_empty() && host.shortcut(hotkey).is_err() {
-            let message = format!("{hotkey} can only be set in the system's keyboard settings.");
+            let message = if is_listed {
+                format!("{hotkey} can only be set in the system's keyboard settings.")
+            } else {
+                format!("{hotkey} can't be the hotkey.")
+            };
             self.refuse(Field::Hotkey, message);
             return;
         }
@@ -888,7 +923,12 @@ impl Editor {
                     "settings: cannot change the shortcut to {hotkey}: {}",
                     refusal.detail()
                 ));
-                self.refuse(Field::Hotkey, slot_refused(hotkey, &refusal));
+                let message = if is_listed {
+                    slot_refused(hotkey, &refusal)
+                } else {
+                    format!("{}.", refused(hotkey, &refusal))
+                };
+                self.refuse(Field::Hotkey, message);
                 return;
             }
         };

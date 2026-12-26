@@ -1016,11 +1016,11 @@ target/debug/compass-ui --toggle    # shows the bar, or closes it; --quit ends i
 
 `scripts/launcher-test.sh` starts the launcher and a foreground host in an X server and on a
 session bus of their own, with a home folder of their own, so it touches neither the desktop
-nor its settings: it searches, copies a path, opens a file and an app, toggles, closes and
-quits. It needs `xvfb`, `openbox`, `xdotool` and `xclip`.
+nor its settings: it searches, copies a path, opens a file and an app, toggles, closes,
+presses the hotkey as an X11 session has it and quits. It needs `xvfb`, `openbox`, `xdotool` and `xclip`.
 
-What it cannot see needs a real GNOME session, by hand or on a VM: the hotkey, which program
-is in front after opening, the look of the window, and dragging. A copy started from a
+What it cannot see needs a real GNOME session, by hand or on a VM: GNOME's hotkey, which
+program is in front after opening, the look of the window, and dragging. A copy started from a
 terminal adds its shortcut to GNOME's settings like an installed one; Delete on the hotkey's
 row in Settings removes it.
 

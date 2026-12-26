@@ -19,7 +19,6 @@ use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 pub(super) struct KeySnapshot(Mutex<WindowKeys>);
 
@@ -167,11 +166,7 @@ impl Host for ShellHost {
     }
 
     fn unregister(&mut self, hotkey: &str) -> Result<(), String> {
-        let shortcut = parse_shortcut(hotkey)?;
-        self.app
-            .global_shortcut()
-            .unregister(shortcut)
-            .map_err(|error| error.to_string())
+        hotkey::unregister(&self.app, hotkey)
     }
 
     fn publish(&mut self, hotkey: &str) {

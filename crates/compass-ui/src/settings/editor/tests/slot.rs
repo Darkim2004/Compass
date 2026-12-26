@@ -6,9 +6,14 @@ pub struct FakeSlot {
     taken: Vec<String>,
     fails: bool,
     unreadable: bool,
+    ends_with_us: bool,
 }
 
 impl Slot for FakeSlot {
+    fn outlives_the_launcher(&self) -> bool {
+        !self.ends_with_us
+    }
+
     fn read(&mut self) -> Result<Option<String>, String> {
         if self.unreadable {
             return Err("no bus".into());
@@ -68,7 +73,7 @@ fn started(file: String, now: Option<&str>) -> (Editor, Fake) {
         slot: Some(slot),
         ..Fake::default()
     };
-    let behind = start.leaves_file_behind(HotkeyField::Set);
+    let behind = start.leaves_file_behind(&holding(None), HotkeyField::Set);
     (starting(settings, start, behind), host)
 }
 
@@ -291,7 +296,7 @@ fn a_file_unreadable_from_the_first_read_does_not_undo_what_the_desktop_has() {
     for now in [Some("Super+J"), Some("Super+K"), None] {
         let mut slot = holding(now);
         let start = start_in_slot(&mut slot, HotkeyField::Unknown, "Super+Alt+Space");
-        let behind = start.leaves_file_behind(HotkeyField::Unknown);
+        let behind = start.leaves_file_behind(&slot, HotkeyField::Unknown);
         let mut editor = starting(Settings::default(), start, behind);
         let mut host = Fake {
             file: Some(r#"{"hotkey": "Super+K", "limit": 77}"#.into()),
@@ -336,6 +341,28 @@ fn a_first_start_without_a_file_writes_one_and_then_takes_hand_edits() {
     host.file = Some(r#"{"hotkey": "Super+M"}"#.into());
     editor.reload(&mut host);
     assert_eq!(held(&host), Some("Super+M"));
+}
+
+// Read back, a file without a hotkey has the default one: it must be written all the same, or an
+// entry that is removed later would come back at the next start.
+#[test]
+fn a_first_start_with_the_default_hotkey_writes_it_in_a_file_that_has_none() {
+    let default = Settings::default().hotkey;
+    for file in [Some(r#"{"limit": 77}"#), None] {
+        let mut slot = holding(None);
+        let start = start_in_slot(&mut slot, HotkeyField::Unset, &default);
+        let behind = start.leaves_file_behind(&slot, HotkeyField::Unset);
+        let mut editor = starting(Settings::default(), start, behind);
+        let mut host = Fake {
+            file: file.map(str::to_owned),
+            slot: Some(slot),
+            ..Fake::default()
+        };
+        editor.settle_start(&mut host);
+        let written = host.file.clone().unwrap();
+        assert!(written.contains("hotkey"), "{written}");
+        assert_eq!(stored(&host).hotkey, default);
+    }
 }
 
 #[test]
@@ -450,4 +477,85 @@ fn recording_takes_no_combination_from_the_desktop() {
     let session = editor.open(&mut host).session;
     editor.record(&mut host, session, true).unwrap();
     assert!(host.registered.is_empty());
+}
+
+// The keys an X11 session lends to the launcher: nothing holds them once it ends.
+fn lent() -> FakeSlot {
+    FakeSlot {
+        ends_with_us: true,
+        ..FakeSlot::default()
+    }
+}
+
+#[test]
+fn lent_keys_are_taken_again_at_every_start_as_the_file_says() {
+    let mut slot = lent();
+    let start = start_in_slot(&mut slot, HotkeyField::Set, "Super+K");
+    let active = Some("Super+K".to_owned());
+    assert_eq!(slot.held, active);
+    let quiet = SlotStart {
+        active,
+        ..SlotStart::default()
+    };
+    assert_eq!(start, quiet);
+    let mut slot = lent();
+    let start = start_in_slot(&mut slot, HotkeyField::Set, "");
+    assert_eq!((start, slot.held), (SlotStart::default(), None));
+}
+
+#[test]
+fn lent_keys_that_another_program_has_stay_in_the_file() {
+    let mut slot = lent();
+    slot.taken = vec!["Super+K".into()];
+    let start = start_in_slot(&mut slot, HotkeyField::Set, "Super+K");
+    let next = hotkey_candidates("Super+K")[1].clone();
+    assert_eq!(start.active, Some(next));
+    assert_eq!(start.save, None);
+    assert!(matches!(start.refusal, Some(Refusal::Taken(_))));
+}
+
+#[test]
+fn the_first_start_with_lent_keys_saves_them_without_a_word_of_the_systems_list() {
+    let mut slot = lent();
+    let start = start_in_slot(&mut slot, HotkeyField::Unset, "Super+K");
+    assert_eq!(start.save.as_deref(), Some("Super+K"));
+    assert_eq!(
+        start.notice.as_deref(),
+        Some("Super+K opens Compass. Change it in Compass's Settings.")
+    );
+}
+
+#[test]
+fn a_file_first_read_late_decides_over_lent_keys() {
+    let mut slot = lent();
+    let start = start_in_slot(&mut slot, HotkeyField::Unknown, "Super+Alt+Space");
+    assert_eq!(slot.held.as_deref(), Some("Super+Alt+Space"));
+    let behind = start.leaves_file_behind(&slot, HotkeyField::Unknown);
+    let mut editor = starting(Settings::default(), start, behind);
+    let mut host = Fake {
+        file: Some(r#"{"hotkey": "Super+K"}"#.into()),
+        slot: Some(slot),
+        ..Fake::default()
+    };
+    editor.settle_start(&mut host);
+    editor.reload(&mut host);
+    assert_eq!(held(&host), Some("Super+K"));
+    assert_eq!(stored(&host).hotkey, "Super+K");
+}
+
+#[test]
+fn a_refusal_of_lent_keys_names_no_list_of_shortcuts() {
+    let (mut editor, mut host) = running(Some("Super+K"));
+    let slot = host.slot.as_mut().unwrap();
+    slot.ends_with_us = true;
+    slot.taken = vec!["Super+J".into()];
+    let session = editor.open(&mut host).session;
+    for (hotkey, message) in [
+        ("Super+J", "Super+J is used by another program."),
+        ("Super+bad", "Super+bad can't be the hotkey."),
+    ] {
+        let view = editor.set_hotkey(&mut host, session, hotkey).unwrap();
+        assert_eq!(hotkey_refusal(&view), Some(message));
+        assert_eq!(held(&host), Some("Super+K"));
+    }
 }

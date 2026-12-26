@@ -41,7 +41,12 @@ pub struct Symbol {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
     Settings(Vec<Place>),
-    ControlPanel { item: Vec<u8>, task: bool },
+    ControlPanel {
+        item: Vec<u8>,
+        task: bool,
+    },
+    #[cfg(not(windows))]
+    DesktopEntry,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +70,8 @@ impl WindowsSetting {
     pub fn kind(&self) -> Kind {
         match &self.destination {
             Destination::ControlPanel { task: false, .. } => Kind::Tool,
+            #[cfg(not(windows))]
+            Destination::DesktopEntry => Kind::Page,
             Destination::Settings(places)
                 if places.first().is_some_and(|place| place.target.is_none()) =>
             {
@@ -81,7 +88,7 @@ impl WindowsSetting {
     fn places(&self) -> &[Place] {
         match &self.destination {
             Destination::Settings(places) => places,
-            Destination::ControlPanel { .. } => &[],
+            _ => &[],
         }
     }
 

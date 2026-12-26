@@ -847,7 +847,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     the name shown counts: a page that matches by a hidden word, by typo or
     with the words apart leaves the tool alone. It runs before the lifts, so
     a pick still wins.
-- `windows/drag.rs` drags a file or folder row out of the window (issue #192, user
+- `drag.rs` keeps the numbers of the presses, for both systems, and
+  `windows/drag.rs` drags a file or folder row out of the window (issue #192, user
   decisions 2026-12-23): a native OLE drag with the Shell's data object
   (`SHCreateItemFromIDList`, `BHID_DataObject`) and `SHDoDragDrop` with no
   window and no drop source, so that the Shell provides the drag image and
