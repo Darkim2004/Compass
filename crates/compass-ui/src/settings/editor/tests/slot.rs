@@ -58,6 +58,23 @@ fn running(hotkey: Option<&str>) -> (Editor, Fake) {
     (editor, host)
 }
 
+// The launcher starts with a file of its own time and a desktop whose shortcut was changed since.
+fn started(file: String, now: Option<&str>) -> (Editor, Fake) {
+    let (settings, _) = parse_onto(&file, &Settings::default()).unwrap();
+    let mut slot = holding(now);
+    let start = start_in_slot(&mut slot, HotkeyField::Set, &settings.hotkey);
+    let host = Fake {
+        file: Some(file),
+        slot: Some(slot),
+        ..Fake::default()
+    };
+    let not_in_file = Start {
+        hotkey_not_in_file: start.save.is_some(),
+        ..Start::default()
+    };
+    (Editor::new(settings, start.active, true, not_in_file), host)
+}
+
 fn held(host: &Fake) -> Option<&str> {
     host.slot.as_ref().unwrap().held.as_deref()
 }
@@ -169,6 +186,18 @@ fn a_hotkey_the_desktop_refuses_changes_nothing_and_names_its_owner() {
 }
 
 #[test]
+fn a_key_that_has_no_name_here_is_left_to_the_desktops_settings() {
+    let (mut editor, mut host) = running(Some("Super+K"));
+    let session = editor.open(&mut host).session;
+    let view = editor.set_hotkey(&mut host, session, "Super+bad").unwrap();
+    assert_eq!(
+        hotkey_refusal(&view),
+        Some("Super+bad can only be set in the system's keyboard settings.")
+    );
+    assert_eq!(held(&host), Some("Super+K"));
+}
+
+#[test]
 fn a_hotkey_whose_file_cannot_be_saved_is_in_force_all_the_same() {
     let (mut editor, mut host) = running(Some("Super+K"));
     let session = editor.open(&mut host).session;
@@ -196,6 +225,95 @@ fn a_hotkey_the_file_was_not_given_stays_in_force_and_is_saved_later() {
         assert_eq!(held(&host), in_force);
         assert_eq!(stored(&host).hotkey, wanted);
     }
+}
+
+#[test]
+fn a_shortcut_changed_before_a_start_that_cannot_save_stays_as_the_desktop_has_it() {
+    for now in [Some("Super+J"), None] {
+        let (mut editor, mut host) = started(r#"{"hotkey": "Super+K"}"#.into(), now);
+        host.write_fails = true;
+        editor.settle_start(&mut host);
+        editor.reload(&mut host);
+        assert_eq!(held(&host), now);
+        assert_eq!(stored(&host).hotkey, "Super+K");
+        host.write_fails = false;
+        let view = editor.open(&mut host);
+        assert_eq!((held(&host), view.active_hotkey.as_deref()), (now, now));
+        assert_eq!(stored(&host).hotkey, now.unwrap_or_default());
+    }
+}
+
+#[test]
+fn what_another_program_saved_as_the_launcher_started_is_kept() {
+    let (mut editor, mut host) = started(r#"{"hotkey": "Super+K"}"#.into(), Some("Super+J"));
+    host.file = Some(r#"{"hotkey": "Super+K", "limit": 77}"#.into());
+    editor.settle_start(&mut host);
+    assert_eq!(stored(&host).hotkey, "Super+J");
+    assert_eq!(stored(&host).limit, 77);
+    let writes = host.writes;
+    editor.settle_start(&mut host);
+    assert_eq!(host.writes, writes, "settled once");
+}
+
+#[test]
+fn a_file_with_a_problem_is_not_written_for_the_hotkey_alone() {
+    let file = r#"{"hotkey": "Super+K", "limit": "many"}"#;
+    let (mut editor, mut host) = started(file.into(), Some("Super+J"));
+    editor.settle_start(&mut host);
+    editor.reload(&mut host);
+    let session = editor.open(&mut host).session;
+    editor.close(&mut host, session);
+    assert_eq!(host.file.as_deref(), Some(file));
+    assert_eq!(held(&host), Some("Super+J"));
+
+    host.slot.as_mut().unwrap().held = Some("Super+M".into());
+    let session = editor.open(&mut host).session;
+    editor.close(&mut host, session);
+    assert_eq!(host.file.as_deref(), Some(file));
+
+    host.file = Some(file.replace("\"many\"", "20"));
+    editor.reload(&mut host);
+    editor.open(&mut host);
+    assert_eq!(held(&host), Some("Super+M"));
+    assert_eq!(
+        (stored(&host).hotkey.as_str(), stored(&host).limit),
+        ("Super+M", 20)
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_at_the_start_does_not_undo_the_desktops_change_later() {
+    let (mut editor, mut host) = started(r#"{"hotkey": "Super+K"}"#.into(), Some("Super+J"));
+    host.unreadable = true;
+    editor.settle_start(&mut host);
+    host.unreadable = false;
+    editor.reload(&mut host);
+    assert_eq!(held(&host), Some("Super+J"));
+}
+
+#[test]
+fn a_quit_does_not_wait_for_the_files_copy_and_the_next_start_takes_the_desktops() {
+    for wanted in ["Super+J", ""] {
+        let (mut editor, mut host) = running(Some("Super+K"));
+        let session = editor.open(&mut host).session;
+        host.write_fails = true;
+        editor.set_hotkey(&mut host, session, wanted).unwrap();
+        assert_eq!(editor.flush(&mut host, 1), Ok(()));
+        let mut slot = host.slot.take().unwrap();
+        let next = start_in_slot(&mut slot, HotkeyField::Set, &stored(&host).hotkey);
+        assert_eq!(next.active.unwrap_or_default(), wanted);
+        assert_eq!(next.save.as_deref(), Some(wanted));
+    }
+}
+
+// A limit: nothing tells a hotkey removed from one never added when the file could not be written.
+#[test]
+fn a_hotkey_removed_before_any_file_was_written_is_added_again() {
+    let mut slot = holding(None);
+    start_in_slot(&mut slot, HotkeyField::Unset, "Super+K");
+    slot.held = None;
+    let next = start_in_slot(&mut slot, HotkeyField::Unset, "Super+K");
+    assert_eq!(next.active.as_deref(), Some("Super+K"));
 }
 
 #[test]

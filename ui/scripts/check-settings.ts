@@ -772,6 +772,30 @@ await scenario('the name and the virtual key must agree', () => {
   assert.equal(virtualKeyOf('IntlRo'), null)
 })
 
+await scenario('on Linux a key is named by what it types on this keyboard', () => {
+  const read = (code: string, keyCode: number, types: string | null) => {
+    const result = readChord(chord(code, { metaKey: true, altKey: true, keyCode, types }, types ?? code), false, true)
+    return result.kind === 'hotkey' ? result.hotkey.slice('Super+Alt+'.length) : result.kind
+  }
+  // An Italian keyboard, with the virtual keys WebKitGTK gives.
+  assert.equal(read('Minus', 222, "'"), 'Quote')
+  assert.equal(read('Slash', 189, '-'), 'Minus')
+  assert.equal(read('Backquote', 220, '\\'), 'Backslash')
+  assert.equal(read('Comma', 188, ','), 'Comma')
+  assert.equal(read('Semicolon', 0, 'ò'), 'ò')
+  assert.equal(read('IntlBackslash', 188, '<'), '<')
+  assert.equal(read('Equal', 0, 'ì'), 'ì')
+  assert.equal(read('BracketLeft', 0, ''), 'accent')
+  // A French one, whose digits need Shift.
+  assert.equal(read('Digit1', 49, '&'), '&')
+  assert.equal(read('Digit1', 49, '1'), '1')
+  // What does not move keeps its name.
+  assert.equal(read('KeyQ', 65, 'a'), 'A')
+  assert.equal(read('F7', 118, ''), 'F7')
+  assert.equal(read('Numpad5', 101, '5'), 'Numpad5')
+  assert.equal(read('Semicolon', 186, null), 'Semicolon')
+})
+
 await scenario('a chord is read as Windows registers it, with its modifiers', () => {
   assert.deepEqual(readChord(chord('ControlLeft', { ctrlKey: true }, 'Control')), { kind: 'ignore' })
   assert.deepEqual(readChord(chord('KeyK', { ctrlKey: true, shiftKey: true }, 'K')), {

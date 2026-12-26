@@ -1229,6 +1229,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
     blocking thread and rejects with the reason; it does not hide the window
     (the page does, once the copy has worked and nothing has changed), is not
     a pipe operation and records nothing in the histories;
+    `act` takes the current `Showing` (`shell/window.rs`, a number that every
+    show and hide changes) before anything else, and hides the window when the
+    action worked only if it is still that one: an action that ends late leaves
+    alone a bar that was closed and opened again;
     `act` reads the history's token from `opened::Shared` when the command
     starts, before the action is queued (the `revision`, or none while
     `history` is off, published with every change of either), and when the

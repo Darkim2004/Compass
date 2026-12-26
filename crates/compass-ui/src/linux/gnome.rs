@@ -11,6 +11,7 @@ const CUSTOM: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybin
 const LIST: &str = "custom-keybindings";
 const ENTRY: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/compass/";
 const NAME: &str = "Compass";
+const GAPPLICATION: &str = "gapplication";
 
 // An entry of Compass among the custom shortcuts of GNOME's settings.
 pub struct Shortcut {
@@ -32,7 +33,7 @@ impl Shortcut {
         }
         let entry = custom(ENTRY);
         let held = entry.string("command");
-        if held != self.command && !can_run(&held) {
+        if held != self.command && !can_run(&held, desktop_files::bus_file().is_some()) {
             if let Err(error) = entry.set_string("command", &self.command) {
                 compass_log::warn(&format!("hotkey: its command cannot be updated: {error}"));
             }
@@ -113,8 +114,10 @@ impl Slot for Shortcut {
 
     fn remove(&mut self) -> Result<(), String> {
         let mut paths = listed();
-        paths.retain(|path| path != ENTRY);
-        set_listed(&paths).map_err(|error| error.to_string())?;
+        if paths.iter().any(|path| path == ENTRY) {
+            paths.retain(|path| path != ENTRY);
+            set_listed(&paths).map_err(|error| error.to_string())?;
+        }
         let entry = custom(ENTRY);
         for key in ["binding", "command", "name"] {
             entry.reset(key);
@@ -156,9 +159,9 @@ fn set_listed(paths: &[String]) -> Result<(), glib::BoolError> {
 // With the package's D-Bus file GNOME reaches the launcher, or starts it, without a process of its own.
 fn command() -> String {
     let program = std::env::current_exe().unwrap_or_default();
-    if glib::find_program_in_path("gapplication").is_some() && desktop_files::bus_starts(&program) {
+    if glib::find_program_in_path(GAPPLICATION).is_some() && desktop_files::bus_starts(&program) {
         format!(
-            "gapplication action {} {}",
+            "{GAPPLICATION} action {} {}",
             instance::NAME,
             instance::TOGGLE
         )
@@ -168,11 +171,13 @@ fn command() -> String {
     }
 }
 
-fn can_run(command: &str) -> bool {
-    glib::shell_parse_argv(command)
-        .ok()
-        .and_then(|words| glib::find_program_in_path(words.first()?))
-        .is_some()
+// `gapplication` stays when Compass goes: it reaches only a launcher that D-Bus can start.
+fn can_run(command: &str, bus_starts_compass: bool) -> bool {
+    let words = glib::shell_parse_argv(command).unwrap_or_default();
+    let Some(program) = words.first() else {
+        return false;
+    };
+    glib::find_program_in_path(program).is_some() && (program != GAPPLICATION || bus_starts_compass)
 }
 
 #[cfg(test)]

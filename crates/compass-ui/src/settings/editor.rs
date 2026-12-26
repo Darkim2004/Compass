@@ -184,6 +184,7 @@ pub struct Start {
     pub errors: BTreeMap<Field, String>,
     pub warnings: BTreeMap<Field, String>,
     pub hotkey: Option<Refusal>,
+    pub hotkey_not_in_file: bool,
 }
 
 impl Start {
@@ -283,6 +284,7 @@ pub struct RecordedHotkey {
 
 pub struct Editor {
     configured: Settings,
+    hotkey_not_in_file: bool,
     stale_hotkey: Option<String>,
     applied: Settings,
     active: Option<String>,
@@ -325,6 +327,7 @@ impl Editor {
         let mut editor = Self {
             applied: settings.clone(),
             configured: settings,
+            hotkey_not_in_file: start.hotkey_not_in_file,
             stale_hotkey: None,
             active,
             pending: Patch::default(),
@@ -349,6 +352,13 @@ impl Editor {
             editor.hotkey_error = Some(editor.unavailable(&configured, &refusal));
         }
         editor
+    }
+
+    // Before anything else reads the file: what it says of the hotkey is not what is in force.
+    pub fn settle_start(&mut self, host: &mut impl Host) {
+        if std::mem::take(&mut self.hotkey_not_in_file) {
+            self.follow_desktop(host, self.active.clone());
+        }
     }
 
     pub fn open(&mut self, host: &mut impl Host) -> View {
@@ -646,7 +656,7 @@ impl Editor {
                 settings,
                 missing,
                 stale,
-            } => (settings, missing || stale),
+            } => (settings, missing || (stale && self.problem.is_none())),
             Base::Unreadable(problem) => {
                 return Err(self.keep_unsaved(host, Failure::Read(problem)));
             }
@@ -674,9 +684,9 @@ impl Editor {
                 let failure = Failure::Write(format!("Not saved: {error}"));
                 return Err(self.keep_unsaved(host, failure));
             }
+            self.stale_hotkey = None;
         }
         self.failure_told = None;
-        self.stale_hotkey = None;
         self.configured = target;
         self.pending = Patch::default();
         self.unsaved = false;
@@ -843,6 +853,11 @@ impl Editor {
     // The slot first: what it holds is in force whether or not the file can say so, and
     // a file that says otherwise is corrected at the next start.
     fn change_slot(&mut self, host: &mut impl Host, hotkey: &str) {
+        if !hotkey.is_empty() && host.shortcut(hotkey).is_err() {
+            let message = format!("{hotkey} can only be set in the system's keyboard settings.");
+            self.refuse(Field::Hotkey, message);
+            return;
+        }
         let base = match self.base(host) {
             Base::Readable { settings, .. } => settings,
             Base::Unreadable(problem) => {
@@ -870,12 +885,29 @@ impl Editor {
         let Some(Ok(held)) = host.slot().map(Slot::read) else {
             return;
         };
-        if held == self.active {
-            return;
+        if held != self.active {
+            self.follow_desktop(host, held);
         }
-        if let Base::Readable { settings, .. } = self.base(host) {
-            self.keep_slot(host, settings, held);
-        }
+    }
+
+    // A file with a problem is the user's to correct first: a save would replace what is wrong in it.
+    fn follow_desktop(&mut self, host: &mut impl Host, held: Option<String>) {
+        let mut base = match self.base(host) {
+            Base::Readable { settings, .. } if self.problem.is_none() => {
+                self.keep_slot(host, settings, held);
+                return;
+            }
+            Base::Readable { settings, .. } => settings,
+            Base::Unreadable(_) => self.configured.clone(),
+        };
+        host.warn("settings: the hotkey is not copied to the settings file, which has a problem");
+        let in_file = base.hotkey.trim().to_owned();
+        self.stale_hotkey.get_or_insert(in_file);
+        base.hotkey = held.clone().unwrap_or_default();
+        self.hold_in_slot(host, held);
+        self.hotkey_error = None;
+        self.configured = base;
+        self.apply_and_log(host);
     }
 
     fn keep_slot(&mut self, host: &mut impl Host, mut base: Settings, active: Option<String>) {
@@ -886,6 +918,7 @@ impl Editor {
         self.hotkey_error = None;
         if let Err(error) = host.write(&base) {
             self.stale_hotkey = Some(stale);
+            host.warn(&format!("settings: the hotkey cannot be saved: {error}"));
             self.refuse(
                 Field::Hotkey,
                 format!("Changed, but the settings cannot be saved: {error}"),

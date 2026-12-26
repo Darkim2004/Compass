@@ -4,13 +4,17 @@ use std::path::{Path, PathBuf};
 
 // Whether the session bus starts this very program when somebody asks for the launcher's name.
 pub fn bus_starts(program: &Path) -> bool {
+    bus_file()
+        .and_then(|file| program_of(&file, "D-BUS Service"))
+        .is_some_and(|started| started == program)
+}
+
+pub fn bus_file() -> Option<PathBuf> {
     let file = format!("dbus-1/services/{}.service", instance::NAME);
     data_folders()
         .into_iter()
         .map(|folder| folder.join(&file))
         .find(|file| file.exists())
-        .and_then(|file| program_of(&file, "D-BUS Service"))
-        .is_some_and(|started| started == program)
 }
 
 fn data_folders() -> Vec<PathBuf> {

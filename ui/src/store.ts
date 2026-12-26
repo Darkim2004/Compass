@@ -1,5 +1,5 @@
 import * as api from './api'
-import { holdSuper } from './platform'
+import { holdSuper, keepTyped } from './platform'
 import {
   initialState,
   retryDelay,
@@ -377,6 +377,7 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
     hotkeyRecorded: (recorded) => dispatchSettings({ type: 'delivered', recorded }),
     keys: (snapshot) => dispatchSettings({ type: 'keys', snapshot }),
     superKey: holdSuper,
+    typed: keepTyped,
   })
   // Asked once every listener is in place, so nothing published meanwhile is lost.
   void ready.then(() => {

@@ -82,14 +82,26 @@ opens() {
   sleep 0.5
   xdotool key Return
   sleep 0.3
-  [ "$(cat "$work/opened" 2>/dev/null)" = "$2" ] && return
+  [ -e "$work/opened" ] && [ "$(cat "$work/opened")" = "$2" ] && return
   if is_shown; then xdotool key ctrl+a BackSpace; fi
+  return 1
+}
+
+is_refused() {
+  show
+  xdotool type "$1"
+  sleep 0.5
+  xdotool key Return
+  sleep 0.3
+  grep -qs "$1.*does not run programs" "$log" && return
+  xdotool key ctrl+a BackSpace
   return 1
 }
 
 mkdir -p "$HOME/files" "$HOME/.config/compass" "$HOME/.local/share/applications" "$work/run"
 chmod 700 "$work/run"
 echo 'By the sea' >"$plan"
+printf 'MZ' >"$HOME/files/quagga.exe"
 cat >"$work/viewer" <<EOF
 #!/bin/sh
 printf %s "\$1" >"$work/opened"
@@ -102,7 +114,28 @@ Name=Quokka Viewer
 Exec=$work/viewer %f
 MimeType=text/plain;
 EOF
-printf '[Default Applications]\ntext/plain=test-viewer.desktop\n' >"$HOME/.config/mimeapps.list"
+program_type=$(gio info -a standard::content-type "$HOME/files/quagga.exe" | sed -n 's/.*standard::content-type: //p')
+case $program_type in
+application/vnd.microsoft.portable-executable | application/x-ms*) ;;
+*) fail "a Windows program is of type $program_type here" ;;
+esac
+cat >"$work/runner" <<EOF
+#!/bin/sh
+echo "\$1" >"$work/ran"
+EOF
+chmod +x "$work/runner"
+cat >"$HOME/.local/share/applications/test-runner.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Runner
+Exec=$work/runner %f
+MimeType=$program_type;
+EOF
+cat >"$HOME/.config/mimeapps.list" <<EOF
+[Default Applications]
+text/plain=test-viewer.desktop
+$program_type=test-runner.desktop
+EOF
 
 # Nothing is downloaded.
 echo '{"currency": false, "updates": false}' >"$HOME/.config/compass/ui-settings.json"
@@ -129,6 +162,12 @@ eventually "the bar is not closed by Open" is_hidden
 rm "$work/opened"
 eventually "the app is not started" opens "quokka" ""
 eventually "the bar is not closed by starting an app" is_hidden
+
+echo "Refuse to run a program"
+eventually "quagga.exe is not refused" is_refused "quagga"
+is_shown || fail "the bar is closed by a refusal"
+[ ! -e "$work/ran" ] || fail "quagga.exe was run"
+eventually "Escape does not close the bar" escape_closes
 
 echo "Toggle, and close with Escape"
 toggle

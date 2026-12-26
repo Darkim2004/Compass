@@ -1,4 +1,4 @@
-use super::quit;
+use super::{quit, window};
 use crate::shell;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -56,10 +56,13 @@ impl Command {
 
     fn carry_out(self, app: &AppHandle) {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || match self {
-            Self::Show => shell::show(&handle),
-            Self::Toggle => shell::on_desktop_hotkey(&handle),
-            Self::Quit => quit::ask(&handle),
+        let _ = app.run_on_main_thread(move || {
+            window::close_aside(&handle);
+            match self {
+                Self::Show => shell::show(&handle),
+                Self::Toggle => shell::on_desktop_hotkey(&handle),
+                Self::Quit => quit::ask(&handle),
+            }
         });
     }
 }
@@ -67,6 +70,12 @@ impl Command {
 struct Inbox {
     app: Option<AppHandle>,
     waiting: Option<Command>,
+}
+
+impl Inbox {
+    fn keep(&mut self, command: Command) {
+        self.waiting = Some(command.after(self.waiting));
+    }
 }
 
 fn inbox() -> MutexGuard<'static, Inbox> {
@@ -80,7 +89,7 @@ fn put(command: Command) {
             drop(inbox);
             command.carry_out(&app);
         }
-        None => inbox.waiting = Some(command.after(inbox.waiting)),
+        None => inbox.keep(command),
     }
 }
 
@@ -152,7 +161,10 @@ pub fn claim(arguments: impl Iterator<Item = String>) -> Result<Claim> {
     if command == Some(Command::Quit) {
         return Ok(Claim::PassedOn);
     }
-    inbox().waiting = command;
+    // Others may have asked for something since the name was given.
+    if let Some(command) = command {
+        inbox().keep(command);
+    }
     let _ = BUS.set(bus);
     Ok(Claim::First)
 }

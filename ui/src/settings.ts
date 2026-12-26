@@ -545,6 +545,8 @@ const PUNCTUATION: Readonly<Record<string, string>> = {
   Quote: "'",
 }
 
+const TYPED_KEYS: Readonly<Record<string, string>> = Object.fromEntries(Object.entries(PUNCTUATION).map(([name, character]) => [character, name]))
+
 const KEYCAPS: Readonly<Record<string, string>> = {
   ...PUNCTUATION,
   Enter: '↵',
@@ -773,9 +775,24 @@ export interface Chord {
   readonly metaKey: boolean
   readonly composing?: boolean
   readonly altGraph?: boolean
+  readonly types?: string | null
 }
 
 export type ChordResult = { kind: 'ignore' } | { kind: 'cancel' } | { kind: 'reset' } | { kind: 'remove' } | { kind: 'hotkey'; hotkey: string }
+
+// Digits and punctuation move between keyboards: the desktop finds them by what they type, so what
+// has no name here is passed on as it is, to be refused with its reason.
+function typedKeyName(types: string): string {
+  if (/^[0-9]$/.test(types)) return types
+  return TYPED_KEYS[types] ?? (types === '' ? 'accent' : types)
+}
+
+function hotkeyName(chord: Chord): string | null {
+  if (chord.code.startsWith('Numpad')) return keyName(chord.code)
+  const name = virtualKeyName(chord.keyCode) ?? keyName(chord.code)
+  const moves = name === null ? chord.code === 'IntlBackslash' : name in PUNCTUATION || /^[0-9]$/.test(name)
+  return moves && typeof chord.types === 'string' ? typedKeyName(chord.types) : name
+}
 
 export function readChord(chord: Chord, bare = false, linux = LINUX): ChordResult {
   if (MODIFIERS.includes(chord.key)) return { kind: 'ignore' }
@@ -792,9 +809,7 @@ export function readChord(chord: Chord, bare = false, linux = LINUX): ChordResul
     if (chord.code === 'Backspace' || chord.code === 'Delete') return { kind: 'reset' }
     if (!bare) return { kind: 'ignore' }
   }
-  const name = bare
-    ? windowKeyName(chord.keyCode)
-    : ((chord.code.startsWith('Numpad') ? null : virtualKeyName(chord.keyCode)) ?? keyName(chord.code))
+  const name = bare ? windowKeyName(chord.keyCode) : hotkeyName(chord)
   return name === null ? { kind: 'ignore' } : { kind: 'hotkey', hotkey: [...modifiers, name].join('+') }
 }
 

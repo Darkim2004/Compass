@@ -1,97 +1,206 @@
 use super::drag::DragItem;
 use super::{instance, ui_thread, window};
 use crate::catalog;
+use crate::shell::Showing;
 use crate::windows_settings::WindowsSetting;
 use anyhow::{anyhow, bail, Context, Result};
 use compass_core::native;
-use gtk::gio::{self, prelude::*, DesktopAppInfo};
+use gio::{prelude::*, AppInfo, Cancellable, DesktopAppInfo, FileQueryInfoFlags};
 use gtk::glib;
 use std::borrow::Cow;
 use std::io;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, SendError};
 use std::time::Duration;
 use tauri::AppHandle;
 
 const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
 const FOLDER_TYPE: &str = "inode/directory";
 const TEXT_TYPE: &str = "text/plain";
+const EXECUTABLE_TYPE: &str = "application/x-executable";
 const FILE_MANAGER_PATIENCE: Duration = Duration::from_secs(2);
+const ACTIVATION_PATIENCE: Duration = Duration::from_secs(5);
 
-pub fn open(path: &str) -> Result<()> {
+// Programs that a handler such as Wine or Java runs. Some of them are executables in one version of
+// the desktop's list of types and not in another.
+const PROGRAM_TYPES: [&str; 13] = [
+    "application/x-sharedlib",
+    "application/x-pie-executable",
+    "application/vnd.microsoft.portable-executable",
+    "application/x-ms-dos-executable",
+    "application/x-msdos-program",
+    "application/x-msdownload",
+    "application/x-dosexec",
+    "application/x-msi",
+    "application/x-ms-shortcut",
+    "application/java-archive",
+    "application/x-java-archive",
+    "application/vnd.appimage",
+    "application/x-iso9660-appimage",
+];
+
+// Text that a handler may run, and that the list does not call executable.
+const RUNNABLE_TEXT_TYPES: [&str; 3] = [
+    "application/x-desktop",
+    "application/x-bat",
+    "application/x-java-jnlp-file",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+enum Handling {
+    Refused,
+    AsText,
+    ByItsProgram,
+}
+
+pub fn open(path: &str, showing: Showing) -> Result<()> {
     if let Some(app) = catalog::launch_name(path) {
-        return open_app(app);
+        return open_app(app, showing);
     }
     let context = format!("Cannot open {}", native::shown(path));
     let file = existing(path, &context)?;
-    hand_over(&file).context(context)
+    hand_over(&file, showing).context(context)
 }
 
 // The settings, to be edited: the program for their type may be a browser, and Ubuntu's cannot
-// read a hidden folder.
+// read a hidden folder. The bar was closed before.
 pub fn open_file(_app: &AppHandle, file: &Path) -> Result<()> {
-    match gio::AppInfo::default_for_type(TEXT_TYPE, false) {
-        Some(editor) => launch(&editor, Some(gio::File::for_path(file).uri().into())),
-        None => hand_over(file),
-    }
+    let editor = match AppInfo::default_for_type(TEXT_TYPE, false) {
+        Some(editor) => editor,
+        None => program_for(file)?,
+    };
+    window::wait_for_closing();
+    start(id_of(&editor)?, Some(uri_of(file)))
 }
 
-pub fn open_link(link: &str) -> Result<()> {
+pub fn open_link(link: &str, showing: Showing) -> Result<()> {
     let context = format!("Cannot open {link}");
-    let browser = gio::AppInfo::default_for_uri_scheme("https")
+    let browser = AppInfo::default_for_uri_scheme("https")
         .with_context(|| format!("{context}: no browser is set."))?;
-    launch(&browser, Some(link.to_owned())).context(context)
+    launch(&browser, Some(link.to_owned()), showing).context(context)
 }
 
-fn open_app(id: &str) -> Result<()> {
+fn open_app(id: &str, showing: Showing) -> Result<()> {
     let entry = DesktopAppInfo::new(id)
         .filter(|entry| entry.should_show())
         .ok_or_else(|| anyhow!("Cannot start {id}: it is no longer installed."))?;
-    launch(&entry, None).with_context(|| format!("Cannot start {}", entry.name()))
+    launch(&entry, None, showing).with_context(|| format!("Cannot start {}", entry.name()))
+}
+
+fn launch(entry: &impl IsA<AppInfo>, uri: Option<String>, showing: Showing) -> Result<()> {
+    let id = id_of(entry)?;
+    window::aside(showing, || start(id, uri))
+}
+
+fn id_of(entry: &impl IsA<AppInfo>) -> Result<String> {
+    Ok(entry.id().context("it has no desktop entry")?.into())
+}
+
+fn uri_of(file: &Path) -> String {
+    gio::File::for_path(file).uri().into()
 }
 
 // On the UI thread, where the desktop is told of it, and so by its ID.
-fn launch(entry: &impl IsA<gio::AppInfo>, uri: Option<String>) -> Result<()> {
-    let id = entry.id().context("it has no desktop entry")?;
-    window::aside(|| {
-        ui_thread::ask(move || {
-            let entry = DesktopAppInfo::new(&id).ok_or("it is no longer installed")?;
-            let uris: Vec<&str> = uri.as_deref().into_iter().collect();
-            entry
-                .launch_uris(&uris, window::launch_context().as_ref())
-                .map_err(|error| error.to_string())
-        })
-        .and_then(|launched| launched)
-        .map_err(anyhow::Error::msg)
-    })
+fn start(id: String, uri: Option<String>) -> Result<()> {
+    let (told, answer) = mpsc::sync_channel(1);
+    let asked = ui_thread::ask(move || {
+        let entry = DesktopAppInfo::new(&id).ok_or("it is no longer installed")?;
+        let uris: Vec<&str> = uri.as_deref().into_iter().collect();
+        let context = window::launch_context();
+        let told = move |started: Result<(), glib::Error>| {
+            let started = started.map_err(|error| error.to_string());
+            if let Err(SendError(Err(refusal))) = told.send(started) {
+                compass_log::warn(&format!("{id} did not start after all: {refusal}"));
+            }
+        };
+        entry.launch_uris_async(&uris, context.as_ref(), Cancellable::NONE, told);
+        Ok::<(), &str>(())
+    });
+    asked
+        .map_err(anyhow::Error::msg)?
+        .map_err(anyhow::Error::msg)?;
+    match answer.recv_timeout(ACTIVATION_PATIENCE) {
+        Ok(started) => started.map_err(anyhow::Error::msg),
+        // It may only be slow, and the bar would be put back over it.
+        Err(_) => Ok(()),
+    }
 }
 
-// To the program for files of its type: a program or a script is never run.
-fn hand_over(file: &Path) -> Result<()> {
-    let file = gio::File::for_path(file);
-    let handler = file
-        .query_default_handler(gio::Cancellable::NONE)
-        .map_err(|_| anyhow!("no application is set to open this type of file"))?;
-    launch(&handler, Some(file.uri().into()))
-        .with_context(|| format!("{} did not start", handler.name()))
+fn hand_over(file: &Path, showing: Showing) -> Result<()> {
+    let program = program_for(file)?;
+    launch(&program, Some(uri_of(file)), showing)
+        .with_context(|| format!("{} did not start", program.name()))
 }
 
-pub fn open_setting(setting: &WindowsSetting) -> Result<()> {
+// The one that opens files of its type, which must not be one that runs them.
+fn program_for(file: &Path) -> Result<AppInfo> {
+    let kind = kind_of(file)?;
+    let set_for = |kind: &str| AppInfo::default_for_type(kind, false);
+    let program = match handling(&kind) {
+        Handling::Refused => bail!("Compass does not run programs."),
+        Handling::AsText => set_for(&kind)
+            .filter(shows_text)
+            .or_else(|| set_for(TEXT_TYPE)),
+        Handling::ByItsProgram => set_for(&kind),
+    };
+    program.context("no application is set to open this type of file")
+}
+
+// Of what a link leads to, under the name it has there.
+fn kind_of(file: &Path) -> Result<String> {
+    const CONTENT_TYPE: &str = "standard::content-type";
+    let file = std::fs::canonicalize(file)?;
+    let about = gio::File::for_path(file).query_info(
+        CONTENT_TYPE,
+        FileQueryInfoFlags::NONE,
+        Cancellable::NONE,
+    )?;
+    let kind = about.content_type().context("its type is unknown")?;
+    Ok(kind.into())
+}
+
+fn handling(kind: &str) -> Handling {
+    let is = |wanted: &str| gio::content_type_is_a(kind, wanted);
+    if PROGRAM_TYPES.into_iter().any(is) {
+        Handling::Refused
+    } else if RUNNABLE_TEXT_TYPES.into_iter().any(is) {
+        Handling::AsText
+    } else if is(EXECUTABLE_TYPE) {
+        // A script is text too.
+        if is(TEXT_TYPE) {
+            Handling::AsText
+        } else {
+            Handling::Refused
+        }
+    } else {
+        Handling::ByItsProgram
+    }
+}
+
+fn shows_text(program: &AppInfo) -> bool {
+    program
+        .supported_types()
+        .iter()
+        .any(|kind| kind == TEXT_TYPE)
+}
+
+pub fn open_setting(setting: &WindowsSetting, _showing: Showing) -> Result<()> {
     bail!("Cannot open {}.", setting.names[0])
 }
 
-pub fn reveal(path: &str) -> Result<()> {
+pub fn reveal(path: &str, showing: Showing) -> Result<()> {
     let context = format!("Cannot show {} in its folder", native::shown(path));
     let file = existing(path, &context)?;
-    match window::aside(|| show_in_file_manager(&file)) {
-        Ok(()) => Ok(()),
-        Err(error) => {
+    window::aside(showing, || {
+        show_in_file_manager(&file).or_else(|error| {
             compass_log::info(&format!(
                 "the file manager cannot select a file, its folder is opened: {error:#}"
             ));
-            hand_over(file.parent().unwrap_or(&file)).context(context)
-        }
-    }
+            let folder = file.parent().unwrap_or(&file);
+            start(id_of(&program_for(folder)?)?, Some(uri_of(folder)))
+        })
+    })
+    .context(context)
 }
 
 fn show_in_file_manager(file: &Path) -> Result<()> {
@@ -100,7 +209,7 @@ fn show_in_file_manager(file: &Path) -> Result<()> {
     let shown = file.to_path_buf();
     let startup_id = ui_thread::ask(move || {
         let files = [gio::File::for_path(shown)];
-        let file_manager = gio::AppInfo::default_for_type(FOLDER_TYPE, false)?;
+        let file_manager = AppInfo::default_for_type(FOLDER_TYPE, false)?;
         window::launch_context()?.startup_notify_id(&file_manager, &files)
     });
     let startup_id = startup_id.ok().flatten().unwrap_or_default();
