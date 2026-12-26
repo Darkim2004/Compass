@@ -283,6 +283,7 @@ pub struct RecordedHotkey {
 
 pub struct Editor {
     configured: Settings,
+    stale_hotkey: Option<String>,
     applied: Settings,
     active: Option<String>,
     pending: Patch,
@@ -304,7 +305,11 @@ pub struct Editor {
 }
 
 enum Base {
-    Readable { settings: Settings, missing: bool },
+    Readable {
+        settings: Settings,
+        missing: bool,
+        stale: bool,
+    },
     Unreadable(String),
 }
 
@@ -320,6 +325,7 @@ impl Editor {
         let mut editor = Self {
             applied: settings.clone(),
             configured: settings,
+            stale_hotkey: None,
             active,
             pending: Patch::default(),
             unsaved: false,
@@ -595,10 +601,7 @@ impl Editor {
                 Ok((settings, problems)) => {
                     self.problem =
                         problems.map(|problems| FileProblem::Fields(problems).to_string());
-                    Base::Readable {
-                        settings,
-                        missing: false,
-                    }
+                    self.over_stale(settings)
                 }
                 Err(error) => Base::Unreadable(FileProblem::Invalid(error).to_string()),
             },
@@ -607,9 +610,25 @@ impl Editor {
                 Base::Readable {
                     settings: self.configured.clone(),
                     missing: true,
+                    stale: false,
                 }
             }
             Err(error) => Base::Unreadable(FileProblem::Unreadable(error).to_string()),
+        }
+    }
+
+    // A hotkey the slot has and the file could not be given is not one the user wrote there.
+    fn over_stale(&mut self, mut settings: Settings) -> Base {
+        let stale = self.stale_hotkey.as_deref() == Some(settings.hotkey.trim());
+        if stale {
+            settings.hotkey = self.active.clone().unwrap_or_default();
+        } else {
+            self.stale_hotkey = None;
+        }
+        Base::Readable {
+            settings,
+            missing: false,
+            stale,
         }
     }
 
@@ -622,8 +641,12 @@ impl Editor {
     fn save(&mut self, host: &mut impl Host) -> Result<(), Failure> {
         self.refused = None;
         self.retry_cleanup(host);
-        let (base, missing) = match self.base(host) {
-            Base::Readable { settings, missing } => (settings, missing),
+        let (base, unwritten) = match self.base(host) {
+            Base::Readable {
+                settings,
+                missing,
+                stale,
+            } => (settings, missing || stale),
             Base::Unreadable(problem) => {
                 return Err(self.keep_unsaved(host, Failure::Read(problem)));
             }
@@ -644,7 +667,7 @@ impl Editor {
             };
             self.tell_dropped_keys(host, row, message);
         }
-        if missing || target != base {
+        if unwritten || target != base {
             if let Err(error) = host.write(&target) {
                 self.configured = base;
                 self.apply_and_log(host);
@@ -653,6 +676,7 @@ impl Editor {
             }
         }
         self.failure_told = None;
+        self.stale_hotkey = None;
         self.configured = target;
         self.pending = Patch::default();
         self.unsaved = false;
@@ -855,10 +879,13 @@ impl Editor {
     }
 
     fn keep_slot(&mut self, host: &mut impl Host, mut base: Settings, active: Option<String>) {
+        let in_file = base.hotkey.trim().to_owned();
+        let stale = self.stale_hotkey.take().unwrap_or(in_file);
         base.hotkey = active.clone().unwrap_or_default();
         self.hold_in_slot(host, active);
         self.hotkey_error = None;
         if let Err(error) = host.write(&base) {
+            self.stale_hotkey = Some(stale);
             self.refuse(
                 Field::Hotkey,
                 format!("Changed, but the settings cannot be saved: {error}"),

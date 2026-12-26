@@ -180,6 +180,43 @@ fn a_hotkey_whose_file_cannot_be_saved_is_in_force_all_the_same() {
 }
 
 #[test]
+fn a_hotkey_the_file_was_not_given_stays_in_force_and_is_saved_later() {
+    for wanted in ["Super+J", ""] {
+        let (mut editor, mut host) = running(Some("Super+K"));
+        let session = editor.open(&mut host).session;
+        host.write_fails = true;
+        editor.set_hotkey(&mut host, session, wanted).unwrap();
+        let in_force = Some(wanted).filter(|hotkey| !hotkey.is_empty());
+        editor.close(&mut host, session);
+        editor.reload(&mut host);
+        assert_eq!(held(&host), in_force);
+        assert_eq!(stored(&host).hotkey, "Super+K");
+        host.write_fails = false;
+        editor.open(&mut host);
+        assert_eq!(held(&host), in_force);
+        assert_eq!(stored(&host).hotkey, wanted);
+    }
+}
+
+#[test]
+fn a_hotkey_written_by_hand_after_a_failed_save_is_taken() {
+    let (mut editor, mut host) = running(Some("Super+K"));
+    let session = editor.open(&mut host).session;
+    host.write_fails = true;
+    editor.set_hotkey(&mut host, session, "Super+J").unwrap();
+    editor.close(&mut host, session);
+    for by_hand in ["Super+M", "Super+K"] {
+        let written = Settings {
+            hotkey: by_hand.into(),
+            ..stored(&host)
+        };
+        host.file = Some(serde_json::to_string(&written).unwrap());
+        editor.reload(&mut host);
+        assert_eq!(held(&host), Some(by_hand));
+    }
+}
+
+#[test]
 fn an_empty_hotkey_removes_the_desktops_entry() {
     let (mut editor, mut host) = running(Some("Super+K"));
     let session = editor.open(&mut host).session;
