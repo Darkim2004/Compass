@@ -452,7 +452,7 @@ folder, and search permission on each one above it.
   index any more (its folder then decides).
 
 A search without a sight costs what it did. A sight costs about 2 ms with 77,000 such folders, and a long search
-with it up to a third more, less when much is hidden
+with it up to 40 % more, less when much is hidden
 ([measured](../BENCHMARKS.md#what-an-account-may-see-on-linux-2026-12-26)).
 
 ### How long a search may take
@@ -468,7 +468,8 @@ every other search. Two rules bound that:
 
 No limit on the text alone is low enough: a pattern of 4 KiB with many alternatives, such as `{*a????????z,*?????????z,…}`, takes about
 0.25 ms per name, since the states of the regular expression differ from name to name, and one of 255 bytes still 12 µs. The longest request found takes 15 s in
-all, with paths of 4,000 characters.
+all, with paths of 4,000 characters. What is done before the walk is not timed: 2,700 extensions of two letters, each on
+many files, take 6.6 s among a million names, and that grows with the names.
 
 ### Search
 
@@ -733,8 +734,8 @@ matches word by word. Anything else compiles as before, untrimmed, so a
 single word gives the same results with the flag on or off. Each word
 reserves about 1 KiB of typo-matcher storage, so `validate_query` refuses more
 than 256 words (`MAX_WORDS`, counted without allocating) under the same
-rule, before anything is compiled: the pipe takes query text up to its 4 MiB
-frame.
+rule, before anything is compiled: the 8 KiB of text that a request may have
+can hold 4,096 words.
 
 - *Matching.* A name matches when every word does, in any order. A word
   matches literally anywhere in the name, extension included (folded unless
