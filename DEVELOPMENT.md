@@ -60,7 +60,7 @@ crates/
   compass-windows/      directory walker, drive discovery, raw NTFS APIs (Windows code behind cfg)
   compass-service/      service host, indexing worker, IPC, installation; compass-service.exe
   compass-cli/          the compass.exe command
-  compass-ui/           the launcher (Tauri, Windows only): window shell, search, actions, icons; compass-ui.exe
+  compass-ui/           the launcher (Tauri; on Linux with the feature `launcher`): window shell, search, actions, icons
     tauri.installer.conf.json, installer/hooks.nsh
                         the setup program's configuration and NSIS hooks (§6)
 ui/                     the launcher's page (Vite, React, TypeScript, Tailwind)
@@ -141,8 +141,9 @@ rename counting as both of its paths.
 | `changes` | Ubuntu | always | the classifier's tests, then the selection (listed in the run's summary) |
 | `rustfmt` | Ubuntu | any crate is selected | `cargo fmt --all -- --check` |
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
-| `linux` | Ubuntu | any crate but `compass-ui` is selected | Clippy and `cargo test` on the selected crates except `compass-ui`; when the CLI or the service is selected, the service's tests that need root (`as_root_`) on ext4 and on btrfs, a debug build of both, `scripts/smoke-test.sh` and `scripts/service-test.sh` |
+| `linux` | Ubuntu | any crate is selected | Clippy and `cargo test` on the selected crates, the launcher without its window; when the CLI or the service is selected, the service's tests that need root (`as_root_`) on ext4 and on btrfs, a debug build of both, `scripts/smoke-test.sh` and `scripts/service-test.sh` |
 | `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-index.ts`, `check-icons`, `check-artwork` |
+| `launcher-linux` | Ubuntu, Node 24 | `compass-ui` is selected, or the page or `scripts/launcher-test.sh` changed | with WebKitGTK installed: the page, Clippy and `cargo test` on `compass-ui` with the feature `launcher`, then a debug build and `scripts/launcher-test.sh` |
 | `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
 | `packages` | Ubuntu | the Linux packages changed (`packaging/linux/`, `build-packages.sh`, `package-test.sh`, `packages.yml`, `release.yml`, the root `Cargo.toml` or `Cargo.lock`) | [`packages.yml`](.github/workflows/packages.yml): `scripts/build-packages.sh`, `scripts/package-test.sh` for the `.deb` on the runner and for the `.rpm` in a Fedora container, and the `.rpm` installed in an image |
 | `actionlint` | Ubuntu | a workflow changed | a pinned actionlint |
@@ -308,9 +309,8 @@ Notes:
   registers itself for autostart.
 - Write `tauri.conf.json` without a BOM. PowerShell 5.1's
   `Set-Content -Encoding utf8` adds one and `tauri-build` then fails.
-- The Tauri dependencies are `cfg(windows)`, so on Linux the crate is meant to
-  build without WebKitGTK, with a binary that only says it needs Windows. This
-  has not been run on Linux yet.
+- On Linux the launcher needs a feature and system libraries
+  ([§7](#the-launcher-on-linux)).
 - `cargo test --workspace` and Clippy compile Tauri too; the first build takes
   about 2 minutes.
 - Do not inject keystrokes (`keybd_event`, `SendInput`, `SendKeys`) to test
@@ -977,8 +977,8 @@ scripts/vm/vm.sh log setup-1
 
 ## 7. Checking Linux
 
-Every crate except the
-launcher must keep building and passing its tests on Linux; CI's `linux` job
+Every crate must keep building and passing its tests on Linux, the launcher
+also without its window; CI's `linux` job
 checks it (§3). A test only Windows can run is gated with `#[cfg(windows)]`
 ([coding standards](docs/CODING_STANDARDS.md#platform-boundaries)). In WSL, use a separate target directory so Linux and
 Windows artifacts do not mix, and the Linux Rust toolchain rather than the
@@ -986,8 +986,8 @@ Windows `.tools` one:
 
 ```bash
 cd /mnt/c/path/to/compass
-CARGO_TARGET_DIR=target/linux cargo clippy --workspace --exclude compass-ui --all-targets -- -D warnings
-CARGO_TARGET_DIR=target/linux cargo test --workspace --exclude compass-ui
+CARGO_TARGET_DIR=target/linux cargo clippy --workspace --all-targets -- -D warnings
+CARGO_TARGET_DIR=target/linux cargo test --workspace
 ```
 
 The foreground host and the CLI run there too. Without `COMPASS_ROOTS` the host
@@ -998,6 +998,31 @@ export COMPASS_ROOTS=$HOME/files COMPASS_DATA_DIR=/tmp/compass-dev
 target/linux/debug/compass-service --foreground   # Ctrl+C stops it
 target/linux/debug/compass report --kind any      # in another terminal
 ```
+
+### The launcher on Linux
+
+Its window needs GTK 3 and WebKitGTK 4.1 (`libwebkit2gtk-4.1-dev` on Debian and
+Ubuntu, `webkit2gtk4.1-devel` on Fedora) and the feature `launcher`
+([how it is built](docs/architecture/compass-ui-linux.md#building)). Build the page first
+(`npm ci` and `npm run build` in `ui/`); `custom-protocol` puts it in the program.
+
+```bash
+cargo clippy -p compass-ui --features launcher --all-targets -- -D warnings
+cargo test -p compass-ui --features launcher
+cargo build -p compass-service && cargo build -p compass-ui --features launcher,custom-protocol
+bash scripts/launcher-test.sh target/debug
+target/debug/compass-ui --toggle    # shows the bar, or closes it; --quit ends it
+```
+
+`scripts/launcher-test.sh` starts the launcher and a foreground host in an X server and on a
+session bus of their own, with a home folder of their own, so it touches neither the desktop
+nor its settings: it searches, copies a path, opens a file and an app, toggles, closes and
+quits. It needs `xvfb`, `openbox`, `xdotool` and `xclip`.
+
+What it cannot see needs a real GNOME session, by hand or on a VM: the hotkey, which program
+is in front after opening, the look of the window, and dragging. A copy started from a
+terminal adds its shortcut to GNOME's settings like an installed one; Delete on the hotkey's
+row in Settings removes it.
 
 They meet on `$XDG_RUNTIME_DIR/compass.sock`. Without that variable, or to run
 a second host beside the first, set `COMPASS_SOCKET` to the same absolute path

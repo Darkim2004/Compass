@@ -278,8 +278,12 @@ a small store runs what it asks for, and the components only draw.
     (`keyName`: `F1` to `F24`, the arrows, `Space`, the numeric keypad and
     the like), never from `event.key`, which is the character typed. It
     needs at least one of Ctrl, Alt, Shift and Win with a key. Esc alone
-    cancels, Backspace or Delete alone restores `Alt+Space`
-    (`DEFAULT_HOTKEY`), a modifier alone or a bare key is ignored.
+    cancels, Backspace or Delete alone restores the default
+    (`DEFAULT_HOTKEY`: `Alt+Space`, on Linux `Super+Alt+Space`), a modifier
+    alone or a bare key is ignored. On Linux Delete removes the hotkey
+    instead (`remove`, which sends an empty one), and the field shows None.
+    WebKitGTK does not report Super: `platform.ts` holds what the launcher
+    tells of it ([on Linux](compass-ui-linux.md#the-hotkey)).
     `hotkeyParts` turns the text into the keycaps' labels (`Super` shows as
     `Win`).
   - A combination another program holds (issue #155,

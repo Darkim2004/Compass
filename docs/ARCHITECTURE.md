@@ -156,6 +156,7 @@ sequenceDiagram
 | [disks and mounts on Linux](architecture/compass-service/mounts.md) | the disks indexed by default, what is mounted below a root, mounts that come and go |
 | [compass-cli](architecture/compass-cli.md) | the `compass` command |
 | [compass-ui](architecture/compass-ui.md) | the launcher's Rust side: modules, page bridge, shell icons, known limits |
+| [compass-ui on Linux](architecture/compass-ui-linux.md) | what is different there: the hotkey, the window, opening, one launcher per session |
 | [ui](architecture/ui.md) | the launcher's page and its search flow |
 
 ---
@@ -910,7 +911,8 @@ deletion, and reconciliation after the host was down while files changed.
 
 CI (`.github/workflows/ci.yml`) runs formatting on Ubuntu, Clippy with
 warnings denied, the tests and the smoke test on Windows, the same for every
-crate but the launcher on Ubuntu, and the page's checks. A pull request runs only the jobs its changed
+crate on Ubuntu (the launcher without its window, and in a job of its own with it, where
+`scripts/launcher-test.sh` uses the real window in an X server of its own), and the page's checks. A pull request runs only the jobs its changed
 paths need, for the crates they touch and their dependents
 (`.github/ci/changes.mjs`), and smoke-tests debug binaries. A push to `main`
 runs everything and builds the setup program, smoke-tests its release
