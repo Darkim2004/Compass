@@ -12,12 +12,10 @@ use gtk::{IconLookupFlags, IconTheme};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
-use std::time::Duration;
 
 // It reads on the light theme and on the dark one.
 const GREY: f64 = 0.5;
 const NO_ICON: &str = "application-x-executable";
-const DRAWING_PATIENCE: Duration = Duration::from_secs(5);
 
 pub fn accepted(path: &str) -> Option<String> {
     is_shell_item(path).then(|| path.to_owned())
@@ -47,8 +45,8 @@ impl Extractor for Shell {
                 .and_then(|picture| picture.save_to_bufferv("png", &[]))
                 .map_err(|error| format!("{}: {error}", file.display()))?,
             Some(Picture::Drawing(drawn)) => drawn
-                .recv_timeout(DRAWING_PATIENCE)
-                .map_err(|_| "its icon was not drawn in time")?
+                .recv()
+                .map_err(|_| "its icon was not drawn")?
                 .map_err(|error| error.to_string())?,
             None => return Err("it has no icon".into()),
         };

@@ -301,6 +301,8 @@ its own.
   removes its own can be lost: GNOME keeps them in one list, with no lock.
 - A shortcut removed in GNOME's settings comes back at the next start if the
   settings file could never be written, not even by the first start.
+- A shortcut removed in GNOME's settings stays removed there, also when the
+  settings file got another hotkey since, in an X11 session of another desktop.
 - A file opened in a sandboxed application goes through the document portal, which
   GLib asks on GTK's thread: a portal that hangs holds the window.
 - A scope is best effort: a program that ends or a launcher that quits in the
