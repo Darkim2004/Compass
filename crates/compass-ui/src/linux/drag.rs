@@ -1,5 +1,6 @@
 use super::{ui_thread, window};
 use crate::drag::{Outcome, Presses, Ticket};
+use gdkx11::X11Display;
 use gtk::gdk::{DragAction, DragContext, ModifierType};
 use gtk::gio::Icon;
 use gtk::glib::Propagation;
@@ -27,6 +28,7 @@ pub struct DragItem {
 
 struct Carried {
     uri: String,
+    context: Option<DragContext>,
     answer: Sender<Outcome>,
     let_go: bool,
     refused: bool,
@@ -48,7 +50,11 @@ pub fn install(bar: &ApplicationWindow) {
         // Nothing to animate: the bar hides or the row says why.
         Propagation::Stop
     });
-    bar.connect_drag_end(|_, context| end(context));
+    let is_x11 = bar.display().is::<X11Display>();
+    bar.connect_drag_end(move |_, context| {
+        // GTK ends a drop that the target could not store like any other, and tells it only here.
+        end(context, !is_x11 || context.drag_drop_succeeded());
+    });
 }
 
 fn carried<T>(read: impl FnOnce(&mut Carried) -> T) -> Option<T> {
@@ -77,6 +83,14 @@ pub fn carrying() -> bool {
     carried(|carried| !carried.let_go).unwrap_or(false)
 }
 
+// Closes the bar, or the button came up before GTK listened for it: what is let go later is nobody's.
+pub fn abandon() {
+    let context = carried(|carried| carried.context.clone().filter(|_| !carried.let_go));
+    if let Some(context) = context.flatten() {
+        context.drag_cancel();
+    }
+}
+
 // Dropping the answer tells its command that nothing was dragged.
 pub fn start(ticket: Ticket, item: DragItem) -> Result<Option<Receiver<Outcome>>, String> {
     let (answer, outcome) = channel(1);
@@ -97,6 +111,7 @@ fn begin(ticket: Ticket, item: DragItem, answer: Sender<Outcome>) {
     }
     CARRIED.set(Some(Carried {
         uri: item.uri,
+        context: None,
         answer,
         let_go: false,
         refused: false,
@@ -117,8 +132,12 @@ fn begin(ticket: Ticket, item: DragItem, answer: Sender<Outcome>) {
     context.connect_drop_performed(|_, _| {
         carried(|carried| carried.let_go = true);
     });
+    carried(|carried| carried.context = Some(context.clone()));
     if let Some(icon) = item.icon.and_then(|icon| Icon::for_string(&icon).ok()) {
         context.drag_set_icon_gicon(&icon, 0, 0);
+    }
+    if !is_pressed(&bar) {
+        abandon();
     }
 }
 
@@ -143,9 +162,9 @@ fn is_pressed(bar: &ApplicationWindow) -> bool {
 }
 
 // A target that asks for the source to be deleted is not obeyed: Compass deletes nothing.
-fn end(context: &DragContext) {
+fn end(context: &DragContext, was_stored: bool) {
     let refused = carried(|carried| carried.refused).unwrap_or(true);
-    let taken = !refused && !context.selected_action().is_empty();
+    let taken = !refused && !context.selected_action().is_empty() && was_stored;
     finish(if taken {
         Outcome::Dropped
     } else {

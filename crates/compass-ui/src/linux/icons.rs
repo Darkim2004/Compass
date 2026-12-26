@@ -5,15 +5,19 @@ use crate::shell_icon::workers::{Extractor, Icon};
 use crate::windows_settings::id_of;
 use gtk::gdk::RGBA;
 use gtk::gdk_pixbuf::Pixbuf;
-use gtk::gio::{prelude::*, DesktopAppInfo};
+use gtk::gio::{prelude::*, Cancellable, DesktopAppInfo};
+use gtk::glib;
 use gtk::prelude::*;
 use gtk::{IconLookupFlags, IconTheme};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+use std::time::Duration;
 
 // It reads on the light theme and on the dark one.
 const GREY: f64 = 0.5;
 const NO_ICON: &str = "application-x-executable";
+const DRAWING_PATIENCE: Duration = Duration::from_secs(5);
 
 pub fn accepted(path: &str) -> Option<String> {
     is_shell_item(path).then(|| path.to_owned())
@@ -42,7 +46,10 @@ impl Extractor for Shell {
             Some(Picture::File(file)) => Pixbuf::from_file_at_scale(&file, side, side, true)
                 .and_then(|picture| picture.save_to_bufferv("png", &[]))
                 .map_err(|error| format!("{}: {error}", file.display()))?,
-            Some(Picture::Drawn(png)) => png,
+            Some(Picture::Drawing(drawn)) => drawn
+                .recv_timeout(DRAWING_PATIENCE)
+                .map_err(|_| "its icon was not drawn in time")?
+                .map_err(|error| error.to_string())?,
             None => return Err("it has no icon".into()),
         };
         Ok(Icon {
@@ -64,11 +71,11 @@ impl Shell {
 
 enum Picture {
     File(PathBuf),
-    Drawn(Vec<u8>),
+    Drawing(Receiver<Result<Vec<u8>, glib::Error>>),
 }
 
 // GTK's icon theme belongs to the UI thread; reading and drawing the file does not. An icon
-// of one colour is drawn by the theme itself, which alone knows how to colour it.
+// of one colour is drawn by the theme, on a thread of its own: it alone knows how to colour it.
 fn picture_of(entry: &str, side: i32) -> Option<Picture> {
     let theme = IconTheme::default()?;
     let flags = IconLookupFlags::FORCE_SIZE;
@@ -78,8 +85,13 @@ fn picture_of(entry: &str, side: i32) -> Option<Picture> {
         .or_else(|| theme.lookup_icon(NO_ICON, side, flags))?;
     if icon.is_symbolic() {
         let grey = RGBA::new(GREY, GREY, GREY, 1.0);
-        let (drawn, _) = icon.load_symbolic(&grey, None, None, None).ok()?;
-        return Some(Picture::Drawn(drawn.save_to_bufferv("png", &[]).ok()?));
+        let (told, drawn) = mpsc::sync_channel(1);
+        let done = move |icon: Result<(Pixbuf, bool), glib::Error>| {
+            let png = icon.and_then(|(icon, _)| icon.save_to_bufferv("png", &[]));
+            let _ = told.try_send(png);
+        };
+        icon.load_symbolic_async(&grey, None, None, None, Cancellable::NONE, done);
+        return Some(Picture::Drawing(drawn));
     }
     Some(Picture::File(icon.filename()?))
 }

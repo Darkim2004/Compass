@@ -74,13 +74,23 @@ pub fn symbols_file() -> Option<PathBuf> {
 
 // What the desktop shows in its menu is an application already.
 fn list() -> Vec<WindowsSetting> {
-    let programs = programs_of(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
     AppInfo::all()
         .into_iter()
         .filter_map(|app| app.downcast::<DesktopAppInfo>().ok())
-        .filter(|entry| !entry.should_show() && entry.shows_in(None))
-        .filter_map(|entry| page(&entry, programs))
+        .filter(is_page)
+        .filter_map(|entry| page(&entry))
         .collect()
+}
+
+// Started by its D-Bus name, a program is not told which page.
+pub fn is_page(entry: &DesktopAppInfo) -> bool {
+    let programs = programs_of(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
+    !entry.should_show()
+        && entry.shows_in(None)
+        && !entry.boolean("DBusActivatable")
+        && entry
+            .commandline()
+            .is_some_and(|command| opens_a_page(&command, programs))
 }
 
 // KDE's entries do not say that they are KDE's, and show in every desktop where it is installed.
@@ -92,10 +102,7 @@ fn programs_of(desktop: &str) -> &'static [&'static str] {
     }
 }
 
-fn page(entry: &DesktopAppInfo, programs: &[&str]) -> Option<WindowsSetting> {
-    if !opens_a_page(&entry.commandline()?, programs) {
-        return None;
-    }
+fn page(entry: &DesktopAppInfo) -> Option<WindowsSetting> {
     let mut words: Vec<String> = entry.keywords().into_iter().map(Into::into).collect();
     if let Some(more) = entry.locale_string(KDE_WORDS) {
         words.extend(more.split(',').map(|word| word.trim().to_owned()));

@@ -98,18 +98,6 @@ is_refused() {
   return 1
 }
 
-pressing_the_hotkey_shows() {
-  xdotool key super+alt+space
-  sleep 0.3
-  is_shown
-}
-
-pressing_the_hotkey_closes() {
-  xdotool key super+alt+space
-  sleep 0.3
-  is_hidden
-}
-
 mkdir -p "$HOME/files" "$HOME/.config/compass" "$HOME/.local/share/applications" "$work/run"
 chmod 700 "$work/run"
 echo 'By the sea' >"$plan"
@@ -192,8 +180,13 @@ eventually "Escape does not close the bar" escape_closes
 
 echo "Take the hotkey, as an X11 session lets a program do"
 grep -q '"hotkey": "Super+Alt+Space"' "$settings" || fail "the first start did not save the hotkey"
-eventually "the hotkey does not show the bar" pressing_the_hotkey_shows
-eventually "the hotkey does not close the bar" pressing_the_hotkey_closes
+xdotool key super+alt+space
+eventually "the hotkey does not show the bar" is_shown
+sleep 0.5
+xdotool key super+alt+space
+eventually "the hotkey does not close the bar" is_hidden
+sleep 0.5
+is_hidden || fail "the hotkey shows the bar again after closing it"
 
 echo "Quit"
 "$build/compass-ui" --quit

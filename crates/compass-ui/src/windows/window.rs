@@ -97,7 +97,7 @@ pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn has_focus(window: &WebviewWindow) -> bool {
+pub fn is_in_use(window: &WebviewWindow) -> bool {
     window.is_focused().unwrap_or(false)
 }
 
