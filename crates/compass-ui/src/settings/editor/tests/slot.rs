@@ -189,6 +189,31 @@ fn an_empty_hotkey_removes_the_desktops_entry() {
 }
 
 #[test]
+fn settings_open_with_what_the_desktop_holds_by_then() {
+    for now in [Some("Super+J"), None] {
+        let (mut editor, mut host) = running(Some("Super+K"));
+        host.slot.as_mut().unwrap().held = now.map(str::to_owned);
+        let view = editor.open(&mut host);
+        assert_eq!(view.active_hotkey.as_deref(), now);
+        assert_eq!(view.settings.hotkey, now.unwrap_or_default());
+        assert_eq!(stored(&host).hotkey, now.unwrap_or_default());
+        assert_eq!(held(&host), now);
+        let writes = host.writes;
+        editor.open(&mut host);
+        assert_eq!(host.writes, writes, "nothing changed since");
+    }
+}
+
+#[test]
+fn a_desktop_that_does_not_answer_leaves_the_hotkey_as_settings_open() {
+    let (mut editor, mut host) = running(Some("Super+K"));
+    host.slot.as_mut().unwrap().unreadable = true;
+    let view = editor.open(&mut host);
+    assert_eq!(view.active_hotkey.as_deref(), Some("Super+K"));
+    assert_eq!(host.writes, 0);
+}
+
+#[test]
 fn a_hotkey_written_in_the_file_by_hand_goes_to_the_desktop() {
     let (mut editor, mut host) = running(Some("Super+K"));
     let by_hand = Settings {

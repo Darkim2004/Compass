@@ -348,6 +348,7 @@ impl Editor {
     pub fn open(&mut self, host: &mut impl Host) -> View {
         self.latest += 1;
         self.open = true;
+        self.follow_slot(host);
         self.sync(host);
         self.view()
     }
@@ -818,7 +819,7 @@ impl Editor {
     // The slot first: what it holds is in force whether or not the file can say so, and
     // a file that says otherwise is corrected at the next start.
     fn change_slot(&mut self, host: &mut impl Host, hotkey: &str) {
-        let mut base = match self.base(host) {
+        let base = match self.base(host) {
             Base::Readable { settings, .. } => settings,
             Base::Unreadable(problem) => {
                 self.refuse(Field::Hotkey, format!("Not changed: {problem}"));
@@ -836,10 +837,27 @@ impl Editor {
                 return;
             }
         };
+        self.refused = None;
+        self.keep_slot(host, base, active);
+    }
+
+    // The desktop's own settings may have changed it since, and what they hold is in force.
+    fn follow_slot(&mut self, host: &mut impl Host) {
+        let Some(Ok(held)) = host.slot().map(Slot::read) else {
+            return;
+        };
+        if held == self.active {
+            return;
+        }
+        if let Base::Readable { settings, .. } = self.base(host) {
+            self.keep_slot(host, settings, held);
+        }
+    }
+
+    fn keep_slot(&mut self, host: &mut impl Host, mut base: Settings, active: Option<String>) {
         base.hotkey = active.clone().unwrap_or_default();
         self.hold_in_slot(host, active);
         self.hotkey_error = None;
-        self.refused = None;
         if let Err(error) = host.write(&base) {
             self.refuse(
                 Field::Hotkey,
