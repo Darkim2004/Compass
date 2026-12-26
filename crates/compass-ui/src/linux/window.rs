@@ -1,4 +1,4 @@
-use super::ui_thread;
+use super::{scope, ui_thread};
 use gdkx11::X11Window;
 use gtk::gdk::ModifierType;
 use gtk::glib::Propagation;
@@ -153,6 +153,7 @@ pub fn launch_context() -> Option<gtk::gdk::AppLaunchContext> {
         gdkx11::functions::x11_get_server_time(&own)
     });
     context.set_timestamp(now);
+    scope::give_to_launched(&context);
     Some(context)
 }
 

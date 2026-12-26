@@ -12,6 +12,7 @@ pub mod icons;
 mod instance;
 mod quit;
 pub mod region;
+mod scope;
 pub mod settings_pages;
 mod ui_thread;
 pub mod update;
