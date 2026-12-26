@@ -54,6 +54,22 @@ is_gone() { gdbus call --session --dest org.freedesktop.DBus --object-path /org/
 has_ended() { ! kill -0 "$launcher" 2>/dev/null; }
 toggle() { gapplication action dev.compass.launcher toggle; }
 
+# As a menu does. `gio launch` can leave the bus before the launcher is there, and its call is lost.
+menu() {
+  python3 - <<'PYTHON'
+from gi.repository import Gio, GLib
+
+def started(entry, result):
+    loop.quit()
+    entry.launch_uris_finish(result)
+
+loop = GLib.MainLoop()
+entry = Gio.DesktopAppInfo.new_from_filename("/usr/share/applications/dev.compass.launcher.desktop")
+entry.launch_uris_async([], None, None, started)
+loop.run()
+PYTHON
+}
+
 show() {
   if is_hidden; then "$build/compass-ui"; fi
   eventually "the bar is not shown" is_shown
@@ -221,8 +237,8 @@ wait "$launcher" || fail "the launcher ended with exit code $?"
 if [ "$build" = /usr/bin ]; then
   echo "Start through D-Bus, as the applications menu and GNOME's shortcut do"
   dbus-update-activation-environment HOME COMPASS_SOCKET XDG_RUNTIME_DIR
-  for start in "gio launch /usr/share/applications/dev.compass.launcher.desktop" toggle; do
-    $start
+  for start in menu toggle; do
+    $start || fail "'$start' fails"
     eventually "'$start' does not start the launcher" is_shown
     "$build/compass-ui" --quit
     eventually "the launcher that '$start' started still runs" is_gone
