@@ -3,18 +3,19 @@ use crate::catalog::CatalogHandle;
 use crate::layout::{self, WindowView};
 use crate::platform::settings_pages::Loaded as WindowsSettingsLoader;
 use crate::platform::update::Updates;
-use crate::platform::{self, autostart, drag, folders, tray};
+use crate::platform::{self, autostart, drag, folders, hotkeys};
 use crate::rates::CurrencyRates;
 use crate::search::{Answer, LiveOptions, Options, Searcher};
 use crate::season;
 use crate::settings::editor::{start_notice, Start, WindowKeys};
-use crate::settings::{self, Field, Settings};
+use crate::settings::{self, Field, HotkeyField, Settings};
 use crate::shell_icon::Icons;
 use chrono::NaiveDate;
 use compass_core::Severity;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
-use tauri_plugin_notification::NotificationExt;
 
 mod commands;
 mod hotkey;
@@ -22,17 +23,21 @@ mod preferences;
 mod window;
 
 use commands::Bar;
-use hotkey::{register_hotkey, HotkeyGate};
-use preferences::{KeySnapshot, SettingsWorker};
+use hotkey::HotkeyGate;
+use preferences::{Hotkeys, KeySnapshot, SettingsWorker};
 use window::{create_window, hide_window, stay_open, Geometry};
 
+#[cfg(windows)]
 pub(crate) use commands::clear_history;
+#[cfg(not(windows))]
+pub(crate) use hotkey::on_desktop_hotkey;
 #[cfg(test)]
 pub(crate) use hotkey::parse_shortcut;
+#[cfg(windows)]
 pub(crate) use preferences::open_settings;
-pub(crate) use window::{hide_now, log_once, show};
-
-const HIDDEN_ARGUMENT: &str = compass_service::startup::HIDDEN_ARGUMENT;
+pub(crate) use window::show;
+#[cfg(windows)]
+pub(crate) use window::{hide_now, log_once};
 
 fn change_look(app: &AppHandle, change: impl FnOnce(&mut Look, NaiveDate) -> Option<Appearance>) {
     let Some(look) = app.try_state::<Mutex<Look>>() else {
@@ -56,13 +61,18 @@ fn fixed_today() -> Option<NaiveDate> {
     })
 }
 
-pub(crate) fn flush_settings(app: &AppHandle, attempt: u64) -> Result<(), String> {
+pub(crate) fn flush_settings(
+    app: &AppHandle,
+    attempt: u64,
+    patience: Duration,
+) -> Result<(), String> {
     match app.try_state::<SettingsWorker>() {
-        Some(worker) => worker.flush(attempt),
+        Some(worker) => worker.flush(attempt, patience),
         None => Ok(()),
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn unseal_settings(app: &AppHandle, attempt: u64) {
     if let Some(worker) = app.try_state::<SettingsWorker>() {
         worker.unseal(attempt);
@@ -72,6 +82,7 @@ pub(crate) fn unseal_settings(app: &AppHandle, attempt: u64) {
 struct SettingsFile {
     path: std::path::PathBuf,
     saved: Mutex<Settings>,
+    saves: AtomicU64,
 }
 
 impl SettingsFile {
@@ -84,19 +95,21 @@ impl SettingsFile {
 
     fn remember(&self, settings: &Settings) {
         *self.saved.lock().unwrap_or_else(|lock| lock.into_inner()) = settings.clone();
+        self.saves.fetch_add(1, Ordering::SeqCst);
     }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn saves(app: &AppHandle) -> u64 {
+    app.try_state::<SettingsFile>()
+        .map_or(0, |file| file.saves.load(Ordering::SeqCst))
 }
 
 pub(crate) fn notify(app: &AppHandle, severity: Severity, code: Option<&str>, message: &str) {
     for line in message.lines() {
         compass_log::write(severity, code, line);
     }
-    let _ = app
-        .notification()
-        .builder()
-        .title("Compass")
-        .body(message)
-        .show();
+    platform::notify(app, message);
 }
 
 fn start_log() {
@@ -115,8 +128,10 @@ fn start_log() {
 }
 
 pub fn run() {
+    let Some(entry) = platform::enter() else {
+        return;
+    };
     start_log();
-    let hidden = std::env::args().any(|argument| argument == HIDDEN_ARGUMENT);
     let stay_open = stay_open();
     let windows_settings = Arc::new(WindowsSettingsLoader::default());
     let icons = Arc::new(Icons::new(Arc::clone(&windows_settings)));
@@ -158,8 +173,11 @@ pub fn run() {
             preferences::open_log_folder
         ])
         .on_window_event(move |window, event| match event {
-            WindowEvent::Focused(false) if !stay_open && !drag::carrying() => {
-                hide_window(window.app_handle())
+            WindowEvent::Focused(focused) => {
+                let left = platform::window::left_behind(*focused);
+                if left && !stay_open && !drag::carrying() {
+                    hide_window(window.app_handle());
+                }
             }
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
@@ -168,7 +186,7 @@ pub fn run() {
             _ => {}
         })
         .setup(move |app| {
-            setup(app.handle(), hidden, windows_settings)?;
+            setup(app.handle(), entry.hidden, windows_settings)?;
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -188,7 +206,7 @@ fn setup(
     windows_settings: Arc<WindowsSettingsLoader>,
 ) -> tauri::Result<()> {
     let file = settings::path(&folders::settings(app)?);
-    let (settings, file_problem) = settings::load(&file);
+    let (mut settings, file_problem, mut hotkey_field) = settings::load(&file);
     compass_log::info(&format!("settings read from {}", file.display()));
     let mut notices: Vec<String> = file_problem
         .iter()
@@ -197,6 +215,7 @@ fn setup(
     app.manage(SettingsFile {
         path: file.clone(),
         saved: Mutex::new(settings.clone()),
+        saves: AtomicU64::new(0),
     });
     app.manage(HotkeyGate::default());
     app.manage(KeySnapshot::new(WindowKeys::unprobed(&settings)));
@@ -291,19 +310,32 @@ fn setup(
     let _ = window.emit("compass://appearance", look.current());
     app.manage(Mutex::new(look));
 
-    let (active, refusal) = register_hotkey(app, &settings.hotkey);
+    let mut slot = hotkeys::slot();
+    let started = hotkey::start(app, &mut slot, hotkey_field, &settings.hotkey);
+    let active = started.active;
     if let Some(active) = &active {
         compass_log::info(&format!("hotkey {active} registered"));
     }
-    if let Some(refusal) = &refusal {
+    if let Some(refusal) = &started.refusal {
         notices.push(start_notice(
             settings.hotkey.trim(),
             refusal,
             active.as_deref(),
         ));
     }
-    start.hotkey = refusal;
-    tray::start(app, active.as_deref(), &settings)?;
+    start.hotkey = started.refusal;
+    if let Some(hotkey) = started.save {
+        settings.hotkey = hotkey;
+        hotkey_field = HotkeyField::Set;
+        match settings::write(&file, &settings, hotkey_field) {
+            Ok(()) => app.state::<SettingsFile>().remember(&settings),
+            Err(error) => compass_log::warn(&format!("the hotkey cannot be saved: {error:#}")),
+        }
+    }
+    if let Some(notice) = started.notice {
+        notify(app, Severity::Info, None, &notice);
+    }
+    platform::finish_setup(app, active.as_deref(), &settings)?;
     if let Err(problem) = autostart::set(settings.autostart) {
         compass_log::warn(&problem);
         start.errors.insert(Field::Autostart, problem);
@@ -311,7 +343,11 @@ fn setup(
     Updates::start(app);
     let kept = start.clone();
     let installed = autostart::is_installed_copy();
-    match SettingsWorker::start(app, file, settings, active, installed, start) {
+    let hotkeys = Hotkeys {
+        slot,
+        field: hotkey_field,
+    };
+    match SettingsWorker::start(app, file, settings, hotkeys, active, installed, start) {
         Ok(worker) => {
             app.manage(worker);
         }

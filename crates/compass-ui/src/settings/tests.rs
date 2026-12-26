@@ -146,9 +146,14 @@ fn a_missing_file_is_created_with_the_defaults() {
         std::env::temp_dir().join(format!("compass-ui-settings-{}", std::process::id()));
     let file = path(&directory);
     let _ = std::fs::remove_dir_all(&directory);
-    assert_eq!(load(&file), (Settings::default(), None));
+    let field = if cfg!(windows) {
+        HotkeyField::Set
+    } else {
+        HotkeyField::Unset
+    };
+    assert_eq!(load(&file), (Settings::default(), None, field));
     assert!(file.exists());
-    assert_eq!(load(&file), (Settings::default(), None));
+    assert_eq!(load(&file), (Settings::default(), None, field));
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -163,7 +168,7 @@ fn a_file_problem_is_told_at_start_in_the_words_settings_uses() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
 
     std::fs::write(&file, "{\n").unwrap();
-    let (settings, problem) = load(&file);
+    let (settings, problem, _) = load(&file);
     assert_eq!(settings, Settings::default());
     let problem = problem.unwrap();
     assert!(matches!(problem, FileProblem::Invalid(_)), "{problem:?}");
@@ -176,7 +181,7 @@ fn a_file_problem_is_told_at_start_in_the_words_settings_uses() {
     assert_eq!(problem.notice(), format!("{problem}; using the defaults"));
 
     std::fs::write(&file, r#"{ "limit": 0, "theme": "dark" }"#).unwrap();
-    let (settings, problem) = load(&file);
+    let (settings, problem, _) = load(&file);
     assert_eq!((settings.limit, settings.theme), (50, Theme::Dark));
     let problem = problem.unwrap();
     assert_eq!(
@@ -209,26 +214,48 @@ fn a_write_that_fails_leaves_the_previous_file_whole() {
         limit: 7,
         ..Settings::default()
     };
-    write(&file, &first).unwrap();
+    write(&file, &first, HotkeyField::Set).unwrap();
     let second = Settings {
         limit: 9,
         ..Settings::default()
     };
-    write(&file, &second).unwrap();
+    write(&file, &second, HotkeyField::Set).unwrap();
     assert_eq!(
         load(&file),
-        (second.clone(), None),
+        (second.clone(), None, HotkeyField::Set),
         "a write replaces the file"
     );
 
     let temporary = file.with_extension("json.tmp");
     std::fs::create_dir(&temporary).unwrap();
-    assert!(write(&file, &first).is_err());
+    assert!(write(&file, &first, HotkeyField::Set).is_err());
     assert_eq!(
         load(&file),
-        (second, None),
+        (second, None, HotkeyField::Set),
         "the failed write left it as it was"
     );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_file_without_a_hotkey_says_so_until_one_is_written() {
+    let directory =
+        std::env::temp_dir().join(format!("compass-ui-settings-field-{}", std::process::id()));
+    let file = path(&directory);
+    let _ = std::fs::remove_dir_all(&directory);
+    let settings = Settings {
+        hotkey: "Ctrl+Alt+K".into(),
+        limit: 7,
+        ..Settings::default()
+    };
+    write(&file, &settings, HotkeyField::Unset).unwrap();
+    let (read, problem, field) = load(&file);
+    assert_eq!((problem, field), (None, HotkeyField::Unset));
+    assert_eq!((read.hotkey.as_str(), read.limit), (DEFAULT_HOTKEY, 7));
+    write(&file, &settings, HotkeyField::Set).unwrap();
+    assert_eq!(load(&file), (settings, None, HotkeyField::Set));
+    std::fs::write(&file, "{\n").unwrap();
+    assert_eq!(load(&file).2, HotkeyField::Unknown);
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -237,7 +264,11 @@ fn hotkeys_are_normalized_and_fallbacks_follow_without_repeats() {
     assert_eq!(hotkey_for_parser("Win + Alt + Space"), "Super+Alt+Space");
     assert_eq!(
         hotkey_candidates("Alt+Space"),
-        ["Alt+Space", "Win+Alt+Space", "Ctrl+Alt+Space"]
+        if cfg!(windows) {
+            vec!["Alt+Space", "Win+Alt+Space", "Ctrl+Alt+Space"]
+        } else {
+            vec!["Alt+Space", "Ctrl+Alt+Space"]
+        }
     );
     assert_eq!(
         hotkey_candidates("super+alt+space"),

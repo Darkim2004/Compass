@@ -10,7 +10,7 @@ use crate::index_status::{self, DriveName, IndexStatus};
 use crate::opened::{self, Item, Opened, Snapshot};
 use crate::platform::drag::{self, Outcome};
 use crate::platform::settings_pages::Loaded as WindowsSettingsLoader;
-use crate::platform::{actions, drive_names, folders};
+use crate::platform::{self, actions, drive_names, folders, region};
 use crate::query_syntax::{self, Plan, View};
 use crate::rates::CurrencyRates;
 use crate::search::{self, LiveOptions, Searcher};
@@ -290,7 +290,7 @@ pub(super) async fn parse(
         rates,
         today: chrono::Local::now().date_naive(),
     });
-    let answer = answer::answer(&text, answer::region_decimal(), exchange);
+    let answer = answer::answer(&text, region::decimal(), exchange);
     Ok(View::new(&text, parsed, completion, answer))
 }
 
@@ -422,10 +422,7 @@ pub(super) async fn open(
     let action: Action = match windows_settings::id_of(&path) {
         Some(id) => {
             let settings = window.state::<Arc<WindowsSettingsLoader>>().current();
-            let setting = settings
-                .get(id)
-                .ok_or("Windows no longer has this setting.")?
-                .clone();
+            let setting = settings.get(id).ok_or(SETTING_GONE)?.clone();
             Box::new(move || actions::open_setting(&setting))
         }
         None => Box::new(move || actions::open(&path)),
@@ -441,7 +438,9 @@ pub(super) async fn reveal(
     query: Option<String>,
 ) -> Result<(), String> {
     if windows_settings::id_of(&path).is_some() {
-        return Err("This is a Windows setting: it has no folder to show.".into());
+        return Err(format!(
+            "This is a {SYSTEM} setting: it has no folder to show."
+        ));
     }
     let row = path.clone();
     let path = match app_program(&window, &path) {
@@ -453,7 +452,7 @@ pub(super) async fn reveal(
             ))
         }
         AppProgram::Unknown => {
-            return Err("This app is no longer in the Start menu.".into());
+            return Err(APP_GONE.into());
         }
     };
     let act_on = Act {
@@ -471,7 +470,9 @@ pub(super) async fn copy_path(
     query: Option<String>,
 ) -> Result<(), String> {
     if windows_settings::id_of(&path).is_some() {
-        return Err("This is a Windows setting: it has no path to copy.".into());
+        return Err(format!(
+            "This is a {SYSTEM} setting: it has no path to copy."
+        ));
     }
     let row = path.clone();
     let path = match app_program(&window, &path) {
@@ -485,6 +486,18 @@ pub(super) async fn copy_path(
     };
     act(window, act_on).await
 }
+
+const SYSTEM: &str = if cfg!(windows) { "Windows" } else { "system" };
+const SETTING_GONE: &str = if cfg!(windows) {
+    "Windows no longer has this setting."
+} else {
+    "This setting is no longer there."
+};
+const APP_GONE: &str = if cfg!(windows) {
+    "This app is no longer in the Start menu."
+} else {
+    "This app is no longer installed."
+};
 
 enum AppProgram {
     NotAnApp,
@@ -511,7 +524,8 @@ fn app_program(window: &WebviewWindow, path: &str) -> AppProgram {
 }
 
 #[tauri::command]
-pub(super) fn appearance(look: tauri::State<'_, Mutex<Look>>) -> Appearance {
+pub(super) fn appearance(app: AppHandle, look: State<'_, Mutex<Look>>) -> Appearance {
+    platform::page_ready(&app);
     look.lock()
         .unwrap_or_else(|lock| lock.into_inner())
         .current()

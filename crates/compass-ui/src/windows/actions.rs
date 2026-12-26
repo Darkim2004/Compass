@@ -7,6 +7,8 @@ use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
+use tauri::AppHandle;
+use tauri_plugin_opener::OpenerExt;
 use windows::core::{w, Error, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
     GlobalFree, ERROR_ACCESS_DENIED, ERROR_CANCELLED, ERROR_NO_ASSOCIATION, HANDLE, HGLOBAL,
@@ -87,6 +89,12 @@ fn open_app(path: &str, launch_name: &str) -> Result<()> {
         Err(failure) if failure.error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(()),
         Err(failure) => Err(because(&context, &failure.error)),
     }
+}
+
+pub fn open_file(app: &AppHandle, file: &Path) -> Result<()> {
+    Ok(app
+        .opener()
+        .open_path(file.to_string_lossy(), None::<&str>)?)
 }
 
 pub fn open_setting(setting: &WindowsSetting) -> Result<()> {

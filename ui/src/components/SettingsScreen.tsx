@@ -10,6 +10,7 @@ import {
   rowFeedback,
   updateControl,
 } from '../settings'
+import { LINUX } from '../platform'
 import type { KeyField, Page, SettingsEvent, SettingsState, SubPage } from '../settings'
 import type { Theme } from '../types'
 import { HotkeyField, LinkButton, Segmented, SettingRow, Stepper, Switch, TextButton } from './controls'
@@ -23,7 +24,7 @@ type Send = (event: SettingsEvent) => void
 
 const CATEGORY: Readonly<Record<SubPage, { icon: IconName; summary: string }>> = {
   general: { icon: 'sliders', summary: 'Hotkey, shortcuts, theme, decorations, start at login' },
-  search: { icon: 'search', summary: 'Results, typo tolerance, Windows settings, history' },
+  search: { icon: 'search', summary: `Results, typo tolerance, ${LINUX ? 'system' : 'Windows'} settings, history` },
   index: { icon: 'hardDrive', summary: 'Files and folders by drive, problems, service' },
   updates: { icon: 'refresh', summary: 'Automatic checks, version' },
 }
@@ -174,7 +175,7 @@ function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
         <SettingRow
           id="autostart"
           label="Start at login"
-          description="Opens hidden in the tray when you sign in."
+          description={LINUX ? 'Runs hidden from when you sign in.' : 'Opens hidden in the tray when you sign in.'}
           feedback={rowFeedback(state, 'autostart')}
         >
           <Switch
@@ -251,8 +252,12 @@ function SearchPage({ state, send }: { state: SettingsState; send: Send }) {
       </SettingRow>
       <SettingRow
         id="windows_settings"
-        label="Windows settings"
-        description="Finds the pages of Windows Settings, the settings on them and the Control Panel's tools."
+        label={LINUX ? 'System settings' : 'Windows settings'}
+        description={
+          LINUX
+            ? "Finds the pages of your system's settings."
+            : "Finds the pages of Windows Settings, the settings on them and the Control Panel's tools."
+        }
         feedback={rowFeedback(state, 'windows_settings')}
       >
         <Switch

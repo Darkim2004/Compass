@@ -5,7 +5,18 @@ use std::path::{Path, PathBuf};
 pub mod editor;
 pub mod keys;
 
-pub const FALLBACK_HOTKEYS: [&str; 2] = ["Win+Alt+Space", "Ctrl+Alt+Space"];
+// Alt+Space opens the window menu on GNOME.
+pub const DEFAULT_HOTKEY: &str = if cfg!(windows) {
+    "Alt+Space"
+} else {
+    "Super+Alt+Space"
+};
+
+pub const FALLBACK_HOTKEYS: &[&str] = if cfg!(windows) {
+    &["Win+Alt+Space", "Ctrl+Alt+Space"]
+} else {
+    &["Ctrl+Alt+Space"]
+};
 
 pub const MAX_LIMIT: usize = 200;
 
@@ -38,7 +49,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            hotkey: "Alt+Space".into(),
+            hotkey: DEFAULT_HOTKEY.into(),
             theme: Theme::System,
             seasonal: true,
             limit: 50,
@@ -281,23 +292,48 @@ pub fn path(folder: &Path) -> PathBuf {
     folder.join("ui-settings.json")
 }
 
-pub fn load(path: &Path) -> (Settings, Option<FileProblem>) {
+// Whether the file names the hotkey. A desktop that keeps the hotkey among its own shortcuts
+// gets it at the first start, which is over once the file names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotkeyField {
+    Unset,
+    Set,
+    Unknown,
+}
+
+pub fn load(path: &Path) -> (Settings, Option<FileProblem>, HotkeyField) {
+    let unusable = |problem| (Settings::default(), Some(problem), HotkeyField::Unknown);
     match std::fs::read_to_string(path) {
         Ok(text) => match parse(&text) {
-            Ok((settings, problems)) => (settings, problems.map(FileProblem::Fields)),
-            Err(error) => (Settings::default(), Some(FileProblem::Invalid(error))),
+            Ok((settings, problems)) => {
+                let field = hotkey_field(&text);
+                (settings, problems.map(FileProblem::Fields), field)
+            }
+            Err(error) => unusable(FileProblem::Invalid(error)),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let settings = Settings::default();
-            let problem = write(path, &settings)
+            let field = if cfg!(windows) {
+                HotkeyField::Set
+            } else {
+                HotkeyField::Unset
+            };
+            let problem = write(path, &settings, field)
                 .err()
                 .map(|error| FileProblem::Uncreatable(format!("{error:#}")));
-            (settings, problem)
+            (settings, problem, field)
         }
-        Err(error) => (
-            Settings::default(),
-            Some(FileProblem::Unreadable(error.to_string())),
-        ),
+        Err(error) => unusable(FileProblem::Unreadable(error.to_string())),
+    }
+}
+
+fn hotkey_field(text: &str) -> HotkeyField {
+    let fields: Option<serde_json::Map<String, serde_json::Value>> =
+        serde_json::from_str(text).ok();
+    if fields.is_some_and(|fields| fields.contains_key("hotkey")) {
+        HotkeyField::Set
+    } else {
+        HotkeyField::Unset
     }
 }
 
@@ -396,12 +432,18 @@ pub fn key_label(field: Field) -> &'static str {
         .unwrap_or_default()
 }
 
-pub fn write(path: &Path, settings: &Settings) -> anyhow::Result<()> {
+pub fn write(path: &Path, settings: &Settings, hotkey: HotkeyField) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut text = serde_json::to_string_pretty(settings)?;
     text.push('\n');
+    if hotkey == HotkeyField::Unset {
+        text = text
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("  \"hotkey\":"))
+            .collect();
+    }
     let temporary = path.with_extension("json.tmp");
     let written = std::fs::File::create(&temporary).and_then(|mut file| {
         std::io::Write::write_all(&mut file, text.as_bytes())?;
@@ -430,7 +472,7 @@ pub fn hotkey_for_parser(hotkey: &str) -> String {
 
 pub fn hotkey_candidates(configured: &str) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
-    for hotkey in std::iter::once(configured).chain(FALLBACK_HOTKEYS) {
+    for hotkey in std::iter::once(configured).chain(FALLBACK_HOTKEYS.iter().copied()) {
         let key = hotkey_for_parser(hotkey).to_ascii_lowercase();
         if !candidates
             .iter()

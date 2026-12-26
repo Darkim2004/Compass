@@ -130,13 +130,8 @@ pub(crate) fn log_once<E: std::fmt::Display>(
 }
 
 fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
-    let cursor = app.cursor_position()?;
-    let monitor = match app.monitor_from_point(cursor.x, cursor.y)? {
-        Some(monitor) => monitor,
-        None => match window.primary_monitor()? {
-            Some(monitor) => monitor,
-            None => return Ok(()),
-        },
+    let Some(monitor) = platform::window::monitor(app, window)? else {
+        return Ok(());
     };
     let area = monitor.work_area();
     let scale = monitor.scale_factor();

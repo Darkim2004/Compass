@@ -1,6 +1,7 @@
 use super::actions::{is_item_list, Apartment};
 use super::event_bell::EventBell;
 use super::settings_pages::Loaded as WindowsSettingsLoader;
+use crate::shell_icon::is_shell_item;
 use crate::shell_icon::workers::{Doorbell, Extractor, Icon};
 use crate::windows_settings::{id_of, Destination};
 use compass_core::native;
@@ -50,6 +51,11 @@ fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|error| error.to_string())?;
     writer.finish().map_err(|error| error.to_string())?;
     Ok(png)
+}
+
+pub fn accepted(path: &str) -> Option<String> {
+    let path = path.replace('/', "\\");
+    (Path::new(&path).is_absolute() || is_shell_item(&path)).then_some(path)
 }
 
 pub struct Shell {

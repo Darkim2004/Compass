@@ -100,8 +100,8 @@ fn a_key_that_moves_in_the_box_needs_alt() {
 fn tab_needs_ctrl_and_never_alt() {
     assert!(refused("Tab").contains("accepts a suggestion"));
     assert!(refused("Shift+Tab").contains("accepts a suggestion"));
-    assert!(refused("Alt+Tab").contains("Windows takes"));
-    assert!(refused("Ctrl+Alt+Tab").contains("Windows takes"));
+    assert!(refused("Alt+Tab").contains(&format!("{SYSTEM} takes")));
+    assert!(refused("Ctrl+Alt+Tab").contains(&format!("{SYSTEM} takes")));
     assert!(window_key("Ctrl+Tab").is_ok());
     assert!(window_key("Ctrl+Shift+Tab").is_ok());
 }
@@ -131,14 +131,17 @@ fn the_box_editing_settings_and_windows_combinations_are_refused() {
         "PrintScreen",
         "Ctrl+PrintScreen",
     ] {
-        assert!(refused(typed).contains("Windows takes"), "{typed}");
+        assert!(
+            refused(typed).contains(&format!("{SYSTEM} takes")),
+            "{typed}"
+        );
     }
     assert!(refused("F12").contains("debuggers"));
     assert!(refused("Ctrl+F12").contains("debuggers"));
     assert!(refused("Alt+Numpad4").contains("by its code"));
     assert!(refused("Ctrl+Pause").contains("as Break"));
     assert!(refused("Ctrl+Alt+Pause").contains("as Break"));
-    assert!(refused("Win+K").contains("Win key"));
+    assert!(refused("Win+K").contains(WIN_KEY));
     for typed in [
         "Ctrl+Shift+A",
         "Ctrl+Alt+C",

@@ -1,5 +1,6 @@
 import type { Entry } from '../types'
 import manifest from './manifest.json' with { type: 'json' }
+import { LINUX } from '../platform.ts'
 
 const fileNames: Record<string, string> = manifest.fileNames
 const fileExtensions: Record<string, string> = manifest.fileExtensions
@@ -32,6 +33,7 @@ export function wantsShellIcon(entry: Pictured): boolean {
   return dot !== -1 && SHELL_EXTENSIONS.has(entry.name.slice(dot + 1).toLowerCase())
 }
 
-export function shellIconUrl(path: string, modified: number | null, size: number): string {
-  return `http://icon.localhost/icon?path=${encodeURIComponent(path)}&size=${size}&v=${modified ?? 0}`
+export function shellIconUrl(path: string, modified: number | null, size: number, linux = LINUX): string {
+  const origin = linux ? 'icon://localhost' : 'http://icon.localhost'
+  return `${origin}/icon?path=${encodeURIComponent(path)}&size=${size}&v=${modified ?? 0}`
 }

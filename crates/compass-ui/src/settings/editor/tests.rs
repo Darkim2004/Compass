@@ -1,8 +1,11 @@
 use super::*;
+
+mod slot;
 use crate::settings::Settings;
 
 #[derive(Default)]
 struct Fake {
+    slot: Option<slot::FakeSlot>,
     file: Option<String>,
     unreadable: bool,
     write_fails: bool,
@@ -76,6 +79,11 @@ fn identity(hotkey: &str) -> Result<u32, String> {
 }
 
 impl Host for Fake {
+    fn slot(&mut self) -> Option<&mut dyn Slot> {
+        let slot = self.slot.as_mut()?;
+        Some(slot)
+    }
+
     fn read(&mut self) -> Result<Option<String>, String> {
         if self.unreadable {
             return Err("locked".into());
@@ -178,6 +186,22 @@ impl Host for Fake {
     }
 }
 
+fn defaults() -> Settings {
+    Settings {
+        hotkey: "Alt+Space".into(),
+        ..Settings::default()
+    }
+}
+
+fn used(hotkey: &str) -> String {
+    let system = if cfg!(windows) {
+        "Windows"
+    } else {
+        "the system"
+    };
+    format!("{hotkey} is already used by another program or by {system}.")
+}
+
 fn stored(host: &Fake) -> Settings {
     serde_json::from_str(host.file.as_deref().unwrap()).unwrap()
 }
@@ -209,7 +233,7 @@ fn published(host: &Fake) -> Vec<(String, Option<String>)> {
 }
 
 fn started() -> (Editor, Fake) {
-    let settings = Settings::default();
+    let settings = defaults();
     let host = Fake {
         file: Some(serde_json::to_string(&settings).unwrap()),
         registered: vec![settings.hotkey.clone()],
@@ -330,7 +354,7 @@ fn an_unreadable_file_writes_nothing_and_keeps_the_settings_in_effect() {
     host.file = Some("{ not json".into());
     let view = editor.open(&mut host);
     assert!(view.problem.unwrap().contains("not valid"));
-    assert_eq!(view.settings, Settings::default());
+    assert_eq!(view.settings, defaults());
     editor
         .edit(&mut host, view.session, Edit::Fuzzy(false))
         .unwrap();
@@ -364,7 +388,7 @@ fn a_missing_file_is_written_again() {
     let (mut editor, mut host) = started();
     host.file = None;
     editor.open(&mut host);
-    assert_eq!(stored(&host), Settings::default());
+    assert_eq!(stored(&host), defaults());
 }
 
 #[test]
@@ -649,7 +673,7 @@ fn a_reload_leaves_a_missing_file_alone_and_applies_its_copy_later() {
 #[test]
 fn a_reload_tells_a_new_problem_once_and_applies_nothing_of_it() {
     let (mut editor, mut host) = started();
-    host.file = Some(r#"{ "limit": "many" }"#.into());
+    host.file = Some(r#"{ "limit": "many", "hotkey": "Alt+Space" }"#.into());
     editor.reload(&mut host);
     editor.reload(&mut host);
     assert_eq!(host.notes.len(), 1);
@@ -742,7 +766,7 @@ fn recording_the_shortcut_the_file_already_names_writes_nothing() {
 
 #[test]
 fn a_problem_from_the_start_is_retried_and_settled_by_a_later_apply() {
-    let settings = Settings::default();
+    let settings = defaults();
     let mut host = Fake {
         file: Some(serde_json::to_string(&settings).unwrap()),
         registered: vec![settings.hotkey.clone()],
@@ -822,7 +846,7 @@ fn a_hand_edit_applied_with_a_warning_notifies_it_once() {
 }
 
 fn starting_with_an_autostart_error(error: &str) -> (Editor, Fake) {
-    let settings = Settings::default();
+    let settings = defaults();
     let host = Fake {
         file: Some(serde_json::to_string(&settings).unwrap()),
         registered: vec![settings.hotkey.clone()],
@@ -986,7 +1010,7 @@ fn an_unreadable_file_is_logged_once_however_often_settings_opens() {
         host.logged
     );
 
-    let settings = Settings::default();
+    let settings = defaults();
     let mut host = Fake {
         unreadable: true,
         registered: vec![settings.hotkey.clone()],
@@ -1219,10 +1243,7 @@ fn a_combination_another_program_holds_is_named_and_recording_goes_on() {
     let view = editor
         .taken(&mut host, session, Field::Hotkey, "Ctrl+Alt+F9", 0x78)
         .unwrap();
-    assert_eq!(
-        hotkey_refusal(&view),
-        Some("Ctrl+Alt+F9 is already used by another program or by Windows.")
-    );
+    assert_eq!(hotkey_refusal(&view), Some(used("Ctrl+Alt+F9").as_str()));
     assert_eq!(release_probes(&host), [("Ctrl+Alt+F9".to_owned(), 0x78)]);
     assert_eq!(host.registered, captured, "the captured chords stay held");
     assert_eq!(view.active_hotkey.as_deref(), Some("Alt+Space"));
@@ -1390,7 +1411,7 @@ fn recording_the_same_native_chord_saves_it_and_keeps_the_registration() {
 fn the_hotkey_the_start_reported_is_not_notified_again_by_the_watchs_first_reload() {
     let settings = Settings {
         hotkey: "Ctrl+K".into(),
-        ..Settings::default()
+        ..defaults()
     };
     let mut host = Fake {
         file: Some(serde_json::to_string(&settings).unwrap()),
@@ -1429,7 +1450,7 @@ fn started_from(name: &str, text: &str) -> (Editor, Fake) {
     let file = crate::settings::path(&directory);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, text).unwrap();
-    let (settings, problem) = crate::settings::load(&file);
+    let (settings, problem, _) = crate::settings::load(&file);
     std::fs::remove_dir_all(&directory).unwrap();
     let host = Fake {
         file: Some(text.to_owned()),
@@ -1469,7 +1490,7 @@ fn the_file_problem_the_start_reported_is_not_notified_again_by_the_watchs_first
         assert_eq!(host.writes, 0, "{name}");
     }
 
-    let settings = Settings::default();
+    let settings = defaults();
     let mut host = Fake {
         unreadable: true,
         registered: vec![settings.hotkey.clone()],
@@ -1532,7 +1553,11 @@ fn the_start_notice_names_the_reason_and_what_is_active() {
     );
     assert_eq!(
         start_notice("Ctrl+Alt+F9", &taken, None),
-        "Ctrl+Alt+F9 is used by another program; open Compass from its tray icon."
+        if cfg!(windows) {
+            "Ctrl+Alt+F9 is used by another program; open Compass from its tray icon."
+        } else {
+            "Ctrl+Alt+F9 is used by another program; open Compass from the applications menu."
+        }
     );
     assert_eq!(
         start_notice("  ", &failed, Some("Win+Alt+Space")),
@@ -1668,10 +1693,7 @@ fn window_keys_are_published_when_they_change_with_what_holds_them() {
         [
             ("Enter".to_owned(), None),
             ("Ctrl+Enter".to_owned(), None),
-            (
-                "Ctrl+Shift+C".to_owned(),
-                Some("Ctrl+Shift+C is already used by another program or by Windows.".to_owned())
-            ),
+            ("Ctrl+Shift+C".to_owned(), Some(used("Ctrl+Shift+C"))),
         ]
     );
     assert_eq!(host.keys.last().unwrap().seq, 1);
@@ -1732,10 +1754,7 @@ fn a_window_key_another_program_holds_is_said_on_the_row_being_recorded() {
         .unwrap();
     assert_eq!(
         key_refusal(&view),
-        Some((
-            Field::CopyPathKey,
-            "Ctrl+Alt+F9 is already used by another program or by Windows."
-        ))
+        Some((Field::CopyPathKey, used("Ctrl+Alt+F9").as_str()))
     );
     assert_eq!(stored(&host).copy_path_key, "Ctrl+Shift+C");
 }

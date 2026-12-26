@@ -1,7 +1,7 @@
 use super::keys::{window_key, Key};
 use super::{
-    duplicate_window_key, key_label, parse_onto, Edit, Field, FileProblem, Patch, Settings, Theme,
-    WINDOW_KEYS,
+    duplicate_window_key, hotkey_candidates, key_label, parse_onto, Edit, Field, FileProblem,
+    HotkeyField, Patch, Settings, Theme, WINDOW_KEYS,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -29,7 +29,84 @@ const APPLIED_FIELDS: [Field; 13] = [
     Field::CopyPathKey,
 ];
 
+// A desktop's own list of shortcuts, where the hotkey is one entry that may also be changed there.
+pub trait Slot {
+    fn read(&mut self) -> Result<Option<String>, String>;
+    fn replace(&mut self, hotkey: &str) -> Result<String, Refusal>;
+    fn remove(&mut self) -> Result<(), String>;
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlotStart {
+    pub active: Option<String>,
+    pub save: Option<String>,
+    pub refusal: Option<Refusal>,
+    pub notice: Option<String>,
+}
+
+pub fn start_in_slot(slot: &mut dyn Slot, field: HotkeyField, configured: &str) -> SlotStart {
+    let configured = configured.trim();
+    match slot.read() {
+        Err(error) => SlotStart {
+            refusal: Some(Refusal::Failed(error)),
+            ..SlotStart::default()
+        },
+        Ok(Some(held)) => SlotStart {
+            save: match field {
+                HotkeyField::Unknown => None,
+                HotkeyField::Set if held == configured => None,
+                HotkeyField::Set | HotkeyField::Unset => Some(held.clone()),
+            },
+            active: Some(held),
+            ..SlotStart::default()
+        },
+        Ok(None) => match field {
+            HotkeyField::Unset => fill_slot(slot, configured),
+            HotkeyField::Set if !configured.is_empty() => SlotStart {
+                save: Some(String::new()),
+                notice: Some(format!(
+                    "{configured} no longer opens Compass: the shortcut was removed from the system's settings. Choose another in Compass's Settings."
+                )),
+                ..SlotStart::default()
+            },
+            HotkeyField::Set | HotkeyField::Unknown => SlotStart::default(),
+        },
+    }
+}
+
+fn fill_slot(slot: &mut dyn Slot, configured: &str) -> SlotStart {
+    let mut first_refusal = None;
+    for candidate in hotkey_candidates(configured) {
+        match slot.replace(&candidate) {
+            Ok(active) => {
+                return SlotStart {
+                    notice: Some(format!(
+                        "{active} opens Compass. It is now among the system's shortcuts; change it in Compass's Settings."
+                    )),
+                    save: Some(active.clone()),
+                    active: Some(active),
+                    refusal: None,
+                }
+            }
+            Err(refusal) => {
+                compass_log::warn(&format!(
+                    "hotkey {candidate} cannot be added: {}",
+                    refusal.detail()
+                ));
+                first_refusal.get_or_insert(refusal);
+            }
+        }
+    }
+    SlotStart {
+        refusal: first_refusal,
+        ..SlotStart::default()
+    }
+}
+
 pub trait Host {
+    fn slot(&mut self) -> Option<&mut dyn Slot> {
+        None
+    }
     fn read(&mut self) -> Result<Option<String>, String>;
     fn write(&mut self, settings: &Settings) -> Result<(), String>;
     fn apply(&mut self, field: Field, settings: &Settings) -> Result<Option<String>, String>;
@@ -82,7 +159,8 @@ pub fn start_notice(configured: &str, refusal: &Refusal, active: Option<&str>) -
     let reason = refused(configured, refusal);
     match active {
         Some(active) => format!("{reason}; {active} is active."),
-        None => format!("{reason}; open Compass from its tray icon."),
+        None if cfg!(windows) => format!("{reason}; open Compass from its tray icon."),
+        None => format!("{reason}; open Compass from the applications menu."),
     }
 }
 
@@ -696,6 +774,10 @@ impl Editor {
 
     fn adopt_configured_hotkey(&mut self, host: &mut impl Host) {
         let configured = self.configured.hotkey.trim().to_owned();
+        if host.slot().is_some() {
+            self.adopt_in_slot(host, &configured);
+            return;
+        }
         if let Err(error) = host.shortcut(&configured) {
             self.refuse_configured(&configured, Refusal::Failed(error));
             return;
@@ -713,6 +795,63 @@ impl Editor {
         }
     }
 
+    fn adopt_in_slot(&mut self, host: &mut impl Host, configured: &str) {
+        let in_force = self.active.as_deref().unwrap_or_default();
+        if in_force == configured || self.holds(host, configured) {
+            self.hotkey_error = None;
+            return;
+        }
+        match fill(host, configured) {
+            Ok(active) => {
+                self.hold_in_slot(host, active);
+                self.hotkey_error = None;
+            }
+            Err(refusal) => self.refuse_configured(configured, refusal),
+        }
+    }
+
+    fn hold_in_slot(&mut self, host: &mut impl Host, active: Option<String>) {
+        host.publish(active.as_deref().unwrap_or_default());
+        self.active = active;
+    }
+
+    // The slot first: what it holds is in force whether or not the file can say so, and
+    // a file that says otherwise is corrected at the next start.
+    fn change_slot(&mut self, host: &mut impl Host, hotkey: &str) {
+        let mut base = match self.base(host) {
+            Base::Readable { settings, .. } => settings,
+            Base::Unreadable(problem) => {
+                self.refuse(Field::Hotkey, format!("Not changed: {problem}"));
+                return;
+            }
+        };
+        let active = match fill(host, hotkey) {
+            Ok(active) => active,
+            Err(refusal) => {
+                compass_log::warn(&format!(
+                    "settings: cannot change the shortcut to {hotkey}: {}",
+                    refusal.detail()
+                ));
+                self.refuse(Field::Hotkey, slot_refused(hotkey, &refusal));
+                return;
+            }
+        };
+        base.hotkey = active.clone().unwrap_or_default();
+        self.hold_in_slot(host, active);
+        self.hotkey_error = None;
+        self.refused = None;
+        if let Err(error) = host.write(&base) {
+            self.refuse(
+                Field::Hotkey,
+                format!("Changed, but the settings cannot be saved: {error}"),
+            );
+        } else {
+            self.failure_told = None;
+        }
+        self.configured = base;
+        self.apply_and_log(host);
+    }
+
     fn refuse_configured(&mut self, configured: &str, refusal: Refusal) {
         let message = self.unavailable(configured, &refusal);
         if self.hotkey_error.as_ref() != Some(&message) {
@@ -725,6 +864,10 @@ impl Editor {
     }
 
     fn change_hotkey(&mut self, host: &mut impl Host, hotkey: &str) {
+        if host.slot().is_some() {
+            self.change_slot(host, hotkey);
+            return;
+        }
         let wanted = match host.shortcut(hotkey) {
             Ok(id) => id,
             Err(error) => {
@@ -791,6 +934,9 @@ impl Editor {
 
     fn capture(&mut self, host: &mut impl Host) {
         self.retry_cleanup(host);
+        if host.slot().is_some() {
+            return;
+        }
         let active = self.active_id(host);
         for chord in SYSTEM_CHORDS {
             let Ok(id) = host.shortcut(chord) else {
@@ -852,7 +998,35 @@ impl Editor {
 }
 
 fn taken_by_another(hotkey: &str) -> String {
-    format!("{hotkey} is already used by another program or by Windows.")
+    let system = if cfg!(windows) {
+        "Windows"
+    } else {
+        "the system"
+    };
+    format!("{hotkey} is already used by another program or by {system}.")
+}
+
+fn fill(host: &mut impl Host, hotkey: &str) -> Result<Option<String>, Refusal> {
+    let Some(slot) = host.slot() else {
+        return Err(Refusal::Failed(
+            "the desktop has no list of shortcuts".into(),
+        ));
+    };
+    if hotkey.is_empty() {
+        slot.remove().map(|()| None).map_err(Refusal::Failed)
+    } else {
+        slot.replace(hotkey).map(Some)
+    }
+}
+
+fn slot_refused(hotkey: &str, refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::Taken(owner) => {
+            format!("{hotkey} is already used by the system's shortcut \"{owner}\".")
+        }
+        Refusal::Failed(_) if hotkey.is_empty() => "The shortcut couldn't be removed.".into(),
+        Refusal::Failed(_) => format!("{hotkey} couldn't be added to the system's shortcuts."),
+    }
 }
 
 fn not_written() -> Failure {

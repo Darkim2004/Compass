@@ -8,14 +8,39 @@ mod fade;
 pub mod folders;
 pub mod hotkeys;
 pub mod icons;
+pub mod region;
 mod resize;
 pub mod settings_pages;
-pub mod tray;
+mod tray;
 pub mod update;
 pub mod watch;
 pub mod window;
 
 use tauri::{AppHandle, Builder, Wry};
+use tauri_plugin_notification::NotificationExt;
+
+pub use tray::{history_switched, hotkey_changed, start as finish_setup};
+
+pub struct Entry {
+    pub hidden: bool,
+}
+
+pub fn enter() -> Option<Entry> {
+    let hidden =
+        std::env::args().any(|argument| argument == compass_service::startup::HIDDEN_ARGUMENT);
+    Some(Entry { hidden })
+}
+
+pub fn page_ready(_app: &AppHandle) {}
+
+pub fn notify(app: &AppHandle, message: &str) {
+    let _ = app
+        .notification()
+        .builder()
+        .title("Compass")
+        .body(message)
+        .show();
+}
 
 pub fn with_plugins(builder: Builder<Wry>, again: fn(&AppHandle)) -> Builder<Wry> {
     builder

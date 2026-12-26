@@ -271,7 +271,7 @@ const WORDS: Readonly<Record<string, Words>> = {
       : ["Something couldn't be read", message],
   'scan.drive_unreadable': () => [
     "Compass can't read this drive",
-    'It is locked, or Windows denies the Compass service access to it. What is on it may be missing or out of date.',
+    'It is locked, or the Compass service is denied access to it. What is on it may be missing or out of date.',
   ],
   'scan.drive_unsupported': () => ['This drive is not indexed', 'Only the account that uses it can open it, and the Compass service runs as another.'],
   'scan.drive_missing': () => ['This drive is not connected', 'It is indexed when it is back.'],

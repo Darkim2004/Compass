@@ -1,11 +1,11 @@
 use crate::catalog;
-use crate::platform::icons::Shell;
+use crate::platform::icons::{self, Shell};
 use crate::platform::settings_pages::{symbols_file, Loaded as WindowsSettingsLoader};
 use crate::windows_settings::id_of;
+use compass_core::PathRule;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 use std::ops::RangeInclusive;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::http::{header, Method, Request, Response, StatusCode};
@@ -122,8 +122,7 @@ fn parse(request: &Request<Vec<u8>>) -> Result<Wanted, StatusCode> {
     }
     let path = path
         .filter(|path| !path.contains('\0'))
-        .map(|path| path.replace('/', "\\"))
-        .filter(|path| Path::new(path).is_absolute() || is_shell_item(path))
+        .and_then(|path| icons::accepted(&path))
         .ok_or(StatusCode::BAD_REQUEST)?;
     let size = size
         .and_then(|size| size.parse::<u32>().ok())
@@ -156,7 +155,10 @@ enum Subject {
 impl Key {
     fn for_path(path: &str, version: i64, size: u32) -> Self {
         let item = || Subject::Item {
-            path: path.to_lowercase(),
+            path: match PathRule::NATIVE {
+                PathRule::Folded => path.to_lowercase(),
+                PathRule::Exact => path.to_owned(),
+            },
             version,
         };
         let subject = if is_drive_root(path) || is_shell_item(path) {
@@ -186,7 +188,7 @@ impl Key {
     }
 }
 
-fn is_shell_item(path: &str) -> bool {
+pub fn is_shell_item(path: &str) -> bool {
     catalog::is_app(path) || id_of(path).is_some()
 }
 

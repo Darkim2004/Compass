@@ -39,6 +39,39 @@ pub const TIMING: Timing = Timing {
     retry: Duration::from_secs(60),
 };
 
+const SETTINGS_TIMING: Timing = Timing {
+    settle: Duration::from_millis(300),
+    again: Duration::from_secs(10),
+    retry: Duration::from_secs(60),
+};
+
+pub fn settings_file(
+    file: &Path,
+    changed: impl Fn() + Clone + Send + 'static,
+) -> std::io::Result<()> {
+    let Some(folder) = file.parent().map(PathBuf::from) else {
+        return Ok(());
+    };
+    let watched = vec![Watched {
+        folder,
+        subtree: false,
+        writes: true,
+    }];
+    let opened = changed.clone();
+    // A save made between the start's read and the watch's opening left no notification.
+    let opened = move || {
+        opened();
+        false
+    };
+    spawn(
+        "compass-settings-watch",
+        watched,
+        SETTINGS_TIMING,
+        changed,
+        opened,
+    )
+}
+
 pub fn spawn(
     name: &str,
     folders: Vec<Watched>,

@@ -183,7 +183,7 @@ fn a_reply_is_one_flat_object_tagged_with_its_status() {
     );
 }
 
-use crate::catalog::App;
+use crate::catalog::{App, APPS_FOLDER};
 use crate::windows_settings::{Destination, Level, Place, Symbol};
 use compass_core::path_identity_key;
 
@@ -312,7 +312,7 @@ fn an_app_row_launches_through_the_apps_folder() {
     assert_eq!(
         rows,
         [Row {
-            path: "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".into(),
+            path: APPS_FOLDER.to_owned() + "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
             name: "Impostazioni".into(),
             is_dir: false,
             attributes: 0,
@@ -780,7 +780,7 @@ fn an_equal_match_shows_apps_pages_tools_files_then_single_settings_and_tasks() 
         assert_eq!(
             shown.paths(),
             [
-                "shell:AppsFolder\\Display.App",
+                &format!("{APPS_FOLDER}Display.App"),
                 "settings:Page",
                 "settings:::{tool}",
                 &best.path,
@@ -941,7 +941,7 @@ fn a_better_match_beats_the_order_of_the_kinds() {
             "settings:Page/Single",
             "settings:Page",
             "C:\\displays.txt",
-            "shell:AppsFolder\\Tool",
+            &format!("{APPS_FOLDER}Tool"),
         ]
     );
 }

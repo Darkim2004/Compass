@@ -1,6 +1,6 @@
 use crate::currency::{self, Rates};
-use crate::json_file;
 use crate::platform::folders;
+use crate::{http, json_file};
 use chrono::NaiveDate;
 use compass_core::condition::code;
 use compass_core::Severity;
@@ -15,7 +15,6 @@ const FEED_URL: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-dail
 const REFRESH: Duration = Duration::from_secs(12 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(15 * 60);
 const TICK: Duration = Duration::from_secs(60 * 60);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_FEED_BYTES: usize = 64 * 1024;
 const FILE: &str = "rates.json";
 const DATE_FORMAT: &str = "%Y-%m-%d";
@@ -186,7 +185,8 @@ impl CurrencyRates {
             let step = next(held.on, held.fetched, held.failed, SystemTime::now());
             if step.fetch {
                 drop(held);
-                let outcome = download().and_then(|feed| currency::parse_ecb(&feed));
+                let outcome =
+                    http::get(FEED_URL, MAX_FEED_BYTES).and_then(|feed| currency::parse_ecb(&feed));
                 self.finish(outcome, SystemTime::now(), |cache| self.save(cache));
                 held = self.held();
                 continue;
@@ -242,31 +242,6 @@ impl CurrencyRates {
             None => Ok(()),
         }
     }
-}
-
-fn download() -> Result<String, String> {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        // Fails only when another thread installed one first, which is as good.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
-    tauri::async_runtime::block_on(fetch()).map_err(|error| format!("{error:#}"))
-}
-
-async fn fetch() -> anyhow::Result<String> {
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("Compass/", env!("CARGO_PKG_VERSION")))
-        .timeout(REQUEST_TIMEOUT)
-        .https_only(true)
-        .build()?;
-    let mut response = client.get(FEED_URL).send().await?.error_for_status()?;
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if body.len() + chunk.len() > MAX_FEED_BYTES {
-            anyhow::bail!("the feed is larger than {MAX_FEED_BYTES} bytes");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(String::from_utf8(body)?)
 }
 
 #[cfg(test)]

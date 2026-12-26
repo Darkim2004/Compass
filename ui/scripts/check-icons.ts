@@ -67,6 +67,8 @@ assert.equal(
   'http://icon.localhost/icon?path=C%3A%5Ca%20b%5Cx.exe&size=40&v=1700000000',
 )
 assert.ok(shellIconUrl('C:\\x.exe', null, 40).endsWith('&v=0'))
+assert.equal(shellIconUrl('app:a b.desktop', null, 40, true), 'icon://localhost/icon?path=app%3Aa%20b.desktop&size=40&v=0')
+assert.equal(typeLabel(setting('\ue713'), true), 'System setting')
 
 const labels: [string, string][] = [
   ['C:\\a\\x.exe', 'Application'], ['C:\\a\\x.appref-ms', 'Application'], ['C:\\a\\x.url', 'Shortcut'],
