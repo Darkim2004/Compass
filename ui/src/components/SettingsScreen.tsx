@@ -115,7 +115,11 @@ function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
       <SettingRow
         id="hotkey"
         label="Hotkey"
-        description="Shows and hides Compass from anywhere. Backspace restores Alt+Space."
+        description={
+          LINUX
+            ? `Shows and hides Compass. Backspace restores ${DEFAULT_HOTKEY}, Delete removes it.`
+            : `Shows and hides Compass from anywhere. Backspace restores ${DEFAULT_HOTKEY}.`
+        }
         feedback={rowFeedback(state, 'hotkey')}
       >
         <HotkeyField
@@ -124,6 +128,7 @@ function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
           onRecord={(on) => send({ type: 'record', on })}
           onHotkey={(hotkey) => send({ type: 'chord', hotkey })}
           onReset={() => send({ type: 'chord', hotkey: DEFAULT_HOTKEY })}
+          onRemove={() => send({ type: 'chord', hotkey: '' })}
           onOrphan={(hotkey, virtualKey) => send({ type: 'orphan', hotkey, virtualKey })}
           labelledBy="hotkey-label"
           describedBy="hotkey-description"

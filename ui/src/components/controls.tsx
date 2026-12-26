@@ -278,6 +278,7 @@ export function HotkeyField({
   onRecord,
   onHotkey,
   onReset,
+  onRemove,
   onOrphan,
   labelledBy,
   describedBy,
@@ -288,6 +289,7 @@ export function HotkeyField({
   onRecord: (on: boolean) => void
   onHotkey: (hotkey: string) => void
   onReset: () => void
+  onRemove?: () => void
   onOrphan: (hotkey: string, virtualKey: number) => void
   labelledBy: string
   describedBy?: string
@@ -308,6 +310,7 @@ export function HotkeyField({
     const read = readChord(chord, bare)
     if (read.kind === 'cancel') onRecord(false)
     else if (read.kind === 'reset') onReset()
+    else if (read.kind === 'remove') onRemove?.()
     else if (read.kind === 'hotkey') onHotkey(read.hotkey)
   }
   const onKeyUp = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -332,6 +335,8 @@ export function HotkeyField({
     >
       {listening ? (
         <span className="text-muted">Press a shortcut</span>
+      ) : hotkey === '' ? (
+        <span className="text-muted">None</span>
       ) : (
         hotkeyParts(hotkey).map((part, at) => <Keycap key={`${at}-${part}`}>{part}</Keycap>)
       )}

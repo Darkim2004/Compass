@@ -1,5 +1,6 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { Chord, KeyPress } from './settings'
+import { isSuperHeld } from './platform'
 
 type AnyKeyboardEvent = KeyboardEvent | ReactKeyboardEvent
 
@@ -14,7 +15,7 @@ export function keyPress(event: AnyKeyboardEvent): KeyPress {
     ctrlKey: native.ctrlKey,
     altKey: native.altKey,
     shiftKey: native.shiftKey,
-    metaKey: native.metaKey,
+    metaKey: native.metaKey || isSuperHeld(),
     composing: native.isComposing,
     altGraph: native.getModifierState('AltGraph'),
   }

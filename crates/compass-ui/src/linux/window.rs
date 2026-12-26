@@ -1,12 +1,15 @@
 use super::ui_thread;
 use gdkx11::X11Window;
+use gtk::gdk::ModifierType;
+use gtk::glib::Propagation;
 use gtk::prelude::*;
 use gtk::ApplicationWindow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::utils::config::WindowConfig;
-use tauri::{AppHandle, Monitor, WebviewWindow};
+use tauri::{AppHandle, Emitter, Monitor, WebviewWindow};
 
 const NOW_UNKNOWN: u32 = 0;
 
@@ -37,6 +40,7 @@ pub fn create(app: &AppHandle, mut config: WindowConfig) -> tauri::Result<Webvie
 pub fn install(window: &WebviewWindow) -> tauri::Result<bool> {
     let bar = window.gtk_window()?;
     let is_x11 = bar.display().is::<gdkx11::X11Display>();
+    tell_super(window, &bar);
     BAR.with(|slot| *slot.borrow_mut() = Some(bar));
     if !is_x11 {
         compass_log::warn(
@@ -44,6 +48,24 @@ pub fn install(window: &WebviewWindow) -> tauri::Result<bool> {
         );
     }
     Ok(false)
+}
+
+// Told before GTK hands the key itself to the page, which cannot see that Super is held.
+fn tell_super(window: &WebviewWindow, bar: &ApplicationWindow) {
+    let held = Rc::new(Cell::new(false));
+    let tell = {
+        let window = window.clone();
+        move |state: ModifierType| {
+            let now = state.intersects(ModifierType::SUPER_MASK | ModifierType::MOD4_MASK);
+            if held.replace(now) != now {
+                let _ = window.emit("compass://super", now);
+            }
+            Propagation::Proceed
+        }
+    };
+    let tell_release = tell.clone();
+    bar.connect_key_press_event(move |_, key| tell(key.state()));
+    bar.connect_key_release_event(move |_, key| tell_release(key.state()));
 }
 
 // On Wayland the pointer is known only while it is over an X11 window.
