@@ -34,7 +34,7 @@ struct Search {
     found: [u8; FOUND],
 }
 
-const TREE_SEARCH: Opcode = opcode::read_write::<Search>(0x94, 17);
+pub(super) const TREE_SEARCH: Opcode = opcode::read_write::<Search>(0x94, 17);
 
 #[derive(Debug, PartialEq)]
 struct Item<'a> {

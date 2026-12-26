@@ -7,6 +7,32 @@ mod fanotify;
 mod handles;
 mod inotify;
 mod mounts;
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+mod narrow;
+#[cfg(not(all(
+    target_os = "linux",
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+)))]
+mod narrow {
+    pub(super) fn narrow() -> anyhow::Result<()> {
+        anyhow::bail!("the service cannot limit its system calls on this architecture")
+    }
+}
 mod pin;
 mod server;
 mod service;

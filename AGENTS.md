@@ -152,7 +152,8 @@ what a save keeps, read the decisions on [volumes and drives](docs/architecture/
 - [The Linux service](docs/architecture/decisions.md#the-linux-service): without `roots`, one root per disk of the
   computer, chosen from the mount table; a mount that is not on a block device is never
   touched for it. Linux 5.10 is the oldest kernel. The unit grants only what the code
-  uses, and nothing that hides or replaces a folder. Where
+  uses, and nothing that hides or replaces a folder; check that it and
+  `narrow.rs` both let through a new `ioctl` or privileged call. Where
   [a foreground host](docs/architecture/decisions.md#a-foreground-host-on-linux) keeps its files is decided too.
 - [What no watch reports](docs/architecture/decisions.md#what-no-watch-reports): a forced dismount, and a watched
   folder renamed or moved. A watch pins its root where it can, checked after each drive poll and as a

@@ -29,7 +29,7 @@ RestrictNamespaces=yes
 MemoryDenyWriteExecute=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-SystemCallFilter=@system-service fanotify_init fanotify_mark open_by_handle_at
+SystemCallFilter=@system-service fanotify_init fanotify_mark open_by_handle_at seccomp
 SystemCallErrorNumber=EPERM
 
 [Install]

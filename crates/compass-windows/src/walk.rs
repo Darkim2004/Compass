@@ -10,7 +10,7 @@ use compass_core::{path_identity_key, Condition, Entry};
 #[cfg(not(windows))]
 use linux::walk_from;
 #[cfg(not(windows))]
-pub use linux::{is_encrypted, is_locked, is_unlocked, subfolders, HeldRoot};
+pub use linux::{is_encrypted, is_locked, is_unlocked, subfolders, HeldRoot, ENCRYPTION_REQUESTS};
 #[cfg(windows)]
 use windows::walk_from;
 

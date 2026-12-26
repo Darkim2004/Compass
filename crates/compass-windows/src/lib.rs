@@ -32,4 +32,6 @@ pub use walk::{
     ScanResult,
 };
 #[cfg(not(windows))]
-pub use walk::{is_encrypted, is_excluded, is_locked, is_unlocked, subfolders, HeldRoot};
+pub use walk::{
+    is_encrypted, is_excluded, is_locked, is_unlocked, subfolders, HeldRoot, ENCRYPTION_REQUESTS,
+};

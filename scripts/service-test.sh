@@ -5,6 +5,7 @@ set -euo pipefail
 
 here=$(realpath "$(dirname "$0")")
 unit=/etc/systemd/system/compass.service
+drop_ins=$unit.d
 account=_compass accounts=$(realpath "$here/../packaging/linux/compass.sysusers")
 member=compass-member stranger=compass-stranger
 home=/home/$member
@@ -22,7 +23,7 @@ die() {
 [ "$(id -u)" -eq 0 ] || die 'it needs root'
 [ -d /run/systemd/system ] || die 'it needs systemd'
 build=$(realpath "${2:-$here/../target/debug}")
-for left in "$unit" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} "$home" /etc/fscrypt.conf /.fscrypt; do
+for left in "$unit" "$drop_ins" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} "$home" /etc/fscrypt.conf /.fscrypt; do
   [ ! -e "$left" ] || die "$left is there already"
 done
 ! getent passwd "$account" >/dev/null || die "the account $account is there already"
@@ -40,7 +41,7 @@ finish() {
   fi >&2
   systemctl stop compass 2>/dev/null || true
   unmount_disk
-  rm -rf "$unit" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} /etc/fscrypt.conf /.fscrypt "$work"
+  rm -rf "$unit" "$drop_ins" /etc/compass /var/lib/compass /usr/local/bin/compass{,-service} /etc/fscrypt.conf /.fscrypt "$work"
   systemctl daemon-reload
   for person in "$member" "$stranger"; do userdel -r "$person" 2>/dev/null || true; done
   userdel "$account" 2>/dev/null || true
@@ -152,6 +153,13 @@ refused . systemctl start compass
 grep -q 'FATAL host.configuration' /var/lib/compass/logs/service.log || fail 'the log does not name the configuration'
 start_over
 rm /etc/compass/config.json
+# How many filters of system calls the unit alone gives.
+mkdir "$drop_ins"
+cat >"$drop_ins/filters.conf" <<'END'
+[Service]
+ExecStartPre=/bin/sh -c 'grep Seccomp_filters: /proc/self/status >/run/compass/filters'
+END
+systemctl daemon-reload
 systemctl start compass
 
 expect "$member" 0 "$home/closed/compass-report.pdf" compass-report.pdf --under "$home/closed"
@@ -171,6 +179,10 @@ uid=$(id -u "$account")
 grep -qx "Uid:.$uid.$uid.$uid.$uid" "$process" || fail 'the service has another account'
 # CAP_SYS_ADMIN and CAP_DAC_READ_SEARCH.
 [ "$(awk '/^Cap(Prm|Eff|Bnd|Amb):/ { print $2 }' "$process" | sort -u)" = 0000000000200004 ] || fail "the service has other rights: $(grep ^Cap "$process")"
+filters=$(awk '{ print $2 }' /run/compass/filters)
+of_threads=$({ cat "/proc/$(property MainPID)"/task/*/status 2>/dev/null || true; } | awk '/^Seccomp_filters:/ { print $2 }')
+[ "$(wc -l <<<"$of_threads")" -ge 2 ] || fail 'the service has one thread'
+[ "$(sort -u <<<"$of_threads")" = $((filters + 1)) ] || fail "not every thread has the service's own filter besides the $filters of the unit: $of_threads"
 
 touch "$home/closed/compass-created.txt"
 expect "$member" 0 "$home/closed/compass-created.txt" compass-created.txt
@@ -345,4 +357,4 @@ systemctl stop compass
 [ "$(property Result)" = success ] || fail "the service ended with $(property Result)"
 grep -q 'stopped$' /var/lib/compass/logs/service.log || fail 'the service was killed, not stopped'
 
-echo 'PASS: missing group, missing account, invalid configuration, the account and its rights, who may search and rebuild, one volume, closed folders, changes, a disk mounted, mounted again and unmounted, crash and restart, a disk unmounted that was there at the start, an encrypted folder locked and unlocked, btrfs subvolumes and snapshots, stop'
+echo 'PASS: missing group, missing account, invalid configuration, the account and its rights, its filter of system calls, who may search and rebuild, one volume, closed folders, changes, a disk mounted, mounted again and unmounted, crash and restart, a disk unmounted that was there at the start, an encrypted folder locked and unlocked, btrfs subvolumes and snapshots, stop'

@@ -34,6 +34,11 @@ const TOLD: MaskFlags = NAMED
     .union(MaskFlags::FAN_ONDIR);
 const NEVER_ASKED: MaskFlags = MaskFlags::FAN_OPEN;
 
+pub(super) const ONLY_HANDLES: InitFlags = InitFlags::FAN_CLASS_NOTIF
+    .union(InitFlags::FAN_CLOEXEC)
+    .union(InitFlags::FAN_NONBLOCK)
+    .union(InitFlags::from_bits_retain(libc::FAN_REPORT_DFID_NAME));
+
 const BUFFER: usize = 256 * 1024;
 // Read at once, each write of a busy file would wake the reader.
 const GATHERING: Duration = Duration::from_millis(10);
@@ -54,11 +59,8 @@ impl Mark {
             "its file system is not ext4, XFS or btrfs"
         );
         let whole = whole_disk(folder).context("open the top of its volume")?;
-        let flags = InitFlags::FAN_CLASS_NOTIF
-            | InitFlags::FAN_CLOEXEC
-            | InitFlags::FAN_NONBLOCK
-            | InitFlags::from_bits_retain(libc::FAN_REPORT_DFID_NAME);
-        let fanotify = Fanotify::init(flags, EventFFlags::O_RDONLY).context("start fanotify")?;
+        let fanotify =
+            Fanotify::init(ONLY_HANDLES, EventFFlags::O_RDONLY).context("start fanotify")?;
         fanotify
             .mark(
                 on_the_disk(MarkFlags::FAN_MARK_ADD),

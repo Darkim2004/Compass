@@ -52,5 +52,9 @@ nix = { version = "0.31", features = ["fanotify", "socket", "user"] }
 # Its safe inotify and `poll`; notify's own inotify source loses changes in new folders.
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event", "thread"] }
 
+# The service's filter of system calls (narrow.rs), where the crate builds.
+[target.'cfg(all(target_os = "linux", target_endian = "little", target_pointer_width = "64", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))'.dependencies]
+seccompiler = "0.5"
+
 [features]
 ts = ["dep:ts-rs"]

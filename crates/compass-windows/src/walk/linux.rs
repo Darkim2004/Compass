@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod encryption;
 
 use encryption::{encryption_of, has_encrypted_bit};
-pub use encryption::{is_encrypted, is_locked, is_unlocked};
+pub use encryption::{is_encrypted, is_locked, is_unlocked, ENCRYPTION_REQUESTS};
 
 const LISTING_BUFFER: usize = 64 * 1024;
 const LISTED: OFlags = OFlags::RDONLY
