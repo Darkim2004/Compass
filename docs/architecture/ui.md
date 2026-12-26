@@ -702,7 +702,9 @@ a small store runs what it asks for, and the components only draw.
   compass service start as administrator, then retry.";
   `service.not_responding`: "The Compass service isn't responding. Retry in
   a moment."; `service.refused`: "Compass doesn't trust the connection to
-  its service."; any other: "Compass couldn't connect to its service. Retry
+  its service."; `service.not_admitted`, on Linux only: "Your account can't
+  search yet. Run sudo usermod -aG compass $USER, then sign out and in
+  again."; on Linux the first one names sudo systemctl start compass; any other: "Compass couldn't connect to its service. Retry
   in a moment."), up to two lines and selectable, the service's own message
   as its tooltip, never shown otherwise, and a Retry button with the Open
   key's keycaps (Open retries there, as Enter did), which gives way under a press (scale 0.96, 150 ms): it stays on

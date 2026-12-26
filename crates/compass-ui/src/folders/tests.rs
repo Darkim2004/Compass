@@ -228,9 +228,13 @@ fn a_listing_expires_and_the_cache_forgets_the_oldest_folders() {
 
 #[test]
 fn a_trailing_separator_does_not_make_another_folder_except_for_a_root() {
-    assert_eq!(folder_path(r"C:\Users\"), r"C:\Users");
     assert_eq!(folder_path("/home/a//"), "/home/a");
     assert_eq!(folder_path("/home/a"), "/home/a");
-    assert_eq!(folder_path(r"C:\"), r"C:\");
     assert_eq!(folder_path("/"), "/");
+    if cfg!(windows) {
+        assert_eq!(folder_path(r"C:\Users\"), r"C:\Users");
+        assert_eq!(folder_path(r"C:\"), r"C:\");
+    } else {
+        assert_eq!(folder_path(r"/home/a\"), r"/home/a\");
+    }
 }

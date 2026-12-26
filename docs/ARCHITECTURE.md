@@ -756,6 +756,7 @@ launcher's own, in the same shape, and `host.*` appear only in the log.
 | `service.not_running` | fatal | Raised by the launcher: there is no pipe, so the service is not running. |
 | `service.not_responding` | fatal | Raised by the launcher: the service did not answer within the deadline. |
 | `service.refused` | fatal | Raised by the launcher: the connection was refused, for example the pipe is not owned by SYSTEM or Administrators. |
+| `service.not_admitted` | fatal | Raised by the launcher, on Linux: this account may not use the service's socket, because it is not in the group `compass`. The CLI says the same in words, and keeps its exit code. |
 | `service.error` | error | Raised by the launcher: a request to the service failed for another reason, for example the service replied with an error. |
 | `query.invalid` | error | Raised by the launcher: the query or a filter is invalid. |
 | `query.extensions_excluded` | info | Raised by the CLI (and the launcher, #60) before sending: extensions given with `--type` that are not in the category `--kind` names are left out (`compass_core::input`). When none is left, no request is sent and nothing matches. The result is exactly what was asked for, so it never makes a reply incomplete. |

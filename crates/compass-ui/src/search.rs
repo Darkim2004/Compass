@@ -421,27 +421,24 @@ impl Outcome {
         }
     }
 
-    pub fn not_running(message: String) -> Self {
-        Outcome::NotRunning {
-            message,
-            severity: Severity::Fatal,
-            code: code::SERVICE_NOT_RUNNING,
-        }
-    }
-
-    pub fn not_responding(message: String) -> Self {
-        Outcome::NotResponding {
-            message,
-            severity: Severity::Fatal,
-            code: code::SERVICE_NOT_RESPONDING,
-        }
-    }
-
-    pub fn refused(message: String) -> Self {
-        Outcome::Failed {
-            message,
-            severity: Severity::Fatal,
-            code: code::SERVICE_REFUSED,
+    pub fn unreachable(why: Unreachable, message: String) -> Self {
+        let (severity, code) = (Severity::Fatal, code_of(why));
+        match why {
+            Unreachable::NotRunning => Outcome::NotRunning {
+                message,
+                severity,
+                code,
+            },
+            Unreachable::NotResponding => Outcome::NotResponding {
+                message,
+                severity,
+                code,
+            },
+            Unreachable::Refused | Unreachable::NotAdmitted => Outcome::Failed {
+                message,
+                severity,
+                code,
+            },
         }
     }
 
@@ -451,6 +448,15 @@ impl Outcome {
             severity: Severity::Error,
             code: code::SERVICE_ERROR,
         }
+    }
+}
+
+fn code_of(why: Unreachable) -> &'static str {
+    match why {
+        Unreachable::NotRunning => code::SERVICE_NOT_RUNNING,
+        Unreachable::NotResponding => code::SERVICE_NOT_RESPONDING,
+        Unreachable::Refused => code::SERVICE_REFUSED,
+        Unreachable::NotAdmitted => code::SERVICE_NOT_ADMITTED,
     }
 }
 
@@ -632,9 +638,7 @@ pub(crate) fn run(
 fn failure(error: &anyhow::Error) -> Outcome {
     let message = format!("{error:#}");
     match compass_service::unreachable(error) {
-        Some(Unreachable::NotRunning) => Outcome::not_running(message),
-        Some(Unreachable::NotResponding) => Outcome::not_responding(message),
-        Some(Unreachable::Refused) => Outcome::refused(message),
+        Some(why) => Outcome::unreachable(why, message),
         None => Outcome::failed(message),
     }
 }
@@ -651,15 +655,7 @@ impl ServiceLog {
             Err(error) => {
                 let message = format!("{error:#}");
                 match compass_service::unreachable(error) {
-                    Some(Unreachable::NotRunning) => {
-                        (code::SERVICE_NOT_RUNNING, Severity::Fatal, Some(message))
-                    }
-                    Some(Unreachable::NotResponding) => {
-                        (code::SERVICE_NOT_RESPONDING, Severity::Fatal, Some(message))
-                    }
-                    Some(Unreachable::Refused) => {
-                        (code::SERVICE_REFUSED, Severity::Fatal, Some(message))
-                    }
+                    Some(why) => (code_of(why), Severity::Fatal, Some(message)),
                     None => (code::SERVICE_ERROR, Severity::Error, Some(message)),
                 }
             }
@@ -699,15 +695,12 @@ pub fn classify(reply: &anyhow::Result<Reply>) -> ServiceState {
     let Err(error) = reply else {
         return ServiceState::Ok;
     };
-    let code = match compass_service::unreachable(error) {
-        Some(Unreachable::NotRunning) => code::SERVICE_NOT_RUNNING,
-        Some(Unreachable::NotResponding) => code::SERVICE_NOT_RESPONDING,
-        Some(Unreachable::Refused) => code::SERVICE_REFUSED,
-        None => return ServiceState::Ok,
+    let Some(why) = compass_service::unreachable(error) else {
+        return ServiceState::Ok;
     };
     ServiceState::Down {
         severity: Severity::Fatal,
-        code,
+        code: code_of(why),
         message: format!("{error:#}"),
     }
 }

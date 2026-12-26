@@ -82,6 +82,35 @@ fn values_used_before_come_first() {
     assert_eq!(completed(":size >1"), None);
 }
 
+#[cfg(not(windows))]
+#[test]
+fn folders_under_the_typed_parent() {
+    let mut sources = Fixed::default();
+    sources
+        .folders
+        .insert("/".into(), strings(&["home", "Home", "srv"]));
+    sources.folders.insert(
+        "/home/a/".into(),
+        strings(&["Documents", "back\\slash", "My Files"]),
+    );
+    let completed = |text: &str, sources: &Fixed| complete(text, Some("/home/a"), sources);
+    assert_eq!(completed(":in /h", &sources).as_deref(), Some("ome"));
+    assert_eq!(completed(":in /H", &sources).as_deref(), Some("ome"));
+    assert_eq!(completed(":in /S", &sources), None);
+    assert_eq!(completed(":in ~/Doc", &sources).as_deref(), Some("uments"));
+    assert_eq!(completed(":in ~/doc", &sources), None);
+    assert_eq!(
+        completed(":in ~/back\\s", &sources).as_deref(),
+        Some("lash")
+    );
+    assert_eq!(completed(":in ~/My", &sources), None);
+    assert_eq!(completed(":in \"~/My", &sources).as_deref(), Some(" Files"));
+    sources.recent.insert("in", strings(&["/srv/Work"]));
+    assert_eq!(completed(":in /srv/W", &sources).as_deref(), Some("ork"));
+    assert_eq!(completed(":in /srv/w", &sources), None);
+}
+
+#[cfg(windows)]
 #[test]
 fn folders_under_the_typed_parent() {
     assert_eq!(completed(":in C:\\U").as_deref(), Some("sers"));

@@ -113,9 +113,14 @@ fn several_words_are_one_pick_whatever_the_spacing_and_long_text_is_none() {
 
 #[test]
 fn paths_merge_by_identity_keeping_the_latest_spelling_and_apps_by_id() {
+    let (first, again) = if cfg!(windows) {
+        (r"C:\Work\Report.docx", "c:/work/report.DOCX")
+    } else {
+        ("/work/report.docx", "/work/report.docx/")
+    };
     let mut opened = Opened::empty();
-    open(&mut opened, path(r"C:\Work\Report.docx"), None, NOW);
-    open(&mut opened, path("c:/work/report.DOCX"), None, NOW + 1);
+    open(&mut opened, path(first), None, NOW);
+    open(&mut opened, path(again), None, NOW + 1);
     open(
         &mut opened,
         app("desktop:c:/tools/report.docx\u{0}"),
@@ -132,7 +137,7 @@ fn paths_merge_by_identity_keeping_the_latest_spelling_and_apps_by_id() {
     assert_eq!(
         items,
         [
-            (path("c:/work/report.DOCX"), 2),
+            (path(again), 2),
             (app("desktop:c:/tools/report.docx\u{0}"), 1),
             (app("aumid:x"), 1),
             (app("AUMID:X"), 1),

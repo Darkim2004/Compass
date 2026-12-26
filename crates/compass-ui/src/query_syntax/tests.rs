@@ -1,7 +1,20 @@
 use super::*;
 use crate::answer::answer;
 
-const HOME: &str = "C:\\Users\\A";
+const HOME: &str = if cfg!(windows) {
+    "C:\\Users\\A"
+} else {
+    "/Users/A"
+};
+
+// The Windows paths of a text as this system writes them.
+fn local(text: &str) -> String {
+    if cfg!(windows) {
+        text.to_owned()
+    } else {
+        text.replace("C:\\", "/").replace('\\', "/")
+    }
+}
 
 fn context() -> Context<'static> {
     Context {
@@ -79,8 +92,8 @@ fn flags_take_both_forms_and_every_alias() {
         "--under ~\\Work",
     ] {
         assert_eq!(
-            request(text).under.as_deref(),
-            Some("C:\\Users\\A\\Work"),
+            request(&local(text)).under,
+            Some(local("C:\\Users\\A\\Work")),
             "{text}"
         );
     }
@@ -136,16 +149,16 @@ fn the_query_is_what_is_left() {
 #[test]
 fn quoted_values_and_literal_backslashes() {
     assert_eq!(
-        request(":in \"C:\\My Files\" x").under.as_deref(),
-        Some("C:\\My Files")
+        request(&local(":in \"C:\\My Files\" x")).under,
+        Some(local("C:\\My Files"))
     );
     assert_eq!(request(":path \":type\" x").path.as_deref(), Some(":type"));
     let flags = parsed(":in :type pdf").flags;
     assert!(flags[0].draft && flags[0].problem.is_none());
     assert_eq!(request(":path \"a\\b\"").path.as_deref(), Some("a\\b"));
     assert_eq!(
-        request(":in \"C:\\My Fi").under.as_deref(),
-        Some("C:\\My Fi")
+        request(&local(":in \"C:\\My Fi")).under,
+        Some(local("C:\\My Fi"))
     );
 }
 
@@ -374,7 +387,7 @@ fn invalid_values_are_refused_with_the_cores_message() {
     assert!(invalid("x :created 0d y").contains("covers no time"));
     assert_eq!(
         invalid("x :in Work y"),
-        ":in takes a full folder path, such as C:\\Work or ~\\Work"
+        format!(":in takes a full folder path, such as {FOLDER_EXAMPLES}")
     );
     assert!(invalid("x :type , y").contains("needs a value"));
     assert!(invalid("x :size >1XB :kind pdf y").starts_with(":size"));
@@ -383,11 +396,28 @@ fn invalid_values_are_refused_with_the_cores_message() {
         ..context()
     };
     assert!(matches!(
-        parse(":in ~\\x y", &homeless, false).plan,
+        parse(":in ~/x y", &homeless, false).plan,
         Plan::Invalid(_)
     ));
 }
 
+#[cfg(not(windows))]
+#[test]
+fn folders_are_full_paths() {
+    for folder in ["/", "/home/a", "//x", "/a\\b"] {
+        assert_eq!(
+            request(&format!(":in {folder}")).under.as_deref(),
+            Some(folder)
+        );
+    }
+    assert_eq!(request(":in ~").under.as_deref(), Some(HOME));
+    for typed in ["C:", "C:\\x", "\\\\server\\share", "~\\x", "a/b"] {
+        let plan = parsed(&format!("x :in {typed} y")).plan;
+        assert!(matches!(plan, Plan::Invalid(_)), "{typed}: {plan:?}");
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn folders_are_full_paths() {
     assert_eq!(request(":in C:").under.as_deref(), Some("C:\\"));
@@ -431,7 +461,7 @@ fn which_filters_keep_the_apps() {
         "notepad.exe",
         "note*",
     ] {
-        assert!(!apps(text), "{text}");
+        assert!(!apps(&local(text)), "{text}");
     }
     assert_eq!(request(":kind app").extensions, Category::App.extensions());
 }
@@ -459,7 +489,7 @@ fn only_plain_text_keeps_the_windows_settings() {
         "display.txt",
         "disp*",
     ] {
-        assert!(!settings(text), "{text}");
+        assert!(!settings(&local(text)), "{text}");
     }
 }
 
@@ -521,14 +551,14 @@ fn spans_cover_the_flag_and_its_value() {
 #[test]
 fn used_values_are_what_the_search_applied() {
     let text = "x :type PDF,.docx :kind dir :kind Folder :in ~\\Work :size >1 :typ";
-    let uses = used_values(&parsed(text));
+    let uses = used_values(&parsed(&local(text)));
     assert_eq!(
         uses,
         [
             ("type", "pdf".to_owned()),
             ("type", "docx".to_owned()),
             ("kind", "folder".to_owned()),
-            ("in", "C:\\Users\\A\\Work".to_owned()),
+            ("in", local("C:\\Users\\A\\Work")),
         ]
     );
     assert!(used_values(&parsed("x :size >1XB y")).is_empty());

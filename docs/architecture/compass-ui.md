@@ -543,7 +543,10 @@ TypeScript and Tailwind v4, in the system's WebView2.
   `any` and the categories, only values `parse_kind` accepts), or an `:in`
   folder (used folders under what is typed, then the subfolders of its
   parent; outside quotes, names with spaces are skipped). `~` is completed as
-  the profile folder but stays as typed. Suggestions come from the same
+  the home folder but stays as typed. On Linux only `/` ends a folder, a
+  backslash being part of a name there, and a folder is suggested only if it
+  begins with exactly what is typed: the suggestion is the text after the
+  cursor, so it could not correct a letter's case. Suggestions come from the same
   tables as the flags and values, so a suggestion is always valid, whatever
   the history holds. Its `Sources` are the history and `folders.rs`.
 - `folders.rs` lists subfolders for that completion on one thread with a
@@ -1648,7 +1651,7 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `compass://hotkey-recorded` (event) | Rust to page | `RecordedHotkey { session, attempt, hotkey }` (generated into `bindings.ts`): the session and attempt of the recording that was on, and the text of the hotkey pressed, the accepted one or a system chord of the recording. The page takes it as the recorded hotkey if the session and attempt are its own (for the accepted one, "unchanged"). |
 | `compass://keys` (event) | Rust to page | The `WindowKeys` snapshot, whenever the keys in effect or their `taken` messages change (the editor checks at each show and after each save, reload or hotkey change). Native, not a session's answer, so it also reaches the page with Settings closed. The page keeps the highest `seq`. |
 | `compass://results` (event) | Rust to page | `{ seq, generation, status, ... }`, flat; `generation` is that of the options the search ran with. `status` is `ok` (with `entries`, `complete`, `warnings`), `empty` (nothing to search for), `invalid`, `not_running`, `not_responding` or `failed` (each with `message`). An entry is `{ path, name, is_dir, attributes, modified }` (Windows attribute bits; Unix seconds or null). A failure also carries the `severity` and `code` of [§5.1](../ARCHITECTURE.md#51-conditions); the page takes `fatal` for the unreachable service. |
-| `compass://service` (event) | Rust to page | The answer to a `probe`: `{ seq, state: "ok" }`, or `{ seq, state: "down", severity: "fatal", code, message }` with `code` one of `service.not_running`, `service.not_responding`, `service.refused`. Any reply of the service, an error reply included, is `ok`. |
+| `compass://service` (event) | Rust to page | The answer to a `probe`: `{ seq, state: "ok" }`, or `{ seq, state: "down", severity: "fatal", code, message }` with `code` one of `service.not_running`, `service.not_responding`, `service.refused`, `service.not_admitted`. Any reply of the service, an error reply included, is `ok`. |
 | `icon://` (URI scheme) | page to Rust | `http://icon.localhost/icon?path=<full path>&size=<px>&v=<modified>`, answered with a PNG or a status ([shell icons](#shell-icons)); `/windows-settings-symbols.ttf` is the Settings app's symbol font. |
 
 The CSP allows images from `self`, `data:`, `icon:` and `http://icon.localhost`,

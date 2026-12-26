@@ -30,6 +30,44 @@ fn denied(path: &str) -> Condition {
     Condition::warning(code::SCAN_ACCESS_DENIED, "denied").with_path(path)
 }
 
+#[cfg(not(windows))]
+fn paths_by_volume(volumes: &[&str], conditions: Vec<Condition>) -> Vec<(String, Vec<String>)> {
+    let IndexStatus::Up { volumes, .. } = read(Ok(Reply::Status(status(volumes, conditions))))
+    else {
+        panic!("a status is up");
+    };
+    volumes
+        .into_iter()
+        .map(|volume| {
+            let paths = volume.conditions.into_iter().filter_map(|at| at.path);
+            (volume.status.path, paths.collect())
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_condition_belongs_to_the_innermost_mount_that_holds_its_path() {
+    let conditions = ["/", "/root", "/home/a", "/home", "/homes", "/Home/a"].map(denied);
+    let held = paths_by_volume(&["/", "/home"], conditions.into());
+    assert_eq!(
+        held,
+        [
+            (
+                "/".to_owned(),
+                ["/", "/root", "/homes", "/Home/a"]
+                    .map(str::to_owned)
+                    .into()
+            ),
+            (
+                "/home".to_owned(),
+                ["/home/a", "/home"].map(str::to_owned).into()
+            ),
+        ]
+    );
+}
+
+#[cfg(windows)]
 #[test]
 fn a_condition_belongs_to_the_innermost_volume_that_holds_its_path() {
     let conditions = vec![

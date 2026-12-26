@@ -135,6 +135,7 @@ pub mod code {
     pub const SERVICE_NOT_RUNNING: &str = "service.not_running";
     pub const SERVICE_NOT_RESPONDING: &str = "service.not_responding";
     pub const SERVICE_REFUSED: &str = "service.refused";
+    pub const SERVICE_NOT_ADMITTED: &str = "service.not_admitted";
     pub const SERVICE_ERROR: &str = "service.error";
     pub const QUERY_INVALID: &str = "query.invalid";
     pub const QUERY_EXTENSIONS_EXCLUDED: &str = "query.extensions_excluded";
@@ -172,6 +173,7 @@ pub mod code {
         SERVICE_NOT_RUNNING,
         SERVICE_NOT_RESPONDING,
         SERVICE_REFUSED,
+        SERVICE_NOT_ADMITTED,
         SERVICE_ERROR,
         QUERY_INVALID,
         QUERY_EXTENSIONS_EXCLUDED,

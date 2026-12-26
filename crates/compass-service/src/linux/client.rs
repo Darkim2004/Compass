@@ -1,7 +1,7 @@
 use super::endpoint::{client_endpoints, Endpoint};
 use super::stream::{left_of, peer, stalled, TimedSocket};
 use crate::exchange::{converse, not_replying, Limit, CONNECT_PATIENCE, DEFAULT_REPLY_TIMEOUT};
-use crate::protocol::Refused;
+use crate::protocol::{NotAdmitted, Refused};
 use crate::{Reply, Request};
 use anyhow::{anyhow, bail, Context, Result};
 use nix::sys::socket::{self, AddressFamily, SockFlag, SockType, UnixAddr};
@@ -12,10 +12,6 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
-
-const NOT_ADMITTED: &str = "only root and members of the `compass` group may search; an \
-    administrator can add an account with `usermod -aG compass NAME`, which takes effect at the \
-    next sign-in";
 
 pub(crate) fn request(request: Request) -> Result<Reply> {
     let limit = Limit::Idle(DEFAULT_REPLY_TIMEOUT);
@@ -76,7 +72,7 @@ fn explained(endpoint: &Endpoint, error: io::Error, limit: Limit) -> anyhow::Err
     if not_running {
         error.context("the Compass service is not running")
     } else if not_admitted {
-        error.context(NOT_ADMITTED)
+        error.context(NotAdmitted)
     } else if limit.expired() {
         not_replying(error, limit, true)
     } else {

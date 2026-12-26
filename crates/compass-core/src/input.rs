@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Result};
 use chrono::{Days, Months, NaiveDate};
 
-use crate::condition::code;
+use crate::{condition::code, PathRule};
 use crate::{contains_glob_meta, fold_eq, rank, Condition, SearchRequest};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -221,14 +221,16 @@ pub fn resolve_date(value: &str, today: NaiveDate) -> Result<String> {
 }
 
 pub fn expand_home(path: &str, home: Option<&str>) -> Result<String> {
+    let separators = PathRule::NATIVE.separators();
     let rest = match path.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with(['\\', '/']) => rest,
+        Some(rest) if rest.is_empty() || rest.starts_with(separators) => rest,
         _ => return Ok(path.to_owned()),
     };
     let Some(home) = home.filter(|home| !home.is_empty()) else {
-        bail!("'~' stands for your profile folder, which is not known here");
+        let folder = if cfg!(windows) { "profile" } else { "home" };
+        bail!("'~' stands for your {folder} folder, which is not known here");
     };
-    let trimmed = home.trim_end_matches(['\\', '/']);
+    let trimmed = home.trim_end_matches(separators);
     let base = if trimmed.is_empty() { home } else { trimmed };
     Ok(format!("{base}{rest}"))
 }

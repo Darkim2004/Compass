@@ -44,7 +44,7 @@ categories, relative dates and `~` are read the same way.
 | --- | --- | --- |
 | `:type` | `:ext`, `--type`, `--ext` | extensions, `pdf,docx` |
 | `:kind` | `--kind` | `file`, `folder` (or `dir`), `any`, or a category: `app`, `image`, `video`, `audio`, `document`, `archive`, `code` |
-| `:in` | `:under`, `--in`, `--under` | a full folder path; `~` is your profile folder |
+| `:in` | `:under`, `--in`, `--under` | a full folder path; `~` is your home folder |
 | `:path` | `--path` | a wildcard pattern or text the path must contain |
 | `:exact` | `--exact` | nothing; whole names only, without typos |
 | `:case` | `:case-sensitive`, `--case`, `--case-sensitive` | nothing |

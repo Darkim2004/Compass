@@ -142,10 +142,13 @@ fn an_account_outside_the_group_is_told_how_to_get_in() {
         path: "/run/compass/compass.sock".into(),
         is_service,
     };
-    let service = format!("{:#}", explained(&endpoint(true), denied(), limit));
-    assert!(service.contains("usermod -aG compass NAME"), "{service}");
-    let other = format!("{:#}", explained(&endpoint(false), denied(), limit));
-    assert!(!other.contains("usermod"), "{other}");
+    let service = explained(&endpoint(true), denied(), limit);
+    assert_eq!(unreachable(&service), Some(Unreachable::NotAdmitted));
+    let told = format!("{service:#}");
+    assert!(told.contains("usermod -aG compass NAME"), "{told}");
+    let other = explained(&endpoint(false), denied(), limit);
+    assert_eq!(unreachable(&other), None);
+    assert!(!format!("{other:#}").contains("usermod"), "{other:#}");
 }
 
 #[test]
