@@ -15,6 +15,7 @@ use tauri::AppHandle;
 
 const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
 const FOLDER_TYPE: &str = "inode/directory";
+const TEXT_TYPE: &str = "text/plain";
 const FILE_MANAGER_PATIENCE: Duration = Duration::from_secs(2);
 
 pub fn open(path: &str) -> Result<()> {
@@ -26,8 +27,13 @@ pub fn open(path: &str) -> Result<()> {
     hand_over(&file).context(context)
 }
 
+// The settings, to be edited: the program for their type may be a browser, and Ubuntu's cannot
+// read a hidden folder.
 pub fn open_file(_app: &AppHandle, file: &Path) -> Result<()> {
-    hand_over(file)
+    match gio::AppInfo::default_for_type(TEXT_TYPE, false) {
+        Some(editor) => launch(&editor, Some(gio::File::for_path(file).uri().into())),
+        None => hand_over(file),
+    }
 }
 
 pub fn open_link(link: &str) -> Result<()> {
