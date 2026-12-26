@@ -276,9 +276,10 @@ fn shared_values_are_resolved_before_sending() {
             .to_string_lossy()
             .into_owned()
     };
+    let documents = format!("{}Documents", std::path::MAIN_SEPARATOR);
     assert_eq!(
-        sent(&["x", "--under", "~\\Documents"]).under,
-        Some(absolute("C:\\Users\\A\\Documents"))
+        sent(&["x", "--under", &format!("~{documents}")]).under,
+        Some(absolute(&format!("C:\\Users\\A{documents}")))
     );
     assert_eq!(
         sent(&["x", "--in", "~"]).under,
