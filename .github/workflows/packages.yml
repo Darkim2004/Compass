@@ -14,7 +14,9 @@ jobs:
         run: bash scripts/build-packages.sh
       - name: Install, upgrade and remove the .deb
         timeout-minutes: 5
-        run: sudo bash scripts/package-test.sh --disposable
+        run: |
+          sudo apt-get update -q >/dev/null
+          sudo bash scripts/package-test.sh --disposable
       - name: Install, upgrade and remove the .rpm
         timeout-minutes: 5
         run: |
