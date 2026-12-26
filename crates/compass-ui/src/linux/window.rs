@@ -171,6 +171,7 @@ pub fn is_in_use(window: &WebviewWindow) -> bool {
 }
 
 pub fn present(_app: &AppHandle, window: &WebviewWindow) {
+    ASIDE.set(false);
     FOCUSED.store(window.is_focused().unwrap_or(false), Ordering::SeqCst);
     bring_up();
 }
