@@ -3,6 +3,7 @@ import type { IndexEffect, IndexEvent, IndexPage } from './indexPage.ts'
 import { LINUX } from './platform.ts'
 import type {
   CheckOutcome,
+  DesktopHotkey,
   Edit,
   Field,
   RecordedHotkey,
@@ -452,6 +453,18 @@ function back(state: SettingsState): SettingsStep {
 
 function shownThisVisit<T extends { readonly visit: number }>(state: SettingsState, value: T | null): T | null {
   return value !== null && value.visit === state.entered ? value : null
+}
+
+// The Hotkey row where the desktop assigns the keys: Compass shows them and cannot change them.
+export function desktopHotkeyRow(desktop: DesktopHotkey): { keys: string; description: string } {
+  switch (desktop.kind) {
+    case 'keys':
+      return { keys: desktop.keys, description: "Shows and hides Compass. Change it among the shortcuts in the system's settings." }
+    case 'no_keys':
+      return { keys: 'None', description: "Shows and hides Compass. Give it keys among the shortcuts in the system's settings." }
+    case 'unsupported':
+      return { keys: 'None', description: "This desktop doesn't let Compass set one. Add a shortcut that runs compass-ui --toggle." }
+  }
 }
 
 export function rowFeedback(state: SettingsState, field: Field): Feedback[] {

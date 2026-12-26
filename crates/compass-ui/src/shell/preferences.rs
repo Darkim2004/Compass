@@ -8,7 +8,7 @@ use crate::platform::{self, actions, autostart, folders, hotkeys, watch};
 use crate::rates::CurrencyRates;
 use crate::search::LiveOptions;
 use crate::settings::editor::{
-    Editor, Host, Probe, RecordAnswer, Refusal, Slot, Start, View, WindowKeys,
+    DesktopHotkey, Editor, Host, Probe, RecordAnswer, Refusal, Slot, Start, View, WindowKeys,
 };
 use crate::settings::{self, Edit, Field, HotkeyField, Settings, Theme};
 use crate::update::{CheckOutcome, UpdateSnapshot};
@@ -74,6 +74,10 @@ impl Host for ShellHost {
     fn slot(&mut self) -> Option<&mut dyn Slot> {
         let slot = self.hotkeys.slot.as_deref_mut()?;
         Some(slot)
+    }
+
+    fn desktop_hotkey(&self) -> Option<DesktopHotkey> {
+        hotkeys::of_desktop()
     }
 
     fn read(&mut self) -> Result<Option<String>, String> {

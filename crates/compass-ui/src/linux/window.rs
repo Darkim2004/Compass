@@ -170,8 +170,8 @@ pub fn is_in_use(window: &WebviewWindow) -> bool {
     drag::carrying() || is_on_the_bar().unwrap_or_else(|| window.is_focused().unwrap_or(false))
 }
 
-pub fn present(_app: &AppHandle, window: &WebviewWindow) {
-    ASIDE.set(false);
+pub fn present(app: &AppHandle, window: &WebviewWindow) {
+    close_aside(app);
     FOCUSED.store(window.is_focused().unwrap_or(false), Ordering::SeqCst);
     bring_up();
 }
@@ -255,8 +255,8 @@ fn end_aside(showing: Showing, (left, top): (i32, i32), has_started: bool) {
     bring_up();
 }
 
-// Before the bar is shown again: the page and the settings still take it for open.
-pub fn close_aside(app: &AppHandle) {
+// The page and the settings still take it for open.
+fn close_aside(app: &AppHandle) {
     if ASIDE.get() {
         close(app);
     }

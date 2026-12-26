@@ -499,6 +499,8 @@ User decisions (2026-12-26, issue #225;
 - The launcher adds its hotkey, Super+Alt+Space, to GNOME's own shortcuts at its
   first start, without asking, and says so. Settings change it or remove it.
   (On Windows the default is Alt+Space, which GNOME uses for the window's menu.)
+  Other Wayland desktops assign the keys themselves: Compass proposes the same
+  ones, and the desktop may ask.
 - The service, the command and the launcher are in one package, `compass`.
 - The first version has dragging a result out, the desktop's settings pages and
   the notice of a new version, which it never installs itself.

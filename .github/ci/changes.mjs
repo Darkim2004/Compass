@@ -15,7 +15,7 @@ export const RULES = [
   { match: /^Cargo\.(toml|lock)$/, crates: 'all', installer: true, packages: true },
   { match: /^scripts\/(smoke-test\.(ps1|sh)|service-test\.sh)$/, crates: ['compass-cli'] },
   { match: /^packaging\/linux\/compass\.(service|sysusers)$/, crates: ['compass-cli'], packages: true },
-  { match: /^scripts\/launcher-test\.sh$/, launcher: true },
+  { match: /^scripts\/launcher-test(\.sh|-portal\.py)$/, launcher: true },
   { match: /^(packaging\/linux\/.*|scripts\/(build-packages|package-test)\.sh)$/, packages: true },
   { match: /^scripts\/(build-installer|previous-release|release-tag|release-tag-test|setup-common|setup-test|update-feed|upgrade-test)\.ps1$/, installer: true },
   {

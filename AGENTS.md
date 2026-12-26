@@ -287,8 +287,9 @@ one, and the results stay exact.
   file row is dropped only when it verifiably is an app shown.
 - [On Linux](docs/architecture/compass-ui-linux.md) ([decisions](docs/architecture/decisions.md#the-launcher-on-linux)):
   the hotkey is an entry in GNOME's own shortcuts, and what is there wins over the settings
-  file. The bar closes before a program is started, and each gets a systemd scope of its own.
-  Files go to applications, never run. No tray, and it never installs an update.
+  file. In another desktop's X11 session the file wins; other Wayland desktops assign the keys, and the file's hotkey is
+  neither read nor written. The bar closes before a program is started, and each gets a systemd
+  scope of its own. Files go to applications, never run. No tray, and it never installs an update.
 - What only the launcher knows: [initials](docs/architecture/decisions.md#initials), [opened items](docs/architecture/decisions.md#opened-items)
   and [Windows settings](docs/architecture/decisions.md#windows-settings). Their weights and lifts live in its
   merge, never in the service's score, and the service, the index and the CLI do not know

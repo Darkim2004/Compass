@@ -7,11 +7,11 @@ What the user decided is in
 [decisions.md](decisions.md#the-launcher-on-linux).
 
 GNOME is the desktop this is written for and tested on (Ubuntu 24.04, GNOME 46,
-Wayland). In an X11 session the launcher takes its hotkey itself. On the other
-Wayland desktops it runs, but has no hotkey of its own yet:
-`compass-ui --toggle` can be given to a shortcut made by hand. The rest was
-also tried in GNOME's X11 session and on KDE Plasma 5.27 (Wayland), not on
-Plasma 6.
+Wayland). In an X11 session the launcher takes its hotkey itself; on the other
+Wayland desktops it asks the desktop for one, and where that is not possible
+`compass-ui --toggle` can be given to a shortcut made by hand. It was also
+tried in GNOME's X11 session, on KDE Plasma 5.27 and on Plasma 6.7, the last
+one in a window of another desktop.
 
 ## Building
 
@@ -99,6 +99,40 @@ this session, with the file left as it is. A first start writes the hotkey that
 was wanted, not the one that had to do (`Start::hotkey_to_save`). The plugin asks the server for events
 every 50 ms, which is the most the bar can be late there. It calls back on a
 thread of its own, so `on_hotkey` goes to the UI thread first.
+
+### Assigned by the desktop
+
+Wayland desktops other than GNOME are asked through the `GlobalShortcuts` portal
+(`portal.rs`). There the desktop alone decides: the first time, KDE shows the
+user the proposed keys, and it keeps both the keys and a refusal, so the next
+starts are silent. A program can neither change the keys afterwards nor ask again.
+Hence it is not a slot:
+
+- `Host::desktop_hotkey` says what the desktop assigned (`DesktopHotkey`): keys,
+  none, or that it cannot assign any. Settings show it on the hotkey's row,
+  without the recorder, as it was when they opened. The keys are the
+  desktop's own text, in the user's language, which is never parsed.
+- The field `hotkey` of the settings file is neither read nor written, no
+  hotkey is registered, and there is no notification about it.
+
+One thread, `compass-portal`, owns a bus connection of its own and does everything
+in order, reading its messages from before the first call: the portal answers a
+call with a signal, which may come before the call returns. It needs no match
+rule, since these signals are sent to the caller alone. No call has a time limit:
+the answer to `BindShortcuts` waits for the user.
+
+- `Registry.Register` tells the portal the launcher's desktop entry; without it, and
+  with a portal older than 1.20, KDE cannot name the program that asks. A failure is
+  only logged. The session's token is always the same because KDE then keeps the keys
+  under it.
+- After a refusal the thread goes on listening: the user can still give Compass keys
+  in KDE's settings, which arrive with `ShortcutsChanged` and work at once.
+- Any failure is `Unsupported`: usually no portal, or one without this interface. The
+  thread has then ended, and only a shortcut made by hand works. Plasma 5
+  is not asked at all: its portal never passes the request on, and opens the system's
+  settings instead.
+
+### Recording and key names
 
 Before it takes a combination on GNOME, the launcher looks for it among GNOME's own
 shortcuts: the custom ones, `media-keys`, the window manager's and the shell's
@@ -294,6 +328,12 @@ its own.
 
 ## Known limits
 
+- When the portal ends or crashes, the hotkey it gave does nothing until Compass is
+  quit and started again, or the user signs in again; Settings still show the keys.
+- Hyprland takes the keys from its own configuration and does not tell them, so
+  Settings would show none although they work. It was not tried.
+- Before portal 1.20, a launcher started in two ways (at sign-in, by hand) may be two
+  programs to KDE, which then asks twice.
 - A native Wayland desktop without XWayland decides where the bar opens and
   whether it gets the keyboard.
 - With several monitors on Wayland the bar opens on the primary one.

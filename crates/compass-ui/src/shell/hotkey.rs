@@ -142,6 +142,9 @@ pub(super) fn start(
     configured: &str,
 ) -> SlotStart {
     let Some(slot) = slot else {
+        if hotkeys::of_desktop().is_some() {
+            return SlotStart::default();
+        }
         let (active, refusal) = register_hotkey(app, configured);
         return SlotStart {
             active,

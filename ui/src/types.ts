@@ -5,6 +5,7 @@ export type {
   Appearance,
   CheckOutcome,
   Condition,
+  DesktopHotkey,
   DriveName,
   Edit,
   Entry,

@@ -1,6 +1,7 @@
 use super::gnome::Shortcut as GnomeShortcut;
+use super::portal;
 use super::window::is_wayland_session;
-use crate::settings::editor::{Probe, Refusal, Slot};
+use crate::settings::editor::{DesktopHotkey, Probe, Refusal, Slot};
 use crate::shell::hotkey;
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{Code, Shortcut};
@@ -10,11 +11,18 @@ pub fn slot(app: &AppHandle) -> Option<Box<dyn Slot + Send>> {
         shortcut.refresh_command();
         return Some(Box::new(shortcut));
     }
-    usable().ok()?;
+    if usable().is_err() {
+        portal::ask();
+        return None;
+    }
     Some(Box::new(Grabbed {
         app: app.clone(),
         held: None,
     }))
+}
+
+pub fn of_desktop() -> Option<DesktopHotkey> {
+    portal::hotkey()
 }
 
 // Whether the launcher takes the keys itself, as only an X11 session lets it.
