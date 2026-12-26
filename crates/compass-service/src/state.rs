@@ -509,6 +509,10 @@ impl State {
     fn indexing(&self) -> bool {
         self.scan_in_progress
             || self.awaiting.iter().any(|key| self.can_be_scanned(key))
+            || self
+                .units
+                .iter()
+                .any(|unit| !self.scans.contains_key(&unit.key) && self.can_be_scanned(&unit.key))
             || self.issues.contains_key(LOADING_ISSUE)
             || self.issues.contains_key(REPLAY_ISSUE)
     }
