@@ -2693,32 +2693,38 @@ compositor's share, memory, and a machine without a graphics processor.
 ## What an account may see on Linux (2026-12-26)
 
 Issue #226. The core alone, release builds of `main` (5ba04c3, "old") and of the change ("new"), on the development
-machine (Ryzen 5 7600X): a tree of 1,000,001 generated entries, up to 9 levels deep, 100,000 of them folders. Each
+machine (Ryzen 5 7600X): a tree of 1,000,001 generated entries, up to 9 levels deep, 76,924 of them folders. Each
 number is the median of 15 searches, and each cell the range over the runs, which were alternated.
 
 | Search | Old (5 runs) | New, sees everything (5 runs) |
 | --- | --- | --- |
-| `e`, ranked, 50 results | 18.2 to 19.0 ms | 18.5 to 18.8 ms |
-| `re`, the same | 15.6 to 16.3 ms | 15.5 to 16.2 ms |
-| `report`, the same | 12.4 to 12.9 ms | 12.4 to 13.1 ms |
-| `reprot da`, the same (no result) | 1.35 to 1.36 ms | 1.33 to 1.36 ms |
-| `*7*.rs`, 86,604 results | 51.5 to 53.6 ms | 52.2 to 53.1 ms |
-| everything | 368 to 378 ms | 371 to 383 ms |
+| `e`, ranked, 50 results | 18.3 to 18.9 ms | 18.2 to 19.0 ms |
+| `re`, the same | 15.5 to 15.9 ms | 15.7 to 16.6 ms |
+| `report`, the same | 12.4 to 13.3 ms | 12.6 to 13.0 ms |
+| `reprot da`, the same (no result) | 1.34 to 1.36 ms | 1.34 to 1.38 ms |
+| `*7*.rs`, 86,604 results | 50.4 to 52.6 ms | 51.6 to 55.0 ms |
+| everything | 371 to 375 ms | 375 to 385 ms |
 
-The same build under Linux's path rule, for an account that sees a part (one run; the sight, made once per search, included):
+The new build looks at the clock at every 64th name, so that no search takes more than about 10 s
+([why](architecture/compass-core.md#how-long-a-search-may-take)).
 
-| Search | Sees everything | Limited, 100,000 folders not open to all, but to it | Limited, one folder in 7 closed |
+The same build under Linux's path rule, for an account that sees a part (three runs; the sight, made once per search, included):
+
+| Search | Sees everything | Limited, every folder closed to others but open to it | Limited, one folder in 7 closed |
 | --- | --- | --- | --- |
-| `e` | 19.3 ms | 24.5 ms | 16.0 ms |
-| `re` | 15.8 ms | 19.7 ms | 12.0 ms |
-| `report` | 13.7 ms | 17.2 ms | 9.1 ms |
-| `reprot da` | 1.4 ms | 2.4 ms | 1.5 ms |
-| `*7*.rs` | 53.0 ms | 56.1 ms | 35.4 ms (41,457 results) |
-| making the sight | | 1.7 to 2.3 ms | 0.2 to 0.5 ms |
+| `e` | 18.3 to 20.2 ms | 24.2 to 26.6 ms | 14.3 to 15.9 ms |
+| `re` | 15.8 to 16.6 ms | 19.3 to 19.9 ms | 11.7 to 12.2 ms |
+| `report` | 12.4 to 12.8 ms | 15.3 to 16.0 ms | 9.1 to 9.5 ms |
+| `reprot da` | 1.33 to 1.36 ms | 2.2 ms | 1.4 to 1.5 ms |
+| `*7*.rs` | 52.5 to 56.6 ms | 57.3 to 58.1 ms | 35.0 to 37.7 ms (41,457 results) |
+| making the sight | | 1.7 to 2.4 ms | 0.2 to 0.5 ms |
 
-The 100,000 permissions took 1.8 MiB. In a hash map the sight took 2.3 to 3.0 ms, also with equal permissions
-stored once, so the cost was the random order.
+The permissions of the 76,924 folders took 4.1 MiB beside an index of 87.4. In a hash map the sight took 2.3 to 3.0 ms, also with equal
+permissions stored once, so the cost was the random order.
 
-**The scan**, on the Ubuntu 24.04 VM (ext4, 627,858 entries, 75,519 folders, 824 of them not open to
+**The scan on Linux**, on the Ubuntu 24.04 VM (ext4, 627,858 entries, 75,519 folders, 824 of them not open to
 all, warm cache), a foreground host run as root, 8 scans each, alternated: 2.07 to 2.10 s (old), 2.17
 to 2.23 s (new), so about 1.5 µs per folder for its second `statx` and its ACL. The peak memory went from 82.3 to 82.6 MiB.
+
+**The scan on Windows**, where an entry only carries one more field: 852,904 entries, a foreground host without administrator rights,
+6 scans each, alternated: 12.9 to 13.1 s and at most 166 MiB with both builds.

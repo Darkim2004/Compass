@@ -209,9 +209,11 @@ for sending, which the server sets apart.
   `compass`, which the unit sets, so the server looks up no name. Any other client is a `Guest`, and gets what it could see
   itself ([what an account may see](../compass-core.md#what-an-account-may-see)). A client whose account cannot be read is
   turned away. A foreground host's clients are its own user and root, and see everything.
-- **At most 256 guests at a time** (`MOST_GUESTS`): each holds a descriptor and a thread, and whoever may connect could
+- **At most 32 guests at a time** (`MOST_GUESTS`): each holds a descriptor and a thread, and whoever may connect could
   otherwise take every descriptor of the service (1,024), which the scanner needs too. One more is closed at once.
-  root and the group are not counted. Guests can still keep each other out for the 30 s below: a known limit.
+  root and the group are not counted. So few because each may also have a reply waiting that is as large as the whole index, some 100 MB.
+  Guests can still keep each other out for the 30 s below, and one can slow all others down with searches that take
+  [as long as they may](../compass-core.md#how-long-a-search-may-take): known limits.
 - **`linux/reach.rs`** reads what leads to each root, for each request of a guest, and keeps nothing: these folders may be in no
   index (`/run/media/USER` is on a tmpfs), so nothing would tell of a change. A link among them leads nowhere.
 - `may_rebuild` admits root, and in the foreground also the user who started the host.

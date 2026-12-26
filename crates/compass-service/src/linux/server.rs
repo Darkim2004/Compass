@@ -31,7 +31,7 @@ pub(super) enum Access {
 }
 
 // Whoever may connect could otherwise take every descriptor of the service, which the scanner needs too.
-const MOST_GUESTS: usize = 256;
+const MOST_GUESTS: usize = 32;
 
 #[derive(Clone, Default)]
 struct Room(Arc<AtomicUsize>);

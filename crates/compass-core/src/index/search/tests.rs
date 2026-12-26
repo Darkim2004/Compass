@@ -697,6 +697,35 @@ fn the_paths_to_report_too_meet_every_filter_and_skip_hidden_or_unknown_ones() {
 }
 
 #[test]
+fn the_text_of_a_request_has_a_limit() {
+    let index = folded(vec![record("C:\\work\\report.txt")]);
+    let long = "a".repeat(crate::query::MAX_TEXT);
+    let of = |change: &dyn Fn(&mut SearchRequest)| {
+        let mut request = SearchRequest::default();
+        change(&mut request);
+        index.find(&request).is_ok()
+    };
+    for (length, is_found) in [(long.len(), true), (long.len() + 1, false)] {
+        let text = &"a".repeat(length);
+        assert_eq!(of(&|r| r.query = Some(text.clone())), is_found, "{length}");
+        assert_eq!(of(&|r| r.path = Some(text.clone())), is_found, "{length}");
+        assert_eq!(of(&|r| r.under = Some(text.clone())), is_found, "{length}");
+    }
+    assert!(!of(
+        &|r| (r.query, r.path) = (Some(long.clone()), Some("a".into()))
+    ));
+    let half = crate::query::MAX_TEXT / 2;
+    assert!(of(&|r| r.extensions = vec!["a".into(); half]));
+    assert!(!of(&|r| r.extensions = vec!["a".into(); half + 1]));
+    assert!(!of(&|r| r.extensions = vec![String::new(); 2 * half + 1]));
+    assert!(!of(&|r| r.attributes = vec!["h".into(); half + 1]));
+    assert!(
+        of(&|r| r.also = vec![long.clone(); 3]),
+        "each is looked up once"
+    );
+}
+
+#[test]
 fn a_unc_path_scores_its_empty_prefix_components_as_the_index_ranks_them() {
     let index = folded(vec![
         record("\\\\host\\share\\note.txt"),
@@ -1015,6 +1044,34 @@ fn a_search_goes_on_alone_when_every_helper_is_busy() {
     let hired = crew.hire();
     assert_eq!(hired.count, 3);
     assert_eq!(searched_by(&index, &request, &crew), expected);
+}
+
+#[test]
+fn a_search_that_takes_too_long_fails_and_gives_no_part_of_its_results() {
+    let index = random_index(1);
+    let busy = AtomicUsize::new(0);
+    let plain = SearchRequest {
+        query: Some("r".into()),
+        ..Default::default()
+    };
+    let ranked = SearchRequest {
+        rank: true,
+        ..plain.clone()
+    };
+    let nothing_but_also = SearchRequest {
+        query: Some("no such name".into()),
+        also: vec![index.active_entries().next().unwrap().path],
+        ..Default::default()
+    };
+    for request in [plain, ranked, nothing_but_also] {
+        for helpers in [0, 3] {
+            let mut crew = Crew::eager(&busy, helpers);
+            index.find_at(&request, None, NOW, &crew).unwrap();
+            crew.give_up = std::time::Duration::ZERO;
+            let error = index.find_at(&request, None, NOW, &crew).unwrap_err();
+            assert!(error.to_string().contains("took longer"), "{error}");
+        }
+    }
 }
 
 #[test]

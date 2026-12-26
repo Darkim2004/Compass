@@ -193,7 +193,7 @@ journal (see "Files known by ID" below).
 | `wide` | The few records with a value that does not fit a cell (a size of `u32::MAX - 1` bytes or more, that is from 2 bytes below 4 GiB; a time before 1970 or past the last inline second of 2106), keyed by slot: the record's three values in full (24 bytes), of which only the wide cells' are read. On a 1.35-million-record development machine, 14 entries, all for sizes. An entry exists exactly for a live slot with a wide cell, so a record without one is read with no lookup. Two reserved values rather than a node flag (as `odd_names` uses) keep the decoding within the slot. A cell that says wide with no entry reads as unknown; a debug assertion catches it in debug builds. |
 | `signatures: Vec<u32>` | One per slot: the length of the name's folded stem (6 bits) and which of 26 character classes occur in it. A fuzzy search rejects most records on these four bytes without reading their names (see Search below). |
 | `odd_names` | The few record names that differ from their last path component, such as a scan root `C:\` (named `C:\` by the walker). A node flag marks those records, so every other name is read without a map lookup. |
-| `limited` | The folders that not everybody may open, or of which that is not known, by slot, with their `Access`. Only under the rule `Exact`. An ordered map: a view visits them all, and in the order of the slots that took 1.7 ms for 100,000 of them, against 2.4 ms in a hash map's. |
+| `limited` | The folders that not everybody may open, or of which that is not known, by slot, with their `Access`. Only under the rule `Exact`. An ordered map: a view visits them all, and in the order of the slots that took 1.7 ms for 77,000 of them, against 2.4 ms in a hash map's. |
 | `children: HashTable<u32>` | Finds a node from its parent and folded name, so a path resolves with one hash lookup per component (hashbrown's `HashTable`, a 4-byte bucket per node). |
 | `trigrams: PostingLists` | The posting list of each key (below). The keys: every distinct 3-character window of each folded name, packed into a `u64` (21 bits per character), mapped to the slots containing it; and, under keys with bit 63 set (`query::name_keys`), the first and the last character of each folded name and whether its extension is an application's (`.exe`, `.lnk`, `.appref-ms`, the name alone, directories included). |
 | `parent_cache` | The parent text and node of the last insertion. Scans insert directory by directory, so most insertions resolve only their last component. |
@@ -451,8 +451,24 @@ folder, and search permission on each one above it.
 - **`count_under`** takes a sight too, and **`shows_path`** answers for a path that a condition names, also when it is in no
   index any more (its folder then decides).
 
-A search without a sight costs what it did, and one with it up to a third more, less when much is
-hidden ([measured](../BENCHMARKS.md#what-an-account-may-see-on-linux-2026-12-26)).
+A search without a sight costs what it did. A sight costs about 2 ms with 77,000 such folders, and a long search
+with it up to a third more, less when much is hidden
+([measured](../BENCHMARKS.md#what-an-account-may-see-on-linux-2026-12-26)).
+
+### How long a search may take
+
+Any account of the computer can send a request, and the index is held while it is answered, so the scanner waits, and behind it
+every other search. Two rules bound that:
+
+- **A search fails after 10 s** (`GIVE_UP` in `crew.rs`), with no part of its results. The end is fixed as `find_at` starts, and asked for each
+  path of `also` and, in `Pass::visit`, before every 64th name. Once it has passed, `visit` does nothing and the walk runs out in a millisecond. A name is skipped
+  only then, so a walk that is complete is never called late.
+- **The text of `query`, `path`, `under`, `extensions` and `attributes` is at most 8 KiB** together (`MAX_TEXT` in `query.rs`), an element of a list counting
+  one byte more than its text. It bounds what is done before the walk, and what one name costs.
+
+No limit on the text alone is low enough: a pattern of 4 KiB with many alternatives, such as `{*a????????z,*?????????z,…}`, takes about
+0.25 ms per name, since the states of the regular expression differ from name to name, and one of 255 bytes still 12 µs. The longest request found takes 15 s in
+all, with paths of 4,000 characters.
 
 ### Search
 
@@ -477,7 +493,8 @@ back in the order the paths were given.
 
 1. **Validate and parse.** `validate_query` rejects contradictory options
    (fuzzy without a query, fuzzy with wildcards or `--exact`, and so on) and
-   more than `MAX_ALSO` paths in `also`. Size,
+   more than `MAX_ALSO` paths in `also`, and more than 8 KiB of text
+   ([how long a search may take](#how-long-a-search-may-take)). Size,
    date, kind, attribute, extension and path filters are parsed once.
    `--under` is resolved to its node once (no node means no results, `also`
    included), except in a case-sensitive search under the `Folded` rule,

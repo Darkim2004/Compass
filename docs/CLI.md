@@ -60,7 +60,9 @@ contain every word, in any order: `report q3` finds `Q3 report final.pdf` and
 `--no-multi-word` matches the query as one piece of text, spaces included, as
 before. A wildcard pattern, `--exact` and a single word are not affected. A
 query of several words can have at most 256 words; a longer one is refused
-(exit 2) unless it is matched as one piece.
+(exit 2) unless it is matched as one piece. The query and its filters together can have
+at most 8 KiB of text, and a search that takes longer than 10 seconds is stopped; both
+end with exit code 2.
 
 Wildcard syntax:
 

@@ -208,7 +208,7 @@ from `rustix`, whose wrappers are safe: only the root is opened by path, and
 every folder below it by one `openat2` of its whole relative path from the
 root's handle, with `RESOLVE_NO_SYMLINKS`, by which the kernel refuses a
 symbolic link in any component. `O_NOFOLLOW` would check the last one only. As
-on Windows a refusal, a folder that is gone and one that has become a file
+on Windows a refusal and a folder that has become a file
 leave the row the listing gave and nothing below it, with no condition, and an
 ordinary folder put at the name is listed. A folder that is gone has no row. A mount is not a link and is walked.
 
