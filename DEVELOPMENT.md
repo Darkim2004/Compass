@@ -15,6 +15,7 @@ Related documents:
 | [CODING_STANDARDS.md](docs/CODING_STANDARDS.md) | How code is written: Rust, TypeScript, tests, comments. |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | The overview of the design; each crate and service subsystem is described under `docs/architecture/`, with the invariants to keep. |
 | [BENCHMARKS.md](docs/BENCHMARKS.md) | The search benchmark, and measurements of scans, searches, restarts and memory on a real drive. |
+| [decisions.md](docs/architecture/decisions.md) | What was decided about behaviour and design, with dates; not to be reversed without asking. |
 | [AGENTS.md](AGENTS.md) | Instructions for AI coding agents. |
 
 ## 1. Setting up a machine
