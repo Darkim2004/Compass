@@ -23,7 +23,7 @@ const ACTIVATION_PATIENCE: Duration = Duration::from_secs(5);
 
 // Programs that a handler such as Wine or Java runs. Some of them are executables in one version of
 // the desktop's list of types and not in another.
-const PROGRAM_TYPES: [&str; 13] = [
+const PROGRAM_TYPES: [&str; 14] = [
     "application/x-sharedlib",
     "application/x-pie-executable",
     "application/vnd.microsoft.portable-executable",
@@ -35,6 +35,7 @@ const PROGRAM_TYPES: [&str; 13] = [
     "application/x-ms-shortcut",
     "application/java-archive",
     "application/x-java-archive",
+    "application/x-appimage",
     "application/vnd.appimage",
     "application/x-iso9660-appimage",
 ];

@@ -313,6 +313,7 @@ fn setup(
 
     let mut slot = hotkeys::slot();
     let started = hotkey::start(app, &mut slot, hotkey_field, &settings.hotkey);
+    start.hotkey_not_in_file = slot.is_some() && started.leaves_file_behind(hotkey_field);
     let active = started.active;
     if let Some(active) = &active {
         compass_log::info(&format!("hotkey {active} registered"));
@@ -325,7 +326,6 @@ fn setup(
         ));
     }
     start.hotkey = started.refusal;
-    start.hotkey_not_in_file = started.save.is_some();
     if let Some(notice) = started.notice {
         notify(app, Severity::Info, None, &notice);
     }

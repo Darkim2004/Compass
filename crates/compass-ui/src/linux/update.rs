@@ -98,8 +98,11 @@ impl Updates {
         app.state::<Updates>().check()
     }
 
-    pub fn install_from_page(_app: &AppHandle, version: &str) -> Result<(), String> {
-        let showing = Showing::current();
+    pub fn install_from_page(
+        _app: &AppHandle,
+        version: &str,
+        showing: Showing,
+    ) -> Result<(), String> {
         actions::open_link(&release::release_page(version), showing)
             .map_err(|error| format!("{error:#}"))
     }

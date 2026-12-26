@@ -519,9 +519,12 @@ pub(super) async fn check_updates(app: AppHandle) -> Result<CheckOutcome, String
 
 #[tauri::command]
 pub(super) async fn install_update(app: AppHandle, version: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || Updates::install_from_page(&app, &version))
-        .await
-        .map_err(|error| error.to_string())?
+    let showing = Showing::current();
+    tauri::async_runtime::spawn_blocking(move || {
+        Updates::install_from_page(&app, &version, showing)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
