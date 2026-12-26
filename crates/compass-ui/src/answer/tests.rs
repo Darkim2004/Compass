@@ -234,8 +234,8 @@ fn rates_over_a_week_old_are_dated_in_the_ghost_only() {
     assert_eq!(calculation.ghost, " = 42");
 }
 
-#[cfg(windows)]
+#[cfg(window)]
 #[test]
 fn the_region_separator_is_a_dot_or_a_comma() {
-    assert!(matches!(region_decimal(), '.' | ','));
+    assert!(matches!(crate::platform::region::decimal(), '.' | ','));
 }

@@ -1,0 +1,71 @@
+pub mod actions;
+pub mod apps;
+pub mod autostart;
+mod bell;
+mod desktop_files;
+pub mod drag;
+pub mod drive_names;
+pub mod folders;
+mod gnome;
+pub mod hotkeys;
+pub mod icons;
+mod instance;
+mod quit;
+pub mod region;
+pub mod settings_pages;
+mod ui_thread;
+pub mod update;
+pub mod watch;
+pub mod window;
+
+use crate::settings::Settings;
+use instance::Claim;
+use tauri::{AppHandle, Builder, Manager, Wry};
+use update::Updates;
+
+pub struct Entry {
+    pub hidden: bool,
+}
+
+// The bar is shown by the command that started this copy, once the page can draw it.
+pub fn enter() -> Option<Entry> {
+    // A native Wayland window can neither choose its place nor stay above the others.
+    gtk::gdk::set_allowed_backends("x11,*");
+    match instance::claim(std::env::args().skip(1)) {
+        Ok(Claim::First) => Some(Entry { hidden: true }),
+        Ok(Claim::PassedOn) => None,
+        Err(error) => {
+            eprintln!("compass-ui: {error:#}");
+            std::process::exit(1);
+        }
+    }
+}
+
+pub fn with_plugins(builder: Builder<Wry>, _again: fn(&AppHandle)) -> Builder<Wry> {
+    if hotkeys::usable().is_ok() {
+        builder.plugin(tauri_plugin_global_shortcut::Builder::new().build())
+    } else {
+        builder
+    }
+}
+
+pub fn finish_setup(
+    app: &AppHandle,
+    _hotkey: Option<&str>,
+    settings: &Settings,
+) -> tauri::Result<()> {
+    app.manage(Updates::new(app, settings.updates));
+    Ok(())
+}
+
+pub fn page_ready(app: &AppHandle) {
+    instance::open(app);
+}
+
+pub fn hotkey_changed(_app: &AppHandle, _hotkey: &str) {}
+
+pub fn history_switched(_app: &AppHandle, _on: bool) {}
+
+pub fn notify(_app: &AppHandle, message: &str) {
+    instance::notify(message);
+}

@@ -15,6 +15,25 @@ fn get(query: &str) -> Result<Wanted, StatusCode> {
     ))
 }
 
+#[cfg(not(windows))]
+#[test]
+fn on_linux_only_an_application_has_an_icon_of_its_own() {
+    let wanted = get("path=app%3Aorg.gnome.Nautilus.desktop&size=40").unwrap();
+    assert_eq!(wanted.path, "app:org.gnome.Nautilus.desktop");
+    assert_eq!(
+        wanted.key.subject,
+        Subject::Item {
+            path: "app:org.gnome.Nautilus.desktop".into(),
+            version: 0
+        }
+    );
+    for path in ["%2Fetc%2Fhosts", "", "app", "C%3A%5Ca.exe"] {
+        let answer = get(&format!("path={path}&size=40"));
+        assert_eq!(answer.unwrap_err(), StatusCode::BAD_REQUEST, "{path}");
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn requests_are_read_or_refused() {
     let wanted = get("path=C%3A%5CWindows%5Cnotepad.exe&size=40&v=1700000000").unwrap();
@@ -94,6 +113,7 @@ fn requests_are_read_or_refused() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn encoded_and_non_ascii_paths_are_decoded() {
     let wanted =
@@ -115,6 +135,7 @@ fn encoded_and_non_ascii_paths_are_decoded() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn keys_follow_the_kind_of_item() {
     let subject = |path: &str| Key::for_path(path, 7, 40).subject;

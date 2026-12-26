@@ -702,7 +702,10 @@ dependencies = [
  "compass-core",
  "compass-log",
  "compass-service",
+ "gdkx11",
  "global-hotkey",
+ "gtk",
+ "libc",
  "minisign-verify",
  "png",
  "quick-xml",
@@ -723,6 +726,7 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "windows-version",
+ "zbus 5.19.0",
 ]
 
 [[package]]

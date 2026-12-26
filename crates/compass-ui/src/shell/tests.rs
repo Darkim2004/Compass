@@ -1,3 +1,4 @@
+#[cfg(windows)]
 #[test]
 fn the_shared_names_are_the_launchers() {
     // The service, the installer's shortcut and the CLI find the launcher by these names.

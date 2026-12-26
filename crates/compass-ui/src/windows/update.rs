@@ -1,5 +1,5 @@
 use super::{autostart, folders};
-use crate::update::{CheckOutcome, UpdateSnapshot, UpdateStatus};
+use crate::update::{due, next_step, Automatic, CheckOutcome, UpdateSnapshot, UpdateStatus};
 use compass_core::condition::code;
 use compass_core::Severity;
 use std::path::{Path, PathBuf};
@@ -11,11 +11,9 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
-const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
-const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-const TICK: Duration = Duration::from_secs(60 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const HIDE_PATIENCE: Duration = Duration::from_secs(5);
+const FLUSH_PATIENCE: Duration = Duration::from_secs(10);
 const RELEASE_FILE: &str = "release.json";
 const SETUP_FILE: &str = "setup.exe";
 const UAC_DECLINED: i32 = windows_sys::Win32::Foundation::ERROR_CANCELLED as i32;
@@ -141,61 +139,6 @@ fn notice(trigger: Trigger, outcome: &CheckOutcome, in_app: bool) -> Option<Noti
         code,
         message,
     })
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Automatic {
-    on: bool,
-    generation: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Step {
-    check: bool,
-    wait: Duration,
-}
-
-fn next_step(
-    automatic: Automatic,
-    since: &mut Option<(u64, Instant)>,
-    now: Instant,
-    due: bool,
-) -> Step {
-    if !automatic.on {
-        *since = None;
-        return Step {
-            check: false,
-            wait: TICK,
-        };
-    }
-    let start = match *since {
-        Some((generation, start)) if generation == automatic.generation => start,
-        _ => {
-            *since = Some((automatic.generation, now));
-            now
-        }
-    };
-    let waited = now.saturating_duration_since(start);
-    if waited < FIRST_CHECK_DELAY {
-        Step {
-            check: false,
-            wait: FIRST_CHECK_DELAY - waited,
-        }
-    } else {
-        Step {
-            check: due,
-            wait: TICK,
-        }
-    }
-}
-
-fn due(last: Option<SystemTime>, now: SystemTime) -> bool {
-    match last {
-        None => true,
-        Some(last) => now
-            .duration_since(last)
-            .map_or(true, |elapsed| elapsed >= CHECK_INTERVAL),
-    }
 }
 
 struct Published {
@@ -820,7 +763,7 @@ impl InstallSteps for AppSteps<'_> {
     }
 
     fn flush(&self, attempt: u64) -> Result<(), String> {
-        crate::shell::flush_settings(self.app, attempt)
+        crate::shell::flush_settings(self.app, attempt, FLUSH_PATIENCE)
     }
 
     fn unseal(&self, attempt: u64) {

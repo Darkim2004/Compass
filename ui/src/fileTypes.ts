@@ -1,4 +1,5 @@
 import { shown } from './paths.ts'
+import { LINUX } from './platform.ts'
 import type { Entry } from './types'
 
 export const CATEGORY_EXTENSIONS: Record<string, readonly string[]> = {
@@ -44,9 +45,12 @@ const IN_START_MENU = /\\start menu\\programs\\/i
 
 type Named = Pick<Entry, 'name' | 'is_dir' | 'app' | 'setting'>
 
-export function typeLabel(entry: Named & { path: string }): string {
+export function typeLabel(entry: Named & { path: string }, linux = LINUX): string {
   if (entry.app === true) return 'Application'
-  if (entry.setting !== undefined) return entry.setting.symbol === null ? 'Control Panel' : 'Windows setting'
+  if (entry.setting !== undefined) {
+    if (linux) return 'System setting'
+    return entry.setting.symbol === null ? 'Control Panel' : 'Windows setting'
+  }
   if (entry.is_dir) return IS_DRIVE_ROOT.test(entry.path) ? 'Drive' : 'Folder'
   const dot = entry.name.lastIndexOf('.')
   if (dot === -1) return 'File'

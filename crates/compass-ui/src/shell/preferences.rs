@@ -1,26 +1,25 @@
 use super::commands::{self, refresh_searches, Bar};
-use super::hotkey::{on_hotkey, parse_shortcut, HotkeyGate, Recording};
+use super::hotkey::{self, parse_shortcut, HotkeyGate, Recording};
 use super::window::hide_window;
 use super::{change_look, notify, SettingsFile};
 use crate::platform::settings_pages::Loaded as WindowsSettingsLoader;
 use crate::platform::update::Updates;
-use crate::platform::watch::{self, Timing, Watched};
-use crate::platform::{actions, autostart, folders, hotkeys, tray};
+use crate::platform::{self, actions, autostart, folders, hotkeys, watch};
 use crate::rates::CurrencyRates;
 use crate::search::LiveOptions;
 use crate::settings::editor::{
-    Editor, Host, Probe, RecordAnswer, Refusal, Start, View, WindowKeys,
+    Editor, Host, Probe, RecordAnswer, Refusal, Slot, Start, View, WindowKeys,
 };
-use crate::settings::{self, Edit, Field, Settings, Theme};
+use crate::settings::{self, Edit, Field, HotkeyField, Settings, Theme};
 use crate::update::{CheckOutcome, UpdateSnapshot};
 use compass_core::condition::code;
 use compass_core::Severity;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
-use tauri_plugin_opener::OpenerExt;
 
 pub(super) struct KeySnapshot(Mutex<WindowKeys>);
 
@@ -41,9 +40,15 @@ impl KeySnapshot {
     }
 }
 
+pub(super) struct Hotkeys {
+    pub(super) slot: Option<Box<dyn Slot + Send>>,
+    pub(super) field: HotkeyField,
+}
+
 struct ShellHost {
     app: AppHandle,
     path: PathBuf,
+    hotkeys: Hotkeys,
 }
 
 impl ShellHost {
@@ -67,6 +72,11 @@ impl ShellHost {
 }
 
 impl Host for ShellHost {
+    fn slot(&mut self) -> Option<&mut dyn Slot> {
+        let slot = self.hotkeys.slot.as_deref_mut()?;
+        Some(slot)
+    }
+
     fn read(&mut self) -> Result<Option<String>, String> {
         match std::fs::read_to_string(&self.path) {
             Ok(text) => Ok(Some(text)),
@@ -76,7 +86,8 @@ impl Host for ShellHost {
     }
 
     fn write(&mut self, settings: &Settings) -> Result<(), String> {
-        settings::write(&self.path, settings).map_err(|error| format!("{error:#}"))?;
+        settings::write(&self.path, settings, self.hotkeys.field)
+            .map_err(|error| format!("{error:#}"))?;
         self.app.state::<SettingsFile>().remember(settings);
         Ok(())
     }
@@ -113,7 +124,7 @@ impl Host for ShellHost {
             Field::History => {
                 warning = self.app.state::<Bar>().set_history(settings.history);
                 refresh_searches(&self.app);
-                tray::history_switched(&self.app, settings.history);
+                platform::history_switched(&self.app, settings.history);
             }
             Field::Updates => self.app.state::<Updates>().set_automatic(settings.updates),
             Field::OpenKey | Field::OpenFolderKey | Field::CopyPathKey => {}
@@ -146,17 +157,13 @@ impl Host for ShellHost {
 
     fn probe(&mut self, hotkey: &str, virtual_key: u32) -> Probe {
         match parse_shortcut(hotkey) {
-            Ok(shortcut) => hotkeys::probe(&shortcut, virtual_key),
+            Ok(shortcut) => hotkeys::probe(hotkey, &shortcut, virtual_key),
             Err(error) => Probe::Failed(error),
         }
     }
 
     fn register(&mut self, hotkey: &str) -> Result<(), Refusal> {
-        let shortcut = parse_shortcut(hotkey).map_err(Refusal::Failed)?;
-        self.app
-            .global_shortcut()
-            .on_shortcut(shortcut, on_hotkey)
-            .map_err(|error| hotkeys::refusal(&error))
+        hotkey::register(&self.app, hotkey).map(|_| ())
     }
 
     fn unregister(&mut self, hotkey: &str) -> Result<(), String> {
@@ -168,11 +175,16 @@ impl Host for ShellHost {
     }
 
     fn publish(&mut self, hotkey: &str) {
-        if let Ok(shortcut) = parse_shortcut(hotkey) {
-            self.app.state::<HotkeyGate>().accept(shortcut.id(), hotkey);
+        self.hotkeys.field = HotkeyField::Set;
+        self.app
+            .state::<HotkeyGate>()
+            .accept(hotkey::id_of(hotkey), hotkey);
+        if hotkey.is_empty() {
+            compass_log::info("hotkey removed");
+        } else {
+            compass_log::info(&format!("hotkey {hotkey} registered"));
         }
-        compass_log::info(&format!("hotkey {hotkey} registered"));
-        tray::hotkey_changed(&self.app, hotkey);
+        platform::hotkey_changed(&self.app, hotkey);
     }
 
     fn keys(&mut self, keys: &WindowKeys) {
@@ -217,12 +229,6 @@ enum Message {
     OpenFile,
 }
 
-const RELOAD_TIMING: Timing = Timing {
-    settle: std::time::Duration::from_millis(300),
-    again: std::time::Duration::from_secs(10),
-    retry: std::time::Duration::from_secs(60),
-};
-
 pub(super) struct SettingsWorker {
     sender: Mutex<Sender<Message>>,
 }
@@ -232,15 +238,17 @@ impl SettingsWorker {
         app: &AppHandle,
         path: PathBuf,
         settings: Settings,
+        hotkeys: Hotkeys,
         active: Option<String>,
         installed: bool,
         start: Start,
     ) -> std::io::Result<Self> {
         let (sender, messages) = mpsc::channel::<Message>();
-        let folder = path.parent().map(PathBuf::from);
+        let file = path.clone();
         let mut host = ShellHost {
             app: app.clone(),
             path,
+            hotkeys,
         };
         let mut editor = Editor::new(settings, active, installed, start);
         std::thread::Builder::new()
@@ -252,9 +260,7 @@ impl SettingsWorker {
                     handle(&mut editor, &mut host, &mut session_epoch, message);
                 }
             })?;
-        if let Some(folder) = folder {
-            watch_file(folder, &sender);
-        }
+        watch_file(&file, &sender);
         Ok(Self {
             sender: Mutex::new(sender),
         })
@@ -272,13 +278,13 @@ impl SettingsWorker {
         self.send(Message::OpenFile);
     }
 
-    pub(super) fn flush(&self, attempt: u64) -> Result<(), String> {
+    pub(super) fn flush(&self, attempt: u64, patience: Duration) -> Result<(), String> {
         // A rendezvous: the worker's send succeeds only if this call is still waiting.
         let (reply, answer) = mpsc::sync_channel(0);
         if !self.send(Message::Flush(attempt, reply)) {
             return Err("the settings are unavailable".into());
         }
-        match answer.recv_timeout(FLUSH_PATIENCE) {
+        match answer.recv_timeout(patience) {
             Ok(saved) => saved,
             Err(_) => {
                 self.unseal(attempt);
@@ -396,26 +402,11 @@ fn handle(editor: &mut Editor, host: &mut ShellHost, session_epoch: &mut u64, me
     }
 }
 
-fn watch_file(folder: PathBuf, sender: &Sender<Message>) {
-    let (changed, opened) = (sender.clone(), sender.clone());
-    let watched = vec![Watched {
-        folder,
-        subtree: false,
-        writes: true,
-    }];
-    let started = watch::spawn(
-        "compass-settings-watch",
-        watched,
-        RELOAD_TIMING,
-        move || {
-            let _ = changed.send(Message::Reload);
-        },
-        // A save made between the start's read and the watch's opening left no notification.
-        move || {
-            let _ = opened.send(Message::Reload);
-            false
-        },
-    );
+fn watch_file(file: &Path, sender: &Sender<Message>) {
+    let sender = sender.clone();
+    let started = watch::settings_file(file, move || {
+        let _ = sender.send(Message::Reload);
+    });
     if let Err(error) = started {
         compass_log::warn(&format!(
             "settings: cannot watch the settings file, hand edits apply when Settings opens: {error}"
@@ -424,7 +415,6 @@ fn watch_file(folder: PathBuf, sender: &Sender<Message>) {
 }
 
 const STALE: &str = "stale";
-const FLUSH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[tauri::command]
 pub(super) async fn settings_open(worker: State<'_, SettingsWorker>) -> Result<View, String> {
@@ -564,7 +554,7 @@ pub(crate) fn open_settings(app: &AppHandle) {
     let file = app.state::<SettingsFile>();
     if !file.path.exists() {
         let saved = file.saved();
-        if let Err(error) = settings::write(&file.path, &saved) {
+        if let Err(error) = settings::write(&file.path, &saved, HotkeyField::Set) {
             notify(
                 app,
                 Severity::Error,
@@ -578,12 +568,12 @@ pub(crate) fn open_settings(app: &AppHandle) {
 }
 
 fn open_settings_path(app: &AppHandle, path: &std::path::Path) {
-    if let Err(error) = app.opener().open_path(path.to_string_lossy(), None::<&str>) {
+    if let Err(error) = actions::open_file(app, path) {
         notify(
             app,
             Severity::Error,
             Some(code::ACTION_FAILED),
-            &format!("Cannot open {}: {error}", path.display()),
+            &format!("Cannot open {}: {error:#}", path.display()),
         );
     }
 }

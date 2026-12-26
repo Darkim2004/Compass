@@ -234,6 +234,26 @@ html.no-backdrop #root {
   background: var(--surface-solid);
 }
 
+/* Linux gives a window without a frame neither round corners nor an edge. */
+html.own-corners,
+html.own-corners body {
+  background: transparent;
+}
+
+html.own-corners body {
+  clip-path: inset(0 round 10px);
+}
+
+html.own-corners body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  pointer-events: none;
+}
+
 body {
   overflow: hidden;
   user-select: none;

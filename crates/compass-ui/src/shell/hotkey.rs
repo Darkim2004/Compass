@@ -1,11 +1,15 @@
 use super::window::toggle;
 use crate::platform::hotkeys;
-use crate::settings;
-use crate::settings::editor::{RecordedHotkey, Refusal};
+use crate::settings::editor::{start_in_slot, RecordedHotkey, Refusal, Slot, SlotStart};
+use crate::settings::{self, HotkeyField};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
+use tauri_plugin_global_shortcut::{
+    Error as ShortcutError, GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState,
+};
+
+const ALREADY_REGISTERED: &str = "HotKey already registered: ";
 
 pub(super) struct HotkeyGate {
     accepted: Mutex<Option<(u32, String)>>,
@@ -60,6 +64,10 @@ impl HotkeyGate {
             .unwrap_or_else(|lock| lock.into_inner()) = recording;
     }
 
+    fn accepted_id(&self) -> Option<u32> {
+        self.accepted().map(|(id, _)| id)
+    }
+
     fn recorded(&self, id: u32) -> Option<RecordedHotkey> {
         let accepted = self.accepted();
         let recording = self
@@ -89,40 +97,88 @@ pub(crate) fn parse_shortcut(hotkey: &str) -> Result<Shortcut, String> {
 }
 
 pub(super) fn on_hotkey(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
-    if event.state != ShortcutState::Pressed {
+    if event.state != ShortcutState::Pressed || recorded(app, shortcut.id()) {
         return;
     }
-    let gate = app.state::<HotkeyGate>();
-    let visible = app
-        .get_webview_window("main")
-        .is_some_and(|window| window.is_visible().unwrap_or(false));
-    if let Some(recorded) = gate.recorded(shortcut.id()).filter(|_| visible) {
-        let _ = app.emit("compass://hotkey-recorded", recorded);
-        return;
-    }
-    if gate.accepted().is_some_and(|(id, _)| id == shortcut.id()) {
+    if app.state::<HotkeyGate>().accepted_id() == Some(shortcut.id()) {
         toggle(app);
     }
 }
 
-pub(super) fn register_hotkey(
+// The desktop runs the hotkey itself and says only that it was pressed.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn on_desktop_hotkey(app: &AppHandle) {
+    let accepted = app.state::<HotkeyGate>().accepted_id();
+    if !accepted.is_some_and(|id| recorded(app, id)) {
+        toggle(app);
+    }
+}
+
+fn recorded(app: &AppHandle, id: u32) -> bool {
+    let visible = app
+        .get_webview_window("main")
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
+    let recorded = app.state::<HotkeyGate>().recorded(id).filter(|_| visible);
+    let is_recorded = recorded.is_some();
+    if let Some(recorded) = recorded {
+        let _ = app.emit("compass://hotkey-recorded", recorded);
+    }
+    is_recorded
+}
+
+// A desktop may write a combination in a way that is not one of ours: it is shown, not compared.
+pub(super) fn id_of(hotkey: &str) -> u32 {
+    parse_shortcut(hotkey).map_or(0, |shortcut| shortcut.id())
+}
+
+pub(super) fn start(
     app: &AppHandle,
+    slot: &mut Option<Box<dyn Slot + Send>>,
+    field: HotkeyField,
     configured: &str,
-) -> (Option<String>, Option<Refusal>) {
+) -> SlotStart {
+    let Some(slot) = slot else {
+        let (active, refusal) = register_hotkey(app, configured);
+        return SlotStart {
+            active,
+            refusal,
+            ..SlotStart::default()
+        };
+    };
+    let started = start_in_slot(slot.as_mut(), field, configured);
+    if let Some(active) = &started.active {
+        app.state::<HotkeyGate>().accept(id_of(active), active);
+    }
+    started
+}
+
+fn refusal(error: &ShortcutError) -> Refusal {
+    let detail = error.to_string();
+    match error {
+        // The plugin passes global-hotkey's AlreadyRegistered on as its text only.
+        ShortcutError::GlobalHotkey(text) if text.starts_with(ALREADY_REGISTERED) => {
+            Refusal::Taken(detail)
+        }
+        _ => Refusal::Failed(detail),
+    }
+}
+
+pub(super) fn register(app: &AppHandle, hotkey: &str) -> Result<Shortcut, Refusal> {
+    let shortcut = parse_shortcut(hotkey).map_err(Refusal::Failed)?;
+    hotkeys::usable().map_err(Refusal::Failed)?;
+    app.global_shortcut()
+        .on_shortcut(shortcut, on_hotkey)
+        .map_err(|error| refusal(&error))?;
+    Ok(shortcut)
+}
+
+fn register_hotkey(app: &AppHandle, configured: &str) -> (Option<String>, Option<Refusal>) {
     let mut configured_refusal = None;
     for (index, candidate) in settings::hotkey_candidates(configured)
         .into_iter()
         .enumerate()
     {
-        let registered = parse_shortcut(&candidate)
-            .map_err(Refusal::Failed)
-            .and_then(|shortcut| {
-                app.global_shortcut()
-                    .on_shortcut(shortcut, on_hotkey)
-                    .map(|()| shortcut)
-                    .map_err(|error| hotkeys::refusal(&error))
-            });
-        match registered {
+        match register(app, &candidate) {
             Ok(shortcut) => {
                 app.state::<HotkeyGate>().accept(shortcut.id(), &candidate);
                 return (Some(candidate), configured_refusal);
@@ -140,3 +196,6 @@ pub(super) fn register_hotkey(
     }
     (None, configured_refusal)
 }
+
+#[cfg(all(test, windows))]
+mod tests;

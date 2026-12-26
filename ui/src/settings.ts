@@ -1,5 +1,6 @@
 import { initialIndexPage, stepIndex } from './indexPage.ts'
 import type { IndexEffect, IndexEvent, IndexPage } from './indexPage.ts'
+import { LINUX } from './platform.ts'
 import type {
   CheckOutcome,
   Edit,
@@ -776,11 +777,11 @@ export interface Chord {
 
 export type ChordResult = { kind: 'ignore' } | { kind: 'cancel' } | { kind: 'reset' } | { kind: 'hotkey'; hotkey: string }
 
-export function readChord(chord: Chord, bare = false): ChordResult {
+export function readChord(chord: Chord, bare = false, linux = LINUX): ChordResult {
   if (MODIFIERS.includes(chord.key)) return { kind: 'ignore' }
   if (bare && (chord.composing === true || chord.altGraph === true)) return { kind: 'ignore' }
   const modifiers = [
-    chord.metaKey && 'Win',
+    chord.metaKey && (linux ? 'Super' : 'Win'),
     chord.ctrlKey && 'Ctrl',
     chord.altKey && 'Alt',
     chord.shiftKey && 'Shift',
@@ -849,14 +850,14 @@ export function lifted(release: Release, chord: Chord, bare = false): Lifted {
   return { release: next, orphan: { hotkey: read.hotkey, virtualKey: chord.keyCode } }
 }
 
-export function hotkeyParts(hotkey: string): string[] {
+export function hotkeyParts(hotkey: string, linux = LINUX): string[] {
   return hotkey
     .split('+')
     .map((part) => part.trim())
     .filter((part) => part !== '')
     .map((part) => {
       const lower = part.toLowerCase()
-      if (lower === 'super' || lower === 'windows' || lower === 'meta') return 'Win'
+      if (['super', 'win', 'windows', 'meta'].includes(lower)) return linux ? 'Super' : 'Win'
       if (lower === 'control') return 'Ctrl'
       return part[0].toUpperCase() + part.slice(1)
     })

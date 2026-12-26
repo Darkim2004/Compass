@@ -79,6 +79,17 @@ const NAMED: &[(&str, u32, Class)] = &[
     ("NumpadDivide", 0x6F, Class::Typing),
 ];
 
+const SYSTEM: &str = if cfg!(windows) {
+    "Windows"
+} else {
+    "The desktop"
+};
+const WIN_KEY: &str = if cfg!(windows) {
+    "the Win key, which Windows keeps"
+} else {
+    "the Super key, which the desktop keeps"
+};
+
 const CTRL: u8 = 1;
 const ALT: u8 = 2;
 const SHIFT: u8 = 4;
@@ -123,7 +134,7 @@ pub fn window_key(text: &str) -> Result<Key, String> {
     let (name, virtual_key, class) =
         key.ok_or_else(|| format!("{typed} has no key besides its modifiers"))?;
     if win {
-        return Err(format!("{typed} uses the Win key, which Windows keeps"));
+        return Err(format!("{typed} uses {WIN_KEY}"));
     }
     let text = [(ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift")]
         .into_iter()
@@ -186,7 +197,7 @@ fn refusal(key: &Key, class: Class) -> Option<String> {
         || WINDOWS_TAKES.contains(&chord)
         || (key.virtual_key == VK_TAB && key.alt)
     {
-        return Some(format!("Windows takes {text} before the window does"));
+        return Some(format!("{SYSTEM} takes {text} before the window does"));
     }
     if EDITING.contains(&chord) {
         return Some(format!("{text} edits text in the search box"));
@@ -195,7 +206,7 @@ fn refusal(key: &Key, class: Class) -> Option<String> {
         return Some(format!("{text} opens Settings"));
     }
     if key.virtual_key == VK_PAUSE && key.ctrl {
-        return Some(format!("Windows reads {text} as Break"));
+        return Some(format!("{SYSTEM} reads {text} as Break"));
     }
     if key.virtual_key == VK_F12 {
         return Some(format!("{text} is kept for debuggers"));

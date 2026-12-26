@@ -4,7 +4,7 @@ use compass_log::Recurring;
 use std::sync::Mutex;
 use tauri::utils::config::WindowConfig;
 use tauri::window::{Effect, EffectsBuilder};
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Monitor, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller4, ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
@@ -67,6 +67,18 @@ pub fn install(window: &WebviewWindow) -> tauri::Result<bool> {
         }
     }
     Ok(backdrop)
+}
+
+pub fn monitor(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<Option<Monitor>> {
+    let cursor = app.cursor_position()?;
+    match app.monitor_from_point(cursor.x, cursor.y)? {
+        Some(monitor) => Ok(Some(monitor)),
+        None => window.primary_monitor(),
+    }
+}
+
+pub fn left_behind(focused: bool) -> bool {
+    !focused
 }
 
 pub fn present(app: &AppHandle, window: &WebviewWindow) {

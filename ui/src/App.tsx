@@ -23,6 +23,7 @@ import {
 } from './search'
 import type { Notice } from './search'
 import { keyPress } from './keyPress'
+import { LINUX } from './platform'
 import { CATEGORIES, isOpen, matchKey, updateAvailable, windowKey } from './settings'
 import type { KeyField } from './settings'
 import {
@@ -85,6 +86,7 @@ function applyAppearance({ theme, backdrop, season }: Appearance) {
   if (season) root.dataset.season = season
   else delete root.dataset.season
   root.classList.toggle('no-backdrop', !backdrop)
+  root.classList.toggle('own-corners', LINUX)
   void root.offsetHeight
   requestAnimationFrame(() => root.classList.remove('theme-swap'))
 }

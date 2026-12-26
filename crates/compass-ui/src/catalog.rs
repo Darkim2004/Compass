@@ -1,13 +1,18 @@
-use compass_core::path_identity_key;
+use compass_core::{path_identity_key, PathRule};
 use std::collections::HashMap;
 
-#[cfg(windows)]
+#[cfg(window)]
 mod handle;
 
-#[cfg(windows)]
+#[cfg(window)]
 pub use handle::CatalogHandle;
 
-pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
+// The path of an application's row, before its launch name; no indexed path begins so.
+pub const APPS_FOLDER: &str = if cfg!(windows) {
+    "shell:AppsFolder\\"
+} else {
+    "app:"
+};
 
 pub fn is_app(path: &str) -> bool {
     launch_name(path).is_some()
@@ -63,7 +68,7 @@ impl Catalog {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(test, window)))]
     pub fn not_built(failure: String) -> Self {
         Self {
             failed: Some(failure),
@@ -72,12 +77,13 @@ impl Catalog {
     }
 
     pub fn by_launch_name(&self, launch_name: &str) -> Option<&App> {
-        self.apps
-            .iter()
-            .find(|app| app.launch_name.eq_ignore_ascii_case(launch_name))
+        self.apps.iter().find(|app| match PathRule::NATIVE {
+            PathRule::Folded => app.launch_name.eq_ignore_ascii_case(launch_name),
+            PathRule::Exact => app.launch_name == launch_name,
+        })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn app_of(&self, path: &str) -> Option<&App> {
         self.index_of(path).map(|index| &self.apps[index])
     }

@@ -810,6 +810,7 @@ await scenario('a chord is read as Windows registers it, with its modifiers', ()
 
 await scenario('a hotkey is shown as keycaps', () => {
   assert.deepEqual(hotkeyParts('super+alt+space'), ['Win', 'Alt', 'Space'])
+  assert.deepEqual(hotkeyParts('Win+Alt+Space', true), ['Super', 'Alt', 'Space'])
   assert.deepEqual(hotkeyParts('Ctrl + Shift + k'), ['Ctrl', 'Shift', 'K'])
   assert.deepEqual(hotkeyParts(DEFAULT_HOTKEY), ['Alt', 'Space'])
 })
