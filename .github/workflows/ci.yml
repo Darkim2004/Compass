@@ -22,6 +22,7 @@ jobs:
       linux: ${{ steps.select.outputs.linux }}
       smoke: ${{ steps.select.outputs.smoke }}
       page: ${{ steps.select.outputs.page }}
+      launcher: ${{ steps.select.outputs.launcher }}
       installer: ${{ steps.select.outputs.installer }}
       packages: ${{ steps.select.outputs.packages }}
       workflows: ${{ steps.select.outputs.workflows }}
@@ -129,6 +130,42 @@ jobs:
       - run: node scripts/check-index.ts
       - run: npm run check-icons
       - run: npm run check-artwork
+  launcher-linux:
+    needs: changes
+    if: needs.changes.outputs.launcher == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install WebKitGTK and what the test uses
+        run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -yq --no-install-recommends libwebkit2gtk-4.1-dev libglib2.0-bin openbox xclip xdotool xvfb >/dev/null
+      - name: Build the page
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - run: cargo clippy -p compass-ui --features launcher --all-targets -- -D warnings
+      - run: cargo test -p compass-ui --features launcher
+      - name: Build debug binaries
+        run: |
+          cargo build -p compass-service
+          cargo build -p compass-ui --features launcher,custom-protocol
+      - name: Launcher test (debug)
+        timeout-minutes: 5
+        run: bash scripts/launcher-test.sh target/debug
   linux:
     needs: changes
     if: needs.changes.outputs.linux != ''
@@ -198,7 +235,7 @@ jobs:
   # A job skipped by its `if:` counts as passed for GitHub even when `changes` failed; this one does not.
   ci-gate:
     if: always()
-    needs: [changes, rustfmt, windows, installer, launcher-page, linux, packages, actionlint]
+    needs: [changes, rustfmt, windows, installer, launcher-page, launcher-linux, linux, packages, actionlint]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

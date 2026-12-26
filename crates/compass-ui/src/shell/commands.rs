@@ -447,9 +447,11 @@ pub(super) async fn reveal(
         AppProgram::NotAnApp => path,
         AppProgram::Program(program) => program,
         AppProgram::NoProgram(name) => {
-            return Err(format!(
-                "{name} is an app from the Microsoft Store or Windows: it has no folder to show."
-            ))
+            return Err(if cfg!(windows) {
+                format!("{name} is an app from the Microsoft Store or Windows: it has no folder to show.")
+            } else {
+                format!("{name} has no program file to show.")
+            })
         }
         AppProgram::Unknown => {
             return Err(APP_GONE.into());
