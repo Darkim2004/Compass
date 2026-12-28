@@ -2,7 +2,7 @@ use super::*;
 
 // `#` where a pixel is in one of the rectangles.
 fn drawn(width: u32, height: u32, radius: f64) -> Vec<String> {
-    let region = rounded(width, height, radius);
+    let region = rounded((0, 0), (width, height), radius);
     let is_inside = |x: c_ulong, y: c_ulong| {
         region.chunks(4).any(|rect| {
             (rect[0]..rect[0] + rect[2]).contains(&x) && (rect[1]..rect[1] + rect[3]).contains(&y)
@@ -44,7 +44,7 @@ fn a_pixel_is_in_when_its_centre_is_inside_the_round_corner() {
 
 #[test]
 fn every_rectangle_reaches_past_the_corners() {
-    let region = rounded(1088, 90, 16.0);
+    let region = rounded((0, 0), (1088, 90), 16.0);
     assert_eq!(region.len(), 16 * 4);
     for rect in region.chunks(4) {
         assert_eq!(rect[2], 1088 - 2 * rect[0]);
@@ -54,12 +54,21 @@ fn every_rectangle_reaches_past_the_corners() {
 }
 
 #[test]
+fn the_region_begins_where_the_bar_does() {
+    let at_the_corner = rounded((0, 0), (1088, 90), 16.0);
+    let beside_the_shadow = rounded((51, 13), (1088, 90), 16.0);
+    for (one, other) in at_the_corner.chunks(4).zip(beside_the_shadow.chunks(4)) {
+        assert_eq!(other, [one[0] + 51, one[1] + 13, one[2], one[3]]);
+    }
+}
+
+#[test]
 fn square_corners_are_one_rectangle() {
-    assert_eq!(rounded(680, 56, 0.0), [0, 0, 680, 56]);
+    assert_eq!(rounded((0, 0), (680, 56), 0.0), [0, 0, 680, 56]);
 }
 
 #[test]
 fn a_window_smaller_than_its_corners_is_still_covered() {
-    assert_eq!(rounded(1, 1, 10.0), [0, 0, 1, 1]);
+    assert_eq!(rounded((0, 0), (1, 1), 10.0), [0, 0, 1, 1]);
     assert_eq!(drawn(4, 4, 10.0), [".##.", "####", "####", ".##."]);
 }

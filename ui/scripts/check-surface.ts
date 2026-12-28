@@ -34,7 +34,9 @@ function page(reduced = false) {
   return { drive, frame, settle, last, shown, reports, frames }
 }
 
-const tall = (height: number, serial: number, animate = true) => ({ tall: true, height, animate, serial })
+const ROOM = { side: 32, top: 20 }
+
+const tall = (height: number, serial: number, animate = true) => ({ tall: true, ...ROOM, height, animate, serial })
 
 const scenarios: [string, () => void][] = [
   [
@@ -50,7 +52,7 @@ const scenarios: [string, () => void][] = [
     () => {
       const view = page()
       view.drive(tall(56, 1))
-      assert.deepEqual(view.last(), { visible: 56, layout: 56 })
+      assert.deepEqual(view.last(), { ...ROOM, visible: 56, layout: 56 })
       for (let waited = 0; waited < PAINT_MS; waited += 16) view.frame()
       assert.deepEqual(view.reports, [])
       view.frame()
@@ -65,7 +67,7 @@ const scenarios: [string, () => void][] = [
       view.drive(tall(56, 1))
       view.settle()
       view.drive(tall(432, 2))
-      assert.deepEqual(view.last(), { visible: 56, layout: 432 })
+      assert.deepEqual(view.last(), { ...ROOM, visible: 56, layout: 432 })
       const applied: number[] = []
       const before = view.reports.length
       while (view.frames.size > 0) {
@@ -78,7 +80,7 @@ const scenarios: [string, () => void][] = [
         const age = (applied.length - 1 - applied.indexOf(height)) * 16
         assert(height === 56 || age >= PAINT_MS, `${height} reported after ${age} ms`)
       }
-      assert.deepEqual(view.last(), { visible: 432, layout: 432 })
+      assert.deepEqual(view.last(), { ...ROOM, visible: 432, layout: 432 })
       assert(view.reports.length > before + 1)
       assert.equal(view.reports.at(-1)![2], 432)
       assert(applied.length > (DURATION_MS + PAINT_MS) / 16)
@@ -97,7 +99,7 @@ const scenarios: [string, () => void][] = [
       assert.equal(view.last()!.layout, 432)
       assert(view.last()!.visible < 432)
       view.settle()
-      assert.deepEqual(view.last(), { visible: 56, layout: 56 })
+      assert.deepEqual(view.last(), { ...ROOM, visible: 56, layout: 56 })
     },
   ],
   [
@@ -112,7 +114,7 @@ const scenarios: [string, () => void][] = [
       const reached = view.last()!.visible
       view.drive(tall(56, 3))
       assert.equal(view.frames.size, 1)
-      assert.deepEqual(view.last(), { visible: reached, layout: reached })
+      assert.deepEqual(view.last(), { ...ROOM, visible: reached, layout: reached })
       view.settle()
       assert.deepEqual(view.reports.at(-1), [3, view.reports.at(-1)![1], 56])
     },
@@ -124,7 +126,7 @@ const scenarios: [string, () => void][] = [
       view.drive(tall(56, 1))
       view.settle()
       view.drive(tall(432, 2))
-      assert.deepEqual(view.last(), { visible: 432, layout: 432 })
+      assert.deepEqual(view.last(), { ...ROOM, visible: 432, layout: 432 })
     },
   ],
   [
@@ -132,14 +134,14 @@ const scenarios: [string, () => void][] = [
     () => {
       const view = page()
       view.drive(tall(56, 1))
-      view.drive({ tall: false, height: 56, animate: false, serial: 2 })
+      view.drive({ tall: false, side: 0, top: 0, height: 56, animate: false, serial: 2 })
       assert.equal(view.last(), null)
       assert.equal(view.frames.size, 0)
       assert.deepEqual(view.reports, [])
     },
   ],
   [
-    'a window of the page size leaves no height behind for the styles that read it',
+    'a window of the page size leaves no length behind for the styles that read it',
     () => {
       const set = new Map<string, string>()
       const classes = new Set<string>()
@@ -151,8 +153,13 @@ const scenarios: [string, () => void][] = [
         },
       } as unknown as HTMLElement
       const port = surfacePort(() => {}, root, { matches: false })
-      port.show({ visible: 56, layout: 432 })
-      assert.deepEqual([...set], [['--visible', '56px'], ['--layout', '432px']])
+      port.show({ side: 31.875, top: 20, visible: 56, layout: 432 })
+      assert.deepEqual(Object.fromEntries(set), {
+        '--side': '31.875px',
+        '--top': '20px',
+        '--visible': '56px',
+        '--layout': '432px',
+      })
       assert(classes.has('tall'))
       port.show(null)
       assert.equal(set.size, 0)

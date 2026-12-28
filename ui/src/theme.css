@@ -246,20 +246,6 @@ html.own-corners body {
   --surface-tint: color-mix(in srgb, var(--surface-solid) 80%, transparent);
 }
 
-/* A window that stays taller than what it shows: see surface.ts. */
-html.tall #root {
-  height: var(--layout);
-}
-
-html.tall body,
-html.tall body::after {
-  height: var(--visible);
-}
-
-html.tall body::after {
-  bottom: auto;
-}
-
 html.own-corners body::after {
   content: '';
   position: fixed;
@@ -267,6 +253,35 @@ html.own-corners body::after {
   z-index: 100;
   border: 1px solid var(--border);
   border-radius: 10px;
+  pointer-events: none;
+}
+
+/* A window that stays taller than what it shows, with room for a shadow around it: see surface.ts. */
+html.tall #root {
+  height: var(--layout);
+}
+
+html.tall body {
+  position: relative;
+  height: var(--visible);
+  margin: var(--top) var(--side) 0;
+}
+
+html.tall body::after,
+html.tall::before {
+  inset: var(--top) var(--side) auto;
+  height: var(--visible);
+}
+
+/* Not of the body, whose clip-path would cut it off. */
+html.tall::before {
+  content: '';
+  position: fixed;
+  border-radius: 10px;
+  /* It reaches as far as SHADOW in surface.rs. */
+  box-shadow:
+    0 6px 24px rgb(0 0 0 / 0.28),
+    0 1px 4px rgb(0 0 0 / 0.16);
   pointer-events: none;
 }
 

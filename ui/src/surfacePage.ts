@@ -1,5 +1,7 @@
 import type { Port } from './surface'
 
+const LENGTHS = ['side', 'top', 'visible', 'layout'] as const
+
 export function surfacePort(
   report: Port['report'],
   root: HTMLElement = document.documentElement,
@@ -10,13 +12,10 @@ export function surfacePort(
     cancel: (id) => window.cancelAnimationFrame(id),
     show: (cut) => {
       root.classList.toggle('tall', cut !== null)
-      if (cut === null) {
-        root.style.removeProperty('--visible')
-        root.style.removeProperty('--layout')
-        return
+      for (const length of LENGTHS) {
+        if (cut === null) root.style.removeProperty(`--${length}`)
+        else root.style.setProperty(`--${length}`, `${cut[length]}px`)
       }
-      root.style.setProperty('--visible', `${cut.visible}px`)
-      root.style.setProperty('--layout', `${cut.layout}px`)
     },
     report,
     reducedMotion: () => reduced.matches,

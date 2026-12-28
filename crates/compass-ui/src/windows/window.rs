@@ -5,23 +5,37 @@ use compass_log::Recurring;
 use std::sync::Mutex;
 use tauri::utils::config::WindowConfig;
 use tauri::window::{Effect, EffectsBuilder};
-use tauri::{AppHandle, Monitor, PhysicalRect, WebviewWindow};
+use tauri::{AppHandle, Monitor, PhysicalPosition, PhysicalRect, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller4, ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
 };
 use windows::core::Interface;
 
-pub use super::resize::{set_height, set_now};
+pub use super::resize::set_height;
+
+pub fn settle(
+    window: &WebviewWindow,
+    place: PhysicalPosition<i32>,
+    _area: &PhysicalRect<i32, u32>,
+    _tallest: f64,
+    height: f64,
+    set_fixed_size: fn(&WebviewWindow, f64) -> tauri::Result<()>,
+) -> tauri::Result<()> {
+    window.set_position(place)?;
+    // After the move, so the size follows the new monitor's scale.
+    resize::set_now(window, height, set_fixed_size)
+}
 
 // Only Linux keeps the window taller than the page shows.
-pub fn reserve(_height: f64) {}
 
 pub fn presented() {}
 
 pub fn surface() -> Surface {
     Surface {
         tall: false,
+        side: 0.0,
+        top: 0.0,
         height: 0.0,
         animate: false,
         serial: 0,

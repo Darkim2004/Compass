@@ -26,6 +26,8 @@ pub enum WindowView {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Surface {
     pub tall: bool,
+    pub side: f64,
+    pub top: f64,
     pub height: f64,
     pub animate: bool,
     pub serial: u32,

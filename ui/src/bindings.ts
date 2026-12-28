@@ -27,7 +27,7 @@ export type Appearance = { seq: number, theme: ForcedTheme | null, backdrop: boo
 
 export type WindowView = "bar" | "results" | "settings" | "alert";
 
-export type Surface = { tall: boolean, height: number, animate: boolean, serial: number, };
+export type Surface = { tall: boolean, side: number, top: number, height: number, animate: boolean, serial: number, };
 
 export type Theme = "system" | "light" | "dark";
 

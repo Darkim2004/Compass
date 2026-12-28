@@ -1,7 +1,9 @@
 use super::ui_thread;
-use super::window::{blur_height, composited_changed, cut_window, page_zoom, x11_window};
+use super::window::{
+    blur_height, composited_changed, cut_window, page_zoom, shown_part, x11_window,
+};
 use crate::shell;
-use gtk::gdk::{self, Atom, ChangeData, PropMode, Screen};
+use gtk::gdk::{self, Atom, ChangeData, PropMode, Rectangle, Screen};
 use gtk::prelude::*;
 use gtk::ApplicationWindow;
 use std::cell::Cell;
@@ -25,7 +27,7 @@ thread_local! {
 pub fn ask_for(bar: &ApplicationWindow) {
     bar.realize();
     fit(bar);
-    bar.connect_size_allocate(|bar, _| fit(bar));
+    bar.connect_size_allocate(|_, _| cut_window());
     bar.connect_scale_factor_notify(|_| cut_window());
     if let Some(screen) = Screen::default() {
         screen.connect_resolution_notify(|_| cut_window());
@@ -37,19 +39,19 @@ pub fn fit(bar: &ApplicationWindow) {
         return;
     };
     let scale = bar.scale_factor();
-    let pixels = |length: i32| (length * scale).unsigned_abs();
-    let allocated = bar.allocated_height();
-    let height = blur_height().map_or(allocated, |shown| {
-        allocated.min((shown * page_zoom()).ceil() as i32)
-    });
+    let whole = Rectangle::new(0, 0, bar.allocated_width(), bar.allocated_height());
+    let part = blur_height()
+        .map_or(whole, |height| shown_part(bar, height))
+        .intersect(&whole);
     // A region of no size would be taken for the whole window.
-    if height == 0 {
+    let Some(part) = part else {
         gdk::property_delete(own.upcast_ref(), &Atom::intern(PROPERTY));
         return;
-    }
+    };
+    let pixels = |length: i32| (length * scale).unsigned_abs();
     let region = rounded(
-        pixels(bar.allocated_width()),
-        pixels(height),
+        (pixels(part.x()), pixels(part.y())),
+        (pixels(part.width()), pixels(part.height())),
         CORNER_RADIUS * page_zoom() * f64::from(scale),
     );
     gdk::property_change(
@@ -64,7 +66,7 @@ pub fn fit(bar: &ApplicationWindow) {
 
 // One rectangle inside the other, a row of the corners apart: some versions of the effect round
 // each to whole units of their own, which would leave gaps between rectangles side by side.
-fn rounded(width: u32, height: u32, radius: f64) -> Vec<c_ulong> {
+fn rounded((x, y): (u32, u32), (width, height): (u32, u32), radius: f64) -> Vec<c_ulong> {
     let radius = radius.min(f64::from(width.min(height)) / 2.0);
     let rows = radius.ceil().max(1.0) as u32;
     (0..rows)
@@ -72,7 +74,7 @@ fn rounded(width: u32, height: u32, radius: f64) -> Vec<c_ulong> {
             let from_centre = (radius - f64::from(top) - 0.5).max(0.0);
             let across = (radius * radius - from_centre * from_centre).sqrt();
             let left = (radius - across).round() as u32;
-            [left, top, width - 2 * left, height - 2 * top]
+            [x + left, y + top, width - 2 * left, height - 2 * top]
         })
         .map(c_ulong::from)
         .collect()

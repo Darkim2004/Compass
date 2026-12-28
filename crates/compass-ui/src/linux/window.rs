@@ -1,11 +1,11 @@
-use super::surface::Cut;
+use super::surface::{Cut, Room};
 use super::{blur, drag, environment, focus, kwin, scope, ui_thread};
 use crate::layout::{Surface, WIDTH};
 use crate::shell::{self, Showing};
 use gdkx11::X11Window;
-use gtk::cairo::{RectangleInt, Region};
+use gtk::cairo::Region;
 use gtk::gdk::keys::Key;
-use gtk::gdk::{EventKey, Keymap, ModifierType, Screen};
+use gtk::gdk::{EventKey, Keymap, ModifierType, Rectangle, Screen};
 use gtk::glib::{self, ControlFlow, Propagation};
 use gtk::prelude::*;
 use gtk::ApplicationWindow;
@@ -321,7 +321,7 @@ fn put_aside(showing: Showing) -> Option<(i32, i32)> {
     if !showing.is_current() || !window.is_visible() {
         return None;
     }
-    let place = window.position();
+    let place = bar_place(&window);
     FOCUSED.store(false, Ordering::SeqCst);
     ASIDE.set(true);
     drag::invalidate();
@@ -330,7 +330,7 @@ fn put_aside(showing: Showing) -> Option<(i32, i32)> {
     Some(place)
 }
 
-fn end_aside(showing: Showing, (left, top): (i32, i32), has_started: bool) {
+fn end_aside(showing: Showing, place: (i32, i32), has_started: bool) {
     let Some(Bar { app, window }) = bar().filter(|_| showing.is_current()) else {
         return;
     };
@@ -339,7 +339,7 @@ fn end_aside(showing: Showing, (left, top): (i32, i32), has_started: bool) {
         return;
     }
     ASIDE.set(false);
-    window.move_(left, top);
+    put_bar_at(&window, place);
     bring_up();
     // What the page reported while the bar was away was dropped.
     presented();
@@ -397,17 +397,53 @@ pub fn set_height(
     Ok(())
 }
 
-pub fn set_now(
-    _window: &WebviewWindow,
+pub fn settle(
+    window: &WebviewWindow,
+    place: PhysicalPosition<i32>,
+    area: &PhysicalRect<i32, u32>,
+    tallest: f64,
     height: f64,
     _set_fixed_size: SetFixedSize,
 ) -> tauri::Result<()> {
+    let Some(Bar { window: own, .. }) = bar() else {
+        return Ok(());
+    };
+    let scale = own.scale_factor();
+    let zoom = page_zoom();
+    let (bar_width, bar_height) = size_at(zoom, tallest);
+    let bar = Rectangle::new(place.x / scale, place.y / scale, bar_width, bar_height);
+    let area = Rectangle::new(
+        area.position.x / scale,
+        area.position.y / scale,
+        area.size.width as i32 / scale,
+        area.size.height as i32 / scale,
+    );
+    let room = Room::around(&bar, &area, zoom);
+    CUT.with_borrow_mut(|cut| cut.reserve(tallest, room));
     change(height, false);
-    Ok(())
+    let (side, above) = bar_offset();
+    // It waits in a queue until the bar is shown: a window manager may put a window that opens
+    // where its own work area ends, and leaves one that is moved.
+    window.set_position(PhysicalPosition::new(
+        place.x - side * scale,
+        place.y - above * scale,
+    ))
 }
 
-pub fn reserve(height: f64) {
-    CUT.with_borrow_mut(|cut| cut.reserve(height));
+// The window begins where its shadow does.
+fn bar_place(window: &ApplicationWindow) -> (i32, i32) {
+    let (left, top) = window.position();
+    let (side, above) = bar_offset();
+    (left + side, top + above)
+}
+
+fn put_bar_at(window: &ApplicationWindow, (left, top): (i32, i32)) {
+    let (side, above) = bar_offset();
+    window.move_(left - side, top - above);
+}
+
+fn bar_offset() -> (i32, i32) {
+    offset_at(page_zoom(), CUT.with_borrow(Cut::room))
 }
 
 // The page is told again: it could not report a height painted while the bar was not on the screen.
@@ -438,7 +474,9 @@ pub fn composited_changed() {
         return;
     };
     if can_be_tall(&window) != CUT.with_borrow(Cut::is_tall) {
+        let place = bar_place(&window);
         change(CUT.with_borrow(Cut::height), false);
+        put_bar_at(&window, place);
     }
 }
 
@@ -456,7 +494,8 @@ fn change(height: f64, animate: bool) {
         compass_log::warn(&format!("window: the page is not told its height: {error}"));
     }
     // A window that cannot be resized takes the size it requests.
-    let (width, height) = size_at(page_zoom(), CUT.with_borrow(Cut::window_height));
+    let (width, height) =
+        CUT.with_borrow(|cut| window_size_at(page_zoom(), cut.window_height(), cut.room()));
     window.set_size_request(width, height);
     cut_window();
 }
@@ -466,12 +505,36 @@ pub fn cut_window() {
     let Some(Bar { window, .. }) = bar() else {
         return;
     };
-    let region = CUT.with_borrow(Cut::input_height).map(|height| {
-        let (width, height) = size_at(page_zoom(), height);
-        Region::create_rectangle(&RectangleInt::new(0, 0, width, height))
-    });
+    let region = CUT
+        .with_borrow(Cut::input_height)
+        .map(|height| Region::create_rectangle(shown_part(&window, height).as_ref()));
     window.input_shape_combine_region(region.as_ref());
     blur::fit(&window);
+}
+
+// Of a tall window. As wide as the page, which fills the width that the window really has: after a
+// change of scale that is not the one it asked for.
+pub fn shown_part(bar: &ApplicationWindow, height: f64) -> Rectangle {
+    let room = CUT.with_borrow(Cut::room);
+    part_at(page_zoom(), bar.allocated_width(), height, room)
+}
+
+fn part_at(zoom: f64, window_width: i32, height: f64, room: Room) -> Rectangle {
+    let (side, above) = offset_at(zoom, room);
+    let (_, height) = size_at(zoom, height);
+    Rectangle::new(side, above, (window_width - 2 * side).max(0), height)
+}
+
+fn window_size_at(zoom: f64, height: f64, room: Room) -> (i32, i32) {
+    let (side, above) = offset_at(zoom, room);
+    let below = (room.bottom * zoom).round() as i32;
+    let (width, height) = size_at(zoom, height);
+    (width + 2 * side, height + above + below)
+}
+
+fn offset_at(zoom: f64, room: Room) -> (i32, i32) {
+    let pixels = |length: f64| (length * zoom).round() as i32;
+    (pixels(room.side), pixels(room.top))
 }
 
 fn size_at(zoom: f64, height: f64) -> (i32, i32) {
