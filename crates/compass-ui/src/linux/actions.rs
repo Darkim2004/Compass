@@ -179,10 +179,11 @@ fn kind_of(file: &Path) -> Result<String> {
 
 fn handling(kind: &str) -> Handling {
     let is = |wanted: &str| gio::content_type_is_a(kind, wanted);
-    if PROGRAM_TYPES.into_iter().any(is) {
-        Handling::Refused
-    } else if RUNNABLE_TEXT_TYPES.into_iter().any(is) {
+    // First: some lists have a batch file and a DOS program as two names of one type.
+    if RUNNABLE_TEXT_TYPES.into_iter().any(is) {
         Handling::AsText
+    } else if PROGRAM_TYPES.into_iter().any(is) {
+        Handling::Refused
     } else if is(EXECUTABLE_TYPE) {
         // A script is text too.
         if is(TEXT_TYPE) {
