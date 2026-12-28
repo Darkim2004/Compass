@@ -1054,7 +1054,8 @@ one that writes a lot fills the queues of the others, which then report lost cha
 `scripts/service-test.sh --disposable [folder of the binaries]` installs the
 service with its unit and its account, makes two more accounts and mounts small disks,
 checks it all through the CLI and removes it. It changes the computer it runs on, so it refuses
-without `--disposable`, and where Compass is installed. CI runs it on its runner.
+without `--disposable`, and where Compass is installed. CI runs it on its runner,
+whose large preinstalled tools it excludes from the index.
 Elsewhere use a container that starts systemd (`--privileged --cgroupns private`),
 with `dmsetup`, `e2fsprogs`, `xfsprogs`, `btrfs-progs` and `fscrypt` in it, on a kernel with fscrypt (WSL's has none). Run `mount --make-rshared /` before systemd:
 in a container the service would not see disks mounted later otherwise.

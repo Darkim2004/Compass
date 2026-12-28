@@ -159,6 +159,14 @@ refused . systemctl start compass
 grep -q 'FATAL host.configuration' /var/lib/compass/logs/service.log || fail 'the log does not name the configuration'
 start_over
 rm /etc/compass/config.json
+# The tools preinstalled on a CI runner are much of its disk, which every walk of it would read.
+skipped=()
+for folder in /opt/hostedtoolcache /opt/ghc /usr/local/.ghcup /usr/local/lib/android /usr/share/dotnet /usr/share/swift; do
+  [ ! -d "$folder" ] || skipped+=("\"$folder\"")
+done
+if [ ${#skipped[@]} -gt 0 ]; then
+  (IFS=, && echo "{\"exclusions\": [${skipped[*]}]}") >/etc/compass/config.json
+fi
 # How many filters of system calls the unit alone gives.
 mkdir "$drop_ins"
 cat >"$drop_ins/filters.conf" <<'END'
