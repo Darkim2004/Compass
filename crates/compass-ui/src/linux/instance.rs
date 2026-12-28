@@ -83,6 +83,14 @@ pub fn toggle() {
     put(Command::Toggle);
 }
 
+pub fn show() {
+    put(Command::Show);
+}
+
+pub fn quit() {
+    put(Command::Quit);
+}
+
 fn put(command: Command) {
     let mut inbox = inbox();
     match inbox.app.clone() {

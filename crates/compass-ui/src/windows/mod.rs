@@ -33,6 +33,10 @@ pub fn enter() -> Option<Entry> {
 
 pub fn page_ready(_app: &AppHandle) {}
 
+pub fn has_tray() -> bool {
+    true
+}
+
 pub fn notify(app: &AppHandle, message: &str) {
     let _ = app
         .notification()

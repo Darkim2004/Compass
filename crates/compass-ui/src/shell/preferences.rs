@@ -80,6 +80,10 @@ impl Host for ShellHost {
         hotkeys::of_desktop()
     }
 
+    fn has_tray(&self) -> bool {
+        platform::has_tray()
+    }
+
     fn read(&mut self) -> Result<Option<String>, String> {
         match std::fs::read_to_string(&self.path) {
             Ok(text) => Ok(Some(text)),

@@ -292,7 +292,8 @@ one, and the results stay exact.
   the hotkey is an entry in GNOME's own shortcuts, and what is there wins over the settings
   file. In another desktop's X11 session the file wins; other Wayland desktops assign the keys, and the file's hotkey is
   neither read nor written. The bar closes before a program is started, and each gets a systemd
-  scope of its own. Files go to applications, never run. No tray.
+  scope of its own. Files go to applications, never run. The [tray icon](docs/architecture/compass-ui-linux.md#the-tray-icon)
+  is there only where the desktop has a tray; its absence is never reported.
   The bar is translucent only while KWin says that it blurs behind it (`blur.rs`).
   Over a compositor the window stays [at its tallest](docs/architecture/compass-ui-linux.md#the-height):
   the blur and the clicks grow only with what the page reports as painted.

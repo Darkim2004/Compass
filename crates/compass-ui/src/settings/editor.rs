@@ -167,6 +167,7 @@ pub trait Host {
     fn desktop_hotkey(&self) -> Option<DesktopHotkey> {
         None
     }
+    fn has_tray(&self) -> bool;
     fn read(&mut self) -> Result<Option<String>, String>;
     fn write(&mut self, settings: &Settings) -> Result<(), String>;
     fn apply(&mut self, field: Field, settings: &Settings) -> Result<Option<String>, String>;
@@ -269,6 +270,7 @@ pub struct View {
     pub warnings: Vec<FieldNote>,
     pub problem: Option<String>,
     pub installed: bool,
+    pub tray: bool,
     pub version: String,
 }
 
@@ -350,6 +352,7 @@ pub struct Editor {
     applied: Settings,
     active: Option<String>,
     desktop_hotkey: Option<DesktopHotkey>,
+    tray: bool,
     pending: Patch,
     unsaved: bool,
     latest: u64,
@@ -393,6 +396,7 @@ impl Editor {
             stale_hotkey: None,
             active,
             desktop_hotkey: None,
+            tray: false,
             pending: Patch::default(),
             unsaved: false,
             latest: 0,
@@ -430,6 +434,7 @@ impl Editor {
         self.latest += 1;
         self.open = true;
         self.desktop_hotkey = host.desktop_hotkey();
+        self.tray = host.has_tray();
         self.follow_slot(host);
         self.sync(host);
         self.view()
@@ -658,6 +663,7 @@ impl Editor {
             warnings: notes(&self.warnings),
             problem: self.problem.clone(),
             installed: self.installed,
+            tray: self.tray,
             version: env!("CARGO_PKG_VERSION").to_owned(),
         }
     }

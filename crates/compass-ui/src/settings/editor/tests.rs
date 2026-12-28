@@ -7,6 +7,7 @@ use crate::settings::Settings;
 struct Fake {
     slot: Option<slot::FakeSlot>,
     desktop: Option<DesktopHotkey>,
+    tray: bool,
     file: Option<String>,
     unreadable: bool,
     write_fails: bool,
@@ -87,6 +88,10 @@ impl Host for Fake {
 
     fn desktop_hotkey(&self) -> Option<DesktopHotkey> {
         self.desktop.clone()
+    }
+
+    fn has_tray(&self) -> bool {
+        self.tray
     }
 
     fn read(&mut self) -> Result<Option<String>, String> {
@@ -270,6 +275,15 @@ fn an_edit_is_written_and_applied_only_when_the_page_is_left() {
     assert_eq!(host.writes, 1);
     assert!(!stored(&host).fuzzy && !stored(&host).multi_word);
     assert_eq!(host.applied, [Field::Fuzzy, Field::MultiWord]);
+}
+
+#[test]
+fn settings_say_whether_there_is_a_tray_when_they_open() {
+    let mut host = Fake::default();
+    let mut editor = Editor::new(defaults(), None, true, Start::default());
+    assert!(!editor.open(&mut host).tray);
+    host.tray = true;
+    assert!(editor.open(&mut host).tray);
 }
 
 #[test]

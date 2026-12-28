@@ -664,7 +664,14 @@ on the desktop:
 - **Other desktops on X11:** as on Windows, Compass takes it itself and you change it in
   Settings.
 
-**There is no tray icon.** To quit, right-click Compass in the applications menu and choose
+**The tray icon** is there where the desktop has a tray, as KDE Plasma does. A click shows the bar, and the
+menu is the one on Windows. It also appears when the tray starts later, and comes back when the panel
+restarts. GNOME has a tray only with an extension, which Ubuntu brings: there one click opens the
+menu and a double click shows the bar. When Clear history cannot delete a file, a notification
+says so. Without a tray nothing is missing: what the menu has is in Settings,
+and Quit is in the applications menu.
+
+**To quit**, choose Quit in the tray, or right-click Compass in the applications menu and choose
 **Quit Compass**, or run `compass-ui --quit`. GNOME's shortcut, or one of yours that runs
 `compass-ui --toggle`, starts it again. A hotkey that KDE keeps for Compass, or that Compass
 takes itself on X11, does not: start it from the applications menu.

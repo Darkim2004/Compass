@@ -83,3 +83,60 @@ fn the_download_progress_is_a_whole_percent_and_unknown_without_a_size() {
     assert_eq!(percent(250, Some(200)), Some(100));
     assert_eq!(percent(u64::MAX, Some(3)), Some(100));
 }
+
+#[test]
+fn the_tray_item_says_what_choosing_it_does() {
+    let version = || "1.2.3".to_owned();
+    let cases = [
+        (UpdateStatus::Idle, "Check for updates", true),
+        (UpdateStatus::Checking, "Checking for updates…", false),
+        (
+            UpdateStatus::Downloading {
+                version: version(),
+                progress: Some(40),
+            },
+            "Downloading Compass 1.2.3…",
+            false,
+        ),
+        (
+            UpdateStatus::Ready { version: version() },
+            "Install Compass 1.2.3 and restart",
+            true,
+        ),
+        (
+            UpdateStatus::Available { version: version() },
+            "Download Compass 1.2.3…",
+            true,
+        ),
+        (
+            UpdateStatus::Installing { version: version() },
+            "Installing Compass 1.2.3…",
+            false,
+        ),
+    ];
+    for (status, label, choosable) in cases {
+        assert_eq!(status.label(), label);
+        assert_eq!(status.is_choosable(), choosable, "{status:?}");
+    }
+}
+
+#[test]
+fn a_notice_names_the_tray_item_that_is_there_next() {
+    let found = CheckOutcome::Found {
+        version: "1.2.3".into(),
+    };
+    let version = || "1.2.3".to_owned();
+    let states = [
+        (true, UpdateStatus::Ready { version: version() }),
+        (false, UpdateStatus::Available { version: version() }),
+    ];
+    for (in_app, next) in states {
+        let notice = notice(&found, in_app).unwrap();
+        assert_eq!(
+            (notice.severity, notice.code),
+            (Severity::Info, Some(code::UPDATE_AVAILABLE))
+        );
+        assert!(notice.message.contains(&next.label()), "{}", notice.message);
+    }
+    assert_eq!(notice(&CheckOutcome::Busy, true), None);
+}

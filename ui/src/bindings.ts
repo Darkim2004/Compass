@@ -41,7 +41,7 @@ export type FieldNote = { field: Field, message: string, };
 
 export type DesktopHotkey = { "kind": "keys", "keys": string } | { "kind": "no_keys" } | { "kind": "unsupported" };
 
-export type SettingsView = { session: number, revision: number, settings: Settings, active_hotkey: string | null, desktop_hotkey: DesktopHotkey | null, hotkey_error: string | null, refused: FieldNote | null, unsaved: Array<Field>, errors: Array<FieldNote>, warnings: Array<FieldNote>, problem: string | null, installed: boolean, version: string, };
+export type SettingsView = { session: number, revision: number, settings: Settings, active_hotkey: string | null, desktop_hotkey: DesktopHotkey | null, hotkey_error: string | null, refused: FieldNote | null, unsaved: Array<Field>, errors: Array<FieldNote>, warnings: Array<FieldNote>, problem: string | null, installed: boolean, tray: boolean, version: string, };
 
 export type RecordedHotkey = { session: number, attempt: number, hotkey: string, };
 

@@ -28,13 +28,11 @@ use preferences::{Hotkeys, KeySnapshot, SettingsWorker};
 pub(crate) use window::close_when_left;
 use window::{create_window, hide_window, Geometry};
 
-#[cfg(windows)]
 pub(crate) use commands::clear_history;
 #[cfg(not(windows))]
 pub(crate) use hotkey::on_desktop_hotkey;
 #[cfg(test)]
 pub(crate) use hotkey::parse_shortcut;
-#[cfg(windows)]
 pub(crate) use preferences::open_settings;
 pub(crate) use window::show;
 pub(crate) use window::{hide_now, log_once, Showing};

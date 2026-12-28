@@ -289,8 +289,47 @@ eventually "the hotkey does not close the bar" is_hidden
 sleep 0.5
 is_hidden || fail "the hotkey shows the bar again after closing it"
 
-echo "Quit"
-"$build/compass-ui" --quit
+echo "Put an icon in the tray, which starts after Compass and may be replaced or restarted"
+! grep "tray:" "$log" || fail "a desktop without a tray is reported"
+mkfifo "$work/tray.in"
+# The desktop's tray, with the arguments of launcher-test-tray.py.
+start_tray() {
+  python3 "$here/launcher-test-tray.py" "$@" <"$work/tray.in" >"$work/tray.txt" 2>&1 &
+  tray=$!
+  started+=("$tray")
+  exec 8>"$work/tray.in"
+}
+in_tray() { echo "$*" >&8; }
+tray_shows() {
+  in_tray menu
+  sleep 0.3
+  [ "$(grep '^menu:' "$work/tray.txt" | tail -1)" = "menu: $*" ]
+}
+start_tray handover
+eventually "the icon is not in the tray that took over" grep -qs "registered with 2" "$work/tray.txt"
+grep -q "handed over by 1" "$work/tray.txt" || fail "the first tray did not hand over"
+keys="(Super+Alt+Space)"
+eventually "the menu is not that of Compass" tray_shows \
+  "Compass $keys | Show $keys | Open settings file | Clear history | Check for updates | - | Quit"
+in_tray click
+eventually "a click does not show the bar" is_shown
+eventually "Escape does not close the bar" escape_closes
+in_tray choose Show
+eventually "Show does not show the bar" is_shown
+eventually "Escape does not close the bar" escape_closes
+rm -f "$work/opened"
+in_tray choose Open settings file
+eventually "the settings file is not opened" grep -qs "$settings" "$work/opened"
+sed -i 's/"history": true/"history": false/' "$settings"
+eventually "Clear history stays enabled without a history" tray_shows \
+  "Compass $keys | Show $keys | Open settings file | [Clear history] | Check for updates | - | Quit"
+kill "$tray"
+wait "$tray" || true
+start_tray
+eventually "the icon does not come back with the tray" grep -qs "registered with 1" "$work/tray.txt"
+
+echo "Quit, from the tray"
+in_tray choose Quit
 eventually "the launcher still runs" has_ended
 wait "$launcher" || fail "the launcher ended with exit code $?"
 
@@ -301,6 +340,9 @@ WAYLAND_DISPLAY=none "$build/compass-ui" --hidden >"$work/launcher-wayland.txt" 
 launcher=$!
 started+=("$launcher")
 eventually "the desktop gives no hotkey" grep -qs "hotkey Meta+Alt+Space, given by the desktop" "$log"
+keys="(Meta+Alt+Space)"
+eventually "the tray does not name the desktop's hotkey" tray_shows \
+  "Compass $keys | Show $keys | Open settings file | [Clear history] | Check for updates | - | Quit"
 grep -q "BindShortcuts.*LOGO+ALT+space" "$work/portal.txt" || fail "no keys are proposed to the desktop"
 ! grep -q "cannot be registered" "$log" || fail "the launcher tries to take a hotkey itself"
 kill -USR1 "$portal"

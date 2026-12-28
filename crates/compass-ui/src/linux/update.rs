@@ -1,8 +1,8 @@
 use super::package::{self, Manager, Outcome};
-use super::{actions, autostart, folders, quit, window};
+use super::{actions, autostart, folders, quit, tray, window};
 use crate::shell::{self, Showing};
 use crate::update::{
-    due, next_step, percent, Automatic, CheckOutcome, UpdateSnapshot, UpdateStatus,
+    due, next_step, notice, percent, Automatic, CheckOutcome, UpdateSnapshot, UpdateStatus,
 };
 use anyhow::{bail, Context, Result};
 use compass_core::condition::code;
@@ -125,10 +125,53 @@ impl Updates {
             return actions::open_link(&release::release_page(version), showing)
                 .map_err(|error| format!("{error:#}"));
         }
-        updates.install(version, showing)
+        let installed = updates.install(version, showing);
+        if let Err(message) = &installed {
+            log_failure(message);
+        }
+        installed
+    }
+
+    // From the tray, on a thread that may wait: what comes of it is a notification.
+    pub fn choose(app: &AppHandle) {
+        let updates = app.state::<Updates>();
+        let failed = |code, message: &str| {
+            shell::notify(app, Severity::Error, Some(code), message);
+        };
+        match updates.snapshot().status {
+            UpdateStatus::Idle => {
+                let outcome = updates.checked();
+                let is_ready = matches!(updates.snapshot().status, UpdateStatus::Ready { .. });
+                if let Some(notice) = notice(&outcome, is_ready) {
+                    shell::notify(app, notice.severity, notice.code, &notice.message);
+                }
+            }
+            UpdateStatus::Ready { version } => {
+                if let Err(message) = updates.install(&version, Showing::current()) {
+                    failed(code::UPDATE_FAILED, &message);
+                }
+            }
+            UpdateStatus::Available { version } => {
+                let page = release::release_page(&version);
+                if let Err(error) = actions::open_link(&page, Showing::current()) {
+                    failed(code::ACTION_FAILED, &format!("{error:#}"));
+                }
+            }
+            UpdateStatus::Checking
+            | UpdateStatus::Downloading { .. }
+            | UpdateStatus::Installing { .. } => {}
+        }
     }
 
     fn check(&self) -> CheckOutcome {
+        let outcome = self.checked();
+        if let CheckOutcome::Failed { message } = &outcome {
+            log_failure(message);
+        }
+        outcome
+    }
+
+    fn checked(&self) -> CheckOutcome {
         let Some(before) = self.begin(may_check, UpdateStatus::Checking) else {
             return CheckOutcome::Busy;
         };
@@ -146,9 +189,9 @@ impl Updates {
             }
             Err(error) => {
                 self.publish(before);
-                let message = format!("Cannot check for updates: {error:#}");
-                log_failure(&message);
-                return CheckOutcome::Failed { message };
+                return CheckOutcome::Failed {
+                    message: format!("Cannot check for updates: {error:#}"),
+                };
             }
         };
         let version = update.version.clone();
@@ -169,9 +212,9 @@ impl Updates {
             }
             Err(error) => {
                 self.publish(before);
-                let message = format!("Cannot download Compass {version}: {error:#}");
-                log_failure(&message);
-                CheckOutcome::Failed { message }
+                CheckOutcome::Failed {
+                    message: format!("Cannot download Compass {version}: {error:#}"),
+                }
             }
         }
     }
@@ -270,9 +313,7 @@ impl Updates {
             Err(error) => {
                 self.forget_download();
                 self.publish(UpdateStatus::Idle);
-                let message = failed(error);
-                log_failure(&message);
-                return Err(message);
+                return Err(failed(error));
             }
         };
         compass_log::info(&format!("updates: installing Compass {version}"));
@@ -307,7 +348,6 @@ impl Updates {
             Err(error) => {
                 let message = failed(error);
                 if showing.is_current() {
-                    log_failure(&message);
                     return Err(message);
                 }
                 shell::notify(
@@ -349,6 +389,7 @@ impl Updates {
     fn replace(&self, published: &mut UpdateSnapshot, status: UpdateStatus) -> UpdateStatus {
         published.seq += 1;
         let before = std::mem::replace(&mut published.status, status);
+        tray::set_update(published.status.clone());
         let _ = self.app.emit("compass://updates", published.clone());
         before
     }

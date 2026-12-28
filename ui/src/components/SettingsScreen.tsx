@@ -191,7 +191,7 @@ function GeneralPage({ state, send }: { state: SettingsState; send: Send }) {
         <SettingRow
           id="autostart"
           label="Start at login"
-          description={LINUX ? 'Runs hidden from when you sign in.' : 'Opens hidden in the tray when you sign in.'}
+          description={view.tray ? 'Opens hidden in the tray when you sign in.' : 'Runs hidden from when you sign in.'}
           feedback={rowFeedback(state, 'autostart')}
         >
           <Switch

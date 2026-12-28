@@ -1389,7 +1389,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     dial alone, edge to edge (`icons-tray-source.svg`), in the smallest size of
     16, 20, 24 and 32 px that is at least the system's small-icon size
     (`tray_icon`), so it is not shrunk from the app icon with the app icon's
-    margins;
+    margins. Linux has [the same menu](compass-ui-linux.md#the-tray-icon) where the
+    desktop has a tray;
   - autostart (`compass_service::startup`: an `HKCU` Run entry with
     `--hidden`, for this user even when the launcher runs elevated) is synced
     to the setting only for an installed copy (a build run from `target` would
@@ -1455,7 +1456,7 @@ TypeScript and Tailwind v4, in the system's WebView2.
     `found` (the version), `failed` (the message) or `busy` (a check, the
     restore, a download or an installation is under way, so nothing was
     started). Who asked decides what is said (`Trigger` and `notice`, pure
-    and tested). `Trigger::Tray` notifies: `latest` as info; `found` as info
+    and tested; the tray's texts are in `crate::update`, shared with Linux). `Trigger::Tray` notifies: `latest` as info; `found` as info
     `update.available` (ready to install from the tray or Settings, or where
     to get it for a copy the setup does not own); `failed` as an error
     `update.failed`. `Trigger::Page`, the `check_updates` command (async, on
@@ -1639,7 +1640,7 @@ code (`HostFailure` in `search.ts`), which is not fatal.
 | `drive_names` (command) | page to Rust | `{ paths }`. Returns a `DriveName { path, label, file_system }` for each path that is the root of a local drive Windows could read within 1 s for all of them; the others are left out. |
 | `copy_text` (command) | page to Rust | `{ value }`. Put the text on the clipboard; it does not hide the window. Resolves once copied; rejects with the reason (logged as `action.failed`). |
 | `open_settings_file` (command) | page to Rust | No payload. Hide the window and open `ui-settings.json` (the Updates page's link; the tray has the same item). It was `open_settings`, the footer's gear, before the settings view. |
-| `settings_open` (command) | page to Rust | No payload. Start a session: the file is read again and applied. Returns a `SettingsView`: `{ session, revision, settings, active_hotkey, desktop_hotkey, hotkey_error, refused, unsaved, errors, warnings, problem, installed, version }`. `settings` is what the page shows (the edits not yet in the file laid over what is in effect, with the active hotkey and the three window keys); `desktop_hotkey` what [a Linux desktop](compass-ui-linux.md#assigned-by-the-desktop) assigned, null everywhere else; `hotkey_error` the configured hotkey that cannot be registered and `refused` a `FieldNote` (`{ field, message }`, or null) for a recorded hotkey or window key that was refused or found taken by another program; `unsaved` the fields whose write failed; `errors` the `{ field, message }` (a `FieldNote`) of fields that could not be applied; `warnings` the same for fields applied with a problem; `problem` what is wrong with the file or its saving; `installed` whether autostart and automatic updates apply. Rejects only if the settings thread is unavailable. |
+| `settings_open` (command) | page to Rust | No payload. Start a session: the file is read again and applied. Returns a `SettingsView`: `{ session, revision, settings, active_hotkey, desktop_hotkey, hotkey_error, refused, unsaved, errors, warnings, problem, installed, tray, version }`. `settings` is what the page shows (the edits not yet in the file laid over what is in effect, with the active hotkey and the three window keys); `desktop_hotkey` what [a Linux desktop](compass-ui-linux.md#assigned-by-the-desktop) assigned, null everywhere else; `hotkey_error` the configured hotkey that cannot be registered and `refused` a `FieldNote` (`{ field, message }`, or null) for a recorded hotkey or window key that was refused or found taken by another program; `unsaved` the fields whose write failed; `errors` the `{ field, message }` (a `FieldNote`) of fields that could not be applied; `warnings` the same for fields applied with a problem; `problem` what is wrong with the file or its saving; `installed` whether autostart and automatic updates apply; `tray` whether the desktop shows Compass in a tray, always true on Windows. Rejects only if the settings thread is unavailable. |
 | `settings_edit` (command) | page to Rust | `{ session, edit }`, `edit` being `{ field, value }` for `theme` (`system`, `light`, `dark`), `limit` (clamped to 1 to 200), `autostart`, `seasonal`, `fuzzy`, `history` or `updates` (booleans), or `open_key`, `open_folder_key` or `copy_path_key` (the text of a recorded key, checked by `settings/keys.rs`; a refusal comes back as `refused`). Kept as pending, not yet written (the theme previews at once). Returns the `SettingsView`; rejects with `stale` when `session` is not the latest. |
 | `settings_commit` (command) | page to Rust | `{ session }`. Write and apply what is pending (leaving a page); returns the `SettingsView`, or rejects with `stale`. |
 | `settings_close` (command) | page to Rust | `{ session }`. The page left Settings' main page for the search, or was answered a session it no longer waits for. For the latest session it does what a hide does ([the editor](#rust-modules)); an older session's close changes nothing. |
