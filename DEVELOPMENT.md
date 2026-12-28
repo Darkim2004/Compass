@@ -1019,8 +1019,9 @@ target/debug/compass-ui --toggle    # shows the bar, or closes it; --quit ends i
 session bus of their own, with a home folder of their own, so it touches neither the desktop
 nor its settings: it searches, copies a path, opens a file and an app, toggles, closes,
 presses the hotkey as an X11 session has it and quits. A second start gets its hotkey from
-`scripts/launcher-test-portal.py`, which stands for the portal of a Wayland desktop. It needs
-`xvfb`, `openbox`, `xdotool`, `xclip` and `python3-gi`.
+`scripts/launcher-test-portal.py`, which stands for the portal of a Wayland desktop. A third
+checks at 160 % that the window fits the page, is centred and has hover styles. It needs
+`xvfb`, `openbox`, `xdotool`, `xclip`, `xrdb`, `python3-gi` and, on Debian and Ubuntu, `gir1.2-gtk-3.0`.
 
 What it cannot see needs a real session, by hand or on a VM: GNOME's hotkey, KDE's question
 about its own, which program is in front after opening, the look of the window, and dragging.

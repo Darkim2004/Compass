@@ -1,4 +1,5 @@
 use super::ui_thread;
+use super::window::is_plasma;
 use crate::windows_settings::{Destination, WindowsSetting, WindowsSettings};
 use gtk::gio::{prelude::*, AppInfo, AppInfoMonitor, DesktopAppInfo};
 use gtk::glib;
@@ -95,7 +96,7 @@ pub fn is_page(entry: &DesktopAppInfo) -> bool {
 
 // KDE's entries do not say that they are KDE's, and show in every desktop where it is installed.
 fn programs_of(desktop: &str) -> &'static [&'static str] {
-    if desktop.split(':').any(|name| name == "KDE") {
+    if is_plasma(desktop) {
         OF_KDE
     } else {
         OF_GNOME
