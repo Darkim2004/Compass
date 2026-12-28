@@ -178,13 +178,14 @@ fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     let area_height = f64::from(area.size.height) / scale;
     let expanded_height = layout::expanded_height(layout::fitted_rows(area_height));
     let alert_height = layout::alert_height(area_height);
+    let tallest = layout::placement_height(area_height);
     let (x, y) = layout::window_position(
         area.position.x,
         area.position.y,
         area.size.width,
         area.size.height,
         physical(WIDTH),
-        physical(layout::placement_height(area_height)),
+        physical(tallest),
         physical(MARGIN),
     );
     let height = {
@@ -194,10 +195,8 @@ fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
         geometry.alert_height = alert_height;
         geometry.height()
     };
-    window.set_position(PhysicalPosition::new(x, y))?;
-    platform::window::reserve(layout::placement_height(area_height));
-    // After the move, so the size follows the new monitor's scale.
-    platform::window::set_now(window, height, set_fixed_size)
+    let place = PhysicalPosition::new(x, y);
+    platform::window::settle(window, place, &area, tallest, height, set_fixed_size)
 }
 
 fn set_fixed_size(window: &WebviewWindow, height: f64) -> tauri::Result<()> {

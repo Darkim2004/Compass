@@ -677,7 +677,9 @@ and Quit is in the applications menu.
 takes itself on X11, does not: start it from the applications menu.
 
 **The background.** On KDE Plasma, while the desktop effect **Blur** (or Better Blur DX) is on, the
-bar is translucent and what is behind it is blurred. Everywhere else the bar is opaque.
+bar is translucent and what is behind it is blurred. Everywhere else the bar is opaque. The bar
+has a shadow where the desktop composites its windows, as GNOME and KDE Plasma do, and has X11 or
+XWayland.
 
 **Opening.** Enter opens a file with the application your desktop has for its type. Compass
 never runs a program found as a file, only the applications in your menu. Ctrl+Enter shows

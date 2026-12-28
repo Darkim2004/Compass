@@ -6,6 +6,8 @@ export const DURATION_MS = 150
 export const PAINT_MS = 100
 
 export interface Cut {
+  side: number
+  top: number
   visible: number
   layout: number
 }
@@ -36,7 +38,7 @@ export function surfaceDriver(port: Port): (next: Surface) => void {
   let visible: number | null = null
   let pending: number | null = null
 
-  return ({ tall, height: to, animate, serial }) => {
+  return ({ tall, side, top, height: to, animate, serial }) => {
     if (pending !== null) port.cancel(pending)
     pending = null
     if (!tall) {
@@ -53,14 +55,14 @@ export function surfaceDriver(port: Port): (next: Surface) => void {
     let start: number | null = null
     let sequence = 0
     visible = from
-    port.show({ visible: from, layout })
+    port.show({ side, top, visible: from, layout })
 
     const step = (now: number) => {
       start ??= now
       const t = from === to ? 1 : Math.min(1, (now - start) / DURATION_MS)
       const height = t < 1 ? from + (to - from) * ease(t) : to
       visible = height
-      port.show({ visible: height, layout: t < 1 ? layout : to })
+      port.show({ side, top, visible: height, layout: t < 1 ? layout : to })
       applied[0].at ??= now
       if (applied.at(-1)!.height !== height) applied.push({ at: now, height })
       let painted: number | null = null

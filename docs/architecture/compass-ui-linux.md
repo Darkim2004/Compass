@@ -243,7 +243,7 @@ Where there is no X11 at all the log says that the desktop decides both.
   style of the page is off. The launcher takes it out of its own environment before GTK
   starts, and gives it back to the programs it starts.
 - **Corners and edge** are drawn by the page (the class `own-corners` on the
-  root), and the window is transparent.
+  root), and the window is transparent. So is [the shadow](#the-shadow).
 - **The blur behind it**, where the desktop has one, is described [below](#the-blur-behind-the-bar).
 - The launcher takes no drops. WebKit would open a file dropped on the page, so
   the webview is not a destination at all.
@@ -273,6 +273,34 @@ fatal screen) and only what is drawn and takes clicks changes. The rest is trans
 - **Without a compositor**, where the rest of a taller window would not be transparent, and on a
   display that is not X11, the window has the height of the view and changes in one step. It
   switches when the compositor comes or goes, also while the bar is open.
+
+### The shadow
+
+No desktop draws one here (issue #306). Mutter gives none to an undecorated window with an
+alpha channel, and KWin's (`_KDE_NET_WM_SHADOW`) would go around the whole window, which is taller
+than the bar. So the page draws it (`html.tall::before` in `theme.css`), black in both themes, with
+the height of the visible part and in the same frame. CSS leaves out what is under the bar
+itself, which therefore stays as clear over a blur as it was.
+
+- **Its room** is a transparent margin of the window: 32 px of the page (`SHADOW` in
+  `surface.rs`), as far as the shadow reaches. The page is told where the bar begins (`side` and
+  `top` of `Surface`), and the input shape and the blur begin there too (`shown_part`), so the
+  shadow takes no clicks. Both are as wide as the page, which fills the width that the window
+  really has: after a change of scale KWin gives an open window another one than it asked for, until
+  the bar is opened again. There is a room only while the window stays at its tallest: without a
+  compositor the margin would not be transparent, and there is no shadow.
+- **It is cut to the work area** (`Room::around`). KWin and Mutter move a window that leaves the
+  area, and the bar with it: with a margin of 40 px, a bar 10 px from the top edge came out 30 px
+  too low on KWin and 62 on Mutter, below its panel. With the margin declared
+  (`_GTK_FRAME_EXTENTS`) both take only the bar for the window, but then the versions of KWin
+  disagree on the blur: 6.8.1 counts its region from the visible frame, as the source of 5.27 to
+  6.4 does, and the source of the 6.8 branch and of master counts from the window. So it is not
+  declared. A bar that does not fit the area has no shadow on that side.
+- **The place of the bar** is what is kept, not the window's, when the compositor comes or goes and
+  when the bar is back after an action that failed (`bar_place`, `put_bar_at`). At an opening the
+  window is moved with Tauri's `set_position`, which waits in a queue until the bar is shown
+  (`settle`): moved before that, a bar wider than openbox's work area opened at its edge.
+- A picture of the window alone has the margin in it.
 
 ### The blur behind the bar
 

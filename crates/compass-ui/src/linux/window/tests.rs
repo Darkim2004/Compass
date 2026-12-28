@@ -22,6 +22,25 @@ fn the_window_holds_the_zoomed_page() {
 }
 
 #[test]
+fn the_window_holds_the_room_for_the_shadow_in_whole_pixels() {
+    for (zoom, side, top, bottom) in [(1.0, 32, 20, 8), (1.25, 40, 40, 0), (1.6, 51, 37, 13)] {
+        let page = |pixels: i32| f64::from(pixels) / zoom;
+        let room = Room {
+            side: page(side),
+            top: page(top),
+            bottom: page(bottom),
+        };
+        let (width, height) = size_at(zoom, 432.0);
+        let size = (width + 2 * side, height + top + bottom);
+        assert_eq!(window_size_at(zoom, 432.0, room), size);
+        let (width, height) = size_at(zoom, 56.0);
+        let part = Rectangle::new(side, top, width, height);
+        assert_eq!(part_at(zoom, size.0, 56.0, room), part);
+        assert_eq!(part_at(zoom, 1, 56.0, room).width(), 0);
+    }
+}
+
+#[test]
 fn plasma_is_known_by_its_name_among_others() {
     assert!(is_plasma("KDE"));
     assert!(is_plasma("Fedora:KDE"));
