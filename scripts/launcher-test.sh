@@ -127,10 +127,13 @@ is_placed() {
   [ "${X:-} ${Y:-} ${WIDTH:-} ${HEIGHT:-}" = "$*" ]
 }
 
-# pixels X Y WIDTH HEIGHT: a checksum of a part of the screen.
-pixels() {
-  GDK_BACKEND=x11 python3 - "$@" <<'PYTHON'
-import hashlib
+# screen keep|compare X Y WIDTH HEIGHT: keeps a part of the screen, or compares it with what was kept.
+# Exit code 3 says that they differ. Some versions of WebKitGTK draw the same thing again with
+# differences of up to 3 of 255; a hover style is one of 18 or more.
+screen() {
+  GDK_BACKEND=x11 KEPT=$work/screen python3 - "$@" <<'PYTHON'
+import os
+import pathlib
 import sys
 
 import gi
@@ -138,13 +141,21 @@ import gi
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk
 
-part = Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), *map(int, sys.argv[1:]))
-print(hashlib.sha256(part.get_pixels()).hexdigest())
+kept = pathlib.Path(os.environ["KEPT"])
+now = Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), *map(int, sys.argv[2:])).get_pixels()
+if sys.argv[1] == "keep":
+    kept.write_bytes(now)
+elif any(abs(one - other) > 8 for one, other in zip(now, kept.read_bytes(), strict=True)):
+    sys.exit(3)
 PYTHON
 }
 
-looks() { [ "$(pixels "${@:2}")" = "$1" ]; }
-looks_different() { ! looks "$@"; }
+looks_the_same() { screen compare "$@"; }
+looks_different() {
+  local code=0
+  screen compare "$@" || code=$?
+  [ $code -eq 3 ]
+}
 
 mkdir -p "$HOME/files" "$HOME/.config/compass" "$HOME/.local/share/applications" "$work/run"
 chmod 700 "$work/run"
@@ -290,11 +301,11 @@ eventually "the results are not 1088x628, above the bottom margin" types_a_searc
 # The right end of Copy path, which has no tooltip to be taken for a hover style.
 button=(1130 636 40 40)
 sleep 0.5
-plain=$(pixels "${button[@]}")
+screen keep "${button[@]}"
 xdotool mousemove 1140 656
-eventually "Copy path does not change under the pointer" looks_different "$plain" "${button[@]}"
+eventually "Copy path does not change under the pointer" looks_different "${button[@]}"
 xdotool mousemove 5 5
-eventually "Copy path stays as it was under the pointer" looks "$plain" "${button[@]}"
+eventually "Copy path stays as it was under the pointer" looks_the_same "${button[@]}"
 xdotool key ctrl+a BackSpace
 eventually "the bar does not shrink to 1088x90 again" is_placed 96 60 1088 90
 "$build/compass-ui" --quit
