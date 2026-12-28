@@ -450,7 +450,9 @@ question for the password would open behind it, and comes back if nothing was in
 - PackageKit was tried and is not used: on Fedora 45 it failed without a reason, and on Ubuntu
   it installs an older version.
 
-**The new launcher.** The package's scripts restart the service. The launcher saves the settings as
+**The new launcher.** The package's scripts restart the service. One that does not start, as with
+a wrong `config.json`, does not fail the installation: it is stopped then, never the old one still
+running, and the new bar says that the search is unavailable. The launcher saves the settings as
 for a quit, gives its hotkey back to the X server, which would refuse it to the new one, and its
 name on D-Bus, and calls `Activate` on that name. The bus starts the new program from its service
 file, and the call has it open its bar. Only after the answer does the old one exit. If there is
@@ -476,7 +478,9 @@ as zombies of the new program.
 - An update replaces the launcher of the account that installs it. Those of other accounts that
   are signed in stay the old ones until they are quit.
 - Between the last check of the downloaded file and the installation, a program of the same
-  account could replace the file. Such a program could as well show a question of its own.
+  account could replace the file. Such a program could as well ask the same question itself, with
+  the same `pkexec` and a file of its own. Handing over the checked bytes is no way out: `apt-get`
+  takes only a path that ends in `.deb`.
 - A sign-out in the seconds in which the package manager works can interrupt it. `apt` then says
   what to run.
 - On a system whose `/usr` is an image, such as Fedora Silverblue, the installation fails with
