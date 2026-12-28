@@ -483,8 +483,8 @@ as zombies of the new program.
   takes only a path that ends in `.deb`.
 - A sign-out in the seconds in which the package manager works can interrupt it. `apt` then says
   what to run.
-- On a system whose `/usr` is an image, such as Fedora Silverblue, the installation fails with
-  the package manager's reason.
+- On a system whose `/usr` is an image, such as Fedora Silverblue, the installation should fail
+  with the package manager's reason. This was not tried.
 - When the portal ends or crashes, the hotkey it gave does nothing until Compass is
   quit and started again, or the user signs in again; Settings still show the keys.
 - Hyprland takes the keys from its own configuration and does not tell them, so
