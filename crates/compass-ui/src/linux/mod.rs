@@ -5,6 +5,7 @@ mod bell;
 mod desktop_files;
 pub mod drag;
 pub mod drive_names;
+mod environment;
 mod focus;
 pub mod folders;
 mod gnome;
@@ -32,6 +33,7 @@ pub struct Entry {
 
 // The bar is shown by the command that started this copy, once the page can draw it.
 pub fn enter() -> Option<Entry> {
+    environment::prepare();
     // A native Wayland window can neither choose its place nor stay above the others.
     gtk::gdk::set_allowed_backends("x11,*");
     match instance::claim(std::env::args().skip(1)) {

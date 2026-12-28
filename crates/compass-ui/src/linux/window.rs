@@ -1,4 +1,5 @@
-use super::{drag, focus, scope, ui_thread};
+use super::{drag, environment, focus, scope, ui_thread};
+use crate::layout::WIDTH;
 use crate::shell::{self, Showing};
 use gdkx11::X11Window;
 use gtk::gdk::keys::Key;
@@ -11,7 +12,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::utils::config::WindowConfig;
-use tauri::{AppHandle, Emitter, Manager, Monitor, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalRect, PhysicalSize,
+    WebviewWindow,
+};
 
 const NOW_UNKNOWN: u32 = 0;
 
@@ -20,6 +24,8 @@ const NOW_UNKNOWN: u32 = 0;
 const CLOSING: Duration = Duration::from_millis(50);
 
 const FOCUS_CHECK: Duration = Duration::from_millis(100);
+
+const UNSCALED_DPI: f64 = 96.0;
 
 thread_local! {
     static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
@@ -45,6 +51,8 @@ static FOCUSED: AtomicBool = AtomicBool::new(false);
 pub fn create(app: &AppHandle, mut config: WindowConfig) -> tauri::Result<WebviewWindow> {
     // GTK never gives the keyboard to a window that was made not to take it.
     config.focus = true;
+    // Tauri lets the edges of a resizable window without a frame be dragged.
+    config.resizable = false;
     let window = tauri::WebviewWindowBuilder::from_config(app, &config)?
         .disable_drag_drop_handler()
         .build()?;
@@ -120,6 +128,60 @@ pub fn monitor(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<Option<
     match app.monitor_from_point(cursor.x, cursor.y)? {
         Some(monitor) => Ok(Some(monitor)),
         None => window.primary_monitor(),
+    }
+}
+
+pub fn work_area(monitor: &Monitor) -> PhysicalRect<i32, u32> {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if is_wayland_session() && is_plasma(&desktop) {
+        let whole = PhysicalRect {
+            position: *monitor.position(),
+            size: *monitor.size(),
+        };
+        return as_wide_as(whole, *monitor.work_area());
+    }
+    *monitor.work_area()
+}
+
+// After a change of scale KWin goes on telling X11 programs a work area measured with the old one.
+// Its width would put the bar off centre; its height still keeps the rows clear of the panels.
+fn as_wide_as(
+    monitor: PhysicalRect<i32, u32>,
+    area: PhysicalRect<i32, u32>,
+) -> PhysicalRect<i32, u32> {
+    let bottom =
+        |rect: &PhysicalRect<i32, u32>| rect.position.y.saturating_add_unsigned(rect.size.height);
+    let top = area.position.y.max(monitor.position.y);
+    let height = bottom(&area).min(bottom(&monitor)).saturating_sub(top);
+    match u32::try_from(height) {
+        Ok(height) if height > 0 => PhysicalRect {
+            position: PhysicalPosition::new(monitor.position.x, top),
+            size: PhysicalSize::new(monitor.size.width, height),
+        },
+        _ => monitor,
+    }
+}
+
+pub fn is_plasma(desktop: &str) -> bool {
+    desktop.split(':').any(|name| name == "KDE")
+}
+
+pub fn scale(monitor: &Monitor) -> f64 {
+    monitor.scale_factor() * page_zoom()
+}
+
+// WebKit zooms the page by the DPI of the text, which is how a desktop has X11 programs scale
+// themselves by a fraction. GTK's own scale is whole, and is not in it.
+fn page_zoom() -> f64 {
+    gtk::gdk::Screen::default().map_or(1.0, |screen| zoom_at(screen.resolution()))
+}
+
+// GDK says -1 when it knows none.
+fn zoom_at(dpi: f64) -> f64 {
+    if dpi > 0.0 {
+        dpi / UNSCALED_DPI
+    } else {
+        1.0
     }
 }
 
@@ -277,6 +339,7 @@ pub fn launch_context() -> Option<gtk::gdk::AppLaunchContext> {
     });
     context.set_timestamp(now);
     scope::give_to_launched(&context);
+    environment::give_to_launched(&context);
     Some(context)
 }
 
@@ -297,17 +360,35 @@ pub fn left_foreground(window: &WebviewWindow) -> bool {
 }
 
 pub fn set_height(
-    window: &WebviewWindow,
+    _window: &WebviewWindow,
     height: f64,
-    set_fixed_size: SetFixedSize,
+    _set_fixed_size: SetFixedSize,
 ) -> tauri::Result<()> {
-    set_fixed_size(window, height)
+    set_size(height);
+    Ok(())
 }
 
 pub fn set_now(
-    window: &WebviewWindow,
+    _window: &WebviewWindow,
     height: f64,
-    set_fixed_size: SetFixedSize,
+    _set_fixed_size: SetFixedSize,
 ) -> tauri::Result<()> {
-    set_fixed_size(window, height)
+    set_size(height);
+    Ok(())
 }
+
+// A window that cannot be resized takes the size it requests.
+fn set_size(height: f64) {
+    if let Some(Bar { window, .. }) = bar() {
+        let (width, height) = size_at(page_zoom(), height);
+        window.set_size_request(width, height);
+    }
+}
+
+fn size_at(zoom: f64, height: f64) -> (i32, i32) {
+    let zoomed = |length: f64| (length * zoom).ceil() as i32;
+    (zoomed(WIDTH), zoomed(height))
+}
+
+#[cfg(test)]
+mod tests;

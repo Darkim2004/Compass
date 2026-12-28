@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: scripts/launcher-test.sh [folder with compass-service and compass-ui], target/debug by default.
 # compass-ui is built with the features launcher and custom-protocol, after the page. It runs in an
-# X server and on a session bus of its own: needs xvfb, openbox, xdotool, xclip, dbus and python3-gi.
+# X server and on a session bus of its own: needs xvfb, openbox, xdotool, xclip, xrdb, dbus, python3-gi
+# and the typelib of GDK 3 (gir1.2-gtk-3.0 on Debian and Ubuntu).
 set -euo pipefail
 
 if [ -z "${LAUNCHER_TEST_INSIDE:-}" ]; then
@@ -16,12 +17,15 @@ started=()
 
 export HOME=$work/home COMPASS_SOCKET=$work/compass.sock XDG_RUNTIME_DIR=$work/run
 unset COMPASS_DATA_DIR COMPASS_ROOTS COMPASS_EXCLUSIONS XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
-unset WAYLAND_DISPLAY XDG_CURRENT_DESKTOP KDE_SESSION_VERSION
+unset WAYLAND_DISPLAY XDG_CURRENT_DESKTOP KDE_SESSION_VERSION GDK_CORE_DEVICE_EVENTS GDK_SCALE GDK_DPI_SCALE
 plan="$HOME/files/holiday plan.txt"
 log=$HOME/.local/share/compass/logs/compass-ui.log
 
 finish() {
   local code=$?
+  if [ $code -ne 0 ]; then
+    xdotool search --onlyvisible --name '^Compass$' getwindowgeometry --shell %@ >&2 || true
+  fi
   for pid in "${started[@]}"; do
     kill -9 "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -115,6 +119,32 @@ is_refused() {
   xdotool key ctrl+a BackSpace
   return 1
 }
+
+# is_placed X Y WIDTH HEIGHT: where the bar is on the screen, in pixels.
+is_placed() {
+  local WINDOW X Y WIDTH HEIGHT SCREEN
+  eval "$(xdotool search --onlyvisible --name '^Compass$' getwindowgeometry --shell %1 2>/dev/null)"
+  [ "${X:-} ${Y:-} ${WIDTH:-} ${HEIGHT:-}" = "$*" ]
+}
+
+# pixels X Y WIDTH HEIGHT: a checksum of a part of the screen.
+pixels() {
+  GDK_BACKEND=x11 python3 - "$@" <<'PYTHON'
+import hashlib
+import sys
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk
+
+part = Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), *map(int, sys.argv[1:]))
+print(hashlib.sha256(part.get_pixels()).hexdigest())
+PYTHON
+}
+
+looks() { [ "$(pixels "${@:2}")" = "$1" ]; }
+looks_different() { ! looks "$@"; }
 
 mkdir -p "$HOME/files" "$HOME/.config/compass" "$HOME/.local/share/applications" "$work/run"
 chmod 700 "$work/run"
@@ -230,6 +260,43 @@ sleep 0.5
 kill -USR1 "$portal"
 eventually "the desktop's hotkey does not close the bar" is_hidden
 cmp "$settings" "$work/settings.json" || fail "the settings file is changed by a hotkey that is the desktop's"
+"$build/compass-ui" --quit
+eventually "the launcher still runs" has_ended
+wait "$launcher" || fail "the launcher ended with exit code $?"
+
+echo "Fit the page on Plasma at 160 %, in a work area narrower than the screen"
+echo 'Xft.dpi: 153.6' | xrdb -nocpp -merge
+mkdir -p "$HOME/.config/openbox"
+cat >"$HOME/.config/openbox/rc.xml" <<'EOF'
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <margins><top>0</top><bottom>100</bottom><left>0</left><right>280</right></margins>
+</openbox_config>
+EOF
+openbox --reconfigure
+echo '{"currency": false, "updates": false, "seasonal": false}' >"$settings"
+xdotool mousemove 5 5
+WAYLAND_DISPLAY=none XDG_CURRENT_DESKTOP=KDE GDK_CORE_DEVICE_EVENTS=1 "$build/compass-ui" >"$work/launcher-plasma.txt" 2>&1 &
+launcher=$!
+started+=("$launcher")
+eventually "the bar is not 1088x90 in the middle of the screen" is_placed 96 60 1088 90
+types_a_search() {
+  xdotool type "holiday"
+  sleep 0.5
+  is_placed 96 60 1088 628 && return
+  xdotool key ctrl+a BackSpace
+  return 1
+}
+eventually "the results are not 1088x628, above the bottom margin" types_a_search
+# The right end of Copy path, which has no tooltip to be taken for a hover style.
+button=(1130 636 40 40)
+sleep 0.5
+plain=$(pixels "${button[@]}")
+xdotool mousemove 1140 656
+eventually "Copy path does not change under the pointer" looks_different "$plain" "${button[@]}"
+xdotool mousemove 5 5
+eventually "Copy path stays as it was under the pointer" looks "$plain" "${button[@]}"
+xdotool key ctrl+a BackSpace
+eventually "the bar does not shrink to 1088x90 again" is_placed 96 60 1088 90
 "$build/compass-ui" --quit
 eventually "the launcher still runs" has_ended
 wait "$launcher" || fail "the launcher ended with exit code $?"

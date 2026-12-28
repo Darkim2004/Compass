@@ -171,8 +171,8 @@ fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     let Some(monitor) = platform::window::monitor(app, window)? else {
         return Ok(());
     };
-    let area = monitor.work_area();
-    let scale = monitor.scale_factor();
+    let area = platform::window::work_area(&monitor);
+    let scale = platform::window::scale(&monitor);
     let physical = |logical: f64| (logical * scale).round() as u32;
     let area_height = f64::from(area.size.height) / scale;
     let expanded_height = layout::expanded_height(layout::fitted_rows(area_height));

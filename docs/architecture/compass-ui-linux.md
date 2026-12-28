@@ -188,6 +188,23 @@ Where there is no X11 at all the log says that the desktop decides both.
 - **The monitor** is the one under the pointer. On Wayland an X11 program knows
   where the pointer is only while it is over an X11 window, so with several
   monitors the primary one is used there.
+- **Its size** is the page's, times the zoom that WebKitGTK gives the page
+  (`page_zoom`): the DPI of the text, as GDK knows it, over 96. That is how Plasma
+  has X11 programs scale themselves by a fraction, and how larger text is asked for
+  elsewhere. GTK's own scale is whole and does not include it, so without the zoom the page
+  was cut off at 160 %. It is read again at each show and each change of view.
+- **It cannot be resized** (`config.resizable`), unlike on Windows: Tauri lets the edges
+  of a resizable window without a frame be dragged. Such a window takes the size it
+  requests, so its height is changed with `set_size_request`.
+- **The work area** is what the bar is placed in. On Plasma's Wayland session only its
+  height counts, and the width is the monitor's (`as_wide_as`). After a change of scale
+  KWin 6.8 leaves in `_NET_WORKAREA` the new area measured with the old scale (2240x1358
+  on a screen of 2560x1600, from 140 % to 160 %), which cannot be told from the area
+  beside a panel: the bar was off centre.
+- **Hovering** (`environment.rs`). Plasma on Fedora sets `GDK_CORE_DEVICE_EVENTS`, with
+  which GDK knows of no pointer: WebKitGTK then answers no to `(hover: hover)`, and every hover
+  style of the page is off. The launcher takes it out of its own environment before GTK
+  starts, and gives it back to the programs it starts.
 - **Corners and edge** are drawn by the page (the class `own-corners` on the
   root), and the window is transparent.
 - The launcher takes no drops. WebKit would open a file dropped on the page, so
@@ -358,6 +375,9 @@ its own.
   GLib asks on GTK's thread: a portal that hangs holds the window.
 - A scope is best effort: a program that ends or a launcher that quits in the
   same moment may miss it.
+- On Plasma's Wayland session a panel at the side does not move the bar's centre. After a
+  change of scale the bar may be a little higher or lower than it should, until KWin tells
+  the work area again.
 - At a fractional scale GNOME may draw an XWayland window slightly blurred.
 - The shortcut stays in GNOME's settings when Compass is removed, since a
   package does not reach the users' settings; it then does nothing.
