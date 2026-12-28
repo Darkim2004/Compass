@@ -186,8 +186,12 @@ Where there is no X11 at all the log says that the desktop decides both.
   bar has the focus back or has lost it. The hotkey, which closes the bar only
   while it is in use, asks the server too. On Wayland a held key takes nothing away.
 - **The monitor** is the one under the pointer. On Wayland an X11 program knows
-  where the pointer is only while it is over an X11 window, so with several
-  monitors the primary one is used there.
+  where the pointer is only while it is over an X11 window, so with several monitors
+  KWin is asked instead (`kwin.rs`, `activeOutputName` on the session bus): it names the
+  one where the pointer last moved, the screen was touched or a window was activated (Plasma 5
+  has a setting for it). GDK gives the X server's monitors the same names. KWin is asked at
+  each show, on a thread of its own that GTK's waits for, 100 ms at most. Without KWin, an
+  answer or a monitor of that name it is the primary one.
 - **Its size** is the page's, times the zoom that WebKitGTK gives the page
   (`page_zoom`): the DPI of the text, as GDK knows it, over 96. That is how Plasma
   has X11 programs scale themselves by a fraction, and how larger text is asked for
@@ -395,7 +399,8 @@ its own.
   programs to KDE, which then asks twice.
 - A native Wayland desktop without XWayland decides where the bar opens and
   whether it gets the keyboard.
-- With several monitors on Wayland the bar opens on the primary one.
+- With several monitors on Wayland the bar opens on the primary one, except on KDE Plasma: no
+  other desktop is asked which one is in use (issue #291).
 - A custom shortcut added in GNOME's settings in the very moment Compass adds or
   removes its own can be lost: GNOME keeps them in one list, with no lock.
 - A shortcut removed in GNOME's settings comes back at the next start if the

@@ -1,4 +1,4 @@
-use super::{blur, drag, environment, focus, scope, ui_thread};
+use super::{blur, drag, environment, focus, kwin, scope, ui_thread};
 use crate::layout::WIDTH;
 use crate::shell::{self, Showing};
 use gdkx11::X11Window;
@@ -123,9 +123,16 @@ fn character_of(bar: &ApplicationWindow, key: &EventKey) -> Option<String> {
 
 // On Wayland the pointer is known only while it is over an X11 window.
 pub fn monitor(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<Option<Monitor>> {
-    if is_wayland_session() && window.available_monitors()?.len() > 1 {
-        if let Some(primary) = window.primary_monitor()? {
-            return Ok(Some(primary));
+    if is_wayland_session() {
+        let mut monitors = window.available_monitors()?;
+        if monitors.len() > 1 {
+            let names = monitors.iter().map(|monitor| monitor.name());
+            if let Some(index) = position_of(kwin::active_output().as_ref(), names) {
+                return Ok(Some(monitors.swap_remove(index)));
+            }
+            if let Some(primary) = window.primary_monitor()? {
+                return Ok(Some(primary));
+            }
         }
     }
     let cursor = app.cursor_position()?;
@@ -133,6 +140,14 @@ pub fn monitor(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<Option<
         Some(monitor) => Ok(Some(monitor)),
         None => window.primary_monitor(),
     }
+}
+
+fn position_of<'a>(
+    active: Option<&String>,
+    mut names: impl Iterator<Item = Option<&'a String>>,
+) -> Option<usize> {
+    let active = active?;
+    names.position(|name| name == Some(active))
 }
 
 pub fn work_area(monitor: &Monitor) -> PhysicalRect<i32, u32> {

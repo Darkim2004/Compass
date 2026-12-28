@@ -686,7 +686,8 @@ in `~/.local/share/compass`.
 
 **Known limits:**
 
-- On Wayland with several monitors the bar opens on the primary one.
+- On Wayland with several monitors the bar opens on the one in use only on KDE Plasma. On other
+  desktops it opens on the primary one.
 - On GNOME with Wayland, Escape does not cancel a drag: let go over the bar or the top
   panel instead. A drag there always copies, also with Shift.
 - Quit Compass before you remove the package, or it stays until you sign out. On GNOME its

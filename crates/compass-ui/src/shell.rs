@@ -36,10 +36,8 @@ pub(crate) use hotkey::on_desktop_hotkey;
 pub(crate) use hotkey::parse_shortcut;
 #[cfg(windows)]
 pub(crate) use preferences::open_settings;
-#[cfg(windows)]
-pub(crate) use window::log_once;
 pub(crate) use window::show;
-pub(crate) use window::{hide_now, Showing};
+pub(crate) use window::{hide_now, log_once, Showing};
 
 fn change_look(app: &AppHandle, change: impl FnOnce(&mut Look, NaiveDate) -> Option<Appearance>) {
     let Some(look) = app.try_state::<Mutex<Look>>() else {

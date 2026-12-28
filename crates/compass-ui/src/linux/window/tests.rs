@@ -29,6 +29,33 @@ fn plasma_is_known_by_its_name_among_others() {
     assert!(!is_plasma(""));
 }
 
+fn position_among(active: Option<&str>, names: &[Option<&str>]) -> Option<usize> {
+    let names: Vec<_> = names.iter().map(|name| name.map(String::from)).collect();
+    position_of(
+        active.map(String::from).as_ref(),
+        names.iter().map(Option::as_ref),
+    )
+}
+
+#[test]
+fn the_active_monitor_is_found_by_its_name() {
+    let monitors = [Some("eDP-1"), Some("HDMI-A-1")];
+    assert_eq!(position_among(Some("eDP-1"), &monitors), Some(0));
+    assert_eq!(position_among(Some("HDMI-A-1"), &monitors), Some(1));
+    assert_eq!(
+        position_among(Some("HDMI-A-1"), &[None, Some("HDMI-A-1")]),
+        Some(1)
+    );
+}
+
+#[test]
+fn a_monitor_that_is_not_there_or_not_told_is_not_found() {
+    let monitors = [Some("eDP-1"), None];
+    assert_eq!(position_among(Some("HDMI-A-1"), &monitors), None);
+    assert_eq!(position_among(Some(""), &monitors), None);
+    assert_eq!(position_among(None, &monitors), None);
+}
+
 type Rect = (i32, i32, u32, u32);
 
 fn area_on(monitor: Rect, area: Rect) -> Rect {
