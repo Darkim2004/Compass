@@ -27,6 +27,8 @@ export type Appearance = { seq: number, theme: ForcedTheme | null, backdrop: boo
 
 export type WindowView = "bar" | "results" | "settings" | "alert";
 
+export type Surface = { tall: boolean, height: number, animate: boolean, serial: number, };
+
 export type Theme = "system" | "light" | "dark";
 
 export type Settings = { hotkey: string, theme: Theme, seasonal: boolean, limit: number, autostart: boolean, fuzzy: boolean, multi_word: boolean, currency: boolean, windows_settings: boolean, history: boolean, updates: boolean, open_key: string, open_folder_key: string, copy_path_key: string, };

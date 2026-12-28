@@ -554,3 +554,5 @@ window in, 150 ms, natively in `fade.rs`, and a hide keeps Windows' own
 fade-out, except during that fade-in, where it is instant; user decisions
 2026-12-09, issue #145; check it with
 `ui/scripts/window/opening.mjs`), and reduced motion keeps only fades.
+On Linux the height moves the same way where there is a compositor, by
+[other means](compass-ui-linux.md#the-height) (issue #305).

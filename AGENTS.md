@@ -291,6 +291,8 @@ one, and the results stay exact.
   neither read nor written. The bar closes before a program is started, and each gets a systemd
   scope of its own. Files go to applications, never run. No tray, and it never installs an update.
   The bar is translucent only while KWin says that it blurs behind it (`blur.rs`).
+  Over a compositor the window stays [at its tallest](docs/architecture/compass-ui-linux.md#the-height):
+  the blur and the clicks grow only with what the page reports as painted.
 - What only the launcher knows: [initials](docs/architecture/decisions.md#initials), [opened items](docs/architecture/decisions.md#opened-items)
   and [Windows settings](docs/architecture/decisions.md#windows-settings). Their weights and lifts live in its
   merge, never in the service's score, and the service, the index and the CLI do not know

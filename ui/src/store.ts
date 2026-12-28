@@ -1,4 +1,6 @@
 import * as api from './api'
+import { surfaceDriver } from './surface'
+import { surfacePort } from './surfacePage'
 import { holdSuper, keepTyped } from './platform'
 import {
   initialState,
@@ -357,6 +359,13 @@ function syncSettle(): void {
 
 export function connect(onAppearance: (appearance: api.Appearance) => void): () => void {
   let appliedLook = -1
+  let appliedSurface = -1
+  const drive = surfaceDriver(surfacePort(api.surfacePainted))
+  const applySurface = (surface: api.Surface) => {
+    if (surface.serial <= appliedSurface) return
+    appliedSurface = surface.serial
+    drive(surface)
+  }
   const applyNewer = (appearance: api.Appearance) => {
     if (appearance.seq <= appliedLook) return
     appliedLook = appearance.seq
@@ -378,6 +387,7 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
     keys: (snapshot) => dispatchSettings({ type: 'keys', snapshot }),
     superKey: holdSuper,
     typed: keepTyped,
+    surface: applySurface,
   })
   // Asked once every listener is in place, so nothing published meanwhile is lost.
   void ready.then(() => {
@@ -387,6 +397,7 @@ export function connect(onAppearance: (appearance: api.Appearance) => void): () 
       .then((snapshot) => dispatchSettings({ type: 'keys', snapshot }))
       .catch(api.warnOnce)
     api.appearance().then(applyNewer).catch(api.warnOnce)
+    api.surface().then(applySurface).catch(api.warnOnce)
     // A launcher started hidden gets no event to say so.
     api
       .windowVisible()

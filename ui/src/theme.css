@@ -246,6 +246,20 @@ html.own-corners body {
   --surface-tint: color-mix(in srgb, var(--surface-solid) 80%, transparent);
 }
 
+/* A window that stays taller than what it shows: see surface.ts. */
+html.tall #root {
+  height: var(--layout);
+}
+
+html.tall body,
+html.tall body::after {
+  height: var(--visible);
+}
+
+html.tall body::after {
+  bottom: auto;
+}
+
 html.own-corners body::after {
   content: '';
   position: fixed;

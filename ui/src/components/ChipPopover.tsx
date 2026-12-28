@@ -113,7 +113,7 @@ export function ChipPopover({
       onKeyDown={onKeyDown}
       onBlur={onBlur}
       style={{ left, transformOrigin: `${originX}px 0` }}
-      className={`${leaving ? 'popover-out' : 'popover-in'} squircle popover-scroll absolute top-[46px] z-10 max-h-[calc(100vh-54px)] w-max max-w-[400px] min-w-44 overflow-y-auto border border-edge bg-(--surface-solid) p-1 shadow-lg [--r:10px]`}
+      className={`${leaving ? 'popover-out' : 'popover-in'} squircle popover-scroll absolute top-[46px] z-10 max-h-[calc(var(--visible,100vh)-54px)] w-max max-w-[400px] min-w-44 overflow-y-auto border border-edge bg-(--surface-solid) p-1 shadow-lg [--r:10px]`}
     >
       <ul className="flex flex-col">
         {items.map(({ chip, index }) => {

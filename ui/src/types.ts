@@ -23,6 +23,7 @@ export type {
   Settings,
   SettingsView,
   Severity,
+  Surface,
   Theme,
   UpdateSnapshot,
   UpdateStatus,

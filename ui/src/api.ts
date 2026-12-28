@@ -14,12 +14,13 @@ import type {
   SearchReply,
   ServiceProbe,
   SettingsView,
+  Surface,
   UpdateSnapshot,
   WindowKeys,
   WindowView,
 } from './types'
 
-export type { Appearance, Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe } from './types'
+export type { Appearance, Entry, ParseView, ReplyStatus, SearchReply, ServiceProbe, Surface } from './types'
 
 let warned = false
 export function warnOnce(error: unknown): void {
@@ -78,6 +79,14 @@ export function probe(seq: number): Promise<void> {
 
 export function setView(view: WindowView): void {
   send('set_view', { view })
+}
+
+export function surface(): Promise<Surface> {
+  return call<Surface>('surface')
+}
+
+export function surfacePainted(serial: number, sequence: number, height: number): void {
+  send('surface_painted', { serial, sequence, height })
 }
 
 export function indexStatus(): Promise<IndexStatus> {
@@ -192,6 +201,7 @@ export interface Handlers {
   keys: (snapshot: WindowKeys) => void
   superKey: (held: boolean) => void
   typed: (character: string | null) => void
+  surface: (surface: Surface) => void
 }
 
 interface Listening {
@@ -244,6 +254,7 @@ export function subscribe(handlers: Handlers): Subscription {
     on<WindowKeys>('compass://keys', handlers.keys),
     on<boolean>('compass://super', handlers.superKey),
     on<string | null>('compass://types', handlers.typed),
+    on<Surface>('compass://surface', handlers.surface),
   ]
   return {
     detach: () => listening.forEach(({ off }) => off()),

@@ -2,7 +2,7 @@ use super::change_look;
 use super::hotkey::HotkeyGate;
 use super::preferences::SettingsWorker;
 use crate::catalog::CatalogHandle;
-use crate::layout::{self, WindowView, BAR_HEIGHT, MARGIN, WIDTH};
+use crate::layout::{self, Surface, WindowView, BAR_HEIGHT, MARGIN, WIDTH};
 use crate::platform::{self, drag};
 use compass_log::Recurring;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -86,6 +86,7 @@ pub(crate) fn show(app: &AppHandle) {
         catalog.refresh_if_stale();
     }
     platform::window::present(app, &window);
+    platform::window::presented();
     change_look(app, |look, today| look.refresh(today));
     let _ = window.emit("compass://shown", ());
     if let Some(worker) = app.try_state::<SettingsWorker>() {
@@ -194,6 +195,7 @@ fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
         geometry.height()
     };
     window.set_position(PhysicalPosition::new(x, y))?;
+    platform::window::reserve(layout::placement_height(area_height));
     // After the move, so the size follows the new monitor's scale.
     platform::window::set_now(window, height, set_fixed_size)
 }
@@ -223,6 +225,16 @@ pub(super) fn set_view(
         geometry.height()
     };
     platform::window::set_height(&window, height, set_fixed_size).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(super) fn surface() -> Surface {
+    platform::window::surface()
+}
+
+#[tauri::command]
+pub(super) fn surface_painted(serial: u32, sequence: u32, height: f64) {
+    platform::window::surface_painted(serial, sequence, height);
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use crate::answer::Answer;
 use crate::appearance::Appearance;
 use crate::index_status::{DriveName, IndexStatus, Volume};
-use crate::layout::WindowView;
+use crate::layout::{Surface, WindowView};
 use crate::query_syntax::{FlagView, View};
 use crate::search::{Row, SearchReply, ServiceReply, SettingRow};
 use crate::season::Season;
@@ -39,6 +39,7 @@ pub fn render() -> String {
         Season::decl(&config),
         Appearance::decl(&config),
         WindowView::decl(&config),
+        Surface::decl(&config),
         Theme::decl(&config),
         Settings::decl(&config),
         Field::decl(&config),

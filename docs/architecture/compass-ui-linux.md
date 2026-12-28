@@ -200,6 +200,8 @@ Where there is no X11 at all the log says that the desktop decides both.
 - **It cannot be resized** (`config.resizable`), unlike on Windows: Tauri lets the edges
   of a resizable window without a frame be dragged. Such a window takes the size it
   requests, so its height is changed with `set_size_request`.
+- **Its height** does not follow the view where there is a compositor: see
+  [below](#the-height).
 - **The work area** is what the bar is placed in. On Plasma's Wayland session only its
   height counts, and the width is the monitor's (`as_wide_as`). After a change of scale
   KWin 6.8 leaves in `_NET_WORKAREA` the new area measured with the old scale (2240x1358
@@ -214,6 +216,32 @@ Where there is no X11 at all the log says that the desktop decides both.
 - **The blur behind it**, where the desktop has one, is described [below](#the-blur-behind-the-bar).
 - The launcher takes no drops. WebKit would open a file dropped on the page, so
   the webview is not a destination at all.
+
+### The height
+
+Growing an X window showed a part that nothing had drawn yet: black, or the blur without the
+tint, and no motion (issue #305). In an X11 session and through XWayland, while the screen is
+composited, the window therefore stays at its tallest (`placement_height`: the results or the
+fatal screen) and only what is drawn and takes clicks changes. The rest is transparent.
+
+- **The page** draws the visible part (`surface.ts`, `html.tall` in `theme.css`): it lays the
+  content out once, at the taller of the two heights, and moves the edge in 150 ms with the
+  curve of Windows' window, on animation frames; CSS could not tell Rust where the edge is.
+  With reduced motion it takes one step.
+- **Clicks** go through below it: the input shape (`cut_window`) is the visible part, never less
+  than the bar. XWayland hands it to the compositor as the surface's input region, and window
+  managers that frame the window copy it (openbox does). A bounding shape would not do: X keeps
+  no pixels outside one, so growing it shows a part that is not drawn.
+- **The blur and the input shape grow only with what the page has painted** (`surface.rs`): the
+  page reports a height `PAINT_MS`, 100 ms, after it applied it (`surface_painted`), and a
+  shrink is applied by Rust at once. Every change has a serial, so that a late report is dropped.
+  A page that hangs leaves the blur too small, never where nothing is drawn. While something
+  shrinks or grows its newest part is therefore tinted and not blurred.
+- Nothing tells when a frame of the page reaches the screen. Counting two animation frames was not
+  enough: KWin's blur came out up to 40 ms before the page.
+- **Without a compositor**, where the rest of a taller window would not be transparent, and on a
+  display that is not X11, the window has the height of the view and changes in one step. It
+  switches when the compositor comes or goes, also while the bar is open.
 
 ### The blur behind the bar
 
@@ -231,11 +259,12 @@ window can ask for, in an X11 session and through XWayland: the window property
   (`KWindowEffects`) has it. The desktop's name is not looked at. The answer goes to the page with
   `compass://appearance`, also while the bar is open: the effect can be switched off with a
   shortcut. When the X server cannot be asked the bar stays opaque, and the log says why.
-- **The region** is the window without its round corners, in the X server's pixels: the
+- **The region** is the visible part without its round corners, in the X server's pixels: the
   page's 10 px (`CORNER_RADIUS`, the same number in `theme.css`) times its zoom and GTK's
-  scale. It is set again whenever the size, the scale or the DPI changes, before the new
-  size is painted; KWin clips it to the window. It is set also where nothing reads it, and
-  an effect that is switched on later finds it.
+  scale. It is set again whenever the size, the scale or the DPI changes and with each height
+  the page reports; KWin clips it to the window. While nothing has been painted the property
+  is removed, since KWin takes an empty region for the whole window. It is set also where
+  nothing reads it, and an effect that is switched on later finds it.
 - **Its rectangles lie one inside the other**, one for each row of pixels of the corners. KWin
   divides them by XWayland's scale, and up to 6.6 rounds each to whole units, as Better Blur DX
   does for such a KWin: strips side by side would leave gaps.
@@ -418,8 +447,11 @@ its own.
 - At a fractional scale GNOME may draw an XWayland window slightly blurred.
 - The bar is opaque on every desktop but KDE's: no other compositor is known to blur behind an
   XWayland window. One that blurs by its own rules, as picom can, does not say so.
-- When the bar grows while the computer is very busy, the new part may show the blur without
-  the tint until the page has painted it. It was seen once under load, and not in 20 more tries.
+- While every core is busy, a growing window may for a frame show the blur without the tint: the
+  page's pixels were later than the 100 ms. It was seen once in two runs of twelve changes under
+  that load, and not in three runs without it (KWin 6.8.4, headless, debug build).
+- Without a compositor the height changes in one step.
+- The taller window was tried with openbox and KWin, not with GNOME's Mutter.
 - The shortcut stays in GNOME's settings when Compass is removed, since a
   package does not reach the users' settings; it then does nothing.
 - The time from the hotkey to the painted bar was 39 ms (median of 15, 42 at

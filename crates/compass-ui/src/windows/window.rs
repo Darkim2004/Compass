@@ -1,4 +1,5 @@
 use super::{drag, fade, resize};
+use crate::layout::Surface;
 use crate::shell::log_once;
 use compass_log::Recurring;
 use std::sync::Mutex;
@@ -12,6 +13,22 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use windows::core::Interface;
 
 pub use super::resize::{set_height, set_now};
+
+// Only Linux keeps the window taller than the page shows.
+pub fn reserve(_height: f64) {}
+
+pub fn presented() {}
+
+pub fn surface() -> Surface {
+    Surface {
+        tall: false,
+        height: 0.0,
+        animate: false,
+        serial: 0,
+    }
+}
+
+pub fn surface_painted(_serial: u32, _sequence: u32, _height: f64) {}
 
 const DEVTOOLS_PORT_VARIABLE: &str = "COMPASS_UI_DEVTOOLS_PORT";
 // wry's default arguments, which an explicit list replaces.

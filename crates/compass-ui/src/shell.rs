@@ -152,6 +152,8 @@ pub fn run() {
             commands::probe,
             commands::parse,
             window::set_view,
+            window::surface,
+            window::surface_painted,
             commands::open,
             commands::reveal,
             commands::copy_path,
