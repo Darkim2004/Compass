@@ -11,6 +11,18 @@ out=target/packages build=target/packages/build
 mkdir -p "$build" "$out/older"
 rm -f "${out:?}"/*.{deb,rpm} "${out:?}"/older/*.{deb,rpm}
 
+# The launcher's image is mostly downloads, so it is made while the first programs compile.
+# Ubuntu 22.04 is the oldest supported system that has WebKitGTK 4.1.
+docker build -q -t compass-launcher-build - <<'END' &
+FROM rust:slim AS rust
+FROM ubuntu:22.04
+RUN apt-get update -q && apt-get install -yq --no-install-recommends build-essential ca-certificates libwebkit2gtk-4.1-dev && rm -rf /var/lib/apt/lists/*
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/tmp/cargo PATH=/usr/local/cargo/bin:/usr/bin:/bin
+END
+image=$!
+
 # What is linked with Debian 11's C library runs on every later system. The image's own compiler is no longer updated.
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e CARGO_TARGET_DIR="$build" rust:bullseye bash -ec '
   rustup -q toolchain install stable --profile minimal
@@ -28,15 +40,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -e HOME=/tmp node:24 b
   cp -r dist /src/ui/dist
 '
 
-# Ubuntu 22.04 is the oldest supported system that has WebKitGTK 4.1.
-docker build -q -t compass-launcher-build - <<'END'
-FROM rust:slim AS rust
-FROM ubuntu:22.04
-RUN apt-get update -q && apt-get install -yq --no-install-recommends build-essential ca-certificates libwebkit2gtk-4.1-dev && rm -rf /var/lib/apt/lists/*
-COPY --from=rust /usr/local/rustup /usr/local/rustup
-COPY --from=rust /usr/local/cargo /usr/local/cargo
-ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/tmp/cargo PATH=/usr/local/cargo/bin:/usr/bin:/bin
-END
+wait "$image"
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e CARGO_TARGET_DIR="$build/launcher" compass-launcher-build \
   cargo build --release --locked -p compass-ui --features launcher,custom-protocol
 
