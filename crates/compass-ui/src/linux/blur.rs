@@ -1,5 +1,5 @@
 use super::ui_thread;
-use super::window::{page_zoom, x11_window};
+use super::window::{blur_height, composited_changed, cut_window, page_zoom, x11_window};
 use crate::shell;
 use gtk::gdk::{self, Atom, ChangeData, PropMode, Screen};
 use gtk::prelude::*;
@@ -26,22 +26,30 @@ pub fn ask_for(bar: &ApplicationWindow) {
     bar.realize();
     fit(bar);
     bar.connect_size_allocate(|bar, _| fit(bar));
-    bar.connect_scale_factor_notify(fit);
+    bar.connect_scale_factor_notify(|_| cut_window());
     if let Some(screen) = Screen::default() {
-        let bar = bar.clone();
-        screen.connect_resolution_notify(move |_| fit(&bar));
+        screen.connect_resolution_notify(|_| cut_window());
     }
 }
 
-fn fit(bar: &ApplicationWindow) {
+pub fn fit(bar: &ApplicationWindow) {
     let Some(own) = x11_window(bar) else {
         return;
     };
     let scale = bar.scale_factor();
     let pixels = |length: i32| (length * scale).unsigned_abs();
+    let allocated = bar.allocated_height();
+    let height = blur_height().map_or(allocated, |shown| {
+        allocated.min((shown * page_zoom()).ceil() as i32)
+    });
+    // A region of no size would be taken for the whole window.
+    if height == 0 {
+        gdk::property_delete(own.upcast_ref(), &Atom::intern(PROPERTY));
+        return;
+    }
     let region = rounded(
         pixels(bar.allocated_width()),
-        pixels(bar.allocated_height()),
+        pixels(height),
         CORNER_RADIUS * page_zoom() * f64::from(scale),
     );
     gdk::property_change(
@@ -73,7 +81,10 @@ fn rounded(width: u32, height: u32, radius: f64) -> Vec<c_ulong> {
 pub fn watch(app: &AppHandle) {
     if let Some(screen) = Screen::default() {
         let app = app.clone();
-        screen.connect_composited_changed(move |_| tell_page(&app));
+        screen.connect_composited_changed(move |_| {
+            composited_changed();
+            tell_page(&app);
+        });
     }
     let app = app.clone();
     let tell = move |is_announced| {

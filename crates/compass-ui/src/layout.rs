@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const WIDTH: f64 = 680.0;
 pub const BAR_HEIGHT: f64 = 56.0;
@@ -19,6 +19,16 @@ pub enum WindowView {
     Results,
     Settings,
     Alert,
+}
+
+// How the page draws itself in a window that stays taller than what it shows, on Linux.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Surface {
+    pub tall: bool,
+    pub height: f64,
+    pub animate: bool,
+    pub serial: u32,
 }
 
 pub fn expanded_height(rows: u32) -> f64 {

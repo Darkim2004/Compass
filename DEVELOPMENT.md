@@ -64,7 +64,7 @@ crates/
     tauri.installer.conf.json, installer/hooks.nsh
                         the setup program's configuration and NSIS hooks (§6)
 ui/                     the launcher's page (Vite, React, TypeScript, Tailwind)
-  scripts/              page checks (check-search.ts, check-settings.ts, check-index.ts, check-icons.ts, check-artwork.ts), the icon
+  scripts/              page checks (check-search.ts, check-settings.ts, check-surface.ts, check-index.ts, check-icons.ts, check-artwork.ts), the icon
                         generators, and window/ (start, check and measure scripts for the real window, §4)
 packaging/linux/        the systemd unit of the Linux service, its account and group, and the packages (nfpm.yaml and
                         their scripts)
@@ -120,7 +120,7 @@ powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1 -BuildDir target
 
 and, after a change to `ui/`, the page's checks (from `ui/`, see
 [Checking the page](#checking-the-page)): `npm run build`,
-`node scripts/check-search.ts`, `node scripts/check-settings.ts`,
+`node scripts/check-search.ts`, `node scripts/check-settings.ts`, `node scripts/check-surface.ts`,
 `node scripts/check-index.ts`,
 `npm run check-icons`, and `npm run check-artwork` after a change to the
 icons.
@@ -143,7 +143,7 @@ rename counting as both of its paths.
 | `rustfmt` | Ubuntu | any crate is selected | `cargo fmt --all -- --check` |
 | `windows` | Windows | any crate is selected | Clippy and `cargo test` on the selected crates (`--workspace` when all are); on a pull request that selects the CLI or the service, a debug build of both and the smoke test on `target/debug` |
 | `linux` | Ubuntu | any crate is selected | Clippy and `cargo test` on the selected crates, the launcher without its window; when the CLI or the service is selected, the tests that need root (`as_root_`) on ext4 and on btrfs, a debug build of both, `scripts/smoke-test.sh` and `scripts/service-test.sh` |
-| `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-index.ts`, `check-icons`, `check-artwork` |
+| `launcher-page` | Ubuntu, Node 24 | the page, its dependencies or the icons changed | `npm ci`, `npm run build` (icons, types, bundle), `check-search.ts`, `check-settings.ts`, `check-surface.ts`, `check-index.ts`, `check-icons`, `check-artwork` |
 | `launcher-linux` | Ubuntu, Node 24 | `compass-ui` is selected, or the page or `scripts/launcher-test.sh` or its portal changed | with WebKitGTK installed: the page, Clippy and `cargo test` on `compass-ui` with the feature `launcher`, then a debug build and `scripts/launcher-test.sh` |
 | `installer` | Windows | packaging changed (`build-installer.ps1`, `release-tag*.ps1`, `setup-*.ps1`, `upgrade-test.ps1`, `previous-release.ps1`, `update-feed.ps1`, `tauri*.conf.json`, `installer/`, `release.yml`, the root `Cargo.toml`, either lockfile), or the service code the setup's hooks run (`launch.rs`, `install.rs`, `path_env.rs`, `running.rs`, `startup.rs`) | `scripts/release-tag-test.ps1`, `scripts/build-installer.ps1 -TargetDir target-release`, the smoke test on `target-release/release`, then `scripts/upgrade-test.ps1` from the latest release and `scripts/setup-test.ps1` on the setup |
 | `packages` | Ubuntu | the Linux packages changed (`packaging/linux/`, `build-packages.sh`, `package-test.sh`, `package-launcher-test.sh`, `packages.yml`, `release.yml`, the root `Cargo.toml` or `Cargo.lock`) | [`packages.yml`](.github/workflows/packages.yml): `scripts/build-packages.sh`, `scripts/package-test.sh` for the `.deb` on the runner and for the `.rpm` in a Fedora container, the `.rpm` installed in an image, `scripts/package-launcher-test.sh` in containers of Ubuntu, Debian and Fedora, and the `.rpm` on AlmaLinux 9, where the launcher cannot run |
@@ -329,6 +329,7 @@ does; the checks import nothing from Tauri):
 npx tsc --noEmit                  # types (npm run typecheck also regenerates the icons)
 node scripts/check-search.ts      # the search state machine (src/search.ts)
 node scripts/check-settings.ts    # the settings view's state machine (src/settings.ts)
+node scripts/check-surface.ts     # Linux's changes of height (src/surface.ts)
 node scripts/check-index.ts       # the Index status page: its machine, texts, bar and needle
 npm run check-icons               # the icon lookup and the type labels; runs after gen-icons
 npm run check-artwork             # the tray icons match their source; the app icons' format and sizes
@@ -1200,7 +1201,8 @@ The payload types are generated into `ui/src/bindings.ts` from the Rust types
    serializer or a `#[ts(...)]` override needs a test of its JSON in the
    module's tests: the generator only reads the Serde attributes it knows.
 4. Run the page's checks (`npm run build`, `node scripts/check-search.ts`,
-   `node scripts/check-settings.ts`, `node scripts/check-index.ts`).
+   `node scripts/check-settings.ts`, `node scripts/check-surface.ts`,
+   `node scripts/check-index.ts`).
 
 **A new condition (something the service, CLI or launcher reports)**
 

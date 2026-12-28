@@ -19,6 +19,7 @@ mod quit;
 pub mod region;
 mod scope;
 pub mod settings_pages;
+mod surface;
 mod ui_thread;
 pub mod update;
 pub mod watch;

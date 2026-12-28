@@ -1,9 +1,11 @@
+use super::surface::Cut;
 use super::{blur, drag, environment, focus, kwin, scope, ui_thread};
-use crate::layout::WIDTH;
+use crate::layout::{Surface, WIDTH};
 use crate::shell::{self, Showing};
 use gdkx11::X11Window;
+use gtk::cairo::{RectangleInt, Region};
 use gtk::gdk::keys::Key;
-use gtk::gdk::{EventKey, Keymap, ModifierType};
+use gtk::gdk::{EventKey, Keymap, ModifierType, Screen};
 use gtk::glib::{self, ControlFlow, Propagation};
 use gtk::prelude::*;
 use gtk::ApplicationWindow;
@@ -30,6 +32,7 @@ const UNSCALED_DPI: f64 = 96.0;
 thread_local! {
     static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
     static ASIDE: Cell<bool> = const { Cell::new(false) };
+    static CUT: RefCell<Cut> = const { RefCell::new(Cut::new()) };
 }
 
 #[derive(Clone)]
@@ -338,6 +341,8 @@ fn end_aside(showing: Showing, (left, top): (i32, i32), has_started: bool) {
     ASIDE.set(false);
     window.move_(left, top);
     bring_up();
+    // What the page reported while the bar was away was dropped.
+    presented();
 }
 
 // The page and the settings still take it for open.
@@ -383,11 +388,12 @@ pub fn left_foreground(window: &WebviewWindow) -> bool {
 }
 
 pub fn set_height(
-    _window: &WebviewWindow,
+    window: &WebviewWindow,
     height: f64,
     _set_fixed_size: SetFixedSize,
 ) -> tauri::Result<()> {
-    set_size(height);
+    let is_shown = window.is_visible().unwrap_or(false);
+    change(height, is_shown);
     Ok(())
 }
 
@@ -396,16 +402,76 @@ pub fn set_now(
     height: f64,
     _set_fixed_size: SetFixedSize,
 ) -> tauri::Result<()> {
-    set_size(height);
+    change(height, false);
     Ok(())
 }
 
-// A window that cannot be resized takes the size it requests.
-fn set_size(height: f64) {
-    if let Some(Bar { window, .. }) = bar() {
-        let (width, height) = size_at(page_zoom(), height);
-        window.set_size_request(width, height);
+pub fn reserve(height: f64) {
+    CUT.with_borrow_mut(|cut| cut.reserve(height));
+}
+
+// The page is told again: it could not report a height painted while the bar was not on the screen.
+pub fn presented() {
+    change(CUT.with_borrow(Cut::height), false);
+}
+
+pub fn surface() -> Surface {
+    CUT.with_borrow(|cut| cut.surface(false))
+}
+
+pub fn surface_painted(serial: u32, sequence: u32, height: f64) {
+    if shown_bar().is_none() {
+        return;
     }
+    if CUT.with_borrow_mut(|cut| cut.painted(serial, sequence, height)) {
+        cut_window();
+    }
+}
+
+pub fn blur_height() -> Option<f64> {
+    CUT.with_borrow(Cut::blur_height)
+}
+
+// Without a compositor the rest of a taller window would not be transparent.
+pub fn composited_changed() {
+    let Some(Bar { window, .. }) = bar() else {
+        return;
+    };
+    if can_be_tall(&window) != CUT.with_borrow(Cut::is_tall) {
+        change(CUT.with_borrow(Cut::height), false);
+    }
+}
+
+fn can_be_tall(bar: &ApplicationWindow) -> bool {
+    x11_window(bar).is_some() && Screen::default().is_some_and(|screen| screen.is_composited())
+}
+
+fn change(height: f64, animate: bool) {
+    let Some(Bar { app, window }) = bar() else {
+        return;
+    };
+    let tall = can_be_tall(&window);
+    let told = CUT.with_borrow_mut(|cut| cut.change(tall, height, animate));
+    if let Err(error) = app.emit("compass://surface", told) {
+        compass_log::warn(&format!("window: the page is not told its height: {error}"));
+    }
+    // A window that cannot be resized takes the size it requests.
+    let (width, height) = size_at(page_zoom(), CUT.with_borrow(Cut::window_height));
+    window.set_size_request(width, height);
+    cut_window();
+}
+
+// The clicks below what is shown go to what is under the window.
+pub fn cut_window() {
+    let Some(Bar { window, .. }) = bar() else {
+        return;
+    };
+    let region = CUT.with_borrow(Cut::input_height).map(|height| {
+        let (width, height) = size_at(page_zoom(), height);
+        Region::create_rectangle(&RectangleInt::new(0, 0, width, height))
+    });
+    window.input_shape_combine_region(region.as_ref());
+    blur::fit(&window);
 }
 
 fn size_at(zoom: f64, height: f64) -> (i32, i32) {

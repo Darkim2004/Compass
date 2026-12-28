@@ -120,11 +120,49 @@ is_refused() {
   return 1
 }
 
+# The size of what takes clicks: the whole window, or its input shape where it is taller than the page.
+shown_size() {
+  python3 - "$1" <<'PYTHON'
+import ctypes
+import sys
+
+class Rectangle(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_short), ("y", ctypes.c_short), ("width", ctypes.c_ushort), ("height", ctypes.c_ushort)]
+
+x11 = ctypes.CDLL("libX11.so.6")
+shape = ctypes.CDLL("libXext.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+shape.XShapeGetRectangles.restype = ctypes.POINTER(Rectangle)
+shape.XShapeGetRectangles.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+display = x11.XOpenDisplay(None)
+count, order = ctypes.c_int(), ctypes.c_int()
+INPUT = 2
+rectangles = shape.XShapeGetRectangles(display, int(sys.argv[1]), INPUT, ctypes.byref(count), ctypes.byref(order))
+parts = rectangles[: count.value]
+print(max((part.x + part.width for part in parts), default=0), max((part.y + part.height for part in parts), default=0))
+PYTHON
+}
+
 # is_placed X Y WIDTH HEIGHT: where the bar is on the screen, in pixels.
 is_placed() {
   local WINDOW X Y WIDTH HEIGHT SCREEN
   eval "$(xdotool search --onlyvisible --name '^Compass$' getwindowgeometry --shell %1 2>/dev/null)"
-  [ "${X:-} ${Y:-} ${WIDTH:-} ${HEIGHT:-}" = "$*" ]
+  [ -n "${WINDOW:-}" ] && [ "$X $Y $(shown_size "$WINDOW")" = "$*" ]
+}
+
+# window_height HEIGHT: how tall the window itself is.
+window_height() {
+  local WINDOW X Y WIDTH HEIGHT SCREEN
+  eval "$(xdotool search --onlyvisible --name '^Compass$' getwindowgeometry --shell %1 2>/dev/null)"
+  [ "${HEIGHT:-}" = "$1" ]
+}
+
+# window_under X Y: the window that a click there goes to, or to its frame.
+window_under() {
+  local X Y SCREEN WINDOW
+  xdotool mousemove "$1" "$2"
+  eval "$(xdotool getmouselocation --shell)"
+  echo "$WINDOW"
 }
 
 # screen keep|compare X Y WIDTH HEIGHT: keeps a part of the screen, or compares it with what was kept.
@@ -347,10 +385,18 @@ sleep 0.5
 looks_the_same "${surface[@]}" || fail "the bar is translucent without a compositor"
 composite
 eventually "the bar stays opaque over a blur" looks_different "${surface[@]}"
+eventually "the window does not stay at its tallest over a compositor" window_height 628
+eventually "the bar is not 1088x90 in a taller window" is_placed 96 60 1088 90
+desktop=$(window_under 5 5)
+[ "$(window_under 600 100)" != "$desktop" ] || fail "the bar takes no clicks"
+[ "$(window_under 600 400)" = "$desktop" ] || fail "a click below the bar does not go through"
+xdotool mousemove 5 5
 eventually "the results are not 1088x628 over a blur" types_a_search
 eventually "the blur does not grow with the results" blurs 12 0 1064 628
 xdotool key ctrl+a BackSpace
 eventually "the blur does not shrink with the bar" blurs 12 0 1064 90
+eventually "the bar does not shrink to 1088x90 over a compositor" is_placed 96 60 1088 90
+window_height 628 || fail "the window shrinks with the bar"
 looks_different "${surface[@]}" || fail "the bar is opaque after a search"
 xprop -root -remove "$blur"
 eventually "the bar is translucent without a blur" looks_the_same "${surface[@]}"
@@ -358,6 +404,8 @@ announce
 eventually "the bar stays opaque when the blur is back" looks_different "${surface[@]}"
 kill "$compositor"
 eventually "the bar is translucent after the compositor ended" looks_the_same "${surface[@]}"
+eventually "the window stays taller than the bar without a compositor" window_height 90
+is_placed 96 60 1088 90 || fail "the bar is cut without a compositor"
 is_shown || fail "the bar was closed meanwhile"
 "$build/compass-ui" --quit
 eventually "the launcher still runs" has_ended
