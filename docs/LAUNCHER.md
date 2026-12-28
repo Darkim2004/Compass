@@ -693,6 +693,11 @@ package manager said is in `~/.local/share/compass/logs/update.log`. In any othe
 `pkexec` is missing, the button opens the page of the new version:
 [install the package](INSTALLATION.md#linux-packages) from there.
 
+**Index status** names a disk by its label and the folder it is mounted on, such as "fedora (/home)",
+or by the folder alone when it has no label. A listed folder that is not a disk of its own is named by its
+path, and its details have the file system of the disk it is on. They say "Unknown" when the folder
+is reached through a link, or is on a network disk or a ZFS pool.
+
 **Files.** The settings are in `~/.config/compass/ui-settings.json`, the log and the history
 in `~/.local/share/compass`.
 

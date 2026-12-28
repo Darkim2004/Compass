@@ -39,6 +39,8 @@ zbus = { version = "5", optional = true }
 # The tray icon, on zbus 5 as this crate.
 ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"], optional = true }
 libc = { version = "0.2", optional = true }
+# drive_names.rs: openat2, which follows no link on the way.
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"], optional = true }
 semver = { version = "1", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
@@ -90,6 +92,7 @@ launcher = [
     "dep:zbus",
     "dep:ksni",
     "dep:libc",
+    "dep:rustix",
     "dep:semver",
     "dep:reqwest",
     "dep:rustls",

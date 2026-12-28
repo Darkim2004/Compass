@@ -404,6 +404,31 @@ through XWayland neither that the button came up nor that the drop is done, unti
 the pointer is over one of its windows again. Until then the bar and the picture
 of the file stay; the hotkey or `--toggle` closes both.
 
+## Names and file systems of the disks
+
+`drive_names.rs` (issue #307) answers for Index status, as on Windows: the service does not send them.
+
+- **A mount point** has what the mount table says of it, and nothing on the disk is touched: the table, the nodes in
+  `/dev` and udev's records are all in memory. So a disk that hangs keeps its name, and a network file system is not
+  asked. The roots of the system service are all mount points. GLib reads the table. Of two mounts at one
+  point the last counts, as a disk covers its automount; `g_unix_mount_at` would give the first. A mount that a later one
+  on a folder above it hides is not told apart.
+- **The label** is in udev's record of the block device, `/run/udev/data/b<major>:<minor>`, with `\xNN` for each byte that is
+  not safe in a file name. The device is the mount's source, since btrfs has a number of its own in the table. The links
+  in `/dev/disk/by-label` would do for most, but two disks that share a label have one link between them. The form of these records is
+  not a documented interface: if it changed, or without udev, the labels would go and the paths stay.
+- **The file system** is the kernel's name for it (`vfat`, `ntfs3`). A disk mounted through FUSE is `fuseblk` there,
+  whatever is on it, so for that one udev's record is asked: `ntfs`, with ntfs-3g.
+- **A folder** that is not a mount point has the file system of the nearest one above it, and no label
+  ([the decision](decisions.md#the-launcher-on-linux)). That is right only if no link leads elsewhere, so one call asks the kernel to find the
+  folder without following any (`openat2` with `RESOLVE_NO_SYMLINKS`). A folder behind a link, or that cannot be reached, is left
+  out, and the page says "Unknown". So is one whose mount is not on a block device: a folder on NFS is not looked at, and with it go
+  those on ZFS and on an overlay.
+
+That call is the only one that can hang, and is `Bounded` to 1 s. While it does, every other *folder* says "Unknown" too;
+mount points do not. A mount made between the reading of the table and the call is not guarded against: the call may
+then reach it, and the file system told is that of before. The page asks again when it is next opened, or when the locations change.
+
 ## Pages of the desktop's settings
 
 `settings_pages.rs` lists the desktop entries that open one page of GNOME's or
