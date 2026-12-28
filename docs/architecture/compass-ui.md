@@ -1044,8 +1044,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   new target or arguments) keeps its name. Saving a document on a desktop
   therefore asks for a rebuild too, which is harmless. Windows may report a
   folder's own write time up to about 2 s after the files written in it
-  (1.7 s measured), so the count of rebuilds is a matter of timing where
-  writes are watched; the watcher's burst test watches names only. After a change it
+  (1.7 s measured), so the count of rebuilds is a matter of timing, and a thread
+  that stands still can split a burst too: the watcher's tests count them on `Schedule`
+  alone, with a made-up clock. After a change it
   waits until the folders have been quiet for 2 s and asks for a rebuild,
   then a second one 10 s later unless another change comes first: the
   Shell lists a new shortcut in its app list about 3 s after the file
