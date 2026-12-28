@@ -98,5 +98,10 @@ pub fn due(last: Option<SystemTime>, now: SystemTime) -> bool {
     }
 }
 
+pub fn percent(received: u64, total: Option<u64>) -> Option<u8> {
+    let total = total.filter(|total| *total > 0)?;
+    Some((received.saturating_mul(100) / total).min(100) as u8)
+}
+
 #[cfg(test)]
 mod tests;

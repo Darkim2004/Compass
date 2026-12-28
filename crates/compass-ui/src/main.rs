@@ -50,7 +50,7 @@ mod shell;
 mod shell_icon;
 #[cfg_attr(not(window), allow(dead_code))]
 mod units;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(window), allow(dead_code))]
 mod update;
 #[cfg(windows)]
 mod windows;

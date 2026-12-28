@@ -170,6 +170,14 @@ fn refusal(error: &ShortcutError) -> Refusal {
     }
 }
 
+// The one that this copy has taken itself, where programs can.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn grabbed(app: &AppHandle) -> Option<String> {
+    hotkeys::usable().ok()?;
+    let (_, hotkey) = app.state::<HotkeyGate>().accepted()?;
+    Some(hotkey).filter(|hotkey| !hotkey.is_empty())
+}
+
 pub(crate) fn unregister(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     let shortcut = parse_shortcut(hotkey)?;
     app.global_shortcut()

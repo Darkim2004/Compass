@@ -195,6 +195,20 @@ fn pass_on(bus: &Connection, command: Command) -> zbus::Result<()> {
     Ok(())
 }
 
+// Without the name, the bus starts the program that is installed now, and that one shows its bar.
+pub fn start_again() -> Result<()> {
+    let bus = bus().context("there is no session bus")?;
+    bus.release_name(NAME)?;
+    let Err(error) = pass_on(bus, Command::Show) else {
+        return Ok(());
+    };
+    // One that was only slow to answer has the name by now.
+    if is_first(bus)? {
+        return Err(error).context("it does not answer");
+    }
+    Ok(())
+}
+
 pub fn bus() -> Option<&'static Connection> {
     BUS.get()
 }

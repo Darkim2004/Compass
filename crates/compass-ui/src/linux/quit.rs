@@ -1,4 +1,5 @@
-use crate::shell;
+use super::instance;
+use crate::shell::{self, hotkey};
 use compass_core::condition::code;
 use compass_core::Severity;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -47,20 +48,37 @@ impl Quitting {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Then {
+    Exit,
+    StartAgain,
+}
+
 fn quitting() -> MutexGuard<'static, Quitting> {
     QUITTING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub fn ask(app: &AppHandle) {
+    leave(app, Then::Exit);
+}
+
+// For the version that was installed meanwhile. It may wait for that one, so not on GTK's thread.
+pub fn start_again(app: &AppHandle) {
+    leave(app, Then::StartAgain);
+}
+
+fn leave(app: &AppHandle, then: Then) {
     let next = quitting().asked(shell::saves(app));
     match next {
         Next::Nothing => {}
-        Next::Exit => app.exit(0),
+        Next::Exit => {
+            end(app, then);
+        }
         Next::Save(attempt) => {
             let thread_app = app.clone();
             let spawned = std::thread::Builder::new()
                 .name("compass-quit".into())
-                .spawn(move || save_and_exit(&thread_app, attempt));
+                .spawn(move || save_and_end(&thread_app, attempt, then));
             if let Err(error) = spawned {
                 compass_log::warn(&format!("quitting without a last save: {error}"));
                 app.exit(0);
@@ -69,11 +87,15 @@ pub fn ask(app: &AppHandle) {
     }
 }
 
-fn save_and_exit(app: &AppHandle, attempt: u64) {
+fn save_and_end(app: &AppHandle, attempt: u64, then: Then) {
     let saved = shell::flush_settings(app, attempt, PATIENCE);
     quitting().answered(shell::saves(app), saved.is_ok());
     match saved {
-        Ok(()) => app.exit(0),
+        Ok(()) => {
+            if !end(app, then) {
+                shell::unseal_settings(app, attempt);
+            }
+        }
         Err(error) => {
             shell::notify(
                 app,
@@ -85,6 +107,42 @@ fn save_and_exit(app: &AppHandle, attempt: u64) {
             );
         }
     }
+}
+
+fn end(app: &AppHandle, then: Then) -> bool {
+    if let Then::StartAgain = then {
+        if let Err(error) = hand_over(app) {
+            shell::notify(
+                app,
+                Severity::Error,
+                Some(code::UPDATE_FAILED),
+                &format!(
+                    "The new version of Compass is installed, but it could not be started: {error:#}. Quit Compass and start it again."
+                ),
+            );
+            return false;
+        }
+    }
+    app.exit(0);
+    true
+}
+
+// The new launcher could not take the hotkey from the X server while this one has it.
+fn hand_over(app: &AppHandle) -> anyhow::Result<()> {
+    let hotkey = hotkey::grabbed(app);
+    if let Some(hotkey) = &hotkey {
+        if let Err(error) = hotkey::unregister(app, hotkey) {
+            compass_log::warn(&format!("hotkey {hotkey} stays taken: {error}"));
+        }
+    }
+    let started = instance::start_again();
+    if let (Err(_), Some(hotkey)) = (&started, &hotkey) {
+        if let Err(refusal) = hotkey::register(app, hotkey) {
+            let detail = refusal.detail();
+            compass_log::warn(&format!("hotkey {hotkey} is not taken again: {detail}"));
+        }
+    }
+    started
 }
 
 #[cfg(test)]

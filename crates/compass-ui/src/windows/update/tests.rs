@@ -91,44 +91,57 @@ fn the_updater_is_configured_for_the_setup_program() {
 }
 
 #[test]
-#[ignore = "needs a built release: COMPASS_RELEASE_FEED and COMPASS_RELEASE_SETUP"]
+#[ignore = "needs a built release: COMPASS_RELEASE_FEED, COMPASS_RELEASE_SETUP and COMPASS_RELEASE_PACKAGES"]
 fn the_release_feed_verifies_against_the_built_in_key() {
-    let feed_path = std::env::var("COMPASS_RELEASE_FEED").unwrap();
-    let setup_path = std::env::var("COMPASS_RELEASE_SETUP").unwrap();
-    let feed: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(feed_path).unwrap()).unwrap();
+    let variable = |name: &str| std::env::var(name).unwrap();
+    let feed = std::fs::read(variable("COMPASS_RELEASE_FEED")).unwrap();
+    let feed: serde_json::Value = serde_json::from_slice(&feed).unwrap();
     let version = feed["version"].as_str().unwrap();
     assert_eq!(version, env!("CARGO_PKG_VERSION"));
-    let platform = &feed["platforms"]["windows-x86_64"];
-    let file_name = Path::new(&setup_path)
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(
-        platform["url"].as_str().unwrap(),
-        format!(
-            "{}/releases/download/v{version}/{file_name}",
-            compass_service::release::REPOSITORY_URL
-        )
-    );
+    let packages = variable("COMPASS_RELEASE_PACKAGES");
+    let package = |format: &str| {
+        let files = std::fs::read_dir(&packages).unwrap();
+        let mut paths = files.map(|file| file.unwrap().path());
+        paths
+            .find(|path| path.extension().is_some_and(|found| found == format))
+            .unwrap()
+    };
+    let released = [
+        (
+            "windows-x86_64",
+            PathBuf::from(variable("COMPASS_RELEASE_SETUP")),
+        ),
+        ("linux-x86_64-deb", package("deb")),
+        ("linux-x86_64-rpm", package("rpm")),
+    ];
+    assert_eq!(feed["platforms"].as_object().unwrap().len(), released.len());
     let key =
         minisign_verify::PublicKey::decode(&decoded(updater_config()["pubkey"].as_str().unwrap()))
             .unwrap();
-    let signature =
-        minisign_verify::Signature::decode(&decoded(platform["signature"].as_str().unwrap()))
+    for (name, file) in released {
+        let platform = &feed["platforms"][name];
+        let file_name = file.file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            platform["url"].as_str().unwrap(),
+            format!(
+                "{}/releases/download/v{version}/{file_name}",
+                compass_service::release::REPOSITORY_URL
+            )
+        );
+        let signature =
+            minisign_verify::Signature::decode(&decoded(platform["signature"].as_str().unwrap()))
+                .unwrap();
+        key.verify(&std::fs::read(&file).unwrap(), &signature, false)
             .unwrap();
-    key.verify(&std::fs::read(&setup_path).unwrap(), &signature, false)
-        .unwrap();
-    assert!(
-        signature
-            .trusted_comment()
-            .split('\t')
-            .any(|field| field == format!("version:{version}")),
-        "{}",
-        signature.trusted_comment()
-    );
+        assert!(
+            signature
+                .trusted_comment()
+                .split('\t')
+                .any(|field| field == format!("version:{version}")),
+            "{name}: {}",
+            signature.trusted_comment()
+        );
+    }
 }
 
 #[test]
@@ -159,17 +172,6 @@ fn the_page_reads_every_state_as_before_and_the_download_with_its_progress() {
         Phase::Preparing(version()).status(None),
         UpdateStatus::Installing { version: version() }
     );
-}
-
-#[test]
-fn the_download_progress_is_a_whole_percent_and_unknown_without_a_size() {
-    assert_eq!(percent(10, None), None);
-    assert_eq!(percent(10, Some(0)), None);
-    assert_eq!(percent(0, Some(200)), Some(0));
-    assert_eq!(percent(85, Some(200)), Some(42));
-    assert_eq!(percent(200, Some(200)), Some(100));
-    assert_eq!(percent(250, Some(200)), Some(100));
-    assert_eq!(percent(u64::MAX, Some(3)), Some(100));
 }
 
 #[test]

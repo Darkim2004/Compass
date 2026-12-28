@@ -485,8 +485,8 @@ than the CLI adds an `info` condition with the code `update.available`, whose
 message names the version and its release page. It never changes `complete`
 or the exit code, and a check that fails or takes longer says nothing. Set
 `COMPASS_NO_UPDATE_CHECK` (to anything) to skip it. The CLI does not install
-anything: on Windows the [launcher](LAUNCHER.md#updates) does, on Linux you install
-[the newer package](INSTALLATION.md#linux-packages).
+anything: the [launcher](LAUNCHER.md#updates) does, or on Linux you install
+[the newer package](INSTALLATION.md#linux-packages) yourself.
 
 The index updates itself as files change. The installed service scans a drive
 once, when it is first started; after that it follows the drive's change

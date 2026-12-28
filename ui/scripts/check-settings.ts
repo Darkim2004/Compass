@@ -558,14 +558,16 @@ await scenario('an install that hid the window leaves no trace in the page', () 
   d.updates(1, { state: 'ready', version: '1.2.0' })
   d.send({ type: 'install' })
   const id = d.state.actions
+  d.updates(2, { state: 'installing', version: '1.2.0' })
   d.send({ type: 'hidden' })
-  assert.equal(d.state.install, null)
-  d.send({ type: 'installed', id, error: null })
   assert.equal(d.state.install, null)
   d.opened(2)
   assert.deepEqual(d.send({ type: 'edit', edit: { field: 'fuzzy', value: false } }), [
     { type: 'edit', session: 2, edit: { field: 'fuzzy', value: false } },
-  ])
+  ], 'the question for a password may still be open')
+  assert.equal(updateControl(d.state).busy, 'Installing Compass 1.2.0')
+  d.send({ type: 'installed', id, error: null })
+  assert.equal(d.state.install, null)
 })
 
 await scenario('the update button shows only for an update ready or available, and marks no category', () => {
