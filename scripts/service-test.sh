@@ -49,6 +49,12 @@ finish() {
 }
 trap finish EXIT
 
+mark=0
+took() {
+  echo "$((SECONDS - mark)) s: $*"
+  mark=$SECONDS
+}
+
 fail() {
   echo "FAILED: $*" >&2
   exit 1
@@ -160,9 +166,11 @@ cat >"$drop_ins/filters.conf" <<'END'
 ExecStartPre=/bin/sh -c 'grep Seccomp_filters: /proc/self/status >/run/compass/filters'
 END
 systemctl daemon-reload
+took 'installation and refused starts'
 systemctl start compass
 
 expect "$member" 0 "$home/closed/compass-report.pdf" compass-report.pdf --under "$home/closed"
+took 'first start and index'
 expect "$member" 0 "$home/docs/compass-report.pdf" compass-report.pdf --under "$home/docs"
 expect "$member" 1 '' compass-report.pdf --under "$home/.cache"
 expect "$stranger" 1 '' compass-report.pdf
@@ -196,6 +204,7 @@ mv "$home/docs" "$home/compass-renamed"
 expect "$member" 0 "$home/compass-renamed/compass-report.pdf" compass-report.pdf --under "$home/compass-renamed"
 rm "$home/closed/compass-created.txt"
 expect "$member" 1 '' compass-created.txt
+took 'accounts, rights and changes'
 
 expect "$member" 0 "$home/point/compass-covered.txt" compass-covered.txt
 mount_disk "$home/point" ext4 32
@@ -211,6 +220,7 @@ umount "$home/point" || fail 'the service keeps the disk busy'
 unmount_disk
 expect "$member" 0 "$home/point/compass-covered.txt" compass-covered.txt
 expect "$member" 1 '' compass-on-disk.txt
+took 'a disk mounted, mounted again and unmounted'
 
 mount_disk "$home/point" xfs 512
 touch "$home/point/compass-second-disk.txt"
@@ -224,6 +234,7 @@ done
 expect "$member" 0 "$home/compass-renamed/compass-report.pdf" compass-report.pdf --under "$home/compass-renamed"
 expect "$member" 0 "$home/point/compass-second-disk.txt" compass-second-disk.txt
 followed_whole "$home/point"
+took 'crash and restart'
 touch "$home/point/compass-on-xfs.txt"
 expect "$member" 0 "$home/point/compass-on-xfs.txt" compass-on-xfs.txt
 mv "$home/point/compass-on-xfs.txt" "$home/point/compass-moved.txt"
@@ -239,7 +250,9 @@ if ! grep -q ' / is followed folder by folder' /var/lib/compass/logs/service.log
   touch "$home/point/compass-uncovered.txt"
   expect "$member" 0 "$home/point/compass-uncovered.txt" compass-uncovered.txt
 fi
+took 'a second disk'
 /usr/local/bin/compass index rebuild >/dev/null
+took 'rebuild'
 
 # A folder encrypted while the service runs, locked and unlocked as at a logout and a login.
 make_disk ext4 64 -O encrypt
@@ -297,6 +310,7 @@ grep -q '1 encrypted folders are locked' /var/lib/compass/logs/service.log || fa
 umount "$home/point" || fail 'the service keeps the disk busy'
 unmount_disk
 expect "$member" 1 '' compass-letter.txt
+took 'an encrypted folder'
 
 # One btrfs volume with two subvolumes mounted, as distributions have it, and its top not.
 make_disk btrfs 256
@@ -354,6 +368,7 @@ umount "$people" && umount "$system" || fail 'the service keeps the volume busy'
 grep -q "30 btrfs snapshots below $people are left out" /var/lib/compass/logs/service.log || fail 'the log does not tell of the snapshot'
 unmount_disk
 expect "$member" 1 '' compass-system.txt
+took 'btrfs'
 
 status=$(as "$member" status)
 [[ $status != *store.write_failed* && -s /var/lib/compass/index.db ]] || fail 'the index is not saved'
@@ -362,5 +377,6 @@ systemctl stop compass
 [ $((SECONDS - began)) -lt 10 ] || fail "stopping took $((SECONDS - began)) s"
 [ "$(property Result)" = success ] || fail "the service ended with $(property Result)"
 grep -q 'stopped$' /var/lib/compass/logs/service.log || fail 'the service was killed, not stopped'
+took 'stop'
 
 echo 'PASS: missing group, missing account, invalid configuration, the account and its rights, its filter of system calls, who may search and rebuild, one volume, closed folders, changes, a disk mounted, mounted again and unmounted, crash and restart, a disk unmounted that was there at the start, an encrypted folder locked and unlocked, btrfs subvolumes and snapshots, stop'

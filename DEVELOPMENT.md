@@ -172,6 +172,9 @@ what it compiles is signed for the updater. `ci-gate` is the check to require:
 GitHub counts a job skipped by its `if:` as passed, even when the selection
 failed.
 
+A new push to a pull request cancels its earlier run; runs on `main`, the
+scheduled and the manual ones are never cancelled.
+
 Every job, the release workflow's included, has a `timeout-minutes` above its
 slowest normal run (20 for `windows`, 30 for `installer` and the release, 10
 to 20 on Ubuntu), so a hung test fails the run in minutes; without one GitHub
