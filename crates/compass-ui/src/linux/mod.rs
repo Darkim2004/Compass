@@ -13,6 +13,7 @@ mod gnome;
 pub mod hotkeys;
 pub mod icons;
 mod instance;
+mod kwin;
 mod portal;
 mod quit;
 pub mod region;
