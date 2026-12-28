@@ -246,8 +246,8 @@ menu, or run `compass report`. Every account finds what is in the folders it can
 [the group `compass`](#linux-as-a-service) is for those that are to find everything.
 
 **To update**, choose Install in [the launcher](LAUNCHER.md#on-linux), or install the newer
-package in the same way as the first; `compass status` says when there is one. The index, the configuration and the group stay, and a service that you disabled
-stays disabled.
+package in the same way as the first; `compass status` says when there is one. The index,
+the configuration and the group stay, and a service that you disabled stays disabled.
 
 **To remove it:** `sudo apt remove compass`, or the same with `dnf` or `zypper`, keeps the
 index, the log and the configuration for another installation. `sudo apt purge compass`

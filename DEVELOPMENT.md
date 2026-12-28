@@ -1140,7 +1140,8 @@ where files go, try the `.rpm` on a machine with Fedora too.
    from the latest published release, which refuses a version that is not
    higher than that release's (the setup would downgrade, and installed copies
    would be offered nothing), and `setup-test.ps1` on the new setup. It signs the
-   Linux packages with the updater key (`tauri signer sign`), writes `latest.json`, checks it against the public key built into the launcher,
+   Linux packages with the updater key (`tauri signer sign`), writes `latest.json`,
+   checks it against the public key built into the launcher,
    checks that the release it upgraded is still the latest, and publishes the
    setup, signature, feed and the Linux packages, which a job before it built and
    tested, as a GitHub Release. Release runs are serialized:
