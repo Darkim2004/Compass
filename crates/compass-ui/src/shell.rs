@@ -55,6 +55,11 @@ fn change_look(app: &AppHandle, change: impl FnOnce(&mut Look, NaiveDate) -> Opt
     }
 }
 
+#[cfg(not(windows))]
+pub(crate) fn set_backdrop(app: &AppHandle, is_there: bool) {
+    change_look(app, |look, _| look.set_backdrop(is_there));
+}
+
 fn fixed_today() -> Option<NaiveDate> {
     let value = std::env::var(season::TODAY_VARIABLE).ok();
     season::fixed_today(value.as_deref()).unwrap_or_else(|problem| {

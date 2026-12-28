@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Usage: scripts/launcher-test.sh [folder with compass-service and compass-ui], target/debug by default.
 # compass-ui is built with the features launcher and custom-protocol, after the page. It runs in an
-# X server and on a session bus of its own: needs xvfb, openbox, xdotool, xclip, xrdb, dbus, python3-gi
-# and the typelib of GDK 3 (gir1.2-gtk-3.0 on Debian and Ubuntu).
+# X server and on a session bus of its own: needs xvfb, openbox, xdotool, xclip, xrdb, xprop, dbus,
+# python3-gi and the typelib of GTK 3 (gir1.2-gtk-3.0 on Debian and Ubuntu).
 set -euo pipefail
 
 if [ -z "${LAUNCHER_TEST_INSIDE:-}" ]; then
@@ -284,7 +284,7 @@ cat >"$HOME/.config/openbox/rc.xml" <<'EOF'
 </openbox_config>
 EOF
 openbox --reconfigure
-echo '{"currency": false, "updates": false, "seasonal": false}' >"$settings"
+echo '{"currency": false, "updates": false, "seasonal": false, "theme": "light"}' >"$settings"
 xdotool mousemove 5 5
 WAYLAND_DISPLAY=none XDG_CURRENT_DESKTOP=KDE GDK_CORE_DEVICE_EVENTS=1 "$build/compass-ui" >"$work/launcher-plasma.txt" 2>&1 &
 launcher=$!
@@ -308,6 +308,57 @@ xdotool mousemove 5 5
 eventually "Copy path stays as it was under the pointer" looks_the_same "${button[@]}"
 xdotool key ctrl+a BackSpace
 eventually "the bar does not shrink to 1088x90 again" is_placed 96 60 1088 90
+
+echo "Let a blur through where the desktop has one, and only while it does"
+blur=_KDE_NET_WM_BLUR_BEHIND_REGION
+# blurs LEFT TOP WIDTH HEIGHT: the first rectangle of those that the bar asks to be blurred.
+blurs() {
+  local window
+  window=$(xdotool search --onlyvisible --name '^Compass$' | head -1)
+  xprop -id "$window" "$blur" | grep -q "= $1, $2, $3, $4, "
+}
+# Stands for KWin: this tells that windows are composited, and the property that the effect is on.
+composite() {
+  GDK_BACKEND=x11 python3 - >"$work/compositor.txt" 2>&1 <<'PYTHON' &
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gtk
+
+owner = Gtk.Invisible()
+owner.realize()
+Gdk.selection_owner_set(owner.get_window(), Gdk.Atom.intern("_NET_WM_CM_S0", False), Gdk.CURRENT_TIME, False)
+print("ready", flush=True)
+Gtk.main()
+PYTHON
+  compositor=$!
+  started+=("$compositor")
+  eventually "the test's compositor does not start" grep -qs ready "$work/compositor.txt"
+}
+announce() { xprop -root -f "$blur" 32c -set "$blur" 0; }
+# A part of the bar with nothing on it.
+surface=(800 80 100 40)
+sleep 0.5
+screen keep "${surface[@]}"
+eventually "the bar does not ask for a blur inside its corners" blurs 12 0 1064 90
+announce
+sleep 0.5
+looks_the_same "${surface[@]}" || fail "the bar is translucent without a compositor"
+composite
+eventually "the bar stays opaque over a blur" looks_different "${surface[@]}"
+eventually "the results are not 1088x628 over a blur" types_a_search
+eventually "the blur does not grow with the results" blurs 12 0 1064 628
+xdotool key ctrl+a BackSpace
+eventually "the blur does not shrink with the bar" blurs 12 0 1064 90
+looks_different "${surface[@]}" || fail "the bar is opaque after a search"
+xprop -root -remove "$blur"
+eventually "the bar is translucent without a blur" looks_the_same "${surface[@]}"
+announce
+eventually "the bar stays opaque when the blur is back" looks_different "${surface[@]}"
+kill "$compositor"
+eventually "the bar is translucent after the compositor ended" looks_the_same "${surface[@]}"
+is_shown || fail "the bar was closed meanwhile"
 "$build/compass-ui" --quit
 eventually "the launcher still runs" has_ended
 wait "$launcher" || fail "the launcher ended with exit code $?"

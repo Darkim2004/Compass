@@ -36,6 +36,21 @@ fn theme_and_season_changes_share_one_counter() {
 }
 
 #[test]
+fn a_backdrop_that_comes_and_goes_keeps_the_rest() {
+    let mut look = Look::new(Some(ForcedTheme::Dark), false, true, None, day(12, 24));
+    assert_eq!(look.set_backdrop(false), None);
+    let there = look.set_backdrop(true).unwrap();
+    assert_eq!((there.seq, there.backdrop), (1, true));
+    assert_eq!(
+        (there.theme, there.season),
+        (Some(ForcedTheme::Dark), Some(Season::Christmas))
+    );
+    assert_eq!(look.set_backdrop(true), None);
+    let gone = look.set_backdrop(false).unwrap();
+    assert_eq!((gone.seq, gone.backdrop), (2, false));
+}
+
+#[test]
 fn the_switch_is_kept_when_the_season_does_not_change() {
     let mut look = Look::new(None, true, true, None, day(6, 1));
     assert_eq!(look.set_seasonal(false, day(6, 1)), None);

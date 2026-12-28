@@ -2,6 +2,7 @@ pub mod actions;
 pub mod apps;
 pub mod autostart;
 mod bell;
+mod blur;
 mod desktop_files;
 pub mod drag;
 pub mod drive_names;
@@ -60,6 +61,9 @@ pub fn finish_setup(
     settings: &Settings,
 ) -> tauri::Result<()> {
     app.manage(Updates::new(app, settings.updates));
+    if window::is_on_x11() {
+        blur::watch(app);
+    }
     Ok(())
 }
 

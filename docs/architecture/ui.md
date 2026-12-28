@@ -493,7 +493,8 @@ a small store runs what it asks for, and the components only draw.
   answer that arrives after a newer event never puts the older look back.
   It is a `data-theme` attribute when a theme is forced, a `data-season`
   attribute while a season is on (`christmas`; each is removed when not) and
-  a `no-backdrop` class when there is no Acrylic, which makes the page paint
+  a `no-backdrop` class when there is no Acrylic, or no blur on
+  [Linux](compass-ui-linux.md#the-blur-behind-the-bar), which makes the page paint
   a solid surface. The swap puts a `theme-swap` class on the root for one
   frame, which switches every transition off, since a theme chosen in
   Settings changes all the colours at once and each would otherwise fade.
@@ -902,7 +903,8 @@ a small store runs what it asks for, and the components only draw.
   `ALERT_BODY_HEIGHT`), and `ROW_HEIGHT` and `LIST_PADDING` in `App.tsx` and
   `ResultList.tsx` repeat the row's 40 px and the list's 8 px, so they change
   together. The page background is transparent so the backdrop shows through,
-  with a translucent tint laid over it. `.squircle` takes `--r` as the plain
+  with a translucent tint laid over it (`--surface-tint`; on Linux 80 % of
+  `--surface-solid`, set under `own-corners`). `.squircle` takes `--r` as the plain
   radius and, where `corner-shape` exists, a radius 1.6 times larger, which
   a squircle needs to look as round; it is for inner elements (row
   highlight, gear, keycaps), the window's corner being the native one. The

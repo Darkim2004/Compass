@@ -12,11 +12,11 @@ die() { echo "$*" >&2; exit 1; }
 if command -v apt-get >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
   install=(apt-get install -yq) package=$packages/compass_*.deb
-  tools=(--no-install-recommends dbus gir1.2-gtk-3.0 openbox python3-gi x11-xserver-utils xauth xclip xdotool xvfb)
+  tools=(--no-install-recommends dbus gir1.2-gtk-3.0 openbox python3-gi x11-utils x11-xserver-utils xauth xclip xdotool xvfb)
   apt-get update -q >/dev/null
 else
   install=(dnf install -yq) package=$packages/compass-*.rpm
-  tools=(--setopt=install_weak_deps=False dbus-daemon dbus-tools openbox python3-gobject-base xclip xdotool xorg-x11-server-Xvfb xorg-x11-xauth xrdb)
+  tools=(--setopt=install_weak_deps=False dbus-daemon dbus-tools openbox python3-gobject-base xclip xdotool xorg-x11-server-Xvfb xorg-x11-xauth xprop xrdb)
 fi
 
 # The tools could bring what the package forgot to recommend, so they come after.

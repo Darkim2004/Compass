@@ -103,8 +103,9 @@ TypeScript and Tailwind v4, in the system's WebView2.
   fixed date; `set_theme`, `set_seasonal` and `refresh(today)` return a new
   snapshot, with `seq` raised by one, only when the theme or the season
   changed (one counter for both, so the page can drop a snapshot older than
-  one it holds), and `None` otherwise. The backdrop never changes after
-  start.
+  one it holds), and `None` otherwise. `set_backdrop` does the same for the
+  backdrop, which on Windows never changes after start; on Linux it follows
+  [the desktop's blur](compass-ui-linux.md#the-blur-behind-the-bar).
 - `settings/keys.rs` parses and checks one key and is the only place that
   does (user decision 2026-12-13). `window_key(text) -> Result<Key, String>`
   returns the canonical text (`Ctrl+Alt+Shift+Key`, modifiers in that order,
