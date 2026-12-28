@@ -1,24 +1,39 @@
-use super::{actions, autostart};
-use crate::http;
-use crate::shell::Showing;
-use crate::update::{due, next_step, Automatic, CheckOutcome, UpdateSnapshot, UpdateStatus};
+use super::package::{self, Manager, Outcome};
+use super::{actions, autostart, folders, quit, window};
+use crate::shell::{self, Showing};
+use crate::update::{
+    due, next_step, percent, Automatic, CheckOutcome, UpdateSnapshot, UpdateStatus,
+};
+use anyhow::{bail, Context, Result};
 use compass_core::condition::code;
 use compass_core::Severity;
 use compass_service::release;
+use semver::Version;
+use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Instant, SystemTime};
-use tauri::{AppHandle, Emitter, Manager};
+use std::time::{Duration, Instant, SystemTime};
+use tauri::{AppHandle, Emitter, Manager as _};
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 const RUNNING: &str = env!("CARGO_PKG_VERSION");
-const MOST_FEED_BYTES: usize = 1 << 20;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-// The system's package manager installs a new version: the launcher only says that there is one.
 pub struct Updates {
     app: AppHandle,
+    // While it says that a check, a download or an installation runs, only that one changes it.
     published: Mutex<UpdateSnapshot>,
+    downloaded: Mutex<Option<Download>>,
     installed: bool,
+    packaged: bool,
     automatic: (Mutex<Automatic>, Condvar),
     last_check: Mutex<Option<SystemTime>>,
+}
+
+#[derive(Clone)]
+struct Download {
+    update: Update,
+    manager: Manager,
+    package: PathBuf,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -36,7 +51,9 @@ impl Updates {
                 seq: 0,
                 status: UpdateStatus::Idle,
             }),
+            downloaded: Mutex::new(None),
             installed,
+            packaged: package::is_launcher_of_package(),
             automatic: (Mutex::new(Automatic { on, generation: 0 }), Condvar::new()),
             last_check: Mutex::new(None),
         }
@@ -99,62 +116,268 @@ impl Updates {
     }
 
     pub fn install_from_page(
-        _app: &AppHandle,
+        app: &AppHandle,
         version: &str,
         showing: Showing,
     ) -> Result<(), String> {
-        actions::open_link(&release::release_page(version), showing)
-            .map_err(|error| format!("{error:#}"))
+        let updates = app.state::<Updates>();
+        if matches!(updates.snapshot().status, UpdateStatus::Available { .. }) {
+            return actions::open_link(&release::release_page(version), showing)
+                .map_err(|error| format!("{error:#}"));
+        }
+        updates.install(version, showing)
     }
 
     fn check(&self) -> CheckOutcome {
-        let mut published = lock(&self.published);
-        if published.status == UpdateStatus::Checking {
+        let Some(before) = self.begin(may_check, UpdateStatus::Checking) else {
             return CheckOutcome::Busy;
-        }
-        let before = published.status.clone();
-        self.publish(&mut published, UpdateStatus::Checking);
-        drop(published);
+        };
         *lock(&self.last_check) = Some(SystemTime::now());
-
-        let latest = http::get(&release::feed_url(), MOST_FEED_BYTES)
-            .and_then(|feed| newer_than(RUNNING, &feed));
-        let (status, outcome) = match latest {
-            Ok(Some(version)) => {
-                compass_log::write(
-                    Severity::Info,
-                    Some(code::UPDATE_AVAILABLE),
-                    &format!("updates: Compass {version} is available"),
-                );
-                let status = UpdateStatus::Available {
-                    version: version.clone(),
-                };
-                (status, CheckOutcome::Found { version })
-            }
+        let manager = self.packaged.then(package::manager).flatten();
+        let update = match self.newer(manager) {
+            Ok(Some(update)) => update,
             Ok(None) => {
                 compass_log::info("updates: Compass is up to date");
-                let version = RUNNING.to_owned();
-                (UpdateStatus::Idle, CheckOutcome::Latest { version })
+                self.forget_download();
+                self.publish(UpdateStatus::Idle);
+                return CheckOutcome::Latest {
+                    version: RUNNING.to_owned(),
+                };
             }
             Err(error) => {
-                let message = format!("Cannot check for updates: {error}");
-                compass_log::write(
-                    Severity::Warning,
-                    Some(code::UPDATE_FAILED),
-                    &format!("updates: {message}"),
-                );
-                (before, CheckOutcome::Failed { message })
+                self.publish(before);
+                let message = format!("Cannot check for updates: {error:#}");
+                log_failure(&message);
+                return CheckOutcome::Failed { message };
             }
         };
-        self.publish(&mut lock(&self.published), status);
-        outcome
+        let version = update.version.clone();
+        let Some(manager) = manager else {
+            log_found(&version, "available");
+            self.publish(UpdateStatus::Available {
+                version: version.clone(),
+            });
+            return CheckOutcome::Found { version };
+        };
+        match self.obtain(update, manager) {
+            Ok(()) => {
+                log_found(&version, "downloaded");
+                self.publish(UpdateStatus::Ready {
+                    version: version.clone(),
+                });
+                CheckOutcome::Found { version }
+            }
+            Err(error) => {
+                self.publish(before);
+                let message = format!("Cannot download Compass {version}: {error:#}");
+                log_failure(&message);
+                CheckOutcome::Failed { message }
+            }
+        }
     }
 
-    fn publish(&self, published: &mut UpdateSnapshot, status: UpdateStatus) {
-        published.seq += 1;
-        published.status = status;
-        let _ = self.app.emit("compass://updates", published.clone());
+    fn newer(&self, manager: Option<Manager>) -> Result<Option<Update>> {
+        let feed = release::feed_url();
+        let feed = feed
+            .parse()
+            .with_context(|| format!("the update feed {feed} is not a URL"))?;
+        let updater = self
+            .app
+            .updater_builder()
+            .endpoints(vec![feed])?
+            .target(package::feed_target(manager))
+            .timeout(REQUEST_TIMEOUT)
+            .version_comparator(|running, release| is_offered(&running, &release.version))
+            .build()?;
+        Ok(tauri::async_runtime::block_on(updater.check())?)
     }
+
+    // What an earlier start of the launcher downloaded is used, if it is what the feed names.
+    fn obtain(&self, mut update: Update, manager: Manager) -> Result<()> {
+        let folder = downloads()?;
+        let name = format!("compass-{}.{}", update.version, manager.extension());
+        let package = folder.join(name);
+        let is_there = std::fs::read(&package).is_ok_and(|bytes| update.verify(&bytes).is_ok());
+        if !is_there {
+            let bytes = self.fetch(&mut update)?;
+            self.forget_download();
+            std::fs::create_dir_all(&folder)
+                .and_then(|()| std::fs::write(&package, bytes))
+                .with_context(|| format!("cannot write {}", package.display()))?;
+        }
+        *lock(&self.downloaded) = Some(Download {
+            update,
+            manager,
+            package,
+        });
+        Ok(())
+    }
+
+    fn fetch(&self, update: &mut Update) -> Result<Vec<u8>> {
+        let version = update.version.clone();
+        let downloading = |progress| UpdateStatus::Downloading {
+            version: version.clone(),
+            progress,
+        };
+        self.publish(downloading(None));
+        // The check's deadline is not carried into the update it returns.
+        update.timeout = Some(REQUEST_TIMEOUT);
+        let (mut received, mut shown) = (0u64, None);
+        let downloaded = update.download(
+            |chunk, total| {
+                received = received.saturating_add(chunk as u64);
+                let progress = percent(received, total);
+                if progress != shown {
+                    shown = progress;
+                    self.publish(downloading(progress));
+                }
+            },
+            || {},
+        );
+        Ok(tauri::async_runtime::block_on(downloaded)?)
+    }
+
+    fn forget_download(&self) {
+        *lock(&self.downloaded) = None;
+        let Ok(folder) = downloads() else {
+            return;
+        };
+        if let Err(error) = std::fs::remove_dir_all(&folder) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                let folder = folder.display();
+                compass_log::warn(&format!("updates: cannot remove {folder}: {error}"));
+            }
+        }
+    }
+
+    fn install(&self, version: &str, showing: Showing) -> Result<(), String> {
+        let version = version.to_owned();
+        let installing = UpdateStatus::Installing {
+            version: version.clone(),
+        };
+        if self
+            .begin(|status| may_install(status, &version), installing)
+            .is_none()
+        {
+            compass_log::info(&format!(
+                "updates: Compass {version} is no longer ready to install, nothing started"
+            ));
+            return Ok(());
+        }
+        let failed = |error: anyhow::Error| format!("Cannot install Compass {version}: {error:#}");
+        let (download, release) = match self.verified(&version) {
+            Ok(verified) => verified,
+            Err(error) => {
+                self.forget_download();
+                self.publish(UpdateStatus::Idle);
+                let message = failed(error);
+                log_failure(&message);
+                return Err(message);
+            }
+        };
+        compass_log::info(&format!("updates: installing Compass {version}"));
+        let mut declined = false;
+        let installed = window::aside(showing, || {
+            let output = output_file()?;
+            match download
+                .manager
+                .install(&download.package, &release, &output)
+            {
+                Outcome::Installed => Ok(()),
+                Outcome::Declined => {
+                    declined = true;
+                    bail!("the system got no valid password")
+                }
+                Outcome::Failed(reason) => bail!("{reason} (more in {})", output.display()),
+            }
+        });
+        self.publish(UpdateStatus::Ready {
+            version: version.clone(),
+        });
+        match installed {
+            Ok(()) => {
+                compass_log::info(&format!("updates: Compass {version} is installed"));
+                quit::start_again(&self.app);
+                Ok(())
+            }
+            Err(error) if declined => {
+                compass_log::info(&format!("updates: nothing is installed: {error}"));
+                Ok(())
+            }
+            Err(error) => {
+                let message = failed(error);
+                if showing.is_current() {
+                    log_failure(&message);
+                    return Err(message);
+                }
+                shell::notify(
+                    &self.app,
+                    Severity::Error,
+                    Some(code::UPDATE_FAILED),
+                    &message,
+                );
+                Ok(())
+            }
+        }
+    }
+
+    fn verified(&self, version: &str) -> Result<(Download, Version)> {
+        let download = lock(&self.downloaded).clone();
+        let download = download
+            .filter(|download| download.update.version == version)
+            .context("it is not downloaded")?;
+        let bytes = std::fs::read(&download.package)
+            .with_context(|| format!("cannot read {}", download.package.display()))?;
+        download.update.verify(&bytes)?;
+        let release = Version::parse(version)?;
+        Ok((download, release))
+    }
+
+    fn begin(
+        &self,
+        may_begin: impl FnOnce(&UpdateStatus) -> bool,
+        next: UpdateStatus,
+    ) -> Option<UpdateStatus> {
+        let mut published = lock(&self.published);
+        may_begin(&published.status).then(|| self.replace(&mut published, next))
+    }
+
+    fn publish(&self, status: UpdateStatus) {
+        self.replace(&mut lock(&self.published), status);
+    }
+
+    fn replace(&self, published: &mut UpdateSnapshot, status: UpdateStatus) -> UpdateStatus {
+        published.seq += 1;
+        let before = std::mem::replace(&mut published.status, status);
+        let _ = self.app.emit("compass://updates", published.clone());
+        before
+    }
+}
+
+fn may_check(status: &UpdateStatus) -> bool {
+    matches!(
+        status,
+        UpdateStatus::Idle | UpdateStatus::Ready { .. } | UpdateStatus::Available { .. }
+    )
+}
+
+fn may_install(status: &UpdateStatus, wanted: &str) -> bool {
+    matches!(status, UpdateStatus::Ready { version } if version == wanted)
+}
+
+fn is_offered(running: &Version, release: &Version) -> bool {
+    release > running && release.pre.is_empty()
+}
+
+fn downloads() -> Result<PathBuf> {
+    let data = folders::data().context(folders::NO_DATA)?;
+    Ok(data.join("updates"))
+}
+
+// What the package manager said last. "Open log folder" shows it beside the launcher's log.
+fn output_file() -> Result<PathBuf> {
+    let data = folders::data().context(folders::NO_DATA)?;
+    Ok(data.join("logs").join("update.log"))
 }
 
 fn log_schedule(on: bool) {
@@ -163,21 +386,23 @@ fn log_schedule(on: bool) {
     } else {
         "checked on request"
     };
-    compass_log::info(&format!("updates: announced only, {schedule}"));
+    compass_log::info(&format!("updates: {schedule}"));
 }
 
-fn newer_than(running: &str, feed: &str) -> Result<Option<String>, String> {
-    let feed: serde_json::Value =
-        serde_json::from_str(feed).map_err(|error| format!("the release feed: {error}"))?;
-    let version = feed["version"]
-        .as_str()
-        .ok_or("the release feed names no version")?;
-    let parse = |version: &str| {
-        semver::Version::parse(version.trim_start_matches('v'))
-            .map_err(|error| format!("{version} is not a version: {error}"))
-    };
-    let (running, latest) = (parse(running)?, parse(version)?);
-    Ok((latest > running && latest.pre.is_empty()).then(|| latest.to_string()))
+fn log_found(version: &str, what: &str) {
+    compass_log::write(
+        Severity::Info,
+        Some(code::UPDATE_AVAILABLE),
+        &format!("updates: Compass {version} is {what}"),
+    );
+}
+
+fn log_failure(message: &str) {
+    compass_log::write(
+        Severity::Warning,
+        Some(code::UPDATE_FAILED),
+        &format!("updates: {message}"),
+    );
 }
 
 #[cfg(test)]

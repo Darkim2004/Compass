@@ -404,6 +404,62 @@ them) is drawn by GTK, on a thread of its own, in a grey that reads on both them
 whose icon Windows is asked for, the request is refused here, and the page keeps
 its own.
 
+## Updates
+
+`update.rs` finds, downloads and installs a new version, and `package.rs` knows the package
+managers ([the decisions](decisions.md#updates-on-linux), issue #310). Checks are as on Windows:
+a minute after the start and daily for an installed copy, or when asked.
+
+**Which copies.** A new version is installed only if the running program is
+`/usr/bin/compass-ui`, `pkexec` is there, and `dpkg-query` or `rpm` knows an installed package
+`compass`. This is asked at each check. Any other copy gets `Available`, whose button opens the
+release's page.
+
+**The feed** is `latest.json`, the same as on Windows, with the entries `linux-x86_64-deb` and
+`linux-x86_64-rpm`. Launchers that do not know them ignore them. `tauri-plugin-updater` reads it,
+downloads and checks the signature, which is bound to the version. Its own `install` is not used:
+it runs `dpkg` or `rpm`, which resolve no dependencies, and without `pkexec` it asks for the
+password itself.
+
+**One thing at a time.** `UpdateStatus` is the state. A check begins only from `Idle`, `Ready` or
+`Available`, an installation only from `Ready` with the version that the page showed, both under
+one lock, and only what is under way changes the state. What was downloaded waits in
+`~/.local/share/compass/updates`. A later start uses it if it still has the signature that the
+feed names, and a check that finds nothing newer deletes it.
+
+**Installing.** The file is read and verified again. The bar goes [aside](#the-window), since the
+question for the password would open behind it, and comes back if nothing was installed. Then
+`pkexec --disable-internal-agent` runs one of:
+
+| Manager | Command | Why so |
+| --- | --- | --- |
+| `apt-get` | `install -y -o DPkg::Lock::Timeout=60` | Without the option it fails at once while another installation runs. |
+| `dnf` | `upgrade -y` | `install` would put an older version over a newer one. |
+| `zypper` | `--non-interactive install --allow-unsigned-rpm` | The packages are not signed for `rpm`; the launcher has checked them. |
+
+- Each leaves a package alone that is newer than the file, also one that was installed while the
+  question was open.
+- A question that got no valid password is no error. `pkexec` ends with 126 when it was dismissed,
+  but Plasma's ends as after wrong passwords, with 127 and "Not authorized". So does a system
+  that forbids it and asks nothing, which is an error: `pkcheck` then tells the two apart.
+- Any other exit code is not trusted: `zypper` has codes above 100 for a success, and 0 for a file
+  that it left out. The installed version decides. For a failure, the last two lines of the output
+  are the reason.
+- The output goes to `~/.local/share/compass/logs/update.log`, a file and not a pipe, which
+  would break under the package manager if the launcher ended.
+- PackageKit was tried and is not used: on Fedora 45 it failed without a reason, and on Ubuntu
+  it installs an older version.
+
+**The new launcher.** The package's scripts restart the service. The launcher saves the settings as
+for a quit, gives its hotkey back to the X server, which would refuse it to the new one, and its
+name on D-Bus, and calls `Activate` on that name. The bus starts the new program from its service
+file, and the call has it open its bar. Only after the answer does the old one exit. If there is
+none and the name is still free, the old one takes both back and goes on, with a notification; if
+the name is taken, the new one was only slow. Install then starts the new version without
+installing again. The launcher does not start the program itself, or replace itself with it: a
+child belongs to the launcher's systemd unit and may end with it, and WebKit's processes would stay
+as zombies of the new program.
+
 ## The other modules
 
 - `autostart.rs` keeps `~/.config/autostart/dev.compass.launcher.desktop`, for
@@ -412,14 +468,19 @@ its own.
 - `folders.rs`: the settings are in `~/.config/compass`, the data and the log in
   `~/.local/share/compass`, or below `XDG_CONFIG_HOME` and `XDG_DATA_HOME` when
   those are absolute paths.
-- `update.rs` reads the same feed as on Windows, once a day for an installed
-  copy, and only says that there is a new version: the button opens the
-  release's page. The package manager installs.
 - `watch.rs` follows the settings file, and acts when an editor is done writing.
 - `region.rs` reads the decimal separator from the process's locale.
 
 ## Known limits
 
+- An update replaces the launcher of the account that installs it. Those of other accounts that
+  are signed in stay the old ones until they are quit.
+- Between the last check of the downloaded file and the installation, a program of the same
+  account could replace the file. Such a program could as well show a question of its own.
+- A sign-out in the seconds in which the package manager works can interrupt it. `apt` then says
+  what to run.
+- On a system whose `/usr` is an image, such as Fedora Silverblue, the installation fails with
+  the package manager's reason.
 - When the portal ends or crashes, the hotkey it gave does nothing until Compass is
   quit and started again, or the user signs in again; Settings still show the keys.
 - Hyprland takes the keys from its own configuration and does not tell them, so

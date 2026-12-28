@@ -14,6 +14,7 @@ pub mod hotkeys;
 pub mod icons;
 mod instance;
 mod kwin;
+mod package;
 mod portal;
 mod quit;
 pub mod region;
@@ -50,6 +51,7 @@ pub fn enter() -> Option<Entry> {
 }
 
 pub fn with_plugins(builder: Builder<Wry>, _again: fn(&AppHandle)) -> Builder<Wry> {
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     if hotkeys::usable().is_ok() {
         builder.plugin(tauri_plugin_global_shortcut::Builder::new().build())
     } else {

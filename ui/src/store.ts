@@ -259,9 +259,13 @@ function runSettings(effect: SettingsEffect): void {
     }
     case 'install': {
       const { id, version } = effect
-      inOrder(() => api.installUpdate(version))
-        .then(() => dispatchSettings({ type: 'installed', id, error: null }))
-        .catch((error: unknown) => dispatchSettings({ type: 'installed', id, error: api.errorMessage(error) }))
+      // It takes its turn and does not hold the next ones: the question for a password can stay open.
+      inOrder(async () => {
+        api
+          .installUpdate(version)
+          .then(() => dispatchSettings({ type: 'installed', id, error: null }))
+          .catch((error: unknown) => dispatchSettings({ type: 'installed', id, error: api.errorMessage(error) }))
+      }).catch(settingsFailed)
       return
     }
     case 'updateStatus':

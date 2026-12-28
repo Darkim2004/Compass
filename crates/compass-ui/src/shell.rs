@@ -77,7 +77,6 @@ pub(crate) fn flush_settings(
     }
 }
 
-#[cfg(windows)]
 pub(crate) fn unseal_settings(app: &AppHandle, attempt: u64) {
     if let Some(worker) = app.try_state::<SettingsWorker>() {
         worker.unseal(attempt);

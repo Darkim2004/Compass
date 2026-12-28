@@ -266,6 +266,9 @@ one, and the results stay exact.
 - The launcher updates itself, from Rust only, and installs only when the user chooses
   it, by running the setup in passive mode, never `quiet`. Only a copy the setup program
   owns is updated in place. The CLI installs nothing, and the service never touches the network.
+- [On Linux](docs/architecture/decisions.md#updates-on-linux) the system's package manager installs
+  the verified package, run with `pkexec`: nothing of ours runs as root for it or sees the password.
+  The installed version, not the exit code, tells whether it worked.
 - The updater public key in `tauri.conf.json` is permanent: never change it. The private
   key is the `Release` workflow's secret only. `requireSignedVersion` stays on and
   downgrades stay refused.
@@ -289,7 +292,7 @@ one, and the results stay exact.
   the hotkey is an entry in GNOME's own shortcuts, and what is there wins over the settings
   file. In another desktop's X11 session the file wins; other Wayland desktops assign the keys, and the file's hotkey is
   neither read nor written. The bar closes before a program is started, and each gets a systemd
-  scope of its own. Files go to applications, never run. No tray, and it never installs an update.
+  scope of its own. Files go to applications, never run. No tray.
   The bar is translucent only while KWin says that it blurs behind it (`blur.rs`).
   Over a compositor the window stays [at its tallest](docs/architecture/compass-ui-linux.md#the-height):
   the blur and the clicks grow only with what the page reports as painted.

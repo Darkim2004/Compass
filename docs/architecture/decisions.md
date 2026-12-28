@@ -280,8 +280,9 @@ User decisions (2026-11-22):
 User decisions (2026-12-26, issue #224;
 [how they work](compass-service/host.md#the-linux-packages)):
 - A `.deb` and an `.rpm` first, for x86-64; Arch later.
-- They are attached to each GitHub release, and a newer one is installed over the older. No
-  repository of our own for now, so no signing key to keep.
+- They are attached to each GitHub release, and a newer one is installed over the older, by hand
+  or [by the launcher](#updates-on-linux). No repository of our own for now, so no signing key
+  to keep.
 - Nobody is added to the group `compass`: every account can search
   ([who sees what](#who-sees-what-on-linux)), and the installation says how to add one. At first
   the account behind `sudo` was added; that was never released.
@@ -322,6 +323,21 @@ User decisions (2026-11-24):
   3 when it fails, which stops the setup before a file is replaced (1 is a
   copy too old to know the flag: the hook falls back to `--stop`). Keep the
   flag and these codes across versions.
+
+### Updates on Linux
+
+User decisions (2026-12-28, issue #310, replacing "the launcher never installs a new version"
+of issue #225 and "a new package is only installed by hand" of issue #224;
+[how it works](compass-ui-linux.md#updates)):
+- In a copy that a `.deb` or an `.rpm` installed, Install on the Updates page installs the new
+  package. As on Windows, it is downloaded and verified before it is announced, nothing is
+  installed that the user did not choose, and never an older version.
+- The system's own package manager does it, started with `pkexec`, so that the system asks for
+  the password in its own words. The launcher never replaces a file, never sees the password, and
+  no program of ours runs as root for it. A question that is cancelled changes nothing and is no
+  error.
+- Afterwards the new launcher starts by itself and its bar opens.
+- A copy that no package owns, or a system without `pkexec`, keeps the link to the release's page.
 
 ## Launcher
 
@@ -527,7 +543,7 @@ User decisions (2026-12-26, issue #225;
   ones, and the desktop may ask.
 - The service, the command and the launcher are in one package, `compass`.
 - The first version has dragging a result out, the desktop's settings pages and
-  the notice of a new version, which it never installs itself.
+  the notice of a new version. Since issue #310 it [installs it too](#updates-on-linux).
 - It has no tray icon.
 
 User decisions (2026-12-28, issue #302;

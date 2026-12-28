@@ -677,15 +677,22 @@ never runs a program found as a file, only the applications in your menu. Ctrl+E
 the item in the file manager. In place of Windows settings, the results have the pages of
 GNOME's or KDE's settings.
 
-**Updates.** Compass says that there is a new version, and the button opens its page:
-[install the package](INSTALLATION.md#linux-packages) from there. The launcher that is
-running stays the old one until you quit it or sign in again.
+**Updates.** In a copy installed from a package, a new version is downloaded in the background
+and its signature is checked. Choose **Install and restart** on the Updates page: the bar closes,
+your system asks for the password, its package manager installs the package, and the bar of the
+new version opens. Your settings stay and the service is updated too. If you cancel the question,
+nothing changes and the button stays. If the installation fails, the page says why; all that the
+package manager said is in `~/.local/share/compass/logs/update.log`. In any other copy, or where
+`pkexec` is missing, the button opens the page of the new version:
+[install the package](INSTALLATION.md#linux-packages) from there.
 
 **Files.** The settings are in `~/.config/compass/ui-settings.json`, the log and the history
 in `~/.local/share/compass`.
 
 **Known limits:**
 
+- An update restarts your own launcher only: other accounts that are signed in keep the old one
+  until they quit it or sign in again. So do you after installing a package by hand.
 - On Wayland with several monitors the bar opens on the one in use only on KDE Plasma. On other
   desktops it opens on the primary one.
 - On GNOME with Wayland, Escape does not cancel a drag: let go over the bar or the top

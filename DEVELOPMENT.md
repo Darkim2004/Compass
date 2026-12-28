@@ -666,7 +666,7 @@ of hard-coding UTC values.
 | `cargo test -p compass-service watch_churn -- --ignored --nocapture` | Nothing special; runs `COMPASS_WATCH_CHURN_SECS` (default 20) | Twelve threads arm a watch, write in its folder, drop the watch and remove the folder, over and over, and fail if one makes no progress for `COMPASS_WATCH_CHURN_STUCK_SECS` (default 30). notify before 8.2.2 could deadlock there (issue #108). |
 | `cargo test -p compass-service --release live_memory_breakdown -- --ignored --nocapture --test-threads=1` | An **elevated** terminal; reads a whole volume (`COMPASS_MEASURE_VOLUME`, default `C:\`) | Exact live heap after each step of the NTFS full-scan pipeline (the early index of enumerated names, the index the metadata walk builds, the names adopted from the early one, the open store), and where the index memory goes, file-ID tables included, then the index's census. |
 | `cargo test -p compass-service --release scan_pipeline_memory_peak -- --ignored --nocapture --test-threads=1` | No elevation; walks a tree twice (`COMPASS_MEASURE_ROOT`, default `C:\Windows`) | Peak heap of a full scan after enumeration, and the final index breakdown, on real paths. |
-| `cargo test -p compass-ui -- --ignored --exact windows::update::tests::the_release_feed_verifies_against_the_built_in_key` | A setup built with `-UpdaterArtifacts` and its feed: `COMPASS_RELEASE_SETUP` and `COMPASS_RELEASE_FEED` | The feed's signature verifies the setup against the public key in `tauri.conf.json`, is bound to the workspace's version, and the feed names the release's download URL. The `Release` workflow runs it before publishing. |
+| `cargo test -p compass-ui -- --ignored --exact windows::update::tests::the_release_feed_verifies_against_the_built_in_key` | A setup built with `-UpdaterArtifacts`, a folder with the signed Linux packages, and their feed: `COMPASS_RELEASE_SETUP`, `COMPASS_RELEASE_PACKAGES` and `COMPASS_RELEASE_FEED` | The feed's signatures verify the setup and the packages against the public key in `tauri.conf.json`, are bound to the workspace's version, and the feed names the release's download URLs. The `Release` workflow runs it before publishing. |
 
 The memory tests use a counting global allocator that exists only in the
 service crate's test build. Run them alone (`--test-threads=1`), so nothing
@@ -1135,8 +1135,8 @@ where files go, try the `.rpm` on a machine with Fedora too.
    before anything is built or signed. It runs `upgrade-test.ps1 -RequireNewer`
    from the latest published release, which refuses a version that is not
    higher than that release's (the setup would downgrade, and installed copies
-   would be offered nothing), and `setup-test.ps1` on the new setup. It writes
-   `latest.json`, checks it against the public key built into the launcher,
+   would be offered nothing), and `setup-test.ps1` on the new setup. It signs the
+   Linux packages with the updater key (`tauri signer sign`), writes `latest.json`, checks it against the public key built into the launcher,
    checks that the release it upgraded is still the latest, and publishes the
    setup, signature, feed and the Linux packages, which a job before it built and
    tested, as a GitHub Release. Release runs are serialized:
@@ -1172,6 +1172,10 @@ where files go, try the `.rpm` on a machine with Fedora too.
   http://localhost:<port>`, serve it and `v<version>\<setup>` from a folder,
   and start the older launcher with `COMPASS_UPDATE_FEED` naming it
   ([§6](#testing-an-update-through-the-launcher)).
+- For the Linux packages, the same configuration goes in the variable `TAURI_CONFIG` of the
+  `cargo build` in `scripts/build-packages.sh`. Sign each one with
+  `ui/node_modules/.bin/tauri signer sign --app-version <version> <package>` and the test key in
+  the same two variables. `-Packages <folder>` adds them to the feed.
 
 **Changing the `Status` or search JSON**
 

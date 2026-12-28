@@ -1,6 +1,8 @@
 use super::{autostart, folders};
 use crate::shell::Showing;
-use crate::update::{due, next_step, Automatic, CheckOutcome, UpdateSnapshot, UpdateStatus};
+use crate::update::{
+    due, next_step, percent, Automatic, CheckOutcome, UpdateSnapshot, UpdateStatus,
+};
 use compass_core::condition::code;
 use compass_core::Severity;
 use std::path::{Path, PathBuf};
@@ -85,11 +87,6 @@ fn admit_install(phase: &Phase, expected: &str) -> Option<Phase> {
         Phase::Ready(version) if version == expected => Some(Phase::Preparing(version.clone())),
         _ => None,
     }
-}
-
-fn percent(received: u64, total: Option<u64>) -> Option<u8> {
-    let total = total.filter(|total| *total > 0)?;
-    Some((received.saturating_mul(100) / total).min(100) as u8)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

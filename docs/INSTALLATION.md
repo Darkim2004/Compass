@@ -236,7 +236,8 @@ Debian 11, Ubuntu 22.04, Fedora, openSUSE Leap 15.6 and RHEL 9 have. They are no
 **The launcher** also needs glibc 2.34, GTK 3 and WebKitGTK 4.1. The libraries come with the
 package unless your system does not install what a package recommends. Then add
 `libwebkit2gtk-4.1-0` and `libglib2.0-bin` with `apt`, `webkit2gtk4.1` with `dnf` or
-`libwebkit2gtk-4_1-0` with `zypper`. The repositories of Debian 11 and RHEL 9 have no
+`libwebkit2gtk-4_1-0` with `zypper`. It installs updates with `pkexec`, which is the package
+`pkexec`, or `polkit` on Fedora and openSUSE. The repositories of Debian 11 and RHEL 9 have no
 WebKitGTK 4.1: the service and the command work there, the launcher does not. A computer without a desktop needs none of this:
 `sudo apt install --no-install-recommends ./compass_*_amd64.deb`.
 
@@ -244,8 +245,8 @@ The service starts at once and with the computer. Start **Compass** from the app
 menu, or run `compass report`. Every account finds what is in the folders it can open;
 [the group `compass`](#linux-as-a-service) is for those that are to find everything.
 
-**To update**, install the newer package in the same way; `compass status` says when there
-is one. The index, the configuration and the group stay, and a service that you disabled
+**To update**, choose Install in [the launcher](LAUNCHER.md#on-linux), or install the newer
+package in the same way as the first; `compass status` says when there is one. The index, the configuration and the group stay, and a service that you disabled
 stays disabled.
 
 **To remove it:** `sudo apt remove compass`, or the same with `dnf` or `zypper`, keeps the
