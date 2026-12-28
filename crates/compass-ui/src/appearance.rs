@@ -52,6 +52,15 @@ impl Look {
         })
     }
 
+    // On Windows it does not change while the launcher runs.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn set_backdrop(&mut self, backdrop: bool) -> Option<Appearance> {
+        self.publish(Appearance {
+            backdrop,
+            ..self.current
+        })
+    }
+
     pub fn set_seasonal(&mut self, on: bool, today: NaiveDate) -> Option<Appearance> {
         self.seasonal = on;
         self.refresh(today)
@@ -72,7 +81,7 @@ impl Look {
     }
 
     fn publish(&mut self, next: Appearance) -> Option<Appearance> {
-        if next.theme == self.current.theme && next.season == self.current.season {
+        if next == self.current {
             return None;
         }
         self.current = Appearance {

@@ -9,7 +9,7 @@ Compass service, so the service must be running (installed, or a foreground
 host on the same pipe). The hotkey toggles the bar; Esc clears the text, then
 hides it; it also hides when it loses focus. A tray icon (Show, Open settings
 file, Clear history, Check for updates, Quit) is the way back in, and a second launch just shows the bar. The
-bar has an Acrylic background.
+bar has an Acrylic background on Windows 11.
 
 Type to search. The search is ranked and covers files and folders, with the
 best match first (exact names, then prefixes and word starts; applications
@@ -668,6 +668,9 @@ on the desktop:
 **Quit Compass**, or run `compass-ui --quit`. GNOME's shortcut, or one of yours that runs
 `compass-ui --toggle`, starts it again. A hotkey that KDE keeps for Compass, or that Compass
 takes itself on X11, does not: start it from the applications menu.
+
+**The background.** On KDE Plasma, while the desktop effect **Blur** (or Better Blur DX) is on, the
+bar is translucent and what is behind it is blurred. Everywhere else the bar is opaque.
 
 **Opening.** Enter opens a file with the application your desktop has for its type. Compass
 never runs a program found as a file, only the applications in your menu. Ctrl+Enter shows

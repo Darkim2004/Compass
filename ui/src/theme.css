@@ -242,6 +242,8 @@ html.own-corners body {
 
 html.own-corners body {
   clip-path: inset(0 round 10px);
+  /* The blur of a Linux desktop has no tint of its own, as Acrylic does. */
+  --surface-tint: color-mix(in srgb, var(--surface-solid) 80%, transparent);
 }
 
 html.own-corners body::after {

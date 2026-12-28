@@ -1,4 +1,4 @@
-use super::{drag, environment, focus, scope, ui_thread};
+use super::{blur, drag, environment, focus, scope, ui_thread};
 use crate::layout::WIDTH;
 use crate::shell::{self, Showing};
 use gdkx11::X11Window;
@@ -66,6 +66,9 @@ pub fn install(window: &WebviewWindow) -> tauri::Result<bool> {
     let is_x11 = bar.display().is::<gdkx11::X11Display>();
     tell_super(window, &bar);
     drag::install(&bar);
+    if is_x11 {
+        blur::ask_for(&bar);
+    }
     let app = window.app_handle().clone();
     BAR.with(|slot| *slot.borrow_mut() = Some(Bar { app, window: bar }));
     if !is_x11 {
@@ -73,6 +76,7 @@ pub fn install(window: &WebviewWindow) -> tauri::Result<bool> {
             "window: this is no X11 display, so the desktop decides where the bar opens and whether it gets the keyboard",
         );
     }
+    // Opaque until a blur is known to be there.
     Ok(false)
 }
 
@@ -172,7 +176,7 @@ pub fn scale(monitor: &Monitor) -> f64 {
 
 // WebKit zooms the page by the DPI of the text, which is how a desktop has X11 programs scale
 // themselves by a fraction. GTK's own scale is whole, and is not in it.
-fn page_zoom() -> f64 {
+pub fn page_zoom() -> f64 {
     gtk::gdk::Screen::default().map_or(1.0, |screen| zoom_at(screen.resolution()))
 }
 
@@ -263,6 +267,10 @@ fn bring_up() {
     };
     bar.show_all();
     bar.present_with_time(now);
+}
+
+pub fn is_on_x11() -> bool {
+    bar().is_some_and(|bar| x11_window(&bar.window).is_some())
 }
 
 pub fn x11_window(bar: &ApplicationWindow) -> Option<X11Window> {

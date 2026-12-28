@@ -530,6 +530,16 @@ User decisions (2026-12-26, issue #225;
   the notice of a new version, which it never installs itself.
 - It has no tray icon.
 
+User decisions (2026-12-28, issue #302;
+[how it works](compass-ui-linux.md#the-blur-behind-the-bar)):
+- The bar is translucent only where the compositor is known to blur behind it, and
+  only while it does; everywhere else it is opaque, since translucency without a blur is
+  hard to read. The blur stays inside the bar's round corners.
+- The tint over the blur is 80 % of the opaque surface, chosen from screenshots at 55
+  to 90 % on condition that the faint text stays clearly readable (85 % otherwise).
+- The bar stays an X11 window. A native Wayland one, which other desktops would need for
+  their blur, gives up its place and staying on top, and is a decision of its own.
+
 ### The window's size and motion
 
 The window grows and shrinks in 150 ms over a page laid out once, at the

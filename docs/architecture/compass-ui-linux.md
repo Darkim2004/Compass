@@ -207,8 +207,40 @@ Where there is no X11 at all the log says that the desktop decides both.
   starts, and gives it back to the programs it starts.
 - **Corners and edge** are drawn by the page (the class `own-corners` on the
   root), and the window is transparent.
+- **The blur behind it**, where the desktop has one, is described [below](#the-blur-behind-the-bar).
 - The launcher takes no drops. WebKit would open a file dropped on the page, so
   the webview is not a destination at all.
+
+### The blur behind the bar
+
+`blur.rs` (issue #302). The bar is opaque unless a blur is known to be in effect behind it,
+since a translucent bar over sharp text is hard to read. KWin has the only blur that an X11
+window can ask for, in an X11 session and through XWayland: the window property
+`_KDE_NET_WM_BLUR_BEHIND_REGION`, which Better Blur DX reads too. The Wayland protocols for it
+(`ext-background-effect-v1`, `org_kde_kwin_blur`) need a native Wayland surface.
+
+- **Whether it is in effect.** KWin sets a property of the same name on the root window while
+  the effect is loaded, and deletes it when it is not. The thread `compass-blur` has an X
+  connection of its own and waits for that property to change; it asks for the events before
+  its first look, so no change is lost between the two. The bar is translucent while the
+  property is there and GDK says that windows are composited, as KDE's own library
+  (`KWindowEffects`) has it. The desktop's name is not looked at. The answer goes to the page with
+  `compass://appearance`, also while the bar is open: the effect can be switched off with a
+  shortcut. When the X server cannot be asked the bar stays opaque, and the log says why.
+- **The region** is the window without its round corners, in the X server's pixels: the
+  page's 10 px (`CORNER_RADIUS`, the same number in `theme.css`) times its zoom and GTK's
+  scale. It is set again whenever the size, the scale or the DPI changes, before the new
+  size is painted; KWin clips it to the window. It is set also where nothing reads it, and
+  an effect that is switched on later finds it.
+- **Its rectangles lie one inside the other**, one for each row of pixels of the corners. KWin
+  divides them by XWayland's scale, and up to 6.6 rounds each to whole units, as Better Blur DX
+  does for such a KWin: strips side by side would leave gaps.
+- **The tint** is 80 % of the solid surface (user decision), where Windows has 55 %: Acrylic
+  brings a tint of its own and KWin's blur does not. The faintest text then has a contrast of 4.2 : 1
+  over a white window in the dark theme and over a black one in the light theme, measured on
+  KWin 6.8.4 (2.4 and 3.2 at 55 %, 6.2 and 5.0 on the opaque bar).
+
+It was tried on KWin 6.8.4 at 100 % and 160 %, with its own blur and with Better Blur DX 2.6.
 
 `ui_thread.rs` runs a closure on GTK's thread and waits for its answer. It has
 5 s to begin: after that it is taken back and never runs, since its caller was
@@ -379,6 +411,10 @@ its own.
   change of scale the bar may be a little higher or lower than it should, until KWin tells
   the work area again.
 - At a fractional scale GNOME may draw an XWayland window slightly blurred.
+- The bar is opaque on every desktop but KDE's: no other compositor is known to blur behind an
+  XWayland window. One that blurs by its own rules, as picom can, does not say so.
+- When the bar grows while the computer is very busy, the new part may show the blur without
+  the tint until the page has painted it. It was seen once under load, and not in 20 more tries.
 - The shortcut stays in GNOME's settings when Compass is removed, since a
   package does not reach the users' settings; it then does nothing.
 - The time from the hotkey to the painted bar was 39 ms (median of 15, 42 at
