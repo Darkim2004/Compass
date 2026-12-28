@@ -1,6 +1,16 @@
 use super::*;
 use std::sync::mpsc;
 
+// For a whole wait, whatever the threads stood still for in it.
+const WAIT: Duration = Duration::from_secs(30);
+const WAIT_MILLISECONDS: u32 = WAIT.as_millis() as u32;
+
+const QUICK: Timing = Timing {
+    settle: Duration::from_millis(100),
+    again: Duration::from_millis(500),
+    retry: Duration::from_millis(50),
+};
+
 fn scratch(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!(
         "compass-ui-watch-{name}-{}-{:?}",
@@ -44,7 +54,7 @@ fn there(folder: &Path) -> Option<Identity> {
     }
 }
 
-fn watcher(folders: Vec<Watched>, timing: Timing) -> mpsc::Receiver<Instant> {
+fn watcher(folders: Vec<Watched>, timing: Timing) -> mpsc::Receiver<()> {
     let (sender, changes) = mpsc::channel();
     let (opened, open) = mpsc::channel();
     spawn(
@@ -52,7 +62,7 @@ fn watcher(folders: Vec<Watched>, timing: Timing) -> mpsc::Receiver<Instant> {
         folders,
         timing,
         move || {
-            let _ = sender.send(Instant::now());
+            let _ = sender.send(());
         },
         move || {
             let _ = opened.send(());
@@ -60,9 +70,30 @@ fn watcher(folders: Vec<Watched>, timing: Timing) -> mpsc::Receiver<Instant> {
         },
     )
     .unwrap();
-    open.recv_timeout(Duration::from_secs(10))
-        .expect("the watches are open");
+    open.recv_timeout(WAIT).expect("the watches are open");
     changes
+}
+
+// A stall can split what was changed, and more rebuilds then follow.
+fn asks_for_both_rebuilds(changes: &mpsc::Receiver<()>) {
+    changes.recv_timeout(WAIT).expect("a rebuild");
+    changes.recv_timeout(WAIT).expect("the second rebuild");
+}
+
+fn rebuilds(timing: Timing, changes: &[u64], end: u64) -> Vec<u64> {
+    let start = Instant::now();
+    let mut schedule = Schedule::new(start, timing);
+    let mut asked = Vec::new();
+    for at in 0..end {
+        let now = start + Duration::from_millis(at);
+        if schedule.due(now).rebuild {
+            asked.push(at);
+        }
+        if changes.contains(&at) {
+            schedule.changed(now);
+        }
+    }
+    asked
 }
 
 #[test]
@@ -77,7 +108,7 @@ fn a_change_is_kept_while_a_missing_folder_is_looked_for_again() {
     let handle = event(&mut watching, 0);
     // SAFETY: a valid event of `watching`.
     assert_eq!(
-        unsafe { WaitForSingleObject(handle, 10_000) },
+        unsafe { WaitForSingleObject(handle, WAIT_MILLISECONDS) },
         WAIT_OBJECT_0
     );
     watching.look_again(&folders);
@@ -108,10 +139,7 @@ fn a_folder_watched_late_is_a_change_and_is_then_watched() {
     );
     assert!(!changed(&mut watching, Duration::ZERO), "only one");
     std::fs::write(late.join("other.lnk"), b"x").unwrap();
-    assert!(
-        changed(&mut watching, Duration::from_secs(10)),
-        "a change in it"
-    );
+    assert!(changed(&mut watching, WAIT), "a change in it");
     drop(watching);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -124,7 +152,7 @@ fn a_watched_folder_deleted_is_a_change_and_is_looked_for_again() {
     let folders = [names(folder.clone())];
     let mut watching = Notifications::open(&folders);
     std::fs::remove_dir(&folder).unwrap();
-    assert!(changed(&mut watching, Duration::from_secs(10)));
+    assert!(changed(&mut watching, WAIT));
     assert!(watching.incomplete(), "its watch is given up");
     let before = Instant::now();
     assert!(!changed(&mut watching, Duration::from_millis(100)));
@@ -154,7 +182,7 @@ fn a_folder_replaced_under_its_name_is_watched_anew() {
     let beside = event(&mut watching, 1);
     // SAFETY: a valid event of `watching`.
     assert_eq!(
-        unsafe { WaitForSingleObject(beside, 10_000) },
+        unsafe { WaitForSingleObject(beside, WAIT_MILLISECONDS) },
         WAIT_OBJECT_0
     );
     assert_eq!(watches(&mut watching, 0), old, "the handle follows it");
@@ -169,7 +197,7 @@ fn a_folder_replaced_under_its_name_is_watched_anew() {
 
     std::fs::write(programs.join("app.lnk"), b"x").unwrap();
     assert!(
-        changed(&mut watching, Duration::from_secs(10)),
+        changed(&mut watching, WAIT),
         "the new folder is the one watched"
     );
 
@@ -203,9 +231,9 @@ fn a_read_given_up_and_still_in_flight_holds_up_nothing_else() {
     while changed(&mut watching, Duration::ZERO) {}
 
     std::fs::write(desktop.join("app.lnk"), b"x").unwrap();
-    assert!(changed(&mut watching, Duration::from_secs(10)));
+    assert!(changed(&mut watching, WAIT));
     std::fs::write(programs.join("app.lnk"), b"x").unwrap();
-    assert!(changed(&mut watching, Duration::from_secs(10)));
+    assert!(changed(&mut watching, WAIT));
 
     replace("Programs.older");
     watching.look_again(&folders);
@@ -247,7 +275,7 @@ fn a_failed_wait_gives_up_the_failing_read_and_keeps_the_others() {
     );
     assert!(watching.slots[0].live.is_some(), "the other is kept");
     std::fs::write(root.join("app.lnk"), b"x").unwrap();
-    assert!(changed(&mut watching, Duration::from_secs(10)), "and works");
+    assert!(changed(&mut watching, WAIT), "and works");
     drop(watching);
     // SAFETY: ours, closed once; no read uses it.
     let _ = unsafe { CloseHandle(unwaitable) };
@@ -270,7 +298,7 @@ fn a_read_that_cannot_be_rearmed_is_replaced_whatever_is_still_in_flight() {
 
     watching.slots[0].live.as_mut().unwrap().request().unarmable = true;
     std::fs::write(programs.join("app.lnk"), b"x").unwrap();
-    assert!(changed(&mut watching, Duration::from_secs(10)));
+    assert!(changed(&mut watching, WAIT));
     assert!(watching.slots[0].live.is_none(), "given up");
     assert!(
         watching.slots[0].retired.is_some(),
@@ -280,7 +308,7 @@ fn a_read_that_cannot_be_rearmed_is_replaced_whatever_is_still_in_flight() {
     assert_eq!(watches(&mut watching, 0), there(&programs));
     while changed(&mut watching, Duration::ZERO) {}
     std::fs::write(programs.join("other.lnk"), b"x").unwrap();
-    assert!(changed(&mut watching, Duration::from_secs(10)), "watched");
+    assert!(changed(&mut watching, WAIT), "watched");
     watching.slots[0].retired.as_mut().unwrap().request().held = false;
     drop(watching);
     let _ = std::fs::remove_dir_all(&root);
@@ -363,85 +391,91 @@ fn the_catch_up_after_a_late_open_is_never_put_off_by_changes() {
 }
 
 #[test]
-fn a_watched_folder_deleted_or_back_asks_for_both_rebuilds() {
-    let root = scratch("rebuilds");
-    let folder = root.join("Programs");
-    std::fs::create_dir(&folder).unwrap();
-    let timing = Timing {
-        settle: Duration::from_millis(300),
-        again: Duration::from_millis(1500),
-        retry: Duration::from_millis(50),
-    };
-    let changes = watcher(vec![names(folder.clone())], timing);
-    let wait = Duration::from_secs(10);
-    let apart = timing.again - Duration::from_millis(50);
-    std::fs::remove_dir(&folder).unwrap();
-    let first = changes.recv_timeout(wait).expect("a rebuild once deleted");
-    let second = changes.recv_timeout(wait).expect("the second rebuild");
-    assert!(second - first >= apart, "{:?} apart", second - first);
-    assert!(
-        changes.recv_timeout(Duration::from_millis(500)).is_err(),
-        "and no third while it is missing"
-    );
-    std::fs::create_dir(&folder).unwrap();
-    std::fs::write(folder.join("app.lnk"), b"x").unwrap();
-    let third = changes.recv_timeout(wait).expect("a rebuild once back");
-    let fourth = changes.recv_timeout(wait).expect("its second rebuild");
-    assert!(fourth - third >= apart, "{:?} apart", fourth - third);
+fn a_burst_of_changes_is_one_and_gets_a_second_rebuild() {
+    assert_eq!(rebuilds(QUICK, &[0, 50, 100, 150, 200], 10_000), [300, 800]);
+}
+
+#[test]
+fn a_change_puts_off_the_second_rebuild() {
+    assert_eq!(rebuilds(QUICK, &[0], 10_000), [100, 600]);
+    assert_eq!(rebuilds(QUICK, &[0, 550], 10_000), [100, 650, 1150]);
+}
+
+#[test]
+fn a_missing_folder_looked_for_again_is_no_change() {
+    let root = scratch("missing");
+    let folders = [names(root.clone()), names(root.join("missing"))];
+    let mut watching = Notifications::open(&folders);
+    for _ in 0..10 {
+        watching.look_again(&folders);
+        assert!(!changed(&mut watching, Duration::ZERO));
+    }
+    drop(watching);
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
-fn a_burst_of_changes_asks_for_a_rebuild_and_a_second_one_later() {
-    let folder = std::env::temp_dir().join(format!(
-        "compass-ui-watch-{}-{:?}",
-        std::process::id(),
-        thread::current().id()
-    ));
-    let below = folder.join("Programs");
-    std::fs::create_dir_all(&below).unwrap();
-    let timing = Timing {
-        settle: Duration::from_millis(300),
-        again: Duration::from_millis(1500),
-        retry: Duration::from_millis(50),
-    };
-    let changes = watcher(
-        vec![
-            Watched {
-                folder: folder.clone(),
-                subtree: true,
-                writes: false,
-            },
-            Watched {
-                folder: folder.join("missing"),
-                subtree: false,
-                writes: false,
-            },
-        ],
-        timing,
-    );
+fn a_change_after_another_is_reported_too() {
+    let root = scratch("another");
+    let files = [root.join("app.lnk"), root.join("other.lnk")];
+    for file in &files {
+        std::fs::write(file, b"x").unwrap();
+    }
+    let mut watching = Notifications::open(&[names(root.clone())]);
+    for file in &files {
+        std::fs::remove_file(file).unwrap();
+        assert!(changed(&mut watching, WAIT), "{file:?}");
+    }
+    drop(watching);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn files_added_below_a_folder_ask_for_both_rebuilds() {
+    let root = scratch("added");
+    let below = root.join("Programs");
+    std::fs::create_dir(&below).unwrap();
+    let folders = vec![names(root.clone()), names(root.join("missing"))];
+    let changes = watcher(folders, QUICK);
     for index in 0..5 {
         std::fs::write(below.join(format!("app {index}.lnk")), b"x").unwrap();
         thread::sleep(Duration::from_millis(50));
     }
-    let wait = Duration::from_secs(10);
-    changes.recv_timeout(wait).expect("a rebuild was asked for");
-    assert!(changes.recv_timeout(Duration::from_millis(800)).is_err());
-    changes.recv_timeout(wait).expect("the second rebuild");
-    assert!(
-        changes.recv_timeout(Duration::from_millis(2500)).is_err(),
-        "and no third"
-    );
-    std::fs::remove_file(below.join("app 0.lnk")).unwrap();
-    changes
-        .recv_timeout(wait)
-        .expect("a rebuild for the next change");
-    std::fs::remove_file(below.join("app 1.lnk")).unwrap();
-    changes
-        .recv_timeout(wait)
-        .expect("a rebuild for a change before the second");
-    changes.recv_timeout(wait).expect("then its second rebuild");
-    let _ = std::fs::remove_dir_all(&folder);
+    asks_for_both_rebuilds(&changes);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_file_removed_asks_for_both_rebuilds() {
+    let root = scratch("removed");
+    let file = root.join("app.lnk");
+    std::fs::write(&file, b"x").unwrap();
+    let changes = watcher(vec![names(root.clone())], QUICK);
+    std::fs::remove_file(&file).unwrap();
+    asks_for_both_rebuilds(&changes);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_watched_folder_deleted_asks_for_both_rebuilds() {
+    let root = scratch("gone");
+    let folder = root.join("Programs");
+    std::fs::create_dir(&folder).unwrap();
+    let changes = watcher(vec![names(folder.clone())], QUICK);
+    std::fs::remove_dir(&folder).unwrap();
+    asks_for_both_rebuilds(&changes);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_missing_folder_that_appears_asks_for_both_rebuilds() {
+    let root = scratch("back");
+    let folder = root.join("Programs");
+    let changes = watcher(vec![names(folder.clone())], QUICK);
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("app.lnk"), b"x").unwrap();
+    asks_for_both_rebuilds(&changes);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -475,7 +509,7 @@ fn a_shortcut_edited_in_place_asks_for_a_rebuild_where_writes_are_watched() {
     assert!(with_writes.try_recv().is_err(), "nothing changed yet");
     std::fs::write(&edited, b"another target").unwrap();
     with_writes
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(WAIT)
         .expect("a rebuild for the edited shortcut");
     assert!(
         names_only.recv_timeout(Duration::from_secs(1)).is_err(),
