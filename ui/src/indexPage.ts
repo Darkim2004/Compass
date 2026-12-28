@@ -1,4 +1,4 @@
-import { isDrive } from './indexStatus.ts'
+import { hasFileSystem } from './indexStatus.ts'
 import type { DriveName, IndexStatus, Volume } from './types'
 
 export const REFRESH_MS = 2000
@@ -144,7 +144,7 @@ function shown(state: IndexPage, answer: IndexStatus, now: number): IndexStep {
 }
 
 function namedDrives(volumes: readonly Volume[]): Volume[] {
-  return volumes.filter((volume) => isDrive(volume.path) && volume.state !== 'missing')
+  return volumes.filter((volume) => hasFileSystem(volume.path) && volume.state !== 'missing')
 }
 
 function refreshes(answer: IndexStatus): boolean {

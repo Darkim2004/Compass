@@ -541,7 +541,8 @@ a small store runs what it asks for, and the components only draw.
   - Names and file systems (`drive_names`) are asked only when the set of
     drives and their states changes, never for a drive that is missing or a
     share; the old names stay until the new ones come, and an answer counts
-    only for its visit and its set.
+    only for its visit and its set. On Linux every location is asked for
+    (`hasFileSystem`), and a label stands before the whole path.
   - A `failed` answer keeps the last good one on the page, under the error; a
     service that is `down` clears it.
 - `indexStatus.ts` turns an answer into what is shown, with the time passed in:

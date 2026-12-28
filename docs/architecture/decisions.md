@@ -561,6 +561,11 @@ User decisions (2026-12-28, issue #302;
 - The bar stays an X11 window. A native Wayland one, which other desktops would need for
   their blur, gives up its place and staying on top, and is a decision of its own.
 
+User decision (2026-12-28, issue #307;
+[how it works](compass-ui-linux.md#names-and-file-systems-of-the-disks)):
+- In Index status, a location that is a folder and not a mount point, as in a host started in a terminal, is
+  named by its path alone, since the label is the disk's, and its details have the file system it is on.
+
 ### The window's size and motion
 
 The window grows and shrinks in 150 ms over a page laid out once, at the

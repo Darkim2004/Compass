@@ -38,6 +38,12 @@ const NAMES: DriveName[] = [
   { path: 'D:\\', label: null, file_system: 'exFAT' },
   { path: 'G:\\', label: 'Google Drive', file_system: 'FAT32' },
 ]
+const LINUX_NAMES: DriveName[] = [
+  { path: '/', label: 'fedora', file_system: 'btrfs' },
+  { path: '/home', label: 'fedora', file_system: 'btrfs' },
+  { path: '/mnt/data', label: null, file_system: 'ext4' },
+  { path: '/mnt/odd\u{10F000}', label: 'Odd', file_system: 'xfs' },
+]
 
 function volume(path: string, change: Partial<Volume> = {}): Volume {
   return {
@@ -373,6 +379,26 @@ check('the file system has its place before its name comes, on a drive only', ()
   assert.equal(facts(volume('C:\\'), null, NOW)[0].value, '')
   assert.equal(labels(volume('\\\\server\\share'), NAMES)[0], 'Names')
   assert.equal(labels(volume('E:\\', { state: 'missing' }), NAMES)[0], 'Names')
+})
+
+check('a disk of Linux is named with its whole path, and has its file system', () => {
+  assert.equal(volumeName('/', LINUX_NAMES), 'fedora (/)')
+  assert.equal(volumeName('/home', LINUX_NAMES), 'fedora (/home)')
+  assert.equal(volumeName('/mnt/data', LINUX_NAMES), '/mnt/data')
+  assert.equal(volumeName('/mnt/odd\u{10F000}', LINUX_NAMES), 'Odd (/mnt/odd\uFFFD)')
+  assert.equal(volumeName('/home', null), '/home')
+  const first = (of: Volume, names: DriveName[] | null) => facts(of, names, NOW).map((one) => [one.label, one.value])[0]
+  assert.deepEqual(first(volume('/home'), LINUX_NAMES), ['File system', 'btrfs'])
+  assert.deepEqual(first(volume('/mnt/data'), LINUX_NAMES), ['File system', 'ext4'])
+  assert.deepEqual(first(volume('/home'), null), ['File system', ''])
+  assert.deepEqual(first(volume('/srv/link'), LINUX_NAMES), ['File system', 'Unknown'])
+  assert.deepEqual(first(volume('/mnt/data', { state: 'missing' }), LINUX_NAMES), ['Names', 'As last read'])
+})
+
+check('every location of Linux is asked for its name, but one that is not there', () => {
+  const d = new Driver()
+  const effects = d.answered(d.entered(), up({ volumes: [volume('/'), volume('/srv/files'), volume('/mnt/gone', { state: 'missing' })] }))
+  assert.deepEqual(effects.map((effect) => effect.type === 'name' && effect.paths), [['/', '/srv/files']])
 })
 
 check('times are told by the day', () => {

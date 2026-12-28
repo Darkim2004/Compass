@@ -34,9 +34,14 @@ export function isDrive(path: string): boolean {
   return /^[a-z]:\\$/i.test(path)
 }
 
+export function hasFileSystem(path: string): boolean {
+  return isDrive(path) || path.startsWith('/')
+}
+
 export function volumeName(path: string, names: Names): string {
   const label = names?.find((name) => name.path === path)?.label
-  return label ? `${label} (${path.slice(0, 2)})` : shown(path)
+  const place = isDrive(path) ? path.slice(0, 2) : shown(path)
+  return label ? `${label} (${place})` : shown(path)
 }
 
 export interface Headline {
@@ -180,7 +185,7 @@ export interface Fact {
 
 export function facts(volume: Volume, names: Names, now: number): Fact[] {
   const fact = (label: string, value: string, warning = false): Fact => ({ label, value, warning })
-  const known = isDrive(volume.path) && volume.state !== 'missing' ? [fact('File system', fileSystem(volume.path, names))] : []
+  const known = hasFileSystem(volume.path) && volume.state !== 'missing' ? [fact('File system', fileSystem(volume.path, names))] : []
   if (volume.state === 'unsupported') return [...known, fact('In the index', 'No')]
   const [contents, metadata] = coverage(volume)
   const lost = volume.state === 'unreadable' || volume.state === 'missing'
