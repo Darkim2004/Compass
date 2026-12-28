@@ -20,6 +20,13 @@ fn a_name_that_is_not_text_is_not_copied() {
     assert!(error.contains("not valid text"), "{error}");
 }
 
+// It is a batch file in recent lists of types, and a program or unknown in others.
+#[test]
+fn a_dos_program_is_never_handed_to_its_program() {
+    let handling = handling("application/x-msdos-program");
+    assert_ne!(handling, Handling::ByItsProgram);
+}
+
 #[test]
 fn a_program_is_refused_and_a_script_is_text() {
     for program in [

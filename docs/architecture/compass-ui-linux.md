@@ -211,7 +211,10 @@ type is looked at first, that of the target for a link (`handling`):
 - a *script* is opened as text: whatever is both executable and text in that
   list, which has shell, Python, JavaScript and others, and
   `RUNNABLE_TEXT_TYPES`. It goes to the application set for its type if that one
-  also declares plain text, as an editor does, else to the one for plain text;
+  also declares plain text, as an editor does, else to the one for plain text.
+  `RUNNABLE_TEXT_TYPES` are looked at before the programs: in shared-mime-info 2.5
+  `application/x-msdos-program` is another name of `application/x-bat` (issue #297), and
+  a batch file would be refused;
 - anything else goes to the application for its type. One that runs files of
   a type not listed here is a limit; so is one that declares plain text and runs
   it, and a file or a link's target replaced between the look and the moment the
