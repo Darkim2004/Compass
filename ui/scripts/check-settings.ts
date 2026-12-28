@@ -67,6 +67,7 @@ function view(session: number, revision: number, change: Partial<Settings> = {})
     warnings: [],
     problem: null,
     installed: true,
+    tray: false,
     version: '1.0.0',
   }
 }

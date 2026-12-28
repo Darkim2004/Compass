@@ -1,4 +1,4 @@
-use super::instance;
+use super::{instance, tray};
 use crate::settings::editor::DesktopHotkey;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -45,20 +45,28 @@ pub fn hotkey() -> Option<DesktopHotkey> {
     state().clone()
 }
 
+fn set(hotkey: DesktopHotkey) {
+    tray::set_hotkey(match &hotkey {
+        DesktopHotkey::Keys(keys) => Some(keys.clone()),
+        _ => None,
+    });
+    *state() = Some(hotkey);
+}
+
 // The desktop asks the user, the first time, and keeps the keys and the answer.
 pub fn ask() {
     if std::env::var("KDE_SESSION_VERSION").is_ok_and(|version| version == "5") {
         // Its half of the portal never gets the request, and opens the system's settings instead.
-        *state() = Some(DesktopHotkey::Unsupported);
+        set(DesktopHotkey::Unsupported);
         return;
     }
-    *state() = Some(DesktopHotkey::NoKeys);
+    set(DesktopHotkey::NoKeys);
     let started = std::thread::Builder::new()
         .name("compass-portal".into())
         .spawn(|| {
             if let Err(error) = listen() {
                 compass_log::info(&format!("hotkey: the desktop assigns none: {error}"));
-                *state() = Some(DesktopHotkey::Unsupported);
+                set(DesktopHotkey::Unsupported);
             }
         });
     if let Err(error) = started {
@@ -155,7 +163,7 @@ fn assigned(hotkey: DesktopHotkey) {
         }
         _ => compass_log::info("hotkey: the desktop gave no keys"),
     }
-    *state() = Some(hotkey);
+    set(hotkey);
 }
 
 fn given(shortcuts: Shortcuts) -> DesktopHotkey {

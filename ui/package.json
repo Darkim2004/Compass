@@ -14,7 +14,7 @@
     "gen-icons": "node scripts/gen-icons.ts",
     "check-icons": "node scripts/check-icons.ts",
     "check-artwork": "node scripts/check-artwork.ts",
-    "tray-icon": "node scripts/render-icon.cjs ../crates/compass-ui/icons-tray-source.svg ../crates/compass-ui/icons/tray 16 20 24 32"
+    "tray-icon": "node scripts/render-icon.cjs ../crates/compass-ui/icons-tray-source.svg ../crates/compass-ui/icons/tray 16 20 22 24 32 44 64"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",

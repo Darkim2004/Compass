@@ -1,7 +1,7 @@
 use super::{autostart, folders};
 use crate::shell::Showing;
 use crate::update::{
-    due, next_step, percent, Automatic, CheckOutcome, UpdateSnapshot, UpdateStatus,
+    self, due, next_step, percent, Automatic, CheckOutcome, Notice, UpdateSnapshot, UpdateStatus,
 };
 use compass_core::condition::code;
 use compass_core::Severity;
@@ -37,20 +37,11 @@ enum Phase {
 
 impl Phase {
     fn label(&self) -> String {
-        match self {
-            Phase::Idle => "Check for updates".to_owned(),
-            Phase::Restoring | Phase::Checking => "Checking for updates…".to_owned(),
-            Phase::Downloading(version) => format!("Downloading Compass {version}…"),
-            Phase::Ready(version) => format!("Install Compass {version} and restart"),
-            Phase::Available(version) => format!("Download Compass {version}…"),
-            Phase::Preparing(version) | Phase::Installing(version) => {
-                format!("Installing Compass {version}…")
-            }
-        }
+        self.status(None).label()
     }
 
     fn enabled(&self) -> bool {
-        matches!(self, Phase::Idle | Phase::Ready(_) | Phase::Available(_))
+        self.status(None).is_choosable()
     }
 
     fn busy(&self) -> bool {
@@ -96,47 +87,11 @@ enum Trigger {
     Page,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct Notice {
-    severity: Severity,
-    code: Option<&'static str>,
-    message: String,
-}
-
 fn notice(trigger: Trigger, outcome: &CheckOutcome, in_app: bool) -> Option<Notice> {
     if trigger != Trigger::Tray {
         return None;
     }
-    let (severity, code, message) = match outcome {
-        CheckOutcome::Latest { version } => (
-            Severity::Info,
-            None,
-            format!("Compass {version} is the latest version."),
-        ),
-        CheckOutcome::Found { version } if in_app => (
-            Severity::Info,
-            Some(code::UPDATE_AVAILABLE),
-            format!(
-                "Compass {version} is ready to install. Choose \"Install Compass {version} and restart\" in the Compass tray menu, or open Settings."
-            ),
-        ),
-        CheckOutcome::Found { version } => (
-            Severity::Info,
-            Some(code::UPDATE_AVAILABLE),
-            format!(
-                "Compass {version} is available. Choose \"Download Compass {version}…\" in the Compass tray menu to get its setup program."
-            ),
-        ),
-        CheckOutcome::Failed { message } => {
-            (Severity::Error, Some(code::UPDATE_FAILED), message.clone())
-        }
-        CheckOutcome::Busy => return None,
-    };
-    Some(Notice {
-        severity,
-        code,
-        message,
-    })
+    update::notice(outcome, in_app)
 }
 
 struct Published {

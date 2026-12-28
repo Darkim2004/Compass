@@ -49,16 +49,47 @@ be saved a notification says so and the launcher keeps running; a second quit
 leaves, unless a save succeeded in between. The hotkey's copy in the file does
 not keep it from quitting: the next start takes it from GNOME.
 
-There is no tray icon (user decision): GNOME has none without an extension.
-What the tray offers on Windows is in Settings, and Quit in the command and in
-the desktop entry's menu.
-
 The package brings the desktop entry and a file that tells the session bus how to start
 the launcher (`dev.compass.launcher.desktop` and `.service` in `packaging/linux`). The
 menu, the hotkey of GNOME and `gapplication` therefore work also when it is not running:
 the bus starts it with `--hidden`, and the call that follows shows the bar. The launcher's
 libraries are only recommended by the package. Without them the entry is still in the menu,
 and starting it does nothing.
+
+## The tray icon
+
+`tray.rs` (issue #311, [the decision](decisions.md#the-launcher-on-linux)). Where the desktop has a tray, which
+is where somebody owns `org.kde.StatusNotifierWatcher` on the session bus, the launcher has an icon in it with
+the click and the menu of Windows. The crate `ksni` speaks both protocols, StatusNotifierItem for the icon and
+dbusmenu for its menu, on a bus connection of its own. Tauri's tray is not used: it needs the UI
+thread, which would wait for the desktop, fails where there is no tray yet, and sends one size of icon.
+
+- **A tray may come at any time.** The thread `compass-tray` asks to hear of the name's owner, then who it is,
+  and waits until there is one; ksni starts only then, so a desktop without a tray has nothing but that
+  thread. From there on ksni registers the icon with each new owner. It registers first and
+  listens after, so an owner that took the name in between would never get the icon: `appear`
+  compares the owner before and after, and begins again when it is another. On Plasma the owner is `kded6`,
+  not the panel, which reads the icons again by itself when it restarts.
+- **What it shows** is kept in one place (`Contents`): the hotkey, the history setting and the state of the
+  update. Whoever changes one of them (the slot, the portal, Settings, `update.rs`) sets it there and wakes
+  the thread, and never waits for the tray. It may be set before there is a tray.
+- **The hotkey** is in the text of Show, as in the tooltip. dbusmenu can carry a shortcut, but GNOME's
+  extension does not draw it, and the keys that a portal gives are text that is never parsed. Without a known
+  hotkey nothing is said, unlike on Windows: the user may have a shortcut of their own for `--toggle`.
+- **The menu's work** is that of the page and of the command line: `instance.rs` shows the bar and
+  quits, and the rest runs on a worker. `Updates::choose` checks, installs or opens the release's page, and
+  says what came of it in a notification; the labels and the notices are those of Windows (`crate::update`).
+  A history that cannot be deleted is a notification too.
+- **A click is a launch for GNOME's extension.** It sends a startup ID with every click, as the token of
+  `ProvideXdgActivationToken`, and the pointer is busy over the top bar for 15 s unless somebody ends that launch:
+  `end_launch` does. No test covers it. To check it on Ubuntu, wait 15 s after the last click, double-click the
+  icon and leave the pointer on it: it must stay an arrow. A token that arrived only after its click would be
+  missed; the extension sends it first.
+- **The picture** is the dial that Windows shows. It has a dark face and a grey rim of its own, so it reads on a
+  light and on a dark panel. It is sent in six sizes: Plasma draws it at 22 px and at 44 px at 200 %, GNOME's
+  extension at 16 and 32.
+- **Settings** say that Compass starts hidden in the tray only where it has the icon when they open
+  (`Host::has_tray`).
 
 ## The hotkey
 
@@ -487,6 +518,15 @@ as zombies of the new program.
   with the package manager's reason. This was not tried.
 - When the portal ends or crashes, the hotkey it gave does nothing until Compass is
   quit and started again, or the user signs in again; Settings still show the keys.
+- A program of KDE's that starts `kded6` on a desktop without a tray gives it a tray that nobody draws.
+  Settings then name a tray that is not there.
+- Trays of the old kind (XEmbed, as in i3bar) get no icon.
+- A hotkey changed in GNOME's own settings is in the icon's menu once Compass's Settings were opened.
+- A tray that does not answer while the icon is registered keeps the icon's menu waiting, not the launcher, and
+  Settings may name a tray that shows no icon yet. When a tray refused the icon and another one replaces it
+  directly, ksni registers the icon there without saying so: Settings then do not name the tray until it restarts.
+- A tray that gives up its name and takes it back in the moment in which the icon is registered may lose it, until it
+  restarts.
 - Hyprland takes the keys from its own configuration and does not tell them, so
   Settings would show none although they work. It was not tried.
 - Before portal 1.20, a launcher started in two ways (at sign-in, by hand) may be two

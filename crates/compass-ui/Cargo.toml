@@ -36,6 +36,8 @@ gdkx11 = { version = "0.18", optional = true }
 x11rb = { version = "0.13", default-features = false, optional = true }
 # One launcher per session, its commands, notifications and the file manager.
 zbus = { version = "5", optional = true }
+# The tray icon, on zbus 5 as this crate.
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"], optional = true }
 libc = { version = "0.2", optional = true }
 semver = { version = "1", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"], optional = true }
@@ -86,6 +88,7 @@ launcher = [
     "dep:gio",
     "dep:gdkx11", "dep:x11rb",
     "dep:zbus",
+    "dep:ksni",
     "dep:libc",
     "dep:semver",
     "dep:reqwest",

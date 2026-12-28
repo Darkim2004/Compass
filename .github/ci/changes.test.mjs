@@ -78,6 +78,7 @@ test('a launcher change checks the launcher on both systems, without the smoke t
   assert.deepEqual(select('crates/compass-ui/capabilities/default.json'), expect(LAUNCHER))
   assert.deepEqual(select('scripts/launcher-test.sh'), expect({ launcher: true }))
   assert.deepEqual(select('scripts/launcher-test-portal.py'), expect({ launcher: true }))
+  assert.deepEqual(select('scripts/launcher-test-tray.py'), expect({ launcher: true }))
 })
 
 test('artwork: sources run the artwork check, committed icons also the launcher', () => {

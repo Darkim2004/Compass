@@ -21,6 +21,7 @@ pub mod region;
 mod scope;
 pub mod settings_pages;
 mod surface;
+mod tray;
 mod ui_thread;
 pub mod update;
 pub mod watch;
@@ -61,10 +62,16 @@ pub fn with_plugins(builder: Builder<Wry>, _again: fn(&AppHandle)) -> Builder<Wr
 
 pub fn finish_setup(
     app: &AppHandle,
-    _hotkey: Option<&str>,
+    hotkey: Option<&str>,
     settings: &Settings,
 ) -> tauri::Result<()> {
     app.manage(Updates::new(app, settings.updates));
+    // None may also be keys that the desktop assigned, which the tray knows by now.
+    if let Some(hotkey) = hotkey {
+        tray::set_hotkey(Some(hotkey.to_owned()));
+    }
+    tray::set_history(settings.history);
+    tray::start(app);
     if window::is_on_x11() {
         blur::watch(app);
     }
@@ -75,9 +82,17 @@ pub fn page_ready(app: &AppHandle) {
     instance::open(app);
 }
 
-pub fn hotkey_changed(_app: &AppHandle, _hotkey: &str) {}
+pub fn hotkey_changed(_app: &AppHandle, hotkey: &str) {
+    tray::set_hotkey((!hotkey.is_empty()).then(|| hotkey.to_owned()));
+}
 
-pub fn history_switched(_app: &AppHandle, _on: bool) {}
+pub fn history_switched(_app: &AppHandle, on: bool) {
+    tray::set_history(on);
+}
+
+pub fn has_tray() -> bool {
+    tray::is_there()
+}
 
 pub fn notify(_app: &AppHandle, message: &str) {
     instance::notify(message);

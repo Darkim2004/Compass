@@ -544,7 +544,12 @@ User decisions (2026-12-26, issue #225;
 - The service, the command and the launcher are in one package, `compass`.
 - The first version has dragging a result out, the desktop's settings pages and
   the notice of a new version. Since issue #310 it [installs it too](#updates-on-linux).
-- It has no tray icon.
+- It had no tray icon, since GNOME has no tray of its own. Changed below.
+
+User decision (2026-12-28, issue #311, replacing "It has no tray icon";
+[how it works](compass-ui-linux.md#the-tray-icon)):
+- Where the desktop has a tray, Compass has an icon in it, with the click and the menu of Windows. Where
+  there is none, nothing changes and nothing is reported, and what the menu offers stays reachable without it.
 
 User decisions (2026-12-28, issue #302;
 [how it works](compass-ui-linux.md#the-blur-behind-the-bar)):

@@ -1,3 +1,5 @@
+use compass_core::condition::code;
+use compass_core::Severity;
 use serde::Serialize;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -34,6 +36,73 @@ pub enum UpdateStatus {
     Installing {
         version: String,
     },
+}
+
+// The tray's item, which checks, installs or opens the release's page.
+impl UpdateStatus {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Idle => "Check for updates".to_owned(),
+            Self::Checking => "Checking for updates…".to_owned(),
+            Self::Downloading { version, .. } => format!("Downloading Compass {version}…"),
+            Self::Ready { version } => format!("Install Compass {version} and restart"),
+            Self::Available { version } => format!("Download Compass {version}…"),
+            Self::Installing { version } => format!("Installing Compass {version}…"),
+        }
+    }
+
+    pub fn is_choosable(&self) -> bool {
+        matches!(
+            self,
+            Self::Idle | Self::Ready { .. } | Self::Available { .. }
+        )
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub severity: Severity,
+    pub code: Option<&'static str>,
+    pub message: String,
+}
+
+// What a check that was asked for in the tray found.
+pub fn notice(outcome: &CheckOutcome, in_app: bool) -> Option<Notice> {
+    const DOWNLOADS: &str = if cfg!(windows) {
+        "get its setup program"
+    } else {
+        "open its page"
+    };
+    let (severity, code, message) = match outcome {
+        CheckOutcome::Latest { version } => (
+            Severity::Info,
+            None,
+            format!("Compass {version} is the latest version."),
+        ),
+        CheckOutcome::Found { version } if in_app => (
+            Severity::Info,
+            Some(code::UPDATE_AVAILABLE),
+            format!(
+                "Compass {version} is ready to install. Choose \"Install Compass {version} and restart\" in the Compass tray menu, or open Settings."
+            ),
+        ),
+        CheckOutcome::Found { version } => (
+            Severity::Info,
+            Some(code::UPDATE_AVAILABLE),
+            format!(
+                "Compass {version} is available. Choose \"Download Compass {version}…\" in the Compass tray menu to {DOWNLOADS}."
+            ),
+        ),
+        CheckOutcome::Failed { message } => {
+            (Severity::Error, Some(code::UPDATE_FAILED), message.clone())
+        }
+        CheckOutcome::Busy => return None,
+    };
+    Some(Notice {
+        severity,
+        code,
+        message,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
