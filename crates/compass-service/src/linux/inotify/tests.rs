@@ -369,6 +369,41 @@ fn a_folder_that_fails_to_be_read_is_left_out_alone_and_watched_once_it_can_be_r
 }
 
 #[test]
+fn what_was_listed_before_a_listing_failed_is_watched_as_the_walk_enters_it() {
+    let temp = TempDir::new();
+    let root = root_in(&temp);
+    let damaged = root.join("damaged");
+    let deep = damaged.join("inner/deep");
+    fs::create_dir_all(&deep).unwrap();
+    let (mut followed, failures) =
+        Followed::failing(&root, Step::Listed, &damaged, Errno::IO).unwrap();
+    followed.assert_as_on_disk();
+    assert!(followed.tree.wakes_at().is_some());
+    fs::write(deep.join("new"), "").unwrap();
+    followed.follow_until_quiet().unwrap();
+    followed.assert_as_on_disk();
+    assert_eq!(followed.try_unread_again(), HashSet::new());
+    failures.lock().unwrap().clear();
+    assert_eq!(followed.try_unread_again(), HashSet::from([damaged]));
+    assert_eq!(followed.tree.wakes_at(), None);
+}
+
+#[test]
+fn a_listing_that_fails_later_than_before_has_its_folder_told() {
+    let temp = TempDir::new();
+    let root = root_in(&temp);
+    let damaged = root.join("damaged");
+    fs::create_dir_all(damaged.join("inner")).unwrap();
+    let (mut followed, failures) =
+        Followed::failing(&root, Step::Watched, &damaged, Errno::IO).unwrap();
+    assert!(!followed.watched().contains(&damaged.join("inner")));
+    failures.lock().unwrap()[0].0 = Step::Listed;
+    assert_eq!(followed.try_unread_again(), HashSet::from([damaged]));
+    followed.assert_as_on_disk();
+    assert!(followed.tree.wakes_at().is_some());
+}
+
+#[test]
 fn a_folder_that_fails_as_it_is_made_does_not_end_the_watch() {
     let temp = TempDir::new();
     let root = root_in(&temp);

@@ -49,13 +49,16 @@ event.
 - **A folder that is gone, is a link by now or may not be read** is skipped; the
   walk says what it could not read, and an event tells when that changes.
 - **A folder below the root that fails to be read** for any other reason (`EIO` on a damaged
-  one, issue #330) is left out with all that is below it, and the rest of the root is watched. The walk
+  one, issue #330) is left out, and the rest of the root is watched. The walk
   fails there too and says so (`scan.failed`). No event tells that it can be read again, so `Tree`
   remembers it (`unread`) and tries every 15 minutes, on the watch's own thread: once it is
   watched its path is sent, as for a folder that is new. It is forgotten only when it was
-  entered or is gone. If only its listing failed, it has its watch already, since that comes first,
-  and is remembered all the same: traversals from above skip what has a watch. Which errors these are is not
+  entered or is gone. Which errors these are is not
   listed, because each file system has its own for damage (`EINVAL` in ntfs3, `EUCLEAN` in ext4).
+- **A folder whose listing fails halfway** is entered as the walk enters it: it has its watch, which comes
+  before the listing, and so have the folders that were listed before the error. It is remembered all the
+  same, since traversals from above skip what has a watch. When a retry fails again but
+  finds more folders than the last, the path is sent for them.
 - **What is not about one folder ends the watch**: an error on the root itself, one in adding a watch
   that is none of those skipped above, or a shortage of descriptors or memory (`EMFILE`, `ENFILE`, `ENOMEM`), which would leave out
   healthy folders by the thousand.

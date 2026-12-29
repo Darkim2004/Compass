@@ -1,3 +1,4 @@
+use super::{subfolders, HeldRoot};
 use crate::walk::tests::{set_mode, TempTree};
 use crate::walk::{entry_from_metadata, scan, scan_below_root, scan_each, ScanResult};
 use compass_core::condition::code;
@@ -5,6 +6,7 @@ use compass_core::{Access, Account, Reach};
 use rustix::fs::{setxattr, XattrFlags};
 use rustix::io::Errno;
 use std::fs;
+use std::mem::MaybeUninit;
 use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +24,38 @@ fn names(result: &ScanResult) -> Vec<&str> {
 
 fn codes(result: &ScanResult) -> Vec<&str> {
     result.warnings.iter().map(|w| w.code.as_str()).collect()
+}
+
+#[test]
+fn subfolders_listed_before_the_listing_fails_are_kept() {
+    let temp = TempTree::new();
+    let root = temp.path();
+    let listed = || {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+    };
+    // Each file system lists in an order of its own, and something has to come before the failure.
+    let is_not_first = |long: &PathBuf| {
+        fs::create_dir(long).unwrap();
+        fs::create_dir(long.with_extension("short")).unwrap();
+        let is_first = listed().next().as_ref() == Some(long);
+        if is_first {
+            fs::remove_dir(long).unwrap();
+        }
+        !is_first
+    };
+    // The kernel refuses to list a name that the buffer cannot hold.
+    let mut long = ('a'..='z').map(|letter| root.join(format!("{letter}.{}", "x".repeat(200))));
+    let too_long = long.find(is_not_first).unwrap();
+    let before: Vec<PathBuf> = listed().take_while(|path| *path != too_long).collect();
+    assert!(!before.is_empty());
+    let handle = HeldRoot::hold(root).unwrap().open_folder(root).unwrap();
+    let mut found = Vec::new();
+    let buffer = &mut [MaybeUninit::uninit(); 128];
+    let failure = subfolders(root, &handle, &[], buffer, &mut found).unwrap_err();
+    assert_eq!(Errno::from_io_error(&failure), Some(Errno::INVAL));
+    assert_eq!(found, before);
 }
 
 #[test]
