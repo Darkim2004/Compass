@@ -146,8 +146,8 @@ what a save keeps, read the decisions on [volumes and drives](docs/architecture/
 - [Watches on Linux elsewhere](docs/architecture/decisions.md#watches-on-linux-elsewhere): a path is sent only after every
   folder at or below it that the walk would enter has its inotify watch, added through the
   descriptor that then lists it, never by path. Watches and walks leave out the same
-  things, and a mount table that cannot be read is an error. An overflow ends the watch. A
-  root with too many folders is not watched in part.
+  things, and an unreadable mount table is an error. An overflow ends the watch. A
+  root with too many folders is not watched in part. A folder that fails to be read is left out and retried.
 - [The Linux service](docs/architecture/decisions.md#the-linux-service): without `roots`, one root per disk of the
   computer, chosen from the mount table; a mount that is not on a block device is never
   touched for it. Linux 5.10 is the oldest kernel. The unit grants only what the code

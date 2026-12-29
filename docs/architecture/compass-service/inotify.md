@@ -47,7 +47,18 @@ event.
   have no watch yet are entered. The root's own change has no name, since nothing watches
   its parent; only its row is read again (`Changed::folders`).
 - **A folder that is gone, is a link by now or may not be read** is skipped; the
-  walk says what it could not read. Any other error ends the watch.
+  walk says what it could not read, and an event tells when that changes.
+- **A folder below the root that fails to be read** for any other reason (`EIO` on a damaged
+  one, issue #330) is left out with all that is below it, and the rest of the root is watched. The walk
+  fails there too and says so (`scan.failed`). No event tells that it can be read again, so `Tree`
+  remembers it (`unread`) and tries every 15 minutes, on the watch's own thread: once it is
+  watched its path is sent, as for a folder that is new. It is forgotten only when it was
+  entered or is gone. If only its listing failed, it has its watch already, since that comes first,
+  and is remembered all the same: traversals from above skip what has a watch. Which errors these are is not
+  listed, because each file system has its own for damage (`EINVAL` in ntfs3, `EUCLEAN` in ext4).
+- **What is not about one folder ends the watch**: an error on the root itself, one in adding a watch
+  that is none of those skipped above, or a shortage of descriptors or memory (`EMFILE`, `ENFILE`, `ENOMEM`), which would leave out
+  healthy folders by the thousand.
 - **`Folders`** maps descriptors to paths and, in order, paths to descriptors, for
   "all at or below". inotify gives a folder it already watches the same
   descriptor, so the last path it was entered by is the one kept. Events of a
@@ -63,7 +74,8 @@ event.
 One thread per root, `compass-watch` (`linux/watcher.rs`, for both sources), sleeps
 until there are events or the watch is closed. It reads once, at most 64 KiB (about 2,000 events), updates the
 watches, sends the distinct paths, and starts over: a queue that never empties
-delays neither the changes nor the close. There is no timer.
+delays neither the changes nor the close. It wakes without an event only while some folder
+is left out, to [try it again](#no-gap).
 
 - **The folder in which a name appeared or went** is sent as well
   (`Changed::folders`), to have its own row read again: its time changed.
@@ -118,6 +130,8 @@ The scan every 15 minutes repairs these:
   memory map, give no event.
 - A folder uncovered by an unmount is read at once ([mounts](mounts.md)), but
   watched only if its watch was there before.
+- A folder that failed to be read as it was to be watched, but not in the walk that followed, has no
+  watch until a retry reads it, and nothing says so.
 
 A folder that is [encrypted and locked](encryption.md) is not watched until it is
 unlocked.

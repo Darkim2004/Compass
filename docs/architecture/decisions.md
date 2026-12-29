@@ -206,7 +206,8 @@ Watches on Linux elsewhere ([inotify](compass-service/inotify.md), issue
 would enter has its watch, added through the descriptor that then lists it,
 never by path. Watches and walks leave out the same things: the exclusions and
 whatever is mounted below a root, and a mount table that cannot be read is an
-error. An overflow ends the watch. User decisions 2026-12-24: a root with more
+error. An overflow ends the watch. A folder that fails to be read, such as a damaged one, is
+left out alone and tried again every 15 minutes (issue #330). User decisions 2026-12-24: a root with more
 folders than 80% of `max_user_watches` is not watched in part but left to the
 15-minute walk; folders that cannot be read keep `complete` false, and nothing
 more is excluded by default than the caches and the trash of the home folder.
