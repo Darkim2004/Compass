@@ -1,4 +1,5 @@
 import { shown } from './paths.ts'
+import { LINUX } from './platform.ts'
 import { serviceSentence } from './service.ts'
 import type { Condition, DriveName, IndexStatus, Severity, Volume } from './types'
 
@@ -183,7 +184,7 @@ export interface Fact {
   readonly warning: boolean
 }
 
-export function facts(volume: Volume, names: Names, now: number): Fact[] {
+export function facts(volume: Volume, names: Names, now: number, linux = LINUX): Fact[] {
   const fact = (label: string, value: string, warning = false): Fact => ({ label, value, warning })
   const known = hasFileSystem(volume.path) && volume.state !== 'missing' ? [fact('File system', fileSystem(volume.path, names))] : []
   if (volume.state === 'unsupported') return [...known, fact('In the index', 'No')]
@@ -193,7 +194,7 @@ export function facts(volume: Volume, names: Names, now: number): Fact[] {
     ...known,
     fact('Names', contents.value, contents.warning),
     fact('Sizes and dates', metadata.value, metadata.warning),
-    fact('Changes', lost ? 'Not followed' : followed(volume), lost),
+    fact('Changes', lost ? 'Not followed' : followed(volume, linux), lost),
     fact('Last change', volume.last_update_unix === null ? 'None since the service started' : ago(volume.last_update_unix, now)),
     fact('Last scanned', volume.last_scan_unix === null ? 'Never' : when(volume.last_scan_unix, now)),
   ]
@@ -221,12 +222,13 @@ function coverage(volume: Volume): [Coverage, Coverage] {
   return volume.complete ? both('Complete', false) : both('May be incomplete', true)
 }
 
-function followed(volume: Volume): string {
+function followed(volume: Volume, linux: boolean): string {
   switch (volume.followed) {
     case 'journal':
       return 'Followed live'
     case 'watch':
-      return 'Followed live, rescanned every 15 min'
+      if (volume.conditions.some((one) => one.code === 'watch.unavailable')) return 'Rescanned every 15 min'
+      return linux ? 'Followed live' : 'Followed live, rescanned every 15 min'
     default:
       return volume.state === 'indexing' ? 'Followed after the scan' : 'Not followed'
   }

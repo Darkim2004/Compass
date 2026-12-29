@@ -334,7 +334,7 @@ check('names, notes and numbers', () => {
   assert.equal(volumeNote(volume('G:\\', { state: 'unsupported' })), 'Not indexed')
 })
 
-const fact = (of: Volume, label: string) => facts(of, NAMES, NOW).find((one) => one.label === label)
+const fact = (of: Volume, label: string, linux = false) => facts(of, NAMES, NOW, linux).find((one) => one.label === label)
 
 check('the facts of a drive', () => {
   assert.deepEqual(
@@ -360,6 +360,9 @@ check('the facts of a drive', () => {
   assert.equal(fact(pending, 'Changes')?.value, 'Followed after the scan')
   assert.equal(fact(pending, 'Last scanned')?.value, 'Never')
   assert.equal(fact(volume('D:\\', { followed: 'watch' }), 'Changes')?.value, 'Followed live, rescanned every 15 min')
+  assert.equal(fact(volume('/', { followed: 'watch' }), 'Changes', true)?.value, 'Followed live')
+  const unwatched = volume('/mnt', { followed: 'watch', conditions: [condition('watch.unavailable', { path: '/mnt' })] })
+  for (const linux of [false, true]) assert.equal(fact(unwatched, 'Changes', linux)?.value, 'Rescanned every 15 min')
   assert.equal(fact(volume('D:\\', { last_update_unix: null }), 'Last change')?.value, 'None since the service started')
 })
 
