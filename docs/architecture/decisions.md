@@ -561,6 +561,13 @@ User decisions (2026-12-28, issue #302;
 - The bar stays an X11 window. A native Wayland one, which other desktops would need for
   their blur, gives up its place and staying on top, and is a decision of its own.
 
+User decision (2026-12-29, issue #308;
+[how it works](compass-ui-linux.md#the-words-of-kdes-modules)):
+- Single settings are not results on Linux, since neither GNOME nor KDE tells them to other
+  programs. KDE's pages are found by the words of their modules, which name the settings on them.
+  No list is kept by hand, and nothing is read out of GNOME Settings' program file, whose format
+  is its own.
+
 User decision (2026-12-28, issue #307;
 [how it works](compass-ui-linux.md#names-and-file-systems-of-the-disks)):
 - In Index status, a location that is a folder and not a mount point, as in a host started in a terminal, is

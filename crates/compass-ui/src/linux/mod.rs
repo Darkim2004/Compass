@@ -13,6 +13,7 @@ mod gnome;
 pub mod hotkeys;
 pub mod icons;
 mod instance;
+mod kde_modules;
 mod kwin;
 mod package;
 mod portal;

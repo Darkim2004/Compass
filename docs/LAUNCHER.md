@@ -684,7 +684,8 @@ XWayland.
 **Opening.** Enter opens a file with the application your desktop has for its type. Compass
 never runs a program found as a file, only the applications in your menu. Ctrl+Enter shows
 the item in the file manager. In place of Windows settings, the results have the pages of
-GNOME's or KDE's settings.
+GNOME's or KDE's settings. A page is found by its name and by the search words that the desktop
+gives it: on KDE Plasma, `tap to click` finds the Touchpad page.
 
 **Updates.** In a copy installed from a package, a new version is downloaded in the background
 and its signature is checked. Choose **Install and restart** on the Updates page: the bar closes,

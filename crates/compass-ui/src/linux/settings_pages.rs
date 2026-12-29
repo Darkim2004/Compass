@@ -1,8 +1,9 @@
-use super::ui_thread;
 use super::window::is_plasma;
+use super::{kde_modules, ui_thread};
 use crate::windows_settings::{Destination, WindowsSetting, WindowsSettings};
 use gtk::gio::{prelude::*, AppInfo, AppInfoMonitor, DesktopAppInfo};
 use gtk::glib;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
@@ -16,7 +17,7 @@ const OF_KDE: &[&str] = &[
     "kcmshell5",
     "kcmshell6",
 ];
-// Plasma 5 has the words there, Plasma 6 where every desktop entry has them.
+// Plasma 5 has the words there, Plasma 6 only in its modules.
 const KDE_WORDS: &str = "X-KDE-Keywords";
 
 #[derive(Default)]
@@ -85,13 +86,17 @@ fn list() -> Vec<WindowsSetting> {
 
 // Started by its D-Bus name, a program is not told which page.
 pub fn is_page(entry: &DesktopAppInfo) -> bool {
-    let programs = programs_of(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
+    let programs = programs_of(&desktop());
     !entry.should_show()
         && entry.shows_in(None)
         && !entry.boolean("DBusActivatable")
         && entry
             .commandline()
             .is_some_and(|command| opens_a_page(&command, programs))
+}
+
+fn desktop() -> String {
+    std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()
 }
 
 // KDE's entries do not say that they are KDE's, and show in every desktop where it is installed.
@@ -106,7 +111,12 @@ fn programs_of(desktop: &str) -> &'static [&'static str] {
 fn page(entry: &DesktopAppInfo) -> Option<WindowsSetting> {
     let mut words: Vec<String> = entry.keywords().into_iter().map(Into::into).collect();
     if let Some(more) = entry.locale_string(KDE_WORDS) {
-        words.extend(more.split(',').map(|word| word.trim().to_owned()));
+        words.extend(separated(&more));
+    }
+    if is_plasma(&desktop()) {
+        let arguments = entry.commandline().map(|command| arguments(&command));
+        let more = kde_modules::words(&arguments.unwrap_or_default());
+        words.extend(more.iter().flat_map(|more| separated(more)));
     }
     words.retain(|word| !word.is_empty());
     Some(WindowsSetting {
@@ -119,15 +129,24 @@ fn page(entry: &DesktopAppInfo) -> Option<WindowsSetting> {
     })
 }
 
+fn separated(words: &str) -> impl Iterator<Item = String> + '_ {
+    words.split(',').map(|word| word.trim().to_owned())
+}
+
 fn opens_a_page(command: &Path, programs: &[&str]) -> bool {
-    let Ok(words) = glib::shell_parse_argv(command) else {
+    let words = glib::shell_parse_argv(command).unwrap_or_default();
+    let Some((program, arguments)) = words.split_first() else {
         return false;
     };
-    let mut words = words.iter().map(PathBuf::from);
-    let program = words.next();
-    let program = program.as_deref().and_then(Path::file_name);
+    let program = Path::new(program).file_name();
     let is_known = programs.iter().any(|known| program == Some(known.as_ref()));
-    is_known && words.any(|word| !word.to_string_lossy().starts_with(['-', '%']))
+    let is_page = |word: &OsString| !word.to_string_lossy().starts_with(['-', '%']);
+    is_known && arguments.iter().any(is_page)
+}
+
+fn arguments(command: &Path) -> Vec<OsString> {
+    let words = glib::shell_parse_argv(command).unwrap_or_default();
+    words.into_iter().skip(1).collect()
 }
 
 #[cfg(test)]

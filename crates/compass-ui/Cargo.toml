@@ -41,6 +41,9 @@ ksni = { version = "0.3.9", default-features = false, features = ["async-io", "b
 libc = { version = "0.2", optional = true }
 # drive_names.rs: openat2, which follows no link on the way.
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"], optional = true }
+# kde_modules.rs: the metadata in KDE's plugins, a note of an ELF file with CBOR in it.
+object = { version = "0.39", default-features = false, features = ["std", "read_core", "elf"], optional = true }
+ciborium = { version = "0.2", optional = true }
 semver = { version = "1", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
@@ -93,6 +96,8 @@ launcher = [
     "dep:ksni",
     "dep:libc",
     "dep:rustix",
+    "dep:object",
+    "dep:ciborium",
     "dep:semver",
     "dep:reqwest",
     "dep:rustls",
