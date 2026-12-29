@@ -561,6 +561,12 @@ User decisions (2026-12-28, issue #302;
 - The bar stays an X11 window. A native Wayland one, which other desktops would need for
   their blur, gives up its place and staying on top, and is a decision of its own.
 
+User decision (2026-12-29, issue #309;
+[how it works](compass-ui-linux.md#memory-while-hidden)):
+- The hidden launcher has WebKit drop its caches, by a short limit on the memory of its own systemd unit, rather
+  than leaving that to WebKit, which does it only when the computer's memory is almost full. It is not done where the launcher
+  shares its unit.
+
 User decision (2026-12-29, issue #308;
 [how it works](compass-ui-linux.md#the-words-of-kdes-modules)):
 - Single settings are not results on Linux, since neither GNOME nor KDE tells them to other

@@ -37,6 +37,53 @@ plus hash-table buckets and control bytes. Allocator overhead is excluded, so
 it is not process memory; the measurements further down use a counting
 allocator for that.
 
+## The hidden launcher on Linux (2026-12-29)
+
+Issue #309: WebKit is made to drop its caches 10 s after the bar was hidden
+([how it works](architecture/compass-ui-linux.md#memory-while-hidden)). Release
+builds of 26747fe ("old") and of the change ("new"), on virtual machines without a
+graphics card. "Private" is the anonymous memory of the launcher and WebKit's two
+processes, "whole" their proportional share (PSS) with the libraries. One use is the
+bar shown, four or five searches typed and deleted, and the bar hidden.
+
+**In the desktop's own session**, started as at sign-in, new build, three uses:
+
+| | Hidden, before | Hidden, after |
+| --- | ---: | ---: |
+| Fedora 45, Plasma, WebKitGTK 2.54.5: private (whole) | 371 MB (524) | 199 MB (350) |
+| Ubuntu 24.04, GNOME, WebKitGTK 2.52.6: private (whole) | 361 MB (495) | 284 MB (417) |
+
+The kernel counted no moment over the limit (`memory.events`) and no wait for memory.
+
+**With more use** (Fedora, an X server without a screen, private memory; the package of 468bfc4, with the
+limit set by a script before the change was written):
+
+| Uses | Before | After |
+| --- | ---: | ---: |
+| 1 | 111 MB | 68 MB |
+| 5 | 151 MB | 117 MB |
+| 15 | 180 MB | 129 MB |
+| 15, with llvmpipe | 385 MB | 257 MB |
+
+The first three rows are with `softpipe`. The software renderer that is used otherwise, llvmpipe, keeps about 100 MB
+of its own in WebKit's process, which a computer with a graphics card does not have. None was
+measured. By itself the memory falls by 3 to 7 MB in 30 s.
+
+**Showing the bar again** after 16.5 s hidden, two launchers of each build, five times each, never two at the same moment, from
+the call to what the X server has (medians of the two):
+
+| | Old | New |
+| --- | ---: | ---: |
+| First picture | 2, 2 ms | 2, 2 ms |
+| Last change of the picture | 32, 39 ms | 46, 46 ms |
+| First key to its final rows | 176, 176 ms | 180, 181 ms |
+
+So the bar is complete about 10 ms later, less than one frame at 60 Hz. Between the first and the last
+of the five the memory of the old launchers' cgroups grew from 273 to 315 MB and from 295 to 339 MB; that of the new
+ones stayed between 216 and 236 MB.
+
+`malloc_trim` in the launcher's own process takes 1.2 ms and brings its private memory from 34 to 24 MB.
+
 ## The Linux walk without paths (2026-12-24)
 
 Issue #219: `walkdir` with one `symlink_metadata` by path for each entry

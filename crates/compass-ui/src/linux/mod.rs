@@ -15,6 +15,7 @@ pub mod icons;
 mod instance;
 mod kde_modules;
 mod kwin;
+mod memory;
 mod package;
 mod portal;
 mod quit;

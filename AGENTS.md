@@ -295,6 +295,7 @@ one, and the results stay exact.
   scope of its own. Files go to applications, never run. The [tray icon](docs/architecture/compass-ui-linux.md#the-tray-icon)
   is there only where the desktop has a tray; its absence is never reported.
   The bar is translucent only while KWin says that it blurs behind it (`blur.rs`).
+  Memory is limited only in a cgroup of the launcher's own, and no longer once the bar is shown (`memory.rs`).
   Over a compositor the window stays [at its tallest](docs/architecture/compass-ui-linux.md#the-height):
   the blur and the clicks grow only with what the page reports as painted.
 - What only the launcher knows: [initials](docs/architecture/decisions.md#initials), [opened items](docs/architecture/decisions.md#opened-items)

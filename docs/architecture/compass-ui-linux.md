@@ -339,6 +339,33 @@ It was tried on KWin 6.8.4 at 100 % and 160 %, with its own blur and with Better
 told that it failed. Once begun it is waited for. It attaches a source instead of using `MainContext::invoke`, which runs
 the closure on the calling thread when no other holds the context.
 
+## Memory while hidden
+
+`memory.rs` (issue #309, [measured](../BENCHMARKS.md#the-hidden-launcher-on-linux-2026-12-29)). WebKit keeps what it
+used to draw and run the page for as long as the page lives, and more with each use. It gives that back when memory is
+short, and has no call to ask for it: a thread of its own, in the launcher's process, looks every 1 to 5 s at the
+computer's memory and at that of the launcher's cgroup, and from 95 % of either tells its processes to drop their caches
+and to collect garbage. So 10 s after the bar was hidden the launcher sets `memory.high` of its cgroup to 3 % over
+what is in use, and takes it away 6 s later. Then it has glibc give back the free part of its own heap (`malloc_trim`).
+
+- **Only in a unit of its own.** The cgroup must be of a unit made for the launcher, with its ID in the name, and every
+  process in it must descend from it. In a terminal's or the session bus's, other programs would be limited too. The menu,
+  the start at sign-in and `dbus-broker` each make such a unit.
+- **The limit is taken away before the bar is shown**, in `bring_up`, through which it always comes. A hide begins the
+  10 s again.
+- **The limit is not felt.** The kernel holds back only what takes more memory while over the limit, and the hidden
+  launcher does not. With 150 MB taken in the same cgroup on purpose the bar was still complete 50 ms after the call,
+  instead of 18.
+- **The file is written directly.** systemd's `SetUnitProperties` would keep the limit for the unit's name until the
+  computer restarts, also for the next launcher if this one ended meanwhile. The cgroup goes with its unit.
+- **Another limit is left alone**, one that was there and one set meanwhile. WebKit heeds it in the same way.
+- **When it cannot be taken away** the bar is shown all the same, and the launcher tries again every 6 s. The log says so once.
+
+What was tried and is not used: WebKit's cache model does nothing for a page that is loaded, and clearing its cache frees 4 MB.
+`WebKitMemoryPressureSettings` are given when its context is made, which wry does without them, and compare a fixed
+number with a size that WebKit's versions count differently. Having the kernel reclaim the memory
+(`memory.reclaim`) swaps the page out, and the next show would wait for it.
+
 ## Opening
 
 `actions.rs`. Files are handed to the application set for their type, never
@@ -622,6 +649,8 @@ as zombies of the new program.
 - A shortcut removed in GNOME's settings stays removed there, also when the
   settings file got another hotkey since, in an X11 session of another desktop;
   the file then loses that one too.
+- A launcher that shares its cgroup gives nothing back while hidden: one started in a terminal, or by the session bus
+  where that is `dbus-daemon`, as on Ubuntu, until the next sign-in. WebKit still does when the computer's memory is short.
 - A file opened in a sandboxed application goes through the document portal, which
   GLib asks on GTK's thread: a portal that hangs holds the window.
 - A scope is best effort: a program that ends or a launcher that quits in the
