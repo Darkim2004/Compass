@@ -50,8 +50,9 @@ pub fn start(app: &AppHandle, hotkey: Option<&str>, settings: &Settings) -> taur
             "clear_history" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    // A failure is logged; the tray has nowhere to show it.
-                    let _ = shell::clear_history(&app);
+                    if let Err(message) = shell::clear_history(&app) {
+                        super::notify(&app, &message);
+                    }
                 });
             }
             "update" => Updates::choose(app),
