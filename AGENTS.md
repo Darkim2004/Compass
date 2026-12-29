@@ -1,9 +1,9 @@
 # Compass: instructions for coding agents
 
-Compass is a Rust file finder for Windows: an indexing service (LocalSystem,
-NTFS MFT and USN journal, named pipe), the `compass` CLI, and a Tauri
-launcher. Correct incremental updates and performance are central
-requirements; Linux and content search are future goals.
+Compass is a Rust file finder for Windows and Linux: an indexing service (NTFS
+MFT, USN journal and named pipe; fanotify and a Unix socket), the `compass`
+CLI, and a Tauri launcher. Correct incremental updates and performance are
+central requirements; content search is a future goal.
 
 This file holds what an agent must know before touching the code. The
 details live elsewhere, each in one place:

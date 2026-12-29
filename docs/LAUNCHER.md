@@ -646,8 +646,8 @@ update it offers must still be signed with the key built into the launcher.
 
 ## On Linux
 
-The launcher is in [the package](INSTALLATION.md#linux-packages), and is written for GNOME
-on Wayland and tested there and on KDE Plasma. Start it once from the applications menu,
+The launcher is in [the package](INSTALLATION.md#linux-packages), and was tested on Ubuntu with
+GNOME and on Fedora with KDE Plasma, both on Wayland. Start it once from the applications menu,
 **Compass**; from then on it starts when you sign in. The search, the filters, the answers
 and the settings are those of this guide. These are the differences.
 
