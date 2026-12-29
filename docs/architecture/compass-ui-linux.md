@@ -465,11 +465,38 @@ starting its settings program with a page's name. One that is started through
 D-Bus is left out: it would not be told the page. KDE's entries do not say
 that they are KDE's, so the program looked for depends on `XDG_CURRENT_DESKTOP`.
 They are found by their name and, as on Windows, by their hidden words (`Keywords`,
-and `X-KDE-Keywords` on Plasma 5), rank as pages of Windows' settings do, and are
+`X-KDE-Keywords` on Plasma 5, and [KDE's modules](#the-words-of-kdes-modules) on Plasma 6),
+rank as pages of Windows' settings do, and are
 opened by the entry's ID, which must be in the list. What that ID stands for when
 the program is started must still be such a page (`is_page`), as an application
 must still be one that the desktop shows. The list is read on a thread
 of its own, and again when GLib says that the entries changed.
+
+Neither GNOME nor KDE tells other programs the single settings of a page, or can open a page at
+one (issue #308): their own searches know pages and hidden words.
+
+### The words of KDE's modules
+
+`kde_modules.rs`. KDE's words name the settings of a page ("tap to click", "variable refresh rate"),
+in every language. Plasma 6 leaves them out of the desktop entries (none of 83 has any on 6.8.1),
+and KRunner reads them from the page's module, a Qt plugin
+`plasma/kcms/<kind>/<page>.so`. So does Compass, on Plasma, and adds them to those of the entry.
+
+- **The note.** Qt 6 has a plugin's metadata in a note of the ELF file: the name `qt-project!`, the
+  type `0x74510001`, four bytes of header and a map in CBOR, whose key 4 is the plugin's JSON
+  (`QPluginMetaData` in Qt's `qplugin.h`). The crates `object` and `ciborium` read it. The library is
+  data: nothing in it is loaded or run, and only its headers and notes are read. The 82 modules
+  of the test machine took 5 ms, and their 1354 words add about 15 µs to a search.
+- **The language** is the first of GLib's list that the plugin has, the order that GLib uses for the
+  entry's own name. Where KDE has translated only one of the two, they differ.
+- **The module** is the first of the command's arguments that names one in the plugin folders of
+  Fedora, openSUSE, Debian, Ubuntu and Arch. An argument must be a plain file name, since any
+  program can write a desktop entry. An option whose value is another module's name would give the
+  page that one's words; no entry of Plasma 6.8 has an option before the page.
+- **Without words in its module** a page is found by its name and what its entry has, and the log says
+  nothing: 8 of the 83 have none. So it is with a Plasma installed elsewhere, and with a library
+  that is not for 64 bits.
+- A module replaced without a change of any entry keeps its old words until the next change or start.
 
 ## Applications and icons
 
