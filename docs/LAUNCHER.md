@@ -567,7 +567,7 @@ the service (`limit`), provided the index still holds it and the search's
 filters admit it. An empty search box shows nothing, not recent items.
 
 The tray's "Clear history" deletes both files without asking (if it cannot,
-only the log says so), and the `history` setting turns both off. Deleting
+a notification says why), and the `history` setting turns both off. Deleting
 the files by hand works only with the launcher stopped: a running launcher
 keeps both in memory and writes them back at the next action.
 
@@ -667,9 +667,8 @@ on the desktop:
 **The tray icon** is there where the desktop has a tray, as KDE Plasma does. A click shows the bar, and the
 menu is the one on Windows. It also appears when the tray starts later, and comes back when the panel
 restarts. GNOME has a tray only with an extension, which Ubuntu brings: there one click opens the
-menu and a double click shows the bar. When Clear history cannot delete a file, a notification
-says so. Without a tray nothing is missing: what the menu has is in Settings,
-and Quit is in the applications menu.
+menu and a double click shows the bar. Without a tray nothing is missing: what the menu has is in
+Settings, and Quit is in the applications menu.
 
 **To quit**, choose Quit in the tray, or right-click Compass in the applications menu and choose
 **Quit Compass**, or run `compass-ui --quit`. GNOME's shortcut, or one of yours that runs

@@ -1255,7 +1255,8 @@ TypeScript and Tailwind v4, in the system's WebView2.
     use and a pick, as it counts for the flag values: Compass cannot tell
     it from an item opened by mistake and closed at once either. The
     tray's "Clear history" (disabled when `history` is off) deletes both
-    files and logs a failure, having nowhere to show it; it runs
+    files and shows a failure in a notification (`platform::notify`, which
+    does not log it again after `Bar::clear_history`); it runs
     `commands::clear_history` on a blocking thread, which the page's
     `clear_history` command also runs and whose failure it returns. That
     clears both (`Bar::clear_history`: each store empties only if its own
