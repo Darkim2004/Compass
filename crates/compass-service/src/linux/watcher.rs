@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{Builder, JoinHandle};
+use std::time::Instant;
 
 pub(super) const TOO_FAST: &str = "changes came faster than they could be read";
 
@@ -21,6 +22,9 @@ pub(super) trait Source: Send + 'static {
     fn events(&self) -> BorrowedFd<'_>;
     // What was read before an error counts too.
     fn take_batch(&mut self, changed: &mut Changed) -> Result<Report>;
+    fn wakes_at(&self) -> Option<Instant> {
+        None
+    }
 }
 
 pub(super) struct Ending {
@@ -44,13 +48,15 @@ impl Ending {
         self.stop.load(Ordering::Relaxed) || poll(&mut closed, Some(&now)) != Ok(0)
     }
 
-    fn comes_before(&self, events: BorrowedFd<'_>) -> bool {
+    fn comes_before(&self, events: BorrowedFd<'_>, wakes_at: Option<Instant>) -> bool {
         loop {
+            let left = wakes_at.map(|at| at.saturating_duration_since(Instant::now()));
+            let left = left.and_then(|left| Timespec::try_from(left).ok());
             let mut ready = [
                 PollFd::new(&self.closed, PollFlags::IN),
                 PollFd::from_borrowed_fd(events, PollFlags::IN),
             ];
-            if poll(&mut ready, None) != Err(Errno::INTR) {
+            if poll(&mut ready, left.as_ref()) != Err(Errno::INTR) {
                 return !ready[0].revents().is_empty();
             }
         }
@@ -124,12 +130,15 @@ fn may_ask_for_marks() -> bool {
     capabilities(None).is_ok_and(|held| held.effective.contains(CapabilitySet::SYS_ADMIN))
 }
 
-fn follow(
+pub(super) fn follow(
     mut source: impl Source,
     handler: impl Fn(Changed, Report, String) + Send + 'static,
 ) -> Result<JoinHandle<()>> {
     let reader = Builder::new().name("compass-watch".into()).spawn(move || {
-        while !source.ending().comes_before(source.events()) {
+        while !source
+            .ending()
+            .comes_before(source.events(), source.wakes_at())
+        {
             let mut changed = Changed::default();
             let read = source.take_batch(&mut changed);
             if source.ending().asked() {

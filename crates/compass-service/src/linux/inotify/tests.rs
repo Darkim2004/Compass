@@ -1,4 +1,5 @@
 use super::super::test_trees::{on_disk, root_in, set_mode, Index, Moves};
+use super::super::watcher::follow;
 use super::super::TreeWatcher;
 use super::*;
 use crate::test_support::TempDir;
@@ -10,8 +11,20 @@ use std::io::PipeWriter;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
+
+type Failures = Arc<Mutex<Vec<(Step, PathBuf, Errno)>>>;
+
+fn failing_as(failures: &Failures) -> Box<Hook> {
+    let failures = Arc::clone(failures);
+    Box::new(move |step, entered: &Path| {
+        let failures = failures.lock().unwrap();
+        let mut failures = failures.iter();
+        let failure = failures.find(|(at, folder, _)| *at == step && folder == entered);
+        failure.map(|(_, _, errno)| *errno)
+    })
+}
 
 struct Followed {
     tree: Tree,
@@ -39,6 +52,22 @@ impl Followed {
             tree,
             _closing: closing,
         })
+    }
+
+    fn failing(root: &Path, at: Step, folder: &Path, errno: Errno) -> Result<(Self, Failures)> {
+        let failures = Failures::new(Mutex::new(vec![(at, folder.to_path_buf(), errno)]));
+        let limits = WatchLimits::default();
+        let mut followed = Self::hooked(root, &limits, Some(failing_as(&failures)))?;
+        followed.tree.hook = Some(failing_as(&failures));
+        Ok((followed, failures))
+    }
+
+    fn try_unread_again(&mut self) -> HashSet<PathBuf> {
+        self.tree.tried_at -= UNREAD_RETRY;
+        let mut changed = Changed::default();
+        self.tree.take_batch(&mut changed).unwrap();
+        self.index.read_again(&changed.paths);
+        changed.paths
     }
 
     fn take_batch(&mut self, within: Duration) -> Result<Option<Changed>> {
@@ -221,6 +250,7 @@ fn a_folder_made_as_its_parent_gets_its_watch_is_watched_too() {
             if step == made_at && entered == parent {
                 fs::create_dir_all(entered.join("late/inner")).unwrap();
             }
+            None
         };
         let mut followed =
             Followed::hooked(&root, &WatchLimits::default(), Some(Box::new(hook))).unwrap();
@@ -244,6 +274,7 @@ fn a_folder_replaced_by_a_link_to_a_watched_one_while_it_is_armed_takes_nothing_
             fs::rename(&replaced, &away).unwrap();
             symlink(&real, &replaced).unwrap();
         }
+        None
     };
     let mut followed =
         Followed::hooked(&root, &WatchLimits::default(), Some(Box::new(hook))).unwrap();
@@ -305,6 +336,139 @@ fn a_folder_that_could_only_be_listed_has_its_own_folders_watched_once_it_can_be
     followed.follow_until_quiet().unwrap();
     followed.assert_as_on_disk();
     assert_eq!(followed.watched().len(), 4);
+}
+
+#[test]
+fn a_folder_that_fails_to_be_read_is_left_out_alone_and_watched_once_it_can_be_read() {
+    for at in [Step::Opened, Step::Watched] {
+        for errno in [Errno::IO, Errno::INVAL, Errno::UCLEAN] {
+            let temp = TempDir::new();
+            let root = root_in(&temp);
+            let (damaged, healthy) = (root.join("damaged"), root.join("healthy"));
+            fs::create_dir_all(damaged.join("inner/deep")).unwrap();
+            fs::create_dir_all(healthy.join("inner")).unwrap();
+            let (mut followed, failures) = Followed::failing(&root, at, &damaged, errno).unwrap();
+            let mut expected = BTreeSet::from([root, healthy.clone(), healthy.join("inner")]);
+            // Its watch comes before its listing.
+            expected.extend((at == Step::Watched).then(|| damaged.clone()));
+            assert_eq!(followed.watched(), expected);
+            fs::write(healthy.join("inner/new"), "").unwrap();
+            let changed = followed.take_batch(Duration::ZERO).unwrap().unwrap();
+            assert!(changed.paths.contains(&healthy.join("inner/new")));
+            followed.index.read_again(&changed.paths);
+
+            assert_eq!(followed.try_unread_again(), HashSet::new());
+            assert_eq!(followed.watched(), expected);
+
+            failures.lock().unwrap().clear();
+            assert_eq!(followed.try_unread_again(), HashSet::from([damaged]));
+            followed.assert_as_on_disk();
+            assert_eq!(followed.tree.wakes_at(), None);
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_fails_as_it_is_made_does_not_end_the_watch() {
+    let temp = TempDir::new();
+    let root = root_in(&temp);
+    let damaged = root.join("damaged");
+    let (mut followed, failures) =
+        Followed::failing(&root, Step::Opened, &damaged, Errno::IO).unwrap();
+    fs::create_dir(&damaged).unwrap();
+    followed.follow_until_quiet().unwrap();
+    assert_eq!(followed.watched(), BTreeSet::from([root]));
+    failures.lock().unwrap().clear();
+    assert_eq!(followed.try_unread_again(), HashSet::from([damaged]));
+    followed.assert_as_on_disk();
+}
+
+#[test]
+fn a_folder_left_out_is_remembered_while_the_way_to_it_is_closed() {
+    let temp = TempDir::new();
+    let root = root_in(&temp);
+    let (above, damaged) = (root.join("above"), root.join("above/damaged"));
+    fs::create_dir_all(damaged.join("inner")).unwrap();
+    let (mut followed, failures) =
+        Followed::failing(&root, Step::Watched, &damaged, Errno::IO).unwrap();
+    failures.lock().unwrap().clear();
+    set_mode(&above, 0o000);
+    if fs::read_dir(&above).is_ok() {
+        eprintln!("this account may read every folder");
+        return;
+    }
+    assert!(!followed.try_unread_again().contains(&damaged));
+    set_mode(&above, 0o755);
+    followed.follow_until_quiet().unwrap();
+    assert!(!followed.watched().contains(&damaged.join("inner")));
+    assert_eq!(followed.try_unread_again(), HashSet::from([damaged]));
+    followed.assert_as_on_disk();
+}
+
+#[test]
+fn a_folder_left_out_that_is_gone_is_forgotten() {
+    let temp = TempDir::new();
+    let root = root_in(&temp);
+    let damaged = root.join("damaged");
+    for replaced in [false, true] {
+        fs::create_dir(&damaged).unwrap();
+        let (mut followed, _failures) =
+            Followed::failing(&root, Step::Opened, &damaged, Errno::IO).unwrap();
+        fs::remove_dir(&damaged).unwrap();
+        if replaced {
+            fs::write(&damaged, "").unwrap();
+        }
+        followed.follow_until_quiet().unwrap();
+        assert!(followed.tree.wakes_at().is_some());
+        assert_eq!(followed.try_unread_again(), HashSet::new());
+        assert_eq!(followed.tree.wakes_at(), None);
+        followed.assert_as_on_disk();
+    }
+}
+
+#[test]
+fn a_failure_that_is_not_of_one_folder_ends_the_watch() {
+    let temp = TempDir::new();
+    let root = root_in(&temp);
+    let folder = root.join("folder");
+    fs::create_dir(&folder).unwrap();
+    for (at, failed, errno) in [
+        (Step::Opened, &root, Errno::IO),
+        (Step::Watched, &root, Errno::IO),
+        (Step::Adding, &folder, Errno::IO),
+        (Step::Opened, &folder, Errno::MFILE),
+        (Step::Opened, &folder, Errno::NFILE),
+        (Step::Watched, &folder, Errno::NOMEM),
+    ] {
+        assert!(Followed::failing(&root, at, failed, errno).is_err());
+    }
+}
+
+#[test]
+fn a_quiet_watch_wakes_to_try_again_what_it_left_out() {
+    let temp = TempDir::new();
+    let root = root_in(&temp);
+    let damaged = root.join("damaged");
+    fs::create_dir(&damaged).unwrap();
+    let (followed, failures) = Followed::failing(&root, Step::Opened, &damaged, Errno::IO).unwrap();
+    let Followed {
+        mut tree, _closing, ..
+    } = followed;
+    failures.lock().unwrap().clear();
+    let (begun, soon) = (Instant::now(), Duration::from_millis(200));
+    tree.tried_at = begun - UNREAD_RETRY + soon;
+    let (sender, told) = mpsc::channel();
+    let reader = follow(tree, move |changed, report, _| {
+        let _ = sender.send((changed.paths, report));
+    })
+    .unwrap();
+    let (paths, report) = told.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!((paths, report), (HashSet::from([damaged]), Report::Fine));
+    assert!(begun.elapsed() >= soon);
+    // Nothing is left to try, so nothing wakes it any more.
+    assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+    drop(_closing);
+    reader.join().unwrap();
 }
 
 #[test]
