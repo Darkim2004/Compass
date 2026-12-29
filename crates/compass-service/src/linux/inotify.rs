@@ -11,7 +11,7 @@ use rustix::fs::inotify::{
     add_watch, init, remove_watch, CreateFlags, ReadFlags, Reader, WatchFlags,
 };
 use rustix::io::Errno;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fmt;
 use std::mem::MaybeUninit;
@@ -144,6 +144,7 @@ enum Step {
     Opened,
     Adding,
     Watched,
+    Listed,
 }
 
 #[cfg(test)]
@@ -157,7 +158,7 @@ pub(super) struct Tree {
     exclusions: Vec<PathBuf>,
     share: Share,
     folders: Folders,
-    unread: BTreeSet<PathBuf>,
+    unread: BTreeMap<PathBuf, Errno>,
     tried_at: Instant,
     listing: Vec<MaybeUninit<u8>>,
     buffer: Vec<MaybeUninit<u8>>,
@@ -169,13 +170,14 @@ impl Tree {
     pub(super) fn over(root: &Path, limits: &WatchLimits, ending: Ending) -> Result<Self> {
         let mut tree = Self::new(root, limits, ending)?;
         tree.watch_tree(&tree.ground()?, root)?;
-        if let Some(first) = tree.unread.first() {
+        if let Some((first, errno)) = tree.unread.first_key_value() {
             log::warn(&format!(
-                "{} folders below {} cannot be read and are not watched, {} among them; \
+                "{} folders below {} cannot be read and are not watched, {} among them ({}); \
                  they are tried again every 15 minutes",
                 tree.unread.len(),
                 root.display(),
-                first.display()
+                first.display(),
+                std::io::Error::from(*errno)
             ));
         }
         Ok(tree)
@@ -190,7 +192,7 @@ impl Tree {
             exclusions: limits.exclusions_of(root),
             share: Share::of(&limits.budget),
             folders: Folders::default(),
-            unread: BTreeSet::new(),
+            unread: BTreeMap::new(),
             tried_at: Instant::now(),
             listing: vec![MaybeUninit::uninit(); BUFFER],
             buffer: vec![MaybeUninit::uninit(); BUFFER],
@@ -217,10 +219,9 @@ impl Tree {
         }
         while let Some(folder) = pending.pop() {
             ensure!(!self.ending.asked(), "the watch is being closed");
-            match self.enter(ground, &folder) {
-                Ok(found) => {
+            match self.enter(ground, &folder, &mut pending) {
+                Ok(()) => {
                     self.unread.remove(&folder);
-                    pending.extend(found.into_iter().filter(|path| !self.watches(path)));
                 }
                 Err(error) => self.leave_out(folder, error)?,
             }
@@ -237,7 +238,7 @@ impl Tree {
             // An event tells when that changes.
             Some(Errno::ACCESS | Errno::NAMETOOLONG) if is_below => {}
             Some(errno) if is_below && error.is::<Unread>() && !is_shortage(errno) => {
-                self.unread.insert(folder);
+                self.unread.insert(folder, errno);
             }
             _ => {
                 log::warn(&format!("cannot watch {}: {error:#}", folder.display()));
@@ -253,9 +254,13 @@ impl Tree {
         changed: &mut Changed,
     ) -> Result<()> {
         let ground = self.stand_on(ground)?;
-        for folder in self.unread.clone() {
+        let folders: Vec<PathBuf> = self.unread.keys().cloned().collect();
+        for folder in folders {
+            let watched = self.folders.by_path.len();
             self.watch_tree(ground, &folder)?;
-            if !self.unread.contains(&folder) && self.watches(&folder) {
+            let is_read = !self.unread.contains_key(&folder) && self.watches(&folder);
+            // A listing that fails again may have told of more folders than the last.
+            if is_read || self.folders.by_path.len() > watched {
                 changed.paths.insert(folder);
             }
         }
@@ -274,11 +279,11 @@ impl Tree {
         self.folders.by_path.contains_key(folder)
     }
 
-    fn enter(&mut self, ground: &Ground, folder: &Path) -> Result<Vec<PathBuf>> {
+    fn enter(&mut self, ground: &Ground, folder: &Path, pending: &mut Vec<PathBuf>) -> Result<()> {
         let handle = ground.held.open_folder(folder).context(Unread)?;
         // A watch on it would keep it from being locked completely.
         if is_locked(&handle) {
-            return Ok(Vec::new());
+            return Ok(());
         }
         #[cfg(test)]
         self.run_hook(Step::Opened, folder).context(Unread)?;
@@ -286,7 +291,14 @@ impl Tree {
         self.watch(folder, &handle)?;
         #[cfg(test)]
         self.run_hook(Step::Watched, folder).context(Unread)?;
-        subfolders(folder, &handle, &ground.exclusions, &mut self.listing).context(Unread)
+        let mut found = Vec::new();
+        let buffer = &mut self.listing;
+        let listed = subfolders(folder, &handle, &ground.exclusions, buffer, &mut found);
+        #[cfg(test)]
+        let listed = listed.and_then(|()| self.run_hook(Step::Listed, folder));
+        // What was listed before a failure is entered, as the walk enters it.
+        pending.extend(found.into_iter().filter(|path| !self.watches(path)));
+        listed.context(Unread)
     }
 
     #[cfg(test)]

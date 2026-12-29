@@ -192,9 +192,9 @@ pub fn subfolders(
     handle: &OwnedFd,
     exclusions: &[PathBuf],
     buffer: &mut [MaybeUninit<u8>],
-) -> io::Result<Vec<PathBuf>> {
+    found: &mut Vec<PathBuf>,
+) -> io::Result<()> {
     let guarded = leads_to_one(folder, exclusions);
-    let mut found = Vec::new();
     let mut listing = RawDir::new(handle, buffer);
     while let Some(listed) = listing.next() {
         let listed = match listed {
@@ -218,7 +218,7 @@ pub fn subfolders(
             found.push(path);
         }
     }
-    Ok(found)
+    Ok(())
 }
 
 fn leads_to_one(folder: &Path, exclusions: &[PathBuf]) -> bool {
