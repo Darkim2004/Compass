@@ -6,12 +6,11 @@ what they ask of the desktop is behind `crate::platform`, here `src/linux/`.
 What the user decided is in
 [decisions.md](decisions.md#the-launcher-on-linux).
 
-GNOME is the desktop this is written for and tested on (Ubuntu 24.04, GNOME 46,
-Wayland). In an X11 session the launcher takes its hotkey itself; on the other
-Wayland desktops it asks the desktop for one, and where that is not possible
-`compass-ui --toggle` can be given to a shortcut made by hand. It was also
-tried in GNOME's X11 session, on KDE Plasma 5.27 and on Plasma 6.7, the last
-one in a window of another desktop.
+GNOME is the desktop this is written for. It is tested on Ubuntu 24.04 (GNOME 46)
+and on Fedora 45 with KDE Plasma 6, both on Wayland. In an X11 session the launcher
+takes its hotkey itself; on the other Wayland desktops it asks the desktop for one,
+and where that is not possible `compass-ui --toggle` can be given to a shortcut made
+by hand. It was also tried in GNOME's X11 session and on KDE Plasma 5.27.
 
 ## Building
 

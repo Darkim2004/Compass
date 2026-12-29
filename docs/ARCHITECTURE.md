@@ -1107,7 +1107,7 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   postings (24% of the index) and names (21%). A resumed start peaks about 54
   MiB above where it settles, while the saved names are placed in the index
   (measurements in [BENCHMARKS.md](BENCHMARKS.md)).
-- **Toward Linux:** every module of the service that does not need Win32 is
+- **Linux:** every module of the service that does not need Win32 is
   outside `windows/`, and builds and is tested on Linux, where every root is
   walked and watched ([the platform module](architecture/compass-service/README.md#the-platform-module)).
   The foreground host runs there, on the home folder by default, and the service
@@ -1118,5 +1118,4 @@ by hand on a disposable VM, as described in [DEVELOPMENT.md [compass-cli](archit
   authorization must not inherit the "everyone sees every filename" decision.
 
 Planned work and its priorities are GitHub issues in the project "Compass'
-features": among them #41 (readiness detail), #43 (memory), #46 (Linux) and
-#47 (content search).
+features": among them #43 (memory) and #47 (content search).

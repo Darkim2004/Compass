@@ -56,15 +56,31 @@ Compass starts indexing your fixed drives during setup, and you can search
 during the first scan. To remove it, use Settings > Apps > Installed apps.
 You can also [build the installer from source](docs/INSTALLATION.md#building-from-source).
 
-On **Linux** (x86-64), Compass comes as
-[a `.deb` or an `.rpm`](docs/INSTALLATION.md#linux-packages) from version 1.4.0. Its
-shortcut there is **Super+Alt+Space** ([what else differs](docs/LAUNCHER.md#on-linux)).
+On **Linux** (x86-64), tested on **Ubuntu with GNOME** and **Fedora with KDE Plasma**:
+
+1. Download the `.deb` or the `.rpm` from the
+   [latest release](https://github.com/Darkim2004/Compass/releases/latest) and
+   install it from the folder it is in:
+
+   ```bash
+   sudo apt update && sudo apt install ./compass_*_amd64.deb   # Ubuntu, Debian, Mint
+   sudo dnf install ./compass-*.x86_64.rpm                     # Fedora
+   ```
+
+2. Start **Compass** from the applications menu, then press **Super+Alt+Space**
+   (Super is the Windows key) and type. KDE Plasma 6 first asks whether Compass may
+   have this shortcut.
+
+Compass starts indexing the computer's own disks as soon as it is installed. The
+installation guide has [other distributions and what they need](docs/INSTALLATION.md#linux-packages),
+and the launcher guide [what differs from Windows](docs/LAUNCHER.md#on-linux).
 
 ## Launcher
 
-Press **Enter** to open the selected result, **Ctrl+Enter** to show it in
-Explorer or **Ctrl+Shift+C** to copy its path. The hotkey and these keys can
-be changed in Settings.
+Press **Enter** to open the selected result, **Ctrl+Enter** to show it in its
+folder or **Ctrl+Shift+C** to copy its path. These keys can be changed in
+Settings, and so can the hotkey, except where the desktop keeps it, as KDE Plasma
+does ([the hotkey on Linux](docs/LAUNCHER.md#on-linux)).
 
 See the [launcher guide](docs/LAUNCHER.md) for filters, calculations and
 conversions, keyboard shortcuts, settings and updates.
@@ -89,7 +105,9 @@ Run `compass status` to check the index, and see the
 
 - **Why administrator rights?** Setup installs a Windows service that reads
   the drives' file tables and change journals to build the index and keep it
-  current. The launcher itself runs without administrator rights.
+  current. On Linux the package installs a service that reads the disks, under an
+  account of its own and not as root. The launcher itself runs without
+  administrator rights.
 - **What is indexed?** Names, sizes, dates and attributes, never file
   contents. [You choose](docs/INSTALLATION.md#configuration-and-management)
   which drives and folders.
@@ -107,8 +125,10 @@ Run `compass status` to check the index, and see the
 ## Current limits
 
 - It runs on Windows 11 (x64) and Linux, where the packages and the launcher are for x86-64
-  only. The launcher is made for GNOME on Wayland there; other desktops have
-  [some limits](docs/LAUNCHER.md#on-linux).
+  only.
+- On Linux it was tested on Ubuntu with GNOME and on Fedora with KDE Plasma. The packages also
+  install on [other distributions](docs/INSTALLATION.md#linux-packages), and on other desktops
+  you may have to [add the shortcut yourself](docs/LAUNCHER.md#on-linux).
 - It searches names, not the text inside files, and has no plugins.
 - Only fixed drives are indexed by default, not network shares or removable
   drives ([details](docs/INSTALLATION.md#configuration-and-management)).
