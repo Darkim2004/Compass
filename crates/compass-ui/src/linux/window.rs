@@ -1,5 +1,5 @@
 use super::surface::{Cut, Room};
-use super::{blur, drag, environment, focus, kwin, scope, ui_thread};
+use super::{blur, drag, environment, focus, kwin, memory, scope, ui_thread};
 use crate::layout::{Surface, WIDTH};
 use crate::shell::{self, Showing};
 use gdkx11::X11Window;
@@ -272,6 +272,7 @@ fn bring_up() {
     let Some(Bar { window: bar, .. }) = bar() else {
         return;
     };
+    memory::bar_shown();
     bar.set_focus_on_map(true);
     bar.realize();
     let now = match x11_window(&bar) {
@@ -380,6 +381,7 @@ pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
         Some(bar) => bar.window.hide(),
         None => window.hide()?,
     }
+    memory::bar_hidden();
     Ok(())
 }
 
